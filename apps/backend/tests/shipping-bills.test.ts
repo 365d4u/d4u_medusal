@@ -99,7 +99,7 @@ test('customer selections can leave only shipping or only custom, and a late cap
         return null
       }}
       const result=await confirmPaymentReturn({...rt,intentGateway:staleGateway},{actor:holder,body:{return_ref:session.return_ref}})
-      assert.deepEqual(result,{status:'unallocated_needs_refund'})
+      assert.equal((result).status,'unallocated_needs_refund')
       assert.equal((await getIntent(rt.reader,session.id)).amount_cents,1050)
       assert.equal((await getBill(rt.reader,bill.id)).status,'cancelled')
     } else {

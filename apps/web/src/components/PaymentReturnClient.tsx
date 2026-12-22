@@ -18,6 +18,7 @@ import {
   CANCELLED_NO_REF_RETURN_MESSAGE,
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
+  checkCardPayment,
   clearCapturedReviewLock,
   clearCardPaymentHandoff,
   clearPaymentAttempt,
@@ -149,7 +150,7 @@ export function PaymentReturnClient() {
     if (purchases?.length) trackConfirmedPurchases?.(purchases, true)
   }, [phase, statelessReceipt, receipt])
 
-  const verifyCapture = useCallback(async () => {
+  const verifyCapture = useCallback(async (initialReturn = false) => {
     // Never overwrite an already settled confirmation for the exact same lookupKey.
     if (settledKeyRef.current === lookupKey) {
       return
@@ -199,9 +200,10 @@ export function PaymentReturnClient() {
         isCardFlowRef.current = true
         const outcome = await runStatelessReturnCheck({
           returnRef: queryRef,
-          providerToken: queryProviderToken,
-          payerId: queryPayerId,
-          isExplicitlyCancelled,
+          // Only the initial approval redirect may initiate capture. A cancel URL
+          // is a navigation hint, never permission to close a trade.
+          providerToken: initialReturn && !isExplicitlyCancelled ? queryProviderToken : null,
+          payerId: initialReturn && !isExplicitlyCancelled ? queryPayerId : null,
         })
 
         if (!mountedRef.current || requestSeqRef.current !== seq) {
@@ -238,6 +240,12 @@ export function PaymentReturnClient() {
           return
         }
 
+        if ((outcome.kind === 'pending' || outcome.kind === 'cancelled') && isExplicitlyCancelled &&
+            localCtx?.target === 'card' && localCtx.card_token) {
+          // Let the token page re-read the card before clearing this handoff.
+          window.location.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
+          return
+        }
         if (outcome.kind === 'pending') {
           setPhase('pending')
           setMessage(outcome.message)
@@ -247,16 +255,7 @@ export function PaymentReturnClient() {
         if (outcome.kind === 'cancelled') {
           setPhase('cancelled')
           setMessage(outcome.message)
-          if (outcome.cleanupLocal) {
-            cleanupMatchedPayment(localCtx, {
-              intentId: queryIntentId,
-              ref: queryRef,
-              orderId: queryOrderId,
-            })
-            if (isExplicitlyCancelled && localCtx?.target === 'card' && localCtx.card_token) {
-              window.location.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
-            }
-          }
+          // Keep card context until CardCheckoutClient verifies the fresh card.
           return
         }
 
@@ -371,12 +370,27 @@ export function PaymentReturnClient() {
       }
 
       try {
-        const captured: CaptureIntentResponse = isCardFlow
-          ? await captureCardPaymentIntent(cardToken!, effectiveIntentId)
-          : await captureBffOrderPaymentIntent(
-              localCtx.order_id ?? effectiveLookupOrderId,
-              effectiveIntentId
-            )
+        let captured: CaptureIntentResponse
+        if (isCardFlow && !initialReturn) {
+          const check = await checkCardPayment(cardToken!,effectiveIntentId)
+          if (!mountedRef.current || requestSeqRef.current !== seq) return
+          if (check.status !== 'settled') {
+            if (check.status === 'unallocated_needs_refund')
+              throw new StoreApiError(409,'UNALLOCATED_NEEDS_REFUND','Payment requires review')
+            if (check.safe_to_retry === true && check.intent_id === effectiveIntentId) {
+              window.location.replace(`/pay/${encodeURIComponent(cardToken!)}`)
+              return
+            }
+            setPhase('pending')
+            setMessage('Please wait for confirmation before making another payment.')
+            return
+          }
+          captured = check
+        } else {
+          captured = isCardFlow
+            ? await captureCardPaymentIntent(cardToken!, effectiveIntentId)
+            : await captureBffOrderPaymentIntent(localCtx.order_id ?? effectiveLookupOrderId,effectiveIntentId)
+        }
 
         if (!mountedRef.current || requestSeqRef.current !== seq) {
           return
@@ -492,7 +506,7 @@ export function PaymentReturnClient() {
     setSavedOrderId(null)
     setAuthLoginHref(ORDER_RETURN_LOGIN_PATH)
     setAuthButtonLabel('Sign In & Continue Confirmation')
-    void verifyCapture()
+    void verifyCapture(true)
   }, [verifyCapture, queryTarget, isResumeReturn])
 
   return (

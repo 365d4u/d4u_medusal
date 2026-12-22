@@ -100,6 +100,8 @@ export interface OceanEmbeddedPanelProps {
   onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
   onPaymentComplete?: () => void
   onProcessingChange?: (processing: boolean) => void
+  walletSignature?: () => Promise<string>
+  onBeforeDispatchError?: () => void
   canSubmitApplePay?: (attemptRef: string) => boolean
   onGatewayRedirect?: () => void
   submitLabel?: string
@@ -119,10 +121,16 @@ export function OceanEmbeddedPanel({
   onPaymentComplete,
   onProcessingChange,
   canSubmitApplePay,
+  walletSignature,
+  onBeforeDispatchError,
   onGatewayRedirect,
   submitLabel,
   onInlineCardChange,
 }: OceanEmbeddedPanelProps) {
+  const signatureRef = useRef(walletSignature)
+  signatureRef.current = walletSignature
+  const validationRef = useRef(onBeforeDispatchError)
+  validationRef.current = onBeforeDispatchError
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [sdkError, setSdkError] = useState<string | null>(null)
@@ -211,7 +219,12 @@ export function OceanEmbeddedPanel({
     }
 
     const handleGatewayCallback = (result: unknown) => {
-      if (isStale() || (onInlineCardChange && !processingRef.current)) return
+      if (isStale()) return
+      if (onInlineCardChange && !processingRef.current) {
+        // No SDK checkout is active. Never use a message to retire a dispatched attempt.
+        if (result && typeof result === 'object' && 'msg' in result && result.msg) validationRef.current?.()
+        return
+      }
       setProcessing(false)
       const rec =
         result && typeof result === 'object'
@@ -307,7 +320,17 @@ export function OceanEmbeddedPanel({
           registeredOpApplepay = () => {
             if (isStale() || canSubmitApplePay?.(mountedAttemptRef) === false) return
             const sdk = win.onePageApplePay
-            if (sdk) submit(() => sdk.checkout(fieldsRef.current))
+            if (!sdk || processingRef.current) return
+            const signature = signatureRef.current
+            if (!signature) return submit(() => sdk.checkout(fieldsRef.current))
+            setProcessing(true)
+            void signature().then(signValue => {
+              if (!isStale() && processingRef.current) sdk.checkout({ ...fieldsRef.current, signValue })
+            }).catch(() => {
+              if (isStale()) return
+              setProcessing(false)
+              onDeclinedOrError('Unable to start Apple Pay.')
+            })
           }
           win.opApplepay = registeredOpApplepay
           setReady(true)
@@ -332,7 +355,16 @@ export function OceanEmbeddedPanel({
                 const sdk = win.Oceanpayment
                 if (!sdk || environment !== sandbox || !signed.order_number || isStale() ||
                     processingRef.current || !containerRef.current?.contains(frame)) return false
-                submit(() => sdk.checkout(signed))
+                if (!validationRef.current) {
+                  submit(() => sdk.checkout(signed))
+                  return true
+                }
+                // The pinned card checkout is a single synchronous postMessage.
+                // A synchronous throw means no message was enqueued. A later callback
+                // (even a validation message) cannot establish that.
+                setProcessing(true)
+                try { sdk.checkout(signed) }
+                catch { setProcessing(false); return false }
                 return true
               },
             })

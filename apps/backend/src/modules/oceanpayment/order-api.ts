@@ -26,10 +26,10 @@ type RequestArgs = [fields: Fields, credentials: Credentials, production: boolea
   distinguishDecline?: boolean, expected?: ExpectedPayment]
 export function oceanOrderRequest(operation: 'check/normal', ...args: RequestArgs): Promise<Fields | null>
 export function oceanOrderRequest(operation: 'check/normal', fields: Fields, credentials: Credentials, production: boolean,
-  transport: typeof fetch, timeout: number, mode: 'cancellation'): Promise<Fields[]>
+  transport: typeof fetch, timeout: number, mode: 'cancellation' | 'card-recovery'): Promise<Fields[]>
 export function oceanOrderRequest(operation: 'applyRefund' | 'queryRefund', ...args: RequestArgs): Promise<Fields>
 export async function oceanOrderRequest(operation: keyof typeof operations, fields: Fields,
-  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline: boolean | 'cancellation' = false,
+  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline: boolean | 'cancellation' | 'card-recovery' = false,
   expected?: ExpectedPayment): Promise<Fields | Fields[] | null> {
   if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code)) throw new Error('Oceanpayment terminal credentials are incomplete')
   const signature = (data: Fields, keys: string[]) =>
@@ -49,6 +49,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
       throw new Error('Unverified Oceanpayment response')
   }
   if (operation !== 'check/normal') { verify(parsed); return parsed }
+  if (distinguishDecline === 'card-recovery' && (parsed === '' || (parsed && typeof parsed === 'object' && !parsed.paymentInfo))) return []
   if (parsed === '' || parsed?.paymentInfo === '') return distinguishDecline === 'cancellation' ? [] : null
   if (parsed && typeof parsed === 'object' && !parsed.paymentInfo)
     throw new CustomizationError(409, 'PAYMENT_PENDING', 'Awaiting gateway confirmation')
@@ -69,7 +70,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
     if (row.order_number !== fields.order_number)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway order differs from the requested order')
   }
-  if (distinguishDecline === 'cancellation') return rows
+  if (distinguishDecline === 'cancellation' || distinguishDecline === 'card-recovery') return rows
   const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
   if (new Set(sales.map(row => row.payment_id)).size > 1)
     throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Ambiguous gateway captures')

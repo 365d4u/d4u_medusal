@@ -312,6 +312,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
 
   const mockCardPayload = {
     card_no: 'CPC-301-001',
+    status:'open',
     effective_status: 'open',
     expires_at: '2027-01-20T00:00:00.000Z',
     currency_code: 'usd',
@@ -675,7 +676,14 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.route('**/store/payment-cards/returns/confirm', async route => {
       if (route.request().method() === 'OPTIONS') return route.fallback()
       returnChecks.push(route.request().postDataJSON())
-      await route.fulfill({ json: { status }, headers: { 'access-control-allow-origin': '*' } })
+      await route.fulfill({ json: { status, safe_to_retry:status === 'cancelled',can_request_cancel:true,
+        intent_id:'test-intent-'+attempts.length }, headers: { 'access-control-allow-origin': '*' } })
+    })
+    await page.route('**/payment-intents/test-intent-1/status',async route=>{
+      if (route.request().method()==='OPTIONS') return route.fallback()
+      assert.deepEqual(route.request().postDataJSON(),{cancelled:true})
+      await route.fulfill({json:{status:'cancelled',safe_to_retry:true,intent_id:'test-intent-1'},
+        headers:{'access-control-allow-origin':'*'}})
     })
 
     const fillCardContact = async () => {
@@ -701,13 +709,13 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await pay.click()
     await page.waitForURL(approvalPage)
     await page.goBack()
-    await page.getByText(/Your previous payment is still being confirmed/).waitFor()
+    await page.getByText('Payment Confirmation Pending').waitFor()
     assert.equal(await pay.isDisabled(), true)
     assert.equal(await cardMethod.isDisabled(), true)
-    assert.deepEqual(returnChecks, [{ return_ref: refs[0], cancelled: true }])
+    assert.deepEqual(returnChecks, [{ return_ref: refs[0] }])
 
     status = 'cancelled'
-    await page.getByRole('button', { name: 'Refresh Status' }).click()
+    await page.getByRole('button', { name: 'Cancel & Choose Another Payment Method' }).click()
     await cardMethod.click()
     assert.equal(await cardMethod.isChecked(), true)
     await page.getByRole('radio', { name: 'PayPal' }).click()
@@ -720,7 +728,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.waitForURL(paymentPage)
     await cardMethod.click()
     assert.equal(await cardMethod.isChecked(), true)
-    assert.deepEqual(returnChecks.at(-1), { return_ref: refs[1], cancelled: true })
+    assert.deepEqual(returnChecks.at(-1), { return_ref: refs[1] })
     await context.close()
   })
 })

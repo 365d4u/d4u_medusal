@@ -1,3 +1,4 @@
+import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
 import { assertCardOceanMode, assertCardPaymentContact } from '../../shared/contracts'
@@ -9,7 +10,7 @@ import { oceanHostedBillingFields } from '../../modules/oceanpayment/session'
 import { installmentItems } from '../../modules/oceanpayment/installments'
 import { intentProviderSql, isOceanInstallment, storedProvider } from '../../modules/customization/payment-provider'
 import { sha256, sameOriginReturnPath } from '../../modules/payment-shared/security'
-import { assertNonEmptyString, formatCentsToMajorString, isSimpleEmail, paymentTargetId, type PaymentReturnResult, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
+import { assertNonEmptyString, formatCentsToMajorString, isSimpleEmail, paymentTargetId, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
 import { isGuestDepositCard, assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
   type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
@@ -58,6 +59,13 @@ function sessionIntent(rt: CustomizationRuntime, i: PaymentIntent) {
 export function intentView(rt: CustomizationRuntime, i: PaymentIntent) {
   const return_ref = verifiedReturnRef(rt, i)
   let checkout = i.gateway_session_json?.checkout
+  const r = recovery(i)
+  if (r.prepared && checkout?.fields) {
+    const { signValue, ...fields } = checkout.fields
+    checkout = { ...checkout, fields, deferred:true }
+  }
+  if (r.close_requested || r.manual_review || r.authorized || r.dispatched || i.capture_lease_until ||
+      r.classification === 'in_flight_or_authorized') checkout = undefined
   if (return_ref && checkout?.fields?.backUrl) {
     const url = new URL(checkout.fields.backUrl)
     url.searchParams.set('ref', return_ref)
@@ -69,7 +77,7 @@ export function intentView(rt: CustomizationRuntime, i: PaymentIntent) {
 }
 function invalid(message: string): never { throw new CustomizationError(400, 'INVALID_INTENT', message) }
 function hasLegacyOceanSession(i: PaymentIntent) {
-  return i.status === 'pending_gateway' && isOcean(i.payment_provider) && i.gateway_session_json?.checkout.mode === undefined
+  return i.status === 'pending_gateway' && isOcean(i.payment_provider) && i.gateway_session_json?.checkout?.mode === undefined
 }
 // Failed session creation can be retried. A verified decline consumed the
 // merchant order number and must never reissue that form, even on a late save.
@@ -171,6 +179,17 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       let total: number, versions: Record<string, number>
       if (card && cardInput) {
         const prepared = await prepareCard(rt, tx, locked as typeof card, cardInput, policy, true)
+        // The card and all selected targets (including drafts and shipping bills) are locked.
+        // An unsigned wallet preview can be superseded. The dispatch CAS must lose to this update.
+        await tx.query(`UPDATE d4u_custom_payment_intent SET status='cancelled',version=version+1,updated_at=now(),
+          failure_code='UNISSUED' WHERE payment_card_id=$1 AND status='pending_gateway'
+          AND gateway_session_json#>>'{recovery,prepared}'='true' AND provider_payment_id IS NULL
+          AND gateway_session_json#>>'{recovery,webhook_seen}' IS DISTINCT FROM 'true'
+          AND gateway_session_json#>>'{recovery,authorized}' IS DISTINCT FROM 'true'
+          AND captured_at IS NULL AND verified_capture_json IS NULL AND settlement_receipt_json IS NULL
+          AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=d4u_custom_payment_intent.intent_no)
+          AND capture_lease_until IS NULL AND deleted_at IS NULL`,[card.id])
+        await assertNoPending(tx,card.id,selected)
         for (const o of prepared.orders) if (selected.includes(o.id)) await tx.checkOrder?.(o,'pay')
         total = prepared.plan.total_charged_cents
         versions = Object.fromEntries(prepared.orders.filter(o => selected.includes(o.id)).map(o => [o.id, o.version]))
@@ -215,8 +234,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   if (plan) {
     const lease = await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent
       SET capture_lease_until=clock_timestamp()+interval '1 minute',version=version+1,updated_at=now()
-      WHERE id=$1 AND status IN ('created','failed') AND provider_session_id IS NULL
-      AND (capture_lease_until IS NULL OR capture_lease_until<=clock_timestamp()) RETURNING id`, [intent!.id]))
+      WHERE id=$1 AND status='created' AND provider_session_id IS NULL
+      AND capture_lease_until IS NULL AND expires_at>clock_timestamp() RETURNING id`, [intent!.id]))
     if (!lease.rows.length) throw new CustomizationError(409, 'SESSION_NOT_READY', 'The gateway session is being created')
   }
   let session
@@ -241,6 +260,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     if (current.provider_session_id && !hasLegacyOceanSession(current)) return intentView(rt, current)
     throw new CustomizationError(502, 'SESSION_FAILED', 'Gateway session unavailable')
   }
+  if (card && body.defer_wallet === true && provider === 'ocean_applepay' && session.checkout.mode === 'embedded')
+    session.recovery = {prepared:true}
   return intentView(rt, await checkoutIntent(rt, await saveSession(rt, intent.id, session)))
 }
 
@@ -293,7 +314,8 @@ async function saveSession(rt: CustomizationRuntime, id: string, session: Gatewa
     }
     return normalized(await update<PaymentIntent>(tx, 'payment_intent', current.id, { status: 'pending_gateway',
       ...(isOceanInstallment(current.payment_provider) && { capture_lease_until: null }),
-      provider_session_id: session.id, gateway_session_json: session, failure_code: null, failure_reason: null }))
+      provider_session_id: session.id, gateway_session_json: current.gateway_session_json?.recovery
+        ? {...session,recovery:{...recovery(current),...session.recovery}} : session, failure_code: null, failure_reason: null }))
   })
 }
 
@@ -389,8 +411,10 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
     await claimCapture(tx, i.payment_provider, capture.provider_payment_id)
     await record(false)
     const saved = normalized(await update<PaymentIntent>(tx, 'payment_intent', i.id, { ...evidence,
+      ...(i.gateway_session_json?.recovery && {gateway_session_json:{...i.gateway_session_json,
+        recovery:{...recovery(i),classification:'captured',manual_review:false,next_recovery_at:null,rounds:0}}}),
       status: 'captured_pending_allocation', capture_lease_until: null }))
-    return i.status === 'expired' || i.status === 'cancelled' ? markUnallocated(tx, saved, 'INTENT_CLOSED') : saved
+    return i.status === 'expired' || closed(i) ? markUnallocated(tx, saved, 'INTENT_CLOSED') : saved
   })
 }
 
@@ -438,14 +462,14 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
 async function reserveCapture(rt: CustomizationRuntime, id: string) {
   await rt.transaction(async tx => {
     const i = await getIntent(tx, id, true)
-    if (i.status !== 'pending_gateway' || i.provider_payment_id || i.failure_code === 'TARGET_NOT_PAYABLE') conflict('Payment intent is not available for capture')
+    if (recovery(i).close_requested || recovery(i).manual_review || i.status !== 'pending_gateway' || i.provider_payment_id || i.failure_code === 'TARGET_NOT_PAYABLE') conflict('Payment intent is not available for capture')
     try { await prepareAllocation(rt, tx, i) } catch (error) {
       if (error instanceof CustomizationError || error instanceof ContractValidationError) conflict('Payment target is no longer payable')
       throw error
     }
     const lease = await tx.query(`UPDATE d4u_custom_payment_intent SET capture_lease_until=clock_timestamp()+interval '1 minute',
       updated_at=now(),version=version+1 WHERE id=$1 AND expires_at > clock_timestamp()
-      AND (capture_lease_until IS NULL OR capture_lease_until <= clock_timestamp()) RETURNING id`, [id])
+      AND (capture_lease_until IS NULL OR (payment_card_id IS NULL AND capture_lease_until <= clock_timestamp())) RETURNING id`, [id])
     if (!lease.rows.length) throw new CustomizationError(409, 'PAYMENT_PENDING', 'A new gateway capture cannot be started')
   })
 }
@@ -459,19 +483,26 @@ async function observeCapture(rt: CustomizationRuntime, i: PaymentIntent, option
     return await intentGateway(rt).capture(i, options)
   } catch (error) {
     if (!embeddedOcean(i) || !(error instanceof CustomizationError) || error.code !== 'PAYMENT_FAILED') throw error
-    await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET status='failed',failure_code='PAYMENT_FAILED',
-      failure_reason=$2,version=version+1,updated_at=now() WHERE id=$1 AND status='pending_gateway'
-      AND provider_payment_id IS NULL AND deleted_at IS NULL`, [i.id, declinedMessage]))
+    await cancelReturnedIntent(rt,i,{classification:'confirmed_failed_or_closed',declined:true},false)
     return null
   }
 }
 
-async function confirm(rt: CustomizationRuntime, i: PaymentIntent, mayCapture = true, returning = false) {
-  if (declined(i)) throw new CustomizationError(409, 'PAYMENT_FAILED', declinedMessage)
+async function confirm(rt: CustomizationRuntime, i: PaymentIntent) {
+  if (i.payment_card_id && !i.provider_payment_id && !closed(i)) {
+    if (!i.provider_session_id) throw new CustomizationError(409,'SESSION_NOT_READY','The gateway session is being created')
+    const result = await inspectIntent(rt,i,false,!isOcean(i.payment_provider))
+    i = result.current
+    if (!i.provider_payment_id && result.observation.classification === 'gateway_or_sig_error')
+      throw new CustomizationError(422,'UNVERIFIED_PAYMENT','Gateway verification failed')
+    if (!i.provider_payment_id && !closed(i))
+      throw new CustomizationError(409,'PAYMENT_PENDING','Awaiting gateway confirmation')
+  }
+  if (declined(i) || (closed(i) && !i.provider_payment_id)) throw new CustomizationError(409, 'PAYMENT_FAILED', declinedMessage)
   if (!i.provider_payment_id) {
     if (!i.provider_session_id) throw new CustomizationError(409, 'SESSION_NOT_READY', 'The gateway session is being created')
     let capture: VerifiedCapture | null
-    try { capture = await observeCapture(rt, i, { authorizeCapture: mayCapture ? () => reserveCapture(rt, i.id) : undefined, returning }) } catch (error) {
+    try { capture = await observeCapture(rt, i, { authorizeCapture: () => reserveCapture(rt, i.id) }) } catch (error) {
       if (error instanceof CustomizationError) throw error
       throw new CustomizationError(502, 'GATEWAY_UNAVAILABLE', 'Gateway confirmation unavailable')
     }
@@ -494,27 +525,206 @@ export async function capturePaymentIntent(rt: CustomizationRuntime, { actor, id
   return confirm(rt, i)
 }
 
-async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, closePending = true): Promise<boolean> {
-  if (!['pending_gateway','expired'].includes(i.status) || !i.provider_session_id ||
-      i.provider_payment_id || i.capture_lease_until) return false
+// A card check never authorizes a PayPal debit. Only a matching PayPal return token
+// or the original legacy capture endpoint can enter reserveCapture.
+async function observePayment(rt: CustomizationRuntime, i: PaymentIntent, authorize = false): Promise<Observation> {
+  let result: Observation = {classification:'incomplete_or_empty'}
+  const start = Date.now()
   try {
-    if (!await intentGateway(rt).cancelUnpaid(i, closePending)) return false
+    const capture = await intentGateway(rt).capture(i, { observe: o => { result = o },
+      authorizeCapture: authorize ? () => reserveCapture(rt,i.id) : undefined })
+    if (capture) result = {classification:'captured',capture}
   } catch (error) {
-    if (error instanceof CustomizationError) throw error
-    throw new CustomizationError(502, 'GATEWAY_UNAVAILABLE', 'Could not verify the payment cancellation')
+    if (authorize && error instanceof CustomizationError && !['PAYMENT_PENDING','UNVERIFIED_PAYMENT'].includes(error.code)) throw error
+    result = error instanceof CustomizationError && error.code === 'PAYMENT_PENDING'
+      ? {classification:'in_flight_or_authorized',authorized:true} : {classification:'gateway_or_sig_error'}
   }
-  // A concurrent capture starts under reserveCapture's lock and changes the version.
-  const result = await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent
-    SET status='cancelled',failure_code='CUSTOMER_CANCELLED',failure_reason=NULL,version=version+1,updated_at=now()
-    WHERE id=$1 AND version=$2 AND deleted_at IS NULL AND status IN ('pending_gateway','expired')
-    AND provider_payment_id IS NULL AND capture_lease_until IS NULL RETURNING id`, [i.id,i.version]))
-  return result.rows.length > 0
+  logRecovery(i,'card_payment_lookup',{classification:result.classification,elapsed_ms:Date.now()-start,
+    verified:!['gateway_or_sig_error','incomplete_or_empty'].includes(result.classification)})
+  return result
 }
 
-export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: Command): Promise<PaymentReturnResult> {
+// Check the original session again after PSP I/O. All capture writers take this intent
+// lock before writing evidence. A timed-out lease is still an uncertain capture.
+async function noFunds(tx: Transaction, i: PaymentIntent, paypalMissing = false) {
+  if (paid(i) || i.capture_lease_until || recovery(i).authorized) return false
+  const card = i.payment_card_id && await getCard(tx,i.payment_card_id,false,true)
+  if (card && (card.status === 'paid' || card.receipt_json || card.provider_payment_id || card.paid_at)) return false
+  const result = await tx.query(`SELECT 1 FROM d4u_custom_payment_intent p
+    WHERE p.id=$1 AND p.version=$2 AND p.deleted_at IS NULL AND p.provider_payment_id IS NULL
+      AND p.captured_at IS NULL AND p.verified_capture_json IS NULL AND p.settlement_receipt_json IS NULL
+      AND p.capture_lease_until IS NULL AND (NOT $3::boolean OR p.created_at <= clock_timestamp()-interval '3 hours')
+      AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=p.intent_no
+        OR (p.payment_card_id IS NOT NULL AND e.target_type='custom_order' AND e.target_ref=p.payment_card_id AND e.allocation_status<>'resolved'))
+      AND NOT EXISTS (SELECT 1 FROM d4u_custom_payment_tranche t WHERE t.payment_card_id=p.payment_card_id)
+      AND NOT EXISTS (SELECT 1 FROM d4u_custom_refund r WHERE r.payment_intent_id=p.id)
+      AND (NOT $3::boolean OR NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e
+        WHERE e.target_type='custom_order' AND e.target_ref=p.payment_card_id))
+      AND NOT EXISTS (SELECT 1 FROM d4u_custom_payment_intent s WHERE s.payment_card_id=p.payment_card_id
+        AND (s.provider_payment_id IS NOT NULL OR s.captured_at IS NOT NULL OR s.settlement_receipt_json IS NOT NULL)
+        AND s.failure_code IS DISTINCT FROM 'CAPTURE_REFUNDED')`,[i.id,i.version,paypalMissing])
+  return result.rows.length === 1
+}
+
+async function saveRecovery(tx: Transaction, i: PaymentIntent, patch: Recovery, fields: Row = {}) {
+  const session = { ...i.gateway_session_json, recovery:{...recovery(i),...patch} }
+  return normalized(await update<PaymentIntent>(tx,'payment_intent',i.id,{gateway_session_json:session,...fields}))
+}
+
+async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, observation: Observation, requested: boolean) {
+  const { classification, closableTrade } = observation
+  const expired = new Date(i.expires_at).getTime() <= Date.now()
+  const plan = isOceanInstallment(i.payment_provider)
+  const missing = classification === 'paypal_not_found'
+  const r = recovery(i)
+  const unissued = !!r.prepared && !r.dispatched && !r.webhook_seen && !r.authorized
+  // A local expiry cannot revoke signed Ocean fields already delivered to a browser.
+  // Even a signed miss after propagation cannot retire an issued form or a BNPL trade.
+  const noOrder = classification === 'signed_no_order' && !plan && unissued &&
+    Date.now()-new Date(i.created_at).getTime() >= 120_000
+  const terminal = classification === 'confirmed_failed_or_closed'
+  const unapproved = classification === 'unapproved' && (requested || expired)
+  const verifiedMissing = missing && !r.webhook_seen && Date.now()-new Date(i.created_at).getTime() >= 3*3600_000
+  const close = requested && plan && !!closableTrade && canCancel(i,true)
+  const retire = terminal || unapproved || verifiedMissing || noOrder
+  if ((!retire && !close) || (r.prepared && !unissued)) return false
+  const reserved = await rt.transaction(async tx => {
+    if (r.prepared && i.payment_card_id) await getCard(tx,i.payment_card_id,false,true)
+    const current = await getIntent(tx,i.id,true)
+    if (current.version !== i.version || closed(current) || !['pending_gateway','expired'].includes(current.status) ||
+        !await noFunds(tx,current,missing)) return
+    if (close) {
+      if (!canCancel(current,true)) return
+      // Durable before sending. A lost reply or a process restart can only re-read.
+      return saveRecovery(tx,current,{close_requested:true,classification})
+    }
+    const decline = embeddedOcean(current) && observation.declined
+    return saveRecovery(tx,current,{classification,retired:true,manual_review:false},{
+      status:decline ? 'failed' : requested || terminal ? 'cancelled' : 'expired',
+      failure_code:decline ? 'PAYMENT_FAILED' : requested ? 'CUSTOMER_CANCELLED' : 'VERIFIED_UNPAID',
+      failure_reason:decline ? declinedMessage : null })
+  })
+  if (!reserved) return false
+  if (!close || !closableTrade) return true
+  let verified = false
+  try { verified = await intentGateway(rt).closeTrade(reserved,closableTrade) }
+  catch { /* Only subsequent observation can establish the result. */ }
+  logRecovery(i,'card_payment_close',{classification,close_verified:verified})
+  if (!verified) return false
+  return rt.transaction(async tx => {
+    const current = await getIntent(tx,i.id,true)
+    if (current.version !== reserved.version || !await noFunds(tx,current)) return false
+    await saveRecovery(tx,current,{retired:true,classification:'confirmed_failed_or_closed',manual_review:false},
+      {status:'cancelled',failure_code:'CUSTOMER_CANCELLED',failure_reason:null})
+    return true
+  })
+}
+
+async function inspectIntent(rt: CustomizationRuntime, i: PaymentIntent, cancel: boolean, authorize = false) {
+  let observation = await observePayment(rt,i,authorize)
+  if (!observation.capture) {
+    const retired = await cancelReturnedIntent(rt,i,observation,cancel)
+    if (!retired && cancel && observation.closableTrade && !recovery(i).close_requested) {
+      i = await getIntent(rt.reader,i.id)
+      if (recovery(i).close_requested && !paid(i) && !closed(i)) {
+        observation = await observePayment(rt,i)
+        if (!observation.capture) await cancelReturnedIntent(rt,i,observation,false)
+      }
+    }
+  }
+  if (observation.capture) await finishAllocation(rt,await rememberCapture(rt,i.id,observation.capture))
+  else await rt.transaction(async tx => {
+    const current = await getIntent(tx,i.id,true)
+    const prior = recovery(current)
+    const changed = prior.classification !== observation.classification || !!prior.closable !== !!observation.closableTrade ||
+      (!!observation.authorized && !prior.authorized)
+    if (changed && !paid(current) && !closed(current) && (i.version === current.version || observation.authorized))
+      await saveRecovery(tx,current,{classification:observation.classification,closable:!!observation.closableTrade,
+        authorized:!!(observation.authorized || recovery(current).authorized)})
+  })
+  return {current:await getIntent(rt.reader,i.id),observation}
+}
+
+async function boundCard(rt: CustomizationRuntime, command: Command) {
+  if (command.actor.type !== 'card' || !command.cardToken) notFound()
+  const card = await getCard(rt.reader,command.cardToken!,true)
+  const id = command.id!
+  const real = id.startsWith('probe_')
+    ? (await rt.reader.query('SELECT id FROM d4u_custom_payment_intent WHERE payment_card_id=$1 AND deleted_at IS NULL',
+      [card.id])).rows.find(row => probeId(row.id) === id)?.id ?? notFound()
+    : id
+  const i = await getIntent(rt.reader,real)
+  if (i.payment_card_id !== card.id) notFound()
+  return i
+}
+
+export async function dispatchWallet(rt: CustomizationRuntime, command: Command) {
+  const i = await boundCard(rt,command)
+  if (i.payment_provider !== 'ocean_applepay' || !embeddedOcean(i) ||
+      !i.return_token_hash || command.body.return_ref !== verifiedReturnRef(rt,i)) notFound()
+  await checkoutIntent(rt,i)
+  return rt.transaction(async tx => {
+    await getCard(tx,i.payment_card_id!,false,true)
+    const current = await getIntent(tx,i.id,true)
+    if (current.status !== 'pending_gateway' || !recovery(current).prepared || paid(current) ||
+        current.failure_code === 'TARGET_NOT_PAYABLE' || new Date(current.expires_at).getTime() <= Date.now())
+      conflict('Wallet session is closed')
+    await prepareAllocation(rt,tx,current)
+    if (!await noFunds(tx,current) || recovery(current).webhook_seen || recovery(current).manual_review)
+      conflict('Wallet session needs verification')
+    await saveRecovery(tx,current,{prepared:false,dispatched:true})
+    return { signValue:current.gateway_session_json!.checkout.fields.signValue }
+  })
+}
+
+async function cardResult(rt: CustomizationRuntime,i: PaymentIntent) {
+  const card = await getCard(rt.reader,i.payment_card_id!)
+  const safe = closed(i) && card.status === 'open' && !card.receipt_json && !card.provider_payment_id && !card.paid_at &&
+    (!card.expires_at || new Date(card.expires_at).getTime() > Date.now()) &&
+    !await pendingIntent(rt.reader,card.id,i.selected_order_ids_json,i.id)
+  const details = {...recoveryView(i,safe),
+    ...(!isOcean(i.payment_provider) && {probe_id:probeId(i.id)})}
+  if (i.status === 'settled') return { ...details,status:'settled' as const,receipt:await requirePaidReceipt(rt.reader,card) }
+  if (i.status === 'unallocated_needs_refund') return {...details,status:'unallocated_needs_refund' as const}
+  return {...details,status:safe ? 'cancelled' as const : 'pending' as const}
+}
+
+async function checkPayment(rt: CustomizationRuntime,i: PaymentIntent,cancel: boolean,approve = false) {
+  try {
+    if (i.status === 'captured_pending_allocation') await finishAllocation(rt,i)
+    else if (!closed(i) && !paid(i) && i.provider_session_id && !recovery(i).manual_review) {
+      if (recovery(i).prepared && cancel) {
+        // No signature has ever left the server. Revoke the preview under the dispatch lock.
+        await cancelReturnedIntent(rt,i,{classification:'confirmed_failed_or_closed'},true)
+      } else await inspectIntent(rt,i,cancel,approve && !cancel && !isOcean(i.payment_provider))
+    }
+  } catch (error) {
+    if (!(error instanceof CustomizationError) || !['PAYMENT_PENDING','SESSION_NOT_READY','PAYMENT_CONFLICT',
+        'UNALLOCATED_NEEDS_REFUND','PAYMENT_CANCELLED'].includes(error.code)) throw error
+  }
+  return cardResult(rt,await getIntent(rt.reader,i.id))
+}
+
+export async function checkCardIntent(rt: CustomizationRuntime, command: Command) {
+  let i = await boundCard(rt,command)
+  const {cancelled,sdk_event,elapsed_ms} = command.body
+  if (cancelled !== undefined && typeof cancelled !== 'boolean') invalid('Invalid cancellation request')
+  if (typeof sdk_event === 'string' && ['validation','error','completion','decline','wallet_closed','session_change'].includes(sdk_event)) {
+    // SDK telemetry can only tighten the replay fence. It never proves a failed debit.
+    if (embeddedOcean(i) && i.payment_provider === 'ocean_card' && !recovery(i).dispatched)
+      i = await rt.transaction(async tx => {
+        const current = await getIntent(tx,i.id,true)
+        return current.status === 'pending_gateway' && !recovery(current).dispatched
+          ? saveRecovery(tx,current,{dispatched:true}) : current
+      })
+    logRecovery(i,'card_payment_sdk',{sdk_event,elapsed_ms:Number.isSafeInteger(elapsed_ms) && elapsed_ms >= 0 && elapsed_ms <= 86400000 ? elapsed_ms : undefined})
+  }
+  return {...await checkPayment(rt,i,cancelled === true),intent_id:command.id!}
+}
+
+export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: Command) {
   if (typeof body.return_ref !== 'string' || !/^rt_[A-Za-z0-9_-]{43}$/.test(body.return_ref)) notFound()
   if (body.cancelled !== undefined && typeof body.cancelled !== 'boolean') invalid('Invalid cancellation request')
-  const cancelling = body.cancelled === true
   for (const value of [body.provider_token, body.payer_id]) {
     if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 200)) invalid('Invalid provider reference')
   }
@@ -522,43 +732,9 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
     [sha256(body.return_ref)])).rows[0] ?? notFound()
   if (row.target_type !== 'payment_card' || !row.payment_card_id)
     throw new CustomizationError(401, 'AUTH_REQUIRED', 'Sign in to confirm this order')
-  const settled = async () => ({ status: 'settled' as const,
-    receipt: await requirePaidReceipt(rt.reader,await getCard(rt.reader, row.payment_card_id!)) })
-  if (row.status === 'settled') return settled()
-  if (row.status === 'cancelled' || (!cancelling && row.status === 'expired')) return { status: 'cancelled' }
-  if (row.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
-  // Older return clients only unlock a fresh checkout on confirmed non-payment.
-  if (declined(row)) return { status: 'cancelled' }
-  if (row.status === 'failed') return { status: 'failed' }
-  if (row.status === 'created') return { status: 'pending' }
-  const paypal = !isOcean(row.payment_provider)
-  if (paypal && body.provider_token !== undefined && body.provider_token !== row.provider_session_id)
-    throw new CustomizationError(422, 'INVALID_PAYMENT_REFERENCE', 'Provider reference does not match')
-  try {
-    if (cancelling && await cancelReturnedIntent(rt, normalized(row))) return { status: 'cancelled' }
-    // Without PayPal's matching order token, observe only. A verified capture or
-    // a signed Ocean sale can still be allocated after a WebView switch.
-    await confirm(rt, normalized(row), !cancelling && (!paypal || body.provider_token === row.provider_session_id), true)
-    return settled()
-  } catch (error) {
-    if (!(error instanceof CustomizationError)) throw error
-    if (error.code === 'PAYMENT_CANCELLED') return { status: 'cancelled' }
-    if (error.code === 'UNALLOCATED_NEEDS_REFUND') return { status: 'unallocated_needs_refund' }
-    // Oceanpayment uses one browser return URL for both completed and declined checkouts.
-    if (embeddedOcean(row) && error.code === 'PAYMENT_FAILED') return { status: 'cancelled' }
-    if (!paypal && !cancelling && error.code === 'PAYMENT_FAILED' && await cancelReturnedIntent(rt, normalized(row), false))
-      return { status: 'cancelled' }
-    if (['PAYMENT_FAILED','CAPTURE_REFUNDED'].includes(error.code)) return { status: 'failed' }
-    if (!['PAYMENT_PENDING','SESSION_NOT_READY','PAYMENT_CONFLICT'].includes(error.code)) throw error
-    const current = await getIntent(rt.reader, row.id)
-    if (current.status === 'settled') return settled()
-    if (current.status === 'cancelled') return { status: 'cancelled' }
-    if (current.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
-    if (cancelling) return { status: 'pending' }
-    const card = await getCard(rt.reader, row.payment_card_id)
-    if (card.status !== 'open' || new Date(current.expires_at).getTime() <= Date.now()) return { status: 'cancelled' }
-    return { status: 'pending' }
-  }
+  if (!isOcean(row.payment_provider) && body.provider_token !== undefined && body.provider_token !== row.provider_session_id)
+    throw new CustomizationError(422,'INVALID_PAYMENT_REFERENCE','Provider reference does not match')
+  return checkPayment(rt,normalized(row),body.cancelled === true,!!body.provider_token)
 }
 
 export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'paypal' | 'ocean', no: string, notification: GatewayNotification) {
@@ -571,7 +747,18 @@ export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'payp
     const known = await rt.reader.query('SELECT id FROM d4u_custom_payment_intent WHERE source_intent_no=$1 AND provider_payment_id=$2', [no, reference])
     if (known.rows.length) row.provider_payment_id = reference
   }
-  const capture = await observeCapture(rt, normalized(row), { notification })
+  let capture
+  try {
+    capture = await observeCapture(rt, normalized(row), { notification })
+  } catch (error) {
+    // Only verified, order-bound pending notices may fence cancellation.
+    if (error instanceof CustomizationError && error.code === 'PAYMENT_PENDING' && row.payment_card_id)
+      await rt.transaction(async tx => {
+        const current = await getIntent(tx,row.id,true)
+        if (!paid(current) && !closed(current)) await saveRecovery(tx,current,{webhook_seen:true,authorized:true,classification:'in_flight_or_authorized'})
+      })
+    throw error
+  }
   if (capture) await finishAllocation(rt, await rememberCapture(rt, row.id, capture))
 }
 
@@ -593,11 +780,13 @@ export async function confirmReferencedIntent(rt: CustomizationRuntime, target: 
   return confirm(rt, normalized(row))
 }
 
-async function expireUnpaid(rt: CustomizationRuntime, i: PaymentIntent) {
+async function expireUnpublishedPayPal(rt: CustomizationRuntime, i: PaymentIntent) {
   // Fence a newer session write, an active Capture POST, or a callback that landed during lookup.
   await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET status='expired',version=version+1,updated_at=now()
-    WHERE id=$1 AND version=$2 AND status IN ('created','failed','pending_gateway') AND expires_at <= now()
-    AND (capture_lease_until IS NULL OR capture_lease_until <= now())`, [i.id, i.version]))
+    WHERE id=$1 AND version=$2 AND status IN ('created','failed') AND expires_at <= now()
+    AND provider_session_id IS NULL AND provider_payment_id IS NULL AND capture_lease_until IS NULL
+    AND verified_capture_json IS NULL AND settlement_receipt_json IS NULL AND captured_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE session_id=$3)`, [i.id, i.version,i.intent_no]))
 }
 
 async function reconcileIntent(rt: CustomizationRuntime, i: PaymentIntent) {
@@ -605,34 +794,54 @@ async function reconcileIntent(rt: CustomizationRuntime, i: PaymentIntent) {
   if (!i.provider_session_id && !isOcean(i.payment_provider)) {
     // No client receives a PayPal session before its local commit. Rebuild the original
     // order with its stable key while retained; never create a replacement after that window.
-    if (Date.now() - new Date(i.created_at).getTime() >= 6 * 3600000) return expireUnpaid(rt, i)
+    if (Date.now() - new Date(i.created_at).getTime() >= 6 * 3600000) return expireUnpublishedPayPal(rt, i)
     i = await saveSession(rt, i.id, await gateway.createSession(sessionIntent(rt, i), {}))
     if (i.status !== 'pending_gateway') return
   }
-  const capture = await observeCapture(rt, i)
-  if (capture) await finishAllocation(rt, await rememberCapture(rt, i.id, capture))
-  else if (new Date(i.expires_at).getTime() <= Date.now()) await expireUnpaid(rt, i)
+  if (recovery(i).prepared) {
+    if (new Date(i.expires_at).getTime() <= Date.now())
+      await cancelReturnedIntent(rt,i,{classification:'confirmed_failed_or_closed'},false)
+    return
+  }
+  await inspectIntent(rt,i,false)
+}
+
+async function scheduleRecovery(rt: CustomizationRuntime, previous: PaymentIntent, failed: boolean) {
+  const manual = await rt.transaction(async tx => {
+    const i = await getIntent(tx,previous.id,true)
+    const r = recovery(i)
+    if (closed(i) || r.manual_review || (i.status === 'expired' && !i.provider_session_id) || !['created','pending_gateway','failed','captured_pending_allocation','expired'].includes(i.status)
+      || (r.rounds ?? 0) !== (recovery(previous).rounds ?? 0)) return
+    const rounds = (r.rounds ?? 0)+1
+    const overdue = Date.now()-new Date(i.expires_at).getTime()
+    const classification = paid(i) ? 'captured' : failed ? 'gateway_or_sig_error' : r.classification ?? 'incomplete_or_empty'
+    const manual_review = overdue >= 24*3600_000 || rounds >= 32
+    const next = Date.now()+Math.min(3600_000,120_000 * 2**(rounds-1))
+    const next_recovery_at = new Date(overdue < 0 ? Math.min(next,new Date(i.expires_at).getTime()) : next).toISOString()
+    await saveRecovery(tx,i,{rounds,classification,next_recovery_at,manual_review})
+    return {round:rounds,classification,manual_review}
+  })
+  if (manual) logRecovery(previous,manual.manual_review ? 'card_payment_manual_review' : 'card_payment_retry',
+    {round:manual.round,classification:manual.classification})
 }
 
 export async function recoverCapturedIntents(rt: CustomizationRuntime) {
-  const due = await rt.reader.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent WHERE deleted_at IS NULL AND (
-    status='captured_pending_allocation' OR (status IN ('created','pending_gateway','failed')
-    AND failure_code IS DISTINCT FROM 'PAYMENT_FAILED'
-    AND (updated_at < now()-interval '2 minutes' OR expires_at <= now())))
+  const due = await rt.reader.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent WHERE deleted_at IS NULL
+    AND gateway_session_json#>>'{recovery,manual_review}' IS DISTINCT FROM 'true'
+    AND coalesce((gateway_session_json#>>'{recovery,next_recovery_at}')::timestamptz,'-infinity') <= now()
+    AND (status='captured_pending_allocation' OR (status IN ('created','pending_gateway','failed')
+      AND failure_code IS DISTINCT FROM 'PAYMENT_FAILED'
+      AND (updated_at < now()-interval '2 minutes' OR expires_at <= now()))
+      OR (status='expired' AND payment_card_id IS NOT NULL AND provider_session_id IS NOT NULL
+        AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))
     ORDER BY updated_at,id LIMIT 20`)
   for (const row of due.rows) {
     const i = normalized(row)
+    let failed = false
     try {
-      if (i.status === 'captured_pending_allocation') await finishAllocation(rt, i)
-      else await reconcileIntent(rt, i)
-    } catch (error) {
-      if (!(error instanceof CustomizationError && error.code === 'PAYMENT_PENDING')) {
-        await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET failure_code='RECOVERY_RETRY',
-          failure_reason='Payment reconciliation temporarily unavailable' WHERE id=$1 AND version=$2 AND failure_code IS DISTINCT FROM 'TARGET_NOT_PAYABLE'`, [i.id, i.version]))
-      }
-    }
-    // Move unresolved rows to the back of the queue even on an empty/indeterminate lookup.
-    await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET updated_at=now() WHERE id=$1 AND version=$2
-      AND status IN ('created','pending_gateway','failed','captured_pending_allocation')`, [i.id, i.version]))
+      if (i.status === 'captured_pending_allocation') await finishAllocation(rt,i)
+      else await reconcileIntent(rt,i)
+    } catch { failed = true }
+    await scheduleRecovery(rt,i,failed)
   }
 }

@@ -910,8 +910,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     // PayPal captured before the return, but its selected bill was cancelled.
     psp.paypalNotice(optional.session.order_id)
     const confirmLate=()=>request('/store/payment-cards/returns/confirm',200,undefined,{return_ref:optional.return_ref})
-    assert.deepEqual(await confirmLate(),{status:'unallocated_needs_refund'})
-    assert.deepEqual(await confirmLate(),{status:'unallocated_needs_refund'})
+    assert.equal((await confirmLate()).status,'unallocated_needs_refund')
+    assert.equal((await confirmLate()).status,'unallocated_needs_refund')
     await request(path+'/'+bill.id+'/cancel',409,'employee',{reason:'Paid'})
     const refund={amount_cents:500,idempotency_key:'partial',reason:'Discount'}
     const refundPath=path+'/'+bill.id+'/refund'
