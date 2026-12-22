@@ -561,6 +561,33 @@ function mockZernio(t: TestContext) {
   return calls
 }
 
+test('dispatcher supplies storefront source URLs for server and Store events without landing pages',async t=>{
+  const pg = await setup(t)
+  const calls = mockZernio(t)
+  const call = http(pg)
+  await registration(pg,'cus_registered')
+  await projectNativeOrder(pg,{id:'order',currency_code:'usd',customer_id:'cus_buyer',items:[],
+    payment_collections:[{payments:[{id:'paid',currency_code:'usd',captured_at:new Date().toISOString(),
+      captures:[{amount:12}],refunds:[]}]}]})
+  const paths = {contact:'/contact',lead:'/contact',add_to_cart:'/shop',begin_checkout:'/checkout',add_payment_info:'/checkout'}
+  for (const event_name of Object.keys(paths)) {
+    const body = {event_name,event_id:'web_'+event_name,source:'web',attribution:{anonymous_id:'visitor'},
+      metadata:event_name==='contact' ? {channel:'whatsapp',placement:'pdp'} : {}}
+    assert.equal((await call(storeEvent,{body})).data.queued,true)
+  }
+  const query = {graph:async()=>({data:[{email:'buyer@example.test'}]})}
+  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
+  const expected = new Map([['cust_reg_cus_registered','/account/login'],['std_pay_paid','/checkout']])
+  for (const [name,path] of Object.entries(paths)) expected.set('web_'+name,path)
+  assert.equal((await worker.dispatch()).processed,expected.size)
+  assert.equal(calls.length,expected.size)
+  for (const wire of calls) {
+    assert.equal(wire.actionSource,'web')
+    assert.equal(wire.sourceUrl,'https://store.test'+expected.get(wire.eventId))
+    assert.ok(expected.delete(wire.eventId))
+  }
+})
+
 test('invoice dispatch verifies the winning frozen payer, holds mismatches and retries outages without PII',async t=>{
   const {pg} = await trackedFixture(t)
   await nativeReadFixture(pg)
@@ -681,7 +708,10 @@ test('private payment submissions keep only a page UUID and request context, nev
   const worker = dispatcher({resolve:()=>({db:pg})} as any)
   assert.equal((await worker.dispatch()).processed,2)
   assert.equal(calls.length,2)
-  for (const wire of calls) assert.deepEqual(wire.user,{externalId:id,ipAddress:'192.0.2.17',userAgent:'Browser'})
+  for (const wire of calls) {
+    assert.equal(wire.sourceUrl,'https://store.test/tracking/meta-payment')
+    assert.deepEqual(wire.user,{externalId:id,ipAddress:'192.0.2.17',userAgent:'Browser'})
+  }
   const logs = (await pg.query('SELECT * FROM d4u_tracking_delivery_log')).rows
   assert.ok(!JSON.stringify(logs).includes(id))
 })

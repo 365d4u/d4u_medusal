@@ -70,13 +70,48 @@ test('profile routing omits destinations and uses the original click time for ap
     }]})
   }
 })
-test('unsafe landing pages and empty click IDs are omitted while user is always present',async ()=>{
-  for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/invoices/abc',
-    '/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token']) {
-    const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
-    await adapter.deliver({...event,attribution:{anonymous_id:'anon',last_touch:{landing_page}}})
-    expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
-    expect(calls[0].body.events[0].user).toEqual({externalId:'anon'})
+test('app events without a landing page still omit sourceUrl',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  await adapter.deliver({...event,event_name:'lead',source:'app',attribution:{}})
+  expect(calls[0].body.events[0].actionSource).toBe('app')
+  expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
+})
+test.each([
+  ['purchase','/checkout'],['custom_payment_received','/tracking/meta-payment'],
+  ['complete_registration','/account/login'],['contact','/contact'],['lead','/contact'],
+  ['add_payment_info','/checkout'],['begin_checkout','/checkout'],['add_to_cart','/shop'],
+  ['page_view','/shop'],['view_item','/shop'],['search','/shop'],['add_to_wishlist','/shop'],
+] as const)('%s without a landing page uses a fixed storefront URL',async (event_name,path)=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  const standard = event_name==='purchase'
+  const custom = event_name==='custom_payment_received'
+  const result = await adapter.deliver({...event,event_name,metadata:{},attribution:{},
+    source:standard || custom || event_name==='complete_registration' ? 'server' : 'web',
+    order_type:standard ? 'standard' : custom ? 'custom' : null,
+    payment_stage:standard ? 'standard_full' : custom ? 'custom_final' : null},identity)
+  expect(result.status).toBe('sent')
+  const expected = {actionSource:'web',sourceUrl:'https://store.test'+path}
+  expect(calls[0].body.events[0]).toMatchObject(expected)
+  expect(result.request.body).toMatchObject({events:[expected]})
+})
+test('production Contact falls back on the allowed origin for unsafe pages and omits empty click IDs',async ()=>{
+  const {adapter,calls} = setup({...testEnv,NODE_ENV:'production',ANALYTICS_ZERNIO_MODE:'production',
+    ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS:'store.test',ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/payit/1/private?token=x',
+    '/invoices/abc','/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token',
+    'https://localhost/path','https://backend.internal/path','https://store.test.evil.test/path']) {
+    await adapter.deliver({...event,event_name:'contact',source:'web',attribution:{anonymous_id:'anon',last_touch:{landing_page}}})
+    const wire = calls.at(-1)!.body.events[0]
+    expect(wire.sourceUrl).toBe('https://store.test/contact')
+    expect(wire.user).toEqual({externalId:'anon'})
+  }
+})
+test('a standard purchase keeps the clean public landing page in preference to checkout',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  for (const landing_page of ['/rings?token=private','https://store.test/rings#private']) {
+    await adapter.deliver({...event,event_name:'purchase',order_type:'standard',payment_stage:'standard_full',
+      metadata:{},attribution:{first_touch:{landing_page}}},identity)
+    expect(calls.at(-1)!.body.events[0].sourceUrl).toBe('https://store.test/rings')
   }
 })
 test('malformed destination configuration fails closed before sending',async ()=>{
@@ -165,6 +200,7 @@ test('Contact uses flat v2 platformData, server hints and hashed user previews',
     attribution:{last_touch}},person)
   const wire = calls[0].body.events[0]
   expect(wire.eventName).toBe('Contact')
+  expect(wire.sourceUrl).toBe('https://www.365d4u.com/contact')
   expect(wire.eventId).toBe(event.event_id)
   expect(wire.platformData).toEqual(metadata)
   expect(wire.user).toMatchObject({...person,ipAddress:'192.0.2.1',userAgent:'TestBrowser'})
@@ -221,11 +257,23 @@ test('invoice purchases require payer email and never inherit recipient identifi
   }
 })
 
+test('invoice and verified card purchases suppress even public recipient pages on the configured origin',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  for (const landing_page of [undefined,'/recipient','https://store.test/owner?token=private','/payit/1/private']) {
+    const attribution = {first_touch:{landing_page}}
+    await adapter.deliver({...event,event_name:'purchase',order_type:'invoice',payment_stage:'invoice_full',attribution},identity)
+    await adapter.deliver({...event,metadata:{payment_card_id:'card'},attribution},{...identity,verifiedCardPayer:true})
+  }
+  expect(calls).toHaveLength(8)
+  for (const {body} of calls) expect(body.events[0]).toMatchObject({
+    eventName:'Purchase',actionSource:'web',sourceUrl:'https://store.test/tracking/meta-payment'})
+})
+
 test('isolated AddPaymentInfo sends the page UUID only as externalId and hashes it in previews',async ()=>{
   const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
   const anonymous_id = '9ad87b1b-1978-44f6-a0d8-b58e8e944732'
   const result = await adapter.deliver({...event,event_name:'add_payment_info',source:'web',
-    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{anonymous_id},
+    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{anonymous_id,first_touch:{landing_page:'/owner'}},
     client:{client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}})
   const wire = calls[0].body.events[0]
   expect(wire.sourceUrl).toBe('https://store.test/tracking/meta-payment')
