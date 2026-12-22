@@ -1,4 +1,5 @@
 import type { Connection, Row } from '../modules/customization/store'
+import { installmentProvider } from '../modules/oceanpayment/installments'
 import { KLARNA_PROVIDER, klarnaApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
 import { mailEscape } from './mail-escape'
@@ -7,7 +8,7 @@ import { notificationKey, notificationTargets, saveInternalNotification } from '
 // A server-created marker survives replacement of the signed receipt. Never
 // infer prior approval from the latest decline, the return URL or an audit log.
 const candidates = `WITH candidates AS (
-  SELECT f.target_id, f.target_type, f.session_id, f.contact_json->>'email' AS payer,
+  SELECT f.target_id, f.target_type, f.session_id, f.contact_json, o.metadata,
     coalesce(o.display_id::text,k.payload->>'order_number') AS order_no,
     k.payload->>'payment_id' AS trade, k.payload->>'amount' AS amount,
     k.payload->>'currency' AS currency, k.created_at,
@@ -42,7 +43,7 @@ const candidates = `WITH candidates AS (
       OR (f.target_type='cart' AND k.payload->>'attempt_ref'=s.data#>>'{binding,attempt_ref}'))
     AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.payment_session_id=s.id
       AND p.captured_at IS NOT NULL AND p.deleted_at IS NULL)
-) SELECT * FROM candidates c WHERE c.channel IS NOT NULL`
+)`
 
 function params(environment: string, session?: string) {
   const cutoff=process.env.PAID_NOTIFICATIONS_START_AT
@@ -50,26 +51,42 @@ function params(environment: string, session?: string) {
   return [environment,cutoff,session??null]
 }
 
+function approvalEmail(row: Row) {
+  // Load template management only when needed, outside the provider initialization cycle.
+  const {paymentEmailDetails, paymentSuccessEmail}: typeof import('./payment-success-email') = require('./payment-success-email')
+  const details=paymentEmailDetails({
+    display_id:row.order_no, total:row.amount, email:row.payer, metadata:row.metadata,
+    shipping_address:row.shipping_address, billing_address:row.billing_address,
+  },installmentProvider(KLARNA_PROVIDER)!.woo)
+  return paymentSuccessEmail(details,row.currency,'klarna_approved')
+}
+
+function failureEmail(row: Row) {
+  const label=row.target_type==='cart'?'Checkout':'Order'
+  return {
+    subject:`${label} Pay Failed#${row.order_no}`,
+    html:`<h2>Klarna payment failed or was canceled after approval</h2><p>Pause fulfillment and check the latest payment status before requesting another payment.</p><p>${label} #${mailEscape(row.order_no)}<br>
+      ${mailEscape(row.amount)} ${mailEscape(row.currency)}<br>Klarna transaction ${mailEscape(row.trade)}<br>
+      ${mailEscape(row.payer??'')}</p>`,
+  }
+}
+
 export async function enqueueKlarnaNotices(db: Connection, session?: string) {
   if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
   const targets=notificationTargets()
   const {rows}=await db.query(candidates+`
+    SELECT target_id,target_type,session_id,order_no,channel,trade,amount,currency,contact_json->>'email' AS payer,
+      CASE WHEN channel='klarna_approved_email' THEN contact_json->'shipping_address' END AS shipping_address,
+      CASE WHEN channel='klarna_approved_email' THEN contact_json->'billing_address' END AS billing_address,
+      CASE WHEN channel='klarna_approved_email' THEN metadata END AS metadata
+    FROM candidates c WHERE channel IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM d4u_content_record n WHERE n.deleted_at IS NULL
       AND n.key='paid-notification:'||$1||':'||c.target_id||':'||c.channel||':'||c.session_id)
     ORDER BY c.created_at LIMIT 100`,params(targets.environment,session))
   for (const row of rows) {
-    const failed=row.channel==='klarna_failed_email'
-    const title=failed ? 'Klarna payment failed or was canceled after approval' : 'Klarna payment approved'
-    const detail=failed
-      ? 'Pause fulfillment and check the latest payment status before requesting another payment.'
-      : 'Order processing can begin. Capture is pending. Check the payment record before shipping.'
-    const label=row.target_type==='cart'?'Checkout':'Order'
-    const subject=`${label} Pay ${failed?'Failed':'Success'}#${row.order_no}`
-    const html=`<h2>${title}</h2><p>${detail}</p><p>${label} #${mailEscape(row.order_no)}<br>
-      ${mailEscape(row.amount)} ${mailEscape(row.currency)}<br>Klarna transaction ${mailEscape(row.trade)}<br>
-      ${mailEscape(row.payer??'')}</p>`
+    const email=row.channel==='klarna_failed_email' ? failureEmail(row) : await approvalEmail(row)
     await saveInternalNotification(db,targets,row.target_id,{channel:row.channel,order_no:row.order_no,
-      session_id:row.session_id,email_body:{subject,html}})
+      session_id:row.session_id,email_body:email})
   }
 }
 
@@ -80,7 +97,7 @@ export async function notifyKlarnaChange(db: Connection, session: string) {
 
 export async function klarnaNoticeCurrent(db: Connection, p: Row) {
   if (!p.session_id) return false
-  const {rows}=await db.query(candidates+' AND target_id=$4 AND order_no=$5 AND channel=$6',
+  const {rows}=await db.query(candidates+' SELECT 1 FROM candidates WHERE target_id=$4 AND order_no=$5 AND channel=$6',
     [...params(p.environment,p.session_id),p.order_id,p.order_no,p.channel])
   return rows.length===1
 }
