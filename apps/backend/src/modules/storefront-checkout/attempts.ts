@@ -1,4 +1,4 @@
-import { klarnaApproved, oceanFinality } from '../payment-shared/ocean-finality'
+import { installmentApproved, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnUrls } from '../payment-shared/security'
 import { closePendingInstallment, installmentProvider, planCredentials } from '../oceanpayment/installments'
@@ -38,7 +38,7 @@ async function sessionEvidence(db: Connection, row: Row) {
   return evidence
 }
 
-type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; unapproved?: boolean; safeToRetry?: boolean; klarnaApproved?: boolean}
+type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; unapproved?: boolean; safeToRetry?: boolean; installmentApproved?: boolean}
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
 const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
@@ -61,8 +61,8 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
   // Unlike PayPal's approval, this never initiates capture from the browser.
   if (session && !session.deleted_at && session.status==='pending' &&
       session.data?.binding?.attempt_ref===row.attempt_ref &&
-      klarnaApproved(session.id,row.provider_id,session.data.binding,session.ocean_receipt))
-    return {state:'verifying',klarnaApproved:true}
+      installmentApproved(session.id,row.provider_id,session.data.binding,session.ocean_receipt))
+    return {state:'verifying',installmentApproved:true}
   const expires = new Date(row.expires_at).getTime()
   const expired = row.state === 'expired' || expires <= Date.now()
   const uncertain: Observation = {state:row.state === 'expired' || expires + verificationGraceMs <= Date.now() ? 'expired' : 'verifying'}
@@ -91,7 +91,8 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
 function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: string): StorefrontCheckoutAttemptView {
   const {state,order} = result
   return {attempt_ref:row.attempt_ref,state,safe_to_retry:safeToRetry(result),
-    ...(result.klarnaApproved && state==='verifying' && {klarna_approved:true as const}),
+    ...(result.installmentApproved && state==='verifying' && (row.provider_id==='pp_oceanpayment-afterpay_oceanpayment'
+      ? {afterpay_approved:true as const} : {klarna_approved:true as const})),
     provider_id:row.provider_id,cart_id:row.cart_id,cart_revision:row.cart_revision,
     amount:row.amount_major,currency_code:row.currency_code,expires_at:new Date(row.expires_at).toISOString(),
     ...(order && {order}),...(state==='awaiting_provider' && row.action_ciphertext && {
@@ -129,7 +130,7 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
         delete result.order
       }
     } else if (current.state === 'captured_order_pending' && !result.order) result.state = current.state
-    else if (current.state === 'expired' && !result.klarnaApproved &&
+    else if (current.state === 'expired' && !result.installmentApproved &&
              !['captured_order_pending','completed','declined','cancelled'].includes(result.state)) result.state=current.state
     const {state,order} = result
     if (state==='completed' || state==='captured_order_pending') {

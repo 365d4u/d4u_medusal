@@ -1,6 +1,6 @@
 import { depositSql } from './deposit-bill'
 import { decimal } from '../adapters/order-center-invoices'
-import { klarnaApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
+import { installmentApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
 import { invoiceCaptureCTE } from './invoice-reporting'
 import { KLARNA_INVOICE_PROVIDER } from './invoice-payment-status'
@@ -135,13 +135,14 @@ function nativeSql(search: boolean) {
         (array_agg(a.data#>>'{binding,order_id}' ORDER BY a.created_at DESC) FILTER (WHERE a.provider_id='pp_paypal_paypal'))[1] AS paypal,
         (array_agg(r.payload->>'payment_id' ORDER BY a.created_at DESC))[1] AS tx,
         bool_or(${currentAttempt} AND a.data->>'mode'='installment' AND a.status NOT IN ('error','canceled')
-          AND ${klarnaApprovedSql('r.payload','a')} AND ${decimal("r.payload->>'order_amount'")}=pc.amount) AS approved,
+          AND ${installmentApprovedSql('r.payload','a')} AND ${decimal("r.payload->>'order_amount'")}=pc.amount) AS approved,
         bool_or((a.status='pending_authorization' AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))
           OR r.payload->>'status' IN ('pending','completed') OR
-          (a.provider_id='${KLARNA_INVOICE_PROVIDER}' AND a.id=i.payload->>'klarna_return_session_id'
+          (a.data->>'mode'='installment' AND a.id=coalesce(i.payload->>'installment_return_session_id',
+            CASE WHEN a.provider_id='${KLARNA_INVOICE_PROVIDER}' THEN i.payload->>'klarna_return_session_id' END)
             AND ${currentAttempt} AND a.status NOT IN ('error','canceled') AND r.payload IS NULL) OR
           (a.data->>'mode'='installment' AND r.payload IS NOT NULL
-            AND NOT (a.provider_id='${KLARNA_INVOICE_PROVIDER}' AND a.status='canceled' AND r.payload->>'payment_status'='-1')
+            AND NOT (a.status='canceled' AND r.payload->>'payment_status'='-1')
             AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))) AS held,
         (array_agg(a.status IN ('error','canceled') OR r.payload->>'status'='failed' OR ${oceanDeclinedSql('r.payload','a.id')}
           ORDER BY a.created_at DESC) FILTER (WHERE ${currentAttempt}))[1] AS failed,

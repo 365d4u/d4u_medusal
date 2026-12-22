@@ -50,14 +50,20 @@ export async function resendKlarnaSuccess(db:Connection, number:string, mode:'pr
   const message_id=digest(auditKey)
   if (mode==='preview') {
     const {rows:[prior]}=await db.query("SELECT payload->>'state' AS state FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",[auditKey])
-    return {order_no:number,state:prior?.state ?? 'eligible'}
+    return {order_no:number,state:prior?.state==='rejected' ? 'eligible' : prior?.state ?? 'eligible'}
   }
   if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') throw new Error('Internal notifications are disabled')
   // Reserve a unique attempt before SMTP. An ambiguous or interrupted send is
   // never retried automatically, even if the operator runs the command again.
   const audit={order_no:number,environment:targets.environment,message_id,original:success.message_id,state:'sending'}
-  const claim=await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
-    VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING RETURNING id`,
+  // A definite SMTP rejection means no acceptance. An explicit operator retry
+  // may reclaim only that state, with the same recipient, message and audit ID.
+  const claim=await db.query(`INSERT INTO d4u_content_record AS a(id,key,payload,created_at,updated_at)
+    VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE
+    SET payload=a.payload||excluded.payload,updated_at=now()
+    WHERE a.payload->>'state'='rejected' AND a.payload->>'message_id'=excluded.payload->>'message_id'
+      AND a.payload->>'original'=excluded.payload->>'original' AND a.payload->>'order_no'=excluded.payload->>'order_no'
+    RETURNING id`,
     ['correction_'+randomUUID(),auditKey,JSON.stringify(audit)])
   if (!claim.rows.length) throw new Error('Correction already claimed. Check the existing delivery record.')
   const update=(patch:object)=>db.query(`UPDATE d4u_content_record SET payload=payload||$2::jsonb,updated_at=now()
@@ -67,7 +73,9 @@ export async function resendKlarnaSuccess(db:Connection, number:string, mode:'pr
   try {
     receipt=await deliverNotification({...targets,channel:'email',message_id,email_body:{subject,html}})
   } catch (error) {
-    await update({state:'unconfirmed'})
+    if (error instanceof Error && error.message==='SMTP_RECIPIENT_REJECTED')
+      await update({state:'rejected',last_rejection_at:new Date().toISOString()})
+    else await update({state:'unconfirmed'})
     throw error
   }
   const saved=await update({state:'sent',sent_at:new Date().toISOString(),receipt})

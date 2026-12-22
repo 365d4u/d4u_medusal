@@ -50,7 +50,8 @@ iOS 26.1 的热销榜请求 `GET /wp-json/wc-analytics/reports/products?extended
 ## 新旧编号、状态和付款链接
 
 - 旧号查 `d4u_content_record` 的 `order:{id}`，新号查 Medusa `order.display_id`，不调用 setval、不修改已发出的编号。任一编号同时命中两套数据时返回 409 `woocommerce_order_id_conflict`；列表也会拒绝输出存在编号冲突的混合数据。
-- Native 收款达到订单总额后返回 `processing`，已完成的已付订单为 `completed`；全额退款为 `refunded`，部分退款仍保留已付状态并带退款条目；仅授权/部分收款为 `on-hold`，取消为 `cancelled`，其他为 `pending`。历史订单保留原 Woo 状态。付款尝试失败不自动等同于整个 Medusa 订单失败。
+- Medusa 的 Klarna 和 Afterpay 分期订单全额收款后返回 `paid`（已支付）。账单当前付款会话的服务端回执已验签、渠道及交易信息匹配且批准码为 `80000` 时，Woo 列表、详情和状态查询也显示 `paid`，不再提示付款。批准后失败或取消会撤销该显示。实际收款前不填写 `date_paid`，不生成入账凭据。已完成、取消和全额退款状态优先。
+- 其他 Native 订单收款达到订单总额后返回 `processing`，已完成的已付订单为 `completed`；全额退款为 `refunded`，部分退款仍保留已付状态并带退款条目；仅授权/部分收款为 `on-hold`，取消为 `cancelled`，其他为 `pending`。历史订单保留原 Woo 状态。付款尝试失败不自动等同于整个 Medusa 订单失败。
 - API 建单复用现有 createInvoice 和支付集合，不直接调用支付渠道。原接口 amount 的整数截断语义保留，例如 12.9 → 12；新系统已有上限保留：标题 200 字、note 2000 字、金额 USD 1,000,000。
 - 建单保留来源标记、`_respond/_crm` 和 customer note；API 操作人记作 `api:woocommerce-compat`，不伪装员工。不会额外发送邮件/Respond 消息。正常付款之后仍进入现有已付款通知流程，通知也支持 CRM 来源。
 - Item 186 起，原生人工账单的 `payment_url` 使用[统一收款链接](invoices.md)，格式为 `/pay/inv_<base36 编号>.<24 字符摘要>`。订单详情 `order_key` 保留 `wc_order_{32位摘要}` 兼容值。调用方应直接使用 `payment_url`，不要从 URL 提取或比对 `order_key`。旧 `wc_order_`、`mo_` 和 64 位 token 链接仍可通过编号接口验证。

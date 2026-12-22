@@ -4,10 +4,10 @@ import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
 import { drainMailOutbox, sendMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
-import { enqueueKlarnaNotices, klarnaApprovalNotified, klarnaNoticeCurrent } from './klarna-notifications'
+import { enqueueInstallmentNotices, installmentApprovalSuppression, installmentNoticeCurrent } from './klarna-notifications'
 import { chinaTime, notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 import { paymentEmailDetails, paymentSuccessEmail } from './payment-success-email'
-import { KLARNA_PROVIDER, oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { oceanPaidTimes } from '../modules/payment-shared/ocean-payment-time'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
@@ -129,7 +129,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
   const email = await paymentSuccessEmail(paymentEmailDetails(order, payload.method), order.currency_code, evidence ? orderStatus : null)
   await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
-    ...(payment.provider_id===KLARNA_PROVIDER && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
+    ...(installmentProvider(payment.provider_id) && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
   await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
     payload:{...payload,crm_payment_evidence:evidence,
       website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
@@ -146,7 +146,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
 export async function deliverNotification(envelope: any) {
   const targets=notificationTargets()
   if(envelope.environment!==targets.environment||envelope.email!==targets.email||envelope.queue!==targets.queue)throw new Error('Notification environment mismatch')
-  if(['email','on_hold_email','customer_email','klarna_approved_email','klarna_failed_email'].includes(envelope.channel)){
+  if(['email','on_hold_email','customer_email','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(envelope.channel)){
     const recipient=envelope.channel==='customer_email'?envelope.recipient:targets.email
     if(typeof recipient!=='string'||!validInvoiceEmail(recipient))throw new Error('Invalid payment email recipient')
     const nodemailer=require('nodemailer')
@@ -175,8 +175,8 @@ export async function drainPaidNotifications(scope:any) {
   const environment=notificationTargets().environment!
   return drainMailOutbox(db(),{prefix:'paid-notification',environment,logger:scope.resolve('logger'),
     deliver:deliverNotification,verify:async p=>{
-      if (p.channel==='klarna_approved_email'||p.channel==='klarna_failed_email')
-        return await klarnaNoticeCurrent(db(),p) ? null : 'KLARNA_STATUS_CHANGED'
+      if (['klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(p.channel))
+        return await installmentNoticeCurrent(db(),p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'
       if (p.self_serve_tranche_id) return verifySelfServe(db(),p)
       // This is the only legacy publisher. Recheck the live link even for a
       // pre-upgrade envelope with missing custom metadata.
@@ -185,7 +185,10 @@ export async function drainPaidNotifications(scope:any) {
       if (p.channel==='on_hold_email') return await holdStillActive(db(),p) ? null : 'HOLD_ENDED'
       if (p.channel!=='customer_email') {
         if (!p.payload?.transaction_id || p.payload.order_no!==row.display_id) throw new Quarantine('INVALID_PAID_PAYLOAD')
-        if (p.channel==='email' && await klarnaApprovalNotified(db(),p)) return 'KLARNA_APPROVAL_NOTIFIED'
+        if (p.channel==='email') {
+          const reason=await installmentApprovalSuppression(db(),p)
+          if (reason) return reason
+        }
         // Use the order center's verified kind even for queued v1.0 messages. Keep attribution separate.
         if (p.channel==='queue') p.payload=verifiedPaidEvent(p.payload,row)
         return null
@@ -229,7 +232,7 @@ export async function reconcilePaidNotifications(scope:any) {
   } finally {
     try {
       try { await reconcileSelfServe(db(),cutoff,scope.resolve('logger')) }
-      finally { await enqueueInvoiceHolds(db()); await enqueueKlarnaNotices(db()) }
+      finally { await enqueueInvoiceHolds(db()); await enqueueInstallmentNotices(db()) }
     }
     finally { await drainPaidNotifications(scope) }
   }

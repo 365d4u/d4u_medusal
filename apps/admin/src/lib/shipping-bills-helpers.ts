@@ -164,7 +164,7 @@ export function invoiceContactConflictMessage(err: unknown, locale: AdminLocale)
   if (err.status === 409) {
     switch (err.code) {
       case 'INVOICE_APPROVED':
-        return en ? 'Klarna approved this payment. Editing is locked.' : 'Klarna 已批准付款，账单暂时无法修改。'
+        return en ? 'The provider approved this payment. Editing is locked.' : '支付渠道已批准付款，账单暂时无法修改。'
       case 'INVOICE_ON_HOLD':
         return en ? 'Payment is pending. Please wait for confirmation before editing.' : '付款审核中，请等待确认后再修改账单。'
       case 'INVOICE_PAID':

@@ -137,16 +137,16 @@ test('standard checkout resolves active leaf ancestry and rejects deposits while
   await native.validate(current)
 })
 
-test('verified Klarna approval stops cart payment and a later failure reopens it without a capture',async t=>{
+for (const method of ['Klarna','Afterpay'] as const) test('verified '+method+' approval stops cart payment and a later failure reopens it without a capture',async t=>{
   const {pg,work}=await checkoutFixture()
   t.after(()=>pg.close())
   const secret='fixture',ref='chk_'+randomBytes(32).toString('base64url')
   const cart=saleCart()
   const caller={channels:['channel'],ip:'127.0.0.1',capability:randomBytes(32).toString('base64url')}
-  const provider='pp_oceanpayment-klarna_oceanpayment'
-  const binding={session_id:'payses_1',attempt_ref:ref,amount:'10.00',currency:'USD',trade_id:'12345',method:'Klarna'}
+  const provider=method==='Klarna'?'pp_oceanpayment-klarna_oceanpayment':'pp_oceanpayment-afterpay_oceanpayment'
+  const binding={session_id:'payses_1',attempt_ref:ref,amount:'10.00',currency:'USD',trade_id:'12345',method}
   const receipt={payment_status:'-1',payment_authType:'1',payment_details:'80000:Transaction Approved',
-    methods:'Klarna',payment_id:'12345',response_type:'1',notice_type:'transaction',
+    methods:method,payment_id:'12345',response_type:'1',notice_type:'transaction',
     order_number:binding.session_id,order_amount:binding.amount,order_currency:binding.currency}
   cart.payment_collection={id:'pc',payment_sessions:[{id:binding.session_id,provider_id:provider}]}
   await pg.query("INSERT INTO payment_session VALUES('payses_1','pc',$1,'pending',$2,null)",
@@ -160,7 +160,8 @@ test('verified Klarna approval stops cart payment and a later failure reopens it
   let calls=0
   const native:any={cart:async()=>cart,order:async()=>undefined,finish:async()=>{calls++}}
   const approved=await completeAttempt(work,native,ref,caller,secret)
-  assert.equal(approved.klarna_approved,true)
+  assert.equal(approved.klarna_approved,method==='Klarna'?true:undefined)
+  assert.equal(approved.afterpay_approved,method==='Afterpay'?true:undefined)
   assert.equal(approved.safe_to_retry,false)
   assert.equal(approved.action,undefined)
   assert.equal(approved.state,'verifying')
@@ -168,6 +169,7 @@ test('verified Klarna approval stops cart payment and a later failure reopens it
   await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE id='receipt'",[{...receipt,payment_status:'0'}])
   const failure=await readAttempt(work,native,ref,caller,secret)
   assert.equal(failure.klarna_approved,undefined)
+  assert.equal(failure.afterpay_approved,undefined)
   assert.equal(failure.safe_to_retry,true)
 })
 

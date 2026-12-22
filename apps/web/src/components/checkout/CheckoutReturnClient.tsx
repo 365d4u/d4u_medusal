@@ -232,13 +232,13 @@ export function CheckoutReturnClient() {
     )
   }
 
-  if (attempt?.klarna_approved) {
+  if (attempt?.klarna_approved || attempt?.afterpay_approved) {
     return (
       <PageContainer width="narrow">
-        <Card padding="lg" className="my-10 text-center space-y-4" data-testid="checkout-klarna-approved">
+        <Card padding="lg" className="my-10 text-center space-y-4" data-testid={attempt.afterpay_approved ? 'checkout-afterpay-approved' : 'checkout-klarna-approved'}>
           <CheckCircle2 className="mx-auto size-10 text-emerald-700" aria-hidden="true" />
           <h1 className="text-2xl font-bold">Payment Approved</h1>
-          <p>Klarna has approved your payment of {formatMajorDecimalCurrency(attempt.amount, attempt.currency_code)}.
+          <p>{attempt.afterpay_approved ? 'Afterpay' : 'Klarna'} has approved your payment of {formatMajorDecimalCurrency(attempt.amount, attempt.currency_code)}.
             No further payment is needed.</p>
           <p className="text-sm">Your order confirmation will be available once the payment is complete.</p>
           {errorMessage && <p role="status">We couldn’t refresh your payment status. Please check again shortly.</p>}

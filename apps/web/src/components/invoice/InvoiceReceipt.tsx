@@ -135,10 +135,11 @@ export function InvoiceOnHold({ invoice, refreshFailed, action }: {
   action: ReactNode
 }) {
   const approved = invoice.status === 'approved'
+  const method = installmentMethod(invoice.payment_choice.provider_id)
   const message = invoice.payment_reason === 'echeck'
     ? 'Your PayPal eCheck is still clearing.'
-    : installmentMethod(invoice.payment_choice.provider_id) === 'Klarna'
-      ? 'We are waiting for Klarna to confirm your payment.'
+    : method
+      ? `We are waiting for ${method} to confirm your payment.`
       : 'We are waiting for confirmation of your payment.'
   return (
     <InvoiceLinkNotice number={invoice.display_id} testId="invoice-payment-status" action={action} approved={approved}>
@@ -148,7 +149,7 @@ export function InvoiceOnHold({ invoice, refreshFailed, action }: {
       </div>
       {approved ? (
         <>
-          <p>Klarna has approved your payment. <strong>No further payment is needed.</strong></p>
+          <p>{method ?? 'Your payment provider'} has approved your payment. <strong>No further payment is needed.</strong></p>
           <p>Your receipt will be available here once the payment is complete.</p>
         </>
       ) : (

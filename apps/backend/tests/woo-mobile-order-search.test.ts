@@ -28,12 +28,14 @@ test('native and archived orders search only visible order data before paging, c
     await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id int,status text DEFAULT 'pending',is_draft_order boolean DEFAULT false,
       metadata jsonb DEFAULT '{}',version int DEFAULT 1,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,
       email text, billing_address_id text, shipping_address_id text);
+      ALTER TABLE "order" ADD COLUMN currency_code text DEFAULT 'usd';
+      CREATE TABLE payment_session(id text,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
       CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
       CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
       CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
       CREATE TABLE payment_collection(id text,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
       CREATE TABLE payment(id text,payment_collection_id text,captured_at timestamptz,deleted_at timestamptz,
-        canceled_at timestamptz,created_at timestamptz,data jsonb);
+        canceled_at timestamptz,created_at timestamptz,data jsonb,provider_id text);
       CREATE TABLE order_address(id text PRIMARY KEY,first_name text,last_name text,company text,phone text,deleted_at timestamptz,
         address_1 text,address_2 text,city text,province text,postal_code text,country_code text);
       CREATE TABLE order_item(order_id text,version int,item_id text,deleted_at timestamptz);

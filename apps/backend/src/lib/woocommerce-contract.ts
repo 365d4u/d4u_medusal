@@ -40,7 +40,7 @@ export function listOptions(q:any,zone='UTC'){
   const integer=(key:string,fallback:number,max:number)=>{const v=q[key]??fallback;if(!/^\d+$/.test(String(v))||Number(v)<1||!Number.isSafeInteger(Number(v))||Number(v)>max)throw wooError('rest_invalid_param',`Invalid ${key}.`);return Number(v)}
   const page=integer('page',1,10000000),per_page=integer('per_page',10,100)
   const status=String(q.status??'any'),order=String(q.order??'desc'),orderby=String(q.orderby??'date')
-  if(status!=='any'&&!wooStatuses.includes(status)||!['asc','desc'].includes(order)||!['date','id','modified'].includes(orderby))throw wooError('rest_invalid_param','Invalid status, order or orderby.')
+  if(status!=='any'&&status!=='paid'&&!wooStatuses.includes(status)||!['asc','desc'].includes(order)||!['date','id','modified'].includes(orderby))throw wooError('rest_invalid_param','Invalid status, order or orderby.')
   return {page,per_page,status,order,orderby,after:queryDate(q.after,zone),before:queryDate(q.before,zone)}
 }
 export function statusIds(value:any){
@@ -129,7 +129,7 @@ export function nativeOrder(order:any,summary:any,invoice:any,payments:any[],key
   } else if(meta.woo_compat)result.fee_lines=lines.map(({id,name,total,total_tax})=>({id,name,total,total_tax,tax_class:'',tax_status:'none',meta_data:[]}));else result.line_items=lines
   result.refunds=payments.flatMap(p=>(p.refunds||[]).map(r=>({id:r.id,reason:r.note||'',total:(-Math.abs(Number(r.amount))).toFixed(2)})))
   result.needs_payment=['pending','failed','on-hold'].includes(result.status)
-  result.needs_processing=result.status==='processing'
+  result.needs_processing=['paid','processing'].includes(result.status)
   if(invoice)result.payment_url=baseUrl.replace(/\/+$/,'')+invoiceSharePath(invoice)
   return result
 }

@@ -380,7 +380,7 @@ export function isInvoiceOpenPaymentError(err: unknown): boolean {
 
 export function isInvoiceTerminalError(err: unknown): boolean {
   return isInvoiceConflict(err) &&
-    /\b(?:already (?:been )?paid|(?:is|was|has been) (?:cancell?ed|refunded)|payment is awaiting confirmation|Klarna approved this payment)\b/i.test(err.message)
+    /\b(?:already (?:been )?paid|(?:is|was|has been) (?:cancell?ed|refunded)|payment is awaiting confirmation|(?:Klarna|The provider) approved this payment)\b/i.test(err.message)
 }
 
 export const SAVED_INVOICE_DETAILS_NOTICE =

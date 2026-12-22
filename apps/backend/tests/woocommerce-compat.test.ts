@@ -152,6 +152,8 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
   const pool:any={query:(s:string,p?:any[])=>db.query(s,p),connect:async()=>({query:(s:string,p?:any[])=>db.query(s,p),release(){}})}
   try{
     await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id integer,metadata jsonb DEFAULT '{}',created_at timestamptz,updated_at timestamptz,status text,version int DEFAULT 1,is_draft_order boolean DEFAULT false,deleted_at timestamptz);
+      ALTER TABLE "order" ADD COLUMN currency_code text DEFAULT 'usd';
+      CREATE TABLE payment_session(id text,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
       CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
       CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
       CREATE TABLE payment_collection(id text PRIMARY KEY,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
@@ -207,6 +209,24 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
       assert.equal((await repo.list(listOptions({status:'processing'}))).total,1)
       assert.equal((await repo.list(listOptions({after:'2026-09-01T00:00:00Z'}))).total,0)
       assert.equal((await repo.list(listOptions({before:'2026-09-02T00:00:00Z'}))).total,2)
+    })
+    await t.test('paid installment status agrees in lists, details, filters and batch lookup',async()=>{
+      for (const method of ['afterpay','klarna']) {
+        await db.query("UPDATE payment SET provider_id=$1",['pp_oceanpayment-'+method+'_oceanpayment'])
+        const page=await repo.list(listOptions({status:'paid'}))
+        assert.equal(page.total,1)
+        assert.equal(page.orders[0].status,'paid')
+        assert.equal(page.orders[0].needs_payment,false)
+        assert.equal(page.orders[0].date_paid_gmt,'2026-09-02T00:00:00')
+        assert.equal((await repo.detail('200000')).order.status,'paid')
+        assert.equal((await repo.status(['200000']))['200000'].status,'paid')
+        await db.exec(`UPDATE "order" SET status='completed' WHERE id='native'`)
+        assert.equal((await repo.detail('200000')).order.status,'completed')
+        await db.exec('UPDATE payment_collection SET refunded_amount=12')
+        assert.equal((await repo.detail('200000')).order.status,'refunded')
+        await db.exec(`UPDATE "order" SET status='pending' WHERE id='native'; UPDATE payment_collection SET refunded_amount=0`)
+      }
+      await db.exec("UPDATE payment SET provider_id='pp_paypal_paypal'")
     })
     await t.test('Status lookup preserves unknown IDs and source; partial refunds stay paid',async()=>{
       assert.deepEqual(await repo.status(['123','200000','999']),{'123':{status:'pending',source_type:'Respond',exists:true},'200000':{status:'processing',source_type:'CRM',exists:true},'999':{status:null,source_type:'',exists:false}})

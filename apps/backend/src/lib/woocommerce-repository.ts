@@ -1,3 +1,5 @@
+import { plans } from '../modules/oceanpayment/installments'
+import { installmentApprovedSql } from '../modules/payment-shared/ocean-finality'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
@@ -16,13 +18,35 @@ export const wooOrdersCTE=`WITH native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
  COALESCE((s.totals->>'current_order_total')::numeric,p.amount,0) AS amount,
  COALESCE(p.captured,0) AS captured,COALESCE(p.refunded,0) AS refunded,COALESCE(p.authorized,0) AS authorized,
- o.status::text AS native_status,p.paid_at
+ o.status::text AS native_status,p.paid_at,p.installment_captured,
+ -- Only the current, bound invoice approval may use the Woo paid display
+ -- before capture. paid_at and transaction evidence remain capture-only.
+ CASE WHEN o.metadata->>'is_invoice'='true' AND coalesce(p.captured,0)=0 AND coalesce(p.refunded,0)=0
+ THEN EXISTS (
+   SELECT 1 FROM d4u_content_record i
+   JOIN payment_session a ON a.payment_collection_id=i.payload->>'payment_collection_id' AND a.deleted_at IS NULL
+   JOIN d4u_content_record r ON r.key='ocean-receipt:'||a.id AND r.deleted_at IS NULL
+   JOIN order_payment_collection link ON link.order_id=o.id AND link.payment_collection_id=a.payment_collection_id
+     AND link.deleted_at IS NULL
+   WHERE i.key='invoice:'||o.display_id AND i.deleted_at IS NULL AND i.payload->>'order_id'=o.id
+     AND a.data->>'invoice_number'=o.display_id::text AND a.data->>'mode'='installment'
+     AND a.status NOT IN ('error','canceled')
+     AND coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
+     AND coalesce(i.payload->>'payment_provider',a.provider_id)=a.provider_id
+     AND lower(r.payload->>'order_currency')=lower(o.currency_code)
+     AND CASE WHEN ${installmentApprovedSql('r.payload','a')}
+       THEN (r.payload->>'order_amount')::numeric=coalesce((s.totals->>'current_order_total')::numeric,p.amount)
+         AND (r.payload->>'order_amount')::numeric=p.amount ELSE false END
+ ) ELSE false END AS installment_approved
  FROM "order" o
  LEFT JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
  LEFT JOIN LATERAL (
-   SELECT sum(c.amount) AS amount,sum(c.captured_amount) AS captured,sum(c.refunded_amount) AS refunded,sum(c.authorized_amount) AS authorized,max(pay.paid_at) AS paid_at
+   SELECT sum(c.amount) AS amount,sum(c.captured_amount) AS captured,sum(c.refunded_amount) AS refunded,sum(c.authorized_amount) AS authorized,max(pay.paid_at) AS paid_at,
+     bool_or(pay.installment_captured) AS installment_captured
    FROM order_payment_collection l JOIN payment_collection c ON c.id=l.payment_collection_id AND c.deleted_at IS NULL
-   LEFT JOIN LATERAL (SELECT max(captured_at) AS paid_at FROM payment WHERE payment_collection_id=c.id AND deleted_at IS NULL) pay ON true
+   LEFT JOIN LATERAL (SELECT max(captured_at) AS paid_at,
+     bool_or(provider_id IN (${plans.map(p=>`'${p.id}'`).join(',')})) AS installment_captured
+     FROM payment WHERE payment_collection_id=c.id AND deleted_at IS NULL AND captured_at IS NOT NULL) pay ON true
    WHERE l.order_id=o.id AND l.deleted_at IS NULL
  ) p ON true
  WHERE o.deleted_at IS NULL AND NOT o.is_draft_order
@@ -32,7 +56,9 @@ export const wooOrdersCTE=`WITH native AS (
  CASE WHEN amount>0 AND captured>=amount THEN paid_at ELSE NULL END AS paid_at,
  CASE WHEN captured>0 AND refunded>=captured THEN 'refunded'
       WHEN native_status='canceled' THEN 'cancelled'
-      WHEN amount>0 AND captured>=amount THEN CASE WHEN native_status='completed' THEN 'completed' ELSE 'processing' END
+      WHEN amount>0 AND captured>=amount THEN CASE WHEN native_status='completed' THEN 'completed'
+           WHEN installment_captured THEN 'paid' ELSE 'processing' END
+      WHEN installment_approved THEN 'paid'
       WHEN authorized>0 OR captured>0 THEN 'on-hold' ELSE 'pending' END AS status,NULL::jsonb AS payload
  FROM native
  UNION ALL

@@ -150,6 +150,7 @@ export type CheckoutAction = { kind: 'paypal_redirect'; approval_url: string } |
 export interface StorefrontCheckoutAttemptView {
   safe_to_retry: boolean
   klarna_approved?: true
+  afterpay_approved?: true
   attempt_ref: string
   capability_token?: string
   state: CheckoutState
@@ -423,13 +424,20 @@ function parseAction(value: unknown): CheckoutAction {
 }
 export function parseStorefrontCheckoutAttemptView(value: unknown): StorefrontCheckoutAttemptView {
   const r = record(value,['attempt_ref','capability_token','state','provider_id','cart_id','cart_revision','amount','currency_code','expires_at',
-    'action','order','retry_after_seconds','failure_code','safe_to_retry'])
+    'action','order','retry_after_seconds','failure_code','safe_to_retry','klarna_approved','afterpay_approved'])
   const state = string(r.state,'state')
   if (!['initiating','awaiting_provider','verifying','completed','captured_order_pending','declined','cancelled','expired'].includes(state)) invalid('state')
   const result: StorefrontCheckoutAttemptView = {attempt_ref:string(r.attempt_ref,'attempt_ref'),state:state as CheckoutState,
     safe_to_retry:bool(r.safe_to_retry,'safe_to_retry'),
     provider_id:string(r.provider_id,'provider_id'),cart_id:string(r.cart_id,'cart_id'),cart_revision:string(r.cart_revision,'cart_revision'),
     amount:major(r.amount,'amount'),currency_code:string(r.currency_code,'currency_code',3),expires_at:timestamp(r.expires_at,'expires_at')}
+  for (const plan of ['klarna','afterpay'] as const) {
+    const flag = `${plan}_approved` as const
+    if (r[flag] === undefined) continue
+    if (r[flag] !== true || result.provider_id !== `pp_oceanpayment-${plan}_oceanpayment` ||
+        state !== 'verifying' || result.safe_to_retry || r.action !== undefined || r.order !== undefined) invalid(flag)
+    result[flag] = true
+  }
   if (r.capability_token !== undefined) result.capability_token = string(r.capability_token,'capability_token')
   if (r.failure_code !== undefined) result.failure_code = string(r.failure_code,'failure_code')
   if (r.retry_after_seconds !== undefined) result.retry_after_seconds = integer(r.retry_after_seconds,'retry_after_seconds',0,86400)

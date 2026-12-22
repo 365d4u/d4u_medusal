@@ -13,6 +13,11 @@ for (const provider_id of installmentIds) {
       attempt_ref:'chk_fixture',amount:'50.00',currency_code:'usd',safe_to_retry:false,expires_at:'2030-01-01T00:00:00Z'}
     for (const parse of [parseGateway,parseProxy]) {
       assert.deepEqual(parse(attempt).action,action)
+      const flag=method==='Afterpay'?'afterpay_approved':'klarna_approved'
+      const approved={...attempt,action:undefined,state:'verifying',[flag]:true}
+      assert.equal(parse(approved)[flag],true)
+      for (const patch of [{safe_to_retry:true},{provider_id:'pp_paypal_paypal'},{state:'declined'},{action},
+        {klarna_approved:true,afterpay_approved:true},{order:{}}]) assert.throws(()=>parse({...approved,...patch}))
       for (const invalid of [{sandbox:true},{method:'Credit Card'},{approval_url:'https://secure.oceanpayment.com.example.test/'},
         {approval_url:'https://shop.example.test@secure.oceanpayment.com/'},{approval_url:'http://secure.oceanpayment.com/'}])
         assert.throws(()=>parse({...attempt,action:{...action,...invalid}}))

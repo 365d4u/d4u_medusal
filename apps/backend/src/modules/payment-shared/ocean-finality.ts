@@ -10,9 +10,9 @@ export const KLARNA_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
 
 // Only evaluate server-verified receipts. Approval lets the buyer finish
 // checkout, but must never satisfy a capture, allocation or payout check.
-export function klarnaApproved(session: string, provider: string, binding?: Record<string,unknown>,
+export function installmentApproved(session: string, provider: string, binding?: Record<string,unknown>,
   receipt?: Record<string,unknown>) {
-  if (provider!==KLARNA_PROVIDER || binding?.method!=='Klarna' || !session || binding.session_id!==session ||
+  if (!binding || !plans.some(p=>p.id===provider && p.method===binding.method) || !session || binding.session_id!==session ||
       !receipt || !matchesPlanReceipt(binding,receipt) || receipt.order_number!==(binding.order_number??session) ||
       typeof binding.currency!=='string' || receipt.order_currency!==binding.currency ||
       !preauthTypes.includes(String(receipt.payment_authType)) || !['-1','1'].includes(String(receipt.payment_status)) ||
@@ -53,8 +53,8 @@ const installmentSql = (payload: string, session: string) => `EXISTS (
   SELECT 1 FROM payment_session bound_plan WHERE bound_plan.id=${session}
   AND ${boundInstallmentSql(payload,'bound_plan','bound_plan.id')})`
 
-export const klarnaApprovedSql = (payload: string, row: string) => `(
-  ${row}.provider_id='${KLARNA_PROVIDER}' AND ${boundInstallmentSql(payload,row,row+'.id')}
+export const installmentApprovedSql = (payload: string, row: string) => `(
+  ${boundInstallmentSql(payload,row,row+'.id')}
   AND ${payload}->>'payment_status' IN ('-1','1')
   AND split_part(${payload}->>'payment_details',':',1)='80000'
   AND ${payload}->>'order_currency'=${row}.data#>>'{binding,currency}'

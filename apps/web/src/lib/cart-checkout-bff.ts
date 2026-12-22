@@ -92,6 +92,7 @@ export interface StorefrontCheckoutAttemptView {
   state: CheckoutState
   safe_to_retry: boolean
   klarna_approved?: true
+  afterpay_approved?: true
   provider_id: string
   cart_id: string
   cart_revision: string
@@ -495,6 +496,7 @@ export function parseStorefrontCheckoutAttemptView(
     'state',
     'safe_to_retry',
     'klarna_approved',
+    'afterpay_approved',
     'provider_id',
     'cart_id',
     'cart_revision',
@@ -530,6 +532,13 @@ export function parseStorefrontCheckoutAttemptView(
       throw new StorefrontContractError('Invalid Klarna approval')
     }
     result.klarna_approved = true
+  }
+  if (r.afterpay_approved !== undefined) {
+    if (r.afterpay_approved !== true || r.provider_id !== 'pp_oceanpayment-afterpay_oceanpayment' ||
+        state !== 'verifying' || r.safe_to_retry || r.action !== undefined || r.order !== undefined) {
+      throw new StorefrontContractError('Invalid Afterpay approval')
+    }
+    result.afterpay_approved = true
   }
   if (r.capability_token !== undefined) {
     result.capability_token = parseNonEmptyString(

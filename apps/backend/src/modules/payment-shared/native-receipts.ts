@@ -1,13 +1,14 @@
 import type { Connection, Row } from '../customization/store'
 import { accountDatabase } from '../customer-account/database'
 import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
-import { notifyKlarnaChange } from '../../lib/klarna-notifications'
+import { plans } from '../oceanpayment/installments'
+import { notifyInstallmentChange } from '../../lib/klarna-notifications'
 import { businessEnvironment } from './environment'
 import { applyCheckoutReceipt } from '../storefront-checkout/receipts'
 import { database } from './security'
 import { minorUnits } from './money-amount'
 import { recordEvidence, type GatewayFamily } from './evidence'
-import { KLARNA_PROVIDER, klarnaApproved, klarnaApprovedSql, oceanCapturedSql, oceanDeclinedSql, oceanFinality } from './ocean-finality'
+import { installmentApproved, installmentApprovedSql, oceanCapturedSql, oceanDeclinedSql, oceanFinality } from './ocean-finality'
 
 type Binding = Record<string,string>
 
@@ -20,7 +21,7 @@ async function saveOcean(db: Connection, fields: Row, session: string) {
       OR (${oceanDeclinedSql('d4u_content_record.payload','$4')} AND EXCLUDED.payload->>'payment_status'='-1')
       OR (EXCLUDED.payload->>'payment_status'='-1' AND d4u_content_record.payload->>'payment_status'='-1'
         AND EXISTS (SELECT 1 FROM payment_session prior WHERE prior.id=$4
-          AND ${klarnaApprovedSql('d4u_content_record.payload','prior')}))
+          AND ${installmentApprovedSql('d4u_content_record.payload','prior')}))
       THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
     ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields),session])
@@ -33,18 +34,19 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
   await accountDatabase(database(url)).run(work=>work.transaction(async db=>{
     // An approval can predate this release. Only look at the same session
     // when a new, verified decline is about to replace its current receipt.
-    const previous = binding.method==='Klarna' && oceanFinality('notification',fields,binding)==='declined'
+    const plan = plans.find(p=>p.method===binding.method)
+    const previous = plan && oceanFinality('notification',fields,binding)==='declined'
       ? (await db.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL FOR UPDATE',
         ['ocean-receipt:'+binding.session_id])).rows[0]?.payload : undefined
     const saved = await saveOcean(db,fields,binding.session_id)
     // Persist the fact that this specific trade was approved before a later
     // failure replaces its receipt. Never create capture evidence here.
     const approval=previous??saved
-    if (binding.method==='Klarna' && String(approval.payment_status)==='-1' &&
-        klarnaApproved(binding.session_id,KLARNA_PROVIDER,binding,approval)) {
+    if (plan && String(approval.payment_status)==='-1' &&
+        installmentApproved(binding.session_id,plan.id,binding,approval)) {
       await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
         VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
-        ['klarna_approval_'+binding.session_id,'klarna-approval:'+binding.session_id,JSON.stringify({
+        [plan.method.toLowerCase()+'_approval_'+binding.session_id,plan.method.toLowerCase()+'-approval:'+binding.session_id,JSON.stringify({
           session_id:binding.session_id,payment_id:binding.trade_id,environment:businessEnvironment(),
           order_number:approval.order_number,amount:binding.amount,currency:binding.currency,attempt_ref:binding.attempt_ref,
         })])
@@ -52,7 +54,7 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
     if (binding.attempt_ref && oceanFinality('notification',saved,binding)==='declined')
       await applyCheckoutReceipt(db,binding.attempt_ref,binding.session_id,false)
   }))
-  if (binding.method==='Klarna') await notifyKlarnaChange(database(url),binding.session_id)
+  if (plans.some(p=>p.method===binding.method)) await notifyInstallmentChange(database(url),binding.session_id)
   if (!binding.attempt_ref && binding.trade_id && String(fields.payment_status)==='-1')
     await notifyInvoiceHold(database(url),binding.session_id)
   return false

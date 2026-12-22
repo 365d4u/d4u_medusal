@@ -119,6 +119,7 @@ type KlarnaReturn = {
   cart_id: string
   provider_id: 'pp_oceanpayment-klarna_oceanpayment'
   klarna_approved?: never
+  afterpay_approved?: never
 }
 
 function toAddressForm(addr?: StorefrontCartAddress | null): AddressFormState {
@@ -786,7 +787,7 @@ export function CheckoutPageClient() {
     } else if (attempt.state === 'captured_order_pending') {
       setPendingAttempt(attempt)
       router.replace('/checkout/return?ref=' + encodeURIComponent(attempt.attempt_ref))
-    } else if (attempt.safe_to_retry === true && !attempt.klarna_approved) {
+    } else if (attempt.safe_to_retry === true && !attempt.klarna_approved && !attempt.afterpay_approved) {
       setSelectedProvider(current => current === attempt.provider_id ? null : current)
       sentCardRef.current = null
       setPendingAttempt(null)
@@ -1742,9 +1743,9 @@ export function CheckoutPageClient() {
                 <Alert variant="info">Previous Klarna checkout cancelled. You can retry Klarna or choose another payment method.</Alert>
               ) : null}
               {pending && !returningKlarna && (
-                <Alert variant="info" title={pending.klarna_approved ? 'Payment Approved' : 'Pending ' + pendingName + ' payment'} className="break-words">
-                  <p className="mb-3">{pending.klarna_approved
-                    ? 'Klarna has approved your payment. No further payment is needed.'
+                <Alert variant="info" title={(pending.klarna_approved || pending.afterpay_approved) ? 'Payment Approved' : 'Pending ' + pendingName + ' payment'} className="break-words">
+                  <p className="mb-3">{(pending.klarna_approved || pending.afterpay_approved)
+                    ? `${pending.afterpay_approved ? 'Afterpay' : 'Klarna'} has approved your payment. No further payment is needed.`
                     : pending.state === 'unconfirmed'
                     ? 'We couldn’t confirm cancellation. Check payment status first. If you didn’t pay, cancel Klarna before retrying or choosing another payment method.'
                     : canChange

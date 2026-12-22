@@ -1,4 +1,5 @@
-import { KLARNA_PROVIDER, klarnaApproved, oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { installmentProvider } from '../modules/oceanpayment/installments'
+import { KLARNA_PROVIDER, installmentApproved, oceanFinality } from '../modules/payment-shared/ocean-finality'
 
 type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
@@ -8,6 +9,7 @@ type InvoiceSelection = {
   payment_provider?: string
   payment_version?: number
   klarna_return_session_id?: string
+  installment_return_session_id?: string
 }
 
 export const KLARNA_INVOICE_PROVIDER = KLARNA_PROVIDER
@@ -37,12 +39,13 @@ function latestInvoiceAttempt(record: InvoiceSelection, sessions: Attempt[]) {
 
 // The return can arrive before the first gateway notice. Only a real trade
 // for this invoice selection can be held, never a method selection alone.
-export function klarnaReturnSession(record: InvoiceSelection, sessions: Attempt[]) {
+export function installmentReturnSession(record: InvoiceSelection, sessions: Attempt[]) {
   const attempt = latestInvoiceAttempt(record, sessions)
-  if (attempt?.provider_id !== KLARNA_INVOICE_PROVIDER || attempt.data?.mode !== 'installment' ||
+  const plan=attempt && installmentProvider(attempt.provider_id)
+  if (!plan || attempt?.data?.mode !== 'installment' ||
       ['error', 'canceled'].includes(attempt.status)) return
   const binding = attempt.data.binding
-  if (binding?.method === 'Klarna' && binding.session_id === attempt.id && binding.trade_id) return attempt.id
+  if (binding?.method === plan.method && binding.session_id === attempt.id && binding.trade_id) return attempt.id
 }
 
 export function invoicePaymentState(record: InvoiceSelection, order: {
@@ -61,17 +64,18 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
     const receipt = receipts[invoiceAttemptKey(session)]
     return currentInvoiceSession(record,session) && session.data?.mode==='installment' &&
       !['canceled','error'].includes(session.status) && Number(session.data.binding?.amount)===Number(record.amount) &&
-      klarnaApproved(session.id,session.provider_id,session.data.binding,receipt)
+      installmentApproved(session.id,session.provider_id,session.data.binding,receipt)
   })) return {status:'approved'}
   // A verified card, wallet or installment receipt can arrive before Medusa
   // records the capture, including for a previous selection.
   if (sessions.some(session => {
     if (!session.provider_id.startsWith('pp_oceanpayment')) return false
     const receipt = receipts[invoiceAttemptKey(session)]
-    if (session.provider_id === KLARNA_INVOICE_PROVIDER) {
+    if (installmentProvider(session.provider_id)) {
       // A canceled payment session supersedes an old pending notice, never a success.
       if (session.status === 'canceled' && String(receipt?.payment_status) === '-1') return false
-      if (!receipt && session.id === record.klarna_return_session_id && currentInvoiceSession(record, session))
+      const returned=record.installment_return_session_id ?? (session.provider_id===KLARNA_INVOICE_PROVIDER ? record.klarna_return_session_id : undefined)
+      if (!receipt && session.id === returned && currentInvoiceSession(record, session))
         return !invoiceAttemptFailed(session, receipts)
     }
     return receipt && oceanFinality('notification',receipt,session.data?.binding)!=='declined'

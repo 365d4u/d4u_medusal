@@ -4,7 +4,7 @@ import { canPayInvoice, type InvoicePaymentState } from './invoice-payment-statu
 
 const reason: Partial<Record<InvoicePaymentState['status'], string>> = {
   paid: 'This invoice has already been paid.',
-  approved: 'Klarna approved this payment. This invoice cannot be changed.',
+  approved: 'The provider approved this payment. This invoice cannot be changed.',
   on_hold: 'Payment is awaiting confirmation. Wait for the payment outcome before changing this invoice.',
   refunded: 'This invoice has been refunded.',
   canceled: 'This invoice has been canceled.',
