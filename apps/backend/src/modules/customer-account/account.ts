@@ -20,6 +20,10 @@ import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-hist
 import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
+import { productsMode } from './flow-products-config'
+import { mirrorDetail, mirrorProducts, mirrorRows, shadowProducts } from './flow-products-read'
+import { claimFlowProducts } from './flow-products-write'
+import { scheduleFlowRefresh } from './flow-products-refresh'
 import { excludeLocalCustomOrders } from './studio-orders'
 import { accountEmail, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
 
@@ -115,16 +119,35 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return email
     })
   }
+  async function readMirror<T>(id: string, family: unknown, load: (work: AccountWork, email: string) => Promise<T>) {
+    const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
+    const result = await db.run(async work => {
+      if (typeof family !== 'string' || !await activeFamily(work, id, family)) throw revoked()
+      await claimFlowProducts(work, id, email)
+      const result = await load(work, email)
+      if (!await activeFamily(work, id, family)) throw revoked()
+      return result
+    })
+    scheduleFlowRefresh(db, id, email)
+    return result
+  }
   async function readStudio<T extends StudioOrder>(
-    id: string, family: unknown, load: (email: string) => Promise<T[]>
+    id: string, family: unknown, load: (email: string) => Promise<T[]>, shadow: boolean, key?: string
   ) {
     const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
     // Release the customer lock and DB connection before waiting for Flow.
+    const started = performance.now()
     const studio = await load(email)
-    return db.run(async work => {
+    const orders = await db.run(async work => {
       if (typeof family !== 'string' || !await activeFamily(work,id,family)) throw revoked()
       return excludeLocalCustomOrders(work, id, studio)
     })
+    if (shadow) shadowProducts(orders, started, () => db.run(async work => {
+      if (!key) return mirrorRows(work, id, email)
+      const order = await mirrorDetail(work, id, email, key)
+      return order ? [order] : []
+    }))
+    return orders
   }
   return {
     drainAuthMailOutbox: (batchSize = outboxBatchSize) => scheduleOutboxDrain(db,drain,batchSize),
@@ -304,13 +327,19 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return page
     },
     async studioOrders(id: string, family: unknown) {
-      return { orders: await readStudio(id, family, studioOrders) }
+      const mode = productsMode()
+      if (mode === 'mirror')
+        return readMirror(id, family, (work, email) => mirrorProducts(work, id, email, ['standard', 'custom']))
+      return { orders: await readStudio(id, family, studioOrders, mode === 'shadow') }
     },
     async studioOrder(id: string, family: unknown, orderNo: string) {
-      const [order] = await readStudio(id, family, async email => {
-        const detail = await studioOrderDetail(email, orderNo)
-        return detail ? [detail] : []
-      })
+      const mode = productsMode()
+      const order = mode === 'mirror'
+        ? await readMirror(id, family, (work, email) => mirrorDetail(work, id, email, orderNo))
+        : (await readStudio(id, family, async email => {
+          const detail = await studioOrderDetail(email, orderNo)
+          return detail ? [detail] : []
+        }, mode === 'shadow', orderNo))[0]
       if (!order) throw new AccountError(404, 'STUDIO_ORDER_NOT_FOUND')
       return { order }
     },

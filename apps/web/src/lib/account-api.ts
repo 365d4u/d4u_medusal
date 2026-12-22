@@ -1,8 +1,9 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
 import type { PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
+import { studioDetailKey, studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
-export type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
+export type { NativeProductOrder, StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 import {
   clearLegacyCustomerSessionStorage,
   describeStoreError,
@@ -1310,6 +1311,11 @@ export async function fetchStandardOrders(
 
 // --- BFF Custom Orders & Single-Order Payment Proxies ---
 
+function validStudioOrder(order: StudioOrder) {
+  return typeof order?.order_no === 'string' && studioOrderNumber.test(order.order_no) &&
+    (order.detail_key == null || (typeof order.detail_key === 'string' && studioDetailKey.test(order.detail_key)))
+}
+
 export async function fetchStudioOrder(
   orderNo: string,
   signal?: AbortSignal,
@@ -1320,7 +1326,10 @@ export async function fetchStudioOrder(
     `/account/api/studio-orders/detail?${qs}`,
     { signal, fetchImpl }
   )
-  if (result.order?.order_no !== orderNo) throw new Error('Invalid studio order response')
+  if (!validStudioOrder(result.order) ||
+      (result.order.detail_key !== orderNo && result.order.order_no !== orderNo)) {
+    throw new Error('Invalid studio order response')
+  }
   return result.order
 }
 
@@ -1392,12 +1401,23 @@ export async function fetchStudioOrdersPage(
 ): Promise<PreviewStudioOrdersResponse> {
   const result = await bffRequest<{
     orders: StudioOrder[]
+    native_orders?: PreviewStudioOrdersResponse['native_orders']
     count?: number
     empty_reason?: 'missing_customer_email'
   }>('/account/api/studio-orders', { signal, fetchImpl })
-  if (!Array.isArray(result.orders)) throw new Error('Invalid studio orders response')
+  if (!Array.isArray(result.orders) || !result.orders.every(validStudioOrder) ||
+      (result.native_orders !== undefined && (!Array.isArray(result.native_orders) ||
+        !result.native_orders.every(order => order && (order.order_kind === 'custom' || order.order_kind === 'standard') &&
+          typeof order.order_id === 'string' && typeof order.order_no === 'string' && typeof order.title === 'string' &&
+          typeof order.order_status === 'string' && typeof order.fulfillment_status === 'string' &&
+          typeof order.currency_code === 'string' && /^[a-z]{3}$/i.test(order.currency_code) &&
+          Number.isSafeInteger(order.minor_digits) && order.minor_digits >= 0 && order.minor_digits <= 6 &&
+          Number.isSafeInteger(order.net_minor) && order.net_minor > 0)))) {
+    throw new Error('Invalid studio orders response')
+  }
   return {
     orders: result.orders,
+    ...(result.native_orders && { native_orders: result.native_orders }),
     count: typeof result.count === 'number' ? result.count : result.orders.length,
     ...(result.empty_reason === 'missing_customer_email'
       ? { empty_reason: 'missing_customer_email' as const }

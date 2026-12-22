@@ -93,6 +93,7 @@ test('studio: conflicting owners, missing ownership and upstream failures never 
     await assert.rejects(read([row,{...row,'Customer ID':owner}]),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
   }
   for (const response of [new Response('failed',{status:502}),new Response('{'),Response.json({}),
+    Response.json({success:false,products:[]}), Response.json({success:'true',products:[row]}),
     new Response(' '.repeat(2*1024*1024+1))]) {
     await assert.rejects(flowStudioOrders(email,async()=>response),{code:'STUDIO_ORDERS_UNAVAILABLE'})
   }

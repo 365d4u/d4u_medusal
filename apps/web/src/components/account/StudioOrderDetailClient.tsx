@@ -171,6 +171,10 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
+    if (isPreview && !previewFetchImpl) {
+      setError('Preview is unavailable.')
+      return
+    }
     fetchStudioOrder(orderNo, signal, previewFetchImpl).then(data => {
       if (!signal.aborted) {
         setOrder(isPreview ? sanitizeStudioDetailForPreview(data) : data)

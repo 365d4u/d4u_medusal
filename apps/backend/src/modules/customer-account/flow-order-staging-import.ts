@@ -21,6 +21,10 @@ function identity(row: FlowProduct) {
 
 type Candidate = ReturnType<typeof projectFlowProduct> & ReturnType<typeof identity>
 
+export function isFlowTestProduct(row: FlowProduct) {
+  return row.product_no.startsWith('TEST_WEB_') && row.product_name?.startsWith('[Test]')
+}
+
 // Finish the whole-file identity pass before the first commit. Owners can be pages apart.
 async function prepare(input: AsyncIterable<FlowProduct> | Iterable<FlowProduct>) {
   const keys = new Set<string>()
@@ -38,7 +42,7 @@ async function prepare(input: AsyncIterable<FlowProduct> | Iterable<FlowProduct>
       throw new Error('Invalid snapshot or duplicate source key')
     }
     keys.add(row.product_no)
-    if (row.product_no.startsWith('TEST_WEB_') && row.product_name?.startsWith('[Test]')) {
+    if (isFlowTestProduct(row)) {
       excluded++
       continue
     }
@@ -96,13 +100,15 @@ function bind(row: Candidate, matches: Map<string,AccountMatch>) {
   }
 }
 
-const upsert = `INSERT INTO public.d4u_flow_order_staging AS existing
+export const newStagingId = () => 'FS_' + randomBytes(16).toString('hex').toUpperCase()
+export const insertStagingRows = `INSERT INTO public.d4u_flow_order_staging AS existing
   (id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,linked_customer_id,link_source,
    audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at)
   SELECT id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,linked_customer_id,link_source,
    audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at
   FROM jsonb_populate_recordset(NULL::public.d4u_flow_order_staging,$1::jsonb)
-  ON CONFLICT (source_key) DO UPDATE SET
+  `
+const upsert = insertStagingRows + `ON CONFLICT (source_key) DO UPDATE SET
     flow_cus_id=excluded.flow_cus_id,flow_email_normalized=excluded.flow_email_normalized,
     linked_customer_id=excluded.linked_customer_id,link_source=excluded.link_source,
     audit_bucket=excluded.audit_bucket,issue_flags=excluded.issue_flags,
@@ -115,7 +121,7 @@ const upsert = `INSERT INTO public.d4u_flow_order_staging AS existing
 
 // Use a single pinned client. A fresh random proposed id can only be returned by an insert.
 async function writeBatch(db: Connection, batch: ReturnType<typeof bind>[]) {
-  const records = batch.map(row => ({...row,id:'FS_' + randomBytes(16).toString('hex').toUpperCase()}))
+  const records = batch.map(row => ({...row,id:newStagingId()}))
   const proposed = new Set(records.map(r => r.id))
   await db.query('BEGIN')
   try {

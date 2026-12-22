@@ -1,3 +1,4 @@
+import { studioTimeout } from '../modules/customer-account/flow-products-config'
 import { AccountError } from '../modules/customer-account/errors'
 import { studioOrderNumber, studioStages, type StudioMedia, type StudioOrder, type StudioOrderDetail, type StudioStage } from '../shared/contracts/studio-order'
 
@@ -58,8 +59,9 @@ export function orderKey(value: string) {
 }
 
 function parseOrders(data: unknown) {
-  if (!data || typeof data !== 'object' || !('products' in data) || !Array.isArray(data.products)) throw unavailable()
-  const orders = new Map<string, Record<string, unknown>>()
+  if (!data || typeof data !== 'object' || ('success' in data && data.success !== true) ||
+      !('products' in data) || !Array.isArray(data.products)) throw unavailable()
+  const rows: { product: Record<string, unknown> & { ID: string }, key: string, customer: string }[] = []
   let owner: string | undefined
   for (const product of data.products) {
     if (!product || typeof product !== 'object' || typeof product.ID !== 'string') throw unavailable()
@@ -69,21 +71,24 @@ function parseOrders(data: unknown) {
     if (typeof id !== 'string' || !/^CUS\d+$/i.test(id.trim())) throw conflict()
     const customer = id.trim().toUpperCase()
     if (owner && owner !== customer) throw conflict()
+    if (product['Customer ID'] && product['CUSTOMER ID'] &&
+        String(product['CUSTOMER ID']).trim().toUpperCase() !== customer) throw conflict()
     owner = customer
     const key = orderKey(product.ID)
     if (!studioOrderNumber.test(key)) throw unavailable()
-    if (!orders.has(key)) orders.set(key, product)
+    rows.push({ product, key, customer })
   }
-  return orders
+  return rows
 }
 
-async function loadProducts(email: string, request: typeof fetch) {
+// Preserve every raw ID for staging. Only the legacy read API collapses display numbers.
+export async function loadFlowProducts(email: string, request: typeof fetch = fetch) {
   const url = new URL('https://flow.365d4u.cn/en_products')
   url.searchParams.set('email', email)
   try {
     const response = await request(url, {
       method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store',
-      redirect: 'error', signal: AbortSignal.timeout(5000),
+      redirect: 'error', signal: AbortSignal.timeout(studioTimeout()),
     })
     const reader = response.body?.getReader()
     if (!reader) throw unavailable()
@@ -105,6 +110,14 @@ async function loadProducts(email: string, request: typeof fetch) {
     if (error instanceof AccountError) throw error
     throw unavailable()
   }
+}
+
+async function loadProducts(email: string, request: typeof fetch) {
+  const orders = new Map<string, Record<string, unknown>>()
+  for (const { key, product } of await loadFlowProducts(email, request)) {
+    if (!orders.has(key)) orders.set(key, product)
+  }
+  return orders
 }
 
 export async function flowStudioOrders(email: string, request: typeof fetch = fetch) {

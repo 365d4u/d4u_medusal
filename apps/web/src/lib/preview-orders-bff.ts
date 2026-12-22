@@ -17,6 +17,7 @@ import {
   parseAuthoritativeRefreshExpiresAt,
   readBoundedText,
   readJsonObjectBody,
+  STUDIO_PRODUCTS_TIMEOUT_MS,
   UPSTREAM_FETCH_TIMEOUT_MS,
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
@@ -1541,7 +1542,7 @@ export async function handlePreviewResourceRead(
         runtime.timeoutMs ??
         (resourceResult.resourceKind === 'chat-history'
           ? CHAT_HISTORY_TIMEOUT_MS
-          : undefined),
+          : params.resource?.[0] === 'studio-orders' ? STUDIO_PRODUCTS_TIMEOUT_MS : undefined),
       maxResponseBytes: runtime.maxResponseBytes,
       clientSignal: request.signal,
     }

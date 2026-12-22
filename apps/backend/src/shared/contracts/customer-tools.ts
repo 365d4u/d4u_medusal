@@ -1,6 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import type { OrderKind } from './order-center'
-import type { StudioOrder, StudioOrderDetail } from './studio-order'
+import type { NativeProductOrder, StudioOrder, StudioOrderDetail } from './studio-order'
 
 export interface PreviewCustomerSummary {
   id: string
@@ -102,6 +102,7 @@ export interface PreviewChatHistoryResponse extends ChatHistoryPage {
 
 export interface PreviewStudioOrdersResponse {
   orders: StudioOrder[]
+  native_orders?: NativeProductOrder[]
   count: number
   empty_reason?: 'missing_customer_email'
 }

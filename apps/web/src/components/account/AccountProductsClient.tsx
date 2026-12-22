@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ArrowRight, ChevronRight, Package, ReceiptText, RefreshCw } from 'lucide-react'
-import { fetchStudioOrdersPage, type StudioOrder } from '@/lib/account-api'
+import { formatMinorMoney } from '@/lib/order-center-api'
+import { fetchStudioOrdersPage, type NativeProductOrder, type StudioOrder } from '@/lib/account-api'
 import { toSafePreviewMediaUrl } from '@/lib/preview-orders-path'
 import { StoreApiError } from '@/lib/store-api'
 import { Alert } from '@/components/ui/Alert'
@@ -16,12 +17,38 @@ import { useOrderReadContext } from './OrderReadContext'
 
 const PAGE_SIZE = 20
 
+function PaidOrderCard({ order }: { order: NativeProductOrder }) {
+  const paid = formatMinorMoney(order.net_minor, order.currency_code, order.minor_digits)
+  return (
+    <details
+      data-testid="paid-product-card"
+      className="min-w-0 rounded-xl border border-[#E5E2DC] bg-white p-4 md:p-5"
+    >
+      <summary className="cursor-pointer text-sm font-medium">
+        <span className="break-all tabular-nums">Order {order.order_no}</span>
+        <span className="mt-3 block break-words text-base font-semibold">{order.title}</span>
+        <span className="mt-1 block text-[#595959]">Paid {paid}</span>
+      </summary>
+      <dl className="mt-4 grid grid-cols-2 gap-2 border-t border-[#E5E2DC] pt-3 text-sm">
+        <dt>Order type</dt>
+        <dd>{order.order_kind === 'custom' ? 'Custom' : 'Standard'}</dd>
+        <dt>Status</dt>
+        <dd className="capitalize">{order.order_status}</dd>
+        <dt>Fulfillment</dt>
+        <dd className="capitalize">{order.fulfillment_status.replaceAll('_', ' ')}</dd>
+      </dl>
+    </details>
+  )
+}
+
 function StudioOrderList({
   orders,
+  nativeOrders,
   buildDetailHref,
   isPreview,
 }: {
   orders: StudioOrder[]
+  nativeOrders: NativeProductOrder[]
   buildDetailHref: (orderNo: string) => string
   isPreview: boolean
 }) {
@@ -35,12 +62,15 @@ function StudioOrderList({
             : 'grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5'
         }
       >
-        {orders.slice(0, visible).map((order) => (
+        {nativeOrders.slice(0, visible).map((order) => (
+          <PaidOrderCard key={order.order_id} order={order} />
+        ))}
+        {orders.slice(0, Math.max(0, visible - nativeOrders.length)).map((order) => (
           <Link
-            key={order.order_no}
-            href={buildDetailHref(order.order_no)}
+            key={order.detail_key ?? order.order_no}
+            href={buildDetailHref(order.detail_key ?? order.order_no)}
             prefetch={false}
-            data-testid={`studio-order-card-${order.order_no}`}
+            data-testid={`studio-order-card-${order.detail_key ?? order.order_no}`}
             data-studio-product-card="true"
             className={
               isPreview
@@ -104,7 +134,7 @@ function StudioOrderList({
           </Link>
         ))}
       </div>
-      {visible < orders.length && (
+      {visible < orders.length + nativeOrders.length && (
         <Button
           variant="secondary"
           size="sm"
@@ -122,6 +152,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
   const readCtx = useOrderReadContext()
   const isPreview = readCtx.readOnlyPreview
   const previewFetchImpl = readCtx.fetchImpl
+  const [nativeOrders, setNativeOrders] = useState<NativeProductOrder[]>([])
   const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
   const [emptyReason, setEmptyReason] = useState<'missing_customer_email' | null>(null)
   const [studioLoading, setStudioLoading] = useState(true)
@@ -135,6 +166,12 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
     setStudioError(null)
     setEmptyReason(null)
     setStudioOrders([])
+    setNativeOrders([])
+    if (isPreview && !previewFetchImpl) {
+      setStudioLoading(false)
+      setStudioError('Preview is unavailable.')
+      return
+    }
     fetchStudioOrdersPage(signal, previewFetchImpl)
       .then((page) => {
         if (signal.aborted) return
@@ -145,6 +182,9 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
             }))
           : page.orders
         setStudioOrders(sanitizedRows)
+        setNativeOrders((page.native_orders ?? []).filter(
+          order => !isPreview || readCtx.authorizedOrderKinds?.includes(order.order_kind)
+        ))
         setEmptyReason(
           page.empty_reason === 'missing_customer_email'
             ? 'missing_customer_email'
@@ -226,9 +266,10 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           <Alert variant="warning">{studioError}</Alert>
         ) : studioLoading ? (
           <p role="status">Loading products…</p>
-        ) : studioOrders.length ? (
+        ) : studioOrders.length || nativeOrders.length ? (
           <StudioOrderList
             orders={studioOrders}
+            nativeOrders={nativeOrders}
             buildDetailHref={buildDetailHref}
             isPreview
           />
@@ -320,9 +361,10 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           <Alert variant="warning">{studioError}</Alert>
         ) : studioLoading ? (
           <p role="status">Loading products…</p>
-        ) : studioOrders.length ? (
+        ) : studioOrders.length || nativeOrders.length ? (
           <StudioOrderList
             orders={studioOrders}
+            nativeOrders={nativeOrders}
             buildDetailHref={buildDetailHref}
             isPreview={false}
           />

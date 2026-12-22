@@ -1,7 +1,8 @@
 import type { Pool } from 'pg'
-import type { Connection } from '../customization/store'
+import type { Connection, Row } from '../customization/store'
 
 export interface AccountWork extends Connection {
+  prepared?<T extends Row>(name: string, text: string, values: unknown[]): Promise<{ rows: T[] }>
   lock(key: string): Promise<void>
   transaction<T>(run: (db: Connection) => Promise<T>): Promise<T>
 }
@@ -23,6 +24,7 @@ export function accountDatabase(pool: Pool): AccountDatabase {
       let discard = false
       const work: AccountWork = {
         query: client.query.bind(client),
+        prepared: (name, text, values) => client.query({ name, text, values }),
         async lock(value) {
           const key = 'd4u-account:' + value
           if (keys.has(key)) return

@@ -175,6 +175,7 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders|chat-history)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  { matcher: '/store/account/studio-orders/:orderNo', method: 'GET', middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   // Delegated refunds must retain the native route's RBAC policies.
   { matcher: /^\/admin\/payments\/[^/]+\/refund\/?$/i, method:'POST', middlewares: [
     authorize([{resource:'refund',operation:PolicyOperation.create},{resource:'order',operation:PolicyOperation.update}]),

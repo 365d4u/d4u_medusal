@@ -2,7 +2,7 @@ import { legacyNativeOrderSql } from '../lib/custom-native-order'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import type { OrderKind, OrderQuery } from '../shared/contracts'
 import { decimal, invoiceFields, invoiceLedger, summaryJoin } from './order-center-invoices'
-import { allocations, customLedger, nativeLedger } from './order-center-ledgers'
+import { allocations, customLedger, nativeLedger, nativeProductLedger } from './order-center-ledgers'
 
 export interface OrderAccess {
   customerId: string | null
@@ -62,7 +62,7 @@ export const customerOrderAttribution = `
 
 // The index uses the exact same draft, ownership, grant and search rules.
 // Address hashes, invoice totals and ledger joins belong only to visible rows.
-function identityScope(mode: 'all' | 'index' | 'page') {
+function identityScope(mode: 'all' | 'index' | 'page' | 'products') {
   const indexOnly = mode === 'index'
   return `
 WITH ${duplicateAnchors}, identities AS (
@@ -102,7 +102,7 @@ WITH ${duplicateAnchors}, identities AS (
       OR (i.payload->>'created_by'='api:woo-bill' AND o.metadata->>'woo_bill_number' IS NOT NULL))
   ${summaryJoin}`}
   WHERE ${publishedOrders}
-    AND ($2::text IS NULL OR o.customer_id=$2)
+    AND ${mode === 'products' ? 'o.customer_id=$2::text' : '($2::text IS NULL OR o.customer_id=$2)'}
     AND ($4::text IS NULL OR o.id=$4)
     AND ($5::text IS NULL OR lower(o.currency_code)=$5)
 ),
@@ -311,6 +311,9 @@ SELECT f.*,f.native_total*f.scale AS native_minor,
 FROM filtered f`
 
 const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+// A prepared Products query must keep an indexable customer equality even
+// with a generic plan. This read has no staff/all-customers variant.
+const productFacts = [identityScope('products'),nativeProductLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
 // One snapshot. The window precedes all payment and fulfillment calculations;
 // an empty window still returns the full authorized count. No monetary values
 // from the window are presented as totals for the entire collection.
@@ -351,6 +354,25 @@ export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: st
   const params = [...factParams(access,query,id),...(id === undefined ? [query.limit,query.offset] : [access.finance])]
   if (id && exceptIntent) return {sql:captureFacts+detail,params:[...params,exceptIntent]}
   return { sql: orderFacts + (id === undefined ? page : detail), params }
+}
+
+// Products needs the complete customer ledger, with no administrative fields,
+// invoices or pagination. "priced" is the same gate used by summary().amounts.
+export function paidProductOrdersQuery(customerId: string, kinds: OrderKind[]) {
+  const params = factParams({ customerId, finance: false,
+    kinds: kinds.filter(kind => kind === 'custom' || kind === 'standard') }, {})
+  return { params, sql: productFacts + `
+    SELECT f.id AS order_id, f.order_no, f.order_kind, f.order_status, f.fulfillment_status,
+      f.currency_code, f.minor_digits, f.net::bigint AS net_minor,
+      left(CASE WHEN f.order_kind='custom' THEN
+        (SELECT c.title FROM d4u_custom_order c WHERE c.id=f.custom_id AND c.deleted_at IS NULL)
+      ELSE
+        (SELECT l.title FROM order_item i JOIN order_line_item l ON l.id=i.item_id
+          WHERE i.order_id=f.id AND i.version=f.native_version AND i.deleted_at IS NULL
+            AND l.deleted_at IS NULL ORDER BY i.item_id LIMIT 1)
+      END,160) AS title
+    FROM filtered f WHERE f.priced AND f.net>0 AND f.order_kind IN ('standard','custom')
+    ORDER BY f.created_at DESC,f.id` }
 }
 
 // The account header is also a payment prompt. Keep its legacy DTO, but only

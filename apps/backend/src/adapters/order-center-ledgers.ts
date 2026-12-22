@@ -2,7 +2,8 @@ import { oceanPaidTimeSql } from '../modules/payment-shared/ocean-payment-time'
 
 // Read-only projections over Medusa links. The report and order center bind
 // business_env as $1 per request and supply the same scoped order keys.
-export const nativeLedger = `
+function nativeLedgerSql(includePaidAt: boolean) {
+  return `
 collections AS (
   SELECT b.id,b.currency_code,b.scale,pc.id AS collection_id,pc.amount,
     pc.updated_at,coalesce(pc.captured_amount,0)*b.scale AS captured,
@@ -19,7 +20,7 @@ collections AS (
 ),
 native_payments AS (
   SELECT c.id,c.collection_id,c.scale,c.currency_code,p.id AS allocation_id,p.payment_session_id,
-    p.updated_at,p.captured_at,${oceanPaidTimeSql} AS callback_at,p.data->>'capture_id' AS paypal_id,
+    p.updated_at,p.captured_at,${includePaidAt ? oceanPaidTimeSql : 'NULL::timestamptz'} AS callback_at,p.data->>'capture_id' AS paypal_id,
     coalesce(p.data->>'ocean_payment_id',r.payload->>'payment_id') AS ocean_id,
     lower(p.currency_code) IS DISTINCT FROM c.currency_code AS bad_currency
   FROM collections c JOIN payment p ON p.payment_collection_id=c.collection_id AND p.deleted_at IS NULL
@@ -140,6 +141,11 @@ native_evidence AS (
   LEFT JOIN evidence_targets t ON t.id=k.id AND t.target_type=e.target_type AND t.target_ref=e.target_ref
   GROUP BY k.id
 )`
+}
+export const nativeLedger = nativeLedgerSql(true)
+// Products does not expose receipt timestamps. Keep the same capture and
+// refund checks without requiring the optional invoice audit log.
+export const nativeProductLedger = nativeLedgerSql(false)
 
 function jsonArray(expression: string) {
   return `CASE WHEN jsonb_typeof(${expression})='array' THEN ${expression} ELSE '[]'::jsonb END`

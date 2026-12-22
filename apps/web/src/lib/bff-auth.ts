@@ -31,6 +31,7 @@ export const REFRESH_FAMILY_TTL_SECONDS = 30 * 24 * 60 * 60 // 2,592,000s (30 da
 export const MAX_IN_FLIGHT_REFRESHES = 1_024
 export const MAX_BFF_JSON_BODY_BYTES = 32 * 1024
 export const UPSTREAM_FETCH_TIMEOUT_MS = 8_000
+export const STUDIO_PRODUCTS_TIMEOUT_MS = 15_000
 export const SYNC_OTP_UPSTREAM_TIMEOUT_MS = 12_000
 // Login mail gets 15s after OTP issuance. Leave room for the database and response.
 export const LOGIN_OTP_UPSTREAM_TIMEOUT_MS = 20_000

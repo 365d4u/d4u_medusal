@@ -1,4 +1,4 @@
-import { jsonBffResponse, proxyAuthenticatedMedusa } from '@/lib/bff-auth'
+import { jsonBffResponse, proxyAuthenticatedMedusa, STUDIO_PRODUCTS_TIMEOUT_MS } from '@/lib/bff-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -8,6 +8,7 @@ export async function GET(request: Request): Promise<Response> {
   }
   return proxyAuthenticatedMedusa(request, {
     method: 'GET',
+    timeoutMs: STUDIO_PRODUCTS_TIMEOUT_MS,
     upstreamPath: '/store/account/orders/studio',
   })
 }

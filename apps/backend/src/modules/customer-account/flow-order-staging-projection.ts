@@ -61,7 +61,7 @@ function stage(status: string, phase: unknown): StudioStage | null {
   }
 }
 
-const galleryKinds = {
+export const galleryKinds = {
   sketch:'flat_design', cad:'3d_design', wax:'wax_mold', casting:'silver_mold',
   polish:'polish_mold', finished:'finished_image', additional:'extra_shot',
 } as const
@@ -129,6 +129,27 @@ function details(row: FlowProduct, status: string, flags: Set<string>) {
   }
   return { current_stage:stage(status,row.product_stage), stage_updates, galleries, payments,
     shipment:Object.values(shipment).some(Boolean) ? shipment : null }
+}
+
+// Apply the same nested allowlists when reading a stored detail. Only the
+// outer JSON keys are constrained by PostgreSQL. Payments are already cents.
+export function storedFlowDetail(input: Partial<StudioOrderDetail>) {
+  const galleries: Record<string, string[]> = {}
+  for (const group of Array.isArray(input.galleries) ? input.galleries : []) {
+    if (group && Object.prototype.hasOwnProperty.call(galleryKinds, group.kind) && Array.isArray(group.media)) {
+      galleries[galleryKinds[group.kind]] = group.media.map(item => item?.url)
+    }
+  }
+  const projected = details({ product_no: '', detail_json: {
+    galleries, stage_updates: input.stage_updates, shipment: input.shipment ?? undefined,
+  } }, '', new Set())
+  projected.current_stage = input.current_stage && studioStages.includes(input.current_stage) ? input.current_stage : null
+  for (const payment of Array.isArray(input.payments) ? input.payments : []) {
+    const paid_at = date(payment?.paid_at)
+    if (paid_at && Number.isSafeInteger(payment.amount_cents) && payment.amount_cents > 0)
+      projected.payments.push({ paid_at, amount_cents: payment.amount_cents })
+  }
+  return projected
 }
 
 export function projectFlowProduct(row: FlowProduct) {

@@ -1,6 +1,8 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 // Read-only orders placed with an advisor. Monetary values are USD cents.
 export interface StudioOrder {
+  /** Stable per-piece route key. Direct responses only have the display number. */
+  detail_key?: string
   order_no: string
   title: string
   status: string
@@ -9,6 +11,20 @@ export interface StudioOrder {
   paid_cents: number | null
 }
 
+/** Read-only paid orders in the original ledger currency. */
+export interface NativeProductOrder {
+  order_id: string
+  order_no: string
+  order_kind: 'standard' | 'custom'
+  title: string
+  order_status: string
+  fulfillment_status: string
+  currency_code: string
+  minor_digits: number
+  net_minor: number
+}
+
+export const studioDetailKey = /^FS_[A-F0-9]{32}$/
 export const studioOrderNumber = /^[A-Z0-9][A-Z0-9 _/-]{0,79}$/
 export const studioStages = ['sketch', 'cad', 'production', 'ready', 'shipping', 'delivered'] as const
 export type StudioStage = typeof studioStages[number]

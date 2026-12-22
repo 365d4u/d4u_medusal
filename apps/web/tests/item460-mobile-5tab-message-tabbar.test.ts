@@ -785,6 +785,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         if (u.pathname === '/account/api/studio-orders') {
           return route.fulfill({
             json: {
+              native_orders: !state.studioOrdersOverride?.length ? [] : [{
+                order_id: 'local-piece', order_no: 'CC-80', title: 'Paid pendant', order_kind: 'custom',
+                order_status: 'active', fulfillment_status: 'design', currency_code: 'usd', minor_digits: 2, net_minor: 4050,
+              }],
               orders: state.studioOrdersOverride ?? [
                 {
                   order_no: 'D4U-2026-0842',
@@ -1439,6 +1443,23 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       0
     )
 
+    const detailKeys = ['A', 'B'].map(letter => 'FS_' + letter.repeat(32))
+    state.studioOrdersOverride = detailKeys.map(detail_key => ({
+      order_no: 'CD1', detail_key, title: 'Studio ring', status: 'Completed', preview_url: null,
+      total_cents: null, paid_cents: null,
+    }))
+    await page.getByTestId('mobile-products-refresh-button').click()
+    for (const key of detailKeys) {
+      const card = page.getByTestId('studio-order-card-' + key)
+      assert.equal(await card.getAttribute('href'), '/account/custom-orders/studio/' + key)
+      assert.match(await card.innerText(), /CD1/)
+    }
+    const paidCard = page.getByTestId('paid-product-card')
+    await paidCard.locator('summary').click()
+    assert.match(await paidCard.innerText(), /40\.50/)
+    assert.equal(await paidCard.locator('a').count(), 0)
+    assert.equal(new URL(page.url()).pathname, '/account/products')
+
     // P1-4: Standard-orders-only customer (0 Studio orders) still has clear 1-tap access to /account/orders and /account/custom-orders
     state.studioOrdersOverride = []
     await page.getByTestId('mobile-products-refresh-button').click()
@@ -2049,6 +2070,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             json: {
               view_id: previewViewId,
               expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+              authorized_order_kinds: ['standard', 'custom'],
               allowed_studio_orders: true,
               allowed_chat_history: true,
               customer_summary: {
@@ -2065,6 +2087,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           return route.fulfill({
             status: 200,
             json: {
+              native_orders: [{
+                order_id: 'local-ring', order_no: '#88', title: 'Paid ring', order_kind: 'standard',
+                order_status: 'active', fulfillment_status: 'shipped', currency_code: 'jpy', minor_digits: 0, net_minor: 405,
+              }],
               orders: [
                 {
                   order_no: 'D4U-2026-0842',
@@ -2150,6 +2176,11 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       'Address Book',
       'Profile & Security',
     ])
+    const previewPaid = previewFrame.getByTestId('paid-product-card')
+    await previewPaid.locator('summary').click()
+    assert.match(await previewPaid.innerText(), /405(?!\.00)/)
+    assert.equal(await previewPaid.locator('a').count(), 0)
+    assert.deepEqual(previewState.realAccountRequests, [])
     assert.equal(previewState.previewStudioRequests, 1)
     await previewFrame.getByTestId('account-mobile-chrome').getByRole('link', { name: 'Chat History' }).click()
     await previewFrame.getByTestId('chat-transcript').getByText('Preview only').waitFor({ state: 'visible' })

@@ -345,7 +345,7 @@ export function PreviewOrdersViewClient({
     () =>
       session?.authorized_order_kinds && session.authorized_order_kinds.length > 0
         ? session.authorized_order_kinds
-        : ['standard', 'custom', 'invoice'],
+        : [],
     [session]
   )
   const canViewCustom = authorizedOrderKinds.includes('custom')
@@ -539,7 +539,7 @@ export function PreviewOrdersViewClient({
               )
             ) : effectiveView.kind === 'products' ? (
               allowedStudioOrders ? (
-                <AccountProductsClient ctx={previewShellContext} />
+                <AccountProductsClient key={viewId} ctx={previewShellContext} />
               ) : (
                 <div
                   data-testid="preview-products-not-authorized"
@@ -563,6 +563,7 @@ export function PreviewOrdersViewClient({
             ) : effectiveView.kind === 'studio-detail' ? (
               allowedStudioOrders ? (
                 <StudioOrderDetailClient
+                  key={effectiveView.orderNo}
                   orderNo={effectiveView.orderNo}
                   ctx={previewShellContext}
                 />

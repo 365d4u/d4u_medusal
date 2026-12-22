@@ -8,6 +8,10 @@ import { flowStudioOrderDetail, flowStudioOrders } from '../adapters/flow-studio
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { accountOrderQuery } from '../adapters/order-center-query'
 import { AccountError } from '../modules/customer-account/errors'
+import { accountDatabase } from '../modules/customer-account/database'
+import { productsMode } from '../modules/customer-account/flow-products-config'
+import { flowMailbox } from '../modules/customer-account/flow-customer-candidates'
+import { mirrorProducts, mirrorDetail, mirrorRows, shadowProducts } from '../modules/customer-account/flow-products-read'
 import { excludeLocalCustomOrders } from '../modules/customer-account/studio-orders'
 import { readOrderCenter } from '../modules/customization/order-center'
 import { listOrders, orderDetail } from '../modules/customization/queries'
@@ -223,13 +227,39 @@ async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_
   }
 }
 
-async function previewStudioOrders(req: MedusaRequest, customerId: string, mode: 'list' | 'detail'):
+async function mirrorMailbox(customerId: string) {
+  const { rows: [customer] } = await pool().query(
+    'SELECT email FROM public.customer WHERE id=$1 AND deleted_at IS NULL', [customerId])
+  if (!customer) throw new PreviewError(404, 'CUSTOMER_NOT_FOUND')
+  return flowMailbox(customer.email ?? '')
+}
+
+async function previewStudioOrders(req: MedusaRequest, customerId: string, mode: 'list' | 'detail',
+  kinds: StorefrontPreviewPermissions['authorized_order_kinds']):
   Promise<PreviewStudioOrdersResponse | PreviewStudioOrderDetailResponse> {
   const number = req.query.order_no
   const fields = Object.keys(req.query)
   if (mode === 'list' ? fields.length !== 0 :
       fields.length !== 1 || typeof number !== 'string' || !studioOrderNumber.test(number)) invalid()
 
+  const source = productsMode()
+  if (source === 'mirror') {
+    // Preview stays entirely on the read path. A shared mailbox cannot grant
+    // access to a different customer, even when reading by an old order number.
+    const email = await mirrorMailbox(customerId)
+    const page = typeof number === 'string'
+      ? null : await accountDatabase(pool()).run(db => mirrorProducts(db, customerId, email, kinds))
+    const order = typeof number === 'string'
+      ? await mirrorDetail(pool(), customerId, email, number) : null
+    const current = await readPreviewSession(req)
+    if (!current.allowed_studio_orders || kinds.some(kind => !current.authorized_order_kinds.includes(kind))) forbidden()
+    if (current.customerId !== customerId || await mirrorMailbox(customerId) !== email) expired()
+    if (page) return page
+    if (!order) throw new PreviewError(404, 'STUDIO_ORDER_NOT_FOUND')
+    return { order }
+  }
+
+  const started = performance.now()
   // Pool queries release their connections before either Flow request starts.
   const email = await previewMailbox(customerId, 'STUDIO_ORDER_OWNER_CONFLICT')
   if (!email) {
@@ -245,12 +275,17 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
     const detail = await flowStudioOrderDetail(email, number)
     await recheck()
     const [order] = await excludeLocalCustomOrders(pool(), customerId, detail ? [detail] : [])
+    if (source === 'shadow') shadowProducts(order ? [order] : [], started, async () => {
+      const row = await mirrorDetail(pool(), customerId, email, number)
+      return row ? [row] : []
+    })
     if (!order) throw new PreviewError(404, 'STUDIO_ORDER_NOT_FOUND')
     return { order }
   }
   const studio = await flowStudioOrders(email)
   await recheck()
   const orders = await excludeLocalCustomOrders(pool(), customerId, studio)
+  if (source === 'shadow') shadowProducts(orders, started, () => mirrorRows(pool(), customerId, email))
   return { orders, count: orders.length }
 }
 
@@ -308,7 +343,7 @@ export function previewOrders(resource: 'center' | 'custom' | 'studio', mode: 'l
       const { customerId, authorized_order_kinds: kinds, allowed_studio_orders } = await readPreviewSession(req)
       if (resource === 'studio') {
         if (!allowed_studio_orders) forbidden()
-        return res.json(await previewStudioOrders(req, customerId, mode))
+        return res.json(await previewStudioOrders(req, customerId, mode, kinds))
       }
       if (resource === 'custom' && !kinds.includes('custom')) forbidden()
       if (mode === 'detail' && Object.keys(req.query).length) invalid()

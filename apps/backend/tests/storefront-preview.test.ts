@@ -14,6 +14,7 @@ import { asValue } from '@medusajs/framework/awilix'
 import { configManager } from '@medusajs/framework/config'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { register } from '../instrumentation'
+import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { Migration20261214150000 } from '../src/modules/staff-iam/migrations/Migration20261214150000'
 import { Migration20261220180000 } from '../src/modules/staff-iam/migrations/Migration20261220180000'
 import { iamConfig } from '../src/modules/staff-iam/config'
@@ -123,7 +124,11 @@ test('storefront preview through the Medusa file router with verified human IAM 
     [sha256(sid),config.issuer,config.clientId,seal(config.key,'session:local','staff-1')])
   const db = database(process.env.DATABASE_URL!)
   t.mock.method(db,'query',pg.query.bind(pg))
-  t.mock.method(db,'connect',async () => ({query:pg.query.bind(pg),release(){}}))
+  t.mock.method(db,'connect',async () => ({
+    query: (sql: string | {text:string,values:unknown[]}, values?:unknown[]) =>
+      typeof sql === 'string' ? pg.query(sql,values) : pg.query(sql.text,sql.values),
+    release(){},
+  }))
   const scope = createMedusaContainer()
   const logs: string[] = []
   const log = (...args: unknown[]) => logs.push(String(args))
@@ -498,6 +503,44 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.deepEqual(await expect(path,503,auth),{code:'STUDIO_ORDERS_UNAVAILABLE'})
     }
     assert.ok(!logs.some(line => [secret,view.preview_token,'a@example.test'].some(value => line.includes(value))))
+  })
+
+  await t.test('mirror preview scopes native kinds, rechecks grants and never claims or refreshes',async t => {
+    const auth = headers(await exchange((await issue()).code))
+    const start = flow.mock.callCount()
+    await pg.exec('ALTER TABLE order_line_item ADD title text, ADD deleted_at timestamptz')
+    const migration = new Migration20261223010000(null!,null!)
+    await migration.up()
+    for (const sql of migration.getQueries()) await pg.query(String(sql))
+    const key = 'FS_'+'A'.repeat(32)
+    await pg.query(`INSERT INTO public.d4u_flow_order_staging
+      (id,source_key,flow_product_no,order_no,status,flow_email_normalized,flow_cus_id,link_source,linked_customer_id,audit_bucket)
+      VALUES ($1,'flow:new_products:AD1','AD1','AD1','Completed','a@example.test','CUS1','auto_email','cus_a','A1_LINKED'),
+        ('FS_'||repeat('B',32),'flow:new_products:AD2','AD2','AD2','','a@example.test','CUS1','unlinked',null,'B2_NOT_IN_MEDUSA'),
+        ('FS_'||repeat('C',32),'flow:new_products:AD3','AD3','AD3','','b@example.test','CUS2','auto_email','cus_b','A1_LINKED')`,[key])
+    const snapshot = async () => (await pg.query('SELECT id,link_source,linked_customer_id,updated_at FROM public.d4u_flow_order_staging ORDER BY id')).rows
+    const before = await snapshot()
+    process.env.FLOW_PRODUCTS_MODE = 'mirror'
+    process.env.FLOW_PRODUCTS_REFRESH_ENABLED = 'true'
+    t.after(async () => {
+      delete process.env.FLOW_PRODUCTS_MODE
+      delete process.env.FLOW_PRODUCTS_REFRESH_ENABLED
+      await restore()
+    })
+    const result = await expect(studio,200,auth)
+    assert.deepEqual(result.orders.map(row => row.detail_key),[key])
+    assert.deepEqual(result.native_orders.map(row => row.order_kind).sort(),['custom','standard'])
+    assert.doesNotMatch(JSON.stringify(result),/flow_cus_id|@|CUSTOMER_ID|PRIVATE|detail_json|issue_flags/)
+    assert.equal((await expect(studioDetail+key,200,auth)).order.order_no,'AD1')
+    assert.equal((await expect(studioDetail+'AD1',200,auth)).order.detail_key,key)
+    await expect(studioDetail+'FS_'+'C'.repeat(32),404,auth)
+    await permissions('customers','custom-orders')
+    assert.deepEqual((await expect(studio,200,auth)).native_orders.map(row=>row.order_kind),['custom'])
+    await permissions('customers','orders')
+    await expect(studio,403,auth)
+    await expect(studioDetail+key,403,auth)
+    assert.deepEqual(await snapshot(),before)
+    assert.equal(flow.mock.callCount(),start)
   })
 
   await t.test('Products recheck IAM and mailbox ownership after Flow returns',async t => {
