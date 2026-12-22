@@ -820,8 +820,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
     assert.doesNotMatch(standaloneCheckoutText, /Required in card/i)
 
-    // Blank form keeps Pay natively disabled until Contact & Delivery are filled
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    // Blank form keeps Pay clickable (Item 430) and gates submit with 0 POSTs until Contact & Delivery are filled
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
+    assert.equal(state.intentCalls.length, 0)
     await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
 
@@ -1294,10 +1297,12 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto('/pay/return?intent_id=pi_refund_unlock_1&target=card')
     await page.getByRole('heading', { name: 'Payment Already Refunded' }).waitFor()
 
-    // Click Return to Payment Card -> lock was cleared; open card stays gated until Contact/Delivery filled, then enables Pay!
+    // Click Return to Payment Card -> lock was cleared; open card keeps Pay clickable and gates submit until Contact/Delivery filled!
     await page.getByRole('link', { name: 'Return to Payment Card' }).click()
     await page.getByTestId('card-pay-button').waitFor()
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
@@ -1751,8 +1756,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       await page.getByTestId('card-summary-total').innerText(),
       /\$100\.00/
     )
-    // Upfront Contact/Delivery required on all 5 channels including $100 deposits
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    // Upfront Contact/Delivery required on all 5 channels including $100 deposits (clickable CTA gates submit with 0 POSTs)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
+    assert.equal(state.intentCalls.length, 0)
     await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
@@ -1843,7 +1851,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     assert.equal(await applePayRadio.isDisabled(), false)
     assert.doesNotMatch(await applePayLabel.innerText(), /Safari \/ Apple Device Only/i)
     await applePayRadio.click()
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
+    assert.equal(state.intentCalls.length, 0)
 
     // Fill upfront Contact & Delivery details (including city & ZIP)
     await fillValidCardContact(page)
@@ -1898,9 +1909,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(`/pay/${klarnaToken}`)
     await page.getByTestId('card-payment-method-klarna').click()
 
-    // Missing required Contact & Delivery details keeps Pay natively disabled (0 requests)
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
-    await page.getByTestId('card-review-required-fields').click()
+    // Missing required Contact & Delivery details keeps Pay clickable and gates submit (0 extra requests)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     assert.equal(state.intentCalls.length, 1)
 
     await fillValidCardContact(page)

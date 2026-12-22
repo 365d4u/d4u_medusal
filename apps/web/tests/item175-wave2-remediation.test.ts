@@ -18,6 +18,8 @@ import {
 } from '../src/lib/account-api.ts'
 import { createAccountSessionController } from '../src/lib/account-session-guard.ts'
 import * as cartApi from '../src/lib/cart-api.ts'
+import * as checkoutValidation from '../src/lib/checkout-validation.ts'
+import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import {
   describeProductDetailError,
@@ -164,6 +166,13 @@ function mountComponent(
     react: hooks,
     '@/content/pages/contact-config': contactConfig,
     '@/lib/installments': installments,
+    '@/lib/checkout-validation': checkoutValidation,
+    './useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+    './CheckoutValidationUI': {
+      CheckoutFieldErrorText: 'CheckoutFieldErrorText',
+      CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
+      CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
+    },
     './CheckoutLayout': { checkoutUI: {} },
     '@/lib/store-api': storeApi,
     '@/lib/format': format,

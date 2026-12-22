@@ -20,6 +20,8 @@ import {
   readBrowserAttribution,
 } from '../src/lib/attribution.ts'
 import * as cartApi from '../src/lib/cart-api.ts'
+import * as checkoutValidation from '../src/lib/checkout-validation.ts'
+import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
 import * as storeApi from '../src/lib/store-api.ts'
 import * as formatUtil from '../src/lib/format.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
@@ -1715,7 +1717,7 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
       province: 'NY',
       postal_code: '10022',
       country_code: 'US',
-      phone: '123',
+      phone: '2125550194',
     }
     const makeBag = (id: string) =>
       projectStorefrontCart({
@@ -1781,6 +1783,13 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
         '@/lib/installments': installments,
+        '@/lib/checkout-validation': checkoutValidation,
+        './useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+        './CheckoutValidationUI': {
+          CheckoutFieldErrorText: 'CheckoutFieldErrorText',
+          CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
+          CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
+        },
         './CheckoutLayout': { checkoutUI: {} },
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
@@ -2598,7 +2607,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
   })
 
   it('R3 P2-8: confirmed guest with cached cart_local and mount refreshCart() 503 defers telemetry and emits ONCE for cart_guest_refreshed upon recovery', async (t: TestContext) => {
-    const addr = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', country_code: 'US', phone: '123' }
+    const addr = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '2125550194' }
     const makeBag = (id: string) =>
       projectStorefrontCart({
         id,
@@ -2663,6 +2672,13 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
         '@/lib/installments': installments,
+        '@/lib/checkout-validation': checkoutValidation,
+        './useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+        './CheckoutValidationUI': {
+          CheckoutFieldErrorText: 'CheckoutFieldErrorText',
+          CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
+          CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
+        },
         './CheckoutLayout': { checkoutUI: {} },
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,

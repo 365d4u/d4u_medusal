@@ -26,8 +26,14 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './CheckoutLayout'
 import { CheckoutField, CheckoutAddress, CheckoutPerks, CheckoutReviews } from './CheckoutForm'
+import {
+  CheckoutFieldErrorText,
+  CheckoutMobileStickyBar,
+  CheckoutValidationSummaryBanner,
+} from './CheckoutValidationUI'
+import { useCheckoutValidation } from './useCheckoutValidation'
 import { useCart } from '@/components/cart/CartProvider'
-import { OceanEmbeddedPanel, type InlineCardControl } from './OceanEmbeddedPanel'
+import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from './OceanEmbeddedPanel'
 import {
   createAccountAddress,
   fetchAccountAddresses,
@@ -37,7 +43,7 @@ import { readBrowserAttribution } from '@/lib/attribution'
 import {
   bindCartToAccount,
   cancelCheckoutPayment,
-  checkoutAddressError,
+  checkoutAddressErrors,
   checkoutEmailError,
   clearCart,
   createCheckoutPayment,
@@ -57,6 +63,16 @@ import {
   type StorefrontProviderId,
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
+import {
+  ADDRESS_FIELD_ORDER,
+  addressFieldDomId,
+  buildAddressErrorMap,
+  buildOrderedAddressIds,
+  isSubmitTriggerTarget,
+  pickAddressVisibleErrors,
+  sanitizeCardFrameMessage,
+  scrollAndFocusField,
+} from '@/lib/checkout-validation'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
 import { syncAttributionToBackend, trackBeginCheckout, trackAddPaymentInfo } from '@/lib/tracking'
 import {
@@ -192,7 +208,8 @@ export function CheckoutPageClient() {
   const [addressSaving, setAddressSaving] = useState(false)
   const [addressSavedMessage, setAddressSavedMessage] = useState<string | null>(null)
   const [addressError, setAddressError] = useState<string | null>(null)
-  const [reviewed, setReviewed] = useState(false)
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const resetValidationRef = useRef<() => void>(() => {})
 
   // Delivery Method State
   const [shippingError, setShippingError] = useState<string | null>(null)
@@ -339,6 +356,7 @@ export function CheckoutPageClient() {
     setAddressSaving(false)
     setAddressSavedMessage(null)
     setAddressError(null)
+    resetValidationRef.current()
     setShippingError(null)
     setShippingLoading(false)
     setSelectedProvider(null)
@@ -561,7 +579,7 @@ export function CheckoutPageClient() {
     if (!cart) return
     if (initializedFormCartIdRef.current === cart.id) return
     initializedFormCartIdRef.current = cart.id
-    setReviewed(false)
+    resetValidationRef.current()
     setShippingError(null)
     setEmail(cart.email || '')
     setIncludeNote(false)
@@ -586,23 +604,83 @@ export function CheckoutPageClient() {
     return COUNTRY_OPTIONS.map((c) => ({ iso_2: c.code, display_name: c.name }))
   }, [cart?.region_countries])
 
-  const emailError = checkoutEmailError(email)
-  const shippingIssue = checkoutAddressError('shipping', shipping, countryList)
-  const billingIssue = !sameAsShipping && checkoutAddressError('billing', billing, countryList)
-  const deliveryReady = !!cart && hasFreeDelivery(cart, shipping) && !shippingError && !shippingLoading
-  const firstIssue = (emailError && { id: 'checkout-email', message: emailError }) ||
-    shippingIssue || billingIssue || (!deliveryReady && {
-      id: 'checkout-delivery', message: shippingError || 'Waiting for delivery confirmation.',
-    })
-  const formReady = !firstIssue && !ownershipConflictError && initializedFormCartIdRef.current === cart?.id
-  const invalidId = reviewed && firstIssue ? firstIssue.id : undefined
-  const reviewFields = () => {
-    if (!firstIssue || typeof document === 'undefined') return
-    setReviewed(true)
-    const field = document.getElementById(firstIssue.id)
-    field?.focus({ preventScroll: true })
-    field?.scrollIntoView({ block: 'center', behavior: 'instant' })
-  }
+  const isOceanSelected =
+    selectedProvider !== null && selectedProvider !== 'pp_paypal_paypal'
+  const rawEmailError = checkoutEmailError(email, { ocean: isOceanSelected })
+  const rawShippingErrors = checkoutAddressErrors(shipping, countryList, {
+    ocean: isOceanSelected,
+    kind: 'shipping',
+  })
+  const rawBillingErrors = sameAsShipping
+    ? {}
+    : checkoutAddressErrors(billing, countryList, {
+        ocean: isOceanSelected,
+        kind: 'billing',
+      })
+  const shippingHasRawError = Object.keys(rawShippingErrors).length > 0
+  const billingHasRawError = Object.keys(rawBillingErrors).length > 0
+  const deliveryReady =
+    !!cart && hasFreeDelivery(cart, shipping) && !shippingError && !shippingLoading
+  const rawDeliveryError = !deliveryReady
+    ? shippingError || 'Complete your address to confirm free insured delivery.'
+    : null
+
+  const rawErrorMap = useMemo(() => {
+    const map: Record<string, string | null> = {
+      'checkout-email': rawEmailError,
+      ...buildAddressErrorMap('', 'shipping', rawShippingErrors),
+      ...(sameAsShipping ? {} : buildAddressErrorMap('', 'billing', rawBillingErrors)),
+      'checkout-delivery': rawDeliveryError,
+    }
+    return map
+  }, [
+    rawEmailError,
+    rawShippingErrors,
+    rawBillingErrors,
+    sameAsShipping,
+    rawDeliveryError,
+  ])
+
+  const orderedFieldIds = useMemo(
+    () => [
+      'checkout-email',
+      ...buildOrderedAddressIds('', 'shipping'),
+      ...(sameAsShipping ? [] : buildOrderedAddressIds('', 'billing')),
+      'checkout-delivery',
+    ],
+    [sameAsShipping]
+  )
+
+  const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
+  resetValidationRef.current = validation.reset
+
+  useEffect(() => {
+    if (validation.hasSubmitted) {
+      validation.reconcileChannelErrors(rawErrorMap)
+    }
+    // Re-evaluate channel-specific rules only when provider changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProvider])
+
+  const visibleEmailError = validation.visibleErrors['checkout-email'] ?? null
+  const visibleShippingErrors = useMemo(
+    () => pickAddressVisibleErrors('', 'shipping', validation.visibleErrors),
+    [validation.visibleErrors]
+  )
+  const visibleBillingErrors = useMemo(
+    () =>
+      sameAsShipping
+        ? {}
+        : pickAddressVisibleErrors('', 'billing', validation.visibleErrors),
+    [sameAsShipping, validation.visibleErrors]
+  )
+  const visibleDeliveryError =
+    validation.visibleErrors['checkout-delivery'] ?? null
+
+  const formReady =
+    validation.allIssues.length === 0 &&
+    !ownershipConflictError &&
+    initializedFormCartIdRef.current === cart?.id
 
   // Shipping is a prerequisite for payment, so resolve it independently of
   // email, billing and provider selection. Never save account details here.
@@ -870,8 +948,12 @@ export function CheckoutPageClient() {
 
   const handleCheckoutSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (!formReady) return reviewFields()
-    if (!cart || processing || paymentMethodsLoading || pending) return
+    if (!cart || processing || paymentMethodsLoading || pending || ownershipConflictError) return
+    const express = (e.nativeEvent as SubmitEvent)?.submitter?.id === 'express-paypal'
+    const provider = express ? 'pp_paypal_paypal' : selectedProvider
+    if (express) setSelectedProvider(provider)
+    const check = validation.validateOnSubmit()
+    if (!check.ok || !formReady) return
     if (activeAttempt) {
       if (activeAttempt.provider_id === 'pp_oceanpayment_oceanpayment' &&
           activeAttempt.cart_revision === cart.cart_revision && inlineCard) {
@@ -880,11 +962,11 @@ export function CheckoutPageClient() {
       }
       return
     }
-    const express = (e.nativeEvent as SubmitEvent)?.submitter?.id === 'express-paypal'
-    const provider = express ? 'pp_paypal_paypal' : selectedProvider
     if (!provider || !enabledPaymentMethods.some(m=>m.id===provider)) return
-    if (provider === 'pp_oceanpayment_oceanpayment' && !inlineCard) return
-    if (express) setSelectedProvider(provider)
+    if (provider === 'pp_oceanpayment_oceanpayment' && !inlineCard) {
+      scrollAndFocusField('checkout-secure-form')
+      return
+    }
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
     setAddressSaving(true)
@@ -1145,11 +1227,12 @@ export function CheckoutPageClient() {
 
   const handleOceanError = useCallback(
     (msg: string, options?: { clearAttempt?: boolean }) => {
-      setPaymentError(msg)
+      setPaymentError(sanitizeCardFrameMessage(msg))
       if (options?.clearAttempt) {
         setActiveAttempt(null)
         setPendingRecoveryHint(true)
       }
+      scrollAndFocusField('checkout-secure-form')
     },
     []
   )
@@ -1242,12 +1325,39 @@ export function CheckoutPageClient() {
   const pendingName = pendingPlan ?? (pending?.provider_id === 'pp_paypal_paypal' ? 'PayPal'
     : pending?.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'Apple Pay' : 'card')
   const canPayPal = enabledPaymentMethods.some(method=>method.id==='pp_paypal_paypal')
-  const savedShipping = !shippingIssue && buildShippingAddressKey(shipping)===buildShippingAddressKey(cart.shipping_address)
-  const savedBilling = !billingIssue &&
+  const canCard = enabledPaymentMethods.some(method=>method.id==='pp_oceanpayment_oceanpayment')
+  const savedShipping = !shippingHasRawError && buildShippingAddressKey(shipping)===buildShippingAddressKey(cart.shipping_address)
+  const savedBilling = !billingHasRawError &&
     buildShippingAddressKey(billing)===buildShippingAddressKey(cart.billing_address)
   const price = formatMajorDecimalCurrency(cart.total,cart.currency_code)
+  const primaryButtonLabel = cardSelected
+    ? (formReady && !inlineCard ? 'Loading card form…' : 'Pay Securely')
+    : selectedProvider === 'pp_paypal_paypal'
+      ? 'Proceed to PayPal'
+      : installmentMethod(selectedProvider)
+        ? 'Continue to ' + installmentMethod(selectedProvider)
+        : selectedProvider === 'pp_oceanpayment-applepay_oceanpayment'
+          ? 'Continue with Apple Pay'
+          : 'Place order'
+  const payButtonDisabled =
+    processing ||
+    paymentMethodsLoading ||
+    !!pending ||
+    !!ownershipConflictError ||
+    !enabledPaymentMethods.some((m) => m.id === selectedProvider) ||
+    (cardSelected && formReady && !inlineCard)
+  const triggerFormSubmit = () => {
+    if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
+      formRef.current.requestSubmit()
+    } else {
+      void handleCheckoutSubmit({ preventDefault() {} } as FormEvent<HTMLFormElement>)
+    }
+  }
   return (
-    <PageContainer width="default" maskSensitiveContent className={'checkout-form ' + checkoutUI.page}>
+    <PageContainer width="default" maskSensitiveContent className={'checkout-form pb-28 lg:pb-0 ' + checkoutUI.page}>
+      {canCard && (cardSelected || formReady) && !pending && !ownershipConflictError && paymentPolicy ? (
+        <CardResources sandbox={paymentPolicy.ocean_sandbox} />
+      ) : null}
       <div className="space-y-8">
         <CheckoutTitle>Checkout</CheckoutTitle>
         {sessionRevokedBanner ? (
@@ -1307,9 +1417,9 @@ export function CheckoutPageClient() {
               <div>
                 <fieldset className="border border-[#ccc] px-5 pb-5 min-w-0">
                   <legend className="text-center px-3 text-xs font-medium">Express Checkout</legend>
-                  <button type="submit" form="checkout-form" id="express-paypal"
+                  <button type="submit" form="checkout-form" id="express-paypal" data-checkout-submit="true"
                     onClick={()=>{ setSelectedProvider('pp_paypal_paypal'); setActiveAttempt(null); setPaymentError(null) }}
-                    disabled={!formReady || busy || paymentMethodsLoading} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60">
+                    disabled={busy || paymentMethodsLoading || !!ownershipConflictError} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60 disabled:cursor-not-allowed">
                     Pay with <strong className="text-base font-bold italic text-[#003087]">Pay<span className="text-[#0070ba]">Pal</span></strong>
                   </button>
                 </fieldset>
@@ -1349,25 +1459,91 @@ export function CheckoutPageClient() {
               </div>
             )}
 
-            <form id="checkout-form" noValidate onSubmit={handleCheckoutSubmit} onChange={()=>setActiveAttempt(null)}>
+            <form ref={formRef} id="checkout-form" noValidate onSubmit={handleCheckoutSubmit} onChange={()=>setActiveAttempt(null)}>
+              {validation.showSummary ? (
+                <div className="mb-6">
+                  <CheckoutValidationSummaryBanner
+                    issues={validation.visibleIssues}
+                    onJumpToFirst={validation.jumpToFirst}
+                    testId="checkout-validation-summary"
+                  />
+                </div>
+              ) : null}
               <fieldset disabled={busy} className="space-y-8 lg:space-y-12 min-w-0">
                 <section className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className={checkoutUI.heading}>Contact</h2>
                     {!signedIn && <Link href="/account/login?next=%2Faccount%2Fcheckout-resume" data-testid="checkout-signin-link" className="text-sm underline">Sign in</Link>}
                   </div>
-                  <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
-                  <CheckoutField id="checkout-email" label="Email address *" type="email" required autoComplete="email"
-                    aria-invalid={invalidId === 'checkout-email' || undefined}
-                    aria-describedby={invalidId === 'checkout-email' ? 'checkout-required-message' : undefined}
-                    value={email} onChange={e=>setEmail(e.target.value)} />
-                  {!signedIn && <p className="m-0 text-sm">You are currently checking out as a guest.</p>}
+                  <p className="text-[13px] lg:text-base text-[#595959]">We'll use this email to send you details and updates about your order.</p>
+                  <CheckoutField
+                    id="checkout-email"
+                    label="Email address *"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    error={visibleEmailError}
+                    errorId="checkout-email-error"
+                    value={email}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      setEmail(next)
+                      validation.markChanged(
+                        'checkout-email',
+                        Boolean(checkoutEmailError(next, { ocean: isOceanSelected }))
+                      )
+                    }}
+                    onBlur={(e) => {
+                      if (isSubmitTriggerTarget(e.relatedTarget)) return
+                      validation.markBlurred('checkout-email', e.target.value)
+                    }}
+                  />
+                  {!signedIn && <p className="m-0 text-sm text-[#595959]">You are currently checking out as a guest.</p>}
                   {addressSavedMessage && <Alert variant="success">{addressSavedMessage}</Alert>}
                 </section>
                 <div className="space-y-4">
-                  <CheckoutAddress key={cart.id} kind="shipping" value={shipping} countries={countryList} invalidId={invalidId}
-                    onChange={next => { setShipping(next); setShippingError(null) }} saved={savedShipping} />
-                  <SameBillingAddress checked={sameAsShipping} onChange={setSameAsShipping} />
+                  <CheckoutAddress
+                    key={cart.id}
+                    kind="shipping"
+                    value={shipping}
+                    countries={countryList}
+                    errors={visibleShippingErrors}
+                    onChange={(next) => {
+                      const nextErrors = checkoutAddressErrors(next, countryList, {
+                        ocean: isOceanSelected,
+                        kind: 'shipping',
+                      })
+                      if (next.country_code !== shipping.country_code) {
+                        validation.clearFields([
+                          addressFieldDomId('', 'shipping', 'province'),
+                          addressFieldDomId('', 'shipping', 'postal_code'),
+                        ])
+                      }
+                      for (const key of ADDRESS_FIELD_ORDER) {
+                        if (next[key] !== shipping[key]) {
+                          validation.markChanged(
+                            addressFieldDomId('', 'shipping', key),
+                            Boolean(nextErrors[key])
+                          )
+                        }
+                      }
+                      setShipping(next)
+                      setShippingError(null)
+                    }}
+                    onFieldBlur={(key, val) =>
+                      validation.markBlurred(addressFieldDomId('', 'shipping', key), val)
+                    }
+                    saved={savedShipping}
+                  />
+                  <SameBillingAddress
+                    checked={sameAsShipping}
+                    onChange={(checked) => {
+                      setSameAsShipping(checked)
+                      if (checked) {
+                        validation.clearFields(buildOrderedAddressIds('', 'billing'))
+                      }
+                    }}
+                  />
                   {signedIn ? (
                     <label className="flex items-center gap-2.5 text-sm text-[#404040] cursor-pointer">
                       <input
@@ -1383,20 +1559,65 @@ export function CheckoutPageClient() {
                   ) : null}
                 </div>
 
-                {!sameAsShipping && <CheckoutAddress kind="billing" value={billing} countries={countryList} invalidId={invalidId}
-                  onChange={setBilling} saved={savedBilling} />}
+                {!sameAsShipping && (
+                  <CheckoutAddress
+                    kind="billing"
+                    value={billing}
+                    countries={countryList}
+                    errors={visibleBillingErrors}
+                    onChange={(next) => {
+                      const nextErrors = checkoutAddressErrors(next, countryList, {
+                        ocean: isOceanSelected,
+                        kind: 'billing',
+                      })
+                      if (next.country_code !== billing.country_code) {
+                        validation.clearFields([
+                          addressFieldDomId('', 'billing', 'province'),
+                          addressFieldDomId('', 'billing', 'postal_code'),
+                        ])
+                      }
+                      for (const key of ADDRESS_FIELD_ORDER) {
+                        if (next[key] !== billing[key]) {
+                          validation.markChanged(
+                            addressFieldDomId('', 'billing', key),
+                            Boolean(nextErrors[key])
+                          )
+                        }
+                      }
+                      setBilling(next)
+                    }}
+                    onFieldBlur={(key, val) =>
+                      validation.markBlurred(addressFieldDomId('', 'billing', key), val)
+                    }
+                    saved={savedBilling}
+                  />
+                )}
                 {addressError && <Alert variant="danger" title="Address Verification">{addressError}</Alert>}
                 <section className="flex flex-col gap-3 lg:gap-5">
                   <h2 className={checkoutUI.heading}>Delivery options *</h2>
                   {shippingError && <Alert variant="danger" title="Delivery Option">{shippingError}{' '}
                     <button type="button" className="underline" onClick={() => setShippingError(null)}>Retry delivery</button>
                   </Alert>}
-                  <div id="checkout-delivery" tabIndex={-1} data-testid="checkout-shipping-options" aria-live="polite"
-                    className="flex items-center gap-6 p-2.5 lg:p-4 border border-[#111] rounded-sm text-sm lg:text-base">
-                    <input type="radio" checked={deliveryReady} disabled={!deliveryReady} readOnly required aria-label="Free shipping" className="size-4 accent-black" />
-                    <span>{deliveryReady ? 'Free shipping' : !canQuote ? 'Enter your delivery address to confirm shipping.'
-                      : shippingError ? 'Delivery unconfirmed' : 'Checking free shipping…'}</span>
-                    {deliveryReady && <strong className="ml-auto">FREE</strong>}
+                  <div>
+                    <div
+                      id="checkout-delivery"
+                      tabIndex={-1}
+                      data-testid="checkout-shipping-options"
+                      aria-live="polite"
+                      aria-invalid={visibleDeliveryError ? true : undefined}
+                      aria-describedby={visibleDeliveryError ? 'checkout-delivery-error' : undefined}
+                      className={`flex items-center gap-6 p-3 lg:p-4 rounded-[8px] text-sm lg:text-base scroll-mt-36 lg:scroll-mt-44 transition-colors ${
+                        visibleDeliveryError
+                          ? 'border-[1.5px] border-[#B91C1C] bg-[#FEF2F2] focus:outline-none focus:border-2 focus:shadow-[0_0_0_3px_#FEE2E2]'
+                          : 'border border-[#111111] bg-white'
+                      }`}
+                    >
+                      <input type="radio" checked={deliveryReady} disabled={!deliveryReady} readOnly required aria-label="Free shipping" className="size-4 accent-black" />
+                      <span>{deliveryReady ? 'Free shipping' : !canQuote ? 'Enter your delivery address to confirm shipping.'
+                        : shippingError ? 'Delivery unconfirmed' : 'Checking free shipping…'}</span>
+                      {deliveryReady && <strong className="ml-auto">FREE</strong>}
+                    </div>
+                    <CheckoutFieldErrorText id="checkout-delivery-error" message={visibleDeliveryError} />
                   </div>
                 </section>
               </fieldset>
@@ -1523,7 +1744,7 @@ export function CheckoutPageClient() {
                                 <div className="mb-2 [&_span]:flex [&_span]:flex-wrap [&_span]:items-center [&_span]:gap-x-2 [&_span]:gap-y-1 [&_img]:h-[17px] [&_img]:w-auto [&_img]:max-w-[40px] [&_img]:object-contain">
                                   <InstallmentBadge provider={method.id} />
                                 </div>
-                                {formReady && !pending && paymentPolicy ? (
+                                {!pending && !ownershipConflictError && paymentPolicy ? (
                                   <OceanEmbeddedPanel
                                     attemptRef={'card-' + cart.id + '-' + identityCycle}
                                     method="Credit Card"
@@ -1540,7 +1761,7 @@ export function CheckoutPageClient() {
                                   <p className="m-0">
                                     {pending
                                       ? 'Use the pending payment actions above to continue, check status, or cancel.'
-                                      : 'Complete the required details and confirm delivery to enter your card.'}
+                                      : 'Resolve the account notice above before entering your card.'}
                                   </p>
                                 )}
                               </div>
@@ -1587,22 +1808,25 @@ export function CheckoutPageClient() {
                 <Link target="_blank" href="/privacy-policy" className="text-[#2257b5]">Privacy Policy</Link> and{' '}
                 <Link target="_blank" href="/refund_returns" className="text-[#2257b5]">Refund &amp; Warranty</Link>.
               </p>
-              {firstIssue && !openAttempt && (
-                <p className="text-sm text-[#595959]">
-                  <span id="checkout-required-message">{firstIssue.message}</span>{' '}
-                  <button type="button" className="underline cursor-pointer" onClick={reviewFields}>Review required fields</button>
-                </p>
-              )}
+              {validation.showSummary && !openAttempt ? (
+                <div className="hidden lg:block">
+                  <CheckoutValidationSummaryBanner
+                    issues={validation.visibleIssues}
+                    onJumpToFirst={validation.jumpToFirst}
+                    testId="checkout-validation-summary-bottom"
+                    announce={false}
+                  />
+                </div>
+              ) : null}
               {!activeApplePay && !pending && (
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
                   <Button type="submit" form="checkout-form" size="lg" loading={processing}
-                    disabled={!formReady || processing || paymentMethodsLoading || !enabledPaymentMethods.some(m => m.id === selectedProvider) || (cardSelected && !inlineCard)}
+                    disabled={payButtonDisabled}
+                    data-checkout-submit="true"
                     data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action}
                     aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
-                    {cardSelected ? (formReady && !inlineCard ? 'Loading card form…' : 'Pay Securely') : selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
-                      installmentMethod(selectedProvider)?'Continue to '+installmentMethod(selectedProvider):
-                      selectedProvider==='pp_oceanpayment-applepay_oceanpayment'?'Continue with Apple Pay':'Place order'}
+                    {primaryButtonLabel}
                   </Button>
                 </div>
               )}
@@ -1795,6 +2019,18 @@ export function CheckoutPageClient() {
           </aside>
         </div>
       </div>
+      {!activeApplePay && !pending ? (
+        <CheckoutMobileStickyBar
+          buttonLabel={`${primaryButtonLabel} · ${price}`}
+          loading={processing}
+          disabled={payButtonDisabled}
+          issues={validation.visibleIssues}
+          showIssues={validation.showSummary}
+          onSubmitClick={triggerFormSubmit}
+          onJumpNext={validation.jumpToNext}
+          testIdPrefix="checkout"
+        />
+      ) : null}
     </PageContainer>
   )
 }

@@ -781,19 +781,22 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     const cardLabel = radioGroup.locator('label').filter({ has: page.getByTestId('card-payment-method-ocean_card') })
     assert.equal(await cardLabel.locator('img').count(), 3)
 
-    // 4. Selecting Card hides the 3 right-side logos and renders the 9-brand strip + /payit prompt
+    // 4. Selecting Card hides the 3 right-side logos and pre-mounts the empty card iframe immediately (0 intents created!)
     await page.getByTestId('card-payment-method-ocean_card').click()
     assert.equal(await page.getByTestId('card-payment-method-ocean_card').isChecked(), true)
     assert.equal(await cardLabel.locator('img').count(), 0, 'Compact 3-logo right badge must hide when Card selected')
     const cardDetail = page.locator('#card-ocean-panel')
     await cardDetail.waitFor()
     assert.equal(await cardDetail.locator('img').count(), 9, 'Selected Card detail must show all 9 card brands')
-    assert.match(
-      await cardDetail.innerText(),
-      /Complete the required details and accept the terms to enter your card\./
-    )
-    assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0, 'Must NOT mount iframe before formReady')
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await page.locator('#oceanpayment-iframe-card').waitFor()
+    assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1, 'Pre-mounts empty card frame immediately')
+    assert.equal(state.intentCalls.length, 0, 'Pre-mounting card frame must fire ZERO intent calls')
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    // Clicking Pay with blank form gates submission, keeps iframe mounted, and focuses #card-email
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
+    assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1, 'Card frame must stay mounted on local validation error')
+    assert.equal(state.intentCalls.length, 0)
 
     // 5. Switching back to PayPal restores the 3 compact card logos on Card row
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
@@ -961,15 +964,11 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     ])
 
     await page.goto(`/pay/${token}`)
-    // Before formReady: zero preconnect, zero intents
-    assert.equal(await page.locator('link[rel="preconnect"][href*="oceanpayment.com"]').count(), 0)
-    await fillContact()
-    // Preconnect mounts even while PayPal is still selected!
-    assert.equal(
-      await page.locator('link[rel="preconnect"][href="https://test-secure.oceanpayment.com"]').count(),
-      1
-    )
+    // CardResources preconnects immediately when Card channel is available, with zero intents created
+    await page.locator('link[rel="preconnect"][href="https://test-secure.oceanpayment.com"]').waitFor({ state: 'attached' })
     assert.equal(state.intentCalls.length, 0, 'Must never create an intent on mount')
+    await fillContact()
+    assert.equal(state.intentCalls.length, 0, 'Must never create an intent on contact entry')
 
     // Select Credit Card -> iframe mounts immediately with zero intent created
     await page.getByTestId('card-payment-method-ocean_card').click()
@@ -1574,12 +1573,19 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await started
     const responded = page.waitForResponse(r =>
       r.request().method() === 'POST' && r.url().endsWith('/payment-intents'))
+    const initBeforeSwitch = await page.evaluate(
+      () => (window as unknown as { __oceanInitCount: number }).__oceanInitCount
+    )
     await changeAccount('before-submit')
     resume.resolve()
     await responded
     await page.waitForFunction(() => (document.querySelector('#card-email') as HTMLInputElement).value === '')
     assert.equal(await page.inputValue('#card-shipping-address-1'), '')
-    assert.equal(await page.locator('#oceanpayment-iframe-card').count(), 0)
+    // Account switch increments cardEpoch so a fresh clean card frame mounts and zero late checkouts fire!
+    await page.waitForFunction(
+      (prev) => (window as unknown as { __oceanInitCount: number }).__oceanInitCount > prev,
+      initBeforeSwitch
+    )
     assert.equal(await page.evaluate(() =>
       (window as unknown as { __oceanCheckouts: unknown[] }).__oceanCheckouts.length), 0)
 

@@ -1,5 +1,12 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
-import { validateInvoiceAddressFields, validateInvoiceEmail } from './invoice-api.ts'
+import {
+  ADDRESS_FIELD_ORDER,
+  validateCheckoutAddress,
+  validateCheckoutEmail,
+  type CheckoutAddressErrors,
+  type ValidateCheckoutAddressOptions,
+  type ValidateEmailOptions,
+} from './checkout-validation.ts'
 import {
   describeStoreError,
   notifyCartSynced,
@@ -46,17 +53,44 @@ export type {
   StorefrontShippingOption,
 }
 
-export function checkoutEmailError(value: string) {
-  return validateInvoiceEmail(value) ||
-    (/^\.|\.\.|\.@/.test(value.trim()) ? 'Enter a valid email address.' : null)
+export function checkoutEmailError(
+  value: string,
+  options: ValidateEmailOptions = {}
+): string | null {
+  return validateCheckoutEmail(value, options)
 }
 
-export function checkoutAddressError(kind: 'shipping' | 'billing', address: StorefrontCartAddress, countries: RegionCountryOption[]) {
-  const errors = validateInvoiceAddressFields(address)
-  if (countries.length && !countries.some(c => c.iso_2.toUpperCase() === address.country_code.toUpperCase()))
-    errors.country_code = 'Select a valid country or region.'
+export function checkoutAddressErrors(
+  address: StorefrontCartAddress,
+  countries: RegionCountryOption[],
+  options: ValidateCheckoutAddressOptions = {}
+): CheckoutAddressErrors {
+  return validateCheckoutAddress(address, {
+    postalRequiredMode: 'us_ca',
+    allowedCountries: countries,
+    limits: {
+      first_name: 100,
+      last_name: 100,
+      address_1: 300,
+      address_2: 200,
+      city: 120,
+      province: 100,
+      postal_code: 50,
+      phone: 50,
+    },
+    ...options,
+  })
+}
+
+export function checkoutAddressError(
+  kind: 'shipping' | 'billing',
+  address: StorefrontCartAddress,
+  countries: RegionCountryOption[],
+  options: ValidateCheckoutAddressOptions = {}
+) {
+  const errors = checkoutAddressErrors(address, countries, { ...options, kind })
   // Match visual order, including province and postal code before phone.
-  for (const field of ['country_code', 'first_name', 'last_name', 'address_1', 'address_2', 'city', 'province', 'postal_code', 'phone'] as const) {
+  for (const field of ADDRESS_FIELD_ORDER) {
     if (errors[field]) return {
       id: kind + '-' + (field === 'country_code' ? 'country' : field.replaceAll('_', '-')),
       message: (kind === 'shipping' ? 'Delivery — ' : 'Billing — ') + errors[field],

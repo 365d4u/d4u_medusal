@@ -1,6 +1,12 @@
 'use client'
 
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
+import {
+  CA_PROVINCES,
+  isSubmitTriggerTarget,
+  scrollAndFocusField,
+  type PostalRequiredMode,
+} from '@/lib/checkout-validation'
 import { states } from '@/lib/us-states'
 import type {
   InvoiceAddressErrors,
@@ -8,29 +14,13 @@ import type {
 } from '@/lib/invoice-api'
 import { CheckoutField, fieldStyle } from './CheckoutForm'
 import { SameBillingAddress, checkoutUI } from './CheckoutLayout'
+import { CheckoutFieldErrorText } from './CheckoutValidationUI'
 import styles from '../invoice/OrderPay.module.css'
 
 export { SameBillingAddress }
-
-const provinces: Record<string, string> = {
-  AB: 'Alberta',
-  BC: 'British Columbia',
-  MB: 'Manitoba',
-  NB: 'New Brunswick',
-  NL: 'Newfoundland and Labrador',
-  NS: 'Nova Scotia',
-  NT: 'Northwest Territories',
-  NU: 'Nunavut',
-  ON: 'Ontario',
-  PE: 'Prince Edward Island',
-  QC: 'Quebec',
-  SK: 'Saskatchewan',
-  YT: 'Yukon',
-}
+export type { PostalRequiredMode }
 
 const countries = [...PRIMARY_COUNTRIES, ...OTHER_COUNTRIES]
-
-export type PostalRequiredMode = 'us_ca' | 'always' | 'optional'
 
 export type PaymentAddressFieldMaxLengths = Partial<
   Record<keyof InvoiceAddressFormState, number>
@@ -38,8 +28,19 @@ export type PaymentAddressFieldMaxLengths = Partial<
 
 export function revealCheckoutControl(element: HTMLElement | null) {
   if (!element) return
+  if (element.id) {
+    scrollAndFocusField(element.id)
+    return
+  }
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  element.scrollIntoView({
+    block: 'center',
+    behavior: reducedMotion ? 'auto' : 'smooth',
+  })
   element.focus({ preventScroll: true })
-  element.scrollIntoView({ block: 'center', behavior: 'instant' })
 }
 
 export interface PaymentAddressFieldsProps {
@@ -50,7 +51,9 @@ export interface PaymentAddressFieldsProps {
   email?: string
   emailError?: string | null
   onEmail?: (value: string) => void
+  onEmailBlur?: (value: string) => void
   onChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
   contactDescription?: string
   shippingDescription?: string
   billingDescription?: string
@@ -67,7 +70,9 @@ export function PaymentAddressFields({
   email,
   emailError,
   onEmail,
+  onEmailBlur,
   onChange,
+  onBlur,
   contactDescription = "We'll use this email to send you details and updates about your order.",
   shippingDescription = 'Enter the address where you want your order delivered.',
   billingDescription = 'Enter the billing address that matches your payment method.',
@@ -77,7 +82,7 @@ export function PaymentAddressFields({
 }: PaymentAddressFieldsProps) {
   const us = address.country_code === 'US'
   const ca = address.country_code === 'CA'
-  const regions = us ? states : ca ? provinces : null
+  const regions = us ? states : ca ? CA_PROVINCES : null
   const postalRequired =
     postalRequiredMode === 'always'
       ? true
@@ -113,24 +118,36 @@ export function PaymentAddressFields({
       (key === 'country_code' ? 'country' : key.replaceAll('_', '-'))
     const value = address[key]
     const maxLength = fieldMaxLengths?.[key] ?? 200
-    const props = {
+    const err = errors[key]
+    const errorId = id + '-error'
+    const sharedProps = {
       id,
       'data-testid': id,
       autoComplete: kind + ' ' + completion,
       value,
       required,
-      'aria-invalid': errors[key] ? true : undefined,
-      'aria-describedby': errors[key] ? id + '-error' : undefined,
+      'aria-required': required || undefined,
+      'aria-invalid': err ? true : undefined,
+      'aria-describedby': err ? errorId : undefined,
     }
-    return (
-      <div className={styles.field}>
-        {key === 'country_code' ? (
+
+    if (key === 'country_code') {
+      return (
+        <div className={styles.field}>
           <label className="relative block">
-            <span className={styles.selectLabel}>{label} *</span>
+            <span
+              className={`${styles.selectLabel} ${err ? '!text-[#991B1B] font-medium' : ''}`}
+            >
+              {label} *
+            </span>
             <select
-              {...props}
+              {...sharedProps}
               className={fieldStyle}
               onChange={(e) => onChange(key, e.target.value)}
+              onBlur={(e) => {
+                if (isSubmitTriggerTarget(e.relatedTarget)) return
+                onBlur?.(key, e.target.value)
+              }}
             >
               <option value="">Select a country / region…</option>
               {countries.map((c) => (
@@ -141,15 +158,30 @@ export function PaymentAddressFields({
               ))}
             </select>
           </label>
-        ) : key === 'province' && regions ? (
+          <CheckoutFieldErrorText id={errorId} message={err} />
+        </div>
+      )
+    }
+
+    if (key === 'province' && regions) {
+      return (
+        <div className={styles.field}>
           <label className="relative block">
-            <span className={styles.selectLabel}>{label} *</span>
+            <span
+              className={`${styles.selectLabel} ${err ? '!text-[#991B1B] font-medium' : ''}`}
+            >
+              {label} *
+            </span>
             <select
-              {...props}
+              {...sharedProps}
               className={fieldStyle}
               onChange={(e) => onChange(key, e.target.value)}
+              onBlur={(e) => {
+                if (isSubmitTriggerTarget(e.relatedTarget)) return
+                onBlur?.(key, e.target.value)
+              }}
             >
-              <option value="">Select an option…</option>
+              <option value="">{us ? 'Select state' : 'Select province'}</option>
               {value && !Object.hasOwn(regions, value) && (
                 <option value={value}>{value}</option>
               )}
@@ -160,16 +192,26 @@ export function PaymentAddressFields({
               ))}
             </select>
           </label>
-        ) : (
-          <CheckoutField
-            {...props}
-            label={required ? label + ' *' : label}
-            type={key === 'phone' ? 'tel' : 'text'}
-            maxLength={maxLength}
-            onChange={(e) => onChange(key, e.target.value)}
-          />
-        )}
-        {errors[key] && <p id={id + '-error'}>{errors[key]}</p>}
+          <CheckoutFieldErrorText id={errorId} message={err} />
+        </div>
+      )
+    }
+
+    return (
+      <div className={styles.field}>
+        <CheckoutField
+          {...sharedProps}
+          label={required ? label + ' *' : label}
+          type={key === 'phone' ? 'tel' : 'text'}
+          maxLength={maxLength}
+          error={err}
+          errorId={errorId}
+          onChange={(e) => onChange(key, e.target.value)}
+          onBlur={(e) => {
+            if (isSubmitTriggerTarget(e.relatedTarget)) return
+            onBlur?.(key, e.target.value)
+          }}
+        />
       </div>
     )
   }
@@ -181,7 +223,7 @@ export function PaymentAddressFields({
       {onEmail && (
         <section className="space-y-3">
           <h2 className={checkoutUI.heading}>Contact</h2>
-          <p className="text-[13px] lg:text-base">{contactDescription}</p>
+          <p className="text-[13px] lg:text-base text-[#595959]">{contactDescription}</p>
           <div className={styles.field}>
             <CheckoutField
               id={emailId}
@@ -191,11 +233,14 @@ export function PaymentAddressFields({
               required
               maxLength={emailMaxLength}
               value={email}
+              error={emailError}
+              errorId={emailId + '-error'}
               onChange={(e) => onEmail(e.target.value)}
-              aria-invalid={emailError ? true : undefined}
-              aria-describedby={emailError ? emailId + '-error' : undefined}
+              onBlur={(e) => {
+                if (isSubmitTriggerTarget(e.relatedTarget)) return
+                onEmailBlur?.(e.target.value)
+              }}
             />
-            {emailError && <p id={emailId + '-error'}>{emailError}</p>}
           </div>
         </section>
       )}
@@ -203,7 +248,7 @@ export function PaymentAddressFields({
         <h2 className={checkoutUI.heading}>
           {kind === 'shipping' ? 'Delivery' : 'Billing address'}
         </h2>
-        <p className="text-[13px] lg:text-base">
+        <p className="text-[13px] lg:text-base text-[#595959]">
           {kind === 'shipping' ? shippingDescription : billingDescription}
         </p>
         {field('country_code', 'Country/Region', 'country')}
@@ -239,14 +284,17 @@ export interface PaymentContactAddressFormProps {
   email: string
   emailError?: string | null
   onEmailChange: (value: string) => void
+  onEmailBlur?: (value: string) => void
   shipping: InvoiceAddressFormState
   shippingErrors: InvoiceAddressErrors
   onShippingChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onShippingBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
   sameAddress: boolean
   onSameAddressChange: (checked: boolean) => void
   billing: InvoiceAddressFormState
   billingErrors: InvoiceAddressErrors
   onBillingChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onBillingBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
   disabled?: boolean
   contactDescription?: string
   shippingDescription?: string
@@ -261,14 +309,17 @@ export function PaymentContactAddressForm({
   email,
   emailError,
   onEmailChange,
+  onEmailBlur,
   shipping,
   shippingErrors,
   onShippingChange,
+  onShippingBlur,
   sameAddress,
   onSameAddressChange,
   billing,
   billingErrors,
   onBillingChange,
+  onBillingBlur,
   disabled = false,
   contactDescription,
   shippingDescription,
@@ -287,7 +338,9 @@ export function PaymentContactAddressForm({
         email={email}
         emailError={emailError}
         onEmail={onEmailChange}
+        onEmailBlur={onEmailBlur}
         onChange={onShippingChange}
+        onBlur={onShippingBlur}
         contactDescription={contactDescription}
         shippingDescription={shippingDescription}
         postalRequiredMode={postalRequiredMode}
@@ -306,6 +359,7 @@ export function PaymentContactAddressForm({
           address={billing}
           errors={billingErrors}
           onChange={onBillingChange}
+          onBlur={onBillingBlur}
           billingDescription={billingDescription}
           postalRequiredMode={postalRequiredMode}
           fieldMaxLengths={fieldMaxLengths}

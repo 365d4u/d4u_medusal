@@ -80,6 +80,12 @@ import {
   type PublicPaymentCardItem,
 } from '@/lib/store-api'
 import { CheckoutTitle, checkoutUI } from './checkout/CheckoutLayout'
+import {
+  CheckoutFieldErrorText,
+  CheckoutMobileStickyBar,
+  CheckoutValidationSummaryBanner,
+} from './checkout/CheckoutValidationUI'
+import { useCheckoutValidation } from './checkout/useCheckoutValidation'
 import { InstallmentBadge } from './checkout/InstallmentBadge'
 import {
   CardResources,
@@ -91,6 +97,12 @@ import {
   revealCheckoutControl,
   type PaymentAddressFieldMaxLengths,
 } from './checkout/PaymentContactAddressForm'
+import {
+  addressFieldDomId,
+  buildAddressErrorMap,
+  buildOrderedAddressIds,
+  pickAddressVisibleErrors,
+} from '@/lib/checkout-validation'
 import styles from './invoice/OrderPay.module.css'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
@@ -189,27 +201,21 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
   const [email, setEmail] = useState('')
-  const [emailError, setEmailError] = useState<string | null>(null)
   const [shipping, setShipping] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
-  const [shippingErrors, setShippingErrors] = useState<CardPaymentAddressErrors>(
-    {}
-  )
   const [sameAddress, setSameAddress] = useState(true)
   const [billing, setBilling] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
-  const [billingErrors, setBillingErrors] = useState<CardPaymentAddressErrors>(
-    {}
-  )
   const [termsAccepted, setTermsAccepted] = useState(true)
-  const [termsError, setTermsError] = useState<string | null>(null)
   const [methodFallbackNotice, setMethodFallbackNotice] = useState<
     string | null
   >(null)
   const [serverOceanBlocked, setServerOceanBlocked] = useState(false)
   const [applePaySupported, setApplePaySupported] = useState(false)
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const resetValidationRef = useRef<() => void>(() => {})
 
   const [submitting, setSubmitting] = useState(false)
   const [oceanProcessing, setOceanProcessing] = useState(false)
@@ -315,10 +321,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         setSelectedIds(validIds)
       }
       setServerOceanBlocked(false)
-      setEmailError(null)
-      setShippingErrors({})
-      setBillingErrors({})
-      setTermsError(null)
+      resetValidationRef.current()
       const policyOceanBlocked = !isPaymentCardOceanAllowed({
         amountCents: loaded.total_amount_cents,
         currencyCode: loaded.currency_code,
@@ -365,10 +368,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     activeEmbeddedRef.current = null
     setActiveEmbeddedIntent(null)
     setConflicts([])
-    setEmailError(null)
-    setShippingErrors({})
-    setBillingErrors({})
-    setTermsError(null)
+    resetValidationRef.current()
     if (existingLock) {
       setUnallocatedCapture(existingLock)
     }
@@ -502,14 +502,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setUnallocatedCapture(persistedLock)
     unallocatedCaptureRef.current = persistedLock
     setEmail('')
-    setEmailError(null)
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-    setShippingErrors({})
     setSameAddress(true)
     setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-    setBillingErrors({})
     setTermsAccepted(true)
-    setTermsError(null)
+    resetValidationRef.current()
     setMethodFallbackNotice(null)
     setServerOceanBlocked(false)
     void loadCard()
@@ -691,11 +688,78 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const nextEmailError = contactValidation.emailError
   const nextShippingErrors = contactValidation.shippingErrors
   const nextBillingErrors = contactValidation.billingErrors
-  const shippingFirstError = Object.values(nextShippingErrors)[0] ?? null
-  const billingFirstError = Object.values(nextBillingErrors)[0] ?? null
   const fieldError = contactValidation.firstError
+  const nextItemsError =
+    selectedIds.length === 0 || computedSelection.totalCents <= 0
+      ? cardComposition.isShippingOnly
+        ? 'Select at least one shipping fee bill to continue.'
+        : 'Select at least one item to continue.'
+      : null
+  const nextTermsError = !termsAccepted
+    ? 'Please accept the terms and refund policy to continue.'
+    : null
+
+  const rawErrorMap = useMemo<Record<string, string | null>>(
+    () => ({
+      'card-email': nextEmailError,
+      ...buildAddressErrorMap('card', 'shipping', nextShippingErrors),
+      ...(sameAddress ? {} : buildAddressErrorMap('card', 'billing', nextBillingErrors)),
+      'card-items': nextItemsError,
+      'card-terms': nextTermsError,
+    }),
+    [
+      nextEmailError,
+      nextShippingErrors,
+      nextBillingErrors,
+      sameAddress,
+      nextItemsError,
+      nextTermsError,
+    ]
+  )
+
+  const orderedFieldIds = useMemo(
+    () => [
+      'card-email',
+      ...buildOrderedAddressIds('card', 'shipping'),
+      ...(sameAddress ? [] : buildOrderedAddressIds('card', 'billing')),
+      'card-items',
+      'card-terms',
+    ],
+    [sameAddress]
+  )
+
+  const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
+  resetValidationRef.current = validation.reset
+
+  useEffect(() => {
+    if (validation.hasSubmitted) {
+      validation.reconcileChannelErrors(rawErrorMap)
+    }
+    // Re-evaluate channel-specific rules only when provider changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider])
+
+  const visibleEmailError = validation.visibleErrors['card-email'] ?? null
+  const visibleShippingErrors = useMemo(
+    () => pickAddressVisibleErrors('card', 'shipping', validation.visibleErrors),
+    [validation.visibleErrors]
+  )
+  const visibleBillingErrors = useMemo(
+    () =>
+      sameAddress
+        ? {}
+        : pickAddressVisibleErrors('card', 'billing', validation.visibleErrors),
+    [sameAddress, validation.visibleErrors]
+  )
+  const visibleItemsError = validation.visibleErrors['card-items'] ?? null
+  const visibleTermsError = validation.visibleErrors['card-terms'] ?? null
+
   const formReady =
-    !fieldError && Boolean(contactValidation.normalized) && termsAccepted
+    !fieldError &&
+    Boolean(contactValidation.normalized) &&
+    termsAccepted &&
+    selectedIds.length > 0 &&
+    computedSelection.totalCents > 0
 
   const embeddedCapabilities = useMemo(
     () =>
@@ -974,13 +1038,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
     if (!verifyingEmbeddedRef.current) inFlightRef.current = false
     setEmail('')
-    setEmailError(null)
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-    setShippingErrors({})
     setSameAddress(true)
     setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-    setBillingErrors({})
-    setTermsError(null)
+    resetValidationRef.current()
+    setCardEpoch((n) => n + 1)
     setMethodFallbackNotice(null)
   }), [discardUnsubmittedEmbeddedIntent, verifyActiveEmbeddedIntent])
 
@@ -1051,10 +1113,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       discardUnsubmittedEmbeddedIntent()
       setProvider(next)
       setSubmitError(null)
-      setEmailError(null)
-      setShippingErrors({})
-      setBillingErrors({})
-      setTermsError(null)
       if (!meta?.isFallback) {
         setMethodFallbackNotice(null)
       }
@@ -1078,19 +1136,32 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     value: string
   ) => {
     const update = kind === 'shipping' ? setShipping : setBilling
-    const clear = kind === 'shipping' ? setShippingErrors : setBillingErrors
-    update((prev) => ({
-      ...prev,
+    const currentAddr = kind === 'shipping' ? shipping : billing
+    const nextAddr: CardPaymentAddressFormState = {
+      ...currentAddr,
       [key]: value,
       ...(key === 'country_code' ? { province: '' } : {}),
-    }))
-    clear((prev) => ({
-      ...prev,
-      [key]: undefined,
-      ...(key === 'country_code' ? { province: undefined } : {}),
-      ...(key === 'address_2' ? { address_1: undefined } : {}),
-    }))
+    }
+    const nextCheck = validateCardPaymentContact(
+      {
+        email,
+        same_address: sameAddress,
+        shipping_address: kind === 'shipping' ? nextAddr : shipping,
+        billing_address: kind === 'billing' ? nextAddr : billing,
+      },
+      provider
+    )
+    const nextErrs =
+      kind === 'shipping'
+        ? nextCheck.shippingErrors
+        : nextCheck.billingErrors
+    update(nextAddr)
+    validation.markChanged(
+      addressFieldDomId('card', kind, key),
+      Boolean(nextErrs[key])
+    )
     if (key === 'country_code') {
+      validation.clearFields([addressFieldDomId('card', kind, 'province')])
       const nextBillingCountry =
         (sameAddress && kind === 'shipping') ||
         (!sameAddress && kind === 'billing')
@@ -1219,33 +1290,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           : undefined
 
     setSubmitError(null)
-    setTermsError(null)
-    setEmailError(nextEmailError)
-    setShippingErrors(nextShippingErrors)
-    setBillingErrors(nextBillingErrors)
 
-    if (fieldError || !contactValidation.normalized) {
-      setSubmitError(
-        fieldError ?? 'Please review your contact email and address details.'
-      )
-      requestAnimationFrame(() =>
-        revealCheckoutControl(
-          document.querySelector<HTMLElement>(
-            '[data-testid="card-open-checkout"] [aria-invalid="true"]:not(:disabled)'
-          )
-        )
-      )
-      return
-    }
-
-    if (!termsAccepted) {
-      setTermsError('Please confirm your agreement to continue.')
-      setSubmitError(
-        'Please confirm the terms and refund policy before paying.'
-      )
-      requestAnimationFrame(() =>
-        revealCheckoutControl(document.getElementById('card-terms'))
-      )
+    const check = validation.validateOnSubmit()
+    if (!check.ok || fieldError || !contactValidation.normalized || !termsAccepted) {
       return
     }
 
@@ -1255,13 +1302,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
 
     if (currentSelectedIds.length === 0) {
-      setSubmitError(
-        cardComposition.isShippingOnly
-          ? 'Please select at least one shipping fee bill to pay.'
-          : cardComposition.isMixed
-            ? 'Please select at least one item to pay.'
-            : 'Please select at least one custom piece to pay.'
-      )
       return
     }
     if (!hasSelectableProvider) {
@@ -2010,14 +2050,34 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             Boolean(pendingReturnMessage) ||
             Boolean(pendingVerification)
           const canSubmitPayment =
-            formReady &&
             !formBusy &&
-            selectedIds.length > 0 &&
-            computedSelection.totalCents > 0 &&
             !isShippingConflictBlockingCurrentSelection &&
             hasSelectableProvider &&
             selectedProviderIsAvailable &&
-            (!embeddedCardSelected || Boolean(inlineCard))
+            (!embeddedCardSelected || !formReady || Boolean(inlineCard))
+          const primaryPayLabel = verifyingEmbedded
+            ? 'Verifying Payment…'
+            : oceanProcessing
+              ? 'Processing Secure Payment…'
+              : submitting
+                ? 'Connecting to Secure Gateway…'
+                : isShippingConflictBlockingCurrentSelection
+                  ? allConflictedShippingMandatory
+                    ? 'Replacement Card Required'
+                    : 'Update Selection to Continue'
+                  : embeddedCardSelected && formReady && !inlineCard
+                    ? 'Loading card form…'
+                    : `Pay ${formatMoney(
+                        computedSelection.totalCents,
+                        card.currency_code
+                      )} Securely`
+          const triggerFormSubmit = () => {
+            if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
+              formRef.current.requestSubmit()
+            } else {
+              void handleSubmitPayment()
+            }
+          }
           const summarySubcopy =
             selectedIds.length === 0
               ? 'Select at least one item above to continue.'
@@ -2045,17 +2105,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     <InstallmentBadge provider="pp_oceanpayment_oceanpayment" />
                   </div>
                   {embeddedCardCapable ? (
-                    !formReady ? (
-                      <p>
-                        Complete the required details and accept the terms to
-                        enter your card.
-                      </p>
-                    ) : selectedIds.length === 0 ||
-                      computedSelection.totalCents <= 0 ? (
-                      <p>Select at least one item above to enter your card.</p>
-                    ) : pendingReturnMessage ||
-                      pendingVerification ||
-                      isShippingConflictBlockingCurrentSelection ? (
+                    pendingReturnMessage ||
+                    pendingVerification ||
+                    isShippingConflictBlockingCurrentSelection ? (
                       <p>
                         Please resolve the notice above before entering your
                         card.
@@ -2113,9 +2165,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           }
 
           return (
-            <div className="space-y-8" data-testid="card-open-checkout">
-              {formReady &&
-              embeddedCardCapable &&
+            <div className="space-y-8 pb-28 lg:pb-0" data-testid="card-open-checkout">
+              {embeddedCardCapable &&
               !pendingReturnMessage &&
               !pendingVerification &&
               !isShippingConflictBlockingCurrentSelection ? (
@@ -2284,7 +2335,17 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       </span>
                     </div>
 
-                    <div className="space-y-3 min-w-0">
+                    <div
+                      id="card-items"
+                      tabIndex={-1}
+                      aria-invalid={visibleItemsError ? true : undefined}
+                      aria-describedby={visibleItemsError ? 'card-items-error' : undefined}
+                      className={`space-y-3 min-w-0 scroll-mt-36 lg:scroll-mt-44 ${
+                        visibleItemsError
+                          ? 'rounded-lg border-[1.5px] border-[#B91C1C] bg-[#FEF2F2] p-2.5'
+                          : ''
+                      }`}
+                    >
                       {card.items.map((item) => {
                         const targetId = paymentTargetId(item)
                         const isSelected = selectedIds.includes(targetId)
@@ -2486,6 +2547,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           </div>
                         )
                       })}
+                      <CheckoutFieldErrorText
+                        id="card-items-error"
+                        message={visibleItemsError}
+                      />
                     </div>
 
                     <div className="space-y-2.5 text-sm border-t border-[#E5E5E5] pt-4">
@@ -2563,31 +2628,61 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                 {/* Left Column on desktop, below summary on mobile — 1:1 sequence with /payit */}
                 <form
+                  ref={formRef}
                   data-testid="card-checkout-form"
                   className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1"
                   noValidate
                   onSubmit={handleFormSubmit}
                 >
+                  {validation.showSummary ? (
+                    <CheckoutValidationSummaryBanner
+                      issues={validation.visibleIssues}
+                      onJumpToFirst={validation.jumpToFirst}
+                      testId="card-validation-summary"
+                    />
+                  ) : null}
                   <PaymentContactAddressForm
                     idPrefix="card"
                     email={email}
-                    emailError={emailError}
+                    emailError={visibleEmailError}
                     onEmailChange={(value) => {
                       discardUnsubmittedEmbeddedIntent()
                       setEmail(value)
-                      setEmailError(null)
+                      const nextCheck = validateCardPaymentContact(
+                        {
+                          email: value,
+                          same_address: sameAddress,
+                          shipping_address: shipping,
+                          billing_address: billing,
+                        },
+                        provider
+                      )
+                      validation.markChanged('card-email', Boolean(nextCheck.emailError))
                       setSubmitError(null)
                     }}
+                    onEmailBlur={(value) =>
+                      validation.markBlurred('card-email', value)
+                    }
                     shipping={shipping}
-                    shippingErrors={shippingErrors}
+                    shippingErrors={visibleShippingErrors}
                     onShippingChange={(key, value) =>
                       editAddress('shipping', key, value)
+                    }
+                    onShippingBlur={(key, value) =>
+                      validation.markBlurred(
+                        addressFieldDomId('card', 'shipping', key),
+                        value
+                      )
                     }
                     sameAddress={sameAddress}
                     onSameAddressChange={(checked) => {
                       discardUnsubmittedEmbeddedIntent()
                       setSameAddress(checked)
-                      setBillingErrors({})
+                      if (checked) {
+                        validation.clearFields(
+                          buildOrderedAddressIds('card', 'billing')
+                        )
+                      }
                       setSubmitError(null)
                       const nextBillingCountry = (
                         checked ? shipping.country_code : billing.country_code
@@ -2599,9 +2694,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       }
                     }}
                     billing={billing}
-                    billingErrors={billingErrors}
+                    billingErrors={visibleBillingErrors}
                     onBillingChange={(key, value) =>
                       editAddress('billing', key, value)
+                    }
+                    onBillingBlur={(key, value) =>
+                      validation.markBlurred(
+                        addressFieldDomId('card', 'billing', key),
+                        value
+                      )
                     }
                     disabled={formBusy}
                     contactDescription="Enter the payer's email. Proxy payment will not change order ownership."
@@ -2644,14 +2745,17 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           required
                           checked={termsAccepted}
                           disabled={formBusy}
-                          aria-invalid={termsError ? true : undefined}
+                          aria-required="true"
+                          aria-invalid={visibleTermsError ? true : undefined}
                           aria-describedby={
-                            termsError ? 'card-terms-error' : undefined
+                            visibleTermsError ? 'card-terms-error' : undefined
                           }
+                          className="scroll-mt-36 lg:scroll-mt-44"
                           onChange={(event) => {
                             discardUnsubmittedEmbeddedIntent()
-                            setTermsAccepted(event.target.checked)
-                            setTermsError(null)
+                            const checked = event.target.checked
+                            setTermsAccepted(checked)
+                            validation.markChanged('card-terms', !checked)
                             setSubmitError(null)
                           }}
                         />
@@ -2670,13 +2774,13 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           </Link>
                         </span>
                       </label>
-                      {termsError ? (
-                        <p
-                          id="card-terms-error"
-                          className="text-sm text-[#b91c1c] pl-7"
-                        >
-                          {termsError}
-                        </p>
+                      {visibleTermsError ? (
+                        <div className="pl-7">
+                          <CheckoutFieldErrorText
+                            id="card-terms-error"
+                            message={visibleTermsError}
+                          />
+                        </div>
                       ) : null}
                     </div>
 
@@ -2706,37 +2810,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       </div>
                     ) : null}
 
-                    {!formReady &&
-                    hasSelectableProvider &&
-                    selectedProviderIsAvailable &&
-                    selectedIds.length > 0 &&
-                    computedSelection.totalCents > 0 &&
-                    !isShippingConflictBlockingCurrentSelection &&
-                    !pendingReturnMessage &&
-                    !pendingVerification ? (
-                      <p
-                        className="text-sm text-[#595959]"
-                        data-testid="card-review-required-helper"
-                      >
-                        {!submitError ? (
-                          <span>
-                            {nextEmailError ||
-                              (shippingFirstError
-                                ? 'Delivery — ' + shippingFirstError
-                                : billingFirstError
-                                  ? 'Billing — ' + billingFirstError
-                                  : 'Please accept the terms before paying.')}{' '}
-                          </span>
-                        ) : null}
-                        <button
-                          type="submit"
-                          className="underline cursor-pointer text-[#111111]"
-                          disabled={formBusy}
-                          data-testid="card-review-required-fields"
-                        >
-                          Review required fields
-                        </button>
-                      </p>
+                    {validation.showSummary ? (
+                      <div className="hidden lg:block">
+                        <CheckoutValidationSummaryBanner
+                          issues={validation.visibleIssues}
+                          onJumpToFirst={validation.jumpToFirst}
+                          testId="card-validation-summary-bottom"
+                          announce={false}
+                        />
+                      </div>
                     ) : null}
 
                     <Button
@@ -2749,28 +2831,28 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       }
                       disabled={!canSubmitPayment}
                       className={checkoutUI.action}
+                      data-checkout-submit="true"
                       data-testid="card-pay-button"
                     >
-                      {verifyingEmbedded
-                        ? 'Verifying Payment…'
-                        : oceanProcessing
-                          ? 'Processing Secure Payment…'
-                          : submitting
-                            ? 'Connecting to Secure Gateway…'
-                            : isShippingConflictBlockingCurrentSelection
-                              ? allConflictedShippingMandatory
-                                ? 'Replacement Card Required'
-                                : 'Update Selection to Continue'
-                              : embeddedCardSelected && formReady && !inlineCard
-                                ? 'Loading card form…'
-                                : `Pay ${formatMoney(
-                                    computedSelection.totalCents,
-                                    card.currency_code
-                                  )} Securely`}
+                      {primaryPayLabel}
                     </Button>
                   </div>
                 </form>
               </div>
+              {!activeApplePaySession &&
+              !pendingReturnMessage &&
+              !pendingVerification ? (
+                <CheckoutMobileStickyBar
+                  buttonLabel={primaryPayLabel}
+                  loading={submitting || oceanProcessing || verifyingEmbedded}
+                  disabled={!canSubmitPayment}
+                  issues={validation.visibleIssues}
+                  showIssues={validation.showSummary}
+                  onSubmitClick={triggerFormSubmit}
+                  onJumpNext={validation.jumpToNext}
+                  testIdPrefix="card"
+                />
+              ) : null}
             </div>
           )
         })()

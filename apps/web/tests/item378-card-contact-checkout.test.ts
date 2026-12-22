@@ -1119,7 +1119,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const pay = page.getByTestId('card-pay-button')
     await pay.waitFor()
 
-    // 1. Blank form keeps Pay natively disabled on ALL 5 channels with 0 POSTs
+    // 1. Blank form keeps Pay clickable on ALL 5 channels (Item 430: never silently disabled),
+    //    and clicking Pay runs validation, shows summary banner, focuses #card-email, and fires 0 POSTs!
     for (const channel of [
       'paypal_ppcp',
       'ocean_card',
@@ -1128,10 +1129,12 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'afterpay',
     ] as const) {
       await page.getByTestId(`card-payment-method-${channel}`).click()
-      assert.equal(await pay.isDisabled(), true, `Blank form must disable Pay for ${channel}`)
-      await pay.evaluate((btn) => (btn as HTMLButtonElement).click())
+      assert.equal(await pay.isDisabled(), false, `Blank form must keep Pay clickable for ${channel}`)
+      await pay.click()
+      await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     }
     assert.equal(state.intentCalls.length, 0)
+    assert.equal(await page.getByTestId('card-validation-summary').isVisible(), true)
 
     // 2. Back to PayPal on $100 deposit: Enter triggers inline errors & focuses #card-email
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
@@ -1141,11 +1144,10 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(await page.locator('#card-email-error').isVisible(), true)
     assert.equal(state.intentCalls.length, 0)
 
-    // 3. OWNER EXPLICIT REQUIREMENT: On PayPal, fill EVERY field EXCEPT US ZIP -> Pay stays disabled, 0 requests, 0 redirect!
+    // 3. OWNER EXPLICIT REQUIREMENT: On PayPal, fill EVERY field EXCEPT US ZIP -> clicking Pay blocks submit, focuses ZIP, 0 requests, 0 redirect!
     await fillDelivery({ postalCode: '' })
-    assert.equal(await pay.isDisabled(), true, 'PayPal missing US ZIP must stay disabled')
-    await pay.evaluate((btn) => (btn as HTMLButtonElement).click())
-    await page.getByTestId('card-review-required-fields').click()
+    assert.equal(await pay.isDisabled(), false, 'PayPal missing US ZIP keeps Pay clickable to show validation')
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
@@ -1157,30 +1159,30 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(state.intentCalls.length, 0)
     assert.ok(page.url().includes(`/pay/${token}`))
 
-    // Invalid US ZIP also keeps Pay disabled
+    // Invalid US ZIP also blocks submit and focuses ZIP
     await page.fill('#card-shipping-postal-code', '1234')
-    assert.equal(await pay.isDisabled(), true)
     await page.locator('#card-shipping-postal-code').press('Enter')
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
     assert.equal(state.intentCalls.length, 0)
 
-    // Completing valid US ZIP immediately enables Pay!
+    // Completing valid US ZIP immediately clears the error & summary!
     await page.fill('#card-shipping-postal-code', '98101')
+    assert.equal(await page.locator('#card-shipping-postal-code-error').count(), 0)
+    assert.equal(await page.getByTestId('card-validation-summary').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
-    // 4. Unchecking Terms disables Pay and focuses #card-terms on Review / Enter
+    // 4. Unchecking Terms blocks Pay and focuses #card-terms on Pay click
     await page.locator('#card-terms').uncheck()
-    assert.equal(await pay.isDisabled(), true)
-    await page.getByTestId('card-review-required-fields').click()
+    await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'card-terms')
     assert.equal(await page.locator('#card-terms').getAttribute('aria-invalid'), 'true')
     assert.equal(state.intentCalls.length, 0)
     await page.locator('#card-terms').check()
     assert.equal(await pay.isDisabled(), false)
 
-    // 5. Non-US/CA market (HK) with blank postal code: enabled on PayPal, disabled on Ocean Card until postal provided
+    // 5. Non-US/CA market (HK) with blank postal code: allowed on PayPal, gated on Ocean Card until postal provided
     await fillDelivery({
       country: 'HK',
       city: 'Central',
@@ -1189,12 +1191,13 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     })
     assert.equal(await pay.isDisabled(), false, 'HK without postal code allowed on PayPal')
     await page.getByTestId('card-payment-method-ocean_card').click()
-    assert.equal(await pay.isDisabled(), true, 'HK without postal code must disable Pay on Ocean Card')
-    await page.getByTestId('card-review-required-fields').click()
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
+    assert.equal(state.intentCalls.length, 0)
     await page.fill('#card-shipping-postal-code', '999077')
+    assert.equal(await page.locator('#card-shipping-postal-code-error').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
     // 6. Switch back to US + PayPal and submit: sends contact_version=1, same_address=true, omits billing_address
@@ -1300,9 +1303,9 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.getByTestId('card-payment-method-afterpay').waitFor()
     await page.getByTestId('card-payment-method-klarna').click()
 
-    // Pay must stay disabled while separate billing fields are empty; Review focuses #card-billing-first-name
-    assert.equal(await pay.isDisabled(), true)
-    await page.getByTestId('card-review-required-fields').click()
+    // Pay stays clickable while separate billing fields are empty; clicking Pay blocks submit & focuses #card-billing-first-name
+    assert.equal(await pay.isDisabled(), false)
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-billing-first-name'
     )

@@ -457,11 +457,16 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
     })
     assert.equal(normalized.country_code, 'us')
     assert.deepEqual(validateInvoiceAddressFields(normalized), {})
-    for (const country_code of ['us', 'CA']) {
+    for (const [country_code, province, postal_code] of [
+      ['us', 'NY', '10022'],
+      ['CA', 'ON', 'M5V 3L9'],
+    ] as const) {
       for (const key of ['first_name','last_name','address_1','city','province','postal_code','phone']) {
-        assert.deepEqual(Object.keys(validateInvoiceAddressFields({ ...normalized, country_code, [key]: '  ' })), [key])
+        assert.deepEqual(Object.keys(validateInvoiceAddressFields({ ...normalized, country_code, province, postal_code, [key]: '  ' })), [key])
       }
     }
+    assert.ok(validateInvoiceAddressFields({ ...normalized, country_code: 'CA', province: 'ON', postal_code: '10022' }).postal_code)
+    assert.ok(validateInvoiceAddressFields({ ...normalized, phone: '123' }).phone)
     assert.deepEqual(validateInvoiceAddressFields({ ...normalized, country_code: 'HK', province: '', postal_code: '' }), {})
     assert.ok(validateInvoiceAddressFields({ ...normalized, country_code: '' }).country_code)
     assert.ok(validateInvoiceEmail('  '))

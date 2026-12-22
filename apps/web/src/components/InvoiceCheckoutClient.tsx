@@ -4,9 +4,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
+import {
+  CheckoutFieldErrorText,
+  CheckoutMobileStickyBar,
+  CheckoutValidationSummaryBanner,
+} from './checkout/CheckoutValidationUI'
+import { useCheckoutValidation } from './checkout/useCheckoutValidation'
 import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
 import { InvoiceAlreadyPaid, InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
+import {
+  addressFieldDomId,
+  buildAddressErrorMap,
+  buildOrderedAddressIds,
+  pickAddressVisibleErrors,
+  scrollAndFocusField,
+} from '@/lib/checkout-validation'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
 import { InstallmentBadge } from '@/components/checkout/InstallmentBadge'
@@ -64,8 +77,16 @@ interface InvoiceCheckoutClientProps {
 
 function revealInvoiceControl(element: HTMLElement | null) {
   if (!element) return
+  if (element.id) {
+    scrollAndFocusField(element.id)
+    return
+  }
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  element.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' })
   element.focus({ preventScroll: true })
-  element.scrollIntoView({ block: 'center', behavior: 'instant' })
 }
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
@@ -139,14 +160,10 @@ export function InvoiceCheckoutClient({
   const [pendingReturnNotice, setPendingReturnNotice] = useState<string | null>(null)
   const [applePaySupported, setApplePaySupported] = useState(false)
   const [email, setEmail] = useState('')
-  const [emailError, setEmailError] = useState<string | null>(null)
   const [shipping, setShipping] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
-  const [shippingErrors, setShippingErrors] = useState<InvoiceAddressErrors>({})
   const [sameAddress, setSameAddress] = useState(true)
   const [billing, setBilling] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
-  const [billingErrors, setBillingErrors] = useState<InvoiceAddressErrors>({})
   const [termsAccepted, setTermsAccepted] = useState(true)
-  const [termsError, setTermsError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [savedChoice, setSavedChoice] = useState<string | null>(null)
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
@@ -155,6 +172,8 @@ export function InvoiceCheckoutClient({
   const [draftMethod, setDraftMethod] = useState<InvoiceProviderId | null>(null)
   const [cardEpoch, setCardEpoch] = useState(0)
   const lastChoice = useRef<string | null>(null)
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const resetValidationRef = useRef<() => void>(() => {})
   const paymentPath = '/pay/' + encodeURIComponent(token)
   const receiptPath = paymentPath + '/thank-you'
 
@@ -174,17 +193,74 @@ export function InvoiceCheckoutClient({
     : draftMethod && availableMethods.some(m => m.id === draftMethod && m.available) ? draftMethod
     : invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
   const cardSelected = selectedProvider === cardProvider
+  const oceanSelected = selectedProvider !== null && isInvoiceOceanProvider(selectedProvider)
   const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
   const choice = invoice ? paymentChoiceKey(invoice) : null
   const detailsLocked = savedChoice !== null && savedChoice === choice
   const fieldsDisabled = busy || detailsLocked
   // Use the same checks for rendering, Enter, retries and the payment request.
-  const nextEmailError = validateInvoiceEmail(email)
-  const nextShippingErrors = validateInvoiceAddressFields(shipping)
-  const nextBillingErrors = sameAddress ? {} : validateInvoiceAddressFields(billing)
+  const nextEmailError = validateInvoiceEmail(email, { ocean: oceanSelected })
+  const nextShippingErrors = validateInvoiceAddressFields(shipping, {
+    ocean: oceanSelected,
+    kind: 'shipping',
+  })
+  const nextBillingErrors = sameAddress
+    ? {}
+    : validateInvoiceAddressFields(billing, {
+        ocean: oceanSelected,
+        kind: 'billing',
+      })
   const shippingError = Object.values(nextShippingErrors)[0]
   const fieldError = nextEmailError || shippingError || Object.values(nextBillingErrors)[0]
+  const nextTermsError = !termsAccepted
+    ? 'Please accept the terms and refund policy to continue.'
+    : null
   const formReady = !fieldError && termsAccepted
+
+  const rawErrorMap = useMemo<Record<string, string | null>>(
+    () => ({
+      'invoice-email': nextEmailError,
+      ...buildAddressErrorMap('invoice', 'shipping', nextShippingErrors),
+      ...(sameAddress ? {} : buildAddressErrorMap('invoice', 'billing', nextBillingErrors)),
+      'invoice-terms': nextTermsError,
+    }),
+    [nextEmailError, nextShippingErrors, nextBillingErrors, sameAddress, nextTermsError]
+  )
+
+  const orderedFieldIds = useMemo(
+    () => [
+      'invoice-email',
+      ...buildOrderedAddressIds('invoice', 'shipping'),
+      ...(sameAddress ? [] : buildOrderedAddressIds('invoice', 'billing')),
+      'invoice-terms',
+    ],
+    [sameAddress]
+  )
+
+  const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
+  resetValidationRef.current = validation.reset
+
+  useEffect(() => {
+    if (validation.hasSubmitted) {
+      validation.reconcileChannelErrors(rawErrorMap)
+    }
+    // Re-evaluate channel-specific rules only when provider changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProvider])
+
+  const visibleEmailError = validation.visibleErrors['invoice-email'] ?? null
+  const visibleShippingErrors = useMemo(
+    () => pickAddressVisibleErrors('invoice', 'shipping', validation.visibleErrors),
+    [validation.visibleErrors]
+  )
+  const visibleBillingErrors = useMemo(
+    () =>
+      sameAddress
+        ? {}
+        : pickAddressVisibleErrors('invoice', 'billing', validation.visibleErrors),
+    [sameAddress, validation.visibleErrors]
+  )
+  const visibleTermsError = validation.visibleErrors['invoice-terms'] ?? null
   // Exact in-memory snapshot equality avoids hash collisions. Never persist it.
   const formSnapshot = JSON.stringify([email, shipping, sameAddress, billing])
   const activeOceanSession =
@@ -301,9 +377,7 @@ export function InvoiceCheckoutClient({
     setShipping(toInvoiceAddressForm(loaded.shipping_address))
     setSameAddress(!invoiceAddressesDiffer(loaded.shipping_address, loaded.billing_address))
     setBilling(toInvoiceAddressForm(loaded.billing_address))
-    setEmailError(null)
-    setShippingErrors({})
-    setBillingErrors({})
+    resetValidationRef.current()
   }, [receiptMode, receiptPath])
 
   // Recovery reads share the failing operation's lock. A closed-invoice error
@@ -452,9 +526,8 @@ export function InvoiceCheckoutClient({
     setEmail('')
     setShipping({ ...EMPTY_INVOICE_ADDRESS })
     setBilling({ ...EMPTY_INVOICE_ADDRESS })
-    setEmailError(null)
-    setShippingErrors({})
-    setBillingErrors({})
+    resetValidationRef.current()
+    setCardEpoch(n => n + 1)
     setSavedChoice(null)
     setActiveOceanSession(null)
   }), [])
@@ -500,12 +573,18 @@ export function InvoiceCheckoutClient({
   }
 
   const handleOceanDeclinedOrError = useCallback(
-    (_message: string, options?: { clearAttempt?: boolean }) => {
-      setSubmitError('We could not complete the payment. Please check your details or choose another payment method.')
+    (message: string, options?: { clearAttempt?: boolean }) => {
+      const incompleteCard = /card\s*(number|no)|expir|cvv|cvc|security\s*code|incomplete|empty/i.test(message)
+      setSubmitError(
+        incompleteCard
+          ? 'Please complete your card number, expiry date, and security code.'
+          : 'We could not complete the payment. Please check your details or choose another payment method.'
+      )
       if (options?.clearAttempt) {
         setActiveOceanSession(null)
         setSavedChoice(null)
       }
+      revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
     },
     []
   )
@@ -527,22 +606,8 @@ export function InvoiceCheckoutClient({
     }
 
     setSubmitError(null)
-    setTermsError(null)
-    setEmailError(nextEmailError)
-    setShippingErrors(nextShippingErrors)
-    setBillingErrors(nextBillingErrors)
-    if (fieldError) {
-      setSubmitError(fieldError)
-      // React can batch identical error messages on consecutive taps.
-      requestAnimationFrame(() => revealInvoiceControl(document.querySelector<HTMLElement>(
-        '[data-testid="invoice-unpaid-checkout"] [aria-invalid="true"]:not(:disabled)'
-      )))
-      return
-    }
-    if (!termsAccepted) {
-      setTermsError('Please confirm your agreement to continue.')
-      setSubmitError('Please confirm the terms and refund policy before paying.')
-      revealInvoiceControl(document.getElementById('invoice-terms'))
+    const check = validation.validateOnSubmit()
+    if (!check.ok || fieldError || !termsAccepted) {
       return
     }
     if (cardSelected && !inlineCard) {
@@ -672,9 +737,24 @@ export function InvoiceCheckoutClient({
 
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
     const update = kind === 'shipping' ? setShipping : setBilling
-    const clear = kind === 'shipping' ? setShippingErrors : setBillingErrors
-    update(prev => ({ ...prev, [key]: value, ...(key === 'country_code' && { province: '' }) }))
-    clear(prev => ({ ...prev, [key]: undefined, ...(key === 'country_code' && { province: undefined }) }))
+    const currentAddr = kind === 'shipping' ? shipping : billing
+    const nextAddr: InvoiceAddressFormState = {
+      ...currentAddr,
+      [key]: value,
+      ...(key === 'country_code' && { province: '' }),
+    }
+    const nextErrs = validateInvoiceAddressFields(nextAddr, {
+      ocean: oceanSelected,
+      kind,
+    })
+    update(nextAddr)
+    validation.markChanged(
+      addressFieldDomId('invoice', kind, key),
+      Boolean(nextErrs[key])
+    )
+    if (key === 'country_code') {
+      validation.clearFields([addressFieldDomId('invoice', kind, 'province')])
+    }
     setSubmitError(null)
     setActiveOceanSession(null)
   }
@@ -686,6 +766,15 @@ export function InvoiceCheckoutClient({
     : selectedProvider === 'pp_paypal_paypal' ? 'Pay with PayPal'
     : cardSelected && formReady && !inlineCard ? 'Loading card form…'
     : 'Pay for order'
+  const payButtonDisabled =
+    busy || !selectedProvider || (cardSelected && formReady && !inlineCard)
+  const triggerFormSubmit = () => {
+    if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
+      formRef.current.requestSubmit()
+    } else {
+      void handleSubmitPayment()
+    }
+  }
 
   return (
     <PageContainer maskSensitiveContent className={checkoutUI.page}>
@@ -810,8 +899,8 @@ export function InvoiceCheckoutClient({
           </div>
         </Card>
       ) : (
-        <div className="space-y-8" data-testid="invoice-unpaid-checkout">
-          {formReady && availableMethods.some(method => method.available && method.id === cardProvider) &&
+        <div className="space-y-8 pb-28 lg:pb-0" data-testid="invoice-unpaid-checkout">
+          {availableMethods.some(method => method.available && method.id === cardProvider) &&
             <CardResources sandbox={cardSandbox} />}
           <CheckoutTitle detail={<>Order #{invoice.display_id}</>}>Invoice payment</CheckoutTitle>
           {invoice.status === 'failed' && !activeOceanSession ? (
@@ -843,29 +932,60 @@ export function InvoiceCheckoutClient({
 
           <div className={checkoutUI.columns}>
             <InvoiceOrder invoice={invoice} />
-            <form className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1" noValidate onSubmit={event => { event.preventDefault(); void handleSubmitPayment() }}>
+            <form ref={formRef} className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1" noValidate onSubmit={event => { event.preventDefault(); void handleSubmitPayment() }}>
+              {validation.showSummary ? (
+                <CheckoutValidationSummaryBanner
+                  issues={validation.visibleIssues}
+                  onJumpToFirst={validation.jumpToFirst}
+                  testId="invoice-validation-summary"
+                />
+              ) : null}
               {detailsLocked && (
                 <p role="status" className={styles.notice}>
                   A payment is open with these saved details. To change your email or address, choose a different method.
                 </p>
               )}
               <fieldset disabled={fieldsDisabled} className="space-y-5 min-w-0">
-                <InvoiceAddressFields kind="shipping" address={shipping} errors={shippingErrors}
-                  email={email} emailError={emailError} onEmail={value => {
+                <InvoiceAddressFields
+                  kind="shipping"
+                  address={shipping}
+                  errors={visibleShippingErrors}
+                  email={email}
+                  emailError={visibleEmailError}
+                  onEmail={value => {
                     setEmail(value)
-                    setEmailError(null)
+                    validation.markChanged(
+                      'invoice-email',
+                      Boolean(validateInvoiceEmail(value, { ocean: oceanSelected }))
+                    )
                     setSubmitError(null)
                     setActiveOceanSession(null)
                   }}
-                  onChange={(key, value) => editAddress('shipping', key, value)} />
+                  onEmailBlur={value => validation.markBlurred('invoice-email', value)}
+                  onChange={(key, value) => editAddress('shipping', key, value)}
+                  onBlur={(key, value) =>
+                    validation.markBlurred(addressFieldDomId('invoice', 'shipping', key), value)
+                  }
+                />
                 <SameBillingAddress checked={sameAddress} onChange={checked => {
                   setSameAddress(checked)
-                  setBillingErrors({})
+                  if (checked) {
+                    validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))
+                  }
                   setSubmitError(null)
                   setActiveOceanSession(null)
                 }} />
-                {!sameAddress && <InvoiceAddressFields kind="billing" address={billing} errors={billingErrors}
-                  onChange={(key, value) => editAddress('billing', key, value)} />}
+                {!sameAddress && (
+                  <InvoiceAddressFields
+                    kind="billing"
+                    address={billing}
+                    errors={visibleBillingErrors}
+                    onChange={(key, value) => editAddress('billing', key, value)}
+                    onBlur={(key, value) =>
+                      validation.markBlurred(addressFieldDomId('invoice', 'billing', key), value)
+                    }
+                  />
+                )}
               </fieldset>
 
               <section id="invoice-payment-methods" className="space-y-4">
@@ -908,14 +1028,13 @@ export function InvoiceCheckoutClient({
                               {card ? (
                                 <div id="invoice-ocean-panel" tabIndex={-1}>
                                   <div className={styles.brands}><InstallmentBadge provider={method.id} /></div>
-                                  {formReady ? <OceanEmbeddedPanel key={cardEpoch}
+                                  <OceanEmbeddedPanel key={cardEpoch}
                                     attemptRef={'invoice-card-' + invoice.display_id + '-' + cardEpoch}
                                     method="Credit Card" sandbox={cardSandbox} fields={emptyFields}
                                     onInlineCardChange={setInlineCard}
                                     onDeclinedOrError={handleOceanDeclinedOrError}
                                     onProcessingChange={handleOceanProcessing}
                                     onPaymentComplete={() => void runQuery('verify')} />
-                                    : <p>Complete the required details and accept the terms to enter your card.</p>}
                                 </div>
                               ) : activeOceanSession?.method === 'ApplePay' ? (
                                 <div id="invoice-ocean-panel" tabIndex={-1}>
@@ -940,35 +1059,50 @@ export function InvoiceCheckoutClient({
               </section>
 
               <div className="space-y-5">
-                <label className={styles.terms}>
-                  <input id="invoice-terms" type="checkbox" required checked={termsAccepted} disabled={busy}
-                    aria-invalid={termsError ? true : undefined}
-                    onChange={event => {
-                      setTermsAccepted(event.target.checked)
-                      if (!event.target.checked) setActiveOceanSession(null)
-                      setTermsError(null)
-                      setSubmitError(null)
-                    }} />
-                  <span>
-                    By proceeding with your purchase, you agree to our{' '}
-                    <Link href="/terms-conditions" target="_blank">Terms and Conditions</Link>,{' '}
-                    <Link href="/privacy-policy" target="_blank">Privacy Policy</Link> and{' '}
-                    <Link href="/refund_returns" target="_blank">Refund &amp; Warranty</Link>
-                  </span>
-                </label>
+                <div className="space-y-1">
+                  <label className={styles.terms}>
+                    <input id="invoice-terms" type="checkbox" required checked={termsAccepted} disabled={busy}
+                      aria-required="true"
+                      aria-invalid={visibleTermsError ? true : undefined}
+                      aria-describedby={visibleTermsError ? 'invoice-terms-error' : undefined}
+                      className="scroll-mt-36 lg:scroll-mt-44"
+                      onChange={event => {
+                        const checked = event.target.checked
+                        setTermsAccepted(checked)
+                        if (!checked) setActiveOceanSession(null)
+                        validation.markChanged('invoice-terms', !checked)
+                        setSubmitError(null)
+                      }} />
+                    <span>
+                      By proceeding with your purchase, you agree to our{' '}
+                      <Link href="/terms-conditions" target="_blank">Terms and Conditions</Link>,{' '}
+                      <Link href="/privacy-policy" target="_blank">Privacy Policy</Link> and{' '}
+                      <Link href="/refund_returns" target="_blank">Refund &amp; Warranty</Link>
+                    </span>
+                  </label>
+                  {visibleTermsError ? (
+                    <div className="pl-7">
+                      <CheckoutFieldErrorText id="invoice-terms-error" message={visibleTermsError} />
+                    </div>
+                  ) : null}
+                </div>
                 {submitError && (
                   <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
                     <Alert variant="danger">{submitError}</Alert>
                   </div>
                 )}
-                {!formReady && selectedProvider && (
-                  <p className="text-sm text-[#595959]">
-                    {!submitError && <span>{nextEmailError || (shippingError ? 'Delivery — ' + shippingError
-                      : fieldError ? 'Billing — ' + fieldError : 'Please accept the terms before paying.')} </span>}
-                    <button type="submit" className="underline cursor-pointer" disabled={busy}>Review required fields</button>
-                  </p>
-                )}
-                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={!formReady || busy || !selectedProvider || (cardSelected && !inlineCard)}
+                {validation.showSummary ? (
+                  <div className="hidden lg:block">
+                    <CheckoutValidationSummaryBanner
+                      issues={validation.visibleIssues}
+                      onJumpToFirst={validation.jumpToFirst}
+                      testId="invoice-validation-summary-bottom"
+                      announce={false}
+                    />
+                  </div>
+                ) : null}
+                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={payButtonDisabled}
+                  data-checkout-submit="true"
                   data-testid="invoice-pay-button">
                   {primaryButtonLabel}
                 </button>
@@ -977,6 +1111,18 @@ export function InvoiceCheckoutClient({
               </div>
             </form>
           </div>
+          {activeOceanSession?.method !== 'ApplePay' ? (
+            <CheckoutMobileStickyBar
+              buttonLabel={primaryButtonLabel}
+              loading={submitting || switchingMethod || operation === 'ocean'}
+              disabled={payButtonDisabled}
+              issues={validation.visibleIssues}
+              showIssues={validation.showSummary}
+              onSubmitClick={triggerFormSubmit}
+              onJumpNext={validation.jumpToNext}
+              testIdPrefix="invoice"
+            />
+          ) : null}
         </div>
       )}
     </PageContainer>

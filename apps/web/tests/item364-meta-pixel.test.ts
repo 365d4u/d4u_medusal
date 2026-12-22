@@ -1,6 +1,8 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import * as checkoutValidation from '../src/lib/checkout-validation.ts'
+import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { chromium } from 'playwright'
@@ -833,6 +835,9 @@ test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading re
       'next/link': { default: noop },
       '@/components/checkout/OceanEmbeddedPanel': { CardResources: noop, OceanEmbeddedPanel: noop },
       './checkout/CheckoutLayout': { CheckoutTitle: noop, SameBillingAddress: noop, checkoutUI: {} },
+      './checkout/CheckoutValidationUI': { CheckoutFieldErrorText: noop, CheckoutMobileStickyBar: noop, CheckoutValidationSummaryBanner: noop },
+      './checkout/useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+      '@/lib/checkout-validation': checkoutValidation,
       '@/components/invoice/InvoiceOrder': { InvoiceAddressFields: noop, InvoiceOrder: noop },
       '@/components/invoice/InvoiceReceipt': { InvoiceAlreadyPaid: noop, InvoiceReceipt: noop },
       '@/components/invoice/OrderPay.module.css': { default: {} },

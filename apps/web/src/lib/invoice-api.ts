@@ -1,4 +1,10 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
+import {
+  validateCheckoutAddress,
+  validateCheckoutEmail,
+  type ValidateCheckoutAddressOptions,
+  type ValidateEmailOptions,
+} from './checkout-validation.ts'
 import { formatMajorDecimalCurrency } from './format.ts'
 import { installmentIds, installmentMarket, installmentMethod } from './installments.ts'
 import {
@@ -241,50 +247,30 @@ export function normalizeInvoiceAddressForSubmit(
 }
 
 export function validateInvoiceAddressFields(
-  input: InvoiceAddressFormState
+  input: InvoiceAddressFormState,
+  options: ValidateCheckoutAddressOptions = {}
 ): InvoiceAddressErrors {
-  const errors: InvoiceAddressErrors = {}
-  const clean = normalizeInvoiceAddressForSubmit(input)
-  const fields: Array<keyof InvoiceAddressFormState> = [
-    'first_name',
-    'last_name',
-    'address_1',
-    'address_2',
-    'city',
-    'province',
-    'postal_code',
-    'country_code',
-    'phone',
-  ]
-  for (const field of fields) {
-    if (clean[field].length > 200) {
-      errors[field] = 'Must be 200 characters or fewer.'
-    }
-  }
-  if (!clean.first_name) errors.first_name = 'Enter your first name.'
-  if (!clean.last_name) errors.last_name = 'Enter your last name.'
-  if (!clean.address_1) errors.address_1 = 'Enter your street address.'
-  if (!clean.city) errors.city = 'Enter your city.'
-  if (!/^[a-z]{2}$/.test(clean.country_code)) {
-    errors.country_code = 'Select a valid country or region.'
-  }
-  if (!clean.phone) errors.phone = 'Enter your phone number.'
-  if (clean.country_code === 'us' || clean.country_code === 'ca') {
-    const us = clean.country_code === 'us'
-    if (!clean.province) errors.province = us ? 'Enter your state.' : 'Enter your province.'
-    if (!clean.postal_code) errors.postal_code = us ? 'Enter your ZIP code.' : 'Enter your postal code.'
-  }
-  return errors
+  return validateCheckoutAddress(input, {
+    postalRequiredMode: 'us_ca',
+    limits: {
+      first_name: 200,
+      last_name: 200,
+      address_1: 200,
+      address_2: 200,
+      city: 200,
+      province: 200,
+      postal_code: 200,
+      phone: 200,
+    },
+    ...options,
+  })
 }
 
-export function validateInvoiceEmail(email: string): string | null {
-  const clean = email.trim().toLowerCase()
-  if (!clean) return 'Enter your email address.'
-  // Match validInvoiceEmail used by invoice creation and receipt delivery.
-  if (clean.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(clean)) {
-    return 'Enter a valid email address.'
-  }
-  return null
+export function validateInvoiceEmail(
+  email: string,
+  options: ValidateEmailOptions = {}
+): string | null {
+  return validateCheckoutEmail(email, options)
 }
 
 export interface ResolvedInvoiceMethodOption {
