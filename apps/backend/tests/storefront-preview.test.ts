@@ -349,6 +349,70 @@ test('storefront preview through the Medusa file router with verified human IAM 
     'TOTAL PRICE':'100.50','ALREADY PAID':25,flat_design:['https://img.365d4u.cn/design.jpg'],
     '3d_design':['https://img.365d4u.cn/cad.mp4'],record_id:'PRIVATE'}
   const detailPath = studioDetail+encodeURIComponent('CD 1/2')
+
+  await t.test('shared mailboxes block Products for both customer IDs but leave All Orders isolated',async t => {
+    t.after(async () => {
+      await pg.exec(`
+        UPDATE customer SET email='a@example.test',has_account=true WHERE id='cus_a';
+        UPDATE customer SET email='b@example.test',has_account=true WHERE id='cus_b';
+      `)
+    })
+    await pg.exec("UPDATE customer SET email='a@example.test',has_account=false WHERE id='cus_b'")
+    const member = await exchange((await issue()).code)
+    const guestCode = await expect(issuePath,200,admin,{customer_id:'cus_b'})
+    const guest = await exchange(guestCode.code)
+    assert.notEqual(member.preview_token,guest.preview_token)
+    assert.notEqual(member.view_id,guest.view_id)
+    const a = headers(member), b = headers(guest)
+    const before = flow.mock.callCount()
+    async function expectConflict() {
+      for (const auth of [a,b]) {
+        for (const path of [studio,detailPath])
+          assert.deepEqual(await expect(path,409,auth),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
+      }
+    }
+    await expectConflict()
+    await mailbox(' A@Example.test ')
+    await expectConflict()
+    const ids = async (auth: typeof a) => (await expect(center,200,auth)).orders.map(o => o.order_id).sort()
+    assert.deepEqual(await ids(a),['order_'+piece.id,'ordinary'].sort())
+    assert.deepEqual(await ids(b),['bill'])
+    await expect(center+'/ordinary',404,b)
+    await expect(center+'/bill',404,a)
+    for (const registered of [true,false]) {
+      await pg.query("UPDATE customer SET has_account=$1 WHERE id IN ('cus_a','cus_b')",[registered])
+      await expectConflict()
+    }
+    // accountEmail would strip these spaces and query B's mailbox, but SQL TRIM does not.
+    await mailbox('\u00a0A@Example.test\u3000')
+    for (const path of [studio,detailPath])
+      assert.deepEqual(await expect(path,409,a),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
+    assert.equal(flow.mock.callCount(),before)
+  })
+
+  await t.test('Products recheck for a second live customer created during each Flow request',async t => {
+    const auth = headers(await exchange((await issue()).code))
+    t.after(async () => { await pg.exec("DELETE FROM customer WHERE id='cus_new'") })
+    for (const path of [studio,detailPath]) {
+      flow.mock.mockImplementationOnce(async () => {
+        await pg.exec("INSERT INTO customer(id,email,has_account) VALUES('cus_new',' A@Example.test ',false)")
+        return Response.json({products:[product]})
+      })
+      assert.deepEqual(await expect(path,409,auth),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
+      await pg.exec("DELETE FROM customer WHERE id='cus_new'")
+    }
+  })
+
+  await t.test('a soft-deleted customer sharing the mailbox does not hide Products',async t => {
+    const auth = headers(await exchange((await issue()).code))
+    await pg.exec("INSERT INTO customer(id,email,deleted_at) VALUES('cus_old',' A@Example.test ',now())")
+    t.after(async () => { await pg.exec("DELETE FROM customer WHERE id='cus_old'") })
+    flow.mock.mockImplementationOnce(async () => Response.json({products:[product]}))
+    assert.equal((await expect(studio,200,auth)).orders[0].order_no,'CD 1/2')
+    flow.mock.mockImplementationOnce(async () => Response.json({products:[product]}))
+    assert.equal((await expect(detailPath,200,auth)).order.order_no,'CD 1/2')
+  })
+
   await t.test('Products use the current bound mailbox and exclude only active local numbers for that customer',async t => {
     await permissions('customers','custom-orders')
     t.after(async () => { await restore(); await mailbox('a@example.test') })

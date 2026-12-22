@@ -195,10 +195,22 @@ async function readPreviewSession(req: MedusaRequest) {
 }
 
 async function studioMailbox(customerId: string) {
-  const { email } = await customerSummary(customerId)
+  // Read the target and check all live owners in one snapshot, both before and after Flow.
+  const { rows: [customer] } = await pool().query(`
+    SELECT c.email, lower(trim(c.email)) AS mailbox_key, EXISTS (
+      SELECT 1 FROM customer other
+      WHERE other.deleted_at IS NULL AND other.id <> c.id
+        AND lower(trim(other.email)) = lower(trim(c.email))
+    ) AS shared_mailbox
+    FROM customer c WHERE c.id=$1 AND c.deleted_at IS NULL`, [customerId])
+  if (!customer) throw new PreviewError(404, 'CUSTOMER_NOT_FOUND')
   try {
-    const normalized = accountEmail(email)
-    return normalized.includes('/') ? null : normalized
+    const normalized = accountEmail(customer.email)
+    if (normalized.includes('/')) return null
+    // JS trim also strips Unicode spaces. Only send the exact key checked by PostgreSQL.
+    if (customer.shared_mailbox || normalized !== customer.mailbox_key)
+      throw new PreviewError(409, 'STUDIO_ORDER_OWNER_CONFLICT')
+    return normalized
   } catch (error) {
     if (error instanceof AccountInputError) return null
     throw error
