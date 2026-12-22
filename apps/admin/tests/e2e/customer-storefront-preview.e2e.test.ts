@@ -12,7 +12,7 @@ import { chromium } from 'playwright'
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 const WEB_ROOT = path.resolve(ADMIN_ROOT, '../web')
-const SCREENSHOT_DIR = '/tmp/item-445-preview'
+const SCREENSHOT_DIR = '/tmp/item-445-preview-v2'
 const INTERNAL_SECRET = 'e2e-preview-internal-secret-item445'
 const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item445'
 
@@ -345,9 +345,68 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       res.end(JSON.stringify(body))
     }
 
-    // Storefront public endpoints used during SSR layout
+    // Storefront public endpoints used during SSR layout and real /account/orders reference capture
     if (pathname === '/store/legacy') {
+      const action = url.searchParams.get('action')
+      if (action === 'top_ads') {
+        return sendJson(200, {
+          status: 200,
+          data: {
+            top_ads: [
+              {
+                text: 'Complimentary Insured Worldwide Delivery on Custom Jewelry',
+                link_url: '/shipping-policy',
+              },
+            ],
+          },
+        })
+      }
       return sendJson(200, { status: 200, data: {} })
+    }
+    if (pathname === '/store/contact-channels') {
+      return sendJson(200, {
+        crisp_enabled: false,
+        crisp_website_id: null,
+      })
+    }
+    if (pathname === '/store/account/profile' && method === 'GET') {
+      return sendJson(200, {
+        id: 'cus_elena',
+        email: 'elena.vance@atelier-client.com',
+        first_name: 'Elena',
+        last_name: 'Vance',
+        phone: '+1 (929) 555-0188',
+        has_password: true,
+        linked_providers: ['google'],
+        active_session_count: 1,
+        custom_orders_summary: {
+          active_count: 1,
+          pending_review_count: 1,
+        },
+      })
+    }
+    if (pathname === '/store/order-center/orders' && method === 'GET') {
+      const list = orderCenterOrdersByCustomer.cus_elena || []
+      return sendJson(200, {
+        orders: list,
+        count: list.length,
+        limit: 20,
+        offset: 0,
+        totals: [
+          {
+            currency_code: 'usd',
+            minor_digits: 2,
+            count: list.length,
+            total_minor: 543000,
+            captured_minor: 393000,
+            refunded_minor: 0,
+            net_minor: 393000,
+            due_minor: 150000,
+            overpaid_minor: 0,
+          },
+        ],
+        unpriced_count: 0,
+      })
     }
     if (pathname === '/store/catalog/categories' || pathname === '/store/product-categories') {
       return sendJson(200, { product_categories: [], categories: [] })
@@ -587,7 +646,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
   return { server, state }
 }
 
-test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, read-only isolation, zero tracking & 3 screenshots', { timeout: 120_000 }, async () => {
+test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, read-only isolation, zero tracking & 4 authentic screenshots', { timeout: 120_000 }, async () => {
   await mkdir(SCREENSHOT_DIR, { recursive: true })
 
   const medusaPort = await getFreePort()
@@ -692,8 +751,58 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'Preview route must NEVER issue _d4u_sms_seed'
     )
 
+    // 0. Capture ground-truth reference screenshot #1: REAL apps/web /account/orders at 1280px
+    const refContext = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      deviceScaleFactor: 2,
+    })
+    await refContext.addCookies([
+      {
+        name: 'd4u_cust_at',
+        value: 'ref_elena_access_token_123456',
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+      {
+        name: 'd4u_cust_rt',
+        value: 'ref_elena_refresh_token_123456',
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+      {
+        name: 'd4u_cust_did',
+        value: 'ref_elena_device_id_1234567890',
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ])
+    const refPage = await refContext.newPage()
+    await refPage.goto(`${webOrigin}/account/orders`, { waitUntil: 'domcontentloaded' })
+    await refPage.waitForSelector('[data-testid="order-card-CO-2026-8812"]', { timeout: 15_000 })
+    await refPage
+      .waitForFunction(
+        () => {
+          const logo = document.querySelector('[data-storefront-header] img') as HTMLImageElement | null
+          return Boolean(logo && logo.complete && logo.naturalWidth > 0)
+        },
+        { timeout: 10_000 }
+      )
+      .catch(() => {})
+    await refPage.waitForTimeout(300)
+    await refPage.screenshot({
+      path: path.join(SCREENSHOT_DIR, '01-real-account-orders-desktop-ref.png'),
+      fullPage: false,
+    })
+    await refContext.close()
+
     const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
+      viewport: { width: 1440, height: 960 },
       deviceScaleFactor: 2,
     })
 
@@ -766,7 +875,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       }
     })
 
-    // 1. Navigate to Admin /app/customers and verify upgraded table & screenshot #1
+    // Verify upgraded customers table & search controls
     await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
     await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
@@ -783,12 +892,6 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       (await page.locator('[data-testid="customer-order-count-cus_guest_zero"]').innerText()).trim(),
       '0'
     )
-
-    // Capture Screenshot #1: Admin Customers search bar, 可见订单数, and 前台订单视角 beside 360° 档案
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '01-admin-customers-search-and-action.png'),
-      fullPage: false,
-    })
 
     // Test upgraded searches: #20481 (URL-encoded %23), CO_2026_8812, formatted phone, clear button
     await page.fill('[data-testid="customers-search-input"]', '#20481')
@@ -833,12 +936,19 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'allow-scripts allow-same-origin'
     )
 
-    // Wait for iframe handshake -> exchange -> real UnifiedOrdersContent inside iframe!
+    // Wait for iframe handshake -> exchange -> authentic real storefront /account/orders page inside iframe!
     const frame = page.frameLocator('[data-testid="storefront-preview-frame"]')
-    await frame.locator('[data-testid="preview-top-bar"]').waitFor({ timeout: 15_000 })
     await frame.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
     await frame.locator('[data-testid="order-card-#20481"]').waitFor()
     await frame.locator('[data-testid="order-card-INV-9021"]').waitFor()
+
+    // Confirm real storefront chrome + AccountShell + Footer are present and fake beige top bar is GONE
+    assert.equal(await frame.locator('[data-storefront-header]').count(), 1)
+    assert.equal(await frame.locator('[data-testid="top-announcement-bar"]').count(), 1)
+    assert.equal(await frame.locator('nav[aria-label="Account navigation"]').count(), 1)
+    assert.equal(await frame.locator('footer[role="contentinfo"]').count(), 1)
+    assert.equal(await frame.locator('[data-testid="preview-top-bar"]').count(), 0)
+    assert.equal(await frame.locator('[data-testid="preview-standalone-pill"]').count(), 0)
 
     // Confirm real balance due ($1,500.00) renders accurately (NOT "Under review")!
     const customCardDue = await frame
@@ -846,8 +956,6 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       .innerText()
     assert.equal(customCardDue.trim(), '$1,500.00')
 
-    // Confirm zero storefront chrome / site header / footer inside preview iframe
-    assert.equal(await frame.locator('footer').count(), 0)
     const previewFrameUrl = page
       .frames()
       .find(f => f.url().includes('/account/preview-orders/'))
@@ -857,14 +965,29 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     assert.ok(viewIdMatch, `Expected 43-char view_id in ${previewFrameUrl}`)
     const viewId = viewIdMatch![1]!
 
-    // Verify 1280px desktop mode width and capture Screenshot #3
+    // Verify 1280px desktop mode width, wait for real 365D4U BrandLogo image to load, and capture Screenshot #2 (Desktop 1280px 1:1 comparison vs ref #1)
     const desktopWidth = await page
       .locator('[data-testid="preview-viewport-frame"]')
       .evaluate(el => Math.round(el.getBoundingClientRect().width))
     assert.equal(desktopWidth, 1280)
 
+    const previewChildFrame = page
+      .frames()
+      .find(f => f.url().includes(`/account/preview-orders/${viewId}`))
+    assert.ok(previewChildFrame, 'Expected active preview child frame')
+    await previewChildFrame!
+      .waitForFunction(
+        () => {
+          const logo = document.querySelector('[data-storefront-header] img') as HTMLImageElement | null
+          return Boolean(logo && logo.complete && logo.naturalWidth > 0)
+        },
+        { timeout: 10_000 }
+      )
+      .catch(() => {})
+    await page.waitForTimeout(200)
+
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '03-admin-preview-modal-desktop-1280.png'),
+      path: path.join(SCREENSHOT_DIR, '02-admin-iframe-preview-desktop-1280.png'),
       fullPage: false,
     })
 
@@ -882,19 +1005,32 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'Switching 1280px <-> 393px must NOT reload the iframe or re-exchange code'
     )
 
-    // Capture Screenshot #2: Mobile (393px) mode
+    // Capture Screenshot #3: Mobile (393px) authentic phone preview (clean state, before blocked-nav click cue)
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '02-admin-preview-modal-mobile-393.png'),
+      path: path.join(SCREENSHOT_DIR, '03-admin-iframe-preview-mobile-393.png'),
       fullPage: false,
     })
 
-    // Switch back to Desktop and navigate inside preview to Custom Orders & Custom Order Detail
+    // Switch back to Desktop and verify clicking non-order AccountShell nav item (e.g. Overview) stays in place with read-only cue and 0 auth/API calls
     await page.click('[data-testid="preview-viewport-desktop"]')
-    await frame.locator('[data-testid="preview-tab-custom-orders"]').click()
-    await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
-    await frame.locator('text=Action requested:').waitFor()
+    await page.waitForTimeout(260)
+    await frame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Overview' }).click()
+    await frame.locator('[data-testid="preview-blocked-nav-cue"]').waitFor()
+    assert.ok(
+      page
+        .frames()
+        .find(f => f.url().includes(`/account/preview-orders/${viewId}`))
+        ?.url()
+        .endsWith(`/account/preview-orders/${viewId}`),
+      'Clicking blocked non-order nav item must never navigate away from preview'
+    )
 
-    await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').click()
+    // Click Studio Progress -> authentic Custom Order Detail inside iframe
+    await page.click('[data-testid="preview-viewport-desktop"]')
+    await page.waitForTimeout(260)
+    await frame
+      .locator('[data-testid="order-card-CO-2026-8812"] button', { hasText: 'Studio Progress' })
+      .click()
     await frame.locator('[data-testid="quote-confirmation-card"]').waitFor({ timeout: 10_000 })
     await frame.locator('[data-testid="preview-quote-readonly-notice"]').waitFor()
     await frame.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor()
@@ -911,6 +1047,17 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       [],
       `Modal preview triggered external media tracker requests: ${externalTrackerHits.join(', ')}`
     )
+
+    // Capture Screenshot #4: Authentic Custom Order Detail inside Admin iframe
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '04-admin-iframe-preview-custom-detail.png'),
+      fullPage: false,
+    })
+
+    // Navigate back to My Custom Orders via real link, verify pending_approvals_count banner & 0 payment-requests calls
+    await frame.locator('a', { hasText: 'Back to My Custom Orders' }).click()
+    await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
+    await frame.locator('text=Action requested:').waitFor()
 
     // Prove non-GET and non-allowlisted endpoints under /account/preview-orders/<view>/api/... return 403
     allowExpectedHttpErrors = true
@@ -966,10 +1113,11 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     const openerCleared = await newTab.evaluate(() => window.opener === null)
     assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
 
-    // Navigate to Custom Orders -> Custom Order Detail in New Tab and assert 0 external media requests
-    await newTab.click('[data-testid="preview-tab-custom-orders"]')
-    await newTab.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
-    await newTab.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').click()
+    // Navigate to Custom Order Detail in New Tab via Studio Progress and assert 0 external media requests
+    await newTab.locator('[data-testid="preview-standalone-pill"]').waitFor()
+    await newTab
+      .locator('[data-testid="order-card-CO-2026-8812"] button', { hasText: 'Studio Progress' })
+      .click()
     await newTab.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor({ timeout: 10_000 })
     assert.equal(
       await newTab.locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]').count(),
@@ -993,7 +1141,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     // Test Expired Session Handling: force 401 -> iframe clears content & Admin modal shows clean retry state
     allowExpectedHttpErrors = true
     state.forcePreviewExpired = true
-    await frame.locator('[data-testid="preview-tab-all-orders"]').click()
+    await frame.locator('[data-testid="preview-back-all-orders"]').click()
     await page.waitForSelector('[data-testid="preview-expired-state"]', { timeout: 10_000 })
     assert.ok(
       (await page.locator('[data-testid="preview-expired-state"]').innerText()).includes(
@@ -1013,7 +1161,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     // 3. ZERO TRACKING & COOKIE ISOLATION PROOF
     const forbiddenRequestMatches = previewTrafficUrls.filter(u =>
       u.startsWith(trackerOrigin) ||
-      /tracker\.evil\.invalid|googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/payment-requests|\/api\/tracking/i.test(
+      /tracker\.evil\.invalid|googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/shop\/api\/newsletter|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/wishlist|\/account\/api\/payment-requests|\/api\/tracking/i.test(
         u
       )
     )

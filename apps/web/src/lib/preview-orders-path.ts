@@ -46,6 +46,20 @@ export function isStorefrontPreviewPath(
   )
 }
 
+/**
+ * Returns `true` only on authenticated preview view pages (`/account/preview-orders/<43-char-view-id>`
+ * and its sub-routes), excluding the blank `/account/preview-orders` handshake shell.
+ */
+export function isStorefrontPreviewViewPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  if (!normalized.startsWith(`${PREVIEW_ORDERS_ROOT}/`)) return false
+  const rest = normalized.slice(PREVIEW_ORDERS_ROOT.length + 1)
+  const firstSegment = rest.split('/', 1)[0] ?? ''
+  return /^[a-z0-9_-]{43}$/.test(firstSegment)
+}
+
 function parseOrigin(
   raw: string,
   options: { loopbackOnly?: boolean } = {}

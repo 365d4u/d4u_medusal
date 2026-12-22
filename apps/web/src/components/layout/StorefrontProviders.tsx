@@ -6,9 +6,14 @@ import { CartProvider } from '@/components/cart/CartProvider'
 import { CrispChatProvider } from '@/components/chat/CrispChatProvider'
 import { ContactChannelsProvider } from '@/components/contact/ContactChannelsProvider'
 import { SmsContactProvider } from '@/components/contact/SmsContactProvider'
+import { SiteFooter } from '@/components/layout/SiteFooter'
+import { SiteHeader } from '@/components/layout/SiteHeader'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
 import { TrackingProvider } from '@/components/tracking/TrackingProvider'
-import { isStorefrontPreviewPath } from '@/lib/preview-orders-path'
+import {
+  isStorefrontPreviewPath,
+  isStorefrontPreviewViewPath,
+} from '@/lib/preview-orders-path'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
 
 export interface StorefrontProvidersProps {
@@ -20,8 +25,13 @@ export interface StorefrontProvidersProps {
 /**
  * Lightweight pathname gate mounted inside RootLayout without calling `headers()`,
  * preserving 100% static SSG across all storefront routes while completely skipping
- * tracking, Crisp chat, cart, contact channels, SMS rotation, and storefront chrome
+ * tracking, Crisp chat, cart, contact channels, SMS rotation, and floating widgets
  * on `/account/preview-orders` and `/account/preview-orders/*`.
+ *
+ * On authenticated preview views (`/account/preview-orders/<view_id>...`), renders
+ * the real `SiteHeader` and `SiteFooter` in strict read-only `previewMode` so the
+ * iframe matches the authentic `www.365d4u.com/account/orders` layout 1:1 with zero
+ * tracking, chat, cart, or customer-session network requests.
  */
 export function StorefrontProviders({
   announcements,
@@ -31,6 +41,22 @@ export function StorefrontProviders({
   const pathname = usePathname()
 
   if (isStorefrontPreviewPath(pathname)) {
+    if (isStorefrontPreviewViewPath(pathname)) {
+      return (
+        <>
+          <SiteHeader
+            announcement={announcements[0]}
+            announcements={announcements}
+            navItems={navItems}
+            previewMode
+          />
+          <div className="flex-1 flex flex-col" data-clarity-mask="true">
+            {children}
+          </div>
+          <SiteFooter previewMode />
+        </>
+      )
+    }
     return <>{children}</>
   }
 

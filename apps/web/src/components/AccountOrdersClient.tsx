@@ -436,20 +436,49 @@ export function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 }
 
 const categories = [
-  { key: 'custom', label: 'Custom Orders', icon: Gem },
-  { key: 'cart', label: 'Cart Orders', icon: ShoppingBag },
-  { key: 'payments', label: 'Payment Links', icon: Link2 },
+  { key: 'custom', label: 'Custom Orders', icon: Gem, kind: 'custom' },
+  { key: 'cart', label: 'Cart Orders', icon: ShoppingBag, kind: 'standard' },
+  { key: 'payments', label: 'Payment Links', icon: Link2, kind: 'invoice' },
 ] as const
 
-function MyOrders({ ctx }: { ctx: AccountShellContext }) {
+export function MyOrders({ ctx }: { ctx: AccountShellContext }) {
   const search = useSearchParams()
-  const selected = categories.find(item => item.key === search.get('tab')) ?? categories[0]
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const authorizedKinds = readCtx.authorizedOrderKinds
+  const visibleCategories =
+    isPreview && authorizedKinds && authorizedKinds.length > 0
+      ? categories.filter((item) => authorizedKinds.includes(item.kind))
+      : categories
+  const selected =
+    visibleCategories.find((item) => item.key === search.get('tab')) ??
+    visibleCategories[0] ??
+    categories[0]
+  const baseCustomListHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'custom-list' })
+    : '/account/custom-orders'
+  const allOrdersHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'all' })
+    : '/account/orders'
+
   return (
     <div className="space-y-6">
-      <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
+        {isPreview ? (
+          <Link
+            href={allOrdersHref}
+            prefetch={false}
+            data-testid="preview-back-all-orders"
+            className="text-xs font-medium text-[#595959] hover:text-[#0B0B0B] underline underline-offset-4"
+          >
+            ← All Orders
+          </Link>
+        ) : null}
+      </div>
       <nav aria-label="Order categories" className="grid grid-cols-3 gap-2">
-        {categories.map(({ key, label, icon: Icon }) => (
-          <Link key={key} href={key === 'custom' ? '/account/custom-orders' : '/account/custom-orders?tab=' + key}
+        {visibleCategories.map(({ key, label, icon: Icon }) => (
+          <Link key={key} href={key === 'custom' ? baseCustomListHref : `${baseCustomListHref}?tab=${key}`}
             scroll={false} prefetch={false} aria-current={key === selected.key ? 'page' : undefined}
             className={`flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl border px-1 py-3 text-center text-xs sm:flex-row sm:gap-2 sm:px-2 sm:py-3.5 sm:text-sm font-medium transition-colors ${
               key === selected.key ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white' :
@@ -464,7 +493,7 @@ function MyOrders({ ctx }: { ctx: AccountShellContext }) {
         {selected.key === 'cart' && <UnifiedOrdersContent ctx={ctx} fixedKind="standard" />}
         {selected.key === 'payments' && (
           <>
-            <PaymentRequests ctx={ctx} />
+            {!isPreview ? <PaymentRequests ctx={ctx} /> : null}
             <UnifiedOrdersContent ctx={ctx} fixedKind="invoice" />
           </>
         )}

@@ -400,41 +400,39 @@ export function StorefrontOrdersDialog({
       <DialogContent
         hideClose
         data-testid="storefront-orders-preview-dialog"
-        className="w-[min(96vw,1400px)] max-w-[min(96vw,1400px)] h-[min(92vh,900px)] p-0 gap-0 flex flex-col overflow-hidden bg-[#FFFFFF] border border-[#E5E2DC] rounded-xl shadow-xl"
+        className="w-[min(97vw,1360px)] max-w-[min(97vw,1360px)] h-[min(95vh,940px)] p-0 gap-0 flex flex-col overflow-hidden bg-[#FFFFFF] border border-[#E5E2DC] rounded-xl shadow-xl"
       >
         {/* Header Bar */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2DC] bg-[#FFFFFF] px-5 py-3.5">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle
-                data-testid="preview-dialog-customer-name"
-                className="text-sm font-semibold text-[#0B0B0B] truncate"
-              >
-                {displayName}
-              </DialogTitle>
-              <Badge
-                variant="outline"
-                data-testid="preview-readonly-badge"
-                className="border-[#0B0B0B] bg-[#F7F6F3] text-[#0B0B0B] text-[11px] font-medium"
-              >
-                <Eye className="mr-1 h-3 w-3" />
-                {t('只读预览', 'Read-Only Preview')}
-              </Badge>
-              {scopeText ? (
-                <span
-                  data-testid="preview-scope-hint"
-                  className="text-xs text-[#595959] whitespace-nowrap"
-                >
-                  {t(`可见范围：${scopeText}`, `Scope: ${scopeText}`)}
-                </span>
-              ) : null}
-            </div>
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#FFFFFF] px-4 py-2.5">
+          <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <DialogTitle
+              data-testid="preview-dialog-customer-name"
+              className="text-sm font-semibold text-[#0B0B0B] truncate"
+            >
+              {displayName}
+            </DialogTitle>
             <DialogDescription
               data-testid="preview-dialog-customer-email"
               className="font-mono text-xs text-[#595959] truncate"
             >
               {displayEmail}
             </DialogDescription>
+            <Badge
+              variant="outline"
+              data-testid="preview-readonly-badge"
+              className="border-[#0B0B0B] bg-[#F7F6F3] text-[#0B0B0B] text-[11px] font-medium"
+            >
+              <Eye className="mr-1 h-3 w-3" />
+              {t('只读预览', 'Read-Only Preview')}
+            </Badge>
+            {scopeText ? (
+              <span
+                data-testid="preview-scope-hint"
+                className="text-xs text-[#595959] whitespace-nowrap"
+              >
+                {t(`可见范围：${scopeText}`, `Scope: ${scopeText}`)}
+              </span>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -502,7 +500,7 @@ export function StorefrontOrdersDialog({
         </div>
 
         {/* Preview Stage Canvas */}
-        <div className="flex-1 min-h-0 overflow-auto bg-[#F7F6F3] p-4 sm:p-6">
+        <div className="flex-1 min-h-0 overflow-auto bg-[#F7F6F3] p-2.5 sm:p-3">
           {phase === 'issuing' ? (
             <div
               data-testid="preview-loading-state"
@@ -570,16 +568,10 @@ export function StorefrontOrdersDialog({
               data-testid="preview-viewport-frame"
               data-viewport-mode={viewport}
               style={{ width: `${frameWidthPx}px`, minWidth: `${frameWidthPx}px` }}
-              className="mx-auto flex h-full flex-col overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] shadow-sm transition-[width] duration-200"
+              className={`mx-auto flex h-full flex-col overflow-hidden border border-[#E5E2DC] bg-[#FFFFFF] shadow-sm transition-[width] duration-200 ${
+                viewport === 'mobile' ? 'rounded-[24px] ring-1 ring-[#0B0B0B]/10' : 'rounded-lg'
+              }`}
             >
-              <div className="shrink-0 flex items-center justify-between border-b border-[#E5E2DC] bg-[#F7F6F3] px-3 py-1.5 text-[11px] text-[#595959]">
-                <span className="font-medium text-[#0B0B0B]">
-                  {viewport === 'mobile'
-                    ? t('手机视图', 'Mobile View')
-                    : t('桌面视图', 'Desktop View')}
-                </span>
-                <span className="tabular-nums font-mono">{frameWidthPx}px</span>
-              </div>
               <iframe
                 key={`preview-${customer?.id ?? 'none'}-${attemptId}`}
                 ref={iframeRef}

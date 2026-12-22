@@ -22,7 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react'
-import { useCart } from '@/components/cart/CartProvider'
+import { useOptionalCart } from '@/components/cart/CartProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
@@ -68,6 +68,7 @@ export interface SiteHeaderProps {
   announcement?: TopAnnouncement
   announcements?: TopAnnouncement[]
   navItems?: NavMenuItem[]
+  previewMode?: boolean
 }
 
 const HEADER_NAV_PROGRESS_SAFETY_MS = 8000
@@ -206,13 +207,25 @@ export function SiteHeader({
   announcement,
   announcements,
   navItems,
+  previewMode = false,
 }: SiteHeaderProps) {
   const router = useRouter()
-  const { itemCount, openDrawer } = useCart()
+  const cart = useOptionalCart()
+  const itemCount = previewMode ? 0 : (cart?.itemCount ?? 0)
+  const openDrawer = previewMode ? () => {} : (cart?.openDrawer ?? (() => {}))
   const contactChannels = useContactChannels()
   const headerChannels = contactChannels.surfaces.header
     .map((id) => getResolvedChannelDefinition(contactChannels, id))
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  const blockPreviewInteraction = useCallback(
+    (e: MouseEvent<HTMLElement>) => {
+      if (!previewMode) return
+      e.preventDefault()
+      e.stopPropagation()
+    },
+    [previewMode]
+  )
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -572,7 +585,8 @@ export function SiteHeader({
                     key={activeAdKey}
                     href={activeAdHref}
                     prefetch={false}
-                    onClick={closeMenuImmediately}
+                    title={previewBlockedTitle}
+                    onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                     data-testid="top-announcement-link"
                     className={`${
                       shouldAnimateAdSwap ? 'd4u-announcement-swap ' : ''
@@ -629,9 +643,10 @@ export function SiteHeader({
             <div className="flex items-center justify-start lg:hidden">
               <button
                 type="button"
-                onClick={() => setMobileMenuOpen(true)}
+                onClick={previewMode ? blockPreviewInteraction : () => setMobileMenuOpen(true)}
                 aria-label="Menu"
-                aria-expanded={mobileMenuOpen}
+                aria-expanded={previewMode ? false : mobileMenuOpen}
+                title={previewBlockedTitle}
                 className="inline-flex h-9 w-9 -ml-2 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
                 <span className="relative block w-[18px] h-[12px]">
@@ -646,8 +661,10 @@ export function SiteHeader({
             <div className="flex items-center justify-center lg:justify-start">
               <Link
                 href="/"
+                prefetch={previewMode ? false : undefined}
                 aria-label="365D4U Home"
-                onClick={closeMenuImmediately}
+                title={previewBlockedTitle}
+                onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                 className="inline-flex items-center justify-center focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#111111]"
               >
                 <BrandLogo
@@ -672,6 +689,7 @@ export function SiteHeader({
                       key={item.key}
                       className="relative flex h-full items-center shrink-0"
                       onMouseEnter={() => {
+                        if (previewMode) return
                         if (hasChildren) {
                           openMenu(item.key)
                         } else {
@@ -681,18 +699,20 @@ export function SiteHeader({
                     >
                       <Link
                         href={item.href}
-                        prefetch={allowPrefetch ? undefined : false}
-                        aria-haspopup={hasChildren ? 'true' : undefined}
-                        aria-expanded={hasChildren ? isActive : undefined}
-                        aria-controls={isActive ? `mega-menu-${item.key}` : undefined}
+                        prefetch={!previewMode && allowPrefetch ? undefined : false}
+                        aria-haspopup={!previewMode && hasChildren ? 'true' : undefined}
+                        aria-expanded={!previewMode && hasChildren ? isActive : undefined}
+                        aria-controls={!previewMode && isActive ? `mega-menu-${item.key}` : undefined}
+                        title={previewBlockedTitle}
                         onFocus={() => {
+                          if (previewMode) return
                           if (hasChildren) {
                             openMenu(item.key)
                           } else {
                             closeMenuImmediately()
                           }
                         }}
-                        onClick={closeMenuImmediately}
+                        onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                         className={`relative inline-flex h-full items-center px-1 text-[14.5px] font-medium tracking-[0.01em] whitespace-nowrap no-underline transition-colors duration-150 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[1.5px] after:bg-[#111111] after:origin-center after:transition-transform after:duration-200 ${
                           isActive
                             ? 'text-[#111111] after:scale-x-100'
@@ -719,20 +739,28 @@ export function SiteHeader({
                 <div
                   className="relative hidden lg:inline-flex items-center"
                   onMouseEnter={() => {
+                    if (previewMode) return
                     closeMenuImmediately()
                     setContactOpen(true)
                   }}
-                  onMouseLeave={() => setContactOpen(false)}
+                  onMouseLeave={() => {
+                    if (previewMode) return
+                    setContactOpen(false)
+                  }}
                 >
                   <button
                     type="button"
-                    onClick={() => {
-                      closeMenuImmediately()
-                      setContactOpen((v) => !v)
-                    }}
+                    onClick={
+                      previewMode
+                        ? blockPreviewInteraction
+                        : () => {
+                            closeMenuImmediately()
+                            setContactOpen((v) => !v)
+                          }
+                    }
                     aria-label="Contact 365D4U"
-                    aria-expanded={contactOpen}
-                    title="Contact 365D4U"
+                    aria-expanded={previewMode ? false : contactOpen}
+                    title={previewBlockedTitle ?? 'Contact 365D4U'}
                     className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
                   >
                     <Mail
@@ -829,9 +857,9 @@ export function SiteHeader({
                 <Link
                   href="/contact"
                   prefetch={false}
-                  onClick={closeMenuImmediately}
+                  onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                   aria-label="Contact 365D4U"
-                  title="Contact 365D4U"
+                  title={previewBlockedTitle ?? 'Contact 365D4U'}
                   className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
                 >
                   <Mail
@@ -845,12 +873,16 @@ export function SiteHeader({
               {/* Search Icon */}
               <button
                 type="button"
-                onClick={() => {
-                  closeMenuImmediately()
-                  setSearchOpen(true)
-                }}
+                onClick={
+                  previewMode
+                    ? blockPreviewInteraction
+                    : () => {
+                        closeMenuImmediately()
+                        setSearchOpen(true)
+                      }
+                }
                 aria-label="Search"
-                title="Search"
+                title={previewBlockedTitle ?? 'Search'}
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
                 <Search
@@ -863,9 +895,10 @@ export function SiteHeader({
               {/* Account Icon (/account) */}
               <Link
                 href="/account"
-                onClick={closeMenuImmediately}
+                prefetch={previewMode ? false : undefined}
+                onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                 aria-label="My account"
-                title="My account"
+                title={previewBlockedTitle ?? 'My account'}
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
               >
                 <User
@@ -878,17 +911,21 @@ export function SiteHeader({
               {/* Shopping Bag Icon (Opens Global Live CartDrawer) */}
               <button
                 type="button"
-                onClick={() => {
-                  closeMenuImmediately()
-                  openDrawer()
-                }}
+                onClick={
+                  previewMode
+                    ? blockPreviewInteraction
+                    : () => {
+                        closeMenuImmediately()
+                        openDrawer()
+                      }
+                }
                 data-testid="header-cart-button"
                 aria-label={
                   itemCount > 0
                     ? `Shopping cart (${itemCount} item${itemCount === 1 ? '' : 's'})`
                     : 'Shopping cart'
                 }
-                title="Shopping cart"
+                title={previewBlockedTitle ?? 'Shopping cart'}
                 className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
                 <ShoppingBag

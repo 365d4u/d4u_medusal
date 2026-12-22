@@ -23,6 +23,7 @@ import {
 import {
   buildStorefrontPreviewCsp,
   isStorefrontPreviewPath,
+  isStorefrontPreviewViewPath,
   PRODUCTION_PREVIEW_PARENT_ORIGIN,
   resolveAllowedPreviewParentOrigins,
 } from '../src/lib/preview-orders-path.ts'
@@ -56,6 +57,15 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     assert.equal(isStorefrontPreviewPath('/account/orders'), false)
     assert.equal(isStorefrontPreviewPath('/account/preview-orders-other'), false)
     assert.equal(isStorefrontPreviewPath('/shop'), false)
+
+    assert.equal(isStorefrontPreviewViewPath('/account/preview-orders'), false)
+    assert.equal(isStorefrontPreviewViewPath('/account/preview-orders/exchange'), false)
+    assert.equal(isStorefrontPreviewViewPath(`/account/preview-orders/${VALID_43_VIEW}`), true)
+    assert.equal(
+      isStorefrontPreviewViewPath(`/account/preview-orders/${VALID_43_VIEW}/custom-orders/co_1`),
+      true
+    )
+    assert.equal(isStorefrontPreviewViewPath('/account/orders'), false)
 
     assert.equal(isCrispExcludedRoute('/account/preview-orders'), true)
     assert.equal(isCrispExcludedRoute(`/account/preview-orders/${VALID_43_VIEW}`), true)
@@ -632,6 +642,10 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
 
     for (const rel of [
       'src/components/layout/StorefrontProviders.tsx',
+      'src/components/layout/SiteHeader.tsx',
+      'src/components/layout/SiteFooter.tsx',
+      'src/components/layout/NewsletterForm.tsx',
+      'src/components/account/AccountShell.tsx',
       'src/components/account/OrderReadContext.tsx',
       'src/components/account/PreviewOrdersHandshakeClient.tsx',
       'src/components/account/PreviewOrdersViewClient.tsx',
@@ -645,5 +659,18 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
         `${rel} must have zero backdrop-blur / backdrop-filter`
       )
     }
+
+    const providersSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/layout/StorefrontProviders.tsx'),
+      'utf8'
+    )
+    assert.equal(providersSrc.includes('isStorefrontPreviewViewPath(pathname)'), true)
+    assert.equal(providersSrc.includes('<SiteFooter previewMode />'), true)
+    const previewViewSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/PreviewOrdersViewClient.tsx'),
+      'utf8'
+    )
+    assert.equal(previewViewSrc.includes('<AccountShellFrame'), true)
+    assert.equal(previewViewSrc.includes('preview-top-bar'), false)
   })
 })
