@@ -81,8 +81,8 @@ function smoothScrollToTop(): void {
  * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
  *   ring + 1.5px champagne-gold ring (`#C5A059`) and gold indicator dot.
  * - Authenticated tap on `Message` navigates directly to `/account/chat-history`; guest tap
- *   opens Layout 3 compact dual-tab sheet (`Contact us` | `Sign in · History`) with
- *   on-demand session verification (zero idle `/account/api/auth/session` probes on page load).
+ *   opens Layout 2 Contact us + direct email verification sheet with on-demand session
+ *   verification (zero idle `/account/api/auth/session` probes on page load).
  */
 export function MobileBottomTabBar() {
   const pathname = usePathname()

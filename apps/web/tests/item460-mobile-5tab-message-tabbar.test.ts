@@ -22,6 +22,7 @@ import {
   MOBILE_TABBAR_ORDERS_HREF,
   getActiveMobileTabId,
   normalizeMobileTabPathname,
+  resolveActiveTab,
   resolveMobileBottomTabBarVisibility,
   shouldHideFloatingContactOnMobile,
   shouldHideOrderHelpOnMobile,
@@ -80,7 +81,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     )
     assert.equal(MOBILE_TABBAR_HOME_HREF, '/')
     assert.equal(MOBILE_TABBAR_MESSAGE_HREF, '/account/chat-history')
-    assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/orders')
+    assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/products')
     assert.equal(MOBILE_TABBAR_ME_HREF, '/account')
     assert.equal(
       MOBILE_TABBAR_GOOGLE_LOGIN_HREF,
@@ -189,14 +190,15 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       getActiveMobileTabId('/', { messageMenuOpen: true }),
       'message'
     )
-    assert.equal(getActiveMobileTabId('/account/chat-history'), 'message')
-    assert.equal(getActiveMobileTabId('/account/orders'), 'orders')
-    assert.equal(getActiveMobileTabId('/account/custom-orders/co_1'), 'orders')
-    assert.equal(getActiveMobileTabId('/account/products'), 'orders')
-    assert.equal(getActiveMobileTabId('/account'), 'me')
-    assert.equal(getActiveMobileTabId('/account/wishlist'), 'me')
-    assert.equal(getActiveMobileTabId('/account/addresses'), 'me')
-    assert.equal(getActiveMobileTabId('/account/profile'), 'me')
+    assert.equal(resolveActiveTab('/account/chat-history'), 'message')
+    assert.equal(resolveActiveTab('/account/orders'), 'orders')
+    assert.equal(resolveActiveTab('/account/custom-orders/co_1'), 'orders')
+    assert.equal(resolveActiveTab('/account/custom-orders/studio/D4U-2026-01'), 'orders')
+    assert.equal(resolveActiveTab('/account/products'), 'orders')
+    assert.equal(resolveActiveTab('/account'), 'me')
+    assert.equal(resolveActiveTab('/account/wishlist'), 'me')
+    assert.equal(resolveActiveTab('/account/addresses'), 'me')
+    assert.equal(resolveActiveTab('/account/profile'), 'me')
     assert.equal(getActiveMobileTabId('/shop'), null)
     assert.equal(getActiveMobileTabId('/product/ring'), null)
 
@@ -674,6 +676,22 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             },
           })
         }
+        if (u.pathname === '/account/api/studio-orders') {
+          return route.fulfill({
+            json: {
+              orders: [
+                {
+                  order_no: 'D4U-2026-0842',
+                  title: 'Custom 14K VVS Moissanite Pendant',
+                  status: 'In Production',
+                  preview_url: null,
+                  total_cents: 145000,
+                  paid_cents: 50000,
+                },
+              ],
+            },
+          })
+        }
         if (u.pathname.startsWith('/account/api/')) {
           return route.fulfill({
             json: {
@@ -743,7 +761,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(
       await page.getByTestId('mobile-tab-orders').getAttribute('href'),
-      '/account/orders'
+      '/account/products'
     )
     assert.equal(
       await page.getByTestId('mobile-tab-me').getAttribute('href'),
@@ -847,7 +865,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.deepEqual(state.errors, [])
   })
 
-  it('Mobile 390x844 Guest Message Layout 3: opens dual-tab popup with OpenContactWidget + Contact tracking, Item 419 Email Support, and completes 2-step in-place OTP login -> /account/chat-history', async (t: TestContext) => {
+  it('Mobile 390x844 Guest Message Layout 2: opens Contact us + direct email sign-in sheet (no dual tabs), fires OpenContactWidget + Contact tracking, honors Item 419 Email Support, and completes 2-step in-place OTP login -> /account/chat-history', async (t: TestContext) => {
     currentPublicSettings = makePublicSettings({
       crispEnabled: false,
       quick: ['sms', 'whatsapp', 'phone', 'email'],
@@ -868,9 +886,21 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await backdrop.waitFor({ state: 'visible' })
     await pointer.waitFor({ state: 'visible' })
 
-    // Center medallion morphs to close X icon
+    // Center medallion morphs to close X icon; Layout 2 omits segmented tab bar and shows email input immediately
     await page.getByTestId('mobile-tab-message-close-icon').waitFor({ state: 'visible' })
-    assert.equal(await sheet.getAttribute('data-active-tab'), 'contact')
+    assert.equal(await sheet.getAttribute('data-layout'), 'layout-2')
+    assert.equal(await sheet.getAttribute('data-auth-step'), 'email')
+    assert.equal(await page.getByTestId('mobile-message-sheet-tabs').count(), 0)
+    assert.equal((await sheet.locator('h2').textContent())?.trim(), 'Contact us')
+    await page.getByTestId('mobile-message-email-input').waitFor({ state: 'visible' })
+    assert.equal(
+      (await page.getByTestId('mobile-message-email-continue').textContent())?.trim(),
+      'Send Code'
+    )
+    assert.equal(
+      await page.getByTestId('mobile-message-google-link').getAttribute('href'),
+      '/account/login?next=%2Faccount%2Fchat-history'
+    )
 
     // Zero backdrop-filter on scrim or popup card
     const sheetBlurCount = await page.evaluate(() => {
@@ -959,31 +989,16 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       action: 'more_options',
     })
 
-    // Re-open guest sheet (fires second widget_open), then click warm-stone prompt strip -> Tab 2
+    // Re-open guest sheet (fires second widget_open), enter email directly in Layout 2 lower warm-stone card
     await page.getByTestId('mobile-tab-message').click()
     await sheet.waitFor({ state: 'visible' })
     await page.waitForTimeout(100)
-    const openCountBeforeTabSwitch = state.trackingEvents.filter(
+    const openCountBeforeOtp = state.trackingEvents.filter(
       (ev) => ev.event_name === 'open_contact_widget'
     ).length
-    assert.equal(openCountBeforeTabSwitch, 3)
+    assert.equal(openCountBeforeOtp, 3)
 
-    // Clicking warm-stone prompt strip switches IN-PLACE to Tab 2 (Sign in · History) without firing duplicate OpenContactWidget
-    await page.getByTestId('mobile-message-prompt-signin').click()
-    await page.getByTestId('mobile-message-signin-panel').waitFor({ state: 'visible' })
-    assert.equal(await sheet.getAttribute('data-active-tab'), 'signin')
-    assert.equal(await sheet.getAttribute('data-auth-step'), 'email')
-    assert.equal(
-      await page.getByTestId('mobile-message-google-link').getAttribute('href'),
-      '/account/login?next=%2Faccount%2Fchat-history'
-    )
-    assert.equal(
-      state.trackingEvents.filter((ev) => ev.event_name === 'open_contact_widget')
-        .length,
-      openCountBeforeTabSwitch
-    )
-
-    // Step 1: Enter email and click Continue -> stays on '/', calls /account/api/auth/otp/request -> switches to 6-digit OTP step
+    // Step 1: Enter email and click Send Code -> stays on '/', calls /account/api/auth/otp/request -> switches in-place to 6-digit OTP step
     await page.getByTestId('mobile-message-email-input').fill('alex@example.com')
     await page.getByTestId('mobile-message-email-continue').click()
     await page.getByTestId('mobile-message-otp-input').waitFor({ state: 'visible' })
@@ -994,6 +1009,11 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.match(
       (await page.getByTestId('mobile-message-resend-countdown').textContent()) ?? '',
       /Resend in \d+s/
+    )
+    assert.equal(
+      state.trackingEvents.filter((ev) => ev.event_name === 'open_contact_widget')
+        .length,
+      openCountBeforeOtp
     )
 
     // Verify password switch & back to OTP
@@ -1026,7 +1046,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       { mobile: true, authenticated: true }
     )
 
-    // 1. Logged-in /account on mobile: clean UI, no Official update pill, footer clearance, Message goes straight to /account/chat-history
+    // 1. Logged-in /account on mobile: clean UI, no Official update pill, Orders goes to /account/products & highlights Orders, Message goes straight to /account/chat-history
     await page.goto('/account', { waitUntil: 'networkidle' })
     await page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
     assert.equal(
@@ -1035,6 +1055,21 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(await page.locator('[data-statement-video="true"]').count(), 0)
     assert.equal(await page.getByTestId('order-help').count(), 0)
+
+    await Promise.all([
+      page.waitForURL('**/account/products'),
+      page.getByTestId('mobile-tab-orders').click(),
+    ])
+    assert.equal(new URL(page.url()).pathname, '/account/products')
+    assert.equal(
+      await page.getByTestId('mobile-tab-orders').getAttribute('data-active'),
+      'true'
+    )
+    assert.equal(
+      await page.getByTestId('mobile-tab-me').getAttribute('data-active'),
+      'false'
+    )
+    await page.getByRole('heading', { name: 'Products' }).waitFor({ state: 'visible' })
 
     await Promise.all([
       page.waitForURL('**/account/chat-history'),

@@ -4,8 +4,8 @@ export type MobileTabId = 'home' | 'bag' | 'message' | 'orders' | 'me'
 
 export const MOBILE_TABBAR_HOME_HREF = '/' as const
 export const MOBILE_TABBAR_MESSAGE_HREF = '/account/chat-history' as const
-// Single-line destination config: switch to '/account/products' if desired later.
-export const MOBILE_TABBAR_ORDERS_HREF = '/account/orders' as const
+// Single-line destination config for the 4th tab (Flow Products page).
+export const MOBILE_TABBAR_ORDERS_HREF = '/account/products' as const
 export const MOBILE_TABBAR_ME_HREF = '/account' as const
 export const MOBILE_TABBAR_GOOGLE_LOGIN_HREF =
   '/account/login?next=%2Faccount%2Fchat-history' as const
@@ -25,9 +25,10 @@ export const MOBILE_TABBAR_HIDDEN_PREFIXES = [
 ] as const
 
 const ORDERS_ACTIVE_PREFIXES = [
+  '/account/products',
+  '/account/custom-orders/studio',
   '/account/orders',
   '/account/custom-orders',
-  '/account/products',
 ] as const
 
 export interface MobileTabBarItemDefinition {
@@ -151,6 +152,8 @@ export function getActiveMobileTabId(
   }
   return null
 }
+
+export const resolveActiveTab = getActiveMobileTabId
 
 /**
  * Mobile declutter rule 1: Hide the legacy bottom-right `FloatingContactWidget` trigger
