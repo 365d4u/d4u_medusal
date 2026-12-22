@@ -558,6 +558,10 @@ describe('Item 155: Standalone Full-Viewport (100dvh) Luxury Atelier Login Shell
       path.join(WEB_ROOT, 'src/app/layout.tsx'),
       'utf8'
     )
+    const providersSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/layout/StorefrontProviders.tsx'),
+      'utf8'
+    )
     const chromeSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/layout/StorefrontChrome.tsx'),
       'utf8'
@@ -579,8 +583,12 @@ describe('Item 155: Standalone Full-Viewport (100dvh) Luxury Atelier Login Shell
       'utf8'
     )
 
-    // Layout wraps StorefrontChrome inside CartProvider
-    assert.match(layoutSrc, /<CartProvider>[\s\S]*<StorefrontChrome/)
+    // Layout delegates to StorefrontProviders which wraps StorefrontChrome inside CartProvider
+    assert.match(layoutSrc, /<StorefrontProviders\b/)
+    assert.match(providersSrc, /<CartProvider>[\s\S]*<StorefrontChrome/)
+    assert.match(providersSrc, /isStorefrontPreviewPath\(pathname\)/)
+    assert.equal(providersSrc.includes('backdrop-blur'), false)
+    assert.equal(/httponly/i.test(providersSrc), false)
     assert.match(chromeSrc, /usePathname\(\)/)
     assert.match(chromeSrc, /isStandaloneAuthPath\(pathname\)/)
     assert.match(chromeSrc, /<main id="main-content" className="min-h-dvh/)

@@ -1,0 +1,218 @@
+import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import type { RequestHandler } from 'express'
+import { customizationRuntime } from '../adapters/medusa-customization-acl'
+import { accountOrderQuery } from '../adapters/order-center-query'
+import { readOrderCenter } from '../modules/customization/order-center'
+import { listOrders, orderDetail } from '../modules/customization/queries'
+import { CustomizationError } from '../modules/customization/store'
+import { equal, sha256 } from '../modules/payment-shared/security'
+import { iamConfig, type IamConfig } from '../modules/staff-iam/config'
+import { staffIam } from '../modules/staff-iam/http'
+import { previewSessionActive, randomToken } from '../modules/staff-iam/sessions'
+import { audit, pool, transaction } from '../modules/staff-iam/store'
+import {
+  ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery,
+  PREVIEW_CODE_TTL_SECONDS, PREVIEW_HEADERS, PREVIEW_SESSION_TTL_SECONDS, STOREFRONT_PREVIEW_SCOPE,
+  type OrderKind, type PreviewCustomerSummary, type PreviewCustomOrdersMeta,
+  type StorefrontPreviewCodeResponse, type StorefrontPreviewExchangeResponse,
+} from '../shared/contracts'
+import { allowsStaffRequest, authorizedOrderKinds, currentStaffGrant, type StaffGrant } from './staff-access'
+import { previewCache, previewKey } from './storefront-preview-redis'
+
+const issuePath = '/admin/customer-tools/preview-codes'
+const internal = '/api/internal/storefront-preview'
+const readPath = /^\/(?:order-center\/orders|custom-orders)(?:\/[A-Za-z0-9_-]{1,128})?$/
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/
+
+interface PreviewGrant {
+  staff_open_id: string
+  actor_user_id: string
+  iam_session_id: string
+  local_session_id: string
+  customer_id: string
+  authorized_order_kinds: OrderKind[]
+  created_at: number
+  expires_at: number
+}
+
+interface Session extends PreviewGrant {
+  view_id: string
+  scope: typeof STOREFRONT_PREVIEW_SCOPE
+}
+
+class PreviewError extends Error {
+  constructor(readonly status: number, readonly code: string) { super(code) }
+}
+
+function invalid(): never { throw new PreviewError(400, 'INVALID_PREVIEW_REQUEST') }
+function expired(): never { throw new PreviewError(401, 'PREVIEW_EXPIRED') }
+function forbidden(): never { throw new PreviewError(403, 'READ_ONLY_PREVIEW_FORBIDDEN') }
+
+function privateHeaders(res: Pick<MedusaResponse, 'setHeader'>) {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+}
+
+function failure(res: MedusaResponse, error: unknown) {
+  if (error instanceof PreviewError) return res.status(error.status).json({ code: error.code })
+  if (error instanceof ContractValidationError && error.code === 'INVALID_ORDER_QUERY')
+    return res.status(400).json({ code: error.code })
+  if ((error instanceof CustomizationError && error.httpStatus === 404) ||
+      (error instanceof ContractValidationError && error.code === 'ORDER_NOT_FOUND'))
+    return res.status(404).json({ code: 'ORDER_NOT_FOUND' })
+  return res.status(503).json({ code: 'PREVIEW_UNAVAILABLE' })
+}
+
+// Guard the whole namespace including unknown paths and implicit HEAD handlers.
+// Exchange is the only POST. No preview credential becomes a Medusa principal.
+export const guardPreview: RequestHandler = (req, res, next) => {
+  privateHeaders(res)
+  const path = req.originalUrl.split('?')[0]
+  if (!(req.method === 'POST' && path === internal + '/exchange') &&
+      !(req.method === 'GET' && path.startsWith(internal) && readPath.test(path.slice(internal.length))))
+    return res.status(403).json({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+  const secret = process.env.STOREFRONT_PREVIEW_INTERNAL_SECRET
+  if (!secret?.trim()) return res.status(503).json({ code: 'PREVIEW_UNAVAILABLE' })
+  const supplied = req.get(PREVIEW_HEADERS.internal)
+  if (!supplied || !equal(sha256(secret), sha256(supplied)))
+    return res.status(403).json({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+  next()
+}
+
+function onlyField(req: MedusaRequest, key: string): string {
+  const body = req.body
+  if (Object.keys(req.query).length || !body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || !Object.hasOwn(body, key) || typeof body[key] !== 'string') invalid()
+  return body[key]
+}
+
+async function customerSummary(customerId: string): Promise<PreviewCustomerSummary> {
+  const { rows: [customer] } = await pool().query(
+    'SELECT id,email,first_name,last_name FROM customer WHERE id=$1 AND deleted_at IS NULL', [customerId])
+  if (!customer) throw new PreviewError(404, 'CUSTOMER_NOT_FOUND')
+  return customer
+}
+
+export async function issuePreviewCode(req: AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }, res: MedusaResponse) {
+  privateHeaders(res)
+  try {
+    const iam = staffIam(req)
+    if (!iam || iam.context !== req.auth_context || req.get('x-d4u-integration-key') !== undefined) forbidden()
+    const actor = iam.context.actor_id
+    const grant = req.staff_grant ?? await currentStaffGrant(actor)
+    if (!allowsStaffRequest(grant, 'POST', issuePath)) forbidden()
+    const customer_id = onlyField(req, 'customer_id')
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(customer_id)) invalid()
+    const config = iamConfig()
+    if (!await previewCache.rateAllowed(previewKey(config, 'rate', iam.openId)))
+      throw new PreviewError(429, 'PREVIEW_RATE_LIMITED')
+    const customer_summary = await customerSummary(customer_id)
+    const code = randomToken()
+    const authorized_order_kinds = authorizedOrderKinds(grant)
+    const now = Date.now()
+    const record: PreviewGrant = {
+      staff_open_id: iam.openId, actor_user_id: actor, iam_session_id: iam.context.user_metadata.iam.session_id,
+      local_session_id: iam.localSessionId, customer_id, authorized_order_kinds,
+      created_at: now, expires_at: now + PREVIEW_CODE_TTL_SECONDS * 1000,
+    }
+    await previewCache.save(previewKey(config, 'code', code), record, PREVIEW_CODE_TTL_SECONDS)
+    const response: StorefrontPreviewCodeResponse = {
+      code, expires_in_seconds: PREVIEW_CODE_TTL_SECONDS, customer_summary, authorized_order_kinds,
+    }
+    return res.json(response)
+  } catch (error) { return failure(res, error) }
+}
+
+function parseRecord(raw: string | null, view?: string): PreviewGrant {
+  if (!raw) expired()
+  const record = JSON.parse(raw)
+  const ttl = view ? PREVIEW_SESSION_TTL_SECONDS : PREVIEW_CODE_TTL_SECONDS
+  if (!record || ![record.customer_id, record.actor_user_id, record.staff_open_id, record.iam_session_id,
+      record.local_session_id].every(v => typeof v === 'string' && v.trim()) ||
+      !Array.isArray(record.authorized_order_kinds) ||
+      !record.authorized_order_kinds.every(kind => ORDER_FILTERS.order_kind.includes(kind)) ||
+      !Number.isSafeInteger(record.created_at) || !Number.isSafeInteger(record.expires_at) ||
+      record.expires_at !== record.created_at + ttl * 1000 || record.expires_at <= Date.now() ||
+      (view ? record.view_id !== view || record.scope !== STOREFRONT_PREVIEW_SCOPE : record.view_id || record.scope))
+    expired()
+  return record
+}
+
+async function revalidate(config: IamConfig, record: PreviewGrant) {
+  if (!await previewSessionActive(config, record.local_session_id, record.iam_session_id,
+    record.actor_user_id, record.staff_open_id)) expired()
+  const grant = await currentStaffGrant(record.actor_user_id)
+  if (!allowsStaffRequest(grant, 'POST', issuePath)) forbidden()
+  const kinds = authorizedOrderKinds(grant).filter(kind => record.authorized_order_kinds.includes(kind))
+  if (!kinds.length) forbidden()
+  if (record.expires_at <= Date.now()) expired()
+  return kinds
+}
+
+export async function exchangePreviewCode(req: MedusaRequest, res: MedusaResponse) {
+  try {
+    const code = onlyField(req, 'code')
+    if (!tokenPattern.test(code)) expired()
+    const config = iamConfig()
+    const record = parseRecord(await previewCache.consume(previewKey(config, 'code', code)))
+    const kinds = await revalidate(config, record)
+    const customer_summary = await customerSummary(record.customer_id)
+    const preview_token = randomToken(), view_id = randomToken()
+    const now = Date.now()
+    const session: Session = {
+      ...record, scope: STOREFRONT_PREVIEW_SCOPE, view_id, authorized_order_kinds: kinds,
+      created_at: now, expires_at: now + PREVIEW_SESSION_TTL_SECONDS * 1000,
+    }
+    // A failed audit never creates a credential. Roll the audit back if Redis
+    // fails, and release the opaque token only after the transaction commits.
+    await transaction(async db => {
+      await audit(db, config, record.actor_user_id, 'customer_storefront_preview', record.customer_id, {
+        staff_open_id: record.staff_open_id, customer_id: record.customer_id, scope: session.scope, kinds,
+      })
+      await previewCache.save(previewKey(config, 'session', preview_token), session, PREVIEW_SESSION_TTL_SECONDS)
+    })
+    const response: StorefrontPreviewExchangeResponse = {
+      preview_token, view_id, expires_at: new Date(session.expires_at).toISOString(),
+      customer_summary, authorized_order_kinds: kinds,
+    }
+    return res.json(response)
+  } catch (error) { return failure(res, error) }
+}
+
+export function previewOrders(resource: 'center' | 'custom', mode: 'list' | 'detail') {
+  return async (req: MedusaRequest, res: MedusaResponse) => {
+    try {
+      const token = req.get(PREVIEW_HEADERS.session), view = req.get(PREVIEW_HEADERS.view)
+      if (!token || !view || !tokenPattern.test(token) || !tokenPattern.test(view)) expired()
+      const config = iamConfig()
+      const session = parseRecord(await previewCache.read(previewKey(config, 'session', token)), view)
+      const kinds = await revalidate(config, session)
+      if (resource === 'custom' && !kinds.includes('custom')) forbidden()
+      if (mode === 'detail' && Object.keys(req.query).length) invalid()
+      const id = mode === 'detail' ? parseOrderId(req.params.id) : undefined
+      const customerId = session.customer_id
+      const { reader } = customizationRuntime(req.scope)
+      const result = await reader.snapshot(async db => {
+        if (resource === 'center') {
+          const query = parseOrderQuery(req.query)
+          if (query.order_kind && !kinds.includes(query.order_kind)) forbidden()
+          return readOrderCenter(db, { customerId, kinds, finance: false }, query, id)
+        }
+        const actor = { type: 'customer' as const, id: customerId }
+        if (id) return orderDetail(db, id, actor)
+        if (Object.keys(req.query).some(key => key !== 'limit' && key !== 'offset')) invalid()
+        const { limit, offset } = parseOrderQuery({ limit: '50', ...req.query })
+        if (limit > 50) invalid()
+        const page = await listOrders(db, { limit, offset }, actor)
+        const { sql, params } = accountOrderQuery(customerId)
+        const { rows } = await db.query(sql, params)
+        const meta: PreviewCustomOrdersMeta = {
+          pending_approvals_count: rows.reduce((total, row) => total + Number(row.pending), 0),
+        }
+        return { ...page, ...meta }
+      })
+      return res.json(result)
+    } catch (error) { return failure(res, error) }
+  }
+}

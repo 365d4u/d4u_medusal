@@ -18,6 +18,7 @@ import { allowReviewMediaRelay } from '../lib/media-storage'
 import { storeReviewScope } from '../lib/feedback-access'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { guardPreview } from '../lib/storefront-preview'
 
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
 const imageUploadJson = express.json({ limit:'4kb', inflate:false })
@@ -61,6 +62,9 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
+  { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
+    middlewares: [express.json({ limit: '2kb', inflate: false })] },
   { matcher: '/', middlewares: [crmIntegrationAccess] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
   { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
