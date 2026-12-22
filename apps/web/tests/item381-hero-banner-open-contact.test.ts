@@ -429,6 +429,29 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     return { page, errors, trackingEvents }
   }
 
+  async function activateHeroSlide(
+    page: import('playwright').Page,
+    slideNumber: number
+  ) {
+    const dot = page.locator(
+      `section[aria-label="Featured Banner"] button[aria-label="Slide ${slideNumber}"]`
+    )
+    await dot.click()
+    await page.waitForFunction(
+      (expectedIdx) => {
+        const sec = document.querySelector('section[aria-label="Featured Banner"]')
+        if (!sec || sec.getAttribute('data-hero-active-index') !== String(expectedIdx)) {
+          return false
+        }
+        const slide = sec.querySelector(`[data-hero-slide-index="${expectedIdx}"]`)
+        if (!slide) return false
+        const rect = slide.getBoundingClientRect()
+        return Math.abs(rect.x) < 2 && rect.width > 0
+      },
+      slideNumber - 1
+    )
+  }
+
   it('Desktop (1440x900): clicking /contact#open-contact hero slide stays on /, opens Contact Us widget with focus, emits 0 Contact/Lead events, and Escape restores focus', async (t: TestContext) => {
     currentPublicSettings = makePublicSettings({ floatingEnabled: true })
     const { page, errors, trackingEvents } = await setupPage(t, {
@@ -438,6 +461,9 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
 
     await page.goto('/', { waitUntil: 'networkidle' })
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
+
+    // Item 447 places Christmas Giveaway Party at Slide 1; CMS /contact#open-contact is Slide 2
+    await activateHeroSlide(page, 2)
 
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
@@ -543,8 +569,8 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       'Dragging across hero banner must not open floating contact widget'
     )
 
-    // Slide 3 (#open-contact alias) also opens the widget and exposes /contact fallback href
-    await page.locator('section[aria-label="Featured Banner"] button[aria-label="Slide 3"]').click()
+    // Slide 4 (#open-contact alias) also opens the widget and exposes /contact fallback href
+    await activateHeroSlide(page, 4)
     const aliasLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact"]'
     )
@@ -567,12 +593,15 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     await page.goto('/', { waitUntil: 'networkidle' })
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
 
+    // Roll to Slide 2 (/contact#open-contact)
+    await activateHeroSlide(page, 2)
+
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
     )
     await heroLink.waitFor({ state: 'visible' })
 
-    // Horizontal swipe on mobile advances to slide 2 and does NOT open floating widget even if a trailing click fires
+    // Horizontal swipe on mobile advances from Slide 2 to Slide 3 and does NOT open floating widget even if a trailing click fires
     await page.evaluate(() => {
       const section = document.querySelector('section[aria-label="Featured Banner"]')
       const link = section?.querySelector('a[href="/contact#open-contact"]')
@@ -626,16 +655,14 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     )
     assert.equal(
       await page
-        .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 2"]')
+        .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 3"]')
         .getAttribute('aria-selected'),
       'true',
-      'Swipe left must still advance carousel to Slide 2'
+      'Swipe left from Slide 2 must advance carousel to Slide 3'
     )
 
-    // Switch back to Slide 1 and perform a clean mobile tap -> opens widget cleanly
-    await page
-      .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 1"]')
-      .click()
+    // Switch back to Slide 2 and perform a clean mobile tap -> opens widget cleanly
+    await activateHeroSlide(page, 2)
     await heroLink.tap()
     const panel = page.getByTestId('floating-contact-panel')
     await panel.waitFor({ state: 'visible' })
@@ -663,10 +690,18 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     await page.goto('/', { waitUntil: 'networkidle' })
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
 
-    // Advance to Slide 2 (/custom365d)
-    await page
-      .locator('section[aria-label="Featured Banner"] button[aria-label="Next slide"]')
-      .click()
+    // Advance from Slide 1 -> Slide 2 -> Slide 3 (/custom365d) using Next slide arrow
+    const nextBtn = page.locator(
+      'section[aria-label="Featured Banner"] button[aria-label="Next slide"]'
+    )
+    await nextBtn.click()
+    await nextBtn.click()
+    await page.waitForFunction(() => {
+      const slide = document.querySelector('[data-hero-slide-index="2"]')
+      if (!slide) return false
+      const rect = slide.getBoundingClientRect()
+      return Math.abs(rect.x) < 2 && rect.width > 0
+    })
     const normalSlideLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/custom365d"]'
     )
@@ -698,6 +733,7 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     // Floating widget is disabled and unmounted
     assert.equal(await page.getByTestId('floating-contact-widget').count(), 0)
 
+    await activateHeroSlide(page, 2)
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
     )
@@ -712,11 +748,9 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       state: 'visible',
     })
 
-    // Also confirm #open-contact alias navigates cleanly to /contact when floating_enabled === false
+    // Also confirm #open-contact alias (Slide 4) navigates cleanly to /contact when floating_enabled === false
     await page.goto('/', { waitUntil: 'networkidle' })
-    await page
-      .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 3"]')
-      .click()
+    await activateHeroSlide(page, 4)
     const aliasLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact"]'
     )

@@ -13,6 +13,7 @@ import {
 import { VerifiedReviewsIsland } from '@/components/storefront/VerifiedReviewsIsland'
 import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSection'
 import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
+import { composeHomepageHeroSlides } from '@/lib/hero-slides'
 import { buildStorefrontPageMetadata } from '@/lib/seo-metadata'
 import { fetchHomepageData } from '@/lib/storefront-api'
 
@@ -69,9 +70,9 @@ function ReviewsSkeleton() {
 export default async function StorefrontHomePage() {
   const data = await fetchHomepageData()
   const hasLiveSaleProducts = data.liveSaleProducts.length > 0
-  const heroSlides = hasLiveSaleProducts
-    ? data.slides.filter((slide) => slide.showDuringLiveSale)
-    : data.slides
+  const heroSlides = composeHomepageHeroSlides(data.slides, {
+    hasLiveSaleProducts,
+  })
 
   const hotTagTabs: ShelfTabItem[] = data.hotTags.map((tag) => ({
     id: tag.id,
