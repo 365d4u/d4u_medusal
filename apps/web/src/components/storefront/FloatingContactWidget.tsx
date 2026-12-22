@@ -38,7 +38,10 @@ import {
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
-import { shouldShowMobileBottomTabBar } from '@/lib/mobile-tabbar'
+import {
+  shouldHideOrderHelpOnMobile,
+  shouldShowMobileBottomTabBar,
+} from '@/lib/mobile-tabbar'
 import {
   getFloatingContactLayoutMode,
   normalizeContactPathname,
@@ -181,6 +184,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const { unreadCount: rawUnreadCount, chatOpen } = useCrispUiState()
   const unreadCount = isCrispEnabled ? rawUnreadCount : 0
   const [mounted, setMounted] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
@@ -188,8 +192,8 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
 
-  // Keep client-mount flag and fallback browser pathname synced after commit
-  // (never read stale window.location.pathname synchronously during render).
+  // Keep client-mount flag, mobile viewport query, and fallback browser pathname
+  // synced after commit (never read stale window.location.pathname during render).
   useEffect(() => {
     setMounted(true)
     const syncBrowserPath = () => {
@@ -199,8 +203,20 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
     syncBrowserPath()
     window.addEventListener('popstate', syncBrowserPath)
+
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 767px)')
+        : null
+    const syncViewport = () => {
+      if (mql) setIsMobileViewport(mql.matches)
+    }
+    syncViewport()
+    mql?.addEventListener('change', syncViewport)
+
     return () => {
       window.removeEventListener('popstate', syncBrowserPath)
+      mql?.removeEventListener('change', syncViewport)
     }
   }, [pathname])
 
@@ -564,7 +580,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   }, [dockMode, pathname])
 
   const showContact = layoutMode !== 'hidden'
-  const showOrderHelp = dockMode !== 'hidden' && !(isCrispEnabled && chatOpen)
+  const hideOrderHelpForMobileTabBar =
+    isMobileViewport &&
+    shouldHideOrderHelpOnMobile(
+      hasConcreteRouterPathname ? normalizedRouterPathname : pathname,
+      browserPathname
+    )
+  const showOrderHelp =
+    dockMode !== 'hidden' &&
+    !(isCrispEnabled && chatOpen) &&
+    !hideOrderHelpForMobileTabBar
   const dockContextValue = useMemo(
     () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
     [showOrderHelp, orderHelpExpanded]

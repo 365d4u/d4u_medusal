@@ -20,6 +20,8 @@ import {
   getActiveMobileTabId,
   normalizeMobileTabPathname,
   resolveMobileBottomTabBarVisibility,
+  shouldHideOrderHelpOnMobile,
+  shouldHideStatementVideoOnMobile,
   shouldShowMobileBottomTabBar,
 } from '../src/lib/mobile-tabbar.ts'
 
@@ -293,6 +295,37 @@ describe('Item 451: Mobile Bottom TabBar (Option B — Floating Solid Pill Dock)
     assert.match(footerSrc, /env\(safe-area-inset-bottom/)
     assert.match(footerSrc, /md:pb-\[32px\]/)
     assert.match(footerSrc, /lg:pb-\[48px\]/)
+
+    // Rule 1 & Rule 2 mobile declutter helpers (desktop >= 768px untouched)
+    assert.equal(shouldHideOrderHelpOnMobile('/'), true)
+    assert.equal(shouldHideOrderHelpOnMobile('/shop'), true)
+    assert.equal(shouldHideOrderHelpOnMobile('/about'), true)
+    assert.equal(shouldHideOrderHelpOnMobile('/product/test-chain'), false)
+    assert.equal(shouldHideOrderHelpOnMobile('/checkout'), false)
+    assert.equal(shouldHideOrderHelpOnMobile('/account/preview-orders/v1'), false)
+
+    assert.equal(shouldHideStatementVideoOnMobile('/account'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/account/orders'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/account/chat-history'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/account/wishlist'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/account/login'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/'), false)
+    assert.equal(shouldHideStatementVideoOnMobile('/shop'), false)
+    assert.equal(shouldHideStatementVideoOnMobile('/product/test-chain'), false)
+    assert.equal(shouldHideStatementVideoOnMobile('/about'), false)
+
+    const statementSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/StatementVideo.tsx'),
+      'utf8'
+    )
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(statementSrc), false)
+    assert.match(statementSrc, /shouldHideStatementVideoOnMobile/)
+
+    const floatingSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    assert.match(floatingSrc, /shouldHideOrderHelpOnMobile/)
   })
 })
 
@@ -721,21 +754,27 @@ describe('Item 451: Production Next.js & Playwright Chromium mobile TabBar verif
     )
   }
 
-  it('keeps TabBar completely hidden on desktop (1440x900) and renders Option B Floating Solid Pill Dock on mobile (393x852) with zero collisions', async (t) => {
-    // 1. Desktop >= 768px: hidden via md:hidden
+  it('keeps TabBar completely hidden on desktop (1440x900) and renders Option B Floating Solid Pill Dock on mobile (393x852) with zero collisions and Rule 1 declutter', async (t) => {
+    // 1. Desktop >= 768px: TabBar hidden via md:hidden; OrderHelp & StatementVideo stay 100% unchanged on desktop
     const desktopPage = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
     await desktopPage.goto('/')
     const desktopTabBar = desktopPage.getByTestId('mobile-bottom-tabbar')
     assert.equal(await desktopTabBar.isVisible(), false)
+    await desktopPage.getByTestId('order-help').waitFor({ state: 'visible' })
+    await desktopPage.locator('[data-statement-video="true"]').waitFor({ state: 'visible' })
     await assertZeroOverflow(desktopPage, 'desktop /')
 
-    // 2. Mobile 393x852 homepage: Floating Solid Pill Dock visible, Home active, zero overlap with FloatingContactWidget & OrderHelp & footer
+    // 2. Mobile 393x852 homepage: Floating Solid Pill Dock visible, Home active, OrderHelp hidden (Rule 1),
+    //    Official update (left) & Contact FAB (right) cleanly above Pill Dock with zero overlap
     const mobilePage = await openPage(t, { width: 393, height: 852 }, { mobile: true })
-    await mobilePage.goto('/')
+    await mobilePage.goto('/', { waitUntil: 'networkidle' })
 
     const tabBar = mobilePage.getByTestId('mobile-bottom-tabbar')
     const pill = mobilePage.getByTestId('mobile-bottom-tabbar-pill')
     await pill.waitFor({ state: 'visible' })
+
+    // Rule 1: redundant Find my order / OrderHelp is hidden on mobile when TabBar is visible
+    assert.equal(await mobilePage.getByTestId('order-help').count(), 0)
 
     const styles = await pill.evaluate((el) => {
       const s = getComputedStyle(el)
@@ -785,16 +824,25 @@ describe('Item 451: Production Next.js & Playwright Chromium mobile TabBar verif
       assert.ok(tab.height >= 48, `Tab ${tab.id} touch height ${tab.height}px must be >= 48px`)
     }
 
-    // FloatingContactWidget trigger + OrderHelp sit strictly above Floating Solid Pill Dock
+    // Official update (left) & FloatingContactWidget trigger (right) sit strictly above Floating Solid Pill Dock
     const pillBox = await pill.boundingBox()
     const contactTrigger = mobilePage.getByTestId('floating-contact-trigger')
+    const statementWidget = mobilePage.locator('[data-statement-video="true"]')
     await contactTrigger.waitFor({ state: 'visible' })
+    await statementWidget.waitFor({ state: 'visible' })
     const triggerBox = await contactTrigger.boundingBox()
-    assert.ok(pillBox && triggerBox)
+    const statementBox = await statementWidget.boundingBox()
+    assert.ok(pillBox && triggerBox && statementBox)
     assert.equal(boxesIntersect(pillBox, triggerBox), false)
+    assert.equal(boxesIntersect(pillBox, statementBox), false)
+    assert.equal(boxesIntersect(statementBox, triggerBox), false)
     assert.ok(
       triggerBox.y + triggerBox.height <= pillBox.y,
       `Contact trigger bottom (${triggerBox.y + triggerBox.height}) must sit cleanly above Pill Dock top (${pillBox.y})`
+    )
+    assert.ok(
+      statementBox.y + statementBox.height <= pillBox.y,
+      `Official update bottom (${statementBox.y + statementBox.height}) must sit cleanly above Pill Dock top (${pillBox.y})`
     )
 
     // Scroll down then tap Home -> smooth scroll back to top
@@ -852,16 +900,19 @@ describe('Item 451: Production Next.js & Playwright Chromium mobile TabBar verif
     assert.equal(await shopPage.getByTestId('mobile-bottom-tabbar').count(), 0)
 
     // 3. Authenticated account pages: Orders -> Orders active, Chat History -> Messages active, Account -> Me active
+    //    Rule 1 & Rule 2: BOTH Find my order AND Official update are hidden on mobile /account/*
     const authPage = await openPage(
       t,
       { width: 393, height: 852 },
       { mobile: true, authenticated: true }
     )
-    await authPage.goto('/account/orders')
+    await authPage.goto('/account/orders', { waitUntil: 'networkidle' })
     await authPage.getByTestId('mobile-bottom-tabbar-pill').waitFor({ state: 'visible' })
     assert.equal(await authPage.getByTestId('mobile-tab-orders').getAttribute('data-active'), 'true')
     assert.equal(await authPage.getByTestId('mobile-tab-me').getAttribute('data-active'), 'false')
     assert.equal(await authPage.getByTestId('mobile-tab-messages').getAttribute('data-active'), 'false')
+    assert.equal(await authPage.getByTestId('order-help').count(), 0)
+    assert.equal(await authPage.locator('[data-statement-video="true"]').count(), 0)
     await assertZeroOverflow(authPage, 'mobile 393x852 /account/orders')
 
     await authPage.getByTestId('mobile-tab-messages').click()
@@ -870,6 +921,8 @@ describe('Item 451: Production Next.js & Playwright Chromium mobile TabBar verif
     assert.equal(await authPage.getByTestId('mobile-tab-messages').getAttribute('data-active'), 'true')
     assert.equal(await authPage.getByTestId('mobile-tab-orders').getAttribute('data-active'), 'false')
     assert.equal(await authPage.getByTestId('mobile-tab-me').getAttribute('data-active'), 'false')
+    assert.equal(await authPage.getByTestId('order-help').count(), 0)
+    assert.equal(await authPage.locator('[data-statement-video="true"]').count(), 0)
     await assertZeroOverflow(authPage, 'mobile 393x852 /account/chat-history')
 
     await authPage.getByTestId('mobile-tab-me').click()
@@ -877,14 +930,52 @@ describe('Item 451: Production Next.js & Playwright Chromium mobile TabBar verif
     assert.equal(await authPage.getByTestId('mobile-tab-me').getAttribute('data-active'), 'true')
     assert.equal(await authPage.getByTestId('mobile-tab-orders').getAttribute('data-active'), 'false')
     assert.equal(await authPage.getByTestId('mobile-tab-messages').getAttribute('data-active'), 'false')
+    assert.equal(await authPage.getByTestId('order-help').count(), 0)
+    assert.equal(await authPage.locator('[data-statement-video="true"]').count(), 0)
 
-    // 4. Auto-hidden on PDP (/product/test-chain) and /checkout
-    await authPage.goto('/product/test-chain')
+    // Desktop >= 768px /account/orders still preserves Official update cleanly
+    const desktopAccountPage = await openPage(
+      t,
+      { width: 1440, height: 900 },
+      { mobile: false, authenticated: true }
+    )
+    await desktopAccountPage.goto('/account/orders', { waitUntil: 'networkidle' })
+    await desktopAccountPage.locator('[data-statement-video="true"]').waitFor({ state: 'visible' })
+
+    // 4. Auto-hidden on PDP (/product/test-chain) where sticky Add to Bag bar & OrderHelp remain active, and on /checkout
+    await authPage.goto('/product/test-chain', { waitUntil: 'networkidle' })
     await authPage.getByRole('heading', { name: /2mm Custom Name Tennis Chain/i }).waitFor({ state: 'visible' })
     assert.equal(await authPage.getByTestId('mobile-bottom-tabbar').count(), 0)
+    await authPage.getByTestId('order-help').waitFor({ state: 'visible' })
     await assertZeroOverflow(authPage, 'mobile 393x852 /product/test-chain')
 
     await authPage.goto('/checkout')
     assert.equal(await authPage.getByTestId('mobile-bottom-tabbar').count(), 0)
+
+    // 5. Item 445 read-only preview (/account/preview-orders/*): TabBar hidden, zero tracking/chat/session requests
+    const previewPage = await openPage(t, { width: 393, height: 852 }, { mobile: true })
+    const forbiddenPreviewRequests: string[] = []
+    previewPage.on('request', (req) => {
+      const reqUrl = new URL(req.url())
+      if (
+        reqUrl.pathname.startsWith('/api/tracking') ||
+        reqUrl.pathname.startsWith('/account/api/tracking') ||
+        reqUrl.pathname === '/account/api/auth/session' ||
+        reqUrl.pathname === '/account/api/cart' ||
+        reqUrl.pathname === '/shop/api/livestream' ||
+        reqUrl.pathname === '/shop/api/contact-channels' ||
+        reqUrl.pathname === '/shop/api/runtime-config' ||
+        reqUrl.hostname.includes('crisp.chat')
+      ) {
+        forbiddenPreviewRequests.push(req.url())
+      }
+    })
+    await previewPage.goto('/account/preview-orders/invalid-view', { waitUntil: 'networkidle' })
+    await previewPage.getByTestId('preview-session-expired').waitFor({ state: 'visible' })
+    assert.equal(await previewPage.getByTestId('mobile-bottom-tabbar').count(), 0)
+    assert.equal(await previewPage.getByTestId('order-help').count(), 0)
+    assert.equal(await previewPage.getByTestId('floating-contact-trigger').count(), 0)
+    assert.equal(await previewPage.locator('[data-statement-video="true"]').count(), 0)
+    assert.deepEqual(forbiddenPreviewRequests, [])
   })
 })

@@ -140,3 +140,39 @@ export function getActiveMobileTabId(
   }
   return null
 }
+
+/**
+ * Rule 1 (Mobile Declutter): Hide the redundant floating `Find my order`
+ * (`OrderHelp`) widget on mobile (`< 768px`) whenever the Mobile Bottom TabBar
+ * is visible (since `Orders` is directly accessible in the pill dock).
+ * Desktop (`>= 768px`) and mobile pages without the TabBar (e.g. `/product/*`)
+ * keep `OrderHelp` unchanged.
+ */
+export function shouldHideOrderHelpOnMobile(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined
+): boolean {
+  return resolveMobileBottomTabBarVisibility(pathname, browserPathname)
+}
+
+/**
+ * Rule 2 (Mobile Declutter): Hide the floating `Official update` video pill
+ * (`StatementVideo`) on `/account` and `/account/*` pages on mobile (`< 768px`)
+ * so it never obscures Orders filter controls or Chat History bubbles.
+ * Desktop (`>= 768px`) and non-account mobile pages (`/`, `/shop`, `/product/*`)
+ * keep `StatementVideo` unchanged.
+ */
+export function shouldHideStatementVideoOnMobile(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined
+): boolean {
+  const normalizedRouter = normalizeMobileTabPathname(pathname)
+  const normalizedBrowser = normalizeMobileTabPathname(browserPathname)
+  return (
+    (Boolean(normalizedRouter) &&
+      matchesRoutePrefix(normalizedRouter, MOBILE_TABBAR_ACCOUNT_ROUTE)) ||
+    (Boolean(normalizedBrowser) &&
+      matchesRoutePrefix(normalizedBrowser, MOBILE_TABBAR_ACCOUNT_ROUTE))
+  )
+}
+
