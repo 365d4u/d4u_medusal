@@ -39,6 +39,10 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal((await detail('guest')).payment_status,'unpaid')
     const bill = await detail('bill')
     assert.equal(bill.order_no,'INV-17')
+    const invoiceBuyer = {...buyer,customerId:'cus_b'}
+    assert.equal((await detail('bill',invoiceBuyer)).order_no,'INV-17')
+    assert.equal((await list({q:'INV-17'},invoiceBuyer)).count,1)
+    for (const q of ['17','#17']) assert.equal((await list({q},invoiceBuyer)).count,0)
     assert.equal(bill.amounts.captured_minor,15000)
     assert.equal(bill.fulfillment_status,'manual')
     assert.equal(bill.payment_status,'settled')

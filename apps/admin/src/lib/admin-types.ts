@@ -570,6 +570,7 @@ export interface OrderCenterDetail extends OrderCenterSummary {
 }
 
 export interface OrderCenterListResponse {
+  totals_deferred?: true
   orders: OrderCenterSummary[]
   count: number
   limit: number

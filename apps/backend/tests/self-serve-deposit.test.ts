@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
 import { cardDetail } from '../src/lib/customization-http'
-import { fixture } from './customization-fixture'
+import { clerk, fixture } from './customization-fixture'
 import { createHmac } from 'node:crypto'
 import { feishuSender } from '../src/adapters/custom-outbox-feishu'
 import { dispatchPendingCustomOutboxEvents } from '../src/modules/customization/outbox'
@@ -43,6 +43,9 @@ test('deposit checkout exposes only the product preview and still works without 
   await pg.exec('CREATE TEMP TABLE image(product_id text, id text, url text, rank int, deleted_at timestamptz)')
   const original = await read()
   assert.equal(original.items[0].thumbnail, undefined)
+  assert.equal(original.receipt, null)
+  assert.equal(original.masked_customer_email, 'a***@example.test')
+  assert.doesNotMatch(JSON.stringify(original), /a@example\.test|receipt_email/)
   await pg.exec("INSERT INTO image VALUES ('one','i','https://example.test/catalog.jpg',0,null)")
   assert.equal((await read()).items[0].thumbnail, 'https://example.test/catalog.jpg')
   await pg.query(`UPDATE d4u_custom_order SET spec_json=spec_json || $2::jsonb WHERE id=$1`,
@@ -150,7 +153,7 @@ const notify = {
   PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'unused@example.test', STOREFRONT_ORIGIN:'https://shop.example.test',
 }
 
-async function paidFixture(t: TestContext) {
+async function paidFixture(t: TestContext, displayId = 200175) {
   const setup = await depositFixture(t)
   const {pg,submit,settle} = setup
   const checkout = await submit('paid',{ notes:'💍'.repeat(450)+'CUT-OFF-MARKER', metal_preference:'Rose gold',size_note:'7' })
@@ -158,8 +161,8 @@ async function paidFixture(t: TestContext) {
   await settle(checkout.card_token,'checkout')
   await nativeReadFixture(pg)
   await linkPromotions(pg)
-  await pg.exec(`UPDATE "order" SET email='a@example.test',display_id=200175 WHERE customer_id='a';
-    UPDATE product_variant SET sku='CHANGED'`)
+  await pg.query(`UPDATE "order" SET email='a@example.test',display_id=$1 WHERE customer_id='a'`,[displayId])
+  await pg.exec("UPDATE product_variant SET sku='CHANGED'")
   const deliveries = async () => (await pg.query<Row>(`SELECT * FROM d4u_custom_outbox_event
     WHERE delivery_channel='customer_email' OR event_type='self_serve_deposit.feishu' ORDER BY delivery_channel`)).rows
   return {...setup,checkout,deliveries}
@@ -201,6 +204,7 @@ for (const failed of ['feishu','email'] as const) test('only the failed '+failed
   const {rt,pg,checkout,deliveries} = await paidFixture(t)
   const initial = await deliveries()
   assert.equal(initial.length,2)
+  assert.equal(initial[0].payload_json.items[0].order_no,checkout.draft_number)
   assert.doesNotMatch(JSON.stringify(initial[1]),/a@example.test|private-key|private-secret|hidden/)
   const mail:Row[] = [], cards:Row[] = [], requests:RequestInit[] = []
   let retry = false
@@ -244,11 +248,12 @@ for (const failed of ['feishu','email'] as const) test('only the failed '+failed
   assert.ok(!body.includes(checkout.draft_number))
   assert.equal(mail[0].from.address,'support@365d4u.com')
   assert.equal(mail[0].replyTo,'support@365d4u.com')
+  assert.equal(mail[0].subject,'365D4U deposit received · Order #200175')
   for (const content of [mail[0].text,mail[0].html]) {
-    for (const part of ['INV-200175','one','30.00 USD','designer will contact you','support@365d4u.com',
+    for (const part of ['Order #200175','one','30.00 USD','designer will contact you','support@365d4u.com',
       'https://shop.example.test/account/custom-orders/'+checkout.draft_id]) assert.ok(content.includes(part),part)
     assert.ok(!content.includes(checkout.draft_number))
-    assert.doesNotMatch(content,/CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|unused@example.test/)
+    assert.doesNotMatch(content,/INV-|##|CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|unused@example.test/)
   }
 })
 
@@ -300,7 +305,8 @@ test('the after-commit dispatch only claims the new pair, with a default storefr
   assert.equal(sent.length,2)
   assert.equal(sent.find(m=>m.card)?.sign,undefined)
   assert.match(sent.find(m=>m.text)?.text,/https:\/\/www\.365d4u\.com\/account\/custom-orders/)
-  assert.ok(sent.every(m=>JSON.stringify(m).includes('INV-200176')))
+  assert.match(sent.find(m=>m.card)?.card.elements[0].text.content,/INV-200176/)
+  assert.equal(sent.find(m=>m.text)?.subject,'365D4U deposit received · Order #200176')
   assert.equal((await deliveries()).filter(r=>r.status==='delivered').length,2)
   assert.equal((await deliveries()).filter(r=>r.status==='pending' && r.attempts===0).length,2)
 })
@@ -360,21 +366,75 @@ test('deposits use the native invoice number while the original custom reference
 })
 
 test('the account, order center and paid card agree without changing settlement snapshots',async t=>{
-  const {pg,checkout} = await paidFixture(t)
+  const {pg,checkout} = await paidFixture(t,204825)
   const actor = {type:'customer' as const,id:'a'}
   const {orders} = await listOrders(pg,{},actor)
-  assert.equal(orders[0].order_no,'INV-200175')
+  assert.equal(orders[0].order_no,'#204825')
   const detail = await orderDetail(pg,checkout.draft_id,actor)
   assert.equal(detail.order.order_no,orders[0].order_no)
-  const center = await readOrderCenter(pg,{customerId:actor.id,kinds:['custom'],finance:false},
-    parseOrderQuery({q:detail.order.order_no}))
-  assert.ok('orders' in center)
-  assert.deepEqual(center.orders.map(o=>o.order_no),['INV-200175'])
+  const access = {customerId:actor.id,kinds:['custom' as const],finance:false}
+  const id = 'order_'+checkout.draft_id
+  for (const q of [undefined,'#204825','204825','INV-204825',checkout.draft_number]) {
+    const query = parseOrderQuery(q ? {q} : {})
+    const center = await readOrderCenter(pg,access,query)
+    assert.ok('orders' in center)
+    assert.deepEqual(center.orders.map(o=>[o.order_id,o.order_no]),[[id,detail.order.order_no]])
+    const other = await readOrderCenter(pg,{...access,customerId:'b'},query)
+    assert.ok('orders' in other && other.count===0)
+  }
+  const centerDetail = await readOrderCenter(pg,access,parseOrderQuery({}),id)
+  assert.ok('order' in centerDetail)
+  assert.equal(centerDetail.order.order_no,detail.order.order_no)
+  assert.equal((await listOrders(pg,{},clerk)).orders[0].order_no,checkout.draft_number)
+  assert.equal((await orderDetail(pg,checkout.draft_id,clerk)).order.order_no,checkout.draft_number)
   const card = await getCard(pg,checkout.card_id)
   const snapshot = JSON.stringify(card)
   const receipt = await requirePaidReceipt(pg,card)
+  assert.equal(receipt.is_self_serve_deposit,true)
+  assert.equal(receipt.receipt_email,'a@example.test')
+  assert.equal(receipt.masked_customer_email,'a***@example.test')
   assert.equal(receipt.items[0].order_no,orders[0].order_no)
+  assert.equal(receipt.tracking_purchases?.[0].event_id,'cst_pay_'+card.receipt_json?.receipts[0].tranche_id)
+  assert.match(receipt.tracking_purchases![0].event_id,/^cst_pay_tr_/)
   assert.deepEqual((await checkoutCard(pg,card)).receipt,receipt)
   assert.equal(JSON.stringify(card),snapshot)
+  assert.equal(card.receipt_json?.card.receipt?.is_self_serve_deposit,undefined)
+  assert.equal(card.receipt_json?.card.receipt?.receipt_email,undefined)
   assert.equal(card.receipt_json?.card.settled_items[0].custom_order_no,checkout.draft_number)
+  const {rows} = await pg.query<Row>(`SELECT delivery_channel,payload_json FROM d4u_custom_outbox_event
+    WHERE aggregate_id=$1 AND event_type='custom_order.payment_recorded' ORDER BY delivery_channel`,[checkout.draft_id])
+  assert.deepEqual(rows.map(r=>r.delivery_channel),['amqp','webhook'])
+  assert.ok(rows.every(r=>r.payload_json.custom_order_no===checkout.draft_number))
+})
+
+test('only a single self-serve first deposit is projected and a failed link lookup never hides a payment',async t=>{
+  const {pg,checkout} = await paidFixture(t)
+  const card = await getCard(pg,checkout.card_id)
+  const [item] = card.items_json
+  assert.equal(item.item_kind,'new_draft_deposit')
+  for (const other of [
+    {...card,source:'admin_workbench' as const},
+    {...card,items_json:[item,item]},
+    {...card,items_json:[{...item,item_kind:'active_order_installment' as const}]},
+  ]) {
+    const otherReceipt = await requirePaidReceipt(pg,other)
+    assert.equal(otherReceipt.is_self_serve_deposit,undefined)
+    assert.equal(otherReceipt.receipt_email,undefined)
+    assert.equal(otherReceipt.masked_customer_email,'a***@example.test')
+    assert.doesNotMatch(JSON.stringify(otherReceipt),/a@example\.test|receipt_email/)
+    assert.equal(otherReceipt.items[0].order_no,checkout.draft_number)
+  }
+  await pg.query(`UPDATE "order" SET metadata='{}' WHERE id=$1`,['order_'+checkout.draft_id])
+  const broken = {async query(){throw new Error('lookup unavailable')}}
+  for (const db of [pg,broken]) {
+    const receipt = await requirePaidReceipt(db,card)
+    assert.equal(receipt.is_self_serve_deposit,true)
+    assert.equal(receipt.receipt_email,'a@example.test')
+    assert.equal(receipt.items[0].order_no,'—')
+    assert.equal(receipt.amount_cents,3000)
+    assert.deepEqual((await checkoutCard(db,card)).receipt,receipt)
+  }
+  const actor = {type:'customer' as const,id:'a'}
+  assert.equal((await listOrders(pg,{},actor)).orders[0].order_no,checkout.draft_number)
+  assert.equal((await orderDetail(pg,checkout.draft_id,actor)).order.order_no,checkout.draft_number)
 })

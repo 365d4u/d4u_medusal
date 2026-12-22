@@ -135,6 +135,70 @@ test('flat and wrapped legacy settings preserve exact active and inactive order,
     assert.ok(inheritedContactChannels(bad).adoption_warning)
 })
 
+test('defaults and saved v1 lists keep quick email and header WhatsApp off until selected', async t => {
+  const { db, stored, audits } = await fixture(t)
+  const { value } = await read()
+  assert.deepEqual(value.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.deepEqual(value.surfaces.header, ['email', 'sms', 'phone'])
+  const { current } = await publicBodies()
+  assert.ok(current.channels.email && current.channels.whatsapp)
+  assert.deepEqual(current.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+  assert.deepEqual(current.surfaces.header, ['email', 'sms', 'phone'])
+
+  value.crisp.enabled = true
+  value.surfaces.quick = ['phone', 'live_chat', 'whatsapp']
+  value.surfaces.header = ['sms', 'email']
+  await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$1,$2)',
+    [CONTACT_CHANNELS_KEY, JSON.stringify(value)])
+  const saved = await read()
+  assert.equal(saved.source, 'contact_channels')
+  assert.deepEqual(saved.value, value)
+  assert.deepEqual((await publicBodies()).current.surfaces, value.surfaces)
+  assert.deepEqual((await save(saved)).data, saved)
+  assert.deepEqual(await stored(), value)
+  assert.deepEqual(await audits(), [])
+})
+
+test('publishing quick email and header WhatsApp preserves order and filters unavailable destinations', async t => {
+  const { stored } = await fixture(t)
+  const draft = await read()
+  draft.value.email.address = 'quotes@example.com'
+  draft.value.surfaces.quick = ['phone', 'email', 'sms']
+  draft.value.surfaces.header = ['sms', 'whatsapp', 'phone']
+  const published = await save(draft)
+  assert.equal(published.code, 200)
+  assert.deepEqual(published.data.value, draft.value)
+  assert.deepEqual(await stored(), draft.value)
+  const { current } = await publicBodies()
+  assert.equal(current.channels.email.address, 'quotes@example.com')
+  assert.deepEqual(current.channels.whatsapp.numbers, [
+    { id: 'wa_1', phone: '+16173097363', display: '+1 (617) 309-7363' },
+  ])
+  assert.deepEqual(current.surfaces.quick, draft.value.surfaces.quick)
+  assert.deepEqual(current.surfaces.header, draft.value.surfaces.header)
+
+  const hide = await read()
+  hide.value.email.visible = false
+  hide.value.whatsapp.visible = false
+  assert.equal((await save(hide)).code, 200)
+  const hidden = (await publicBodies()).current
+  assert.equal(hidden.channels.email, undefined)
+  assert.equal(hidden.channels.whatsapp, undefined)
+  assert.deepEqual(hidden.surfaces.quick, ['phone', 'sms'])
+  assert.deepEqual(hidden.surfaces.header, ['sms', 'phone'])
+
+  const disablePool = await read()
+  disablePool.value.email.visible = true
+  disablePool.value.whatsapp.visible = true
+  disablePool.value.whatsapp.pool.enabled = false
+  assert.equal((await save(disablePool)).code, 200)
+  const disabled = (await publicBodies()).current
+  assert.deepEqual(disabled.surfaces.quick, draft.value.surfaces.quick)
+  assert.equal(disabled.channels.whatsapp, undefined)
+  assert.deepEqual(disabled.surfaces.header, ['sms', 'phone'])
+  assert.deepEqual((await stored()).surfaces, draft.value.surfaces)
+})
+
 test('absence, raw revision invalidation, blocked lossy adoption and no resurrection from a broken hub', async t => {
   const { db, stored, replace, audits } = await fixture(t)
   const absent = await read()
@@ -172,7 +236,14 @@ test('absence, raw revision invalidation, blocked lossy adoption and no resurrec
   await replace(inherited)
   const fixed = await read()
   assert.equal((await save(fixed)).code, 200)
-  for (const corrupt of [null, { ...fixed.value, schema_version: 2 }, { ...fixed.value, actor_id: 'CANARY' }]) {
+  const invalidEmail = structuredClone(fixed.value)
+  invalidEmail.surfaces.quick.push('email')
+  invalidEmail.email.address = 'invalid'
+  const emptyWhatsApp = structuredClone(fixed.value)
+  emptyWhatsApp.surfaces.header.push('whatsapp')
+  emptyWhatsApp.whatsapp.pool.numbers[0].enabled = false
+  for (const corrupt of [null, { ...fixed.value, schema_version: 2 }, { ...fixed.value, actor_id: 'CANARY' },
+    invalidEmail, emptyWhatsApp]) {
     await replace(corrupt, CONTACT_CHANNELS_KEY)
     assert.equal((await call(GET)).code, 503)
     assert.equal((await call(store)).code, 503)
@@ -285,7 +356,10 @@ test('malformed saves, duplicate or reassigned IDs, empty pools and dead ends ne
     (v: any) => v.email.extra = 'x', (v: any) => v.crisp.enabled = 'true',
     (v: any) => v.social.instagram.handle = 'http://elsewhere',
     (v: any) => v.sms.pool.numbers[0].phone = '+14155557777',
-    (v: any) => v.whatsapp.pool.numbers[0].enabled = false,
+    (v: any) => { v.surfaces.quick = ['email']; v.email.address = 'invalid' },
+    (v: any) => { v.surfaces.header = ['whatsapp']; v.whatsapp.pool.numbers[0].enabled = false },
+    (v: any) => v.surfaces.quick = ['email', 'email'],
+    (v: any) => v.surfaces.header = ['whatsapp', 'sms', 'whatsapp'],
     (v: any) => { v.sms.pool.enabled = true; v.sms.pool.numbers = [] },
     (v: any) => v.sms.pool.numbers.push(v.sms.pool.numbers[0]),
     (v: any) => v.whatsapp.pool.numbers.push({ ...v.whatsapp.pool.numbers[0], id: 'a', phone: '+1(617)3097363' }),

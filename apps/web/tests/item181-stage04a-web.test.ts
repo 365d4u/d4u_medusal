@@ -575,6 +575,27 @@ describe('Item 181 Stage 04A · Safe Minor-Unit Formatting, amounts=null Safety 
 })
 
 describe('Item 181 Stage 04A · Custom Order Actions (confirm_quote / review_artifact), Idempotency & 409 Refresh', () => {
+  it('resolves self-serve orders by the exact customer number in both account APIs', async () => {
+    const fields = { order_no: '#204825', source: 'storefront_self_serve' as const }
+    const detail = makeOrderDetail(fields)
+    const paths: string[] = []
+    const result = await resolveCustomOrderCenterDetail(
+      { id: detail.custom!.custom_order_id, order_no: fields.order_no, status: 'active' },
+      async input => {
+        paths.push(String(input))
+        return String(input).includes('?')
+          ? Response.json({ orders: [makeOrderSummary(fields)], count: 1 })
+          : Response.json({ order: detail })
+      }
+    )
+    assert.equal(result.kind, 'resolved')
+    assert.equal(result.order.order_no, '#204825')
+    assert.deepEqual(paths, [
+      '/account/api/order-center/orders?order_kind=custom&q=%23204825&limit=10&offset=0',
+      '/account/api/order-center/orders/' + detail.order_id,
+    ])
+  })
+
   it('resolves Order Center detail for promoted custom orders, identifies drafts, and submits confirm_quote / review_artifact with version + idempotency_key', async () => {
     // 1. Unpromoted Draft -> returns draft without making any network call
     let draftCalls = 0
@@ -1054,6 +1075,24 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
       assert.doesNotMatch(await text(), /backdrop|medusa|ledger|allocation|tranche|native_workflow|order_source_unavailable/i)
     }
   }
+
+  it('renders the same single # on all four self-serve customer order views', async () => {
+    const fields = { order_no: '#204825', source: 'storefront_self_serve' as const }
+    const detail = studioDetail()
+    detail.order.order_no = fields.order_no
+    list = () => ({ json: pageOf(makeOrderSummary(fields)) })
+    center = () => ({ json: { order: makeOrderDetail(fields) } })
+    studio = () => ({ json: detail })
+    await page.route('**/account/api/custom-orders?*', route =>
+      route.fulfill({ json: { orders: [detail.order], count: 1, limit: 20, offset: 0 } })
+    )
+    for (const path of ['/account', '/account/orders', '/account/custom-orders', studioPath]) {
+      await page.goto(path)
+      await page.getByText(fields.order_no, { exact: true }).first().waitFor()
+      assert.doesNotMatch(await text(), /##|INV-204825/)
+      await checkLayout()
+    }
+  })
 
   it('reconnects chat reads, preserves message history and hides the order menu at both widths', async () => {
     const threads = ['primary', 'second'].map((name, i) => ({

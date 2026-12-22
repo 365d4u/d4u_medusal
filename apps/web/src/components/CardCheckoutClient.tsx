@@ -43,6 +43,7 @@ import {
   isOceanInstallmentProvider,
   isOceanProvider,
   isPaymentCardOceanAllowed,
+  isSelfServeDepositReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
   paymentTargetId,
@@ -109,6 +110,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
+import { SelfServeOrderConfirmedCard } from './checkout/SelfServeOrderConfirmedCard'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import {
   detectApplePaySupport,
@@ -1664,8 +1666,23 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
   }
 
+  const isSelfServePaidView =
+    !loading &&
+    !loadError &&
+    Boolean(card) &&
+    !unallocatedCapture &&
+    (effectiveStatus === 'paid' || Boolean(card?.receipt)) &&
+    isSelfServeDepositReceipt(
+      card?.receipt,
+      (card?.deselected_order_ids ?? []).length
+    )
+
   return (
-    <PageContainer maskSensitiveContent className={checkoutUI.page}>
+    <PageContainer
+      maskSensitiveContent
+      width={isSelfServePaidView ? 'narrow' : 'default'}
+      className={isSelfServePaidView ? undefined : checkoutUI.page}
+    >
       {loading ? (
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />
@@ -1763,11 +1780,37 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             card.total_amount_cents
           const paidCurrency = paidReceipt?.currency_code ?? card.currency_code
           const paidAt = paidReceipt?.paid_at ?? card.executed_at ?? null
+          const paidSubtitle = [
+            /^(?:CC_)?[0-9a-f-]{32,}$/i.test(card.card_no) ? null : `Card ${card.card_no}`,
+            paidAt ? `Paid ${formatDateTime(paidAt)}` : null,
+          ].filter(Boolean).join(' · ')
           const maskedEmail =
             paidReceipt?.masked_customer_email || card.masked_customer_email || null
           const paymentMethodLabel = paidReceipt?.payment_method
             ? formatPaymentMethodLabel(paidReceipt.payment_method)
             : null
+
+          if (
+            paidReceipt &&
+            isSelfServeDepositReceipt(
+              paidReceipt,
+              (card.deselected_order_ids ?? []).length
+            )
+          ) {
+            return (
+              <SelfServeOrderConfirmedCard
+                receipt={paidReceipt}
+                variant="reopen"
+                testId="card-paid-receipt"
+                totalTestId="card-receipt-settled-total"
+                fallbackAmountCents={paidAmountCents}
+                fallbackCurrencyCode={paidCurrency}
+                fallbackPaidAt={paidAt}
+                fallbackMaskedEmail={maskedEmail}
+              />
+            )
+          }
+
           const receiptItems: PaymentCardReceiptItem[] =
             paidReceipt && paidReceipt.items.length > 0
               ? paidReceipt.items
@@ -1823,10 +1866,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
                       Payment Confirmed
                     </h1>
-                    <p className="mt-1 text-xs text-[#595959] tabular-nums">
-                      Card {card.card_no}
-                      {paidAt ? ` · Paid ${formatDateTime(paidAt)}` : ''}
-                    </p>
+                    {paidSubtitle ? (
+                      <p className="mt-1 text-xs text-[#595959] tabular-nums">
+                        {paidSubtitle}
+                      </p>
+                    ) : null}
                     {paymentMethodLabel || maskedEmail ? (
                       <p className="mt-1 text-xs text-[#737373]">
                         {paymentMethodLabel ? `Method: ${paymentMethodLabel}` : ''}

@@ -1,4 +1,5 @@
 import { freezeCartContact } from '../modules/payment-shared/payment-contact'
+import { recordCartSource } from './storefront-order-source'
 import { accountDatabase } from '../modules/customer-account/database'
 import { reserveSales } from '../modules/storefront-checkout/holds'
 import { catalogOffer, importedStockAvailable, standardVariant } from './storefront-pricing'
@@ -72,7 +73,11 @@ export async function assertCatalogSession(url:string,sessionId:string,storefron
    if(remaining!=null&&count>remaining)throw new MedusaError(MedusaError.Types.INVALID_DATA,'The requested quantity exceeds the remaining special offer. Please update your shopping bag.')
   }
  }
- if (initiating && rows.length) await freezeCartContact(db,sessionId)
+ if (initiating && rows.length) {
+  // Native contact snapshots use the cart timestamp as their version.
+  await recordCartSource(db,rows[0].cart_id,sessionId)
+  await freezeCartContact(db,sessionId)
+ }
  if (!storefront && rows.length) {
   const cart = {id:rows[0].cart_id,currency_code:rows[0].currency_code,items:rows.map(r=>({...r,
     product:{metadata:r.product_metadata},variant:{metadata:r.variant_metadata,title:r.title}}))}

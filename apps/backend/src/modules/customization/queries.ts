@@ -112,10 +112,18 @@ export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
 }
 async function numberDepositReceipt(db: Connection, card: PaymentCard, receipt: PaymentCardReceipt | null) {
   const [item] = card.items_json
-  if (card.source==='storefront_self_serve' && card.items_json.length===1 && item.custom_order_id &&
+  if (card.source==='storefront_self_serve' && card.items_json.length===1 &&
+      item.item_kind==='new_draft_deposit' && item.custom_order_id &&
       receipt?.items.length===1 && receipt.items[0].order_no===item.custom_order_no) {
-    const numbers = await depositOrderNumbers(db,card.customer_id,[item.custom_order_id])
-    receipt.items[0].order_no = numbers.get(item.custom_order_id) ?? '—'
+    receipt.is_self_serve_deposit = true
+    receipt.receipt_email = card.customer_email?.trim() || null
+    try {
+      const numbers = await depositOrderNumbers(db,card.customer_id,[item.custom_order_id])
+      receipt.items[0].order_no = numbers.get(item.custom_order_id) ?? '—'
+    } catch {
+      // A failed display lookup must not invalidate a settled payment or expose the draft reference.
+      receipt.items[0].order_no = '—'
+    }
   }
 }
 export async function requirePaidReceipt(db: Connection, card: PaymentCard) {

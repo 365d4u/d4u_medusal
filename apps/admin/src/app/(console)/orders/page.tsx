@@ -79,6 +79,7 @@ function AllOrdersContent() {
   const [totalCount, setTotalCount] = React.useState(0)
   const [totalsByCurrency, setTotalsByCurrency] = React.useState<OrderTotalBucket[]>([])
   const [unpricedCount, setUnpricedCount] = React.useState(0)
+  const [totalsState, setTotalsState] = React.useState<'ready' | 'deferred' | 'loading' | 'error'>('ready')
 
   // KPI slices (independent failure isolation, grouped strictly by currency)
   const [kpiCounts, setKpiCounts] = React.useState<{
@@ -206,9 +207,16 @@ function AllOrdersContent() {
     setSidebarCounts,
   ])
 
-  const loadPage = React.useCallback(async () => {
+  const loadPage = React.useCallback(async (includeTotals = false) => {
     const seq = ++reqSeqRef.current
-    setLoading(true)
+    if (includeTotals) {
+      setTotalsState('loading')
+    } else {
+      setLoading(true)
+      setTotalsState('ready')
+      setTotalsByCurrency([])
+      setUnpricedCount(0)
+    }
     setLoadErrorObj(null)
 
     const orderKindParam =
@@ -236,9 +244,15 @@ function AllOrdersContent() {
             ? fulfillmentFilter
             : undefined
 
+    // The all-orders window has an exact count, but no cross-page money.
+    // A requested full report refreshes both rows and totals in one snapshot.
+    const windowOnly = !includeTotals && tab === 'all' && !submittedQ.trim() &&
+      paymentFilter === 'all' && fulfillmentFilter === 'all'
+
     try {
       const [ocRes, customEnrichRes] = await Promise.all([
         adminApi.listOrderCenterOrders({
+          view: windowOnly ? 'page' : undefined,
           order_kind: orderKindParam,
           order_status: orderStatusParam,
           payment_status: paymentStatusParam,
@@ -271,6 +285,7 @@ function AllOrdersContent() {
 
       setRows(normalized)
       setTotalCount(ocRes.count ?? normalized.length)
+      setTotalsState(ocRes.totals_deferred ? 'deferred' : 'ready')
       setTotalsByCurrency(ocRes.totals || [])
       setUnpricedCount(ocRes.unpriced_count ?? 0)
 
@@ -284,6 +299,10 @@ function AllOrdersContent() {
       }
     } catch (err) {
       if (seq !== reqSeqRef.current) return
+      if (includeTotals) {
+        setTotalsState('error')
+        return
+      }
       setRows([])
       setTotalCount(0)
       setTotalsByCurrency([])
@@ -598,7 +617,25 @@ function AllOrdersContent() {
             <div className="text-xs text-muted-foreground">
               {t('当前筛选净收汇总', 'Filtered Net Totals')}
             </div>
-            {totalsByCurrency.length > 0 ? (
+            {totalsState !== 'ready' ? (
+              <div className="space-y-1" aria-live="polite">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={totalsState === 'loading'}
+                  onClick={() => void loadPage(true)}
+                >
+                  {totalsState === 'loading'
+                    ? t('正在计算汇总…', 'Calculating totals…')
+                    : totalsState === 'error'
+                      ? t('汇总失败，重试', 'Retry totals')
+                      : t('计算全部订单净收', 'Calculate net totals')}
+                </Button>
+                <div className="text-xs text-muted-foreground tabular-nums">
+                  {t(`共 ${totalCount} 笔匹配`, `${totalCount} matched`)}
+                </div>
+              </div>
+            ) : totalsByCurrency.length > 0 ? (
               <div className="space-y-1" data-testid="orders-currency-totals">
                 {totalsByCurrency.map(bucket => (
                   <div

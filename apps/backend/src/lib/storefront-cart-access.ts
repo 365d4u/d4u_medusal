@@ -28,7 +28,7 @@ export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, nex
     res.status(400).json({code:'INVALID_INPUT'})
     return
   }
-  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_)/i.test(k))) {
+  if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order|_wc_order_attribution_source_type|_crm|_respond|_payment_link_token|_cus365d_fee_id|_cus365d_fee_key|_?payment_stage|(?:pa_)?payment-type)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_|woo_mobile_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return
   }

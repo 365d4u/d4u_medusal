@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_CONTACT_CHANNELS_SETTINGS, STAFF_PERMISSION_CODES, contactSocialUrl, contactWhatsAppUrl,
+  CONTACT_SURFACE_CHANNELS, DEFAULT_CONTACT_CHANNELS_SETTINGS, STAFF_PERMISSION_CODES, contactSocialUrl, contactWhatsAppUrl,
   formatContactPhoneDisplay, isContactEmail, isContactNumberId, normalizeContactPhone,
   validateContactChannelsSettings, type ContactChannelsPrivateSettings,
 } from '../src'
@@ -19,9 +19,30 @@ test('storefront defaults are valid, canonical and independent of the returned s
   assert.equal(settings.phone.display, '+1 (617) 309-7891')
   assert.equal(settings.email.address, 'support@365d4u.com')
   assert.equal(settings.support.hours_detail, 'Monday–Sunday, 24 hours a day.')
+  assert.deepEqual(settings.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.deepEqual(settings.surfaces.header, ['email', 'sms', 'phone'])
   assert.deepEqual(settings.surfaces.contact, ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'])
   settings.surfaces.quick.reverse()
   assert.equal(defaults().surfaces.quick[0], 'live_chat')
+})
+
+test('quick email and header WhatsApp are opt-in and preserve the published order', () => {
+  assert.deepEqual(CONTACT_SURFACE_CHANNELS.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
+  assert.deepEqual(CONTACT_SURFACE_CHANNELS.header, ['email', 'sms', 'phone', 'whatsapp'])
+  const settings = defaults()
+  settings.surfaces.quick = ['phone', 'sms', 'live_chat']
+  settings.surfaces.header = ['sms', 'email']
+  assert.deepEqual(validateContactChannelsSettings(settings), settings)
+
+  settings.surfaces.quick = ['phone', 'email', 'sms', 'live_chat', 'whatsapp']
+  settings.surfaces.header = ['whatsapp', 'sms', 'phone', 'email']
+  assert.deepEqual(validateContactChannelsSettings(settings), settings)
+  settings.email.visible = false
+  settings.whatsapp.visible = false
+  assert.deepEqual(validateContactChannelsSettings(settings), settings)
+  settings.whatsapp.visible = true
+  settings.whatsapp.pool.enabled = false
+  assert.deepEqual(validateContactChannelsSettings(settings), settings)
 })
 
 test('opaque IDs, E.164, US display formatting, a single mailbox and encoded greeting', () => {
@@ -86,6 +107,7 @@ test('normalization preserves order and custom display, and rejects unsafe or am
     v => v.sms.pool.numbers.push({ ...v.sms.pool.numbers[0], phone: '+12345678' }),
     v => v.whatsapp.pool.numbers.push({ ...v.whatsapp.pool.numbers[0], id: 'a', phone: '+1(617)3097363' }),
     v => v.surfaces.header.push('live_chat'), v => v.surfaces.quick.push('sms'),
+    v => v.surfaces.quick = ['email', 'sms', 'email'], v => v.surfaces.header = ['whatsapp', 'whatsapp'],
     v => v.surfaces.footer_social = ['sms'], v => v.surfaces.contact = ['live_chat', 'instagram'],
     v => v.surfaces.floating_enabled = 'yes', v => delete v.support,
   ]

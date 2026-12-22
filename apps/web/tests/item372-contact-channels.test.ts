@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium, type Browser } from 'playwright'
 import {
   CONTACT_CHANNELS_API_PATH,
+  CONTACT_SURFACE_CHANNELS,
+  DEFAULT_CONTACT_CHANNELS_VIEW,
   PRIMARY_SMS_CONTACT,
   SMS_PIN_COOKIE_NAME,
   SMS_SEED_COOKIE_NAME,
@@ -18,6 +20,7 @@ import {
   contactWhatsAppUrl,
   filterSurfacesByAvailability,
   parseStorefrontContactChannelsResponse,
+  resolveContactChannelsView,
   resolveStickySmsChannel,
   resolveStickyWhatsAppChannel,
   validatePublicContactChannelsSettings,
@@ -245,6 +248,91 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
     assert.equal(parsedFailClosed.crisp_website_id, null)
     assert.equal(parsedFailClosed.surfaces.quick.includes('live_chat'), false)
     assert.equal(parsedFailClosed.surfaces.contact.includes('live_chat'), false)
+
+    // Item 419: Fallback/default surfaces keep quick.email and header.whatsapp OFF, while parser accepts both when opted in
+    assert.deepEqual(CONTACT_SURFACE_CHANNELS.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
+    assert.deepEqual(CONTACT_SURFACE_CHANNELS.header, ['email', 'sms', 'phone', 'whatsapp'])
+    const fallback = buildFallbackContactChannelsResponse()
+    assert.deepEqual(fallback.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+    assert.deepEqual(fallback.surfaces.header, ['email', 'sms', 'phone'])
+    assert.deepEqual(DEFAULT_CONTACT_CHANNELS_VIEW.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+    assert.deepEqual(DEFAULT_CONTACT_CHANNELS_VIEW.surfaces.header, ['email', 'sms', 'phone'])
+
+    const optedInPublic = makePublicSettings({
+      crisp_enabled: true,
+      surfaces: {
+        floating_enabled: true,
+        quick: ['email', 'live_chat', 'sms', 'whatsapp', 'phone'],
+        header: ['whatsapp', 'phone', 'email', 'sms'],
+        footer_social: ['instagram', 'tiktok', 'facebook', 'youtube'],
+        contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
+        custom365d: ['email', 'sms', 'whatsapp', 'phone'],
+      },
+    })
+    const validatedOptIn = validatePublicContactChannelsSettings(optedInPublic)
+    assert.ok(validatedOptIn)
+    assert.deepEqual(validatedOptIn.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(validatedOptIn.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
+
+    const parsedOptIn = parseStorefrontContactChannelsResponse({
+      ...optedInPublic,
+      crisp_website_id: CANARY_CRISP_ID,
+    })
+    assert.ok(parsedOptIn)
+    assert.deepEqual(parsedOptIn.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(parsedOptIn.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
+
+    // Duplicates or unsupported IDs in quick/header are still strictly rejected
+    assert.equal(
+      validatePublicContactChannelsSettings({
+        ...optedInPublic,
+        surfaces: { ...optedInPublic.surfaces, quick: ['email', 'email'] },
+      }),
+      null
+    )
+    assert.equal(
+      validatePublicContactChannelsSettings({
+        ...optedInPublic,
+        surfaces: { ...optedInPublic.surfaces, header: ['whatsapp', 'live_chat'] },
+      }),
+      null
+    )
+
+    // Hidden channels are automatically omitted from quick/header even when selected
+    const channelsWithoutEmailOrWa = { ...optedInPublic.channels }
+    delete channelsWithoutEmailOrWa.email
+    delete channelsWithoutEmailOrWa.whatsapp
+    const filteredOptIn = validatePublicContactChannelsSettings({
+      ...optedInPublic,
+      channels: channelsWithoutEmailOrWa,
+    })
+    assert.ok(filteredOptIn)
+    assert.equal(filteredOptIn.surfaces.quick.includes('email'), false)
+    assert.equal(filteredOptIn.surfaces.header.includes('whatsapp'), false)
+
+    // Resolved view preserves order and sticky WhatsApp pin + greeting
+    const resolvedView = resolveContactChannelsView({
+      payload: {
+        ...parsedOptIn,
+        channels: {
+          ...parsedOptIn.channels,
+          whatsapp: {
+            public_label: 'WhatsApp VIP',
+            cookie_days: 30,
+            greeting: 'Header hello!',
+            numbers: [
+              { id: 'wa_1', phone: '+16173097363', display: '+1 (617) 309-7363' },
+              { id: 'wa_2', phone: '+13105550122', display: '+1 (310) 555-0122' },
+            ],
+          },
+        },
+      },
+      loaded: true,
+      waPinCookie: 'wa_2',
+    })
+    assert.deepEqual(resolvedView.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(resolvedView.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
+    assert.equal(resolvedView.whatsapp?.href, 'https://wa.me/13105550122?text=Header%20hello!')
   })
 
   it('serves unified /shop/api/contact-channels with in-flight coalescing only, zero cross-request cache, kill switch, and degraded fallback', async () => {
@@ -537,6 +625,7 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
       'components/chat/ContactLiveChatCard.tsx',
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
+      'app/custom365d/QuickContacts.tsx',
       'components/layout/SiteHeader.tsx',
       'components/layout/SiteFooter.tsx',
       'components/editorial/EditorialPageShell.tsx',
@@ -1438,5 +1527,334 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'phone',
       'mobile_header_contact'
     )
+  })
+
+  it('Item 419 E2E: default surfaces hide quick email & header WhatsApp; opting in renders email across quick surfaces & sticky WhatsApp alongside phone in desktop/mobile headers with exact tracking & 0 backdrop-blur', async (t: TestContext) => {
+    const context = await browser.newContext({
+      baseURL: origin,
+      viewport: { width: 1440, height: 900 },
+    })
+    t.after(() => context.close())
+
+    const page = await context.newPage()
+    const errors: string[] = []
+    const contactPosts: Array<Record<string, unknown>> = []
+    page.on('pageerror', (e) => errors.push(`pageerror:${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(`console:${m.text()}`)
+    })
+
+    await page.route('**/*', (route) => {
+      const u = new URL(route.request().url())
+      if (u.origin === origin) {
+        if (u.pathname === '/api/tracking/events' && route.request().method() === 'POST') {
+          try {
+            const payload = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>
+            if (payload.event_name === 'contact') contactPosts.push(payload)
+          } catch {
+            // ignore
+          }
+          return route.fulfill({ status: 202, json: { ok: true } })
+        }
+        if (u.pathname.startsWith('/account/api/')) {
+          return route.fulfill({ json: { authenticated: false, cart: null, items: [] } })
+        }
+        return route.continue()
+      }
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
+    })
+
+    const installPreventOutboundNav = async () => {
+      await page.evaluate(() => {
+        document.addEventListener(
+          'click',
+          (event) => {
+            const a = (event.target as Element | null)?.closest('a')
+            if (!a) return
+            const href = a.getAttribute('href') ?? ''
+            if (/^(mailto:|sms:|tel:|https?:\/\/)/.test(href)) {
+              event.preventDefault()
+            }
+          },
+          false
+        )
+      })
+    }
+
+    const assertZeroBackdropBlur = async (label: string, selector: string) => {
+      const hits = await page.evaluate((sel) => {
+        const root = document.querySelector(sel)
+        if (!root) return [`MISSING:${sel}`]
+        const found: string[] = []
+        for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
+          const bf = window.getComputedStyle(el).backdropFilter || ''
+          if (bf && bf !== 'none') found.push(`${el.tagName}:${bf}`)
+        }
+        return found
+      }, selector)
+      assert.deepEqual(hits, [], `${label} (${selector}) must have 0 backdrop-filter styles, got: ${hits.join(', ')}`)
+    }
+
+    // 1. Default surfaces: quick omits email, header omits whatsapp (desktop & mobile)
+    currentPublicSettings = makePublicSettings({ crisp_enabled: false })
+    await page.goto('/contact', { waitUntil: 'networkidle' })
+    await page.getByTestId('floating-contact-trigger').click()
+    await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    assert.equal(await page.getByTestId('floating-contact-channel-email').count(), 0)
+    await page.keyboard.press('Escape')
+
+    await page.locator('header button[aria-label="Contact 365D4U"]').hover()
+    await page.getByTestId('header-contact-popover').waitFor({ state: 'visible' })
+    const defaultDesktopHeaderIds = await page
+      .locator('[data-testid="header-contact-popover"] a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(defaultDesktopHeaderIds, ['email', 'sms', 'phone'])
+    assert.equal(await page.locator('[data-testid="header-contact-popover"] a[href*="wa.me"]').count(), 0)
+
+    await page.goto('/custom365d', { waitUntil: 'networkidle' })
+    const defaultCustom365dIds = await page
+      .locator('main #contact a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(defaultCustom365dIds, ['sms', 'whatsapp', 'phone'])
+
+    await page.goto('/product/custom-diamond-pendant', { waitUntil: 'networkidle' })
+    const defaultQuoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
+    await defaultQuoteBtn.waitFor({ state: 'visible' })
+    await defaultQuoteBtn.click()
+    await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
+    assert.equal(await page.getByTestId('pdp-custom-quote-channel-email').count(), 0)
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/contact', { waitUntil: 'networkidle' })
+    await page.locator('header button[aria-label="Menu"]').click()
+    await page.getByTestId('mobile-header-contact-bar').waitFor({ state: 'visible' })
+    const defaultMobileHeaderIds = await page
+      .locator('[data-testid="mobile-header-contact-bar"] a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(defaultMobileHeaderIds, ['email', 'sms', 'phone'])
+
+    // 2. Opt-in: quick includes email FIRST; header includes sticky WhatsApp + phone together
+    await context.addCookies([
+      { name: WA_PIN_COOKIE_NAME, value: 'wa_2', url: origin },
+    ])
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const expectedWaHref = 'https://wa.me/13105550122?text=Hello%20from%20header!'
+    currentPublicSettings = makePublicSettings({
+      crisp_enabled: false,
+      channels: {
+        sms: {
+          public_label: 'iMessage / SMS',
+          cookie_days: 30,
+          numbers: [{ id: 'sms_1', phone: '+19298727151', display: '+1 (929) 872-7151' }],
+        },
+        whatsapp: {
+          public_label: 'WhatsApp VIP',
+          cookie_days: 45,
+          greeting: 'Hello from header!',
+          numbers: [
+            { id: 'wa_1', phone: '+16173097363', display: '+1 (617) 309-7363' },
+            { id: 'wa_2', phone: '+13105550122', display: '+1 (310) 555-0122' },
+          ],
+        },
+        phone: { public_label: 'Call Us', phone: '+16173097891', display: '+1 (617) 309-7891' },
+        email: { public_label: 'Concierge Email', address: 'concierge@365d4u.com' },
+        instagram: { handle: '@365d4u', url: 'https://www.instagram.com/365d4u/' },
+        tiktok: { handle: '@custom365d', url: 'https://www.tiktok.com/@custom365d' },
+        facebook: { handle: 'p/Custom365d-100085503407078', url: 'https://www.facebook.com/p/Custom365d-100085503407078/' },
+        youtube: { handle: '@custom365d', url: 'https://www.youtube.com/@custom365d' },
+      },
+      surfaces: {
+        floating_enabled: true,
+        quick: ['email', 'sms', 'whatsapp', 'phone'],
+        header: ['whatsapp', 'phone', 'email', 'sms'],
+        footer_social: ['instagram', 'tiktok', 'facebook', 'youtube'],
+        contact: ['sms', 'whatsapp', 'phone', 'email', 'instagram'],
+        custom365d: ['email', 'sms', 'whatsapp', 'phone'],
+      },
+    })
+
+    // 2a. Floating Contact us menu + Desktop header popover (whatsapp + phone coexisting)
+    await page.goto('/contact', { waitUntil: 'networkidle' })
+    await installPreventOutboundNav()
+    await page.getByTestId('floating-contact-trigger').click()
+    await page.getByTestId('floating-contact-channel-email').waitFor({ state: 'visible' })
+    const floatingQuickIds = await page
+      .locator('[data-testid="floating-contact-panel"] [data-contact-channel-action="true"]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(floatingQuickIds, ['email', 'sms', 'whatsapp', 'phone'])
+    const floatingEmailLink = page.getByTestId('floating-contact-channel-email')
+    assert.equal(await floatingEmailLink.getAttribute('href'), 'mailto:concierge@365d4u.com')
+    assert.equal(await floatingEmailLink.getAttribute('target'), null)
+    const floatingEmailText = (await floatingEmailLink.textContent()) ?? ''
+    assert.ok(floatingEmailText.includes('Concierge Email'))
+    assert.ok(floatingEmailText.includes('concierge@365d4u.com'))
+    assert.equal(await floatingEmailLink.locator('svg.lucide-mail').count(), 1)
+    await assertZeroBackdropBlur('floating-contact-optin', '[data-testid="floating-contact-panel"]')
+
+    const beforeFloatEmail = contactPosts.length
+    await floatingEmailLink.click()
+    await page.waitForTimeout(120)
+    const floatEmailEvents = contactPosts.slice(beforeFloatEmail)
+    assert.equal(floatEmailEvents.length, 1)
+    assert.equal((floatEmailEvents[0]!.metadata as Record<string, unknown>).channel, 'email')
+    assert.equal((floatEmailEvents[0]!.metadata as Record<string, unknown>).placement, 'floating_contact_widget')
+    assert.equal(JSON.stringify(floatEmailEvents[0]).includes('concierge@365d4u.com'), false)
+    await page.keyboard.press('Escape')
+
+    // Desktop header popover: whatsapp FIRST, phone SECOND, distinct hrefs, icons, aria-labels & tracking!
+    await page.locator('header button[aria-label="Contact 365D4U"]').hover()
+    await page.getByTestId('header-contact-popover').waitFor({ state: 'visible' })
+    const desktopHeaderIds = await page
+      .locator('[data-testid="header-contact-popover"] a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(desktopHeaderIds, ['whatsapp', 'phone', 'email', 'sms'])
+    const desktopWaLink = page.locator('[data-testid="header-contact-popover"] a[data-contact-channel-id="whatsapp"]')
+    const desktopPhoneLink = page.locator('[data-testid="header-contact-popover"] a[data-contact-channel-id="phone"]')
+    assert.equal(await desktopWaLink.getAttribute('href'), expectedWaHref)
+    assert.equal(await desktopWaLink.getAttribute('target'), '_blank')
+    assert.equal(await desktopWaLink.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(await desktopWaLink.getAttribute('aria-label'), 'Chat on WhatsApp')
+    assert.equal(await desktopWaLink.getAttribute('title'), 'WhatsApp VIP')
+    assert.equal(await desktopPhoneLink.getAttribute('href'), 'tel:+16173097891')
+    assert.equal(await desktopPhoneLink.getAttribute('aria-label'), 'Call support')
+    // Verify WhatsApp icon SVG differs from Phone icon SVG (no fallthrough!)
+    const desktopWaSvg = await desktopWaLink.locator('svg').innerHTML()
+    const desktopPhoneSvg = await desktopPhoneLink.locator('svg').innerHTML()
+    assert.notEqual(desktopWaSvg, desktopPhoneSvg)
+    await assertZeroBackdropBlur('desktop-header-optin', '[data-testid="header-contact-popover"]')
+
+    const beforeDeskWa = contactPosts.length
+    await desktopWaLink.click()
+    await page.waitForTimeout(120)
+    const deskWaEvents = contactPosts.slice(beforeDeskWa)
+    assert.equal(deskWaEvents.length, 1)
+    assert.equal((deskWaEvents[0]!.metadata as Record<string, unknown>).channel, 'whatsapp')
+    assert.equal((deskWaEvents[0]!.metadata as Record<string, unknown>).placement, 'header_contact')
+    assert.equal(JSON.stringify(deskWaEvents[0]).includes('3105550122'), false)
+    assert.equal(JSON.stringify(deskWaEvents[0]).includes('Hello from header!'), false)
+
+    const beforeDeskPhone = contactPosts.length
+    await desktopPhoneLink.click()
+    await page.waitForTimeout(120)
+    assert.equal(contactPosts.slice(beforeDeskPhone).length, 1)
+    assert.equal((contactPosts[beforeDeskPhone]!.metadata as Record<string, unknown>).channel, 'phone')
+
+    // 2b. PDP custom quote menu renders email in configured order with Mail glyph & PDP tracking
+    await page.goto('/product/custom-diamond-pendant', { waitUntil: 'networkidle' })
+    await installPreventOutboundNav()
+    const quoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
+    await quoteBtn.waitFor({ state: 'visible' })
+    await quoteBtn.click()
+    await page.getByTestId('pdp-custom-quote-channel-email').waitFor({ state: 'visible' })
+    const pdpQuickIds = await page
+      .locator('[data-testid="pdp-custom-quote-panel"] [data-contact-channel-action="true"]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(pdpQuickIds, ['email', 'sms', 'whatsapp', 'phone'])
+    const pdpEmailLink = page.getByTestId('pdp-custom-quote-channel-email')
+    assert.equal(await pdpEmailLink.getAttribute('href'), 'mailto:concierge@365d4u.com')
+    assert.equal(await pdpEmailLink.locator('svg.lucide-mail').count(), 1)
+    const beforePdpEmail = contactPosts.length
+    await pdpEmailLink.click()
+    await page.waitForTimeout(120)
+    const pdpEmailEvents = contactPosts.slice(beforePdpEmail)
+    assert.equal(pdpEmailEvents.length, 1)
+    assert.deepEqual((pdpEmailEvents[0] as { metadata: Record<string, unknown> }).metadata, {
+      channel: 'email',
+      placement: 'pdp_custom_quote',
+      page_type: 'pdp_custom',
+      product_id: 'prod_item372_custom',
+      product_handle: 'custom-diamond-pendant',
+    })
+
+    // 2c. /custom365d QuickContacts renders email in configured order with Mail glyph & tracking
+    await page.goto('/custom365d', { waitUntil: 'networkidle' })
+    await installPreventOutboundNav()
+    await page.waitForSelector('main #contact a[data-contact-channel-id="email"]')
+    const custom365dQuickIds = await page
+      .locator('main #contact a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(custom365dQuickIds, ['email', 'sms', 'whatsapp', 'phone'])
+    const custom365dEmailLink = page.locator('main #contact a[data-contact-channel-id="email"]')
+    assert.equal(await custom365dEmailLink.getAttribute('href'), 'mailto:concierge@365d4u.com')
+    assert.equal(await custom365dEmailLink.locator('svg.lucide-mail').count(), 1)
+    // A correct href and textContent can still hide the address or phone digits behind an ellipsis.
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      const destinations = page.locator('main #contact a[data-contact-channel-id]').getByText(/@|^\+1/)
+      assert.equal(await destinations.count(), 4)
+      const clipped = await destinations.evaluateAll(els =>
+        els.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)
+      )
+      assert.deepEqual(clipped, [], `Quick contact destinations clipped at ${width}px`)
+    }
+    const before365Email = contactPosts.length
+    await custom365dEmailLink.click()
+    await page.waitForTimeout(120)
+    assert.equal(contactPosts.slice(before365Email).length, 1)
+    assert.equal((contactPosts[before365Email]!.metadata as Record<string, unknown>).channel, 'email')
+    assert.equal((contactPosts[before365Email]!.metadata as Record<string, unknown>).placement, 'custom365d_notice')
+
+    // 2d. Mobile 390px header drawer contact bar & /custom365d QuickContacts
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/custom365d', { waitUntil: 'networkidle' })
+    await installPreventOutboundNav()
+    await page.waitForSelector('main #contact a[data-contact-channel-id="email"]')
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    )
+    assert.ok(mobileOverflow <= 2, `/custom365d 4-channel mobile overflowed by ${mobileOverflow}px`)
+
+    await page.locator('header button[aria-label="Menu"]').click()
+    await page.getByTestId('mobile-header-contact-bar').waitFor({ state: 'visible' })
+    const mobileHeaderIds = await page
+      .locator('[data-testid="mobile-header-contact-bar"] a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(mobileHeaderIds, ['whatsapp', 'phone', 'email', 'sms'])
+    const mobileWaLink = page.locator('[data-testid="mobile-header-contact-bar"] a[data-contact-channel-id="whatsapp"]')
+    const mobilePhoneLink = page.locator('[data-testid="mobile-header-contact-bar"] a[data-contact-channel-id="phone"]')
+    assert.equal(await mobileWaLink.getAttribute('href'), expectedWaHref)
+    assert.equal(await mobileWaLink.getAttribute('target'), '_blank')
+    assert.equal(await mobileWaLink.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(await mobileWaLink.getAttribute('aria-label'), 'WhatsApp')
+    assert.equal(await mobilePhoneLink.getAttribute('href'), 'tel:+16173097891')
+    assert.notEqual(
+      await mobileWaLink.locator('svg').innerHTML(),
+      await mobilePhoneLink.locator('svg').innerHTML()
+    )
+    await assertZeroBackdropBlur('mobile-header-optin', '[data-testid="mobile-header-contact-bar"]')
+
+    const beforeMobWa = contactPosts.length
+    await mobileWaLink.click()
+    await page.waitForTimeout(120)
+    const mobWaEvents = contactPosts.slice(beforeMobWa)
+    assert.equal(mobWaEvents.length, 1)
+    assert.equal((mobWaEvents[0]!.metadata as Record<string, unknown>).channel, 'whatsapp')
+    assert.equal((mobWaEvents[0]!.metadata as Record<string, unknown>).placement, 'mobile_header_contact')
+    assert.equal(JSON.stringify(mobWaEvents[0]).includes('3105550122'), false)
+
+    // 2e. Reverse header coexistence order ['phone', 'whatsapp'] on desktop & mobile
+    currentPublicSettings = {
+      ...currentPublicSettings,
+      surfaces: {
+        ...currentPublicSettings.surfaces,
+        header: ['phone', 'whatsapp'],
+      },
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.waitForFunction(() => {
+      const ids = Array.from(
+        document.querySelectorAll('[data-testid="mobile-header-contact-bar"] a[data-contact-channel-id]')
+      ).map((e) => e.getAttribute('data-contact-channel-id'))
+      return ids.length === 2 && ids[0] === 'phone' && ids[1] === 'whatsapp'
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.locator('header button[aria-label="Contact 365D4U"]').hover()
+    await page.getByTestId('header-contact-popover').waitFor({ state: 'visible' })
+    const reverseDesktopHeaderIds = await page
+      .locator('[data-testid="header-contact-popover"] a[data-contact-channel-id]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(reverseDesktopHeaderIds, ['phone', 'whatsapp'])
+
+    assert.deepEqual(errors, [], `Expected 0 console/hydration errors, got: ${errors.join('; ')}`)
   })
 })

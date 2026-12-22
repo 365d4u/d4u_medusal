@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  CONTACT_SURFACE_CHANNELS,
   DEFAULT_CONTACT_CHANNELS_SETTINGS,
   isContactNumberId,
   type AdminContactChannelsResponse,
@@ -29,7 +30,9 @@ import {
   createDraftFromSettings,
   formatContactChannelsError,
   generateOpaqueContactNumberId,
+  getContactChannelLabel,
   hasReachableDirectContactOnPage,
+  isChannelGloballyActive,
   isContactChannelsAdoptionBlockedError,
   isContactChannelsConfigChangedError,
   isContactChannelsInvalidStoredError,
@@ -489,4 +492,91 @@ test('Item 372 Store Settings migration: homepage saves omit frozen crisp_enable
       `${path.relative(ADMIN_SRC_DIR, filePath)} must not use backdrop-blur or backdrop-filter`
     )
   }
+})
+
+test('Item 419 Opt-in quick email & header WhatsApp: unchecked defaults, missing-list fallbacks, empty arrays, reordering, global-off badges & validation', () => {
+  // 1. Supported picker options include email in quick (5) and whatsapp in header (4), while defaults omit both (4/5 and 3/4)
+  assert.deepEqual(CONTACT_SURFACE_CHANNELS.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
+  assert.deepEqual(CONTACT_SURFACE_CHANNELS.header, ['email', 'sms', 'phone', 'whatsapp'])
+  assert.equal(getContactChannelLabel('email', 'zh-CN'), '客服邮箱')
+  assert.equal(getContactChannelLabel('email', 'en'), 'Support Email')
+  assert.equal(getContactChannelLabel('whatsapp', 'zh-CN'), 'WhatsApp')
+  assert.equal(getContactChannelLabel('whatsapp', 'en'), 'WhatsApp')
+
+  const defaultDraft = createDraftFromSettings(DEFAULT_CONTACT_CHANNELS_SETTINGS)
+  assert.deepEqual(defaultDraft.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.deepEqual(defaultDraft.surfaces.header, ['email', 'sms', 'phone'])
+
+  // 2. Missing-list fallbacks in createDraftFromSettings MUST use DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces (NOT CONTACT_SURFACE_CHANNELS)
+  const missingSurfacesSettings = structuredClone(DEFAULT_CONTACT_CHANNELS_SETTINGS) as unknown as Record<string, unknown>
+  missingSurfacesSettings.surfaces = {
+    floating_enabled: true,
+    // quick, header, footer_social, contact, custom365d omitted
+  }
+  const fromMissingLists = createDraftFromSettings(
+    missingSurfacesSettings as unknown as ContactChannelsPrivateSettings
+  )
+  assert.deepEqual(fromMissingLists.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.deepEqual(fromMissingLists.surfaces.header, ['email', 'sms', 'phone'])
+  assert.equal(fromMissingLists.surfaces.quick.includes('email'), false)
+  assert.equal(fromMissingLists.surfaces.header.includes('whatsapp'), false)
+
+  // 3. Explicit saved lists — including empty arrays [] and opted-in lists — are preserved verbatim!
+  const emptySaved = structuredClone(DEFAULT_CONTACT_CHANNELS_SETTINGS)
+  emptySaved.surfaces.quick = []
+  emptySaved.surfaces.header = []
+  const draftEmpty = createDraftFromSettings(emptySaved)
+  assert.deepEqual(draftEmpty.surfaces.quick, [])
+  assert.deepEqual(draftEmpty.surfaces.header, [])
+
+  // 4. Toggling ON, reordering up/down, validating, and toggling OFF both quick.email and header.whatsapp
+  const optedIn = structuredClone(defaultDraft)
+  optedIn.surfaces = toggleSurfaceChannel(optedIn.surfaces, 'quick', 'email', true)
+  optedIn.surfaces = toggleSurfaceChannel(optedIn.surfaces, 'header', 'whatsapp', true)
+  assert.deepEqual(optedIn.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
+  assert.deepEqual(optedIn.surfaces.header, ['email', 'sms', 'phone', 'whatsapp'])
+  assert.equal(areContactChannelsDraftsEqual(defaultDraft, optedIn), false)
+
+  optedIn.surfaces = moveSurfaceChannel(optedIn.surfaces, 'quick', 4, 2)
+  optedIn.surfaces = moveSurfaceChannel(optedIn.surfaces, 'header', 3, 1)
+  assert.deepEqual(optedIn.surfaces.quick, ['live_chat', 'sms', 'email', 'whatsapp', 'phone'])
+  assert.deepEqual(optedIn.surfaces.header, ['email', 'whatsapp', 'sms', 'phone'])
+
+  const validatedOptIn = validateContactChannelsDraft(optedIn, 'en')
+  assert.equal(validatedOptIn.ok, true)
+  if (validatedOptIn.ok) {
+    assert.deepEqual(validatedOptIn.normalized.surfaces.quick, ['live_chat', 'sms', 'email', 'whatsapp', 'phone'])
+    assert.deepEqual(validatedOptIn.normalized.surfaces.header, ['email', 'whatsapp', 'sms', 'phone'])
+    const reloadedDraft = createDraftFromSettings(validatedOptIn.normalized)
+    assert.deepEqual(reloadedDraft.surfaces.quick, ['live_chat', 'sms', 'email', 'whatsapp', 'phone'])
+    assert.deepEqual(reloadedDraft.surfaces.header, ['email', 'whatsapp', 'sms', 'phone'])
+  }
+
+  // 5. Global-off badge state for email (visible=false) & whatsapp (visible=false OR poolEnabled=false)
+  assert.equal(isChannelGloballyActive(optedIn, 'email'), true)
+  assert.equal(isChannelGloballyActive(optedIn, 'whatsapp'), true)
+
+  const hiddenEmail = structuredClone(optedIn)
+  hiddenEmail.email.visible = false
+  assert.equal(isChannelGloballyActive(hiddenEmail, 'email'), false)
+  // Remains valid to keep email checked in quick even while globally hidden
+  assert.equal(validateContactChannelsDraft(hiddenEmail, 'zh-CN').ok, true)
+
+  const hiddenWa = structuredClone(optedIn)
+  hiddenWa.whatsapp.visible = false
+  assert.equal(isChannelGloballyActive(hiddenWa, 'whatsapp'), false)
+  assert.equal(validateContactChannelsDraft(hiddenWa, 'zh-CN').ok, true)
+
+  const pausedWaPool = structuredClone(optedIn)
+  pausedWaPool.whatsapp.poolEnabled = false
+  assert.equal(isChannelGloballyActive(pausedWaPool, 'whatsapp'), false)
+  assert.equal(validateContactChannelsDraft(pausedWaPool, 'zh-CN').ok, true)
+
+  // Toggling OFF returns cleanly to defaults
+  const toggledOff = structuredClone(optedIn)
+  toggledOff.surfaces = toggleSurfaceChannel(toggledOff.surfaces, 'quick', 'email', false)
+  toggledOff.surfaces = toggleSurfaceChannel(toggledOff.surfaces, 'header', 'whatsapp', false)
+  assert.deepEqual(toggledOff.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.deepEqual(toggledOff.surfaces.header, ['email', 'sms', 'phone'])
+  assert.equal(areContactChannelsDraftsEqual(defaultDraft, toggledOff), true)
 })

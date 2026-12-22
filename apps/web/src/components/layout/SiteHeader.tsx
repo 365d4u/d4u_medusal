@@ -73,6 +73,29 @@ export interface SiteHeaderProps {
 
 const HEADER_NAV_PROGRESS_SAFETY_MS = 8000
 
+function WhatsAppHeaderIcon({ size }: { size: number }) {
+  return (
+    <svg
+      fill="none"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      aria-hidden="true"
+    >
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12.04 2.75c-5.08 0-9.21 4.12-9.21 9.2 0 1.62.42 3.2 1.23 4.59L2.75 21.25l4.84-1.27a9.2 9.2 0 0 0 4.45 1.13h.01c5.08 0 9.21-4.12 9.21-9.2 0-2.46-.96-4.77-2.7-6.51a9.16 9.16 0 0 0-6.52-2.65Zm0 16.8h-.01a7.6 7.6 0 0 1-3.88-1.06l-.28-.16-2.87.75.77-2.8-.18-.29a7.61 7.61 0 0 1-1.17-4.04c0-4.21 3.43-7.64 7.64-7.64 2.04 0 3.96.8 5.4 2.24a7.59 7.59 0 0 1 2.23 5.4c0 4.22-3.43 7.6-7.65 7.6Z"
+        fill="currentColor"
+      />
+      <path
+        d="M16.24 13.84c-.23-.12-1.36-.67-1.57-.75-.21-.08-.36-.12-.52.12-.15.23-.59.75-.73.9-.13.15-.27.17-.5.06-.23-.12-.97-.36-1.85-1.14-.68-.61-1.14-1.36-1.28-1.59-.13-.23-.01-.35.1-.47.1-.1.23-.27.35-.4.11-.14.15-.23.23-.39.08-.15.04-.29-.02-.4-.06-.12-.52-1.25-.71-1.71-.19-.45-.38-.39-.52-.4h-.44c-.15 0-.4.06-.61.29-.21.23-.8.78-.8 1.9s.82 2.21.93 2.36c.12.15 1.61 2.46 3.9 3.45.55.24.97.38 1.3.48.55.17 1.05.15 1.44.09.44-.07 1.36-.56 1.55-1.1.19-.54.19-1 .13-1.1-.06-.1-.21-.15-.44-.27Z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
 function isUnmodifiedPrimaryClick(e: MouseEvent<HTMLAnchorElement>): boolean {
   return (
     !e.defaultPrevented &&
@@ -772,7 +795,10 @@ export function SiteHeader({
 
                   {contactOpen ? (
                     <div className="absolute right-0 top-full pt-[8px] z-50">
-                      <div className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]">
+                      <div
+                        data-testid="header-contact-popover"
+                        className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]"
+                      >
                         {headerChannels.map((channel) => {
                           if (channel.id === 'email') {
                             return (
@@ -782,11 +808,12 @@ export function SiteHeader({
                                 channel="email"
                                 placement="header_contact"
                                 pageType="header_contact"
+                                data-contact-channel-id="email"
                                 title={channel.label === 'Email Support' ? 'Mail' : channel.label}
                                 aria-label="Email support"
                                 className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
                               >
-                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
+                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22" aria-hidden="true">
                                   <path
                                     d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
                                     stroke="currentColor"
@@ -813,11 +840,12 @@ export function SiteHeader({
                                 channel="sms"
                                 placement="header_contact"
                                 pageType="header_contact"
+                                data-contact-channel-id="sms"
                                 title={channel.label}
                                 aria-label="Send SMS"
                                 className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
                               >
-                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
+                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22" aria-hidden="true">
                                   <path
                                     d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
                                     stroke="currentColor"
@@ -829,25 +857,48 @@ export function SiteHeader({
                               </TrackedContactLink>
                             )
                           }
-                          return (
-                            <TrackedContactLink
-                              key="phone"
-                              href={channel.href}
-                              channel="phone"
-                              placement="header_contact"
-                              pageType="header_contact"
-                              title={channel.label}
-                              aria-label="Call support"
-                              className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
-                            >
-                              <svg fill="none" height="22" viewBox="-3 -3 30 30" width="22">
-                                <path
-                                  d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
-                                  fill="currentColor"
-                                />
-                              </svg>
-                            </TrackedContactLink>
-                          )
+                          if (channel.id === 'whatsapp') {
+                            return (
+                              <TrackedContactLink
+                                key="whatsapp"
+                                href={channel.href}
+                                channel="whatsapp"
+                                placement="header_contact"
+                                pageType="header_contact"
+                                target={channel.external ? '_blank' : undefined}
+                                rel={channel.external ? 'noopener noreferrer' : undefined}
+                                data-contact-channel-id="whatsapp"
+                                title={channel.label}
+                                aria-label="Chat on WhatsApp"
+                                className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
+                              >
+                                <WhatsAppHeaderIcon size={22} />
+                              </TrackedContactLink>
+                            )
+                          }
+                          if (channel.id === 'phone') {
+                            return (
+                              <TrackedContactLink
+                                key="phone"
+                                href={channel.href}
+                                channel="phone"
+                                placement="header_contact"
+                                pageType="header_contact"
+                                data-contact-channel-id="phone"
+                                title={channel.label}
+                                aria-label="Call support"
+                                className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
+                              >
+                                <svg fill="none" height="22" viewBox="-3 -3 30 30" width="22" aria-hidden="true">
+                                  <path
+                                    d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
+                                    fill="currentColor"
+                                  />
+                                </svg>
+                              </TrackedContactLink>
+                            )
+                          }
+                          return null
                         })}
                       </div>
                     </div>
@@ -1094,7 +1145,10 @@ export function SiteHeader({
 
           {/* Mobile Contact Bar (ordered by surfaces.header; hidden cleanly when empty) */}
           {headerChannels.length > 0 ? (
-            <div className="flex items-center gap-[8px] px-[20px] py-[8px]">
+            <div
+              data-testid="mobile-header-contact-bar"
+              className="flex items-center gap-[8px] px-[20px] py-[8px]"
+            >
               {headerChannels.map((channel) => {
                 if (channel.id === 'email') {
                   return (
@@ -1103,11 +1157,12 @@ export function SiteHeader({
                       href={channel.href}
                       channel="email"
                       placement="mobile_header_contact"
+                      data-contact-channel-id="email"
                       title={channel.label === 'Email Support' ? 'Mail' : channel.label}
                       aria-label="Mail"
                       className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
                     >
-                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
+                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18" aria-hidden="true">
                         <path
                           d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
                           stroke="currentColor"
@@ -1133,11 +1188,12 @@ export function SiteHeader({
                       href={channel.href}
                       channel="sms"
                       placement="mobile_header_contact"
+                      data-contact-channel-id="sms"
                       title={channel.label}
                       aria-label="SMS"
                       className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
                     >
-                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
+                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18" aria-hidden="true">
                         <path
                           d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
                           stroke="currentColor"
@@ -1149,24 +1205,46 @@ export function SiteHeader({
                     </TrackedContactLink>
                   )
                 }
-                return (
-                  <TrackedContactLink
-                    key="phone"
-                    href={channel.href}
-                    channel="phone"
-                    placement="mobile_header_contact"
-                    title={channel.label}
-                    aria-label="Call us"
-                    className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
-                  >
-                    <svg fill="none" height="18" viewBox="-3 -3 30 30" width="18">
-                      <path
-                        d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
-                        fill="currentColor"
-                      />
-                    </svg>
-                  </TrackedContactLink>
-                )
+                if (channel.id === 'whatsapp') {
+                  return (
+                    <TrackedContactLink
+                      key="whatsapp"
+                      href={channel.href}
+                      channel="whatsapp"
+                      placement="mobile_header_contact"
+                      target={channel.external ? '_blank' : undefined}
+                      rel={channel.external ? 'noopener noreferrer' : undefined}
+                      data-contact-channel-id="whatsapp"
+                      title={channel.label}
+                      aria-label="WhatsApp"
+                      className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
+                    >
+                      <WhatsAppHeaderIcon size={18} />
+                    </TrackedContactLink>
+                  )
+                }
+                if (channel.id === 'phone') {
+                  return (
+                    <TrackedContactLink
+                      key="phone"
+                      href={channel.href}
+                      channel="phone"
+                      placement="mobile_header_contact"
+                      data-contact-channel-id="phone"
+                      title={channel.label}
+                      aria-label="Call us"
+                      className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
+                    >
+                      <svg fill="none" height="18" viewBox="-3 -3 30 30" width="18" aria-hidden="true">
+                        <path
+                          d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
+                          fill="currentColor"
+                        />
+                      </svg>
+                    </TrackedContactLink>
+                  )
+                }
+                return null
               })}
             </div>
           ) : null}

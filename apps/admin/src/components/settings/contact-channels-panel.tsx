@@ -1148,7 +1148,11 @@ export function ContactChannelsPanel() {
                         <h3 className="text-xs font-semibold text-[#0B0B0B] dark:text-zinc-100">
                           {meta.title}
                         </h3>
-                        <Badge variant="outline" className="bg-[#FFFFFF] tabular-nums text-[11px] dark:bg-zinc-950">
+                        <Badge
+                          variant="outline"
+                          className="bg-[#FFFFFF] tabular-nums text-[11px] dark:bg-zinc-950"
+                          data-testid={`surface-${surface}-count`}
+                        >
                           {selectedList.length}/{allowed.length}
                         </Badge>
                       </div>
@@ -1205,7 +1209,11 @@ export function ContactChannelsPanel() {
                                   {getContactChannelLabel(channelId, locale)}
                                 </Label>
                                 {!globallyActive && (
-                                  <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                                  <Badge
+                                    variant="muted"
+                                    className="px-1.5 py-0 text-[10px]"
+                                    data-testid={`surface-${surface}-off-globally-${channelId}`}
+                                  >
                                     {t('全局已关', 'Off globally')}
                                   </Badge>
                                 )}
@@ -1286,9 +1294,11 @@ export function ContactChannelsPanel() {
                         <div className="flex flex-wrap gap-2">
                           {excludedList.map(rawId => {
                             const channelId = rawId as (typeof CONTACT_SURFACE_CHANNELS)[typeof surface][number]
+                            const globallyActive = isChannelGloballyActive(draft, channelId)
                             return (
                               <label
                                 key={channelId}
+                                data-testid={`surface-${surface}-excluded-${channelId}`}
                                 className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#FFFFFF] px-2.5 py-1 text-xs text-muted-foreground cursor-pointer dark:border-zinc-800 dark:bg-zinc-950"
                               >
                                 <Checkbox
@@ -1313,6 +1323,15 @@ export function ContactChannelsPanel() {
                                   data-testid={`surface-${surface}-toggle-${channelId}`}
                                 />
                                 <span>{getContactChannelLabel(channelId, locale)}</span>
+                                {!globallyActive && (
+                                  <Badge
+                                    variant="muted"
+                                    className="px-1.5 py-0 text-[10px]"
+                                    data-testid={`surface-${surface}-off-globally-${channelId}`}
+                                  >
+                                    {t('全局已关', 'Off globally')}
+                                  </Badge>
+                                )}
                               </label>
                             )
                           })}

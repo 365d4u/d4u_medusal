@@ -42,7 +42,9 @@ test('verified single guest upgrades in place and subsequent guest order leaves 
 test('cart metadata blocks reserved keys and stores cleaned attribution',()=>{
   const res:any={status(n){this.code=n;return this},json(b){this.body=b}}
   for(const key of ['d4u_ledger_authority','order_kind','custom_order_id','d4u_custom_secret','d4u_cart_merge_pending','d4u_cart_merge_into','source','legacy_id',
-    'is_invoice','invoice_id','INVOICE_CURRENCY','no_ocean_limit','woo_compat','source_type','is_crm_order','is_respond_order'])
+    'is_invoice','invoice_id','INVOICE_CURRENCY','no_ocean_limit','woo_compat','source_type','is_crm_order','is_respond_order',
+    '_wc_order_attribution_source_type','_WC_ORDER_ATTRIBUTION_SOURCE_TYPE','woo_mobile_staff_id','woo_mobile_draft_id','woo_mobile_fees','_crm','_respond',
+    '_payment_link_token','_cus365d_fee_id','_cus365d_fee_key','payment_stage','_payment_stage','payment-type','pa_payment-type'])
     protectCartMetadata({body:{metadata:{[key]:true}}} as any,res,()=>assert.fail())
   assert.equal(res.code,400);assert.deepEqual(res.body,{code:'INVALID_INPUT'})
   const req:any={body:{metadata:{d4u_attribution_v1:{last_touch:{utm_id:'a\u0000b'}},other:'original'}}}

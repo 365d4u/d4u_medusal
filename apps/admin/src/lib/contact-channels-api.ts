@@ -511,11 +511,21 @@ export function createDraftFromSettings(
     },
     surfaces: {
       floating_enabled: base.surfaces?.floating_enabled === true,
-      quick: [...(base.surfaces?.quick ?? CONTACT_SURFACE_CHANNELS.quick)],
-      header: [...(base.surfaces?.header ?? CONTACT_SURFACE_CHANNELS.header)],
-      footer_social: [...(base.surfaces?.footer_social ?? CONTACT_SURFACE_CHANNELS.footer_social)],
-      contact: [...(base.surfaces?.contact ?? CONTACT_SURFACE_CHANNELS.contact)],
-      custom365d: [...(base.surfaces?.custom365d ?? CONTACT_SURFACE_CHANNELS.custom365d)],
+      quick: Array.isArray(base.surfaces?.quick)
+        ? [...base.surfaces.quick]
+        : [...DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.quick],
+      header: Array.isArray(base.surfaces?.header)
+        ? [...base.surfaces.header]
+        : [...DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.header],
+      footer_social: Array.isArray(base.surfaces?.footer_social)
+        ? [...base.surfaces.footer_social]
+        : [...DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.footer_social],
+      contact: Array.isArray(base.surfaces?.contact)
+        ? [...base.surfaces.contact]
+        : [...DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.contact],
+      custom365d: Array.isArray(base.surfaces?.custom365d)
+        ? [...base.surfaces.custom365d]
+        : [...DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.custom365d],
     },
     support: {
       concierge_title:

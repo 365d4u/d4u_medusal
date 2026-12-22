@@ -2,10 +2,10 @@
 export const CONTACT_SOCIAL_NETWORKS = ['instagram', 'tiktok', 'facebook', 'youtube'] as const
 export type ContactSocialNetwork = typeof CONTACT_SOCIAL_NETWORKS[number]
 
-// Each list is both the supported set and the initial display order for that renderer.
+// Supported options in picker order. Published selections and defaults may be subsets.
 export const CONTACT_SURFACE_CHANNELS = {
-  quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
-  header: ['email', 'sms', 'phone'],
+  quick: ['live_chat', 'sms', 'whatsapp', 'phone', 'email'],
+  header: ['email', 'sms', 'phone', 'whatsapp'],
   footer_social: CONTACT_SOCIAL_NETWORKS,
   contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
   custom365d: ['email', 'sms', 'whatsapp', 'phone'],
@@ -107,8 +107,8 @@ export const DEFAULT_CONTACT_CHANNELS_SETTINGS: ContactChannelsPrivateSettings =
   },
   surfaces: {
     floating_enabled: true,
-    quick: [...CONTACT_SURFACE_CHANNELS.quick],
-    header: [...CONTACT_SURFACE_CHANNELS.header],
+    quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+    header: ['email', 'sms', 'phone'],
     footer_social: [...CONTACT_SURFACE_CHANNELS.footer_social],
     contact: [...CONTACT_SURFACE_CHANNELS.contact],
     custom365d: [...CONTACT_SURFACE_CHANNELS.custom365d],
