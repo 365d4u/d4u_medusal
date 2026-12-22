@@ -47,5 +47,5 @@ export default async function PayTokenPage({
       />
     )
   }
-  return <CardCheckoutClient token={token} />
+  return <CardCheckoutClient key={token} token={token} />
 }

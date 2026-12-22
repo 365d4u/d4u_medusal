@@ -339,6 +339,7 @@ export function CheckoutPageClient() {
     [getSessionEpoch]
   )
 
+  const emailEditedRef = useRef(false)
   const initializedFormCartIdRef = useRef<string | null>(null)
   const autoBoundCartIdRef = useRef<string | null>(null)
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
@@ -383,6 +384,7 @@ export function CheckoutPageClient() {
     setPromoCode('')
     setPromoFeedback(null)
     submitInFlight.current = false
+    emailEditedRef.current = false
     initializedFormCartIdRef.current = null
     autoBoundCartIdRef.current = null
     autoBindInFlightCartIdRef.current = null
@@ -589,7 +591,16 @@ export function CheckoutPageClient() {
   // Populate address form cleanly whenever cart identity changes (never carry over a prior account's fields)
   useEffect(() => {
     if (!cart) return
-    if (initializedFormCartIdRef.current === cart.id) return
+    if (initializedFormCartIdRef.current === cart.id) {
+      // Login can bind an already-rendered guest cart without changing its ID.
+      // An intentional deletion is an edit too.
+      if (signedIn && cartBindSuccessKey === `${identityCycle}:${cart.id}` && cart.email && !emailEditedRef.current) {
+        const boundEmail = cart.email
+        setEmail(previous => previous || boundEmail)
+      }
+      return
+    }
+    emailEditedRef.current = false
     initializedFormCartIdRef.current = cart.id
     resetValidationRef.current()
     setShippingError(null)
@@ -607,7 +618,7 @@ export function CheckoutPageClient() {
       setSameAsShipping(true)
       setBilling({ ...EMPTY_ADDRESS })
     }
-  }, [cart])
+  }, [cart, cartBindSuccessKey, identityCycle, signedIn])
 
   const countryList = useMemo(() => {
     if (cart?.region_countries && cart.region_countries.length > 0) {
@@ -1600,6 +1611,7 @@ export function CheckoutPageClient() {
                     value={email}
                     onChange={(e) => {
                       const next = e.target.value
+                      emailEditedRef.current = true
                       setEmail(next)
                       validation.markChanged(
                         'checkout-email',

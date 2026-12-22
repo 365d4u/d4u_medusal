@@ -1,3 +1,4 @@
+import { inspectDraft } from './checkout-draft-assertions.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -99,6 +100,9 @@ before(async () => {
   port = await listen(probe)
   origin = `http://${host}:${port}`
   await new Promise<void>(resolve => probe.close(() => resolve()))
+  env.APP_ORIGIN = origin
+  env.ALLOW_LOCAL_HTTP_AUTH_COOKIES = '1'
+  env.STOREFRONT_COOKIE_SECRET = 'item464-local-test-cookie-secret-only'
   const server = spawn(process.execPath, [cli, 'start', '-H', host, '-p', String(port)], { cwd, env })
   next = server
   await new Promise<void>((resolve, reject) => {
@@ -1289,6 +1293,132 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await pay.count(), 0)
     assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
   })
+
+  const blankInvoice = { body: { invoice: { ...invoice, email: '', shipping_address: null, billing_address: null,
+    payment_choice: { provider_id: paypal, version: 1 } } } }
+  async function enterPayer() {
+    await email.fill('payer464@example.test')
+    for (const [name, value] of Object.entries(address)) {
+      if (!value || name === 'country_code') continue
+      const input = page.locator('#invoice-shipping-' + name.replaceAll('_', '-'))
+      if (name === 'province') await input.selectOption(value)
+      else await input.fill(value)
+    }
+  }
+
+  it('Item 464 preserves edits across empty snapshots and locks unverified open sessions without claiming restoration', async () => {
+    replies.push(blankInvoice, blankInvoice, { status: 400, body: {
+      message: 'A payment is already open. Refresh this page to continue with its saved billing details.',
+    } }, blankInvoice, blankInvoice)
+    await page.goto(link)
+    await enterPayer()
+    await refresh.click()
+    await page.locator('#invoice-email:enabled').waitFor()
+    assert.equal(await street.inputValue(), address.address_1)
+    await pay.click()
+    await page.getByText(/could not verify its contact details/).waitFor()
+    assert.equal(await page.getByText(/We restored the saved email/).count(), 0)
+    assert.equal(await email.inputValue(), 'payer464@example.test')
+    assert.ok(await pay.isDisabled())
+    assert.ok(await page.getByTestId('invoice-method-' + card).isEnabled())
+    await refresh.click()
+    await page.getByText(/could not verify its contact details/).waitFor()
+    assert.equal(await street.inputValue(), address.address_1)
+    assert.equal(await email.inputValue(), 'payer464@example.test')
+    assert.deepEqual(apiPaths(), ['GET', 'GET', '/payment', 'GET', 'GET'])
+  })
+
+  for (const original of [link, '/payit/200005/wc_order_F2ab7F2ab71Zz']) {
+    it('Item 464 restores private invoice contact once after PayPal via ' + original.split('/')[1], async () => {
+      const provider = 'https://www.sandbox.paypal.com/checkoutnow?token=item464'
+      await page.route(provider, route => route.fulfill({ contentType: 'text/html', body: 'External payment' }))
+      replies.push(blankInvoice, { body: { session: {
+        provider_id: paypal, id: 's464', data: { approval_url: provider, shipping_address: address },
+      } } }, blankInvoice, blankInvoice, blankInvoice, blankInvoice)
+      await page.goto(original)
+      await enterPayer()
+      const response = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
+      await pay.click()
+      await page.waitForURL(provider)
+      assert.equal((await response).status(), 200)
+      const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
+      assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === 'Lax')
+      assert.equal(cookie.path, '/pay/api/checkout-draft')
+      assert.doesNotMatch(cookie.value, /payer464|Boston|Jane|5550100/)
+      await inspectDraft(page, origin, /payer464@|Boston|Jane|5550100|10 Main St|4111111111111111|cvv/i)
+      await page.goto(original === link ? '/payit/200005/wc_order_F2ab7F2ab71Zz' : link)
+      assert.equal(await email.inputValue(), 'payer464@example.test')
+      assert.equal(await street.inputValue(), address.address_1)
+      assert.equal(await page.inputValue('#invoice-shipping-phone'), address.phone)
+      assert.equal(await page.inputValue('#invoice-shipping-first-name'), address.first_name)
+      assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
+      await page.reload()
+      assert.equal(await email.inputValue(), '')
+      assert.equal(await street.inputValue(), '')
+      assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET', 'GET'])
+    })
+  }
+
+  for (const scenario of ['missing cookie', 'wrong nonce', 'wrong target', 'expired', 'receipt', 'approved', 'logout', 'account switch']) {
+    it('Item 464 keeps invoice private on ' + scenario, async () => {
+      await page.route(origin + '/test-draft-464', route => route.fulfill({ contentType: 'text/html', body: 'Merchant' }))
+      await page.goto('/test-draft-464')
+      const seedTarget = scenario === 'wrong target' ? 'inv_4abq.dlltXvAz9fcGwy6rU7fxZTE-' : token
+      await page.evaluate(async ({ seedTarget, address, scenario }) => {
+        const headers = { 'Content-Type': 'application/json' }
+        const response = await fetch('/pay/api/checkout-draft', { method: 'POST', headers, body: JSON.stringify({
+          kind: 'invoice', target: seedTarget, action: 'save',
+          contact: { email: 'private464@example.test', shipping: address, sameAddress: true },
+        }) })
+        const index = await response.json()
+        if (scenario === 'wrong nonce') index.nonce = 'z'.repeat(43)
+        if (scenario === 'expired') index.exp = Date.now() - 1
+        sessionStorage.setItem('d4u_checkout_draft_v1', JSON.stringify(index))
+        if (scenario === 'logout') {
+          const res = await fetch('/account/api/auth/logout', { method: 'POST', headers, body: '{}' })
+          if (!res.ok) throw Error('Logout failed')
+        }
+      }, { seedTarget, address, scenario })
+      const hasCookie = async () => (await page.context().cookies()).some(c => c.name.includes('checkout_draft'))
+      assert.equal(await hasCookie(), scenario !== 'logout')
+      if (scenario === 'missing cookie') await page.context().clearCookies()
+      const draftCalls: string[] = []
+      const pending = gate()
+      const requested = gate()
+      await page.route('**/pay/api/checkout-draft', async route => {
+        draftCalls.push(route.request().postDataJSON().action)
+        if (scenario === 'account switch') {
+          const response = await route.fetch()
+          requested.release()
+          await pending.wait
+          await route.fulfill({ response })
+        } else await route.continue()
+      })
+      const locked = scenario === 'receipt' || scenario === 'approved'
+      replies.push(scenario === 'receipt' ? paid : scenario === 'approved'
+        ? { body: { invoice: { ...invoice, status: 'approved' } } } : blankInvoice)
+      if (scenario === 'account switch') replies.push(blankInvoice)
+      await page.goto(scenario === 'receipt' ? thankYou : link)
+      if (scenario === 'account switch') {
+        await requested.wait
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('d4u-session-changed', {
+          detail: { senderId: 'another-tab', eventId: 'new-user-464' },
+        })))
+        pending.release()
+      }
+      if (locked) {
+        await (scenario === 'receipt' ? receipt : page.getByTestId('invoice-payment-status')).waitFor()
+        assert.equal(await email.count(), 0)
+        assert.deepEqual(draftCalls, ['discard'])
+      } else {
+        assert.equal(await email.inputValue(), '')
+        assert.equal(await street.inputValue(), '')
+      }
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
+      assert.ok(apiPaths().every(p => p === 'GET'))
+    })
+  }
 
   it('restores all saved contact fields on an open session error and retries with those values', async () => {
     replies.push(unpaid, { status: 400, body: {

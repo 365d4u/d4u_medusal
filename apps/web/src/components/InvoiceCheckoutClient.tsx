@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { clearCheckoutDraft, saveCheckoutDraft, takeCheckoutDraft, type CheckoutDraft } from '@/lib/checkout-draft'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
 import {
@@ -31,6 +32,7 @@ import { Card } from '@/components/ui/Card'
 import {
   beginInvoicePaymentSession,
   canPayInvoice,
+  compatibleInvoiceDraft,
   completeInvoicePaymentByToken,
   describeInvoiceError,
   EMPTY_INVOICE_ADDRESS,
@@ -56,7 +58,7 @@ import {
 import {
   isAllowedPaypalEndpoint,
   StoreApiError,
-  subscribeSessionChanges,
+  subscribePaymentSessionChanges,
 } from '@/lib/store-api'
 import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
@@ -97,6 +99,15 @@ function paymentChoiceKey(invoice: PublicInvoiceView) {
   // Starting a retry can move a failed invoice back to unpaid without changing the session choice.
   return JSON.stringify([invoice.display_id, canPayInvoice(invoice.status), provider_id, version])
 }
+
+function hasSavedDetails(invoice: PublicInvoiceView) {
+  return !!invoice.email && !validateInvoiceEmail(invoice.email) &&
+    !Object.keys(validateInvoiceAddressFields(toInvoiceAddressForm(invoice.shipping_address))).length &&
+    (!invoice.billing_address ||
+      !Object.keys(validateInvoiceAddressFields(toInvoiceAddressForm(invoice.billing_address))).length)
+}
+
+const verifyDetailsNotice = 'A payment is already open. We could not verify its contact details. Check the payment status or choose another method before continuing.'
 
 interface ActiveOceanSession {
   choice: string
@@ -164,6 +175,7 @@ export function InvoiceCheckoutClient({
   const [billing, setBilling] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [termsAccepted, setTermsAccepted] = useState(true)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [unverifiedChoice, setUnverifiedChoice] = useState<string | null>(null)
   const [savedChoice, setSavedChoice] = useState<string | null>(null)
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
@@ -197,6 +209,7 @@ export function InvoiceCheckoutClient({
   const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
   const choice = invoice ? paymentChoiceKey(invoice) : null
   const detailsLocked = savedChoice !== null && savedChoice === choice
+  const detailsUnverified = detailsLocked && unverifiedChoice === choice
   const fieldsDisabled = busy || detailsLocked
   // Use the same checks for rendering, Enter, retries and the payment request.
   const validateDetails = (ocean: boolean) => ({
@@ -310,7 +323,7 @@ export function InvoiceCheckoutClient({
   const applySnapshot = useCallback((
     owner: Operation,
     loaded: PublicInvoiceView,
-    { resetForm, methodChange }: { resetForm?: boolean; methodChange?: boolean } = {}
+    { resetForm, methodChange, draft }: { resetForm?: boolean; methodChange?: boolean; draft?: CheckoutDraft | null } = {}
   ) => {
     if (activeRef.current !== owner || owner.invalidated || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold', 'approved'].includes(loaded.status)) throw new Error()
@@ -322,6 +335,7 @@ export function InvoiceCheckoutClient({
     }
     klarnaHoldRef.current = loaded.status === 'approved' || (loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna')
       ? loaded.id : null
+    if (receiptMode || !canPayInvoice(loaded.status)) clearCheckoutDraft()
     if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
@@ -345,12 +359,15 @@ export function InvoiceCheckoutClient({
     setInvoice(loaded)
     setLoadError(null)
     setSavedChoice(previous => loaded.status !== 'failed' && previous === paymentChoiceKey(loaded) ? previous : null)
-    if (!resetForm && formHydratedRef.current) return
+    setUnverifiedChoice(previous => loaded.status !== 'failed' && previous === nextChoice ? previous : null)
+    // Ordinary reads update status only. A conflict may replace inputs solely
+    // with a complete order snapshot, never an empty or partial one.
+    if (formHydratedRef.current && (!resetForm || !hasSavedDetails(loaded))) return
     formHydratedRef.current = true
-    setEmail(loaded.email || '')
-    setShipping(toInvoiceAddressForm(loaded.shipping_address))
-    setSameAddress(!invoiceAddressesDiffer(loaded.shipping_address, loaded.billing_address))
-    setBilling(toInvoiceAddressForm(loaded.billing_address))
+    setEmail(loaded.email || draft?.email || '')
+    setShipping(toInvoiceAddressForm(draft?.shipping ?? loaded.shipping_address))
+    setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(loaded.shipping_address, loaded.billing_address))
+    setBilling(toInvoiceAddressForm(draft?.billing ?? loaded.billing_address))
     resetValidationRef.current()
   }, [receiptMode, receiptPath])
 
@@ -363,7 +380,19 @@ export function InvoiceCheckoutClient({
         : await fetchInvoiceByToken(token)
       if (activeRef.current !== owner || owner.invalidated) return
       if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
-      applySnapshot(owner, latest, { resetForm: kind === 'load' || kind === 'details' })
+      // Hydrate once before exposing the form. Never combine an order's
+      // address with a different payer's private address or email.
+      let draft: CheckoutDraft | null = null
+      if (!formHydratedRef.current && !receiptMode && !klarnaHoldRef.current && canPayInvoice(latest.status) &&
+          (kind === 'load' || kind === 'verify')) {
+        if (latest.billing_address && hasSavedDetails(latest)) clearCheckoutDraft()
+        else {
+          const saved = await takeCheckoutDraft('invoice', token)
+          if (activeRef.current !== owner || owner.invalidated) return
+          if (!formHydratedRef.current) draft = compatibleInvoiceDraft(latest, saved)
+        }
+      }
+      applySnapshot(owner, latest, { resetForm: kind === 'details', draft })
       if (!canPayInvoice(latest.status)) return
       if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
@@ -371,12 +400,15 @@ export function InvoiceCheckoutClient({
         )
       } else if (kind === 'details' && latest.status === 'unpaid') {
         setSavedChoice(paymentChoiceKey(latest))
-        setSubmitError(SAVED_INVOICE_DETAILS_NOTICE)
+        const verified = hasSavedDetails(latest)
+        setUnverifiedChoice(verified ? null : paymentChoiceKey(latest))
+        setSubmitError(verified ? SAVED_INVOICE_DETAILS_NOTICE : verifyDetailsNotice)
       } else if (kind === 'version') {
         setSubmitError(INVOICE_VERSION_NOTICE)
       }
     } catch (err) {
       if (activeRef.current !== owner || owner.invalidated) return
+      if (err instanceof StoreApiError && err.status === 404) clearCheckoutDraft()
       if (kind === 'refresh' && klarnaHoldRef.current) {
         setHoldRefreshFailed(true)
         return
@@ -395,7 +427,7 @@ export function InvoiceCheckoutClient({
             : describeInvoiceError(err),
       })
     }
-  }, [applySnapshot, token])
+  }, [applySnapshot, receiptMode, token])
 
   const runQuery = useCallback(async (kind: QueryKind) => {
     const owner = begin(kind)
@@ -409,6 +441,7 @@ export function InvoiceCheckoutClient({
   }, [begin, query, finish])
 
   useEffect(() => {
+    if (receiptMode) clearCheckoutDraft()
     setApplePaySupported(detectApplePaySupport())
     const returning = !receiptMode && (initialPaymentReturn ||
       new URLSearchParams(window.location.search).get('payment_return') === '1')
@@ -420,6 +453,7 @@ export function InvoiceCheckoutClient({
     if (receiptMode) return
     const onBack = (event: PageTransitionEvent) => {
       if (!event.persisted || terminalRef.current) return
+      clearCheckoutDraft()
       // Re-read the order after browser Back. Never replay a payment or a
       // capture from the restored page, and keep any unsaved address edits.
       if (activeRef.current?.kind === 'ocean') finish(activeRef.current)
@@ -493,7 +527,9 @@ export function InvoiceCheckoutClient({
     }
   }, [applySnapshot, awaitingReturn, begin, finish, invoice?.id, invoice?.status, token])
 
-  useEffect(() => subscribeSessionChanges(() => {
+  useEffect(() => subscribePaymentSessionChanges(() => {
+    formHydratedRef.current = true
+    setUnverifiedChoice(null)
     // Keep an outstanding write locked until it settles, but never let its
     // response launch the old payer's SDK, hosted form or redirect.
     const owner = activeRef.current
@@ -600,7 +636,7 @@ export function InvoiceCheckoutClient({
   }, [begin, finish])
 
   const handleSubmitPayment = async () => {
-    if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || loadError) return
+    if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || detailsUnverified || loadError) return
     if (activeOceanSession?.method === 'ApplePay') {
       revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
       return
@@ -673,7 +709,14 @@ export function InvoiceCheckoutClient({
             .some(method => method.id === selectedProvider && method.available)
         applySnapshot(owner, saved, { resetForm: changed })
         if (changed) {
-          if (paymentChoiceKey(saved) === sessionChoice) setSavedChoice(sessionChoice)
+          if (paymentChoiceKey(saved) === sessionChoice) {
+            setSavedChoice(sessionChoice)
+            if (!hasSavedDetails(saved)) {
+              setUnverifiedChoice(sessionChoice)
+              setSubmitError(verifyDetailsNotice)
+              return
+            }
+          }
           setSubmitError('Payment details have changed. Please review the saved addresses and payment method before continuing.')
           return
         }
@@ -681,13 +724,18 @@ export function InvoiceCheckoutClient({
 
       setSavedChoice(sessionChoice)
       if (session.provider_id !== selectedProvider) throw new Error()
+      const prepareRedirect = async () => {
+        const current = () => activeRef.current === owner && !owner.invalidated
+        await saveCheckoutDraft('invoice', token, { email, shipping, sameAddress, billing }, current)
+        return current()
+      }
       if (selectedProvider === 'pp_paypal_paypal') {
         const approvalUrl = session.data?.approval_url?.trim()
         if (!approvalUrl || !isAllowedPaypalEndpoint(approvalUrl)) {
           setSubmitError(`Unable to verify PayPal checkout. Please try again or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`)
           return
         }
-        window.location.assign(approvalUrl)
+        if (await prepareRedirect()) window.location.assign(approvalUrl)
         return
       }
 
@@ -697,7 +745,7 @@ export function InvoiceCheckoutClient({
         if (data?.mode !== 'installment' || data.method !== plan ||
             data.sandbox !== current.payment_config?.ocean_sandbox ||
             !installmentUrl(data.approval_url, data.sandbox)) throw new Error('Invalid installment session')
-        window.location.assign(data.approval_url)
+        if (await prepareRedirect()) window.location.assign(data.approval_url)
         return
       }
       if (isInvoiceOceanProvider(selectedProvider)) {
@@ -709,7 +757,7 @@ export function InvoiceCheckoutClient({
         if (session.data.mode === 'hosted') {
           if (selectedProvider !== 'pp_oceanpayment-applepay_oceanpayment' ||
               session.data.method !== 'ApplePay') throw new Error('Unexpected Apple Pay provider')
-          submitHostedApplePay(fields, session.data.sandbox)
+          if (await prepareRedirect()) submitHostedApplePay(fields, session.data.sandbox)
           return
         }
         const sandbox = session.data.sandbox ?? (current.payment_config?.ocean_sandbox !== false)
@@ -764,14 +812,15 @@ export function InvoiceCheckoutClient({
     : cardSelected && formReady && !inlineCard ? 'Loading card form…'
     : 'Pay for order'
   const payButtonDisabled =
-    busy || !selectedProvider || (cardSelected && formReady && !inlineCard)
+    busy || detailsUnverified || !selectedProvider || (cardSelected && formReady && !inlineCard)
   const showMobileBar = activeOceanSession?.method !== 'ApplePay'
+  const refreshStatus = () => void runQuery(detailsUnverified ? 'details' : 'refresh')
   const submitAlert = submitError && (
     <div id="invoice-error-message" tabIndex={-1}
       className="my-4 outline-none scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mb-0">
       <Alert variant="danger" action={
         <Button type="button" disabled={busy} className="min-h-11 w-full sm:w-auto"
-          onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</Button>
+          onClick={refreshStatus}>Refresh Status</Button>
       }>{submitError}</Alert>
     </div>
   )
@@ -949,7 +998,8 @@ export function InvoiceCheckoutClient({
                   testId="invoice-validation-summary"
                 />
               ) : null}
-              {detailsLocked && (
+              {detailsUnverified && !submitError && <p role="status" className={styles.notice}>{verifyDetailsNotice}</p>}
+              {detailsLocked && !detailsUnverified && (
                 <p role="status" className={styles.notice}>
                   A payment is open with these saved details. To change your email or address, choose a different method.
                 </p>
@@ -1113,7 +1163,7 @@ export function InvoiceCheckoutClient({
                 </button>
                 {!submitError && (
                   <button className={styles.refresh} type="button" disabled={busy}
-                    onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
+                    onClick={refreshStatus}>Refresh Status</button>
                 )}
               </div>
             </form>
