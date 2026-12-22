@@ -12,9 +12,29 @@ import { chromium } from 'playwright'
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 const WEB_ROOT = path.resolve(ADMIN_ROOT, '../web')
-const SCREENSHOT_DIR = '/tmp/item-445-preview-v2'
-const INTERNAL_SECRET = 'e2e-preview-internal-secret-item445'
-const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item445'
+const SCREENSHOT_DIR = '/tmp/item-462-preview'
+const INTERNAL_SECRET = 'e2e-preview-internal-secret-item462'
+const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item462'
+
+function buildFlowJewelrySvg(options: {
+  bg: string
+  accent: string
+  ringColor: string
+  label: string
+  sublabel: string
+}): string {
+  const { bg, accent, ringColor, label, sublabel } = options
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+    <rect width="600" height="600" fill="${bg}"/>
+    <rect x="28" y="28" width="544" height="544" rx="28" fill="none" stroke="${accent}" stroke-width="2" opacity="0.45"/>
+    <circle cx="300" cy="270" r="115" fill="none" stroke="${ringColor}" stroke-width="22"/>
+    <circle cx="300" cy="270" r="96" fill="none" stroke="${accent}" stroke-width="3" opacity="0.7"/>
+    <polygon points="300,104 352,158 300,212 248,158" fill="#FFFFFF" stroke="${accent}" stroke-width="4"/>
+    <polygon points="300,122 334,158 300,194 266,158" fill="${accent}" opacity="0.28"/>
+    <text x="300" y="468" text-anchor="middle" font-family="Georgia, serif" font-size="28" font-weight="600" fill="#0B0B0B">${label}</text>
+    <text x="300" y="506" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16" letter-spacing="2" fill="#595959">${sublabel}</text>
+  </svg>`
+}
 
 function rand43(): string {
   return randomBytes(32).toString('base64url')
@@ -66,17 +86,27 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
 function createMockMedusa(options: { externalTrackerOrigin: string }) {
   const { externalTrackerOrigin } = options
   const state = {
-    staffMode: 'full' as 'full' | 'customers_only',
+    staffMode: 'full' as 'full' | 'orders_only' | 'customers_only',
     forcePreviewExpired: false,
     issuedCodes: [] as string[],
-    activeCodes: new Map<string, { customer_id: string; kinds: string[] }>(),
+    activeCodes: new Map<
+      string,
+      { customer_id: string; kinds: string[]; allowed_studio_orders: boolean }
+    >(),
     activeSessions: new Map<
       string,
-      { view_id: string; customer_id: string; kinds: string[]; expires_at: string }
+      {
+        view_id: string
+        customer_id: string
+        kinds: string[]
+        allowed_studio_orders: boolean
+        expires_at: string
+      }
     >(),
     searchCalls: [] as Array<{ q: string | null; rawSearch: string }>,
     exchangeCount: 0,
     internalPreviewReadCalls: [] as string[],
+    flowUpstreamHits: 0,
   }
 
   const customers = [
@@ -415,11 +445,16 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
     // Staff IAM session & user info
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
       const isFull = state.staffMode === 'full'
+      const isOrdersOnly = state.staffMode === 'orders_only'
       return sendJson(200, {
         grant: {
           enabled: true,
           super_admin: isFull,
-          pages: isFull ? ['orders', 'custom-orders', 'invoices', 'customers'] : ['customers'],
+          pages: isFull
+            ? ['orders', 'custom-orders', 'invoices', 'customers']
+            : isOrdersOnly
+              ? ['orders', 'customers']
+              : ['customers'],
           create_invoices: isFull,
           manage_payment_limit: isFull,
           custom_order_role: isFull ? 'admin' : 'staff',
@@ -427,7 +462,11 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
         auth_provider: 'staff_iam',
         iam_profile: {
           subject: 'ou_staff_445',
-          display_name: isFull ? '林顾问（运营主管）' : '陈专员（仅客户权限）',
+          display_name: isFull
+            ? '林顾问（运营主管）'
+            : isOrdersOnly
+              ? '周专员（仅标品订单）'
+              : '陈专员（仅客户权限）',
           email: isFull ? 'ops.lead@365d4u.com' : 'crm.staff@365d4u.com',
           avatar_url: null,
         },
@@ -452,7 +491,13 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       state.searchCalls.push({ q, rawSearch: url.search })
       const trimmed = (q || '').trim()
       const isFull = state.staffMode === 'full'
-      const authorizedKinds = isFull ? ['standard', 'custom', 'invoice'] : []
+      const isOrdersOnly = state.staffMode === 'orders_only'
+      const authorizedKinds = isFull
+        ? ['standard', 'custom', 'invoice']
+        : isOrdersOnly
+          ? ['standard']
+          : []
+      const allowedStudioOrders = isFull
 
       const isOrderQuery = /^(?:#\d+|INV-\d+|CO[_-][a-z0-9][a-z0-9_-]*)$/i.test(trimmed)
       if (isOrderQuery && authorizedKinds.length === 0) {
@@ -490,12 +535,13 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
         offset: 0,
         can_preview_orders: authorizedKinds.length > 0,
         authorized_order_kinds: authorizedKinds,
+        allowed_studio_orders: allowedStudioOrders,
       })
     }
 
     // Wave 1 POST /admin/customer-tools/preview-codes
     if (pathname === '/admin/customer-tools/preview-codes' && method === 'POST') {
-      if (state.staffMode !== 'full') {
+      if (state.staffMode === 'customers_only') {
         return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
       }
       const body = await readJsonBody(req)
@@ -503,9 +549,15 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       const found = customers.find(c => c.id === cid)
       if (!found) return sendJson(404, { code: 'CUSTOMER_NOT_FOUND' })
       const code = rand43()
-      const kinds = ['standard', 'custom', 'invoice']
+      const isFull = state.staffMode === 'full'
+      const kinds = isFull ? ['standard', 'custom', 'invoice'] : ['standard']
+      const allowedStudioOrders = isFull
       state.issuedCodes.push(code)
-      state.activeCodes.set(code, { customer_id: found.id, kinds })
+      state.activeCodes.set(code, {
+        customer_id: found.id,
+        kinds,
+        allowed_studio_orders: allowedStudioOrders,
+      })
       return sendJson(200, {
         code,
         expires_in_seconds: 60,
@@ -516,10 +568,11 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
           last_name: found.last_name,
         },
         authorized_order_kinds: kinds,
+        allowed_studio_orders: allowedStudioOrders,
       })
     }
 
-    // Wave 1 Internal Preview Exchange & 4 GET endpoints
+    // Wave 1 Internal Preview Exchange & 6 GET endpoints
     if (pathname.startsWith('/api/internal/storefront-preview/')) {
       const secret = req.headers['x-d4u-preview-internal-secret']
       if (secret !== INTERNAL_SECRET) {
@@ -544,6 +597,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
           view_id,
           customer_id: found.id,
           kinds: grant.kinds,
+          allowed_studio_orders: grant.allowed_studio_orders,
           expires_at,
         })
         return sendJson(200, {
@@ -557,6 +611,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
             last_name: found.last_name,
           },
           authorized_order_kinds: grant.kinds,
+          allowed_studio_orders: grant.allowed_studio_orders,
         })
       }
 
@@ -575,6 +630,133 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       assert.equal(req.headers['cookie'], undefined)
       assert.equal(req.headers['authorization'], undefined)
       state.internalPreviewReadCalls.push(pathname)
+
+      if (pathname === '/api/internal/storefront-preview/studio-orders') {
+        if (!session.allowed_studio_orders) {
+          return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+        }
+        if (Array.from(url.searchParams.keys()).length > 0) {
+          return sendJson(400, { code: 'INVALID_PREVIEW_REQUEST' })
+        }
+        const target = customers.find(c => c.id === session.customer_id)
+        if (!target?.email) {
+          return sendJson(200, {
+            orders: [],
+            count: 0,
+            empty_reason: 'missing_customer_email',
+          })
+        }
+        state.flowUpstreamHits += 1
+        if (session.customer_id === 'cus_elena') {
+          return sendJson(200, {
+            orders: [
+              {
+                order_no: '365D-2026-901',
+                title: '18K Yellow Gold Emerald-Cut Diamond Ring',
+                status: '3D Design Review',
+                preview_url: 'https://img.365d4u.cn/flow/elena/emerald-ring-cover.svg',
+                total_cents: 480000,
+                paid_cents: 240000,
+              },
+              {
+                order_no: '365D-2026-902',
+                title: '18K Rose Gold Pavé Medallion Pendant',
+                status: 'In Production',
+                preview_url: 'https://img.365d4u.cn/flow/elena/medallion-pendant-cover.svg',
+                total_cents: 320000,
+                paid_cents: 320000,
+              },
+              {
+                order_no: '365D-2026-903',
+                title: 'Bespoke Diamond Signet Band',
+                status: 'Flat Design',
+                preview_url: `${externalTrackerOrigin}/untrusted-studio-cover.gif`,
+                total_cents: 215000,
+                paid_cents: 65000,
+              },
+            ],
+            count: 3,
+          })
+        }
+        return sendJson(200, { orders: [], count: 0 })
+      }
+
+      if (pathname === '/api/internal/storefront-preview/studio-orders/detail') {
+        if (!session.allowed_studio_orders) {
+          return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+        }
+        const entries = Array.from(url.searchParams.entries())
+        if (entries.length !== 1 || entries[0]?.[0] !== 'order_no') {
+          return sendJson(400, { code: 'INVALID_PREVIEW_REQUEST' })
+        }
+        const orderNo = entries[0][1]
+        if (session.customer_id === 'cus_elena' && orderNo === '365D-2026-901') {
+          state.flowUpstreamHits += 1
+          return sendJson(200, {
+            order: {
+              order_no: '365D-2026-901',
+              title: '18K Yellow Gold Emerald-Cut Diamond Ring',
+              status: '3D Design Review',
+              preview_url: 'https://img.365d4u.cn/flow/elena/emerald-ring-cover.svg',
+              total_cents: 480000,
+              paid_cents: 240000,
+              balance_cents: 240000,
+              current_stage: 'cad',
+              stage_updates: {
+                sketch: '2026-12-08',
+                cad: '2026-12-16',
+              },
+              galleries: [
+                {
+                  kind: 'sketch',
+                  media: [
+                    {
+                      type: 'image',
+                      url: 'https://img.365d4u.cn/flow/elena/sketch-view.svg',
+                    },
+                    {
+                      type: 'image',
+                      url: `${externalTrackerOrigin}/flow-sketch-tracker.gif`,
+                    },
+                  ],
+                },
+                {
+                  kind: 'cad',
+                  media: [
+                    {
+                      type: 'image',
+                      url: 'https://img.365d4u.cn/flow/elena/cad-front.svg',
+                    },
+                    {
+                      type: 'image',
+                      url: 'https://img.365d4u.cn/flow/elena/cad-profile.svg',
+                    },
+                    {
+                      type: 'image',
+                      url: 'https://img.365d4u.cn/flow/elena/query-blocked.svg?uid=leak',
+                    },
+                    {
+                      type: 'image',
+                      url: 'https://tracker.evil.invalid/cad-tracker.png',
+                    },
+                  ],
+                },
+              ],
+              payments: [
+                { paid_at: '2026-12-05T15:30:00.000Z', amount_cents: 120000 },
+                { paid_at: '2026-12-14T18:10:00.000Z', amount_cents: 120000 },
+              ],
+              shipment: {
+                carrier: 'FedEx Priority Insured',
+                tracking_number: 'FX-365D-9018842',
+                shipped_at: null,
+                estimated_delivery: '2026-12-30',
+              },
+            },
+          })
+        }
+        return sendJson(404, { code: 'STUDIO_ORDER_NOT_FOUND' })
+      }
 
       if (pathname === '/api/internal/storefront-preview/order-center/orders') {
         const list = orderCenterOrdersByCustomer[session.customer_id] || []
@@ -646,7 +828,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
   return { server, state }
 }
 
-test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, read-only isolation, zero tracking & 4 authentic screenshots', { timeout: 120_000 }, async () => {
+test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 1-click All Orders switch, isolation, zero tracking & 3 2x screenshots', { timeout: 120_000 }, async () => {
   await mkdir(SCREENSHOT_DIR, { recursive: true })
 
   const medusaPort = await getFreePort()
@@ -733,12 +915,12 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       entryCsp.includes(`frame-ancestors https://madmin.365d4u.com ${adminOrigin}`)
     )
     assert.ok(
-      entryCsp.includes("img-src 'self' data: https://img.3654u.top https://img.365d4u.com"),
-      `Expected strict img-src in preview CSP, got: ${entryCsp}`
+      entryCsp.includes("img-src 'self' data: https://img.3654u.top https://img.365d4u.com https://img.365d4u.cn"),
+      `Expected strict img-src with img.365d4u.cn in preview CSP, got: ${entryCsp}`
     )
     assert.ok(
-      entryCsp.includes("media-src 'self' https://img.3654u.top https://img.365d4u.com"),
-      `Expected strict media-src in preview CSP, got: ${entryCsp}`
+      entryCsp.includes("media-src 'self' https://img.3654u.top https://img.365d4u.com https://img.365d4u.cn"),
+      `Expected strict media-src with img.365d4u.cn in preview CSP, got: ${entryCsp}`
     )
     assert.equal(
       /\bhttps:\s|\bhttps:;|[*]/i.test(entryCsp),
@@ -751,59 +933,58 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'Preview route must NEVER issue _d4u_sms_seed'
     )
 
-    // 0. Capture ground-truth reference screenshot #1: REAL apps/web /account/orders at 1280px
-    const refContext = await browser.newContext({
-      viewport: { width: 1280, height: 900 },
-      deviceScaleFactor: 2,
-    })
-    await refContext.addCookies([
-      {
-        name: 'd4u_cust_at',
-        value: 'ref_elena_access_token_123456',
-        domain: '127.0.0.1',
-        path: '/account',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-      {
-        name: 'd4u_cust_rt',
-        value: 'ref_elena_refresh_token_123456',
-        domain: '127.0.0.1',
-        path: '/account',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-      {
-        name: 'd4u_cust_did',
-        value: 'ref_elena_device_id_1234567890',
-        domain: '127.0.0.1',
-        path: '/account',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ])
-    const refPage = await refContext.newPage()
-    await refPage.goto(`${webOrigin}/account/orders`, { waitUntil: 'domcontentloaded' })
-    await refPage.waitForSelector('[data-testid="order-card-CO-2026-8812"]', { timeout: 15_000 })
-    await refPage
-      .waitForFunction(
-        () => {
-          const logo = document.querySelector('[data-storefront-header] img') as HTMLImageElement | null
-          return Boolean(logo && logo.complete && logo.naturalWidth > 0)
-        },
-        { timeout: 10_000 }
-      )
-      .catch(() => {})
-    await refPage.waitForTimeout(300)
-    await refPage.screenshot({
-      path: path.join(SCREENSHOT_DIR, '01-real-account-orders-desktop-ref.png'),
-      fullPage: false,
-    })
-    await refContext.close()
-
     const context = await browser.newContext({
       viewport: { width: 1440, height: 960 },
       deviceScaleFactor: 2,
+    })
+
+    // Fulfill allowlisted Flow image host https://img.365d4u.cn/** AFTER Chromium CSP evaluation
+    // so tests prove CSP allows img.365d4u.cn while rendering crisp local studio artwork offline.
+    const flowImageRequests: string[] = []
+    await context.route('https://img.365d4u.cn/**', async route => {
+      const reqUrl = route.request().url()
+      flowImageRequests.push(reqUrl)
+      const isCad = reqUrl.includes('cad-')
+      const isSketch = reqUrl.includes('sketch-')
+      const isPendant = reqUrl.includes('medallion')
+      const svg = buildFlowJewelrySvg(
+        isCad
+          ? {
+              bg: '#F4F1EA',
+              accent: '#B79759',
+              ringColor: '#2B2B2B',
+              label: '3D CAD Render',
+              sublabel: '365D-2026-901 · BEZEL SPEC',
+            }
+          : isSketch
+            ? {
+                bg: '#F7F6F3',
+                accent: '#826434',
+                ringColor: '#4A4640',
+                label: 'Atelier Sketch',
+                sublabel: 'STAGE 1 · CONCEPT DRAFT',
+              }
+            : isPendant
+              ? {
+                  bg: '#FBF7F1',
+                  accent: '#C9966E',
+                  ringColor: '#B57B52',
+                  label: '18K Rose Gold',
+                  sublabel: '365D-2026-902 · PAVÉ MEDALLION',
+                }
+              : {
+                  bg: '#F7F4EE',
+                  accent: '#C9A96E',
+                  ringColor: '#B79759',
+                  label: '18K Yellow Gold',
+                  sublabel: '365D-2026-901 · EMERALD CUT',
+                }
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/svg+xml; charset=utf-8',
+        body: svg,
+      })
     })
 
     // Seed BOTH:
@@ -936,25 +1117,48 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'allow-scripts allow-same-origin'
     )
 
-    // Wait for iframe handshake -> exchange -> authentic real storefront /account/orders page inside iframe!
+    // Wait for iframe handshake -> exchange -> DEFAULT Flow Products view inside iframe!
     const frame = page.frameLocator('[data-testid="storefront-preview-frame"]')
-    await frame.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
-    await frame.locator('[data-testid="order-card-#20481"]').waitFor()
-    await frame.locator('[data-testid="order-card-INV-9021"]').waitFor()
+    await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="studio-order-card-365D-2026-902"]').waitFor()
+    await frame.locator('[data-testid="studio-order-card-365D-2026-903"]').waitFor()
 
-    // Confirm real storefront chrome + AccountShell + Footer are present and fake beige top bar is GONE
+    // Confirm real storefront chrome + AccountShell (with Products highlighted!) + Footer are present
     assert.equal(await frame.locator('[data-storefront-header]').count(), 1)
     assert.equal(await frame.locator('[data-testid="top-announcement-bar"]').count(), 1)
     assert.equal(await frame.locator('nav[aria-label="Account navigation"]').count(), 1)
     assert.equal(await frame.locator('footer[role="contentinfo"]').count(), 1)
     assert.equal(await frame.locator('[data-testid="preview-top-bar"]').count(), 0)
     assert.equal(await frame.locator('[data-testid="preview-standalone-pill"]').count(), 0)
+    assert.equal(
+      await frame
+        .locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' })
+        .getAttribute('aria-current'),
+      'page',
+      'Sidebar Products tab must be highlighted on default Flow Products view'
+    )
 
-    // Confirm real balance due ($1,500.00) renders accurately (NOT "Under review")!
-    const customCardDue = await frame
-      .locator('[data-testid="order-card-CO-2026-8812"] [data-testid="order-amount-due"]')
-      .innerText()
-    assert.equal(customCardDue.trim(), '$1,500.00')
+    // Confirm Admin top locator bar + 1-click switcher synced cleanly to /account/products
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="preview-switch-orders"]') as HTMLButtonElement | null
+      return Boolean(btn && !btn.disabled)
+    })
+    assert.equal(
+      (await page.locator('[data-testid="preview-storefront-url"]').innerText()).trim(),
+      'https://www.365d4u.com/account/products'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="preview-page-label"]').innerText()).trim(),
+      '个人中心 → Products（Flow 作品）'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-products"]').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-orders"]').getAttribute('aria-pressed'),
+      'false'
+    )
 
     const previewFrameUrl = page
       .frames()
@@ -965,7 +1169,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     assert.ok(viewIdMatch, `Expected 43-char view_id in ${previewFrameUrl}`)
     const viewId = viewIdMatch![1]!
 
-    // Verify 1280px desktop mode width, wait for real 365D4U BrandLogo image to load, and capture Screenshot #2 (Desktop 1280px 1:1 comparison vs ref #1)
+    // Verify 1280px desktop mode width, wait for img.365d4u.cn Flow thumbnails to render, and verify untrusted tracker cover was stripped
     const desktopWidth = await page
       .locator('[data-testid="preview-viewport-frame"]')
       .evaluate(el => Math.round(el.getBoundingClientRect().width))
@@ -975,23 +1179,172 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       .frames()
       .find(f => f.url().includes(`/account/preview-orders/${viewId}`))
     assert.ok(previewChildFrame, 'Expected active preview child frame')
+    await previewChildFrame!.waitForFunction(
+      () => {
+        const flowImgs = Array.from(
+          document.querySelectorAll('img[src^="https://img.365d4u.cn/"]')
+        ) as HTMLImageElement[]
+        return flowImgs.length >= 2 && flowImgs.every(img => img.complete && img.naturalWidth > 0)
+      },
+      { timeout: 10_000 }
+    )
+    assert.equal(
+      await frame.locator('[data-testid="studio-order-card-365D-2026-903"] img').count(),
+      0,
+      'Untrusted external preview_url must be stripped from Flow list'
+    )
+    assert.deepEqual(externalTrackerHits, [])
+
     await previewChildFrame!
       .waitForFunction(
         () => {
           const logo = document.querySelector('[data-storefront-header] img') as HTMLImageElement | null
           return Boolean(logo && logo.complete && logo.naturalWidth > 0)
         },
-        { timeout: 10_000 }
+        { timeout: 8_000 }
       )
       .catch(() => {})
     await page.waitForTimeout(200)
 
+    // Capture Screenshot #1: Default Products (Flow) view inside Admin modal
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '02-admin-iframe-preview-desktop-1280.png'),
+      path: path.join(SCREENSHOT_DIR, '01-admin-preview-products-flow.png'),
       fullPage: false,
     })
 
-    // Switch to Mobile (393px) WITHOUT reloading iframe (exchangeCount must stay 1!)
+    // Click into Flow 6-Stage Studio Detail & verify live locator bar sync + img.365d4u.cn galleries + untrusted media stripping
+    await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').click()
+    await frame.locator('[data-testid="studio-order-detail"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="studio-order-progress"]').waitFor()
+    assert.equal(
+      await frame
+        .locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' })
+        .getAttribute('aria-current'),
+      'page',
+      'Sidebar Products tab must stay highlighted on Flow studio detail'
+    )
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() ===
+        'https://www.365d4u.com/account/custom-orders/studio/365D-2026-901'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="preview-page-label"]').innerText()).trim(),
+      'Flow 作品六阶段详情'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-products"]').getAttribute('aria-pressed'),
+      'true'
+    )
+
+    // Scroll studio gallery into view so loading="lazy" images load, and verify all img.365d4u.cn studio preview & gallery images loaded while untrusted/query images were stripped
+    const detailFrame = page
+      .frames()
+      .find(f => f.url().includes(`/account/preview-orders/${viewId}`))!
+    await detailFrame.evaluate(() => {
+      const imgs = document.querySelectorAll('img[src^="https://img.365d4u.cn/"]')
+      imgs.forEach(el => el.scrollIntoView({ block: 'center' }))
+    })
+    await detailFrame.waitForFunction(
+      () => {
+        const imgs = Array.from(
+          document.querySelectorAll('img[src^="https://img.365d4u.cn/"]')
+        ) as HTMLImageElement[]
+        return imgs.length >= 4 && imgs.every(img => img.complete && img.naturalWidth > 0)
+      },
+      undefined,
+      { timeout: 10_000 }
+    )
+    // Scroll back to top so the back link, order title + cover image, 6-stage progress, and studio gallery appear cleanly unclipped
+    await detailFrame.evaluate(() => {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    })
+    assert.equal(
+      await frame
+        .locator('img[src*="flow-sketch-tracker"], img[src*="query-blocked"], img[src*="tracker.evil"]')
+        .count(),
+      0,
+      'Untrusted external and query-bearing Flow gallery URLs must be stripped'
+    )
+    assert.deepEqual(externalTrackerHits, [])
+    await page.waitForTimeout(200)
+
+    // Capture Screenshot #2: Flow 6-Stage Studio Detail with live locator bar & img.365d4u.cn artwork
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '02-admin-preview-studio-detail.png'),
+      fullPage: false,
+    })
+
+    // Return to Products list via real detail back link
+    await frame.locator('[data-testid="studio-detail-back-products"]').click()
+    await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 10_000 })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/products'
+    )
+
+    // One-click switch to All Orders (Local) via Admin top bar WITHOUT reloading iframe or re-exchanging code!
+    const exchangesBeforeSwitch = state.exchangeCount
+    await page.click('[data-testid="preview-switch-orders"]')
+    await frame.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="order-card-#20481"]').waitFor()
+    await frame.locator('[data-testid="order-card-INV-9021"]').waitFor()
+    assert.equal(
+      state.exchangeCount,
+      exchangesBeforeSwitch,
+      'One-click section switch must NOT reload iframe or re-exchange preview code'
+    )
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/orders'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="preview-page-label"]').innerText()).trim(),
+      '本地订单中心 → All Orders'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-orders"]').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-products"]').getAttribute('aria-pressed'),
+      'false'
+    )
+    const customCardDue = await frame
+      .locator('[data-testid="order-card-CO-2026-8812"] [data-testid="order-amount-due"]')
+      .innerText()
+    assert.equal(customCardDue.trim(), '$1,500.00')
+    await page.waitForTimeout(200)
+
+    // Capture Screenshot #3: Switched to All Orders (Local) with live /account/orders locator bar
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '03-admin-preview-all-orders-switch.png'),
+      fullPage: false,
+    })
+
+    // Clicking sidebar "Products" in AccountShellFrame is NOT intercepted in preview mode -> switches directly back to Products!
+    await frame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' }).click()
+    await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 10_000 })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/products'
+    )
+
+    // Clicking non-order AccountShell nav item (e.g. Overview) STILL stays in place with read-only cue
+    await frame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Overview' }).click()
+    await frame.locator('[data-testid="preview-blocked-nav-cue"]').waitFor()
+
+    // Switch back to All Orders via top bar and verify 393px <-> 1280px toggle without reload
+    await page.click('[data-testid="preview-switch-orders"]')
+    await frame.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 10_000 })
     const exchangesBeforeToggle = state.exchangeCount
     await page.click('[data-testid="preview-viewport-mobile"]')
     await page.waitForTimeout(260)
@@ -1005,27 +1358,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       'Switching 1280px <-> 393px must NOT reload the iframe or re-exchange code'
     )
 
-    // Capture Screenshot #3: Mobile (393px) authentic phone preview (clean state, before blocked-nav click cue)
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '03-admin-iframe-preview-mobile-393.png'),
-      fullPage: false,
-    })
-
-    // Switch back to Desktop and verify clicking non-order AccountShell nav item (e.g. Overview) stays in place with read-only cue and 0 auth/API calls
-    await page.click('[data-testid="preview-viewport-desktop"]')
-    await page.waitForTimeout(260)
-    await frame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Overview' }).click()
-    await frame.locator('[data-testid="preview-blocked-nav-cue"]').waitFor()
-    assert.ok(
-      page
-        .frames()
-        .find(f => f.url().includes(`/account/preview-orders/${viewId}`))
-        ?.url()
-        .endsWith(`/account/preview-orders/${viewId}`),
-      'Clicking blocked non-order nav item must never navigate away from preview'
-    )
-
-    // Click Studio Progress -> authentic Custom Order Detail inside iframe
+    // Switch back to Desktop and click Studio Progress -> local Custom Order Detail inside iframe
     await page.click('[data-testid="preview-viewport-desktop"]')
     await page.waitForTimeout(260)
     await frame
@@ -1035,29 +1368,39 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     await frame.locator('[data-testid="preview-quote-readonly-notice"]').waitFor()
     await frame.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor()
     await frame.locator('[data-testid="preview-payment-readonly-card"]').waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/custom-orders/co_elena_8812'
+    )
     assert.equal(
       (await frame.locator('[data-testid="preview-payable-balance"]').innerText()).trim(),
       '$1,500.00'
     )
     assert.equal(await frame.locator('[data-testid="confirm-quote-btn"]').isDisabled(), true)
-    // P1-1: Verify untrusted external media_urls were stripped (zero untrusted img/video elements, zero external egress!)
-    assert.equal(await frame.locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]').count(), 0)
+    assert.equal(
+      await frame
+        .locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]')
+        .count(),
+      0
+    )
     assert.deepEqual(
       externalTrackerHits,
       [],
       `Modal preview triggered external media tracker requests: ${externalTrackerHits.join(', ')}`
     )
 
-    // Capture Screenshot #4: Authentic Custom Order Detail inside Admin iframe
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '04-admin-iframe-preview-custom-detail.png'),
-      fullPage: false,
-    })
-
-    // Navigate back to My Custom Orders via real link, verify pending_approvals_count banner & 0 payment-requests calls
+    // Navigate back to My Custom Orders via real link, verify pending_approvals_count banner & live locator sync
     await frame.locator('a', { hasText: 'Back to My Custom Orders' }).click()
     await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
     await frame.locator('text=Action requested:').waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/custom-orders'
+    )
 
     // Prove non-GET and non-allowlisted endpoints under /account/preview-orders/<view>/api/... return 403
     allowExpectedHttpErrors = true
@@ -1066,6 +1409,11 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       .find(f => f.url().includes(`/account/preview-orders/${viewId}`))!
       .evaluate(async (vId: string) => {
         const postOrders = await fetch(`/account/preview-orders/${vId}/api/order-center/orders`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
+        const postStudio = await fetch(`/account/preview-orders/${vId}/api/studio-orders`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: '{}',
@@ -1080,6 +1428,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
         })
         return {
           postOrders: postOrders.status,
+          postStudio: postStudio.status,
           postActions: postActions.status,
           getAuthSession: getAuthSession.status,
           headOrders: headOrders.status,
@@ -1087,13 +1436,14 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       }, viewId)
     assert.deepEqual(forbiddenChecks, {
       postOrders: 403,
+      postStudio: 403,
       postActions: 403,
       getAuthSession: 403,
       headOrders: 403,
     })
     allowExpectedHttpErrors = false
 
-    // Test "Open in New Tab": issues a fresh independent code, completes handshake, AND blocks external media egress in new tab too!
+    // Test "Open in New Tab": issues a fresh independent code, completes handshake, defaults to Flow Products
     const newTabTrafficUrls: string[] = []
     const issuedBeforeNewTab = state.issuedCodes.length
     const [newTab] = await Promise.all([
@@ -1103,7 +1453,7 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     newTab.on('request', req => {
       newTabTrafficUrls.push(req.url())
     })
-    await newTab.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
+    await newTab.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 15_000 })
     assert.equal(state.issuedCodes.length, issuedBeforeNewTab + 1, 'New tab must issue a fresh code')
     assert.notEqual(
       state.issuedCodes[state.issuedCodes.length - 1],
@@ -1112,22 +1462,16 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     )
     const openerCleared = await newTab.evaluate(() => window.opener === null)
     assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
-
-    // Navigate to Custom Order Detail in New Tab via Studio Progress and assert 0 external media requests
     await newTab.locator('[data-testid="preview-standalone-pill"]').waitFor()
-    await newTab
-      .locator('[data-testid="order-card-CO-2026-8812"] button', { hasText: 'Studio Progress' })
-      .click()
-    await newTab.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor({ timeout: 10_000 })
+    await newTab.locator('[data-testid="studio-order-card-365D-2026-901"]').click()
+    await newTab.locator('[data-testid="studio-order-detail"]').waitFor({ timeout: 10_000 })
     assert.equal(
-      await newTab.locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]').count(),
+      await newTab
+        .locator('img[src*="flow-sketch-tracker"], img[src*="query-blocked"], img[src*="tracker.evil"]')
+        .count(),
       0
     )
-    assert.deepEqual(
-      externalTrackerHits,
-      [],
-      `New-tab preview triggered external media tracker requests: ${externalTrackerHits.join(', ')}`
-    )
+    assert.deepEqual(externalTrackerHits, [])
     const newTabExternalMedia = newTabTrafficUrls.filter(
       u => u.startsWith(trackerOrigin) || u.includes('tracker.evil.invalid')
     )
@@ -1156,7 +1500,53 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
       state: 'detached',
     })
+
+    // 2B. Verify no-email customer (Sophia) renders safe missing_customer_email empty state with 0 Flow hits!
+    const flowHitsBeforeGuest = state.flowUpstreamHits
+    await page.click('[data-testid="open-storefront-preview-cus_guest_zero"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
+    const guestFrame = page.frameLocator('[data-testid="storefront-preview-frame"]')
+    await guestFrame.locator('[data-testid="preview-products-missing-email"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      state.flowUpstreamHits,
+      flowHitsBeforeGuest,
+      'Missing-email customer must never query Flow upstream'
+    )
+    await page.click('[data-testid="preview-close-btn"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
+      state: 'detached',
+    })
+
+    // 2C. Verify orders-only staff (no custom-orders grant -> allowed_studio_orders=false):
+    // falls back to All Orders & disables Products switcher with clear permission hint!
+    state.staffMode = 'orders_only'
+    await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
+    await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
+    await page.click('[data-testid="open-storefront-preview-cus_elena"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
+    const ordersOnlyFrame = page.frameLocator('[data-testid="storefront-preview-frame"]')
+    await ordersOnlyFrame.locator('[data-testid="order-card-#20481"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      (await page.locator('[data-testid="preview-storefront-url"]').innerText()).trim(),
+      'https://www.365d4u.com/account/orders'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-products"]').isDisabled(),
+      true
+    )
+    await page.waitForSelector('[data-testid="preview-products-permission-hint"]')
+    await page.click('[data-testid="preview-close-btn"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
+      state: 'detached',
+    })
+
     trackPreviewTraffic = false
+
+    // Verify img.365d4u.cn images actually passed CSP and rendered during preview
+    assert.ok(
+      flowImageRequests.length >= 4,
+      `Expected >=4 allowlisted img.365d4u.cn requests, got ${flowImageRequests.length}`
+    )
 
     // 3. ZERO TRACKING & COOKIE ISOLATION PROOF
     const forbiddenRequestMatches = previewTrafficUrls.filter(u =>

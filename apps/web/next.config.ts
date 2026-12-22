@@ -66,6 +66,8 @@ const privateInvoicePayHeaders = [
   },
 ]
 
+// Scoped exclusively to /account/preview-orders* (buildStorefrontPreviewCsp allows
+// only storefront CDN hosts plus Flow studio media host https://img.365d4u.cn).
 const storefrontPreviewHeaders = [
   {
     key: 'Content-Security-Policy',

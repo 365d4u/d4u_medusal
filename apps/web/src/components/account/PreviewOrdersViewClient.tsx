@@ -9,15 +9,20 @@ import type { AccountCustomerProfile } from '@/lib/account-api'
 import {
   clearPreviewSessionMetadata,
   createPreviewScopedFetch,
+  getPreviewHandshakeContext,
   getPreviewSessionMetadata,
 } from '@/lib/preview-orders-client'
 import {
+  parsePreviewNavigateMessage,
   PREVIEW_HANDSHAKE_MESSAGE_TYPES,
   PREVIEW_ORDERS_ROOT,
+  type PreviewSyncedRouteKind,
 } from '@/lib/preview-orders-path'
+import { AccountProductsClient } from './AccountProductsClient'
 import {
   AccountShellFrame,
   type AccountShellContext,
+  type AccountTabKey,
 } from './AccountShell'
 import { UnifiedOrdersContent } from './AccountStandardOrdersClient'
 import {
@@ -25,15 +30,21 @@ import {
   type OrderReadContextValue,
   type PreviewOrderRouteTarget,
 } from './OrderReadContext'
+import { StudioOrderDetailClient } from './StudioOrderDetailClient'
 import { MyOrders } from '@/components/AccountOrdersClient'
 import { OrderDetailContent } from '@/components/OrderDetailClient'
 import { PageContainer } from '@/components/layout/PageContainer'
 
 export type PreviewOrderRouteView =
-  | { kind: 'all' }
+  | { kind: 'default' }
+  | { kind: 'products' }
+  | { kind: 'studio-detail'; orderNo: string }
+  | { kind: 'orders' }
   | { kind: 'custom-list' }
   | { kind: 'custom-detail'; orderId: string }
   | { kind: 'invalid' }
+
+type ResolvedPreviewRouteView = Exclude<PreviewOrderRouteView, { kind: 'default' }>
 
 export interface PreviewOrdersViewClientProps {
   viewId: string
@@ -61,6 +72,51 @@ function buildSyntheticPreviewCustomer(
   }
 }
 
+function describeSyncedRoute(
+  view: ResolvedPreviewRouteView
+): {
+  routeKind: PreviewSyncedRouteKind
+  storefrontPath: string
+  pageLabel: string
+} | null {
+  if (view.kind === 'products') {
+    return {
+      routeKind: 'products',
+      storefrontPath: '/account/products',
+      pageLabel: 'Products',
+    }
+  }
+  if (view.kind === 'studio-detail') {
+    return {
+      routeKind: 'studio-detail',
+      storefrontPath: `/account/custom-orders/studio/${encodeURIComponent(view.orderNo)}`,
+      pageLabel: 'Flow Studio Detail',
+    }
+  }
+  if (view.kind === 'orders') {
+    return {
+      routeKind: 'orders',
+      storefrontPath: '/account/orders',
+      pageLabel: 'All Orders',
+    }
+  }
+  if (view.kind === 'custom-list') {
+    return {
+      routeKind: 'custom-orders',
+      storefrontPath: '/account/custom-orders',
+      pageLabel: 'My Custom Orders',
+    }
+  }
+  if (view.kind === 'custom-detail') {
+    return {
+      routeKind: 'custom-detail',
+      storefrontPath: `/account/custom-orders/${encodeURIComponent(view.orderId)}`,
+      pageLabel: 'Custom Order Detail',
+    }
+  }
+  return null
+}
+
 export function PreviewOrdersViewClient({
   viewId,
   routeView,
@@ -70,10 +126,50 @@ export function PreviewOrdersViewClient({
   const [session] = useState<StorefrontPreviewSession | null>(() =>
     getPreviewSessionMetadata(viewId)
   )
+  const [handshake] = useState(() => getPreviewHandshakeContext(viewId))
   const [expiredReason, setExpiredReason] = useState<'expired' | 'forbidden' | null>(null)
   const [isStandaloneTab, setIsStandaloneTab] = useState(false)
   const [blockedNavHint, setBlockedNavHint] = useState<string | null>(null)
   const blockedHintTimerRef = useRef<number | null>(null)
+
+  const allowedStudioOrders = session?.allowed_studio_orders === true
+  const effectiveView: ResolvedPreviewRouteView = useMemo(() => {
+    if (routeView.kind === 'default') {
+      return allowedStudioOrders ? { kind: 'products' } : { kind: 'orders' }
+    }
+    return routeView
+  }, [allowedStudioOrders, routeView])
+
+  const allowedOriginsKey = allowedParentOrigins.join('|')
+  const stableAllowedParentOrigins = useMemo(
+    () => (allowedOriginsKey ? allowedOriginsKey.split('|') : []),
+    [allowedOriginsKey]
+  )
+  const allowedOriginSet = useMemo(
+    () => new Set(stableAllowedParentOrigins),
+    [stableAllowedParentOrigins]
+  )
+
+  const basePath = `${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(viewId)}`
+
+  const buildOrderHref = useCallback(
+    (target: PreviewOrderRouteTarget): string => {
+      if (target.kind === 'products') {
+        return `${basePath}/products`
+      }
+      if (target.kind === 'studio-detail') {
+        return `${basePath}/studio/${encodeURIComponent(target.orderNo)}`
+      }
+      if (target.kind === 'custom-list') {
+        return `${basePath}/custom-orders`
+      }
+      if (target.kind === 'custom-detail') {
+        return `${basePath}/custom-orders/${encodeURIComponent(target.customOrderId)}`
+      }
+      return `${basePath}/orders`
+    },
+    [basePath]
+  )
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -96,7 +192,83 @@ export function PreviewOrdersViewClient({
       window.clearTimeout(blockedHintTimerRef.current)
       blockedHintTimerRef.current = null
     }
-  }, [routeView.kind])
+  }, [effectiveView])
+
+  // Report current read-only preview route to the verified parent Admin window.
+  useEffect(() => {
+    if (typeof window === 'undefined' || expiredReason) return
+    if (window.parent === window) return
+    const synced = describeSyncedRoute(effectiveView)
+    if (!synced) return
+
+    const targetOrigins =
+      handshake?.parentOrigin && allowedOriginSet.has(handshake.parentOrigin)
+        ? [handshake.parentOrigin]
+        : stableAllowedParentOrigins
+
+    for (const origin of targetOrigins) {
+      try {
+        window.parent.postMessage(
+          {
+            type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.ROUTE,
+            nonce: handshake?.nonce ?? null,
+            viewId,
+            routeKind: synced.routeKind,
+            storefrontPath: synced.storefrontPath,
+            pageLabel: synced.pageLabel,
+            allowedStudioOrders,
+          },
+          origin
+        )
+      } catch {
+        // Ignore non-matching parent origin entries.
+      }
+    }
+  }, [
+    allowedOriginSet,
+    allowedStudioOrders,
+    effectiveView,
+    expiredReason,
+    handshake,
+    stableAllowedParentOrigins,
+    viewId,
+  ])
+
+  // Receive origin + nonce + view verified one-click navigation commands from Admin.
+  useEffect(() => {
+    if (typeof window === 'undefined' || expiredReason) return
+    if (window.parent === window) return
+
+    const handleNavigateMessage = (event: MessageEvent) => {
+      const parsed = parsePreviewNavigateMessage(event, {
+        allowedOrigins: allowedOriginSet,
+        expectedParentOrigin: handshake?.parentOrigin ?? null,
+        expectedSource: window.parent,
+        expectedNonce: handshake?.nonce ?? null,
+        expectedViewId: viewId,
+      })
+      if (!parsed) return
+      if (parsed.target === 'products') {
+        if (!allowedStudioOrders) return
+        router.push(buildOrderHref({ kind: 'products' }))
+        return
+      }
+      router.push(buildOrderHref({ kind: 'all' }))
+    }
+
+    window.addEventListener('message', handleNavigateMessage)
+    return () => {
+      window.removeEventListener('message', handleNavigateMessage)
+    }
+  }, [
+    allowedOriginSet,
+    allowedStudioOrders,
+    buildOrderHref,
+    expiredReason,
+    handshake,
+    router,
+    viewId,
+  ])
 
   const handlePreviewNavBlocked = useCallback((label: string) => {
     setBlockedNavHint(`${label} · 仅支持订单只读预览`)
@@ -115,7 +287,11 @@ export function PreviewOrdersViewClient({
       clearPreviewSessionMetadata(viewId)
       setExpiredReason(reason)
       if (typeof window !== 'undefined' && window.parent !== window) {
-        for (const origin of allowedParentOrigins) {
+        const targetOrigins =
+          handshake?.parentOrigin && allowedOriginSet.has(handshake.parentOrigin)
+            ? [handshake.parentOrigin]
+            : stableAllowedParentOrigins
+        for (const origin of targetOrigins) {
           try {
             window.parent.postMessage(
               {
@@ -130,22 +306,7 @@ export function PreviewOrdersViewClient({
         }
       }
     },
-    [allowedParentOrigins, viewId]
-  )
-
-  const basePath = `${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(viewId)}`
-
-  const buildOrderHref = useCallback(
-    (target: PreviewOrderRouteTarget): string => {
-      if (target.kind === 'custom-list') {
-        return `${basePath}/custom-orders`
-      }
-      if (target.kind === 'custom-detail') {
-        return `${basePath}/custom-orders/${encodeURIComponent(target.customOrderId)}`
-      }
-      return basePath
-    },
-    [basePath]
+    [allowedOriginSet, handshake, stableAllowedParentOrigins, viewId]
   )
 
   const navigateToCustomOrder = useCallback(
@@ -171,11 +332,13 @@ export function PreviewOrdersViewClient({
       readOnlyPreview: true,
       fetchImpl: scopedFetch,
       authorizedOrderKinds,
+      allowedStudioOrders,
       buildOrderHref,
       navigateToCustomOrder,
       onPreviewAuthError: handlePreviewAuthError,
     }),
     [
+      allowedStudioOrders,
       authorizedOrderKinds,
       buildOrderHref,
       handlePreviewAuthError,
@@ -199,10 +362,19 @@ export function PreviewOrdersViewClient({
     [handlePreviewAuthError, syntheticCustomer]
   )
 
-  const activeAccountTab =
-    routeView.kind === 'custom-list' || routeView.kind === 'custom-detail'
-      ? 'custom-orders'
-      : 'orders'
+  const previewNavHrefs = useMemo<Partial<Record<AccountTabKey, string>>>(
+    () => ({
+      products: buildOrderHref({ kind: 'products' }),
+    }),
+    [buildOrderHref]
+  )
+
+  const activeAccountTab: AccountTabKey =
+    effectiveView.kind === 'products' || effectiveView.kind === 'studio-detail'
+      ? 'products'
+      : effectiveView.kind === 'custom-list' || effectiveView.kind === 'custom-detail'
+        ? 'custom-orders'
+        : 'orders'
 
   if (expiredReason) {
     return (
@@ -226,7 +398,7 @@ export function PreviewOrdersViewClient({
     )
   }
 
-  if (routeView.kind === 'invalid') {
+  if (effectiveView.kind === 'invalid') {
     return (
       <PageContainer width="narrow" maskSensitiveContent>
         <div
@@ -237,11 +409,15 @@ export function PreviewOrdersViewClient({
             Preview page not found
           </h1>
           <Link
-            href={buildOrderHref({ kind: 'all' })}
+            href={
+              allowedStudioOrders
+                ? buildOrderHref({ kind: 'products' })
+                : buildOrderHref({ kind: 'all' })
+            }
             prefetch={false}
             className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
           >
-            Back to All Orders
+            {allowedStudioOrders ? 'Back to Products' : 'Back to All Orders'}
           </Link>
         </div>
       </PageContainer>
@@ -254,6 +430,7 @@ export function PreviewOrdersViewClient({
         customer={syntheticCustomer}
         activeTab={activeAccountTab}
         previewMode
+        previewNavHrefs={previewNavHrefs}
         onPreviewNavBlocked={handlePreviewNavBlocked}
       >
         <OrderReadContext.Provider value={orderReadContextValue}>
@@ -264,9 +441,58 @@ export function PreviewOrdersViewClient({
               </div>
             }
           >
-            {routeView.kind === 'all' ? (
+            {effectiveView.kind === 'products' ? (
+              allowedStudioOrders ? (
+                <AccountProductsClient ctx={previewShellContext} />
+              ) : (
+                <div
+                  data-testid="preview-products-not-authorized"
+                  className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
+                >
+                  <p className="text-sm font-semibold text-[#0B0B0B]">
+                    Flow Products are outside your preview scope
+                  </p>
+                  <p className="text-xs leading-relaxed text-[#595959]">
+                    Staff accounts require both Customers and Custom Orders access to preview Flow Products.
+                  </p>
+                  <Link
+                    href={buildOrderHref({ kind: 'all' })}
+                    prefetch={false}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                  >
+                    View All Orders
+                  </Link>
+                </div>
+              )
+            ) : effectiveView.kind === 'studio-detail' ? (
+              allowedStudioOrders ? (
+                <StudioOrderDetailClient
+                  orderNo={effectiveView.orderNo}
+                  ctx={previewShellContext}
+                />
+              ) : (
+                <div
+                  data-testid="preview-products-not-authorized"
+                  className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
+                >
+                  <p className="text-sm font-semibold text-[#0B0B0B]">
+                    Flow Products are outside your preview scope
+                  </p>
+                  <p className="text-xs leading-relaxed text-[#595959]">
+                    Staff accounts require both Customers and Custom Orders access to preview Flow Products.
+                  </p>
+                  <Link
+                    href={buildOrderHref({ kind: 'all' })}
+                    prefetch={false}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                  >
+                    View All Orders
+                  </Link>
+                </div>
+              )
+            ) : effectiveView.kind === 'orders' ? (
               <UnifiedOrdersContent ctx={previewShellContext} />
-            ) : !canViewCustom && routeView.kind === 'custom-detail' ? (
+            ) : !canViewCustom && effectiveView.kind === 'custom-detail' ? (
               <div
                 data-testid="preview-custom-not-authorized"
                 className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
@@ -282,11 +508,11 @@ export function PreviewOrdersViewClient({
                   View Authorized Orders
                 </Link>
               </div>
-            ) : routeView.kind === 'custom-list' ? (
+            ) : effectiveView.kind === 'custom-list' ? (
               <MyOrders ctx={previewShellContext} />
             ) : (
               <OrderDetailContent
-                orderId={routeView.orderId}
+                orderId={effectiveView.orderId}
                 ctx={previewShellContext}
               />
             )}

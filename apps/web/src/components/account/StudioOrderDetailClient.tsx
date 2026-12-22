@@ -5,11 +5,13 @@ import Link from 'next/link'
 import { ArrowLeft, RefreshCw, Truck, Wallet } from 'lucide-react'
 import { studioStages, type StudioStage, type StudioOrderDetail } from '@d4u/contracts/studio-order'
 import { fetchStudioOrder } from '@/lib/account-api'
+import { toSafePreviewMediaUrl } from '@/lib/preview-orders-path'
 import { StoreApiError } from '@/lib/store-api'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { AccountShell, type AccountShellContext } from './AccountShell'
+import { useOrderReadContext } from './OrderReadContext'
 import { StudioGalleries, StudioMediaPreview } from './StudioOrderMedia'
 
 const stages: Record<StudioStage, string> = {
@@ -30,7 +32,7 @@ function Progress({ order }: { order: StudioOrderDetail }) {
   if (current === -1 && !Object.keys(order.stage_updates).length) return null
 
   return (
-    <section className="border-t border-[#E5E5E5] pt-5">
+    <section data-testid="studio-order-progress" className="border-t border-[#E5E5E5] pt-5">
       <h2 className="mb-5 text-lg font-semibold">Order progress</h2>
       <ol className="sm:flex">
         {studioStages.map((stage, index) => {
@@ -116,7 +118,7 @@ function Shipping({ shipment }: Pick<StudioOrderDetail, 'shipment'>) {
 
 function Details({ order }: { order: StudioOrderDetail }) {
   return (
-    <div className="space-y-5">
+    <div data-testid="studio-order-detail" className="space-y-5">
       <div className="space-y-6 rounded-2xl border border-[#E5E5E5] p-5 sm:p-6">
         <header className="flex items-center gap-4">
           {order.preview_url && <StudioMediaPreview label="order preview" item={{ type: 'image', url: order.preview_url }} />}
@@ -139,7 +141,28 @@ function Details({ order }: { order: StudioOrderDetail }) {
   )
 }
 
+function sanitizeStudioDetailForPreview(order: StudioOrderDetail): StudioOrderDetail {
+  return {
+    ...order,
+    preview_url: toSafePreviewMediaUrl(order.preview_url),
+    galleries: order.galleries
+      .map(group => ({
+        ...group,
+        media: group.media
+          .map(item => {
+            const safeUrl = toSafePreviewMediaUrl(item.url)
+            return safeUrl ? { ...item, url: safeUrl } : null
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null),
+      }))
+      .filter(group => group.media.length > 0),
+  }
+}
+
 function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<AccountShellContext, 'redirectToLogin'>) {
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
   const [order, setOrder] = useState<StudioOrderDetail | null>(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -148,24 +171,47 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    fetchStudioOrder(orderNo, signal).then(data => {
-      if (!signal.aborted) setOrder(data)
+    fetchStudioOrder(orderNo, signal, previewFetchImpl).then(data => {
+      if (!signal.aborted) {
+        setOrder(isPreview ? sanitizeStudioDetailForPreview(data) : data)
+      }
     }).catch(err => {
       if (signal.aborted) return
       const status = err instanceof StoreApiError ? err.status : null
-      if (status === 401) return redirectToLogin('expired')
+      if (status === 401 || (isPreview && status === 403)) {
+        if (isPreview) {
+          setOrder(null)
+          readCtx.onPreviewAuthError?.(status === 403 ? 403 : 401, err instanceof StoreApiError ? err.code : undefined)
+          return
+        }
+        return redirectToLogin('expired')
+      }
       if (status === 403) setError('Sign out and sign in with an email code to view your products.')
-      else if (status === 409) setError('Please contact us to confirm which orders belong to your account.')
-      else if (status === 404) setError('This product is unavailable in your account. Check Products or contact us.')
+      else if (status === 409) {
+        setError(
+          isPreview
+            ? 'Multiple Flow customer profiles matched this email address. Please confirm ownership in Flow before sharing.'
+            : 'Please contact us to confirm which orders belong to your account.'
+        )
+      } else if (status === 404) setError('This product is unavailable in your account. Check Products or contact us.')
       else setError('We couldn’t load this order. Select Refresh to try again.')
     })
     return () => controller.abort()
-  }, [orderNo, redirectToLogin, refresh])
+  }, [isPreview, orderNo, previewFetchImpl, readCtx, redirectToLogin, refresh])
+
+  const productsHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'products' })
+    : '/account/products'
 
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-2">
-        <Link href="/account/products" className="flex items-center gap-2 text-sm font-medium hover:underline">
+        <Link
+          href={productsHref}
+          prefetch={isPreview ? false : undefined}
+          data-testid="studio-detail-back-products"
+          className="flex items-center gap-2 text-sm font-medium hover:underline"
+        >
           <ArrowLeft size={16} aria-hidden />Products
         </Link>
         <Button size="sm" variant="secondary" disabled={loading} onClick={() => {
@@ -183,10 +229,21 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   )
 }
 
-export function StudioOrderDetailClient({ orderNo }: { orderNo: string }) {
+export function StudioOrderDetailClient({
+  orderNo,
+  ctx,
+}: {
+  orderNo: string
+  ctx?: AccountShellContext
+}) {
+  if (ctx) {
+    return <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={ctx.redirectToLogin} />
+  }
   return (
     <AccountShell activeTab="products">
-      {({redirectToLogin}) => <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={redirectToLogin} />}
+      {({ redirectToLogin }) => (
+        <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={redirectToLogin} />
+      )}
     </AccountShell>
   )
 }

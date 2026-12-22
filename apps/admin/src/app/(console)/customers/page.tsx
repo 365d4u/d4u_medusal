@@ -69,6 +69,7 @@ export default function CustomersPage() {
   const [totalCount, setTotalCount] = React.useState(0)
   const [canPreviewOrders, setCanPreviewOrders] = React.useState(false)
   const [authorizedOrderKinds, setAuthorizedOrderKinds] = React.useState<OrderKind[]>([])
+  const [allowedStudioOrders, setAllowedStudioOrders] = React.useState(false)
 
   const [activeCustomer, setActiveCustomer] = React.useState<AdminCustomerSummary | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -133,6 +134,7 @@ export default function CustomersPage() {
       setAuthorizedOrderKinds(
         Array.isArray(res.authorized_order_kinds) ? res.authorized_order_kinds : []
       )
+      setAllowedStudioOrders(res.allowed_studio_orders === true)
     } catch (err) {
       if (controller.signal.aborted || seq !== listSeqRef.current) return
       setCustomers([])
@@ -515,6 +517,7 @@ export default function CustomersPage() {
         key={previewCustomer?.id || 'none'}
         customer={previewCustomer}
         authorizedOrderKinds={authorizedOrderKinds}
+        allowedStudioOrders={allowedStudioOrders}
         open={previewOpen}
         onOpenChange={nextOpen => {
           setPreviewOpen(nextOpen)

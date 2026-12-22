@@ -146,6 +146,7 @@ export interface AccountShellFrameProps {
   onSignOut?: () => void
   previewMode?: boolean
   onPreviewNavBlocked?: (label: string) => void
+  previewNavHrefs?: Partial<Record<AccountTabKey, string>>
   children: ReactNode
 }
 
@@ -162,6 +163,7 @@ export function AccountShellFrame({
   onSignOut,
   previewMode = false,
   onPreviewNavBlocked,
+  previewNavHrefs,
   children,
 }: AccountShellFrameProps) {
   const displayName = getCustomerDisplayName(customer)
@@ -210,15 +212,17 @@ export function AccountShellFrame({
         >
           {NAV_ITEMS.map((item) => {
             const isActive = item.key === activeTab
+            const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
+            const isBlockedInPreview = previewMode && !previewHref
             return (
               <Link
                 key={item.key}
-                href={item.href}
+                href={previewHref ?? item.href}
                 prefetch={previewMode ? false : undefined}
                 aria-current={isActive ? 'page' : undefined}
-                title={previewBlockedTitle}
+                title={isBlockedInPreview ? previewBlockedTitle : undefined}
                 onClick={
-                  previewMode
+                  isBlockedInPreview
                     ? (e) => {
                         e.preventDefault()
                         onPreviewNavBlocked?.(item.label)
@@ -264,15 +268,17 @@ export function AccountShellFrame({
           <nav aria-label="Account navigation" className="space-y-1">
             {NAV_ITEMS.map((item) => {
               const isActive = item.key === activeTab
+              const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
+              const isBlockedInPreview = previewMode && !previewHref
               return (
                 <Link
                   key={item.key}
-                  href={item.href}
+                  href={previewHref ?? item.href}
                   prefetch={previewMode ? false : undefined}
                   aria-current={isActive ? 'page' : undefined}
-                  title={previewBlockedTitle}
+                  title={isBlockedInPreview ? previewBlockedTitle : undefined}
                   onClick={
-                    previewMode
+                    isBlockedInPreview
                       ? (e) => {
                           e.preventDefault()
                           onPreviewNavBlocked?.(item.label)

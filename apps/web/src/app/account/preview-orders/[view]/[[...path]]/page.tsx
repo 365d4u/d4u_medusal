@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { studioOrderNumber } from '@d4u/contracts/studio-order'
 import {
   PreviewOrdersViewClient,
   type PreviewOrderRouteView,
@@ -16,9 +17,33 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
+function decodeStudioOrderNoSegment(raw: string): string | null {
+  if (studioOrderNumber.test(raw)) return raw
+  try {
+    const decoded = decodeURIComponent(raw)
+    if (studioOrderNumber.test(decoded)) return decoded
+  } catch {
+    return null
+  }
+  return null
+}
+
 function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView {
   if (!segments || segments.length === 0) {
-    return { kind: 'all' }
+    return { kind: 'default' }
+  }
+  if (segments.length === 1 && segments[0] === 'products') {
+    return { kind: 'products' }
+  }
+  if (segments.length === 1 && segments[0] === 'orders') {
+    return { kind: 'orders' }
+  }
+  if (segments.length === 2 && segments[0] === 'studio') {
+    const orderNo = decodeStudioOrderNoSegment(segments[1] ?? '')
+    if (orderNo) {
+      return { kind: 'studio-detail', orderNo }
+    }
+    return { kind: 'invalid' }
   }
   if (segments.length === 1 && segments[0] === 'custom-orders') {
     return { kind: 'custom-list' }

@@ -6,7 +6,10 @@ import {
   AlertTriangle,
   ExternalLink,
   Eye,
+  Lock,
   Monitor,
+  Package,
+  ReceiptText,
   RefreshCw,
   Smartphone,
   X,
@@ -16,12 +19,19 @@ import type { CustomerSearchItem, OrderKind } from '@/lib/admin-types'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  buildStorefrontPreviewNavigateMessage,
+  defaultPreviewRouteForAccess,
   formatAuthorizedOrderKindsScope,
+  formatStorefrontPreviewRouteLabel,
   parseStorefrontPreviewAckMessage,
   parseStorefrontPreviewExpiredMessage,
   parseStorefrontPreviewReadyMessage,
+  parseStorefrontPreviewRouteMessage,
+  resolveStorefrontDisplayOrigin,
   resolveStorefrontPreviewTarget,
   STOREFRONT_PREVIEW_MESSAGE_TYPES,
+  type StorefrontPreviewNavigateTarget,
+  type StorefrontPreviewRouteKind,
 } from '@/lib/storefront-preview-handshake'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -43,6 +53,7 @@ const POPUP_HANDSHAKE_TIMEOUT_MS = 20_000
 export interface StorefrontOrdersDialogProps {
   customer: CustomerSearchItem | null
   authorizedOrderKinds: readonly OrderKind[]
+  allowedStudioOrders?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -83,6 +94,7 @@ function describePreviewError(
 export function StorefrontOrdersDialog({
   customer,
   authorizedOrderKinds,
+  allowedStudioOrders = false,
   open,
   onOpenChange,
 }: StorefrontOrdersDialogProps) {
@@ -93,6 +105,10 @@ export function StorefrontOrdersDialog({
     () => resolveStorefrontPreviewTarget(publicStorefrontUrl),
     [publicStorefrontUrl]
   )
+  const displayOrigin = React.useMemo(
+    () => resolveStorefrontDisplayOrigin(previewTarget.origin),
+    [previewTarget.origin]
+  )
 
   const [viewport, setViewport] = React.useState<ViewportMode>('desktop')
   const [phase, setPhase] = React.useState<DialogPhase>('idle')
@@ -101,6 +117,14 @@ export function StorefrontOrdersDialog({
   const [effectiveKinds, setEffectiveKinds] = React.useState<readonly OrderKind[]>(
     authorizedOrderKinds
   )
+  const [effectiveAllowedStudio, setEffectiveAllowedStudio] = React.useState<boolean>(
+    allowedStudioOrders === true
+  )
+  const [activeRoute, setActiveRoute] = React.useState<{
+    routeKind: StorefrontPreviewRouteKind
+    storefrontPath: string
+  }>(() => defaultPreviewRouteForAccess(allowedStudioOrders === true))
+  const [iframeSynced, setIframeSynced] = React.useState(false)
   const [openingNewTab, setOpeningNewTab] = React.useState(false)
 
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null)
@@ -110,6 +134,7 @@ export function StorefrontOrdersDialog({
   const pendingIframeCodeRef = React.useRef<string | null>(null)
   const iframeDeliveredRef = React.useRef(false)
   const iframeNonceRef = React.useRef<string | null>(null)
+  const iframeViewIdRef = React.useRef<string | null>(null)
   const activePopupCleanupsRef = React.useRef<Set<() => void>>(new Set())
 
   activeCustomerIdRef.current = customer?.id ?? null
@@ -120,6 +145,8 @@ export function StorefrontOrdersDialog({
     pendingIframeCodeRef.current = null
     iframeDeliveredRef.current = false
     iframeNonceRef.current = null
+    iframeViewIdRef.current = null
+    setIframeSynced(false)
   }, [])
 
   const startFreshIframePreview = React.useCallback(
@@ -152,14 +179,18 @@ export function StorefrontOrdersDialog({
           return
         }
 
+        const nextAllowedStudio = res.allowed_studio_orders === true
         pendingIframeCodeRef.current = res.code
         iframeDeliveredRef.current = false
         iframeNonceRef.current = null
+        iframeViewIdRef.current = null
         setEffectiveKinds(
           Array.isArray(res.authorized_order_kinds) && res.authorized_order_kinds.length > 0
             ? res.authorized_order_kinds
             : authorizedOrderKinds
         )
+        setEffectiveAllowedStudio(nextAllowedStudio)
+        setActiveRoute(defaultPreviewRouteForAccess(nextAllowedStudio))
         setAttemptId(prev => prev + 1)
         setPhase('mounting')
       } catch (err) {
@@ -180,6 +211,14 @@ export function StorefrontOrdersDialog({
   React.useEffect(() => {
     setEffectiveKinds(authorizedOrderKinds)
   }, [authorizedOrderKinds])
+
+  React.useEffect(() => {
+    const nextStudio = allowedStudioOrders === true
+    setEffectiveAllowedStudio(nextStudio)
+    if (!open) {
+      setActiveRoute(defaultPreviewRouteForAccess(nextStudio))
+    }
+  }, [allowedStudioOrders, open])
 
   React.useEffect(() => {
     if (!open || !customer) {
@@ -206,7 +245,7 @@ export function StorefrontOrdersDialog({
     }
   }, [])
 
-  // Origin-locked & source-locked iframe handshake + expiry notification listener.
+  // Origin-locked & source-locked iframe handshake, route sync, and expiry listener.
   React.useEffect(() => {
     if (!open || !customer) return
 
@@ -248,6 +287,29 @@ export function StorefrontOrdersDialog({
         return
       }
 
+      const routeUpdate = parseStorefrontPreviewRouteMessage(
+        event,
+        previewTarget.origin,
+        frameWindow,
+        iframeNonceRef.current,
+        iframeViewIdRef.current
+      )
+      if (routeUpdate) {
+        if (!iframeViewIdRef.current) {
+          iframeViewIdRef.current = routeUpdate.viewId
+        }
+        setIframeSynced(true)
+        setPhase('active')
+        if (typeof routeUpdate.allowedStudioOrders === 'boolean') {
+          setEffectiveAllowedStudio(routeUpdate.allowedStudioOrders)
+        }
+        setActiveRoute({
+          routeKind: routeUpdate.routeKind,
+          storefrontPath: routeUpdate.storefrontPath,
+        })
+        return
+      }
+
       const expired = parseStorefrontPreviewExpiredMessage(
         event,
         previewTarget.origin,
@@ -264,6 +326,19 @@ export function StorefrontOrdersDialog({
       window.removeEventListener('message', handleMessage)
     }
   }, [open, customer, previewTarget.origin, clearIframeHandshakeState])
+
+  const handleNavigateSection = (target: StorefrontPreviewNavigateTarget) => {
+    if (phase !== 'active' || !iframeSynced) return
+    if (target === 'products' && !effectiveAllowedStudio) return
+    const frameWindow = iframeRef.current?.contentWindow ?? null
+    const nonce = iframeNonceRef.current
+    const viewId = iframeViewIdRef.current
+    if (!frameWindow || !nonce || !viewId) return
+    frameWindow.postMessage(
+      buildStorefrontPreviewNavigateMessage({ nonce, viewId, target }),
+      previewTarget.origin
+    )
+  }
 
   const handleOpenInNewTab = () => {
     if (!customer || openingNewTab) return
@@ -395,6 +470,17 @@ export function StorefrontOrdersDialog({
     viewport === 'mobile' ? MOBILE_VIEWPORT_WIDTH_PX : DESKTOP_VIEWPORT_WIDTH_PX
   const showIframe = open && Boolean(customer) && (phase === 'mounting' || phase === 'active')
 
+  const isProductsSectionActive =
+    activeRoute.routeKind === 'products' || activeRoute.routeKind === 'studio-detail'
+  const isOrdersSectionActive = !isProductsSectionActive
+  const fullStorefrontDisplayUrl = `${displayOrigin}${activeRoute.storefrontPath}`
+  const activeRouteLabel = formatStorefrontPreviewRouteLabel(activeRoute.routeKind, locale)
+  const canSwitchSection = phase === 'active' && iframeSynced
+  const productsDisabledReason = t(
+    '需同时具备「客户」与「定制单」权限方可预览 Flow 作品',
+    'Requires both Customers and Custom Orders access to preview Flow Products'
+  )
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -402,7 +488,7 @@ export function StorefrontOrdersDialog({
         data-testid="storefront-orders-preview-dialog"
         className="w-[min(97vw,1360px)] max-w-[min(97vw,1360px)] h-[min(95vh,940px)] p-0 gap-0 flex flex-col overflow-hidden bg-[#FFFFFF] border border-[#E5E2DC] rounded-xl shadow-xl"
       >
-        {/* Header Bar */}
+        {/* Row 1: Customer Header + Viewport & Window Controls */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#FFFFFF] px-4 py-2.5">
           <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <DialogTitle
@@ -496,6 +582,88 @@ export function StorefrontOrdersDialog({
             >
               <X className="h-4 w-4" />
             </Button>
+          </div>
+        </div>
+
+        {/* Row 2: Browser-Style Storefront Page Locator + 1-Click Section Switcher */}
+        <div
+          data-testid="preview-locator-bar"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#F7F6F3] px-4 py-2"
+        >
+          {/* Left: Read-Only Live Storefront Address & Page Label */}
+          <div
+            data-testid="preview-storefront-address"
+            className="min-w-0 flex-1 flex items-center gap-2 rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-1.5"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0 text-[#737373]" aria-hidden="true" />
+            <span
+              data-testid="preview-storefront-url"
+              title={fullStorefrontDisplayUrl}
+              className="font-mono text-xs font-medium text-[#0B0B0B] truncate"
+            >
+              {fullStorefrontDisplayUrl}
+            </span>
+            <span className="shrink-0 text-[#C4BFB5]" aria-hidden="true">
+              ·
+            </span>
+            <span
+              data-testid="preview-page-label"
+              className="shrink-0 text-xs font-medium text-[#595959] whitespace-nowrap"
+            >
+              {activeRouteLabel}
+            </span>
+          </div>
+
+          {/* Right: 1-Click Products (Flow) / All Orders (Local) Segmented Switcher */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              role="group"
+              aria-label={t('前台页面切换', 'Storefront section switcher')}
+              data-testid="preview-section-switcher"
+              className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={isProductsSectionActive}
+                disabled={!effectiveAllowedStudio || !canSwitchSection}
+                title={!effectiveAllowedStudio ? productsDisabledReason : undefined}
+                data-testid="preview-switch-products"
+                onClick={() => handleNavigateSection('products')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  !effectiveAllowedStudio
+                    ? 'text-[#A39E93] bg-transparent cursor-not-allowed'
+                    : isProductsSectionActive
+                      ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
+                      : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5" />
+                {t('Products（Flow 作品）', 'Products (Flow)')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={isOrdersSectionActive}
+                disabled={!canSwitchSection}
+                data-testid="preview-switch-orders"
+                onClick={() => handleNavigateSection('orders')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  isOrdersSectionActive
+                    ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
+                    : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                }`}
+              >
+                <ReceiptText className="h-3.5 w-3.5" />
+                {t('All Orders（本地单）', 'All Orders (Local)')}
+              </button>
+            </div>
+            {!effectiveAllowedStudio ? (
+              <span
+                data-testid="preview-products-permission-hint"
+                className="text-[11px] text-[#737373] whitespace-nowrap"
+              >
+                {t('无 Flow 作品权限', 'No Flow access')}
+              </span>
+            ) : null}
           </div>
         </div>
 

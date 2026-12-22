@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url'
 
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
+  buildStorefrontPreviewNavigateMessage,
   DEFAULT_PRODUCTION_STOREFRONT_ORIGIN,
+  defaultPreviewRouteForAccess,
   formatAuthorizedOrderKindsScope,
+  formatStorefrontPreviewRouteLabel,
   isValidPreviewHandshakeNonce,
+  isValidSyncedStorefrontPath,
   parseStorefrontPreviewAckMessage,
   parseStorefrontPreviewExpiredMessage,
   parseStorefrontPreviewReadyMessage,
+  parseStorefrontPreviewRouteMessage,
+  resolveStorefrontDisplayOrigin,
   resolveStorefrontPreviewTarget,
   STOREFRONT_PREVIEW_MESSAGE_TYPES,
 } from '../../src/lib/storefront-preview-handshake.ts'
@@ -164,6 +170,136 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     formatAuthorizedOrderKindsScope(['standard', 'invoice'], 'en'),
     'Standard / Invoices'
   )
+
+  // Route sync & bidirectional navigate helpers (Item 462)
+  const validViewId = 'V'.repeat(43)
+  assert.deepEqual(
+    parseStorefrontPreviewRouteMessage(
+      {
+        origin: 'https://www.365d4u.com',
+        source: frameWin,
+        data: {
+          type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+          nonce: validNonce,
+          viewId: validViewId,
+          routeKind: 'studio-detail',
+          storefrontPath: '/account/custom-orders/studio/365D-2026%2001',
+          allowedStudioOrders: true,
+        },
+      },
+      'https://www.365d4u.com',
+      frameWin,
+      validNonce
+    ),
+    {
+      viewId: validViewId,
+      routeKind: 'studio-detail',
+      storefrontPath: '/account/custom-orders/studio/365D-2026%2001',
+      allowedStudioOrders: true,
+    }
+  )
+
+  // Reject mismatched origin, nonce, viewId, or spoofed/query storefrontPath
+  for (const badRouteData of [
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: 'wrong_nonce_1234567890',
+      viewId: validViewId,
+      routeKind: 'products',
+      storefrontPath: '/account/products',
+    },
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: validNonce,
+      viewId: 'Z'.repeat(43),
+      routeKind: 'products',
+      storefrontPath: '/account/products',
+    },
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: validNonce,
+      viewId: validViewId,
+      routeKind: 'products',
+      storefrontPath: '/account/orders',
+    },
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: validNonce,
+      viewId: validViewId,
+      routeKind: 'studio-detail',
+      storefrontPath: '/account/custom-orders/studio/365D-1?evil=1',
+    },
+  ]) {
+    assert.equal(
+      parseStorefrontPreviewRouteMessage(
+        {
+          origin: 'https://www.365d4u.com',
+          source: frameWin,
+          data: badRouteData,
+        },
+        'https://www.365d4u.com',
+        frameWin,
+        validNonce,
+        validViewId
+      ),
+      null
+    )
+  }
+
+  assert.equal(isValidSyncedStorefrontPath('products', '/account/products'), true)
+  assert.equal(isValidSyncedStorefrontPath('orders', '/account/orders'), true)
+  assert.equal(isValidSyncedStorefrontPath('custom-orders', '/account/custom-orders'), true)
+  assert.equal(isValidSyncedStorefrontPath('custom-detail', '/account/custom-orders/co_123'), true)
+  assert.equal(
+    isValidSyncedStorefrontPath('studio-detail', '/account/custom-orders/studio/365D-901'),
+    true
+  )
+  assert.equal(
+    isValidSyncedStorefrontPath('studio-detail', '/account/custom-orders/studio/bad_lower'),
+    false
+  )
+
+  assert.equal(
+    resolveStorefrontDisplayOrigin('http://127.0.0.1:3001'),
+    DEFAULT_PRODUCTION_STOREFRONT_ORIGIN
+  )
+  assert.equal(
+    resolveStorefrontDisplayOrigin('https://www.365d4u.com'),
+    'https://www.365d4u.com'
+  )
+  assert.deepEqual(defaultPreviewRouteForAccess(true), {
+    routeKind: 'products',
+    storefrontPath: '/account/products',
+  })
+  assert.deepEqual(defaultPreviewRouteForAccess(false), {
+    routeKind: 'orders',
+    storefrontPath: '/account/orders',
+  })
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('products', 'zh-CN'),
+    '个人中心 → Products（Flow 作品）'
+  )
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('studio-detail', 'zh-CN'),
+    'Flow 作品六阶段详情'
+  )
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('orders', 'zh-CN'),
+    '本地订单中心 → All Orders'
+  )
+  assert.deepEqual(
+    buildStorefrontPreviewNavigateMessage({
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'orders',
+    }),
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.NAVIGATE,
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'orders',
+    }
+  )
 })
 
 test('Admin customer search & preview dialog enforce sandbox, zero backdrop-blur, and zero jargon copy', () => {
@@ -206,4 +342,7 @@ test('Admin customer search & preview dialog enforce sandbox, zero backdrop-blur
   assert.equal(customersPageSrc.includes('可见订单数'), true)
   assert.equal(customersPageSrc.includes('前台订单视角'), true)
   assert.equal(customersPageSrc.includes('360° 档案'), true)
+  assert.equal(dialogSrc.includes('preview-locator-bar'), true)
+  assert.equal(dialogSrc.includes('Products（Flow 作品）'), true)
+  assert.equal(dialogSrc.includes('All Orders（本地单）'), true)
 })
