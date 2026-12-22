@@ -1763,6 +1763,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             card.total_amount_cents
           const paidCurrency = paidReceipt?.currency_code ?? card.currency_code
           const paidAt = paidReceipt?.paid_at ?? card.executed_at ?? null
+          const paidSubtitle = [
+            /^(?:CC_)?[0-9a-f-]{32,}$/i.test(card.card_no) ? null : `Card ${card.card_no}`,
+            paidAt ? `Paid ${formatDateTime(paidAt)}` : null,
+          ].filter(Boolean).join(' · ')
           const maskedEmail =
             paidReceipt?.masked_customer_email || card.masked_customer_email || null
           const paymentMethodLabel = paidReceipt?.payment_method
@@ -1823,10 +1827,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
                       Payment Confirmed
                     </h1>
-                    <p className="mt-1 text-xs text-[#595959] tabular-nums">
-                      Card {card.card_no}
-                      {paidAt ? ` · Paid ${formatDateTime(paidAt)}` : ''}
-                    </p>
+                    {paidSubtitle ? (
+                      <p className="mt-1 text-xs text-[#595959] tabular-nums">
+                        {paidSubtitle}
+                      </p>
+                    ) : null}
                     {paymentMethodLabel || maskedEmail ? (
                       <p className="mt-1 text-xs text-[#737373]">
                         {paymentMethodLabel ? `Method: ${paymentMethodLabel}` : ''}

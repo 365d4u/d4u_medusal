@@ -4,6 +4,7 @@ import {
   emailMoney, emailNote, paymentBadge, paymentConfirmed, secureEmailUrl,
 } from '../lib/brand-email-layout'
 import { SmtpUnknown } from '../lib/mail-outbox'
+import { formatCustomerSelfServeOrderNo } from '../lib/deposit-bill'
 import { validInvoiceEmail } from '../lib/invoice-note'
 import { paidSmtpSettings } from '../lib/paid-smtp'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
@@ -48,7 +49,7 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
   const ordersUrl = origin + '/account/custom-orders'
   if (receipt.self_serve_deposit) {
     const item = receipt.items[0]
-    const title = 'Order '+item.order_no
+    const title = 'Order '+formatCustomerSelfServeOrderNo(item.order_no)
     const design = 'Reference design: '+item.label
     const heading = 'Your custom jewelry deposit is confirmed'
     const note = 'Thank you for your deposit. Your designer will contact you to review your ideas and confirm the next steps for your piece.'

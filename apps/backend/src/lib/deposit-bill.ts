@@ -15,6 +15,11 @@ const nativeLink = `n.id=o.medusa_order_id AND n.deleted_at IS NULL AND NOT n.is
   AND n.status IS DISTINCT FROM 'draft' AND n.metadata->>'is_invoice' IS DISTINCT FROM 'true'
   AND n.metadata->>'custom_order_id'=o.id AND n.customer_id=o.customer_id AND o.promoted_at IS NOT NULL`
 
+// Store reads have the native display ID. Verified deposit emails have the staff INV- reference.
+export function formatCustomerSelfServeOrderNo(value: string | null) {
+  return (value || '—').replace(/^(?:INV-)?([1-9]\d*)$/, '#$1')
+}
+
 export async function depositOrderNumbers(db: Connection, customerId: string, ids: string[]) {
   const numbers = new Map<string,string>()
   if (!ids.length) return numbers
@@ -22,7 +27,7 @@ export async function depositOrderNumbers(db: Connection, customerId: string, id
     FROM d4u_custom_order o JOIN "order" n ON ${nativeLink}
     WHERE o.customer_id=$1 AND o.id=ANY($2::text[]) AND o.source='storefront_self_serve'
       AND o.status<>'draft' AND o.deleted_at IS NULL`,[customerId,ids])
-  for (const row of rows) numbers.set(row.id,depositBillNumber(row))
+  for (const row of rows) numbers.set(row.id,formatCustomerSelfServeOrderNo(row.number))
   return numbers
 }
 

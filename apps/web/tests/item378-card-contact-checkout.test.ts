@@ -1364,7 +1364,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       items: [
         {
           item_type: 'custom_order',
-          order_no: 'CO-2026-3780',
+          order_no: '#204825',
           title: DEPOSIT_ITEM.label!,
           amount_cents: 10000,
         },
@@ -1483,6 +1483,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
 
     // Masked public receipts on BOTH /pay/return and /pay/[token] leak ZERO raw payer contact/address
     const returnText = await page.getByTestId('return-settled-receipt').innerText()
+    assert.match(returnText, /Order #204825/)
+    assert.doesNotMatch(returnText, /##|INV-/)
     assert.match(returnText, /o\*\*\*@example\.test/)
     for (const pii of [
       'secret.payer.378@example.test',
@@ -1496,6 +1498,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.goto(`/pay/${token}`)
     await page.getByTestId('card-paid-receipt').waitFor()
     const paidCardText = await page.getByTestId('card-paid-receipt').innerText()
+    assert.match(paidCardText, /Card CC-378-PRIV-01 · Paid /)
+    assert.match(paidCardText, /Order #204825/)
     assert.match(paidCardText, /o\*\*\*@example\.test/)
     for (const pii of [
       'secret.payer.378@example.test',
@@ -1505,6 +1509,13 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     ]) {
       assert.equal(paidCardText.includes(pii), false)
     }
+
+    state.cards.set(token, { ...state.cards.get(token)!, card_no: 'CC_550e8400-e29b-41d4-a716-446655440378' })
+    await page.reload()
+    const reopened = await page.getByTestId('card-paid-receipt').innerText()
+    assert.match(reopened, /Order #204825/)
+    assert.match(reopened, /^Paid /m)
+    assert.doesNotMatch(reopened, /Card CC_|##|INV-|· Paid /)
 
     // Only the three intentional mock 502/409/502 network error logs may appear; zero React/JS/unexpected console errors
     assert.deepEqual(consoleErrors, [
