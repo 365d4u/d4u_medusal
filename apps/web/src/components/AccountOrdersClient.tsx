@@ -15,6 +15,7 @@ import {
   AccountShell,
   type AccountShellContext,
 } from '@/components/account/AccountShell'
+import { useOrderReadContext } from '@/components/account/OrderReadContext'
 import { Alert } from '@/components/ui/Alert'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
@@ -57,11 +58,15 @@ function statusBadge(order: PublicCustomOrder): {
   }
 }
 
-function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
+export function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
   const [orders, setOrders] = useState<PublicCustomOrder[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
+  const [previewPendingApprovalsCount, setPreviewPendingApprovalsCount] = useState(0)
   const [filter, setFilter] = useState<OrderFilter>('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -86,10 +91,13 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
       setError(null)
 
       try {
-        const res = await fetchBffCustomOrders({
-          limit: PAGE_SIZE,
-          offset: nextOffset,
-        })
+        const res = await fetchBffCustomOrders(
+          {
+            limit: PAGE_SIZE,
+            offset: nextOffset,
+          },
+          previewFetchImpl
+        )
         if (
           !mountedRef.current ||
           reqSeqRef.current !== seq ||
@@ -100,6 +108,15 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         setOrders(res.orders)
         setTotalCount(res.count)
         setOffset(res.offset)
+        if (isPreview) {
+          const rawPending = (res as { pending_approvals_count?: unknown })
+            .pending_approvals_count
+          setPreviewPendingApprovalsCount(
+            typeof rawPending === 'number' && Number.isFinite(rawPending) && rawPending > 0
+              ? Math.floor(rawPending)
+              : 0
+          )
+        }
       } catch (err) {
         if (
           !mountedRef.current ||
@@ -108,7 +125,16 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         ) {
           return
         }
-        if (err instanceof StoreApiError && err.status === 401) {
+        if (
+          err instanceof StoreApiError &&
+          (err.status === 401 || (isPreview && err.status === 403))
+        ) {
+          if (isPreview) {
+            setOrders([])
+            setTotalCount(0)
+            readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+            return
+          }
           redirectToLogin('expired')
           return
         }
@@ -123,7 +149,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         }
       }
     },
-    [redirectToLogin]
+    [isPreview, previewFetchImpl, readCtx, redirectToLogin]
   )
 
   useEffect(() => {
@@ -149,8 +175,9 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const hasNext = offset + orders.length < totalCount
   const showingFrom = totalCount === 0 ? 0 : offset + 1
   const showingTo = offset + orders.length
-  const pendingReviewCount =
-    customer.custom_orders_summary?.pending_review_count ?? 0
+  const pendingReviewCount = isPreview
+    ? previewPendingApprovalsCount
+    : (customer.custom_orders_summary?.pending_review_count ?? 0)
 
   return (
     <div className="space-y-6">
@@ -211,9 +238,11 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           <h2 className="font-serif-luxury text-2xl font-semibold text-[#0D0D0D]">
             No custom orders yet
           </h2>
-          <ButtonLink href="/" variant="secondary" size="sm">
-            Explore Jewelry
-          </ButtonLink>
+          {!isPreview ? (
+            <ButtonLink href="/" variant="secondary" size="sm">
+              Explore Jewelry
+            </ButtonLink>
+          ) : null}
         </Card>
       ) : orders.length > 0 ? (
         <div className="space-y-6">
@@ -249,7 +278,15 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
               return (
                 <Link
                   key={order.id}
-                  href={`/account/custom-orders/${encodeURIComponent(order.id)}`}
+                  href={
+                    readCtx.buildOrderHref
+                      ? readCtx.buildOrderHref({
+                          kind: 'custom-detail',
+                          customOrderId: order.id,
+                        })
+                      : `/account/custom-orders/${encodeURIComponent(order.id)}`
+                  }
+                  prefetch={isPreview ? false : undefined}
                   className="min-w-0 break-words rounded-xl border border-[#E5E5E5] bg-white p-5 flex flex-col justify-between gap-5 hover:border-[#0D0D0D] transition-colors group"
                 >
                   <div className="space-y-3">
@@ -353,7 +390,9 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                           : order.status === 'completed' ||
                               order.status === 'cancelled'
                             ? 'View Order Details →'
-                            : 'View Timeline & Pay →'}
+                            : isPreview
+                              ? 'View Timeline & Details →'
+                              : 'View Timeline & Pay →'}
                       </span>
                     </div>
                   </div>

@@ -1,0 +1,1004 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdir } from 'node:fs/promises'
+import http from 'node:http'
+import net from 'node:net'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
+const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
+const WEB_ROOT = path.resolve(ADMIN_ROOT, '../web')
+const SCREENSHOT_DIR = '/tmp/item-445-preview'
+const INTERNAL_SECRET = 'e2e-preview-internal-secret-item445'
+const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item445'
+
+function rand43(): string {
+  return randomBytes(32).toString('base64url')
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.unref()
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      srv.close(err => (err ? reject(err) : resolve(port)))
+    })
+  })
+}
+
+async function waitForHttp(url: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.status > 0) return
+    } catch {
+      // Wait for bind
+    }
+    await new Promise(r => setTimeout(r, 200))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise(resolve => {
+    const chunks: Buffer[] = []
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw) return resolve({})
+      try {
+        resolve(JSON.parse(raw) as Record<string, unknown>)
+      } catch {
+        resolve({})
+      }
+    })
+  })
+}
+
+function createMockMedusa() {
+  const state = {
+    staffMode: 'full' as 'full' | 'customers_only',
+    forcePreviewExpired: false,
+    issuedCodes: [] as string[],
+    activeCodes: new Map<string, { customer_id: string; kinds: string[] }>(),
+    activeSessions: new Map<
+      string,
+      { view_id: string; customer_id: string; kinds: string[]; expires_at: string }
+    >(),
+    searchCalls: [] as Array<{ q: string | null; rawSearch: string }>,
+    exchangeCount: 0,
+    internalPreviewReadCalls: [] as string[],
+  }
+
+  const customers = [
+    {
+      id: 'cus_elena',
+      email: 'elena.vance@atelier-client.com',
+      first_name: 'Elena',
+      last_name: 'Vance',
+      company_name: 'Vance Fine Arts',
+      phone: '+1 (929) 555-0188',
+      has_account: true,
+      created_at: '2026-10-12T14:20:00.000Z',
+      updated_at: '2026-12-20T09:15:00.000Z',
+      order_count: 3,
+      order_refs: ['#20481', 'co_2026_8812', 'co-2026-8812', 'inv-9021'],
+    },
+    {
+      id: 'cus_marcus',
+      email: 'marcus.chen@goldsmith.io',
+      first_name: 'Marcus',
+      last_name: 'Chen',
+      company_name: null,
+      phone: '+1 (305) 555-0142',
+      has_account: true,
+      created_at: '2026-11-05T18:30:00.000Z',
+      updated_at: '2026-12-18T11:00:00.000Z',
+      order_count: 1,
+      order_refs: ['#20512'],
+    },
+    {
+      id: 'cus_guest_zero',
+      email: null,
+      first_name: 'Sophia',
+      last_name: 'Laurent',
+      company_name: 'Laurent Studio',
+      phone: '+1 (212) 555-0199',
+      has_account: false,
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-01T10:00:00.000Z',
+      order_count: 0,
+      order_refs: [],
+    },
+  ]
+
+  const ORDER_CENTER_VERSION = 'a'.repeat(64)
+
+  const orderCenterOrdersByCustomer: Record<string, Array<Record<string, unknown>>> = {
+    cus_elena: [
+      {
+        order_id: 'ord_custom_8812',
+        order_no: 'CO-2026-8812',
+        order_kind: 'custom',
+        source: 'medusa_custom',
+        order_status: 'active',
+        payment_status: 'partial',
+        refund_status: 'none',
+        fulfillment_status: 'design',
+        risk_status: 'clear',
+        currency_code: 'usd',
+        minor_digits: 2,
+        amounts: {
+          total_minor: 350000,
+          captured_minor: 200000,
+          refunded_minor: 0,
+          net_minor: 200000,
+          due_minor: 150000,
+          overpaid_minor: 0,
+        },
+        custom_stage: 2,
+        allowed_actions: ['pay', 'confirm_quote', 'review_artifact'],
+        blocked_actions: {},
+        version: ORDER_CENTER_VERSION,
+        created_at: '2026-12-10T15:00:00.000Z',
+        updated_at: '2026-12-21T16:30:00.000Z',
+      },
+      {
+        order_id: 'ord_std_20481',
+        order_no: '#20481',
+        order_kind: 'standard',
+        source: 'medusa_standard',
+        order_status: 'active',
+        payment_status: 'settled',
+        refund_status: 'none',
+        fulfillment_status: 'shipped',
+        risk_status: 'clear',
+        currency_code: 'usd',
+        minor_digits: 2,
+        amounts: {
+          total_minor: 128000,
+          captured_minor: 128000,
+          refunded_minor: 0,
+          net_minor: 128000,
+          due_minor: 0,
+          overpaid_minor: 0,
+        },
+        custom_stage: null,
+        allowed_actions: [],
+        blocked_actions: {},
+        version: 'b'.repeat(64),
+        created_at: '2026-12-04T11:20:00.000Z',
+        updated_at: '2026-12-07T09:10:00.000Z',
+      },
+      {
+        order_id: 'ord_inv_9021',
+        order_no: 'INV-9021',
+        order_kind: 'invoice',
+        source: 'medusa_invoice',
+        order_status: 'completed',
+        payment_status: 'settled',
+        refund_status: 'none',
+        fulfillment_status: 'delivered',
+        risk_status: 'clear',
+        currency_code: 'usd',
+        minor_digits: 2,
+        amounts: {
+          total_minor: 65000,
+          captured_minor: 65000,
+          refunded_minor: 0,
+          net_minor: 65000,
+          due_minor: 0,
+          overpaid_minor: 0,
+        },
+        custom_stage: null,
+        allowed_actions: [],
+        blocked_actions: {},
+        version: 'c'.repeat(64),
+        created_at: '2026-11-18T14:00:00.000Z',
+        updated_at: '2026-11-26T17:45:00.000Z',
+      },
+    ],
+  }
+
+  const customOrderRecord = {
+    id: 'co_elena_8812',
+    medusa_order_id: 'ord_custom_8812',
+    order_no: 'CO-2026-8812',
+    bundle_group_no: null,
+    title: '18K Yellow Gold VVS Emerald-Cut Pendant (Custom Medallion)',
+    status: 'active',
+    current_stage: 2,
+    stage_started: true,
+    sku: 'CUSTOM-JEWELRY-GENERIC',
+    currency_code: 'usd',
+    product_total_cents: 350000,
+    shipping_fee_cents: 0,
+    paid_total_cents: 200000,
+    refunded_total_cents: 0,
+    version: 4,
+    shipping_carrier: null,
+    tracking_number: null,
+    tracking_url: null,
+    shipped_at: null,
+    completed_at: null,
+  }
+
+  const customOrderDetail = {
+    order: customOrderRecord,
+    stages: [
+      {
+        stage_no: 1,
+        label: 'Concept Sketch',
+        unlock_threshold_cents: 35000,
+        is_already_unlocked: true,
+        is_threshold_met: true,
+        shortfall_cents: 0,
+      },
+      {
+        stage_no: 2,
+        label: '3D CAD Design',
+        unlock_threshold_cents: 105000,
+        is_already_unlocked: true,
+        is_threshold_met: true,
+        shortfall_cents: 0,
+      },
+      {
+        stage_no: 3,
+        label: 'In Production',
+        unlock_threshold_cents: 245000,
+        is_already_unlocked: false,
+        is_threshold_met: false,
+        shortfall_cents: 45000,
+      },
+      {
+        stage_no: 4,
+        label: 'Insured Delivery',
+        unlock_threshold_cents: 350000,
+        is_already_unlocked: false,
+        is_threshold_met: false,
+        shortfall_cents: 150000,
+      },
+    ],
+    remaining_balance_cents: 150000,
+    artifacts: [
+      {
+        id: 'art_cad_01',
+        stage: 2,
+        kind: 'cad_3d_render',
+        title: '3D CAD Preview — Bezel & Bail Geometry',
+        media_urls: [],
+        customer_confirmed_at: null,
+        review_status: 'pending_review',
+        review_channel: null,
+        reviewed_at: null,
+        review_note: null,
+      },
+    ],
+  }
+
+  const orderCenterDetails: Record<string, Record<string, unknown>> = {
+    ord_custom_8812: {
+      ...orderCenterOrdersByCustomer.cus_elena[0],
+      custom: {
+        custom_order_id: 'co_elena_8812',
+        version: 4,
+        quote_revision: 1,
+        pending_quote: {
+          revision: 2,
+          product_minor: 365000,
+          shipping_minor: 0,
+        },
+        product_minor: 350000,
+        shipping_minor: 0,
+        stages: [
+          { stage: 1, threshold_minor: 35000, previous_approved: true },
+          { stage: 2, threshold_minor: 105000, previous_approved: true },
+          { stage: 3, threshold_minor: 245000, previous_approved: false },
+          { stage: 4, threshold_minor: 350000, previous_approved: false },
+        ],
+        artifacts: [
+          {
+            id: 'art_cad_01',
+            stage: 2,
+            kind: 'cad_3d_render',
+            review_status: 'pending_review',
+          },
+        ],
+      },
+      aliases: [],
+      review_reasons: [],
+    },
+    ord_std_20481: {
+      ...orderCenterOrdersByCustomer.cus_elena[1],
+      custom: null,
+      aliases: [],
+      review_reasons: [],
+    },
+    ord_inv_9021: {
+      ...orderCenterOrdersByCustomer.cus_elena[2],
+      custom: null,
+      aliases: [],
+      review_reasons: [],
+    },
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const pathname = url.pathname
+    const method = (req.method || 'GET').toUpperCase()
+    const sendJson = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify(body))
+    }
+
+    // Storefront public endpoints used during SSR layout
+    if (pathname === '/store/legacy') {
+      return sendJson(200, { status: 200, data: {} })
+    }
+    if (pathname === '/store/catalog/categories' || pathname === '/store/product-categories') {
+      return sendJson(200, { product_categories: [], categories: [] })
+    }
+
+    // Staff IAM session & user info
+    if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      const isFull = state.staffMode === 'full'
+      return sendJson(200, {
+        grant: {
+          enabled: true,
+          super_admin: isFull,
+          pages: isFull ? ['orders', 'custom-orders', 'invoices', 'customers'] : ['customers'],
+          create_invoices: isFull,
+          manage_payment_limit: isFull,
+          custom_order_role: isFull ? 'admin' : 'staff',
+        },
+        auth_provider: 'staff_iam',
+        iam_profile: {
+          subject: 'ou_staff_445',
+          display_name: isFull ? '林顾问（运营主管）' : '陈专员（仅客户权限）',
+          email: isFull ? 'ops.lead@365d4u.com' : 'crm.staff@365d4u.com',
+          avatar_url: null,
+        },
+        pages: [{ id: 'customers', label: 'Customers' }],
+      })
+    }
+
+    if (pathname === '/admin/users/me' && method === 'GET') {
+      return sendJson(200, {
+        user: {
+          id: 'usr_staff_445',
+          email: 'ops.lead@365d4u.com',
+          first_name: 'Lin',
+          last_name: 'Ops',
+        },
+      })
+    }
+
+    // Wave 1 GET /admin/customer-tools/search
+    if (pathname === '/admin/customer-tools/search' && method === 'GET') {
+      const q = url.searchParams.get('q')
+      state.searchCalls.push({ q, rawSearch: url.search })
+      const trimmed = (q || '').trim()
+      const isFull = state.staffMode === 'full'
+      const authorizedKinds = isFull ? ['standard', 'custom', 'invoice'] : []
+
+      const isOrderQuery = /^(?:#\d+|INV-\d+|CO[_-][a-z0-9][a-z0-9_-]*)$/i.test(trimmed)
+      if (isOrderQuery && authorizedKinds.length === 0) {
+        return sendJson(403, { code: 'ORDER_ACCESS_DENIED' })
+      }
+
+      const lower = trimmed.toLowerCase()
+      const digitsOnly = /^\+?[\d() -]+$/.test(trimmed) ? trimmed.replace(/\D/g, '') : ''
+
+      const matched = customers.filter(c => {
+        if (!trimmed) return true
+        if (isOrderQuery) {
+          return c.order_refs.some(ref => ref.toLowerCase() === lower)
+        }
+        if (digitsOnly.length >= 7) {
+          const phoneDigits = (c.phone || '').replace(/\D/g, '')
+          if (phoneDigits.endsWith(digitsOnly) || digitsOnly.endsWith(phoneDigits)) {
+            return true
+          }
+        }
+        const hay = [c.email, c.first_name, c.last_name, c.company_name, c.phone]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(lower)
+      })
+
+      return sendJson(200, {
+        customers: matched.map(({ order_refs: _refs, ...row }) => ({
+          ...row,
+          order_count: authorizedKinds.length > 0 ? row.order_count : null,
+        })),
+        count: matched.length,
+        limit: 20,
+        offset: 0,
+        can_preview_orders: authorizedKinds.length > 0,
+        authorized_order_kinds: authorizedKinds,
+      })
+    }
+
+    // Wave 1 POST /admin/customer-tools/preview-codes
+    if (pathname === '/admin/customer-tools/preview-codes' && method === 'POST') {
+      if (state.staffMode !== 'full') {
+        return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+      }
+      const body = await readJsonBody(req)
+      const cid = String(body.customer_id || '')
+      const found = customers.find(c => c.id === cid)
+      if (!found) return sendJson(404, { code: 'CUSTOMER_NOT_FOUND' })
+      const code = rand43()
+      const kinds = ['standard', 'custom', 'invoice']
+      state.issuedCodes.push(code)
+      state.activeCodes.set(code, { customer_id: found.id, kinds })
+      return sendJson(200, {
+        code,
+        expires_in_seconds: 60,
+        customer_summary: {
+          id: found.id,
+          email: found.email,
+          first_name: found.first_name,
+          last_name: found.last_name,
+        },
+        authorized_order_kinds: kinds,
+      })
+    }
+
+    // Wave 1 Internal Preview Exchange & 4 GET endpoints
+    if (pathname.startsWith('/api/internal/storefront-preview/')) {
+      const secret = req.headers['x-d4u-preview-internal-secret']
+      if (secret !== INTERNAL_SECRET) {
+        return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+      }
+
+      if (pathname === '/api/internal/storefront-preview/exchange' && method === 'POST') {
+        state.exchangeCount += 1
+        const body = await readJsonBody(req)
+        const code = typeof body.code === 'string' ? body.code : ''
+        const grant = state.activeCodes.get(code)
+        if (!grant) {
+          return sendJson(401, { code: 'PREVIEW_EXPIRED' })
+        }
+        // Single-use atomic consume
+        state.activeCodes.delete(code)
+        const found = customers.find(c => c.id === grant.customer_id)!
+        const preview_token = rand43()
+        const view_id = rand43()
+        const expires_at = new Date(Date.now() + 300_000).toISOString()
+        state.activeSessions.set(preview_token, {
+          view_id,
+          customer_id: found.id,
+          kinds: grant.kinds,
+          expires_at,
+        })
+        return sendJson(200, {
+          preview_token,
+          view_id,
+          expires_at,
+          customer_summary: {
+            id: found.id,
+            email: found.email,
+            first_name: found.first_name,
+            last_name: found.last_name,
+          },
+          authorized_order_kinds: grant.kinds,
+        })
+      }
+
+      if (method !== 'GET') {
+        return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+      }
+
+      const sessionToken = String(req.headers['x-d4u-preview-session'] || '')
+      const viewId = String(req.headers['x-d4u-preview-view'] || '')
+      const session = state.activeSessions.get(sessionToken)
+      if (!session || session.view_id !== viewId || state.forcePreviewExpired) {
+        return sendJson(401, { code: 'PREVIEW_EXPIRED' })
+      }
+
+      // Assert zero customer cookies or auth forwarded to internal preview routes
+      assert.equal(req.headers['cookie'], undefined)
+      assert.equal(req.headers['authorization'], undefined)
+      state.internalPreviewReadCalls.push(pathname)
+
+      if (pathname === '/api/internal/storefront-preview/order-center/orders') {
+        const list = orderCenterOrdersByCustomer[session.customer_id] || []
+        const kindFilter = url.searchParams.get('order_kind')
+        const qFilter = (url.searchParams.get('q') || '').trim().toLowerCase()
+        const filtered = list.filter(o => {
+          if (kindFilter && o.order_kind !== kindFilter) return false
+          if (qFilter && !String(o.order_no).toLowerCase().includes(qFilter)) return false
+          return true
+        })
+        return sendJson(200, {
+          orders: filtered,
+          count: filtered.length,
+          limit: 20,
+          offset: 0,
+          totals: [
+            {
+              currency_code: 'usd',
+              minor_digits: 2,
+              count: filtered.length,
+              total_minor: 543000,
+              captured_minor: 393000,
+              refunded_minor: 0,
+              net_minor: 393000,
+              due_minor: 150000,
+              overpaid_minor: 0,
+            },
+          ],
+          unpriced_count: 0,
+        })
+      }
+
+      const ocDetailMatch = /^\/api\/internal\/storefront-preview\/order-center\/orders\/([^/]+)$/.exec(
+        pathname
+      )
+      if (ocDetailMatch) {
+        const detail = orderCenterDetails[ocDetailMatch[1]!]
+        if (!detail) return sendJson(404, { code: 'ORDER_NOT_FOUND' })
+        return sendJson(200, { order: detail })
+      }
+
+      if (pathname === '/api/internal/storefront-preview/custom-orders') {
+        const isElena = session.customer_id === 'cus_elena'
+        return sendJson(200, {
+          orders: isElena ? [customOrderRecord] : [],
+          count: isElena ? 1 : 0,
+          limit: 20,
+          offset: 0,
+          pending_approvals_count: isElena ? 1 : 0,
+        })
+      }
+
+      const customDetailMatch = /^\/api\/internal\/storefront-preview\/custom-orders\/([^/]+)$/.exec(
+        pathname
+      )
+      if (customDetailMatch) {
+        if (customDetailMatch[1] === 'co_elena_8812' && session.customer_id === 'cus_elena') {
+          return sendJson(200, customOrderDetail)
+        }
+        return sendJson(404, { code: 'ORDER_NOT_FOUND' })
+      }
+
+      return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+    }
+
+    return sendJson(404, { code: 'NOT_FOUND', path: pathname })
+  })
+
+  return { server, state }
+}
+
+test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, read-only isolation, zero tracking & 3 screenshots', { timeout: 120_000 }, async () => {
+  await mkdir(SCREENSHOT_DIR, { recursive: true })
+
+  const medusaPort = await getFreePort()
+  const webPort = await getFreePort()
+  const adminPort = await getFreePort()
+
+  const medusaOrigin = `http://127.0.0.1:${medusaPort}`
+  const webOrigin = `http://127.0.0.1:${webPort}`
+  const adminOrigin = `http://127.0.0.1:${adminPort}`
+
+  const { server: mockMedusa, state } = createMockMedusa()
+  await new Promise<void>(resolve => mockMedusa.listen(medusaPort, '127.0.0.1', resolve))
+
+  let webProc: ChildProcess | null = null
+  let adminProc: ChildProcess | null = null
+  const browser = await chromium.launch({ headless: true })
+
+  try {
+    const webNextBin = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
+    webProc = spawn(process.execPath, [webNextBin, 'start', '-H', '127.0.0.1', '-p', String(webPort)], {
+      cwd: WEB_ROOT,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        MEDUSA_BACKEND_URL: medusaOrigin,
+        MEDUSA_PUBLISHABLE_KEY: 'pk_e2e_item445',
+        STOREFRONT_PREVIEW_INTERNAL_SECRET: INTERNAL_SECRET,
+        ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+        STOREFRONT_PREVIEW_ALLOWED_PARENT_ORIGINS: adminOrigin,
+        NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-TEST445999',
+        NEXT_PUBLIC_CLARITY_PROJECT_ID: 'clarity445ab',
+        NEXT_PUBLIC_META_PIXEL_ID: '123456789012345',
+      },
+      stdio: 'pipe',
+    })
+
+    const adminNextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
+    adminProc = spawn(
+      process.execPath,
+      [adminNextBin, 'start', '-H', '127.0.0.1', '-p', String(adminPort)],
+      {
+        cwd: ADMIN_ROOT,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NEXT_PUBLIC_BASE_PATH: '/app',
+          MEDUSA_BACKEND_URL: medusaOrigin,
+          STAFF_CONSOLE_BFF_SECRET: STAFF_BFF_SECRET,
+          STAFF_CONSOLE_ORIGIN: adminOrigin,
+          STOREFRONT_URL: webOrigin,
+          NEXT_PUBLIC_STOREFRONT_URL: webOrigin,
+        },
+        stdio: 'pipe',
+      }
+    )
+
+    await Promise.all([
+      waitForHttp(`${webOrigin}/account/preview-orders`),
+      waitForHttp(`${adminOrigin}/app/login`),
+    ])
+
+    // Verify preview route response headers directly (no SMS seed cookie, no-store, no-referrer, noindex, frame-ancestors)
+    const entryHeadRes = await fetch(`${webOrigin}/account/preview-orders`, { method: 'GET' })
+    assert.equal(entryHeadRes.status, 200)
+    assert.equal(entryHeadRes.headers.get('cache-control'), 'private, no-store')
+    assert.equal(entryHeadRes.headers.get('referrer-policy'), 'no-referrer')
+    assert.equal(entryHeadRes.headers.get('x-robots-tag'), 'noindex, nofollow')
+    assert.ok(
+      (entryHeadRes.headers.get('content-security-policy') || '').includes(
+        `frame-ancestors https://madmin.365d4u.com ${adminOrigin}`
+      )
+    )
+    assert.equal(
+      (entryHeadRes.headers.get('set-cookie') || '').includes('_d4u_sms_seed'),
+      false,
+      'Preview route must NEVER issue _d4u_sms_seed'
+    )
+
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 2,
+    })
+
+    // Seed BOTH:
+    // 1. Staff IAM cookie on Admin Console (/app)
+    // 2. Real logged-in Customer A's 3 auth cookies on Storefront (/account) to prove 100% cookie isolation!
+    const customerACookiesBefore = {
+      d4u_cust_at: 'custA_access_jwt_unchanged_999',
+      d4u_cust_rt: 'custA_refresh_token_unchanged_888',
+      d4u_cust_did: 'custA_device_id_unchanged_777777',
+    }
+    await context.addCookies([
+      {
+        name: 'd4u_console_iam_sid',
+        value: 'sid_e2e_staff_445',
+        domain: '127.0.0.1',
+        path: '/app',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+      {
+        name: 'd4u_cust_at',
+        value: customerACookiesBefore.d4u_cust_at,
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+      {
+        name: 'd4u_cust_rt',
+        value: customerACookiesBefore.d4u_cust_rt,
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+      {
+        name: 'd4u_cust_did',
+        value: customerACookiesBefore.d4u_cust_did,
+        domain: '127.0.0.1',
+        path: '/account',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ])
+
+    const consoleErrors: string[] = []
+    const pageErrors: string[] = []
+    const previewTrafficUrls: string[] = []
+    let trackPreviewTraffic = false
+    let allowExpectedHttpErrors = false
+
+    const page = await context.newPage()
+    page.on('console', msg => {
+      if (msg.type() === 'error') {
+        const text = msg.text()
+        if (
+          allowExpectedHttpErrors &&
+          /Failed to load resource: the server responded with a status of (?:401|403)/.test(text)
+        ) {
+          return
+        }
+        consoleErrors.push(text)
+      }
+    })
+    page.on('pageerror', err => pageErrors.push(err.message))
+    page.on('request', req => {
+      if (trackPreviewTraffic) {
+        previewTrafficUrls.push(req.url())
+      }
+    })
+
+    // 1. Navigate to Admin /app/customers and verify upgraded table & screenshot #1
+    await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
+    await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
+    await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
+
+    assert.equal(
+      await page.locator('[data-testid="customers-search-input"]').getAttribute('placeholder'),
+      '搜索邮箱、姓名、电话、#订单号或 CO 单号'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="customer-order-count-cus_elena"]').innerText()).trim(),
+      '3'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="customer-order-count-cus_guest_zero"]').innerText()).trim(),
+      '0'
+    )
+
+    // Capture Screenshot #1: Admin Customers search bar, 可见订单数, and 前台订单视角 beside 360° 档案
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '01-admin-customers-search-and-action.png'),
+      fullPage: false,
+    })
+
+    // Test upgraded searches: #20481 (URL-encoded %23), CO_2026_8812, formatted phone, clear button
+    await page.fill('[data-testid="customers-search-input"]', '#20481')
+    await page.press('[data-testid="customers-search-input"]', 'Enter')
+    await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid^="customer-row-"]').length === 1
+    )
+    assert.ok(
+      state.searchCalls.some(c => c.rawSearch.includes('%2320481')),
+      'Expected #20481 to be encoded as %2320481 via URLSearchParams'
+    )
+
+    await page.fill('[data-testid="customers-search-input"]', 'CO_2026_8812')
+    await page.press('[data-testid="customers-search-input"]', 'Enter')
+    await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
+
+    await page.fill('[data-testid="customers-search-input"]', '+1 (929) 555-0188')
+    await page.press('[data-testid="customers-search-input"]', 'Enter')
+    await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
+
+    await page.click('[data-testid="customers-search-clear"]')
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid^="customer-row-"]').length === 3
+    )
+
+    // 2. Open Storefront Orders Preview Modal for Customer B (Elena) while monitoring ALL network requests
+    trackPreviewTraffic = true
+    await page.click('[data-testid="open-storefront-preview-cus_elena"]')
+
+    // Confirm 360° drawer did NOT open (stopPropagation worked!)
+    assert.equal(await page.locator('[data-testid="customer-360-sheet"]').count(), 0)
+
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
+    await page.waitForSelector('[data-testid="storefront-preview-frame"]')
+
+    // Ensure code is NOT in iframe src
+    const iframeSrc = await page.locator('[data-testid="storefront-preview-frame"]').getAttribute('src')
+    assert.equal(iframeSrc, `${webOrigin}/account/preview-orders`)
+    assert.equal(
+      await page.locator('[data-testid="storefront-preview-frame"]').getAttribute('sandbox'),
+      'allow-scripts allow-same-origin'
+    )
+
+    // Wait for iframe handshake -> exchange -> real UnifiedOrdersContent inside iframe!
+    const frame = page.frameLocator('[data-testid="storefront-preview-frame"]')
+    await frame.locator('[data-testid="preview-top-bar"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="order-card-#20481"]').waitFor()
+    await frame.locator('[data-testid="order-card-INV-9021"]').waitFor()
+
+    // Confirm real balance due ($1,500.00) renders accurately (NOT "Under review")!
+    const customCardDue = await frame
+      .locator('[data-testid="order-card-CO-2026-8812"] [data-testid="order-amount-due"]')
+      .innerText()
+    assert.equal(customCardDue.trim(), '$1,500.00')
+
+    // Confirm zero storefront chrome / site header / footer inside preview iframe
+    assert.equal(await frame.locator('footer').count(), 0)
+    const previewFrameUrl = page
+      .frames()
+      .find(f => f.url().includes('/account/preview-orders/'))
+      ?.url()
+    assert.ok(previewFrameUrl, 'Expected preview iframe to navigate to /account/preview-orders/<view_id>')
+    const viewIdMatch = /\/account\/preview-orders\/([A-Za-z0-9_-]{43})/.exec(previewFrameUrl!)
+    assert.ok(viewIdMatch, `Expected 43-char view_id in ${previewFrameUrl}`)
+    const viewId = viewIdMatch![1]!
+
+    // Verify 1280px desktop mode width and capture Screenshot #3
+    const desktopWidth = await page
+      .locator('[data-testid="preview-viewport-frame"]')
+      .evaluate(el => Math.round(el.getBoundingClientRect().width))
+    assert.equal(desktopWidth, 1280)
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '03-admin-preview-modal-desktop-1280.png'),
+      fullPage: false,
+    })
+
+    // Switch to Mobile (393px) WITHOUT reloading iframe (exchangeCount must stay 1!)
+    const exchangesBeforeToggle = state.exchangeCount
+    await page.click('[data-testid="preview-viewport-mobile"]')
+    await page.waitForTimeout(260)
+    const mobileWidth = await page
+      .locator('[data-testid="preview-viewport-frame"]')
+      .evaluate(el => Math.round(el.getBoundingClientRect().width))
+    assert.equal(mobileWidth, 393)
+    assert.equal(
+      state.exchangeCount,
+      exchangesBeforeToggle,
+      'Switching 1280px <-> 393px must NOT reload the iframe or re-exchange code'
+    )
+
+    // Capture Screenshot #2: Mobile (393px) mode
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '02-admin-preview-modal-mobile-393.png'),
+      fullPage: false,
+    })
+
+    // Switch back to Desktop and navigate inside preview to Custom Orders & Custom Order Detail
+    await page.click('[data-testid="preview-viewport-desktop"]')
+    await frame.locator('[data-testid="preview-tab-custom-orders"]').click()
+    await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
+    await frame.locator('text=Action requested:').waitFor()
+
+    await frame.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').click()
+    await frame.locator('[data-testid="quote-confirmation-card"]').waitFor({ timeout: 10_000 })
+    await frame.locator('[data-testid="preview-quote-readonly-notice"]').waitFor()
+    await frame.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor()
+    await frame.locator('[data-testid="preview-payment-readonly-card"]').waitFor()
+    assert.equal(
+      (await frame.locator('[data-testid="preview-payable-balance"]').innerText()).trim(),
+      '$1,500.00'
+    )
+    assert.equal(await frame.locator('[data-testid="confirm-quote-btn"]').isDisabled(), true)
+
+    // Prove non-GET and non-allowlisted endpoints under /account/preview-orders/<view>/api/... return 403
+    allowExpectedHttpErrors = true
+    const forbiddenChecks = await page
+      .frames()
+      .find(f => f.url().includes(`/account/preview-orders/${viewId}`))!
+      .evaluate(async (vId: string) => {
+        const postOrders = await fetch(`/account/preview-orders/${vId}/api/order-center/orders`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
+        const postActions = await fetch(
+          `/account/preview-orders/${vId}/api/order-center/orders/ord_custom_8812/actions`,
+          { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
+        )
+        const getAuthSession = await fetch(`/account/preview-orders/${vId}/api/auth/session`)
+        const headOrders = await fetch(`/account/preview-orders/${vId}/api/order-center/orders`, {
+          method: 'HEAD',
+        })
+        return {
+          postOrders: postOrders.status,
+          postActions: postActions.status,
+          getAuthSession: getAuthSession.status,
+          headOrders: headOrders.status,
+        }
+      }, viewId)
+    assert.deepEqual(forbiddenChecks, {
+      postOrders: 403,
+      postActions: 403,
+      getAuthSession: 403,
+      headOrders: 403,
+    })
+    allowExpectedHttpErrors = false
+
+    // Test "Open in New Tab": issues a fresh independent code and completes handshake cleanly
+    const issuedBeforeNewTab = state.issuedCodes.length
+    const [newTab] = await Promise.all([
+      context.waitForEvent('page'),
+      page.click('[data-testid="preview-open-new-tab"]'),
+    ])
+    await newTab.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
+    assert.equal(state.issuedCodes.length, issuedBeforeNewTab + 1, 'New tab must issue a fresh code')
+    assert.notEqual(
+      state.issuedCodes[state.issuedCodes.length - 1],
+      state.issuedCodes[state.issuedCodes.length - 2],
+      'New tab must NEVER reuse the modal code'
+    )
+    const openerCleared = await newTab.evaluate(() => window.opener === null)
+    assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
+    await newTab.close()
+
+    // Test Expired Session Handling: force 401 -> iframe clears content & Admin modal shows clean retry state
+    allowExpectedHttpErrors = true
+    state.forcePreviewExpired = true
+    await frame.locator('[data-testid="preview-tab-all-orders"]').click()
+    await page.waitForSelector('[data-testid="preview-expired-state"]', { timeout: 10_000 })
+    assert.ok(
+      (await page.locator('[data-testid="preview-expired-state"]').innerText()).includes(
+        '预览已超时，请重新打开'
+      )
+    )
+    state.forcePreviewExpired = false
+    allowExpectedHttpErrors = false
+
+    // Close modal cleanly
+    await page.click('[data-testid="preview-close-btn"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
+      state: 'detached',
+    })
+    trackPreviewTraffic = false
+
+    // 3. ZERO TRACKING & COOKIE ISOLATION PROOF
+    const forbiddenRequestMatches = previewTrafficUrls.filter(u =>
+      /googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/payment-requests|\/api\/tracking/i.test(
+        u
+      )
+    )
+    assert.deepEqual(
+      forbiddenRequestMatches,
+      [],
+      `Preview triggered forbidden tracking/chat/auth/cart requests: ${forbiddenRequestMatches.join(', ')}`
+    )
+
+    const allCookiesAfter = await context.cookies()
+    const findWebCookie = (name: string) =>
+      allCookiesAfter.find(c => c.name === name && c.domain === '127.0.0.1')
+
+    // Customer A's 3 cookies MUST be 100% untouched!
+    assert.equal(findWebCookie('d4u_cust_at')?.value, customerACookiesBefore.d4u_cust_at)
+    assert.equal(findWebCookie('d4u_cust_rt')?.value, customerACookiesBefore.d4u_cust_rt)
+    assert.equal(findWebCookie('d4u_cust_did')?.value, customerACookiesBefore.d4u_cust_did)
+    // Preview cookie MUST be HttpOnly, SameSite=Strict, Path=/account/preview-orders/<viewId>
+    const previewCookie = allCookiesAfter.find(
+      c => c.name === 'd4u_orders_preview' && c.path === `/account/preview-orders/${viewId}`
+    )
+    assert.ok(previewCookie, 'Expected isolated HttpOnly preview cookie scoped to view_id')
+    assert.equal(previewCookie!.httpOnly, true)
+    assert.equal(previewCookie!.sameSite, 'Strict')
+    assert.equal(findWebCookie('_d4u_sms_seed'), undefined, 'Preview must NEVER set _d4u_sms_seed')
+
+    // 4. Test Staff WITHOUT Order Permissions: no button, muted —, 403 order-search notice
+    state.staffMode = 'customers_only'
+    await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
+    await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
+    assert.equal(await page.locator('[data-testid="open-storefront-preview-cus_elena"]').count(), 0)
+    assert.equal(
+      (await page.locator('[data-testid="customer-order-count-cus_elena"]').innerText()).trim(),
+      '—'
+    )
+    allowExpectedHttpErrors = true
+    await page.fill('[data-testid="customers-search-input"]', '#20481')
+    await page.press('[data-testid="customers-search-input"]', 'Enter')
+    await page.waitForSelector('[data-testid="customers-order-search-no-permission"]')
+    allowExpectedHttpErrors = false
+
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)
+
+    await context.close()
+  } finally {
+    await browser.close()
+    for (const proc of [webProc, adminProc]) {
+      if (proc && !proc.killed) {
+        proc.kill('SIGTERM')
+      }
+    }
+    await new Promise<void>(resolve => mockMedusa.close(() => resolve()))
+  }
+})

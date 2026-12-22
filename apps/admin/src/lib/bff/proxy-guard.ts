@@ -18,6 +18,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'shipping-fee-bills',
   'payment-reconciliation',
   'customers',
+  'customer-tools',
   'products',
   'product-categories',
   'product-options',
@@ -133,6 +134,18 @@ export function validateAdminProxySegments(
       status: 403,
       code: 'PROXY_PREFIX_FORBIDDEN',
       message: 'Only exact POST r2-video-upload is allowlisted.',
+    }
+  }
+
+  if (prefix === 'customer-tools') {
+    const action = normalized[1]
+    if (normalized.length !== 2 || (action !== 'search' && action !== 'preview-codes')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only GET customer-tools/search and POST customer-tools/preview-codes are allowlisted.',
+      }
     }
   }
 

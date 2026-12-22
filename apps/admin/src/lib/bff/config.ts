@@ -106,7 +106,12 @@ export function getPublicMedusaAdminUrl(): string | null {
 }
 
 export function getPublicStorefrontUrl(): string | null {
-  const raw = (process.env.NEXT_PUBLIC_STOREFRONT_URL || '').trim()
+  const runtimeKey = ['NEXT_PUBLIC', 'STOREFRONT_URL'].join('_')
+  const runtimeRaw =
+    typeof process !== 'undefined' && process.env
+      ? process.env['STOREFRONT_URL'] || process.env[runtimeKey]
+      : undefined
+  const raw = (runtimeRaw || process.env.NEXT_PUBLIC_STOREFRONT_URL || '').trim()
   return raw ? raw.replace(/\/+$/, '') : null
 }
 

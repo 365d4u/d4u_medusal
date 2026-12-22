@@ -24,6 +24,7 @@ import {
 } from '@/lib/order-center-api'
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
+import { useOrderReadContext } from './OrderReadContext'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
@@ -108,6 +109,27 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
   const heading = fixedKind === 'invoice' ? 'Invoices' : 'Cart Orders'
   const router = useRouter()
   const searchParams = useSearchParams()
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
+  const authorizedOrderKinds = readCtx.authorizedOrderKinds
+  const canOpenCustomDetail =
+    !isPreview ||
+    !authorizedOrderKinds ||
+    authorizedOrderKinds.includes('custom')
+  const visibleKindTabs =
+    isPreview && authorizedOrderKinds && authorizedOrderKinds.length > 0
+      ? KIND_TABS.filter(
+          (tab) => tab.key === 'all' || authorizedOrderKinds.includes(tab.key)
+        )
+      : KIND_TABS
+  const customDetailHref = (customOrderId: string) =>
+    readCtx.buildOrderHref
+      ? readCtx.buildOrderHref({ kind: 'custom-detail', customOrderId })
+      : `/account/custom-orders/${encodeURIComponent(customOrderId)}`
+  const customListHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'custom-list' })
+    : '/account/custom-orders'
   const initialQuery = fixedKind ? '' : searchParams?.get('q')?.trim() || ''
 
   const { customer, redirectToLogin } = ctx
@@ -141,7 +163,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
         fulfillment_status: params.fulfillmentStatus || undefined,
         limit: PAGE_SIZE,
         offset,
-      })
+      }, previewFetchImpl)
       let page = await fetchPage(current.offset)
       if (!isCurrent()) return
       if (page.count > 0 && !page.orders.length && page.offset >= page.count && page.limit > 0) {
@@ -157,13 +179,19 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
       setResult({ query: current, pageData: page, error: null })
     } catch (err) {
       if (!isCurrent()) return
-      if (err instanceof StoreApiError && err.status === 401) {
+      if (err instanceof StoreApiError && (err.status === 401 || (isPreview && err.status === 403))) {
+        if (isPreview) {
+          setPanel(null)
+          setResult({ query: current, pageData: null, error: null })
+          readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+          return
+        }
         redirectToLogin('expired')
         return
       }
       setResult({ query: current, pageData: null, error: describeAccountError(err) })
     }
-  }, [customer.id, fixedKind, redirectToLogin])
+  }, [customer.id, fixedKind, isPreview, previewFetchImpl, readCtx, redirectToLogin])
 
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
@@ -183,19 +211,28 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
       activeCustomerIdRef.current === customer.id
     setPanel({ id, navigating })
     try {
-      const { order } = await fetchOrderCenterOrderDetail(id)
+      const { order } = await fetchOrderCenterOrderDetail(id, previewFetchImpl)
       if (!isCurrent()) return
       if (order.order_id !== id) {
         setPanel({ id, error: 'Order details are temporarily unavailable. Please try again.' })
         return
       }
       setPanel({ id, detail: order })
-      if (navigating && order.custom?.custom_order_id) {
-        router.push(`/account/custom-orders/${encodeURIComponent(order.custom.custom_order_id)}`)
+      if (navigating && order.custom?.custom_order_id && canOpenCustomDetail) {
+        if (isPreview && readCtx.navigateToCustomOrder) {
+          readCtx.navigateToCustomOrder(order.custom.custom_order_id)
+        } else {
+          router.push(customDetailHref(order.custom.custom_order_id))
+        }
       }
     } catch (err) {
       if (!isCurrent()) return
-      if (err instanceof StoreApiError && err.status === 401) {
+      if (err instanceof StoreApiError && (err.status === 401 || (isPreview && err.status === 403))) {
+        if (isPreview) {
+          setPanel(null)
+          readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+          return
+        }
         redirectToLogin('expired')
         return
       }
@@ -337,7 +374,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
             aria-label="Filter orders by type"
             className="flex flex-wrap items-center gap-2"
           >
-            {KIND_TABS.map((tab) => {
+            {visibleKindTabs.map((tab) => {
               const active = kindFilter === tab.key
               return (
                 <button
@@ -467,6 +504,17 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
               <Button variant="primary" size="sm" onClick={handleResetFilters}>
                 Show All Orders
               </Button>
+            ) : isPreview ? (
+              canOpenCustomDetail ? (
+                <ButtonLink
+                  href={customListHref}
+                  prefetch={false}
+                  variant="primary"
+                  size="sm"
+                >
+                  View Custom Orders
+                </ButtonLink>
+              ) : null
             ) : (
               <>
                 <ButtonLink
@@ -636,10 +684,11 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                       {isExpanded ? 'Hide Details' : 'View Details'}
                     </button>
 
-                    {isCustom ? (
+                    {isCustom && canOpenCustomDetail ? (
                       detail?.custom?.custom_order_id ? (
                         <ButtonLink
-                          href={`/account/custom-orders/${encodeURIComponent(detail.custom.custom_order_id)}`}
+                          href={customDetailHref(detail.custom.custom_order_id)}
+                          prefetch={isPreview ? false : undefined}
                           variant="primary"
                           size="sm"
                         >
@@ -761,13 +810,16 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                                   </strong>
                                 </p>
                               </div>
-                              <ButtonLink
-                                href={`/account/custom-orders/${encodeURIComponent(detail.custom.custom_order_id)}`}
-                                variant="primary"
-                                size="sm"
-                              >
-                                Open 4-Stage Studio Progress →
-                              </ButtonLink>
+                              {canOpenCustomDetail ? (
+                                <ButtonLink
+                                  href={customDetailHref(detail.custom.custom_order_id)}
+                                  prefetch={isPreview ? false : undefined}
+                                  variant="primary"
+                                  size="sm"
+                                >
+                                  Open 4-Stage Studio Progress →
+                                </ButtonLink>
+                              ) : null}
                             </div>
 
                             {detail.custom.pending_quote ? (
@@ -783,13 +835,16 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                                     )}
                                   </strong>
                                 </span>
-                                <ButtonLink
-                                  href={`/account/custom-orders/${encodeURIComponent(detail.custom.custom_order_id)}`}
-                                  variant="secondary"
-                                  size="sm"
-                                >
-                                  Review Quote →
-                                </ButtonLink>
+                                {canOpenCustomDetail ? (
+                                  <ButtonLink
+                                    href={customDetailHref(detail.custom.custom_order_id)}
+                                    prefetch={isPreview ? false : undefined}
+                                    variant="secondary"
+                                    size="sm"
+                                  >
+                                    {isPreview ? 'View Quote Details →' : 'Review Quote →'}
+                                  </ButtonLink>
+                                ) : null}
                               </div>
                             ) : null}
                           </div>

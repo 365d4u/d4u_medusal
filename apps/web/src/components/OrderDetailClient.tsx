@@ -63,6 +63,7 @@ import {
   AccountShell,
   type AccountShellContext,
 } from '@/components/account/AccountShell'
+import { useOrderReadContext } from '@/components/account/OrderReadContext'
 import { Alert } from '@/components/ui/Alert'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { Button, ButtonLink, buttonClassName } from '@/components/ui/Button'
@@ -182,7 +183,7 @@ async function copyTrackingText(value: string): Promise<boolean> {
   }
 }
 
-function OrderDetailContent({
+export function OrderDetailContent({
   orderId,
   ctx,
 }: {
@@ -190,6 +191,12 @@ function OrderDetailContent({
   ctx: AccountShellContext
 }) {
   const { customer, redirectToLogin, refreshSession } = ctx
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
+  const backToCustomOrdersHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'custom-list' })
+    : '/account/custom-orders'
   const [snapshot, setSnapshot] = useState<CustomOrderSnapshot | null>(null)
   const detail = snapshot?.detail
   const orderCenterDetail =
@@ -304,14 +311,17 @@ function OrderDetailContent({
 
       try {
         for (let attempt = 0; attempt <= MAX_VERSION_RETRIES; attempt++) {
-          const res = await fetchBffCustomOrderDetail(orderId)
+          const res = await fetchBffCustomOrderDetail(orderId, previewFetchImpl)
           if (!isCurrent()) return
           if (res.order.id !== orderId) {
             setSnapshot(null)
             setLoadError(ORDER_UNAVAILABLE)
             return
           }
-          const resolution = await resolveCustomOrderCenterDetail(res.order)
+          const resolution = await resolveCustomOrderCenterDetail(
+            res.order,
+            previewFetchImpl
+          )
           if (!isCurrent()) return
           if (
             resolution.kind === 'unavailable' ||
@@ -363,7 +373,14 @@ function OrderDetailContent({
       } catch (err) {
         if (!isCurrent()) return
         setSnapshot(null)
-        if (err instanceof StoreApiError && err.status === 401) {
+        if (
+          err instanceof StoreApiError &&
+          (err.status === 401 || (isPreview && err.status === 403))
+        ) {
+          if (isPreview) {
+            readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+            return
+          }
           redirectToLogin('expired')
           return
         }
@@ -372,7 +389,7 @@ function OrderDetailContent({
         if (isCurrent()) setLoading(false)
       }
     },
-    [orderId, redirectToLogin]
+    [isPreview, orderId, previewFetchImpl, readCtx, redirectToLogin]
   )
 
   useEffect(() => {
@@ -455,6 +472,7 @@ function OrderDetailContent({
   const actionsBusy = loading || submitting || confirmingQuote || Boolean(reviewingArtifactId)
 
   const handleConfirmQuote = async () => {
+    if (isPreview) return
     const pendingQuote = orderCenterDetail?.custom?.pending_quote
     if (
       !orderCenterDetail ||
@@ -556,6 +574,7 @@ function OrderDetailContent({
     artifactId: string,
     decision: ArtifactReviewDecision
   ) => {
+    if (isPreview) return
     if (!detail || actionsBusy || writeInFlight.current) return
     const currentOrderId = detail.order.id
     const targetRouteOrderId = orderId
@@ -699,6 +718,7 @@ function OrderDetailContent({
   }
 
   const handlePayNow = async () => {
+    if (isPreview) return
     if (!detail || actionsBusy || writeInFlight.current || !canPay) return
     const currentDetail = detail
     const currentOrderId = currentDetail.order.id
@@ -979,7 +999,11 @@ function OrderDetailContent({
             <Button variant="secondary" onClick={() => void loadDetail()}>
               Retry
             </Button>
-            <ButtonLink href="/account/custom-orders" variant="primary">
+            <ButtonLink
+              href={backToCustomOrdersHref}
+              prefetch={isPreview ? false : undefined}
+              variant="primary"
+            >
               Back to My Orders
             </ButtonLink>
           </div>
@@ -988,7 +1012,8 @@ function OrderDetailContent({
         <div className="space-y-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Link
-              href="/account/custom-orders"
+              href={backToCustomOrdersHref}
+              prefetch={isPreview ? false : undefined}
               className="text-xs font-medium text-[#595959] hover:text-[#0B0B0B]"
             >
               ← Back to My Custom Orders
@@ -1210,6 +1235,25 @@ function OrderDetailContent({
 
               {pendingQuote ? (
                 canConfirmQuote ? (
+                  isPreview ? (
+                    <div
+                      data-testid="preview-quote-readonly-notice"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5E2DC] bg-white px-4 py-3"
+                    >
+                      <p className="text-xs text-[#595959]">
+                        Read-only preview · Customer quote confirmation is disabled.
+                      </p>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled
+                        data-testid="confirm-quote-btn"
+                        className="shrink-0"
+                      >
+                        Confirm Updated Quote
+                      </Button>
+                    </div>
+                  ) : (
                   <div className="space-y-3 pt-1">
                     <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                       <input
@@ -1238,6 +1282,7 @@ function OrderDetailContent({
                       </Button>
                     </div>
                   </div>
+                  )
                 ) : (
                   <p className="text-xs text-[#595959]">
                     This quote update is currently being reviewed by our studio before confirmation.
@@ -1273,7 +1318,7 @@ function OrderDetailContent({
                     </Badge>
                   </div>
                 </div>
-                {safeTrackingUrl ? (
+                {safeTrackingUrl && !isPreview ? (
                   <a
                     href={safeTrackingUrl}
                     target="_blank"
@@ -1477,32 +1522,43 @@ function OrderDetailContent({
                                               className="w-full max-h-56 bg-black"
                                             />
                                           ) : isImageMediaUrl(safeUrl) ? (
-                                            <a
-                                              href={safeUrl}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="block"
-                                            >
-                                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                                            isPreview ? (
+                                              /* eslint-disable-next-line @next/next/no-img-element */
                                               <img
                                                 src={safeUrl}
                                                 alt={`${artifact.title} preview ${idx + 1}`}
-                                                className="w-full h-44 object-cover hover:opacity-95 transition-opacity"
+                                                className="w-full h-44 object-cover"
                                               />
-                                            </a>
+                                            ) : (
+                                              <a
+                                                href={safeUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="block"
+                                              >
+                                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                <img
+                                                  src={safeUrl}
+                                                  alt={`${artifact.title} preview ${idx + 1}`}
+                                                  className="w-full h-44 object-cover hover:opacity-95 transition-opacity"
+                                                />
+                                              </a>
+                                            )
                                           ) : null}
                                           <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                                             <span className="text-[#737373] whitespace-nowrap shrink-0 tabular-nums">
                                               Preview {idx + 1}
                                             </span>
-                                            <a
-                                              href={safeUrl}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="font-semibold text-[#0B0B0B] hover:underline whitespace-nowrap shrink-0"
-                                            >
-                                              Full View ↗
-                                            </a>
+                                            {!isPreview ? (
+                                              <a
+                                                href={safeUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="font-semibold text-[#0B0B0B] hover:underline whitespace-nowrap shrink-0"
+                                              >
+                                                Full View ↗
+                                              </a>
+                                            ) : null}
                                           </div>
                                         </div>
                                       ))}
@@ -1551,6 +1607,24 @@ function OrderDetailContent({
 
                                     {/* Customer Self-Review Actions (respects server allowed_actions) */}
                                     {canSelfReview ? (
+                                      isPreview ? (
+                                        <div
+                                          data-testid={`preview-artifact-readonly-${artifact.id}`}
+                                          className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-2.5"
+                                        >
+                                          <p className="text-xs text-[#595959]">
+                                            Read-only preview · Design approval and revision actions are disabled.
+                                          </p>
+                                          <div className="flex flex-wrap items-center gap-2.5">
+                                            <Button variant="primary" size="sm" disabled>
+                                              Approve Design
+                                            </Button>
+                                            <Button variant="secondary" size="sm" disabled>
+                                              Request Revision
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      ) : (
                                       <div className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-3">
                                         {isRevisionExpanded ? (
                                           <div className="space-y-3">
@@ -1686,6 +1760,7 @@ function OrderDetailContent({
                                         </div>
                                       )}
                                     </div>
+                                    )
                                   ) : null}
                                 </div>
                               )
@@ -1760,7 +1835,56 @@ function OrderDetailContent({
 
             {/* Right Column: Flexible Payment Top-Up Panel */}
             <aside className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
-              {canPay ? (
+              {canPay && isPreview ? (
+                <Card
+                  padding="md"
+                  data-testid="preview-payment-readonly-card"
+                  className="space-y-4 border-[#E5E2DC] bg-[#F7F6F3]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge variant="dark">Read-Only Preview</Badge>
+                    <span className="text-[11px] font-medium text-[#595959]">
+                      Payments Disabled
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold tracking-[0.14em] uppercase text-[#595959]">
+                      Remaining Balance Due
+                    </p>
+                    <p
+                      data-testid="preview-payable-balance"
+                      className="text-2xl font-bold text-[#0B0B0B] tabular-nums"
+                    >
+                      <MoneyText
+                        cents={remainingCents}
+                        currencyCode={order.currency_code}
+                      />
+                    </p>
+                  </div>
+                  {nextUnmetStage && nextUnmetStage.shortfall_cents < remainingCents ? (
+                    <div className="rounded-xl border border-[#E5E2DC] bg-white p-3.5 text-xs space-y-1">
+                      <p className="font-semibold text-[#0B0B0B]">
+                        Next Milestone (Stage {nextUnmetStage.stage_no})
+                      </p>
+                      <p className="text-[#595959] tabular-nums">
+                        Milestone amount due:{' '}
+                        <strong className="text-[#0B0B0B]">
+                          <MoneyText
+                            cents={nextUnmetStage.shortfall_cents}
+                            currencyCode={order.currency_code}
+                          />
+                        </strong>
+                      </p>
+                    </div>
+                  ) : null}
+                  <p className="text-xs text-[#595959] leading-relaxed">
+                    This customer currently has an open balance due. Online payment actions are disabled in staff preview mode.
+                  </p>
+                  <Button variant="primary" size="md" fullWidth disabled>
+                    Payment Actions Disabled in Preview
+                  </Button>
+                </Card>
+              ) : canPay ? (
                 <Card padding="md" className="space-y-6">
                   <div>
                     <p className="text-[11px] font-semibold tracking-[0.14em] uppercase text-[#595959]">

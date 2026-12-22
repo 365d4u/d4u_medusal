@@ -26,6 +26,7 @@ import {
   type WebTrackingAdapter,
   type WebTrackingAdapterName,
 } from './types.ts'
+import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
 const SAFE_EVENT_ID_PATTERN = /^[\w.:-]{6,200}$/
 const DEFAULT_DEDUP_WINDOW_MS = 2_000
@@ -215,6 +216,19 @@ export function track(
   options: TrackDispatchOptions = {}
 ): DispatchedWebEvent | null {
   try {
+    const propPagePath =
+      typeof input?.properties?.page_path === 'string'
+        ? input.properties.page_path
+        : typeof input?.properties?.pathname === 'string'
+          ? input.properties.pathname
+          : null
+    if (
+      (typeof window !== 'undefined' &&
+        isStorefrontPreviewPath(window.location?.pathname)) ||
+      isStorefrontPreviewPath(propPagePath)
+    ) {
+      return null
+    }
     const rawName = input?.event_name
     const ga4Only = GA4_ONLY_EVENTS.some(name => name === rawName)
     if (

@@ -4,12 +4,28 @@ import type {
   CardPaymentSubmittedContact,
   PaymentBillAddress,
 } from '@d4u/contracts'
+import type {
+  CustomerSearchItem,
+  CustomerSearchQuery,
+  CustomerSearchResponse,
+  PreviewCustomerSummary,
+  StorefrontPreviewCodeRequest,
+  StorefrontPreviewCodeResponse,
+} from '@d4u/contracts/customer-tools'
+import type { OrderKind } from '@d4u/contracts/order-center'
 
 export type {
   CardPaymentAddress,
   CardPaymentChannel,
   CardPaymentSubmittedContact,
+  CustomerSearchItem,
+  CustomerSearchQuery,
+  CustomerSearchResponse,
+  OrderKind,
   PaymentBillAddress,
+  PreviewCustomerSummary,
+  StorefrontPreviewCodeRequest,
+  StorefrontPreviewCodeResponse,
 }
 
 export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
