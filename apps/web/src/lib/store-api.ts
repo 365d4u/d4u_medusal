@@ -528,8 +528,20 @@ export interface PaymentCardReceipt {
   items: PaymentCardReceiptItem[]
 }
 
+export interface CardRecovery {
+  intent_id?: string
+  probe_id?: string
+  method?: CustomProvider
+  status_classification?: string
+  safe_to_retry?: boolean
+  can_request_cancel?: boolean
+  manual_review?: boolean
+  retry_after_seconds?: number
+}
+
 export interface PublicPaymentCard {
   requires_matching_email?: boolean
+  pending_attempt?: CardRecovery & {status:string}
   payment_policy?: PaymentCardPolicy
   card_no: string
   status: PaymentCardEffectiveStatus
@@ -551,6 +563,7 @@ export interface PublicPaymentCard {
 }
 
 export interface PaymentIntentSession {
+  deferred?: boolean
   kind?: 'ocean_redirect' | string
   mode?: 'hosted' | 'embedded' | 'installment' | string
   action_url?: string
@@ -630,7 +643,7 @@ export interface StatelessPaymentReturnRequest {
   cancelled?: true
 }
 
-export type StatelessPaymentReturnResult =
+export type StatelessPaymentReturnResult = CardRecovery & (
   | { status: 'settled'; receipt: PaymentCardReceipt }
   | {
       status: 'unallocated_needs_refund'
@@ -641,6 +654,28 @@ export type StatelessPaymentReturnResult =
       status: 'pending' | 'cancelled' | 'failed'
       failure_code?: string | null
     }
+
+)
+
+export function checkCardPayment(token: string, id: string, action: {
+  cancelled?: true
+  sdk_event?: string
+  elapsed_ms?: number
+} = {}, fetchImpl?: typeof fetch) {
+  const body = action.cancelled === true ? { cancelled:true }
+    : action.sdk_event ? { sdk_event:action.sdk_event,elapsed_ms:action.elapsed_ms } : {}
+  return storeRequest<StatelessPaymentReturnResult>(
+    `/store/payment-cards/${encodeURIComponent(token)}/payment-intents/${encodeURIComponent(id)}/status`,
+    { method:'POST', body, fetchImpl })
+}
+
+export async function dispatchCardWallet(token:string,id:string,ref:string) {
+  const result = await storeRequest<{signValue:string}>(
+    `/store/payment-cards/${encodeURIComponent(token)}/payment-intents/${encodeURIComponent(id)}/dispatch`,
+    {method:'POST',body:{return_ref:ref}})
+  if (!result.signValue) throw new Error('Unable to start Apple Pay.')
+  return result.signValue
+}
 
 export type CaptureIntentResponse =
   | SingleOrderCaptureReceipt
@@ -2486,6 +2521,7 @@ export async function fetchPaymentCard(
 }
 
 export type CreateCardPaymentIntentPayload = {
+  defer_wallet?: true
   payment_provider: CustomProvider
   ocean_card_mode?: CardOceanMode
   ocean_applepay_mode?: CardOceanMode
@@ -2566,6 +2602,7 @@ export async function createCardPaymentIntent(
   }
   if (payload.ocean_applepay_mode !== undefined) {
     body.ocean_applepay_mode = payload.ocean_applepay_mode
+    if (payload.defer_wallet === true) body.defer_wallet = true
   }
   if (payload.terms_accepted === true) {
     body.terms_accepted = true
@@ -2812,7 +2849,7 @@ export async function runStatelessReturnCheck(
       }
     }
 
-    if (result.status === 'cancelled') {
+    if (result.status === 'cancelled' && result.safe_to_retry === true) {
       return {
         kind: 'cancelled',
         message: 'This payment session has ended. Use your original payment link to choose a payment method.',

@@ -1,5 +1,6 @@
 import { orderCenterQuery, type OrderAccess } from '../../adapters/order-center-query'
 import { ContractValidationError, type CustomRefundAuthorization } from '../../shared/contracts'
+import { assertNoPending } from './card-recovery'
 import { differenceLimit, summary } from './order-center'
 import { conflict, type Connection, type CustomOrder, type Row } from './store'
 
@@ -24,7 +25,10 @@ export function assertRefundLimit(row: Row,amount: number) {
 // closure and uses the existing captured/unallocated recovery workflow.
 export async function checkCustomOrder(db: Connection,order: CustomOrder,action: string,amount?: number,
   exceptIntent?: string,ownAction?: string): Promise<void | CustomRefundAuthorization> {
-  if (order.status==='draft' && !order.medusa_order_id) return
+  if (order.status==='draft' && !order.medusa_order_id) {
+    if (['pay','capture','record_payment'].includes(action)) await assertNoPending(db,null,[order.id],exceptIntent)
+    return
+  }
   if (!order.medusa_order_id) conflict('Missing native order')
   const row=await authoritativeOrder(db,order.medusa_order_id,internalAccess,exceptIntent)
   if (row.custom_id!==order.id || !row.valid_owner || !row.priced || row.bad_currency)
@@ -62,6 +66,8 @@ export async function checkCustomOrder(db: Connection,order: CustomOrder,action:
     return
   }
   if (action==='capture' || action==='record_payment' || action==='pay') {
+    // Native balances alone don't include unpublished sessions or unresolved expiry.
+    await assertNoPending(db,null,[order.id],exceptIntent)
     if (row.risk_status!=='clear' || row.order_status!=='active' || (row.refunded>0 && !row.reductions_only) || row.custom_status!=='active'
         || Number(row.total)-Number(row.net)<(amount??1)) conflict('Payment requires reconciliation')
     return

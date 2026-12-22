@@ -21,7 +21,10 @@ import { toSafeImageUrl } from '@/lib/media-url'
 import {
   buildCardPaymentAttemptFingerprint,
   buildSafeReturnPath,
-  captureCardPaymentIntent,
+  checkCardPayment,
+  dispatchCardWallet,
+  confirmStatelessPaymentReturn,
+  type CardRecovery,
   clearCapturedReviewLock,
   clearCardPaymentAttempt,
   clearCardPaymentHandoff,
@@ -55,7 +58,6 @@ import {
   resolveFallbackCardProvider,
   resolveOceanCheckoutUrl,
   resolvePaymentCardChannels,
-  runStatelessReturnCheck,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
   saveCapturedReviewLock,
@@ -152,16 +154,21 @@ interface ActiveEmbeddedIntent {
   currencyCode: string
   formSnapshot: string
   fields: Record<string, string>
+  deferred?: boolean
+  startedAt: number
   submittedToSdk: boolean
 }
 
-interface PendingEmbeddedVerification {
+interface PendingEmbeddedVerification extends CardRecovery {
   cardToken: string
   cardNo: string
   intentId: string
   returnRef: string
   localAttemptRef: string
-  message: string
+  message?: string
+  sdkEvent?: string
+  retryStep?: number
+  retryAt?: number
 }
 
 function formatCardProviderName(id: CustomProvider | null): string {
@@ -203,6 +210,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
   const [email, setEmail] = useState('')
+  const emailRef = useRef(email)
+  emailRef.current = email
   const [shipping, setShipping] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
@@ -229,7 +238,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const [pendingVerification, setPendingVerification] =
     useState<PendingEmbeddedVerification | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [pendingReturnMessage, setPendingReturnMessage] = useState<string | null>(null)
+  const [rateLimited,setRateLimited] = useState(false)
+  const [inlineError,setInlineError] = useState(false)
   const [conflictedShippingIds, setConflictedShippingIds] = useState<string[]>(
     []
   )
@@ -380,10 +390,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     try {
       const handoff = readCardPaymentHandoff(currentToken) ??
         (handoffRef.current?.token === currentToken ? handoffRef.current.payment : null)
-      const returnOutcome = handoff ? await runStatelessReturnCheck({
-        returnRef: handoff.ref,
-        isExplicitlyCancelled: !handoff.verificationOnly,
-      }) : null
+      let retryAt: number | undefined
+      const returnOutcome = handoff
+        ? await confirmStatelessPaymentReturn({return_ref:handoff.ref}).catch(error => {
+            if (error instanceof StoreApiError && error.status === 429)
+              retryAt = Date.now()+(error.retryAfterSeconds ?? 60)*1000
+            return null
+          })
+        : null
       const data = await fetchPaymentCard(currentToken)
       if (
         !mountedRef.current ||
@@ -393,12 +407,13 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         return
       }
       const terminal = isTerminalCardState(data)
-      const confirmedUnpaid = returnOutcome?.kind === 'cancelled' || returnOutcome?.kind === 'refunded'
+      const confirmedUnpaid = returnOutcome?.safe_to_retry === true && returnOutcome.intent_id === handoff?.intentId &&
+        !terminal && data.status === 'open' && data.effective_status === 'open' && !data.pending_attempt
       // The form is still hidden on first load. Never touch live inputs on
       // status refresh, BFCache resume, or while the gateway is unresolved.
       if (terminal || existingLock || data.effective_status !== 'open' || persistedShippingConflict.length ||
-          (handoff && !confirmedUnpaid)) clearCheckoutDraft()
-      else if (initial && payer === submitSeqRef.current) {
+          data.pending_attempt?.manual_review) clearCheckoutDraft()
+      else if (initial && payer === submitSeqRef.current && !data.pending_attempt && (!handoff || confirmedUnpaid)) {
         const draft = await takeCheckoutDraft('card', currentToken)
         if (!mountedRef.current || loadSeqRef.current !== seq || activeTokenRef.current !== currentToken) return
         if (draft && payer === submitSeqRef.current) {
@@ -409,16 +424,22 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         }
       }
       setCard(data)
-      if (handoff && (confirmedUnpaid ||
-          (terminal && (!handoff.verificationOnly || returnOutcome?.kind === 'settled')))) {
+      if (handoff && (confirmedUnpaid || returnOutcome?.status === 'settled')) {
         clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
         clearCardPaymentHandoff(currentToken, handoff.intentId)
         clearCardPaymentAttempt(`card:${data.card_no}`, inMemoryAttemptsRef.current, { returnRef: handoff.attemptRef })
         if (handoffRef.current?.payment.intentId === handoff.intentId) handoffRef.current = null
       }
-      setPendingReturnMessage(returnOutcome && !terminal && !confirmedUnpaid
-        ? ('message' in returnOutcome ? returnOutcome.message : 'Please refresh to verify your previous payment.')
-        : null)
+      if (!terminal && (data.pending_attempt || (handoff && !confirmedUnpaid))) {
+        const attempt = data.pending_attempt ?? returnOutcome
+        const id = handoff && returnOutcome?.intent_id === handoff.intentId && returnOutcome.status === 'pending'
+          && returnOutcome.probe_id && attempt?.intent_id === returnOutcome.probe_id
+          ? handoff.intentId : attempt?.intent_id ?? handoff?.intentId ?? ''
+        setPendingVerification({ ...attempt, retryAt,cardToken:currentToken,cardNo:data.card_no,intentId:id,
+          returnRef:handoff?.intentId === id ? handoff.ref : '',
+          localAttemptRef:handoff?.intentId === id ? handoff.attemptRef : '',
+          manual_review:attempt?.manual_review || !id })
+      }
 
       if (terminal) {
         clearCapturedReviewLock(currentToken)
@@ -533,7 +554,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   useEffect(() => {
     const onPageShow = (event: PageTransitionEvent) => {
       if (
-        !event.persisted ||
+        !event.persisted || pendingVerification ||
         (!readCardPaymentHandoff(token) &&
           handoffRef.current?.token !== token &&
           !inFlightRef.current &&
@@ -557,7 +578,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
     window.addEventListener('pageshow', onPageShow)
     return () => window.removeEventListener('pageshow', onPageShow)
-  }, [loadCard, token])
+  }, [loadCard, token,pendingVerification])
 
   useEffect(() => {
     if (!submitError) return
@@ -842,7 +863,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     provider === 'ocean_applepay' &&
     activeEmbeddedIntent.formSnapshot === checkoutSnapshot &&
     formReady &&
-    !pendingReturnMessage &&
     !pendingVerification
       ? activeEmbeddedIntent
       : null
@@ -887,168 +907,132 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     saveCardPaymentHandoff(target.cardToken, payment)
   }, [])
 
-  const verifyActiveEmbeddedIntent = useCallback(
-    async (targetOverride?: {
-      cardToken: string
-      cardNo: string
-      intentId: string
-      returnRef: string
-      localAttemptRef: string
-    }) => {
-      const currentActive = activeEmbeddedRef.current
-      const target =
-        targetOverride ??
-        (currentActive
-          ? {
-              cardToken: currentActive.cardToken,
-              cardNo: currentActive.cardNo,
-              intentId: currentActive.intentId,
-              returnRef: currentActive.returnRef,
-              localAttemptRef: currentActive.localAttemptRef,
-            }
-          : null)
-      if (!target || verifyingEmbeddedRef.current) return
-
-      const seq = ++verifySeqRef.current
-      verifyingEmbeddedRef.current = true
-      inFlightRef.current = true
-      // Stop accepting wallet authorizations synchronously, before React removes the panel.
-      activeEmbeddedRef.current = null
-      setActiveEmbeddedIntent(null)
-      saveEmbeddedHandoff(target, true)
-      setVerifyingEmbedded(true)
-      setSubmitError(null)
-
-      try {
-        const captured = await captureCardPaymentIntent(
-          target.cardToken,
-          target.intentId
-        )
-        if (
-          !mountedRef.current ||
-          verifySeqRef.current !== seq ||
-          activeTokenRef.current !== target.cardToken
-        ) {
-          return
-        }
-
-        if (captured.status === 'settled' && captured.receipt) {
-          clearCardPaymentAttempt(
-            `card:${target.cardNo}`,
-            inMemoryAttemptsRef.current,
-            { returnRef: target.localAttemptRef }
-          )
-          clearCardPaymentHandoff(target.cardToken, target.intentId)
-          if (handoffRef.current?.payment.intentId === target.intentId) {
-            handoffRef.current = null
-          }
-          clearPaymentContext({
-            intent_id: target.intentId,
-            ref: target.returnRef,
-          })
-          setPendingVerification(null)
-          setPendingReturnMessage(null)
-          setCard((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: 'paid',
-                  effective_status: 'paid',
-                  receipt: captured.receipt,
-                  settled_total_cents: captured.receipt.amount_cents,
-                }
-              : prev
-          )
-          return
-        }
-
-        setPendingVerification({
-          ...target,
-          message:
-            'Your payment is still being confirmed by the payment provider. Please do not submit another payment — click Check Payment Status below.',
-        })
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          verifySeqRef.current !== seq ||
-          activeTokenRef.current !== target.cardToken
-        ) {
-          return
-        }
-
-        if (err instanceof StoreApiError) {
-          if (err.status === 409 && err.code === 'PAYMENT_FAILED') {
-            clearCardPaymentAttempt(
-              `card:${target.cardNo}`,
-              inMemoryAttemptsRef.current,
-              { returnRef: target.localAttemptRef }
-            )
-            clearCardPaymentHandoff(target.cardToken, target.intentId)
-            if (handoffRef.current?.payment.intentId === target.intentId) {
-              handoffRef.current = null
-            }
-            clearPaymentContext({
-              intent_id: target.intentId,
-              ref: target.returnRef,
-            })
-            setPendingVerification(null)
-            setCardEpoch((n) => n + 1)
-            setSubmitError(
-              'Payment was declined. Please check your details or choose another payment method.'
-            )
-            return
-          }
-
-          if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
-            const lock: CapturedReviewLock = {
-              message: describeStoreError(err, { phase: 'capture' }),
-              reference: target.cardNo,
-              intent_id: target.intentId,
-              created_at: new Date().toISOString(),
-            }
-            saveCapturedReviewLock(target.cardToken, lock)
-            unallocatedCaptureRef.current = lock
-            setUnallocatedCapture(lock)
-            setPendingVerification(null)
-            return
-          }
-
-          if (err.status === 409 && err.code === 'CAPTURE_REFUNDED') {
-            // A duplicate was refunded. Refresh the card before offering another debit.
-            setPendingVerification(null)
-            setPendingReturnMessage(describeStoreError(err, { phase: 'capture' }))
-            return
-          }
-        }
-
-        const message =
-          err instanceof StoreApiError &&
-          (err.code === 'PAYMENT_PENDING' || err.code === 'SESSION_NOT_READY')
-            ? 'Your payment is still being confirmed by the payment provider. Please do not submit another payment — wait a moment and click Check Payment Status below.'
-            : describeStoreError(err, { phase: 'capture' })
-        setPendingVerification({
-          ...target,
-          message,
-        })
-      } finally {
-        if (mountedRef.current && verifySeqRef.current === seq) {
-          verifyingEmbeddedRef.current = false
-          setVerifyingEmbedded(false)
-          if (!oceanProcessingRef.current) {
-            inFlightRef.current = false
-          }
-        }
+  const verifyActiveEmbeddedIntent = useCallback(async (
+    previous?: PendingEmbeddedVerification, cancel = false, sdkEvent = 'completion'
+  ) => {
+    const active = activeEmbeddedRef.current
+    const target: PendingEmbeddedVerification | null = previous ?? (active && {
+      cardToken:active.cardToken, cardNo:active.cardNo, intentId:active.intentId,
+      returnRef:active.returnRef, localAttemptRef:active.localAttemptRef, method:active.provider,
+      sdkEvent,
+    })
+    if (!target || verifyingEmbeddedRef.current || (cancel && target.can_request_cancel !== true)) return
+    if (target.retryAt && Date.now() < target.retryAt) return
+    const seq = ++verifySeqRef.current
+    const current = () => mountedRef.current && verifySeqRef.current === seq &&
+      activeTokenRef.current === target.cardToken
+    verifyingEmbeddedRef.current = true
+    inFlightRef.current = true
+    activeEmbeddedRef.current = null
+    setActiveEmbeddedIntent(null)
+    if (target.returnRef) saveEmbeddedHandoff(target,true)
+    setVerifyingEmbedded(true)
+    setSubmitError(null)
+    const lock = (details: CardRecovery, message?: string, retryAt?:number) => {
+      setPendingVerification({ ...target, ...details, message, retryAt, retryStep:(target.retryStep ?? 0)+1 })
+    }
+    try {
+      const result = await checkCardPayment(target.cardToken,target.intentId,
+        cancel ? {cancelled:true} : !previous && active
+          ? {sdk_event:sdkEvent,elapsed_ms:Math.max(0,Date.now()-active.startedAt)} : {})
+      if (!current()) return
+      if (result.intent_id && result.intent_id !== target.intentId) throw new Error('Payment changed.')
+      if (result.status === 'unallocated_needs_refund') {
+        const review = {message:'Please contact us so we can help with this payment.', reference:target.cardNo,
+          intent_id:target.intentId, created_at:new Date().toISOString()}
+        saveCapturedReviewLock(target.cardToken,review)
+        unallocatedCaptureRef.current = review
+        setUnallocatedCapture(review)
+        setPendingVerification(null)
+        return
       }
-    },
-    [saveEmbeddedHandoff]
-  )
+      const settled = result.status === 'settled' && result.receipt
+      if (!settled && !(result.status === 'cancelled' && result.safe_to_retry === true && result.intent_id === target.intentId)) {
+        lock(result)
+        return
+      }
+      if (settled) {
+        setCard(prev => prev && {...prev, status:'paid',effective_status:'paid',receipt:settled,
+          settled_total_cents:settled.amount_cents,pending_attempt:undefined})
+      } else {
+        const latest = await fetchPaymentCard(target.cardToken)
+        if (!current()) return
+        setCard(latest)
+        if (isTerminalCardState(latest)) { setPendingVerification(null); return }
+        if (latest.effective_status !== 'open') { lock({can_request_cancel:false}); return }
+        if (latest.pending_attempt) {
+          const next = latest.pending_attempt
+          setPendingVerification({...next,cardToken:target.cardToken,cardNo:latest.card_no,
+            intentId:next.intent_id ?? '',returnRef:'',localAttemptRef:'',manual_review:next.manual_review || !next.intent_id})
+          return
+        }
+        if (latest.card_no !== target.cardNo || latest.status !== 'open' || latest.receipt) throw new Error('Payment changed.')
+        if (target.localAttemptRef && !emailRef.current && !target.sdkEvent) {
+          const draft = await takeCheckoutDraft('card',target.cardToken)
+          if (!current()) return
+          if (draft) {
+            setEmail(draft.email)
+            setShipping(draft.shipping)
+            setSameAddress(draft.sameAddress)
+            if (draft.billing) setBilling(draft.billing)
+          }
+        }
+        setCardEpoch(n => n+1)
+        setInlineError(false)
+        if (!cancel) setSubmitError('Your payment was declined or cancelled. Please check your details or choose another payment method.')
+      }
+      if (target.localAttemptRef) clearCardPaymentAttempt(`card:${target.cardNo}`,inMemoryAttemptsRef.current,{returnRef:target.localAttemptRef})
+      clearCardPaymentHandoff(target.cardToken,target.intentId)
+      if (handoffRef.current?.payment.intentId === target.intentId) handoffRef.current = null
+      if (target.returnRef) clearPaymentContext({intent_id:target.intentId,ref:target.returnRef})
+      setPendingVerification(null)
+    } catch (err) {
+      if (!current()) return
+      const delay = err instanceof StoreApiError && err.status === 429 ? err.retryAfterSeconds ?? 60 : 10
+      lock({can_request_cancel:false,retry_after_seconds:delay},
+        'We could not verify your payment. Please do not submit a second payment. Check again in a moment.',
+        err instanceof StoreApiError && err.status === 429 ? Date.now()+delay*1000 : undefined)
+    } finally {
+      if (current()) {
+        verifyingEmbeddedRef.current = false
+        setVerifyingEmbedded(false)
+        if (!oceanProcessingRef.current) inFlightRef.current = false
+      }
+    }
+  },[saveEmbeddedHandoff])
+
+  useEffect(() => {
+    const until = pendingVerification?.retryAt ?? 0
+    setRateLimited(until > Date.now())
+    if (until <= Date.now()) return
+    const timer = window.setTimeout(() => setRateLimited(false),until-Date.now())
+    return () => window.clearTimeout(timer)
+  },[pendingVerification?.retryAt])
+
+  useEffect(() => {
+    const pending = pendingVerification
+    if (!pending?.intentId || pending.manual_review || verifyingEmbedded || loading) return
+    const step = pending.retryStep ?? 0
+    const delay = Math.max(((pending.retryAt ?? 0)-Date.now())/1000,pending.retry_after_seconds || 5, Math.min(60, 5 * 2 ** Math.min(4,step)))
+    const check = () => {
+      if (document.visibilityState === 'visible') void verifyActiveEmbeddedIntent(pending)
+    }
+    const timer = step < 5 ? window.setTimeout(check,delay*1000) : undefined
+    document.addEventListener('visibilitychange',check)
+    window.addEventListener('pageshow',check)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange',check)
+      window.removeEventListener('pageshow',check)
+    }
+  },[pendingVerification,verifyingEmbedded,loading,verifyActiveEmbeddedIntent])
 
   useEffect(() => subscribePaymentSessionChanges(() => {
     // A new account must never inherit an old payer's form or a late session response.
     submitSeqRef.current += 1
     setSubmitting(false)
     if (activeEmbeddedRef.current?.submittedToSdk) {
-      void verifyActiveEmbeddedIntent()
+      void verifyActiveEmbeddedIntent(undefined,false,'session_change')
     } else {
       discardUnsubmittedEmbeddedIntent()
     }
@@ -1113,7 +1097,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         )
         return
       }
-      void verifyActiveEmbeddedIntent()
+      const validation = /card\s*(number|no)|expir|cvv|cvc|security\s*code|incomplete|empty/i.test(_message)
+      void verifyActiveEmbeddedIntent(undefined,false,options?.clearAttempt ? 'decline' :
+        active.method === 'ApplePay' ? 'wallet_closed' : options?.clearAttempt ? 'decline' : validation ? 'validation' : 'error')
     },
     [discardUnsubmittedEmbeddedIntent, verifyActiveEmbeddedIntent]
   )
@@ -1282,7 +1268,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       oceanProcessingRef.current ||
       verifyingEmbeddedRef.current ||
       unallocatedCapture ||
-      pendingReturnMessage ||
       pendingVerification
     ) {
       return
@@ -1408,7 +1393,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           : {}),
         ...(optedInOceanMode === 'embedded' &&
         currentProvider === 'ocean_applepay'
-          ? { ocean_applepay_mode: 'embedded' as const }
+          ? { ocean_applepay_mode: 'embedded' as const, defer_wallet:true as const }
           : {}),
         ...(termsAccepted ? { terms_accepted: true as const } : {}),
         payment_mode: isOceanInstallmentProvider(currentProvider)
@@ -1419,6 +1404,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         idempotency_key: idempotencyKey,
         return_path: returnPath,
       }
+      const startedAt = Date.now()
+      setInlineError(false)
       const intent = await createCardPaymentIntent(currentToken, intentPayload)
 
       if (
@@ -1429,19 +1416,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         return
       }
 
-      if (
-        intent.status === 'expired' ||
-        intent.status === 'cancelled' ||
-        intent.status === 'failed'
-      ) {
-        clearCardPaymentAttempt(attemptScope, inMemoryAttemptsRef.current, {
-          returnRef,
+      // A replay may return a consumed or withheld session. Apply the same
+      // authoritative check and fresh-card gate as the recovery panel.
+      if (intent.status === 'expired' || intent.status === 'cancelled' || intent.status === 'failed' ||
+          (intent.status === 'pending_gateway' && !intent.session && !intent.ocean_session)) {
+        await verifyActiveEmbeddedIntent({
+          cardToken:currentToken,cardNo:currentCard.card_no,intentId:intent.id,
+          returnRef:intent.return_ref?.trim() || '',localAttemptRef:returnRef,method:currentProvider,
         })
-        setSubmitError(
-          intent.status === 'failed'
-            ? 'Your previous payment attempt was declined. Please check your details and click Pay again to start a fresh secure session.'
-            : 'Your previous checkout session expired before completion. Please click Pay again to start a fresh secure session.'
-        )
         return
       }
 
@@ -1578,12 +1560,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               currencyCode: intent.currency_code,
               formSnapshot: submitSnapshot,
               fields,
+              deferred:session.deferred,
+              startedAt,
               submittedToSdk: !isWallet,
             }
             saveEmbeddedHandoff(active, active.submittedToSdk)
             activeEmbeddedRef.current = active
             setActiveEmbeddedIntent(active)
             if (!isWallet && !inlineCard?.submit(fields, sandbox)) {
+              setInlineError(true)
               // The control refused the dispatch before calling the SDK.
               activeEmbeddedRef.current = { ...active, submittedToSdk: false }
               discardUnsubmittedEmbeddedIntent()
@@ -1641,6 +1626,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           setSubmitError(depositEmailHelp)
           return
         }
+        if (err.code === 'PAYMENT_PENDING') { await loadCard(); return }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
@@ -2114,7 +2100,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             Boolean(activeEmbeddedIntent?.submittedToSdk) ||
             oceanProcessing ||
             verifyingEmbedded ||
-            Boolean(pendingReturnMessage) ||
             Boolean(pendingVerification)
           const canSubmitPayment =
             !formBusy &&
@@ -2140,7 +2125,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       )} Securely`
           const showMobileBar =
             !activeApplePaySession &&
-            !pendingReturnMessage &&
             !pendingVerification
           const triggerFormSubmit = () => {
             if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
@@ -2175,8 +2159,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   <div className={styles.brands}>
                     <InstallmentBadge provider="pp_oceanpayment_oceanpayment" />
                   </div>
+                  {inlineError && <p role="alert" className="text-sm text-red-700">
+                    Please check your card number, expiry date and security code.
+                  </p>}
                   {embeddedCardCapable ? (
-                    pendingReturnMessage ||
                     pendingVerification ||
                     isShippingConflictBlockingCurrentSelection ? (
                       <p>
@@ -2191,6 +2177,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         sandbox={embeddedSandbox}
                         fields={EMPTY_OCEAN_FIELDS}
                         onInlineCardChange={setInlineCard}
+                        onBeforeDispatchError={() => setInlineError(true)}
                         onGatewayRedirect={handleGatewayRedirect}
                         onProcessingChange={handleOceanProcessing}
                         onDeclinedOrError={handleOceanDeclinedOrError}
@@ -2216,6 +2203,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       sandbox={activeApplePaySession.sandbox}
                       fields={activeApplePaySession.fields}
                       canSubmitApplePay={canSubmitApplePay}
+                      walletSignature={activeApplePaySession.deferred ? () => dispatchCardWallet(
+                        token,activeApplePaySession.intentId,activeApplePaySession.returnRef
+                      ) : undefined}
                       onGatewayRedirect={handleGatewayRedirect}
                       onDeclinedOrError={handleOceanDeclinedOrError}
                       onProcessingChange={handleOceanProcessing}
@@ -2238,7 +2228,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           return (
             <div className="space-y-8 pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0" data-testid="card-open-checkout">
               {embeddedCardCapable &&
-              !pendingReturnMessage &&
               !pendingVerification &&
               !isShippingConflictBlockingCurrentSelection ? (
                 <CardResources sandbox={embeddedSandbox} />
@@ -2339,25 +2328,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 </Alert>
               ) : null}
 
-              {pendingReturnMessage ? (
-                <Alert
-                  variant="warning"
-                  title="Previous Payment"
-                  action={
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={handleCheckCardStatus}
-                      disabled={submitting || oceanProcessing || verifyingEmbedded}
-                    >
-                      Refresh Status
-                    </Button>
-                  }
-                >
-                  {pendingReturnMessage}
-                </Alert>
-              ) : null}
-
               {pendingVerification ? (
                 <div
                   id="card-pending-verification"
@@ -2367,23 +2337,28 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 >
                   <Alert
                     variant="warning"
-                    title="Payment Confirmation Pending"
-                    action={
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        loading={verifyingEmbedded}
-                        disabled={verifyingEmbedded}
-                        onClick={() =>
-                          void verifyActiveEmbeddedIntent(pendingVerification)
-                        }
-                        data-testid="card-verify-payment-button"
-                      >
-                        Check Payment Status
-                      </Button>
-                    }
+                    title={pendingVerification.manual_review ? 'We need to check your payment' : 'Payment Confirmation Pending'}
+                    action={pendingVerification.manual_review ? (
+                      <a className="underline" href={`mailto:${SITE_CONTACT_CONFIG.email.displayValue}`}>Contact us</a>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="primary" size="sm" loading={verifyingEmbedded} disabled={verifyingEmbedded || rateLimited}
+                          onClick={() => void verifyActiveEmbeddedIntent(pendingVerification)}
+                          data-testid="card-verify-payment-button">Check Payment Status</Button>
+                        {pendingVerification.can_request_cancel === true && (
+                          <Button variant="secondary" size="sm" disabled={verifyingEmbedded || rateLimited}
+                            onClick={() => void verifyActiveEmbeddedIntent(pendingVerification,true)}
+                            data-testid="card-cancel-payment-button">Cancel &amp; Choose Another Payment Method</Button>
+                        )}
+                      </div>
+                    )}
                   >
-                    {pendingVerification.message}
+                    {pendingVerification.method && <strong>{formatCardProviderName(pendingVerification.method)}. </strong>}
+                    {pendingVerification.manual_review
+                      ? 'Please do not pay again. Contact our team so we can check your payment.'
+                      : pendingVerification.message || (pendingVerification.sdkEvent === 'validation'
+                        ? 'Please check your card details. We need to confirm whether the payment went through before you try again.'
+                        : 'Your bank or payment provider is still confirming this payment. Please do not pay again.')}
                   </Alert>
                 </div>
               ) : null}

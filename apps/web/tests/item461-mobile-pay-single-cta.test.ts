@@ -405,7 +405,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       })
     }
 
-    // Verify showMobileBar=false fallback on mobile when pendingReturnMessage is active:
+    // The unified pending panel also suppresses the mobile Pay bar.
     // sticky bar unmounts and inline button drops max-lg:hidden so it remains visible & disabled.
     const approvalPage = 'https://www.sandbox.paypal.com/checkoutnow?token=item461-fallback'
     const returnRef = 'rt_' + 'F'.repeat(43)
@@ -449,10 +449,11 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.getByTestId('card-mobile-pay-button').click()
     await page.waitForURL(approvalPage)
     await page.goBack()
-    await page.getByText(/Your previous payment is still being confirmed/).waitFor()
+    await page.getByText('Payment Confirmation Pending').waitFor()
     assert.equal(await page.getByTestId('card-mobile-sticky-bar').count(), 0)
     assert.equal(await page.getByTestId('card-pay-button').isVisible(), true)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    assert.equal(await page.getByRole('button',{ name:'Check Payment Status' }).count(), 1)
   })
 
   it('/pay/inv_... unified invoice (Klarna) & /payit/[number]/[key]: strictly 1 visible Pay CTA across breakpoints, plus Apple Pay active fallback on mobile', async () => {

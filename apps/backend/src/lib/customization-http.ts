@@ -12,6 +12,7 @@ import { adminCard } from '../modules/customization/workbench-queries'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, purchaseSignals } from '../shared/contracts'
 import { purchaseEventId, recentCapture } from './tracking/authoritative'
+import { cardPendingView } from '../modules/customization/card-recovery'
 import { capturePaymentIntent } from '../workflows/customization/intents'
 import { recordCustomPayment } from '../workflows/customization/payments'
 import { cancelPaymentCard, createCombinedPaymentCard } from '../workflows/customization/cards'
@@ -59,7 +60,7 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
       if (e instanceof CustomizationError && e.code === 'SHIPPING_BILL_NOT_PAYABLE')
         return res.status(409).json({ code: e.code, message: e.message })
       if (e instanceof CardConflict) return res.status(409).json({ code: e.code, message: e.message, conflicts: e.conflicts })
-      if (access === 'card' && !req.params.intentId && ((e instanceof CustomizationError && e.httpStatus === 409) || (e as { code?: string }).code === '23505')) {
+      if (access === 'card' && !req.params.intentId && !(e instanceof CustomizationError && e.code === 'PAYMENT_PENDING') && ((e instanceof CustomizationError && e.httpStatus === 409) || (e as { code?: string }).code === '23505')) {
         return res.status(409).json({ code: 'COMBINED_PAYMENT_CONFLICT', message: 'Payment conflicts with an existing record',
           conflicts: [{ reason: 'CARD_NOT_PAYABLE' }] })
       }
@@ -98,7 +99,10 @@ export const issueCard: Execute = async (rt, c) => adminCardDetail(await createC
 export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
 export const cardDetail = async (rt: CustomizationRuntime, c: Command) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
-  return c.actor.type === 'card' ? checkoutCard(rt.reader, card) : adminCardDetail(card)
+  if (c.actor.type !== 'card') return adminCardDetail(card)
+  const view = await checkoutCard(rt.reader,card)
+  const pending_attempt = await cardPendingView(rt.reader,card)
+  return pending_attempt ? {...view,pending_attempt} : view
 }
 function publicReceipt(r: Row) {
   return { tranche_id: r.tranche_id, order: publicOrder(r.order), remaining_balance_cents: r.progress.remaining_balance_cents,
@@ -108,7 +112,7 @@ export const customerPayment: Execute = async (rt, c) => publicReceipt(await rec
 export const sessionFields = new Set(['payment_provider','payment_mode','currency_code','amount_cents','expected_version','idempotency_key',
   'selected_order_ids','amount_overrides_cents','return_path','billing_address'])
 export const cardSessionFields = new Set([...sessionFields, 'contact_version','email','shipping_address','same_address',
-  'ocean_card_mode','ocean_applepay_mode','terms_accepted'])
+  'ocean_card_mode','ocean_applepay_mode','terms_accepted','defer_wallet'])
 export const captureCardIntent: Execute = async (rt, c) => {
   await capturePaymentIntent(rt, c)
   // Use the same masked projection as GET and return confirmation. Never echo

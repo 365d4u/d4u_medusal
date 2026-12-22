@@ -123,11 +123,17 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   await confirm({ return_ref: session.return_ref, amount_cents: 1 }, 400)
   await confirm({ return_ref: session.return_ref, provider_token: 'wrong' }, 422)
   pp.status = 'CREATED'
-  assert.deepEqual(await confirm({ return_ref: session.return_ref, provider_token: pp.id }), { status: 'pending' })
-  pp.status = 'VOIDED'
-  assert.deepEqual(await confirm({ return_ref: session.return_ref, provider_token: pp.id }), { status: 'cancelled' })
+  const pending = await confirm({ return_ref: session.return_ref, provider_token: pp.id })
+  assert.equal(pending.status,'pending')
+  assert.equal(pending.can_request_cancel,true)
+  const probe = (await request(cardPath,200)).pending_attempt
+  assert.match(probe.intent_id,/^probe_/)
+  assert.ok(!JSON.stringify(probe).includes(session.id))
+  const statusPath = cardPath+'/payment-intents/'+probe.intent_id+'/status'
+  await request(statusPath,400,undefined,{provider_token:pp.id})
+  assert.equal((await request(statusPath,200,undefined,{})).safe_to_retry,false)
   pp.status = 'APPROVED'
-  assert.deepEqual(await confirm({ return_ref: session.return_ref }), { status: 'pending' })
+  assert.equal((await confirm({ return_ref: session.return_ref })).status, 'pending')
   const before = psp.operations.filter(x => x.endsWith('/capture')).length
   const reply = { return_ref: session.return_ref, provider_token: pp.id, payer_id: 'from-provider' }
   const parallel = await Promise.all([confirm(reply), confirm(reply)])
@@ -136,7 +142,8 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   privateFields(result)
   const tranches = (await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rows
   assert.equal(tranches.length, 1)
-  assert.deepEqual(result, { status: 'settled', receipt: { amount_cents: 320, currency_code: 'usd', masked_customer_email: 'o***@shop.test',
+  assert.equal(result.status_classification,'captured')
+  assert.deepEqual({status:result.status,receipt:result.receipt}, { status: 'settled', receipt: { amount_cents: 320, currency_code: 'usd', masked_customer_email: 'o***@shop.test',
     tracking_purchases: [{ event_id: 'cst_pay_' + tranches[0].id, value_cents: 320, currency: 'USD', content_ids: [draft.sku] }],
     paid_at: result.receipt.paid_at, payment_method: 'paypal_ppcp', items: [{ order_no: draft.order_no, title: input.title, amount_cents: 320 }] } })
   assert.ok(Number.isFinite(Date.parse(result.receipt.paid_at)))
@@ -159,16 +166,16 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   const saved = (await db.query('SELECT * FROM d4u_custom_payment_intent WHERE id=$1', [ocean.id])).rows[0]
   assert.equal(saved.return_token_hash, createHash('sha256').update(ocean.return_ref).digest('hex'))
   assert.ok(!JSON.stringify(saved).includes(ocean.return_ref))
-  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'pending' })
+  assert.equal((await confirm({ return_ref: ocean.return_ref })).status, 'pending')
   psp.oceanOrders.set(ocean.intent_no, { ...ocean.session.fields, payment_id: 'declined', payment_results: '0', auth_status: '0' })
-  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'cancelled' })
+  assert.equal((await confirm({ return_ref: ocean.return_ref })).safe_to_retry,true)
   // A verified decline retires this attempt. Cross-WebView payment uses a fresh one.
   const retry = await start(store + '/' + oceanCard.access_token, { payment_provider: 'ocean_card', billing_address: billing, idempotency_key: 'retry-ocean' })
   psp.oceanOrders.set(retry.intent_no, { ...retry.session.fields, payment_id: 'ocean-cross-webview', payment_results: '1', auth_status: '0' })
   const verified = await confirm({ return_ref: retry.return_ref })
   assert.equal(verified.receipt.amount_cents, 290)
   assert.deepEqual(await confirm({ return_ref: retry.return_ref }), verified)
-  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'cancelled' })
+  assert.equal((await confirm({ return_ref: ocean.return_ref })).safe_to_retry,false)
   const offlineCard = await machine(cards, 201, { ...routing, items: [{ custom_order_id: more.id, amount_cents: 25 }] })
   const recordPath = cards + '/' + offlineCard.id + '/payments'
   const offline = { payment_provider: 'manual_recorded', payment_method: 'cash', idempotency_key: 'cash-receipt', note: 'Internal till note' }

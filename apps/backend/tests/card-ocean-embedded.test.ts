@@ -55,12 +55,17 @@ test('card embedded fields are identical to invoice fields, with distinct billin
   assert.deepEqual(await start('first'),i)
   for (const patch of [{ocean_card_mode:'hosted'},{shipping_address:{...shipping,city:'Renton'}},{selected_order_ids:['different']}])
     await assert.rejects(start('first',patch),{httpStatus:409})
-  assert.notEqual((await start('changed',{shipping_address:{...shipping,city:'Renton'}})).intent_no,i.intent_no)
+  await assert.rejects(start('changed',{shipping_address:{...shipping,city:'Renton'}}),{code:'PAYMENT_PENDING'})
   await assert.rejects(start('limit',{},(await issue(100000)).access_token),{code:'OCEAN_LIMIT_EXCEEDED'})
 })
 
 test('omitted, explicit hosted and missing-key modes preserve the signed hosted checkout. Apple Pay follows the invoice switch',async t=>{
-  const {rt,start} = await setup(t)
+  const {rt,start:original,draft,card} = await setup(t)
+  const tokens = new Map<string,string>()
+  const start = async (key:string,patch:Row) => {
+    if (!tokens.has(key)) tokens.set(key,(await card([{custom_order_id:(await draft()).id,amount_cents:7500}])).access_token)
+    return original(key,patch,tokens.get(key))
+  }
   const env = process.env
   t.after(()=>{process.env=env})
   process.env = {...env,OCEAN_APPLEPAY_MODE:'embedded',COOKIE_SECRET:'sandbox-test'}
@@ -90,7 +95,8 @@ test('omitted, explicit hosted and missing-key modes preserve the signed hosted 
 test('only a signed sale for the pinned card, intent, amount and currency settles through the empty-body capture endpoint',async t=>{
   const {rt,pg,order,psp,start,issue,capture} = await setup(t)
   const i = await start('verify')
-  const other = await start('other')
+  await assert.rejects(start('other'),{code:'PAYMENT_PENDING'})
+  const other = {intent_no:'another-order'}
   const {account,terminal,order_number,order_currency,order_amount} = i.session!.fields
   const sale = {account,terminal,order_number,order_currency,order_amount,payment_results:'1',auth_status:'0',payment_id:'approved'}
   psp.rotate()
@@ -133,7 +139,7 @@ test('embedded Apple Pay uses its own credentials on a stateless 3DS return and 
   psp.rotate()
   const row = {account,terminal,order_number,order_currency,order_amount,payment_id:'wallet-id',payment_results:'1',auth_status:'0'}
   psp.oceanOrders.set(order_number,{...row,terminal:'card-1'})
-  await assert.rejects(verify(),{code:'UNVERIFIED_PAYMENT'})
+  assert.equal((await verify()).status_classification,'gateway_or_sig_error')
   psp.oceanOrders.set(order_number,row)
   const receipt = await verify()
   assert.equal(receipt.status,'settled')
@@ -149,7 +155,7 @@ test('verified declines retire the form from webhook, return and recovery. Cance
   for (const source of ['webhook','return','job']) {
     const i = await start(source)
     const verify = (cancelled=false)=>confirmPaymentReturn(rt,{actor,body:{return_ref:i.return_ref,cancelled}})
-    assert.deepEqual(await verify(true),{status:'pending'})
+    assert.equal((await verify(true)).safe_to_retry,false)
     assert.equal((await start(source)).intent_no,i.intent_no)
     numbers.add(i.intent_no)
     if (source==='webhook') {
@@ -163,10 +169,10 @@ test('verified declines retire the form from webhook, return and recovery. Cance
       if (source==='job') {
         await pg.query("UPDATE d4u_custom_payment_intent SET updated_at=now()-interval '3 minutes' WHERE id=$1",[i.id])
         await recoverCapturedIntents(rt)
-      } else assert.deepEqual(await verify(),{status:'cancelled'})
+      } else assert.equal((await verify()).safe_to_retry,true)
     }
     await assert.rejects(capture(i.id),{code:'PAYMENT_FAILED',httpStatus:409,message:'Payment was declined. Please check your details or try another payment method.'})
-    assert.deepEqual(await verify(),{status:'cancelled'})
+    assert.equal((await verify()).safe_to_retry,true)
     const replay = await start(source)
     assert.equal(replay.status,'failed')
     assert.equal(replay.session,undefined)

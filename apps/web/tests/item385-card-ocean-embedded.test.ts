@@ -334,8 +334,8 @@ interface MockState {
   cards: Map<string, PublicPaymentCard>
   intentCalls: Array<{ token: string; body: Record<string, unknown> }>
   intentReplies: Map<string, Array<{ status: number; body: Record<string, unknown> }>>
-  captureCalls: Array<{ token: string; intentId: string; rawBody: string }>
-  captureReplies: Map<string, Array<{ status: number; body: Record<string, unknown> }>>
+  statusCalls: Array<{ token: string; intentId: string; rawBody: string }>
+  statusReplies: Map<string, Array<{ status: number; body: Record<string, unknown> }>>
   returnCalls: Array<Record<string, unknown>>
   returnReplies: Map<string, { status: number; body: Record<string, unknown> }>
 }
@@ -345,8 +345,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     cards: new Map(),
     intentCalls: [],
     intentReplies: new Map(),
-    captureCalls: [],
-    captureReplies: new Map(),
+    statusCalls: [],
+    statusReplies: new Map(),
     returnCalls: [],
     returnReplies: new Map(),
   }
@@ -399,14 +399,15 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       return
     }
 
-    const captureMatch = pathname.match(
-      /^\/store\/payment-cards\/([^/]+)\/payment-intents\/([^/]+)\/capture$/
+    const statusMatch = pathname.match(
+      /^\/store\/payment-cards\/([^/]+)\/payment-intents\/([^/]+)\/status$/
     )
-    if (captureMatch && req.method === 'POST') {
-      const tok = decodeURIComponent(captureMatch[1])
-      const intentId = decodeURIComponent(captureMatch[2])
-      state.captureCalls.push({ token: tok, intentId, rawBody: raw })
-      const queue = state.captureReplies.get(intentId)
+    if (statusMatch && req.method === 'POST') {
+      const tok = decodeURIComponent(statusMatch[1])
+      const intentId = decodeURIComponent(statusMatch[2])
+      assert.equal('provider_token' in body || 'payer_id' in body,false)
+      state.statusCalls.push({ token: tok, intentId, rawBody: raw })
+      const queue = state.statusReplies.get(intentId)
       const reply = queue && queue.length > 1 ? queue.shift()! : queue?.[0]
       if (!reply) {
         res.writeHead(500).end(JSON.stringify({ code: 'NO_MOCK', message: 'No mock capture reply' }))
@@ -621,8 +622,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     state.cards.clear()
     state.intentCalls.length = 0
     state.intentReplies.clear()
-    state.captureCalls.length = 0
-    state.captureReplies.clear()
+    state.statusCalls.length = 0
+    state.statusReplies.clear()
     state.returnCalls.length = 0
     state.returnReplies.clear()
     consoleErrors.length = 0
@@ -641,6 +642,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       if (/Failed to load resource: the server responded with a status of (409|422)/.test(text)) {
         return
       }
+      // Chromium logs the deliberately rate-limited status request as a console error.
+      if (msg.location().url.endsWith('/payment-intents/pi_471_manual/status') &&
+          /^Failed to load resource: the server responded with a status of 429\b/.test(text)) return
       consoleErrors.push(text)
     })
     page.on('pageerror', (err) => pageErrors.push(err.message))
@@ -800,6 +804,15 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1, 'Card frame must stay mounted on local validation error')
     assert.equal(state.intentCalls.length, 0)
 
+    // Item 471. A callback before checkout is local validation only.
+    await page.evaluate(() => {
+      ;(window as unknown as {oceanpaymentCallBack?:(result:unknown)=>void}).oceanpaymentCallBack?.({msg:'invalid CVV private-value'})
+    })
+    await page.getByText(/Please check your card number/).waitFor()
+    assert.equal(await page.getByText(/private-value/).count(),0)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(),false)
+    assert.equal(state.statusCalls.length,0)
+    assert.equal(state.intentCalls.length,0)
     // 5. Switching back to PayPal restores the 3 compact card logos on Card row
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
     assert.equal(await cardLabel.locator('img').count(), 3)
@@ -935,7 +948,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.intentCalls[1].body.terms_accepted, true)
   })
 
-  it('Part B2: preloads CardResources without creating intents, mounts embedded card iframe, guards double-clicks, verifies direct completion via capture {}, and deduplicates Meta Purchase', async () => {
+  it('Part B2: preloads CardResources without creating intents, mounts embedded card iframe, guards double-clicks, verifies direct completion via read-only status, and deduplicates Meta Purchase', async () => {
     const token = 'tok_385_embedded_ok'
     state.cards.set(token, makeCard('CC-385-OK'))
     state.intentReplies.set(token, [
@@ -966,7 +979,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     ])
-    state.captureReplies.set('pi_385_ok_1', [
+    state.statusReplies.set('pi_385_ok_1', [
       {
         status: 200,
         body: { status: 'settled', receipt: makeReceipt('credit_card', 'cst_pay_tr_385_ok_1') },
@@ -1002,16 +1015,16 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await pay.isDisabled(), true)
     assert.match(await pay.innerText(), /Processing Secure Payment/)
 
-    // Trigger direct SDK completion callback -> verifies via empty-body capture {} -> settled receipt!
+    // Trigger direct SDK completion callback -> verifies via read-only status -> settled receipt!
     await page.evaluate(() => {
       ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.(
         '<response><payment_status>1</payment_status></response>'
       )
     })
     await page.getByTestId('card-paid-receipt').waitFor()
-    assert.equal(state.captureCalls.length, 1)
-    assert.equal(state.captureCalls[0].intentId, 'pi_385_ok_1')
-    assert.equal(state.captureCalls[0].rawBody, '{}', 'Capture MUST send strictly empty JSON object {}')
+    assert.equal(state.statusCalls.length, 1)
+    assert.equal(state.statusCalls[0].intentId, 'pi_385_ok_1')
+    assert.equal(JSON.parse(state.statusCalls[0].rawBody).sdk_event, 'completion')
 
     // Meta Pixel Purchase emitted ONCE via isolated /tracking/meta-payment iframe & deduplicated by receipt event_id
     await page.waitForFunction(() => localStorage.getItem('d4u.purchase.cst_pay_tr_385_ok_1') === '1')
@@ -1027,7 +1040,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     )
   })
 
-  it('Part B3: verifies XML decline via capture, resets cardEpoch & rotates idempotency key on 409 PAYMENT_FAILED, and ignores spoofed XML 0 when capture settles', async () => {
+  it('Part B3: verifies XML decline via status, resets cardEpoch & rotates idempotency key on verified decline, and ignores spoofed XML 0 when capture settles', async () => {
     const token = 'tok_385_decline_retry'
     state.cards.set(token, makeCard('CC-385-DECLINE'))
     state.intentReplies.set(token, [
@@ -1084,10 +1097,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     ])
-    state.captureReplies.set('pi_385_dec_1', [
-      { status: 409, body: { code: 'PAYMENT_FAILED', message: 'Bank declined internal code 51' } },
+    state.statusReplies.set('pi_385_dec_1', [
+      { status: 200, body: { status:'cancelled', intent_id:'pi_385_dec_1',safe_to_retry:true } },
     ])
-    state.captureReplies.set('pi_385_dec_2', [
+    state.statusReplies.set('pi_385_dec_2', [
       { status: 200, body: { status: 'settled', receipt: makeReceipt('credit_card', 'cst_pay_tr_385_dec_2') } },
     ])
 
@@ -1103,7 +1116,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.getByTestId('card-pay-button').click()
     await page.waitForFunction(() => ((window as unknown as Record<string, unknown[]>).__oceanCheckouts ?? []).length === 1)
 
-    // XML status=0 triggers capture verification; server confirms 409 PAYMENT_FAILED
+    // XML status=0 triggers status verification with a confirmed decline
     await page.evaluate(() => {
       ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.(
         '<response><payment_status>0</payment_status><payment_details>RAW_SECRET_DECLINE</payment_details></response>'
@@ -1123,7 +1136,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       () => !(document.querySelector('[data-testid="card-pay-button"]') as HTMLButtonElement)?.disabled
     )
 
-    // Second Pay uses a brand-new idempotency key; spoofed XML status=0 STILL settles when server capture returns 200!
+    // Second Pay uses a brand-new idempotency key; spoofed XML status=0 STILL settles when status returns 200!
     await page.getByTestId('card-pay-button').click()
     await page.waitForFunction(() => ((window as unknown as Record<string, unknown[]>).__oceanCheckouts ?? []).length === 2)
     assert.notEqual(
@@ -1137,7 +1150,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       )
     })
     await page.getByTestId('card-paid-receipt').waitFor()
-    assert.equal(state.captureCalls.length, 2)
+    assert.equal(state.statusCalls.length, 2)
   })
 
   it('Part B4: preserves handoff on PAYMENT_PENDING & UNVERIFIED_PAYMENT, recovers via Check Payment Status, and enforces UNALLOCATED_NEEDS_REFUND lock', async () => {
@@ -1171,8 +1184,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     ])
-    state.captureReplies.set('pi_385_pend_1', [
-      { status: 409, body: { code: 'PAYMENT_PENDING', message: 'Awaiting gateway confirmation' } },
+    state.statusReplies.set('pi_385_pend_1', [
+      { status: 200, body: { status:'pending',safe_to_retry:false } },
       { status: 422, body: { code: 'UNVERIFIED_PAYMENT', message: 'Provider signature pending' } },
       { status: 200, body: { status: 'settled', receipt: makeReceipt('credit_card', 'cst_pay_tr_385_pend_1') } },
     ])
@@ -1188,9 +1201,12 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.waitForFunction(() => ((window as unknown as Record<string, unknown[]>).__oceanCheckouts ?? []).length === 1)
 
     await page.evaluate(() => {
-      ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.({})
+      ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.({msg:'invalid CVV private-value'})
     })
     await page.getByTestId('card-pending-verification').waitFor()
+    assert.equal(JSON.parse(state.statusCalls[0].rawBody).sdk_event,'validation')
+    assert.doesNotMatch(state.statusCalls[0].rawBody,/CVV|private-value|provider_token|payer_id|cancelled/)
+    await page.getByText(/We need to confirm whether/).waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
     assert.ok(
       await page.evaluate((tok) => Boolean(sessionStorage.getItem('d4u_card_handoff:' + tok)), token),
@@ -1207,7 +1223,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     // Second Check Payment Status settles cleanly!
     await page.getByTestId('card-verify-payment-button').click()
     await page.getByTestId('card-paid-receipt').waitFor()
-    assert.equal(state.captureCalls.length, 3)
+    assert.equal(state.statusCalls.length, 3)
+    assert.deepEqual(state.statusCalls.slice(1).map(c=>JSON.parse(c.rawBody)),[{},{}])
 
     // UNALLOCATED_NEEDS_REFUND review lock persists across reload
     const reviewToken = 'tok_385_unallocated_01'
@@ -1240,8 +1257,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     ])
-    state.captureReplies.set('pi_385_unalloc_1', [
-      { status: 409, body: { code: 'UNALLOCATED_NEEDS_REFUND', message: 'Captured needs refund' } },
+    state.statusReplies.set('pi_385_unalloc_1', [
+      { status: 200, body: { status:'unallocated_needs_refund',safe_to_retry:false } },
     ])
     state.returnReplies.set('rt_385unalloc0000000000000000000000000000001', {
       status: 200,
@@ -1373,9 +1390,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
 
     // Returning to card link verifies saved handoff via stateless return confirm
     await page.goto(`/pay/${tdsToken}`)
-    await page.getByText(/Your previous payment is still being confirmed/i).waitFor()
+    await page.getByText(/bank or payment provider is still confirming/i).waitFor()
     assert.equal(state.returnCalls.length, 1)
-    assert.deepEqual(state.returnCalls[0], { return_ref: tdsRef, cancelled: true })
+    assert.deepEqual(state.returnCalls[0], { return_ref: tdsRef })
   })
 
   async function enableWallet() {
@@ -1417,13 +1434,78 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     }
   }
 
+  it('Item 471 restores a cross-device lock and requires verified cancellation plus a fresh open card', async () => {
+    const token = 'tok_471_cross_device'
+    const intent_id = 'pi_471_cross'
+    const attempt = {intent_id,method:'klarna' as const,status:'pending_gateway',safe_to_retry:false,can_request_cancel:true}
+    state.cards.set(token,makeCard('CC-471',{pending_attempt:attempt}))
+    state.statusReplies.set(intent_id,[
+      {status:200,body:{...attempt,status:'pending',can_request_cancel:false}},
+      {status:200,body:{...attempt,status:'pending'}},
+      {status:200,body:{status:'cancelled',safe_to_retry:true,intent_id}},
+    ])
+    await page.goto(`/pay/${token}`)
+    const cancel = page.getByTestId('card-cancel-payment-button')
+    const check = page.getByTestId('card-verify-payment-button')
+    await cancel.waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(),true)
+    await cancel.click()
+    await cancel.waitFor({state:'hidden'})
+    await check.click()
+    await cancel.waitFor()
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/'+token)),cancel.click()])
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(),true)
+    state.cards.set(token,makeCard('CC-471'))
+    await check.click()
+    await check.waitFor({state:'hidden'})
+    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(),false)
+    assert.deepEqual(state.statusCalls.map(c=>JSON.parse(c.rawBody)),[{cancelled:true},{},{cancelled:true},{}])
+    assert.equal(state.intentCalls.length,0)
+  })
+
+  it('Item 471 stops after manual review and honours a rate-limited lookup across pageshow', async () => {
+    const token='tok_471_manual'
+    const intent_id='pi_471_manual'
+    state.cards.set(token,makeCard('CC-471-REVIEW',{pending_attempt:{
+      intent_id,status:'pending_gateway',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,
+    }}))
+    state.statusReplies.set(intent_id,[{status:429,body:{code:'RATE_LIMITED',message:'Try later'}}])
+    await page.goto(`/pay/${token}`)
+    const verify=page.getByTestId('card-verify-payment-button')
+    const response=page.waitForResponse(r=>r.url().endsWith('/pi_471_manual/status') && r.request().method()==='POST')
+    await verify.click()
+    assert.equal((await response).status(),429)
+    await page.getByText(/do not submit a second payment/i).waitFor()
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})))
+    assert.equal(await verify.isDisabled(),true)
+    assert.equal(state.statusCalls.length,1)
+    state.cards.set(token,makeCard('CC-471-REVIEW',{pending_attempt:{
+      intent_id,status:'pending_gateway',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,manual_review:true,
+    }}))
+    await page.reload()
+    await page.getByText('We need to check your payment').waitFor()
+    assert.equal(await verify.count(),0)
+    assert.equal(await page.getByTestId('card-cancel-payment-button').count(),0)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(),true)
+    assert.equal(state.intentCalls.length,0)
+  })
+
   it('Part B6: embeds Apple Pay wallet ONLY after server embedded session, handles second-Pay reveal, edit invalidation, sheet close & post-submit verification', async () => {
     await enableWallet()
     const token = 'tok_385_applepay_emb'
     state.cards.set(token, makeCard('CC-385-APPLE'))
     const appleReply = walletReply()
-    state.intentReplies.set(token, [appleReply, appleReply, appleReply])
-    state.captureReplies.set('pi_385_apple_1', [
+    const {signValue,...unsigned}=appleReply.body.session.fields
+    const preview={...appleReply,body:{...appleReply.body,session:{...appleReply.body.session,deferred:true,fields:unsigned}}}
+    let signatures=0
+    await page.route('**/payment-intents/pi_385_apple_1/dispatch',async route=>{
+      if (route.request().method()==='OPTIONS') return route.fallback()
+      assert.deepEqual(route.request().postDataJSON(),{return_ref:appleReply.body.return_ref})
+      signatures++
+      await route.fulfill({json:{signValue},headers:{'access-control-allow-origin':'*'}})
+    })
+    state.intentReplies.set(token, [preview, preview, preview])
+    state.statusReplies.set('pi_385_apple_1', [
       { status: 200, body: { status: 'settled', receipt: makeReceipt('apple_pay', 'cst_pay_tr_385_apple_1') } },
     ])
 
@@ -1442,6 +1524,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.locator('#oceanpayment-applepayelement #mock-applepay-btn').waitFor()
     assert.equal(state.intentCalls.length, 1)
     assert.equal(state.intentCalls[0].body.ocean_applepay_mode, 'embedded')
+    assert.equal(state.intentCalls[0].body.defer_wallet,true)
+    assert.equal(signatures,0)
     assert.equal('ocean_card_mode' in state.intentCalls[0].body, false)
     assert.equal(state.intentCalls[0].body.terms_accepted, true)
 
@@ -1466,18 +1550,25 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.fill('#card-shipping-city', 'Brooklyn')
     assert.equal(await page.locator('#oceanpayment-applepayelement').count(), 0)
 
-    // Pay again -> authorize via code 2 -> complete -> verifies capture {} -> settled receipt!
+    // Pay again -> authorize via code 2 -> complete -> verifies status -> settled receipt!
     await page.getByTestId('card-pay-button').click()
     await page.locator('#oceanpayment-applepayelement #mock-applepay-btn').waitFor()
     await page.evaluate(() => {
       const cb = (window as unknown as { oceanpaymentApplePayCallBack?: (r: unknown) => void })
         .oceanpaymentApplePayCallBack
       cb?.({ code: 2 })
-      cb?.('<response><payment_status>1</payment_status></response>')
+      cb?.({ code: 2 })
+    })
+    await page.waitForFunction(() =>
+      (window as unknown as {__applePayCheckouts:{signValue:string}[]}).__applePayCheckouts[0]?.signValue === 'sig_apple_1')
+    assert.equal(signatures,1)
+    await page.evaluate(()=>{
+      ;(window as unknown as {oceanpaymentApplePayCallBack:(r:unknown)=>void}).oceanpaymentApplePayCallBack(
+        '<response><payment_status>1</payment_status></response>')
     })
     await page.getByTestId('card-paid-receipt').waitFor()
-    assert.equal(state.captureCalls.length, 1)
-    assert.equal(state.captureCalls[0].rawBody, '{}')
+    assert.equal(state.statusCalls.length, 1)
+    assert.equal(JSON.parse(state.statusCalls[0].rawBody).sdk_event,'completion')
   })
 
   it('rejects a mismatched signed order, amount, currency, missing return handle or wallet environment before SDK dispatch', async () => {
@@ -1503,7 +1594,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     }
     assert.equal(state.intentCalls.length, replies.length)
     assert.equal(new Set(state.intentCalls.map(call => call.body.idempotency_key)).size, 1)
-    assert.equal(state.captureCalls.length, 0)
+    assert.equal(state.statusCalls.length, 0)
   })
 
   it('keeps a post-authorization Apple Pay close locked through duplicate callbacks and a pending reload without cancelling', async () => {
@@ -1512,7 +1603,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     state.cards.set(token, makeCard('CC-385-CLOSE'))
     const reply = walletReply()
     state.intentReplies.set(token, [reply])
-    state.captureReplies.set(reply.body.id, [
+    state.statusReplies.set(reply.body.id, [
       { status: 409, body: { code: 'PAYMENT_PENDING', message: 'Pending' } },
     ])
     state.returnReplies.set(reply.body.return_ref, { status: 200, body: { status: 'pending' } })
@@ -1534,8 +1625,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     })
     assert.equal(submissions, 1)
     await page.getByTestId('card-pending-verification').waitFor()
-    assert.equal(state.captureCalls.length, 1)
-    assert.equal(state.captureCalls[0].intentId, reply.body.id)
+    assert.equal(state.statusCalls.length, 1)
+    assert.equal(state.statusCalls[0].intentId, reply.body.id)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
     await page.reload()
     await page.getByText(/bank or payment provider is still confirming/i).waitFor()
@@ -1559,7 +1650,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     }])
-    state.captureReplies.set(body.id, [
+    state.statusReplies.set(body.id, [
       { status: 409, body: { code: 'SESSION_NOT_READY', message: 'Pending' } },
     ])
     const changeAccount = (eventId: string) => page.evaluate(eventId => {
@@ -1607,7 +1698,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.getByTestId('card-pending-verification').waitFor()
     assert.equal(await page.inputValue('#card-email'), '')
     assert.equal(await page.inputValue('#card-shipping-first-name'), '')
-    assert.equal(state.captureCalls.length, 1)
+    assert.equal(state.statusCalls.length, 1)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
   })
 })
