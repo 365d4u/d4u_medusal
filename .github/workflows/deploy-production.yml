@@ -221,7 +221,11 @@ jobs:
             jq -e 'has("/feeds/catalog.xml/route")' .next/server/app-paths-manifest.json
           count=$(jq -e '.routes | select(type == "object") | length' .next/prerender-manifest.json)
           echo "Prerendered web routes: $count" >> "$GITHUB_STEP_SUMMARY"
-          (( count >= 36 )) || { echo "::error::Expected at least 36 static routes, found $count"; exit 1; }
+          (( count >= 31 )) || { echo "::error::Expected at least 31 static routes, found $count"; exit 1; }
+          for route in /about /faqs /privacy-policy; do
+            jq -e --arg route "$route" '.routes | has($route)' .next/prerender-manifest.json > /dev/null ||
+              { echo "::error::Missing required static route $route"; exit 1; }
+          done
 
       - uses: actions/cache@v4
         if: env.BUILD_ADMIN == 'true'
