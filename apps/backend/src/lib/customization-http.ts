@@ -111,7 +111,10 @@ export const cardSessionFields = new Set([...sessionFields, 'contact_version','e
   'ocean_card_mode','ocean_applepay_mode','terms_accepted'])
 export const captureCardIntent: Execute = async (rt, c) => {
   await capturePaymentIntent(rt, c)
-  return { status: 'settled', receipt: await requirePaidReceipt(rt.reader,await getCard(rt.reader, c.cardToken!, true)) }
+  // Use the same masked projection as GET and return confirmation. Never echo
+  // the settlement snapshot or the delivery address used by the email outbox.
+  const card = await getCard(rt.reader, c.cardToken!, true)
+  return { status: 'settled', receipt: await requirePaidReceipt(rt.reader, card) }
 }
 
 export const capturePublicIntent: Execute = async (rt, c) => {

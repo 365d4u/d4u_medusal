@@ -7,7 +7,7 @@ import { purchaseSignals, cardTargetType, paymentTargetId, type CardPaymentSubmi
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
-import { CustomizationError, getOrder, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
+import { CustomizationError, getOrder, isGuestDepositCard, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
 import { orderRefundableCents } from './refund-eligibility'
 
 export function domainStatus(o: CustomOrder): CustomOrderStatus {
@@ -116,7 +116,6 @@ async function numberDepositReceipt(db: Connection, card: PaymentCard, receipt: 
       item.item_kind==='new_draft_deposit' && item.custom_order_id &&
       receipt?.items.length===1 && receipt.items[0].order_no===item.custom_order_no) {
     receipt.is_self_serve_deposit = true
-    receipt.receipt_email = card.customer_email?.trim() || null
     try {
       const numbers = await depositOrderNumbers(db,card.customer_id,[item.custom_order_id])
       receipt.items[0].order_no = numbers.get(item.custom_order_id) ?? '—'
@@ -136,7 +135,9 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
   const expiresAt = c.expires_at ? new Date(c.expires_at).toISOString() : null
   const expired = (snapshotStatus === 'open' || snapshotStatus === 'processing') && hasCardExpired(c.expires_at)
   const effective = expired ? 'expired' : snapshotStatus
-  return { masked_customer_email: maskEmail(c.customer_email), receipt: paidCardReceipt(c), card_no: c.card_no, status: c.status, effective_status: effective, currency_code: c.currency_code,
+  return { ...(isGuestDepositCard(c) && { requires_matching_email: true }),
+    masked_customer_email: maskEmail(c.customer_email), receipt: paidCardReceipt(c), card_no: c.card_no,
+    status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
     ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => i.item_type === 'shipping_fee_bill' ? {
       ...publicShippingItem(i), label: i.label, item_kind: 'shipping_fee_bill', target_type: 'shipping_fee_bill',
@@ -236,6 +237,8 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
 export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const args: any[] = []
   const where = ['deleted_at IS NULL']
+  if (actor.type === 'customer')
+    where.push("(spec_json->>'origin' IS DISTINCT FROM 'guest_self_serve' OR medusa_order_id IS NOT NULL)")
   const filters = actor.type === 'customer' ? { customer_id: actor.id } : filter
   for (const key of ['customer_id','crm_contact_id','customer_email','status','bundle_group_no']) {
     if (filters[key] === undefined) continue

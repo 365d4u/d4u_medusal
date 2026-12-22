@@ -5,8 +5,11 @@ import { asValue } from '@medusajs/framework/awilix'
 import { Modules, ProductStatus } from '@medusajs/framework/utils'
 import { createProductsWorkflow, linkSalesChannelsToApiKeyWorkflow } from '@medusajs/medusa/core-flows'
 import { customizationRuntime } from '../../src/adapters/medusa-customization-acl'
+import { expireGuestDeposits } from '../../src/modules/customization/guest-deposit-expiry'
 import { dispatchPendingCustomOutboxEvents } from '../../src/modules/customization/outbox'
 import { medusaAccount } from '../../src/adapters/medusa-account'
+import { accountService } from '../../src/modules/customer-account/account'
+import { accountDatabase } from '../../src/modules/customer-account/database'
 import { newSession, revokeCustomer } from '../../src/modules/customer-account/sessions'
 import { database } from '../../src/modules/payment-shared/security'
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, type SelfServeDepositResponse } from '../../src/shared/contracts'
@@ -194,10 +197,11 @@ medusaIntegrationTestRunner({
       expect(tranches[0]).toMatchObject({ payment_card_id: result.card_id, amount_cents: 12500, status: 'captured' })
       const invoiceNumber = 'INV-'+native.display_id
       expect(invoiceNumber).toMatch(/^INV-\d+$/)
-      expect(settled.data.receipt.items[0].order_no).toBe(invoiceNumber)
-      expect((await api.get(card, store)).data.receipt.items[0].order_no).toBe(invoiceNumber)
+      const customerNumber = '#' + native.display_id
+      expect(settled.data.receipt.items[0].order_no).toBe(customerNumber)
+      expect((await api.get(card, store)).data.receipt.items[0].order_no).toBe(customerNumber)
       expect((await api.get('/store/custom-orders/' + result.draft_id, member)).data).toMatchObject({
-        remaining_balance_cents:83500,order:{order_no:invoiceNumber},
+        remaining_balance_cents:83500,order:{order_no:customerNumber},
       })
       for (const response of [await api.get('/store/custom-orders', member), await api.get('/admin/custom-orders', admin)])
         expect(response.data.orders).toContainEqual(expect.objectContaining({ id: result.draft_id, paid_total_cents: 12500, status: 'active' }))
@@ -223,7 +227,7 @@ medusaIntegrationTestRunner({
       expect(await dispatch()).toBe(0)
       expect(sent).toHaveLength(2)
       for (const body of sent) {
-        expect(body).toContain(invoiceNumber)
+        expect(body).toContain(body.includes('designer will contact you') ? customerNumber : invoiceNumber)
         expect(body).not.toContain(result.draft_number)
         expect(body).toContain('125.00 USD')
         expect(body).toContain(design.title)
@@ -297,6 +301,115 @@ medusaIntegrationTestRunner({
         expect([revoked.status, revoked.data.code]).toEqual([401, 'SESSION_REVOKED'])
         expectPrivate(revoked)
       }
+
+      // Guest requests only carry a browser capability. A matching email grants
+      // ownership of the new order, never access to the existing account.
+      await put({ ...quote, deposit_cents: 10000 })
+      const guestUrl = '/store/guest-deposits'
+      const guest = (fields = {}, browser = 'a') => api.post(guestUrl, {
+        product_id: design.id, email: '  Buyer@EXAMPLE.test ', idempotency_key: keyValue, ...fields,
+      }, { ...store, headers: { ...store.headers, 'x-d4u-deposit-session': browser.repeat(43) } })
+      expect((await api.post(guestUrl, brief, store)).status).toBe(403)
+      for (const field of ['customer_id', 'order_id', 'amount_cents', 'deposit_cents', 'card_token'])
+        expect((await guest({ [field]: 'forged' })).status).toBe(400)
+      const oversized = await guest({ notes: 'x'.repeat(8192) })
+      expect(oversized.status).toBe(413)
+      expectPrivate(oversized)
+      expect((await guest({ product_id: hidden.id })).status).toBe(404)
+      const [first, retry] = await Promise.all([guest(), guest()])
+      expectPrivate(first)
+      expect(first.status).toBe(201)
+      expect(first.headers['set-cookie']).toBeUndefined()
+      expect(first.data).toMatchObject({ deposit_cents: 10000, card_token: retry.data.card_token })
+      expect(first.data.reused).not.toBe(retry.data.reused)
+      expect(JSON.stringify(first.data)).not.toMatch(/buyer@|"Dee"|"Lee"|customer_id|has_account|phone|address/i)
+      expect((await guest({ notes: 'Different' })).status).toBe(409)
+      expect((await guest({ product_id: 'other-design' })).status).toBe(409)
+      expect((await guest({ email: 'another@example.test' })).status).toBe(409)
+      const second = await guest({}, 'b')
+      expect(second.status).toBe(201)
+      expect(second.data.card_token).not.toBe(first.data.card_token)
+      const draft = (id: string) => db.query('SELECT * FROM d4u_custom_order WHERE id=$1', [id]).then(r => r.rows[0])
+      expect(await draft(first.data.draft_id)).toMatchObject({ status: 'draft', medusa_order_id: null, customer_id: customer.id,
+        spec_json: expect.objectContaining({ origin: 'guest_self_serve', guest_card_id: first.data.card_id }) })
+      const ownerSession = await newSession(db, medusaAccount(scope), customer.id)
+      const owner = { ...store, headers: { ...store.headers, authorization: 'Bearer ' + ownerSession.access_token } }
+      const list = () => api.get('/store/custom-orders', owner).then(r => r.data.orders.map((row: {id:string}) => row.id))
+      const detailPath = '/store/custom-orders/' + first.data.draft_id
+      expect(await list()).toEqual([result.draft_id])
+      expect((await api.get(detailPath, owner)).status).toBe(404)
+      const guestCard = '/store/payment-cards/' + first.data.card_token
+      const preview = await api.get(guestCard, store)
+      expect(preview.data).toMatchObject({ requires_matching_email: true, masked_customer_email: 'b***@example.test' })
+      expect(JSON.stringify(preview.data)).not.toMatch(/buyer@|"Dee"|"Lee"|customer_id|has_account|phone|address/i)
+      const createIntent = (fields: object) => api.post(guestCard + '/payment-intents', { ...payment, ...fields }, store)
+      expect((await createIntent({})).data.code).toBe('DEPOSIT_EMAIL_MISMATCH')
+      expect((await createIntent({ ...contact, email: 'bad@example.test' })).data.code).toBe('DEPOSIT_EMAIL_MISMATCH')
+      const pay = await createIntent({ ...contact, email: customer.email })
+      expect(pay.status).toBe(201)
+      const expire = async (id: string) => db.query('UPDATE d4u_custom_payment_card SET expires_at=now() WHERE id=$1', [id])
+      await expire(second.data.card_id)
+      await expire(first.data.card_id)
+      expect(await expireGuestDeposits(customizationRuntime(scope))).toBe(1)
+      expect(await draft(second.data.draft_id)).toMatchObject({ status: 'cancelled',
+        spec_json: expect.objectContaining({ guest_expiry: expect.objectContaining({ reason: 'unpaid_card_expired' }) }) })
+      expect((await draft(first.data.draft_id)).status).toBe('draft')
+      await db.query("UPDATE d4u_custom_payment_card SET expires_at=now()+interval '1 hour' WHERE id=$1", [first.data.card_id])
+      provider.paypalNotice(pay.data.session.order_id)
+      const captureGuest = () => api.post(guestCard + '/payment-intents/' + pay.data.id + '/capture', {}, store)
+      const posted = await captureGuest()
+      const confirmed = await api.post('/store/payment-cards/returns/confirm', { return_ref: pay.data.return_ref }, store)
+      for (const res of [posted, await captureGuest(), confirmed, await api.get(guestCard, store)]) {
+        expect(res.data.receipt).toMatchObject({ masked_customer_email: 'b***@example.test', amount_cents: 10000 })
+        expect(JSON.stringify(res.data)).not.toMatch(/receipt_email|buyer@|"Dee"|"Lee"|customer_id|has_account|phone|address/i)
+      }
+      expect((await guest()).status).toBe(409)
+      expect(await draft(first.data.draft_id)).toMatchObject({ status: 'active', paid_total_cents: 10000, medusa_order_id: expect.any(String) })
+      expect((await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [first.data.draft_id])).rows).toHaveLength(1)
+      expect((await list()).sort()).toEqual([result.draft_id, first.data.draft_id].sort())
+      expect((await api.get(detailPath, owner)).status).toBe(200)
+      expect(await scope.resolve(Modules.CUSTOMER).retrieveCustomer(customer.id))
+        .toMatchObject({ first_name: 'Dee', last_name: 'Lee', email: customer.email, phone: '+12125550123', has_account: true })
+
+      const fresh = { email: 'new@example.test' }
+      const pending = await Promise.all(['c','d','e','f','g'].map(browser => guest(fresh, browser)))
+      expect(pending.map(r => r.status)).toEqual([201,201,201,201,201])
+      expect((await db.query('SELECT has_account FROM customer WHERE email=$1', [fresh.email])).rows).toEqual([{ has_account: false }])
+      expect((await guest(fresh, 'c')).data.card_token).toBe(pending[0].data.card_token)
+      const full = await guest(fresh, 'h')
+      expect(full.status).toBe(429)
+      expectPrivate(full)
+      expect(Number(full.headers['retry-after'])).toBeGreaterThan(0)
+      expect((await db.query('SELECT id FROM d4u_custom_order WHERE customer_email=$1', [fresh.email])).rows).toHaveLength(5)
+
+      // Real OTP verification upgrades the same guest in place. An anonymous
+      // payer cannot access the account, even after payment succeeds.
+      const freshCard = pending[0].data
+      const freshTarget = '/store/payment-cards/' + freshCard.card_token + '/payment-intents'
+      const freshIntent = await api.post(freshTarget, { ...payment, ...contact, ...fresh, idempotency_key: randomUUID() }, store)
+      expect(freshIntent.status).toBe(201)
+      provider.paypalNotice(freshIntent.data.session.order_id)
+      const paid = await api.post(freshTarget + '/' + freshIntent.data.id + '/capture', {}, store)
+      expect(paid.data.receipt.masked_customer_email).toBe('n***@example.test')
+      const claimedDraft = await draft(freshCard.draft_id)
+      expect(claimedDraft.status).toBe('active')
+      expect((await api.get('/store/custom-orders/' + freshCard.draft_id, store)).status).toBe(401)
+      let code = ''
+      const account = accountService({
+        db: accountDatabase(db), native: medusaAccount(scope), secret: randomUUID(),
+        google: async () => { throw new Error('Unexpected provider') },
+        mailer: () => async (email, purpose, value) => {
+          expect([email, purpose]).toEqual([fresh.email, 'login'])
+          code = value
+        },
+      })
+      await account.requestOtp(fresh, '127.0.0.1')
+      expect(code).toMatch(/^\d{6}$/)
+      const identity = await account.verifyOtp({ ...fresh, code })
+      const claimed = { ...store, headers: { ...store.headers, authorization: 'Bearer ' + identity.access_token } }
+      expect((await scope.resolve(Modules.CUSTOMER).retrieveCustomer(claimedDraft.customer_id)).has_account).toBe(true)
+      expect((await api.get('/store/custom-orders', claimed)).data.orders)
+        .toEqual([expect.objectContaining({ id: freshCard.draft_id, status: 'active' })])
 
       // Exercise unpaid replays under a separate buyer's rate limit.
       await put(quote)

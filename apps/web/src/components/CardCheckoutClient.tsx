@@ -704,10 +704,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     [email, sameAddress, shipping, billing, provider]
   )
 
-  const nextEmailError = contactValidation.emailError
+  const depositEmail = email.trim().toLowerCase()
+  const depositEmailHelp = 'Use the same email you entered for your deposit. To change it, start again from the product page.'
+  // Only the mask is public. The server checks the complete address before creating an intent.
+  const depositEmailMismatch = card?.requires_matching_email &&
+    depositEmail[0] + '***' + depositEmail.slice(depositEmail.lastIndexOf('@')) !== card.masked_customer_email
+  const nextEmailError = contactValidation.emailError || (depositEmailMismatch ? depositEmailHelp : null)
   const nextShippingErrors = contactValidation.shippingErrors
   const nextBillingErrors = contactValidation.billingErrors
-  const fieldError = contactValidation.firstError
+  const fieldError = nextEmailError || contactValidation.firstError
   const nextItemsError =
     selectedIds.length === 0 || computedSelection.totalCents <= 0
       ? cardComposition.isShippingOnly
@@ -1632,6 +1637,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         return
       }
       if (err instanceof StoreApiError) {
+        if (err.code === 'DEPOSIT_EMAIL_MISMATCH') {
+          setSubmitError(depositEmailHelp)
+          return
+        }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
@@ -2769,7 +2778,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       )
                     }
                     disabled={formBusy}
-                    contactDescription="Enter the payer's email. Proxy payment will not change order ownership."
+                    contactDescription={card.requires_matching_email ? depositEmailHelp : "Enter the payer's email. Proxy payment will not change order ownership."}
                     shippingDescription={
                       cardComposition.isShippingOnly
                         ? "Enter the delivery address for this payment record. This payment does not change your original order's shipping address."

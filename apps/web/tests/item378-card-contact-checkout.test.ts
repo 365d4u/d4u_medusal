@@ -1149,6 +1149,33 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(mobileMetrics.overflowX, false)
   })
 
+  it('checks guest contact against the public mask and handles a same-mask mismatch without probing an account', async () => {
+    const token = 'tok_item472_guest'
+    state.cards.set(token, {
+      card_no: 'CC-472-GUEST', status: 'open', effective_status: 'open', currency_code: 'usd',
+      requires_matching_email: true, masked_customer_email: 'g***@example.test',
+      total_amount_cents: 10000, suggested_total_cents: 10000, receipt: null,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      ocean_over_limit: false, ocean_exempt: false, payment_policy: FIVE_CHANNEL_POLICY,
+      items: [DEPOSIT_ITEM],
+    })
+    state.intentReplies.set(token, [{ status: 400, body: { code: 'DEPOSIT_EMAIL_MISMATCH', message: 'Invalid email' } }])
+    await page.goto(`/pay/${token}`)
+    const pay = page.getByTestId('card-pay-button')
+    await pay.waitFor()
+    await fillDelivery({ email: 'another@example.test' })
+    await pay.click()
+    assert.match(await page.locator('#card-email-error').innerText(), /same email you entered for your deposit/)
+    assert.equal(state.intentCalls.length, 0)
+
+    await page.fill('#card-email', 'guess@example.test')
+    await pay.click()
+    assert.match(await page.locator('#card-error-message').innerText(), /start again from the product page/)
+    assert.equal(state.intentCalls.length, 1)
+    assert.deepEqual(consoleErrors, ['Failed to load resource: the server responded with a status of 400 (Bad Request)'])
+    consoleErrors.length = 0
+  })
+
   it('gates all five channels including deposits and missing US ZIP on Pay/Enter before requests or redirects', async () => {
     const token = 'tok_item378_gate_01'
     state.cards.set(token, {
@@ -1655,7 +1682,6 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const returnRef = 'rt_item444selfserve000000000000000000000001'
     const selfServeReceipt: PaymentCardReceipt = {
       is_self_serve_deposit: true,
-      receipt_email: 'marcus.chen@example.com',
       amount_cents: 3000,
       currency_code: 'usd',
       payment_method: 'paypal_ppcp',
@@ -1741,7 +1767,9 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
         )
 
         const trackLink = card.getByRole('link', { name: 'Track My Custom Order' })
-        assert.equal(await trackLink.getAttribute('href'), '/account/custom-orders')
+        assert.equal(await trackLink.getAttribute('href'), '/account/products')
+        assert.match(bodyText, /same email and a 6-digit code/)
+        assert.doesNotMatch(bodyText,/marcus\.chen@example\.com/)
         const shopLink = card.getByRole('link', { name: 'Continue Shopping' })
         assert.equal(await shopLink.getAttribute('href'), '/')
 
@@ -1767,21 +1795,21 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'return-settled-receipt',
       'return-receipt-total',
       'A confirmation email with next steps is on its way.',
-      'marcus.chen@example.com'
+      'm***@example.com'
     )
     await assertConfirmedReceipt(
       `/pay/${token}`,
       'card-paid-receipt',
       'card-receipt-settled-total',
       'This payment link has already been paid in full.',
-      'marcus.chen@example.com'
+      'm***@example.com'
     )
 
-    // Verify long plaintext email wraps cleanly without horizontal overflow on 393px mobile
-    const longEmail = 'alexandra.montgomery.smith@fine-jewelry-collector.example.com'
+    // Verify long masked email wraps cleanly without horizontal overflow on 393px mobile
+    const longEmail = 'a***@fine-jewelry-collector.example.com'
     state.cards.set(token, {
       ...state.cards.get(token)!,
-      receipt: { ...selfServeReceipt, receipt_email: longEmail },
+      receipt: { ...selfServeReceipt, masked_customer_email: longEmail },
     })
     await assertConfirmedReceipt(
       `/pay/${token}`,
@@ -1791,10 +1819,10 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       longEmail
     )
 
-    // Verify graceful fallback to masked_customer_email when receipt_email is absent
+    // Ignore any old server's plaintext field
     state.cards.set(token, {
       ...state.cards.get(token)!,
-      receipt: { ...selfServeReceipt, receipt_email: null },
+      receipt: Object.assign({}, selfServeReceipt, { receipt_email: 'marcus.chen@example.com' }),
     })
     await assertConfirmedReceipt(
       `/pay/${token}`,

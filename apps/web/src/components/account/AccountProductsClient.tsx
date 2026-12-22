@@ -157,6 +157,12 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">Products</h1>
         <Button variant="secondary" size="sm" loading={studioLoading} onClick={() => setStudioRefresh(n => n + 1)}>Refresh</Button>
       </div>
+      {!isPreview && (
+        <Link href="/account/custom-orders" prefetch={false}
+          className="inline-flex items-center gap-2 text-sm font-semibold underline underline-offset-4">
+          View custom orders, deposits and design progress <ArrowRight size={16} aria-hidden="true" />
+        </Link>
+      )}
       {studioError ? (
         <Alert variant="warning">{studioError}</Alert>
       ) : studioLoading ? (

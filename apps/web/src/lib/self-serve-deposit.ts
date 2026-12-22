@@ -32,6 +32,7 @@ export interface ValidatedSelfServeDepositBrief {
 }
 
 export interface SelfServeAttemptSnapshot {
+  guestEmail?: string
   productId: string
   sanitizedBrief: Partial<SelfServeDepositBriefInput>
 }
@@ -53,7 +54,7 @@ export function areSelfServeAttemptSnapshotsEqual(
   b: SelfServeAttemptSnapshot | null | undefined
 ): boolean {
   if (!a || !b) return false
-  if (a.productId !== b.productId) return false
+  if (a.productId !== b.productId || a.guestEmail !== b.guestEmail) return false
   for (const field of BRIEF_FIELDS_ORDER) {
     if ((a.sanitizedBrief[field] ?? '') !== (b.sanitizedBrief[field] ?? '')) {
       return false
@@ -211,13 +212,14 @@ export function buildSelfServeDepositLoginHref(
 }
 
 export interface CreateSelfServeDepositParams {
+  guestEmail?: string
   productId: string
   idempotencyKey: string
   brief?: Partial<SelfServeDepositBriefInput>
 }
 
 /**
- * Posts to the `/account`-scoped authenticated BFF to issue a self-serve design deposit
+ * Posts to the member or guest BFF to issue a self-serve design deposit
  * checkout link. Sends `Idempotency-Key` in both header and JSON body (identical values),
  * omits blank optional fields, and preserves HTTP status, domain code, and `Retry-After`.
  */
@@ -234,13 +236,16 @@ export async function createSelfServeDepositCheckout(
 
   const briefResult = validateSelfServeDepositBrief(params.brief ?? {})
   const body: Record<string, unknown> = {
+    ...(params.guestEmail !== undefined && { email: params.guestEmail.trim().toLowerCase() }),
     product_id: productId,
     idempotency_key: idempotencyKey,
     ...briefResult.sanitized,
   }
 
   const response = await fetchImpl(
-    '/account/api/custom-orders/self-serve-deposit',
+    params.guestEmail !== undefined
+      ? '/pay/api/self-serve-deposit'
+      : '/account/api/custom-orders/self-serve-deposit',
     {
       method: 'POST',
       headers: {

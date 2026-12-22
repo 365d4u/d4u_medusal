@@ -10,7 +10,7 @@ import { installmentItems } from '../../modules/oceanpayment/installments'
 import { intentProviderSql, isOceanInstallment, storedProvider } from '../../modules/customization/payment-provider'
 import { sha256, sameOriginReturnPath } from '../../modules/payment-shared/security'
 import { assertNonEmptyString, formatCentsToMajorString, isSimpleEmail, paymentTargetId, type PaymentReturnResult, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
-import { assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
+import { isGuestDepositCard, assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
   type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
 import { paymentEvent } from '../../modules/customization/outbox'
@@ -127,6 +127,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   if (card && decodeURIComponent(path).includes(card.access_token)) invalid('Return path contains a private credential')
   const hostedOcean = isOcean(provider)
   const contact = card ? assertCardPaymentContact(body, provider) : undefined
+  if (card && isGuestDepositCard(card) && contact?.email.trim().toLowerCase() !== card.customer_email.trim().toLowerCase())
+    throw new CustomizationError(400, 'DEPOSIT_EMAIL_MISMATCH', 'Use the email you entered for your deposit or start again with another email.')
   const billing = contact ? { ...contact.billing_address, email: contact.email } : billingAddress(body.billing_address, hostedOcean)
   if (billing.email !== undefined && !isSimpleEmail(billing.email)) invalid('Invalid billing email')
   const billingEmail = card ? billing.email : target.customer_email

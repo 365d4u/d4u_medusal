@@ -66,6 +66,8 @@ export default defineMiddlewares({ routes: [
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
   { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/store/guest-deposits', method: 'POST', bodyParser: false,
+    middlewares: [privateStoreHeaders, express.json({ limit: '8kb', inflate: false })] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
   { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
   { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },

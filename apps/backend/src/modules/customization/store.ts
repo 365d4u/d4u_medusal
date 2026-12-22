@@ -39,6 +39,12 @@ export interface PaymentCard extends Row {
   expires_at: string | Date | null
   items_json: StoredPaymentCardItem[]
 }
+// This namespace is reserved for cards issued by the anonymous deposit endpoint.
+export const guestDepositCardPrefix = 'cc_gd_'
+export function isGuestDepositCard(card: PaymentCard) {
+  return card.id.startsWith(guestDepositCardPrefix)
+}
+
 export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
@@ -92,7 +98,10 @@ export function requireFinance(actor: Actor) {
   if (!staffCapabilities(staff(actor)).can_finance) forbidden()
 }
 export function owned(order: CustomOrder, actor: Actor) {
-  if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
+  if (actor.type !== 'customer') return
+  if (order.customer_id !== actor.id) notFound()
+  // A guest-supplied email is not proof that the owner initiated the draft.
+  if (order.spec_json?.origin === 'guest_self_serve' && !order.medusa_order_id) notFound()
 }
 // The first customer payment for a storefront Draft must use its fixed card.
 export function requireDirectPaymentAccess(order: CustomOrder, actor: Actor) {

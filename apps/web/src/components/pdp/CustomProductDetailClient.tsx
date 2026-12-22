@@ -878,6 +878,7 @@ export function CustomProductDetailClient({
   const showSelfServeDeposit =
     selfServeEligible && Boolean(depositAmountLabel)
 
+  const [depositMode, setDepositMode] = useState<'member' | 'guest' | 'expired'>('guest')
   const [depositModalOpen, setDepositModalOpen] = useState(false)
   const [depositAuthBusy, setDepositAuthBusy] = useState(false)
   const [depositAuthError, setDepositAuthError] = useState<string | null>(null)
@@ -1181,12 +1182,9 @@ export function CustomProductDetailClient({
       depositTriggerRef.current = triggerEl ?? heroDepositButtonRef.current
 
       const cached = readFeedbackSessionSnapshot()
-      if (cached.status === 'authenticated') {
+      if (cached.status !== 'idle') {
+        setDepositMode(cached.status === 'authenticated' ? 'member' : cached.revoked ? 'expired' : 'guest')
         setDepositModalOpen(true)
-        return
-      }
-      if (cached.status === 'unauthenticated') {
-        redirectToDepositLogin('deposit')
         return
       }
 
@@ -1197,13 +1195,12 @@ export function CustomProductDetailClient({
           if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
             return
           }
-          if (result.status === 'authenticated') {
+          if (result.status === 'authenticated' || result.status === 'unauthenticated') {
+            setDepositMode(result.status === 'authenticated' ? 'member' : result.revoked ? 'expired' : 'guest')
             setDepositModalOpen(true)
-          } else if (result.status === 'unauthenticated') {
-            redirectToDepositLogin('deposit')
           } else if (result.status === 'error') {
             setDepositAuthError(
-              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.'
+              'We couldn’t check your sign-in status. Continue as a guest or try again.'
             )
           }
         })
@@ -1217,15 +1214,13 @@ export function CustomProductDetailClient({
       showSelfServeDeposit,
       depositAuthBusy,
       closeCustomQuoteMenu,
-      redirectToDepositLogin,
     ]
   )
 
   const handleDepositUnauthenticated = useCallback(() => {
     invalidateFeedbackSessionCache()
-    setDepositModalOpen(false)
-    redirectToDepositLogin('expired')
-  }, [redirectToDepositLogin])
+    setDepositMode('expired')
+  }, [])
 
   const handleDepositFallbackQuote = useCallback(() => {
     setDepositModalOpen(false)
@@ -1874,6 +1869,17 @@ export function CustomProductDetailClient({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => {
+                      setDepositAuthError(null)
+                      setDepositMode('guest')
+                      setDepositModalOpen(true)
+                    }}
+                    className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white"
+                  >
+                    Continue as a guest
+                  </button>
+                  <button
+                    type="button"
                     onClick={() =>
                       handleStartDepositClick(heroDepositButtonRef.current)
                     }
@@ -1925,6 +1931,9 @@ export function CustomProductDetailClient({
       {/* Item 297 Self-Serve Design Deposit Brief Modal */}
       {showSelfServeDeposit && depositAmountLabel ? (
         <SelfServeDepositModal
+          mode={depositMode}
+          onContinueGuest={() => setDepositMode('guest')}
+          onSignIn={() => redirectToDepositLogin('expired')}
           open={depositModalOpen}
           onOpenChange={setDepositModalOpen}
           productId={product.id}
