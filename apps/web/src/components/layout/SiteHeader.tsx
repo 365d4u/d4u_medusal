@@ -28,6 +28,7 @@ import { BrandLogo } from '@/components/layout/BrandLogo'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { Drawer } from '@/components/ui/Drawer'
 import { getResolvedChannelDefinition } from '@/lib/contact-channels'
+import { shouldSimplifyMobileHeader } from '@/lib/mobile-tabbar'
 import {
   navigateRespectingPrivacyBoundary,
   trackSearch,
@@ -233,7 +234,13 @@ export function SiteHeader({
   previewMode = false,
 }: SiteHeaderProps) {
   const router = useRouter()
+  const pathname = usePathname()
   const cart = useOptionalCart()
+  const simplifyMobileHeader = shouldSimplifyMobileHeader(
+    pathname,
+    undefined,
+    previewMode
+  )
   const itemCount = previewMode ? 0 : (cart?.itemCount ?? 0)
   const openDrawer = previewMode ? () => {} : (cart?.openDrawer ?? (() => {}))
   const contactChannels = useContactChannels()
@@ -943,14 +950,17 @@ export function SiteHeader({
                 />
               </button>
 
-              {/* Account Icon (/account) */}
+              {/* Account Icon (/account) — hidden on mobile (<768px) when 5-tab bar is active */}
               <Link
                 href="/account"
                 prefetch={previewMode ? false : undefined}
                 onClick={previewMode ? blockPreviewInteraction : closeMenuImmediately}
                 aria-label="My account"
                 title={previewBlockedTitle ?? 'My account'}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
+                data-testid="header-account-link"
+                className={`${
+                  simplifyMobileHeader ? 'hidden md:inline-flex' : 'inline-flex'
+                } h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors`}
               >
                 <User
                   aria-hidden="true"
@@ -959,7 +969,7 @@ export function SiteHeader({
                 />
               </Link>
 
-              {/* Shopping Bag Icon (Opens Global Live CartDrawer) */}
+              {/* Shopping Bag Icon (Opens Global Live CartDrawer) — hidden on mobile (<768px) when 5-tab bar is active */}
               <button
                 type="button"
                 onClick={
@@ -977,7 +987,9 @@ export function SiteHeader({
                     : 'Shopping cart'
                 }
                 title={previewBlockedTitle ?? 'Shopping cart'}
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
+                className={`relative ${
+                  simplifyMobileHeader ? 'hidden md:inline-flex' : 'inline-flex'
+                } h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer`}
               >
                 <ShoppingBag
                   aria-hidden="true"
