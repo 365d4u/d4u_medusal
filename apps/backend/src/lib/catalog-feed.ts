@@ -45,7 +45,7 @@ function plain(raw: unknown, length: number) {
     .replace(/<\/?[a-z!][^<>]*>/gi,' ')
     .replace(/[<>\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/gu,' ')
     .replace(/\s+/g,' ').trim()
-  if (privateReference.test(text) || /\d(?:[ ().+-]{0,3}\d){8,}|https?:\/\/|\b(?:secret|token|password|api[_-]?key)\b\s*[:=]/i.test(text)) return ''
+  if (privateReference(text) || /\d(?:[ ().+-]{0,3}\d){8,}|https?:\/\/|\b(?:secret|token|password|api[_-]?key)\b\s*[:=]/i.test(text)) return ''
   try { return limit(trackingText(text,20000),length) } catch { return '' }
 }
 
@@ -56,7 +56,10 @@ function custom(flags?: Flags | null) {
 }
 
 const nonRetail = /deposit|custom[\s_-]*quote|semi[\s_-]*custom/i
-const privateReference = /(?:^|[./_-])(?:secret|token|access_token|bearer|api_key|sk_live|sk_test)[_.=-]|(?:^|[^a-z0-9])\+?\d(?:[ .-]?\d){9,}(?![a-z0-9])/i
+const secretReference = /(?:^|[./_-])(?:secret|token|access_token|bearer|api_key|sk_live|sk_test)[_.=-]/i
+function privateReference(value:string) {
+  return secretReference.test(value) || /(?:^|[^a-z0-9])\+?\d(?:[ .-]?\d){9,}(?![a-z0-9])/i.test(value)
+}
 function validId(id:string) {
   // Merchant Center's stricter ID and group ID limit. Never truncate identifiers.
   return !!id && id.length<=50 && metaProductContentId(id)===id
@@ -65,7 +68,7 @@ function validId(id:string) {
 export function feedEligible(p: FeedProduct) {
   const m = p.metadata, legacy = m?.legacy
   if (p.status!=='published' || p.deleted_at || !validId(p.id) || !p.channel_ids.length ||
-      !p.handle || !/^[A-Za-z0-9._-]{1,160}$/.test(p.handle) || /^\.{1,2}$/.test(p.handle) || privateReference.test(p.handle) ||
+      !p.handle || !/^[A-Za-z0-9._-]{1,160}$/.test(p.handle) || /^\.{1,2}$/.test(p.handle) || privateReference(p.handle) ||
       p.handle==='d4u-custom-jewelry-generic' || nonRetail.test(p.handle) || nonRetail.test(p.title) ||
       custom(m) || custom(legacy) || quoteOnlyProduct(p) ||
       (p.product_spec && p.product_spec.pricing_mode!=='standard')) return false
@@ -134,7 +137,8 @@ function publicImage(url:string) {
   if (url.length>2000 || !/\.(?:jpe?g|png|webp|gif|avif|tiff?|bmp)$/i.test(url)) return false
   try {
     const path = decodeURIComponent(new URL(url).pathname)
-    return !privateReference.test(path) && !/[@\\?#\x00-\x1f\x7f]|%[a-f0-9]{2}|\/(?:pending-(?:media|video)|medusa-private)\//i.test(path)
+    // Public CDN filenames commonly contain camera dates or Unix timestamps.
+    return !secretReference.test(path) && !/[@\\?#\x00-\x1f\x7f]|%[a-f0-9]{2}|\/(?:pending-(?:media|video)|medusa-private)\//i.test(path)
   } catch { return false }
 }
 
@@ -152,15 +156,17 @@ export function feedItems(p:FeedProduct, variants:FeedVariant[], now:number, sto
   const classification = category(p,title)
   // Select the same channel as the anonymous PDP before applying feed-only exclusions.
   const {priced,channel} = pricedVariants(p,variants,holds,'usd',now,stock)
+  const retail = priced.flatMap(row=>{
+    const active = usd(row.v.calculated_price?.calculated_amount)
+    return active && retailVariant(row.v,p) ? [{...row,active}] : []
+  })
   const items: CatalogFeedItem[] = []
-  for (const {v,price,original,availableIn} of priced) {
-    const active = usd(v.calculated_price?.calculated_amount)
-    if (!active || !retailVariant(v,p)) continue
+  for (const {v,price,original,availableIn,active} of retail) {
     const regular = original!=null && original>price ? usd(v.calculated_price.original_amount) : undefined
     const attrs = attributes(v)
-    const sku = v.sku && !privateReference.test(v.sku) ? metaProductContentId(v.sku) : undefined
+    const sku = v.sku && !privateReference(v.sku) ? metaProductContentId(v.sku) : undefined
     items.push({
-      id:v.id,item_group_id:p.id,title:priced.length>1 ? itemTitle(title,v,attrs) : title,description,
+      id:v.id,item_group_id:p.id,title:retail.length>1 ? itemTitle(title,v,attrs) : title,description,
       link,image_link,additional_image_links,availability:availableIn(channel) ? 'in stock' : 'out of stock',
       price:regular ?? active,...(regular && {sale_price:active}),brand:'365D4U',condition:'new',
       ...classification,...attrs,...(sku && {sku}),

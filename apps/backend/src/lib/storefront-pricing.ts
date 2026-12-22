@@ -101,7 +101,8 @@ export function pricedVariants(p: any, variants: any[], holds: any[], currency: 
       (!v.manage_inventory || (stock ? stock.has(channel+'/'+v.id) : v.inventory_quantity > 0)))
     return [{price,original,offer,availableIn,v,id:v.id}]
   }).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id))
-  const channel = p.preferred_channel_id ?? p.channel_ids?.find(id=>priced.some(v=>v.availableIn(id))) ?? p.sales_channel_id
+  const channel = p.preferred_channel_id ?? p.channel_ids?.find(id=>priced.some(v=>v.availableIn(id))) ??
+    p.sales_channel_id ?? p.channel_ids?.[0]
   const available = priced.filter(v=>v.availableIn(channel))
   return {hasStandardPrice, priced, channel, available}
 }

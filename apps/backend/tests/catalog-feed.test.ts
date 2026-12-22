@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { catalogFeed, feedItems, type FeedProduct } from '../src/lib/catalog-feed'
 import { metaProductContentId } from '../src/shared/contracts'
 import { capturedPurchases } from '../src/lib/tracking/native'
+import { pricedVariants } from '../src/lib/storefront-pricing'
 
 const now = Date.parse('2026-12-22T00:00:00Z')
 const img = 'https://img.3654u.top/catalog/'
@@ -78,7 +79,7 @@ test('deposit fragments, dirty variants and non-standard SKUs cannot masquerade 
 test('public HTTPS images only, primary fallback, distinct ranked images and ten extras',()=>{
   const invalid = ['clip.mp4','clip.MOV','clip.webm','clip.m3u8','clip.m4v','data.svg','x.jpg?token=leak',
     'x.exe','x.gif.mp4','pending-media/a.jpg','medusa-private/a.png','customer%40example.com.jpg',
-    'secret_abc.jpg','%2540.jpg'].map(x=>img+x).concat(['http://img.3654u.top/a.jpg','https://other.test/x.jpg',
+    'pending-video/a.jpg','secret_abc.jpg','%74oken_123.jpg','%2540.jpg'].map(x=>img+x).concat(['http://img.3654u.top/a.jpg','https://other.test/x.jpg',
       'https://user:private@img.3654u.top/a.jpeg','javascript:alert(1)'])
   assert.deepEqual(read({thumbnail:invalid[0],images:invalid,gallery:[{type:'video',url:img+'poster.jpg'}]}),[])
   const images = Array.from({length:15},(_,i)=>img+i+'.png')
@@ -88,6 +89,27 @@ test('public HTTPS images only, primary fallback, distinct ranked images and ten
   assert.equal(read({thumbnail:null,images:[],gallery:[{type:'image',url:img+'alt.jpeg'}]})[0].image_link,img+'alt.jpeg')
 })
 
+test('timestamped CDN images survive while phone-like references stay out of handles, SKUs and text',()=>{
+  const images = [
+    'https://img.3654u.top/c365/2025/12/20260413-101129-scaled.jpg',
+    'https://img.3654u.top/c365/2025/10/20251022-101954-1.jpg',
+    'https://img.3654u.top/c365/2025/11/1763000000000-ring.jpg',
+    'https://img.3654u.top/c365/2026/03/20260315143022.jpg',
+  ]
+  const [item] = read({thumbnail:null,images,description:'212-555-0101'},{sku:'212-555-0101'})
+  assert.equal(item.image_link,images[0])
+  assert.deepEqual(item.additional_image_links,images.slice(1))
+  assert.equal(item.sku,undefined)
+  assert.equal(item.description,'Cuban & Rope — Ready-to-ship jewelry by 365D4U.')
+  assert.deepEqual(read({handle:'ring-212-555-0101'}),[])
+})
+
+test('only surviving retail variants determine whether the title needs an option suffix',()=>{
+  const rows = feedItems(product,[variant,{...variant,id:'variant_02',metadata:{is_semi:true}},
+    {...variant,id:'variant_03',calculated_price:{calculated_amount:0}}],now)
+  assert.deepEqual(rows.map(i=>i.title),['Cuban & Rope'])
+})
+
 test('inventory, source stock, backorders and a single selected channel mirror the storefront',()=>{
   assert.equal(read({},{manage_inventory:true,inventory_quantity:0})[0].availability,'out of stock')
   assert.equal(read({},{manage_inventory:true,inventory_quantity:2})[0].availability,'in stock')
@@ -95,6 +117,11 @@ test('inventory, source stock, backorders and a single selected channel mirror t
   assert.equal(read({},{metadata})[0].availability,'out of stock')
   assert.equal(read({},{metadata,allow_backorder:true})[0].availability,'in stock')
   const managed = {...variant,manage_inventory:true}
+  for (const sales_channel_id of [undefined,'b']) {
+    const allOut = pricedVariants({...product,channel_ids:['a','b'],sales_channel_id},[managed],[],'usd',now,new Set())
+    assert.equal(allOut.channel,sales_channel_id ?? 'a')
+    assert.deepEqual(allOut.available,[])
+  }
   const rows = feedItems({...product,channel_ids:['a','b']},[managed,{...managed,id:'variant_02'}],now,
     new Set(['a/variant_01','b/variant_02']))
   assert.deepEqual(rows.map(i=>i.availability),['in stock','out of stock'])
