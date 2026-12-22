@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import nodemailer, { type SendMailOptions } from 'nodemailer'
-import { accountMailer } from '../src/adapters/account-email'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
+import nodemailer, { type SendMailOptions, type SMTPPoolOptions } from 'nodemailer'
+import { accountMailer, resetAccountEmailTransporterForTests } from '../src/adapters/account-email'
+import { loginOtpDeliveryTimeoutMs } from '../src/modules/customer-account/otp'
 import { renderAccountEmail } from '../src/lib/account-email-template'
 import { mailEscape } from '../src/lib/mail-escape'
 import type { AccountOtpPurpose } from '../src/shared/contracts'
@@ -124,10 +127,14 @@ const recipient = 'customer@example.test'
 const unavailable = { status: 503, code: 'EMAIL_DELIVERY_UNAVAILABLE', message: 'EMAIL_DELIVERY_UNAVAILABLE' }
 
 function configureSmtp(t: TestContext) {
+  resetAccountEmailTransporterForTests()
+  t.after(resetAccountEmailTransporterForTests)
   const env = {
     PAID_SMTP_HOST: 'smtp.invalid', PAID_SMTP_USER: 'test', PAID_SMTP_PASSWORD: 'test', PAID_SMTP_FROM: 'sender@example.test',
   }
   for (const [key, value] of Object.entries(env)) setEnv(t, key, value)
+  setEnv(t, 'PAID_SMTP_PORT', '465')
+  setEnv(t, 'PAID_SMTP_SECURE', 'true')
 }
 
 test('accountMailer composes UTF-8 multipart/alternative without attachments for all purposes', async t => {
@@ -137,7 +144,8 @@ test('accountMailer composes UTF-8 multipart/alternative without attachments for
   t.after(() => stream.close())
   const messages: SendMailOptions[] = []
   const close = t.mock.fn()
-  t.mock.method(nodemailer, 'createTransport', () => ({
+  const create = t.mock.method(nodemailer, 'createTransport', () => ({
+    use() {},
     async sendMail(message: SendMailOptions) {
       messages.push(message)
       return { accepted: [recipient] }
@@ -150,7 +158,7 @@ test('accountMailer composes UTF-8 multipart/alternative without attachments for
     await send(recipient, purpose, '008705', signal, Date.now() + 6000)
     const message = messages.shift()!
     assert.deepEqual(message, {
-      ...renderAccountEmail(purpose, '008705'), signal,
+      ...renderAccountEmail(purpose, '008705'), signal: message.signal,
       from: { name: '365D4U', address: 'sender@example.test' }, to: { name: '', address: recipient },
     })
     const raw = (await stream.sendMail(message)).message.toString()
@@ -160,7 +168,10 @@ test('accountMailer composes UTF-8 multipart/alternative without attachments for
     assert.match(raw, /^Content-Type: text\/plain; charset=utf-8[\s\S]*^Content-Type: text\/html; charset=utf-8/im)
     assert.doesNotMatch(raw, /^Content-(?:Disposition|ID):|cid:/im)
   }
-  assert.equal(close.mock.callCount(), scenarios.length)
+  assert.equal(create.mock.callCount(), 1)
+  assert.equal(close.mock.callCount(), 0)
+  resetAccountEmailTransporterForTests()
+  assert.equal(close.mock.callCount(), 1)
 })
 
 test('accountMailer fails closed without SMTP configuration, valid input or a live deadline', async t => {
@@ -176,10 +187,11 @@ test('accountMailer fails closed without SMTP configuration, valid input or a li
   assert.equal(create.mock.callCount(), 0)
 })
 
-test('accountMailer closes transports on rejection and masks SMTP errors containing the subject', async t => {
+test('accountMailer masks SMTP errors containing the subject without discarding a healthy pool', async t => {
   configureSmtp(t)
   const close = t.mock.fn()
   t.mock.method(nodemailer, 'createTransport', () => ({
+    use() {},
     async sendMail(message: SendMailOptions) {
       if (message.subject?.includes('password reset')) throw new Error(`Rejected ${message.subject}`)
       return { accepted: [] }
@@ -190,5 +202,204 @@ test('accountMailer closes transports on rejection and masks SMTP errors contain
   const { signal } = new AbortController()
   await assert.rejects(send(recipient, 'login', '123456', signal, Date.now() + 6000), unavailable)
   await assert.rejects(send(recipient, 'password_reset', '123456', signal, Date.now() + 6000), unavailable)
+  assert.equal(close.mock.callCount(), 0)
+})
+
+test('login delivery timeout defaults on invalid input and clamps integers inside the 20s BFF deadline', t => {
+  setEnv(t, 'CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS')
+  for (const value of [undefined, '', ' ', '10000ms', '1.5', 'NaN', 'Infinity', '1e4', '9007199254740993']) {
+    assert.equal(loginOtpDeliveryTimeoutMs(value), 15_000)
+  }
+  for (const value of ['-1', '0', '2999', '3000']) assert.equal(loginOtpDeliveryTimeoutMs(value), 3000)
+  for (const value of ['18000', '18001', '999999']) assert.equal(loginOtpDeliveryTimeoutMs(value), 18_000)
+  process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS = ' 12000 '
+  assert.equal(loginOtpDeliveryTimeoutMs(), 12_000)
+})
+
+function mockPool(t: TestContext, deliver: (message: SendMailOptions, n: number) => Promise<unknown>) {
+  configureSmtp(t)
+  const options: SMTPPoolOptions[] = []
+  const close = t.mock.fn()
+  const warn = t.mock.method(console, 'warn', () => {})
+  const messages: SendMailOptions[] = []
+  t.mock.method(nodemailer, 'createTransport', (opts: SMTPPoolOptions) => {
+    options.push(opts)
+    return {
+      use() {}, close,
+      sendMail(message: SendMailOptions) {
+        messages.push(message)
+        return deliver(message, messages.length)
+      },
+    }
+  })
+  const send = (budget = 15_000, purpose: AccountOtpPurpose = 'login') =>
+    accountMailer()(recipient, purpose, '008705', new AbortController().signal, Date.now() + budget)
+  return { options, messages, send, close, warn }
+}
+
+test('two login requests share a pool, password changes and explicit resets retire it', async t => {
+  const { send, close, options } = mockPool(t, async () => ({ accepted: [recipient] }))
+  await send()
+  await send()
+  assert.equal(options.length, 1)
+  const pool = options[0]
+  assert.equal(pool.pool, true)
+  assert.equal(pool.maxConnections, 3)
+  assert.equal(pool.maxMessages, 50)
+  assert.equal(pool.maxRequeues, 0)
+  assert.equal(pool.rateLimit, undefined)
+  assert.equal(pool.requireTLS, true)
+  process.env.PAID_SMTP_PASSWORD = 'another-password'
+  await send()
+  assert.equal(options.length, 2)
+  assert.equal(close.mock.callCount(), 1)
+  resetAccountEmailTransporterForTests()
+  await send()
+  assert.equal(options.length, 3)
   assert.equal(close.mock.callCount(), 2)
+})
+
+test('one transient failure on a reused pool retries once on a fresh connection within the same deadline', async t => {
+  const { send, close, options, warn, messages } = mockPool(t, async (_, n) => {
+    if (n === 2) throw Object.assign(new Error('Connection closed unexpectedly'), { code: 'ECONNRESET', command: 'CONN' })
+    return { accepted: [recipient] }
+  })
+  await send()
+  await send()
+  assert.equal(messages.length, 3)
+  assert.equal(messages[1].subject, messages[2].subject)
+  assert.equal(options.length, 2)
+  assert.equal(close.mock.callCount(), 1)
+  assert.equal(warn.mock.callCount(), 1)
+  assert.equal(warn.mock.calls[0].arguments[0].reused_pool, true)
+  assert.equal(warn.mock.calls[0].arguments[0].error_code, 'ECONNRESET')
+})
+
+test('replacing a stale pool lets unrelated deliveries drain before closing it', async t => {
+  let release!: () => void
+  const busy = new Promise<void>(resolve => { release = resolve })
+  const { send, close, options } = mockPool(t, async (_, n) => {
+    if (n === 1) await busy
+    if (n === 2) throw Object.assign(new Error(), { code: 'EPIPE' })
+    return { accepted: [recipient] }
+  })
+  const first = send()
+  await send()
+  assert.equal(options.length, 2)
+  assert.equal(close.mock.callCount(), 0)
+  release()
+  await first
+  assert.equal(close.mock.callCount(), 1)
+  await send()
+  assert.equal(options.length, 2)
+})
+
+test('a fresh pool failure cannot trigger a third attempt or retry reset messages', async t => {
+  const { send, messages, options, warn } = mockPool(t, async () => {
+    throw Object.assign(new Error('Greeting never received'), { code: 'ETIMEDOUT' })
+  })
+  await assert.rejects(send(), unavailable)
+  assert.equal(messages.length, 2)
+  assert.equal(options.length, 2)
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments[0].attempt), [1, 2])
+  await assert.rejects(send(3499), unavailable)
+  await assert.rejects(send(20_000, 'password_reset'), unavailable)
+  await assert.rejects(send(6000, 'set_password'), unavailable)
+  assert.equal(messages.length, 5)
+})
+
+test('auth failures, refused recipients, accepted or uncertain sends are never retried or logged verbatim', async t => {
+  const failures = [
+    { code: 'EAUTH', responseCode: 535 }, { code: 'ECONNECTION', responseCode: 535 },
+    { code: 'ESOCKET', responseCode: 550 }, { code: 'ETIMEDOUT', command: 'DATA' },
+    { code: 'EPIPE', accepted: [recipient] }, { code: 'ECONNRESET', rejected: [recipient] },
+    { code: recipient, responseCode: 123456 },
+  ]
+  const { send, warn, messages } = mockPool(t, async (message, n) => {
+    throw Object.assign(new Error(recipient + message.subject + message.text + process.env.PAID_SMTP_PASSWORD), failures[n-1])
+  })
+  for (const _ of failures) await assert.rejects(send(), unavailable)
+  assert.equal(messages.length, failures.length)
+  const records = warn.mock.calls.map(c => c.arguments)
+  assert.deepEqual(records[0], [{
+    kind: 'login_otp', error_code: 'EAUTH', smtp_response_code: 535, attempt: 1,
+    elapsed_ms: records[0][0].elapsed_ms, reused_pool: false, timeout_budget_ms: records[0][0].timeout_budget_ms,
+  }])
+  assert.equal(records.at(-1)![0].error_code, 'UNKNOWN')
+  assert.equal(records.at(-1)![0].smtp_response_code, null)
+  assert.doesNotMatch(JSON.stringify(records), /@|008705|123456|test|verification code|<html/i)
+})
+
+test('a hung second send is aborted at the original deadline, even if the transport ignores the signal', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const { send, messages, warn } = mockPool(t, async (_, n) => {
+    if (n === 1) {
+      t.mock.timers.tick(10_000)
+      throw Object.assign(new Error(recipient), { code: 'ETIMEDOUT' })
+    }
+    return new Promise(() => {})
+  })
+  const pending = assert.rejects(send(), unavailable)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(messages.length, 2)
+  t.mock.timers.tick(4999)
+  assert.equal(messages[1].signal?.aborted, false)
+  t.mock.timers.tick(1)
+  await pending
+  assert.equal(messages[1].signal?.aborted, true)
+  assert.deepEqual(warn.mock.calls[1].arguments, [{
+    kind: 'login_otp', error_code: 'ETIMEDOUT', smtp_response_code: null, attempt: 2,
+    elapsed_ms: 15000, reused_pool: false, timeout_budget_ms: 15000,
+  }])
+})
+
+test('real SMTP pool retries a stale connection before DATA but never replays a lost final acknowledgement', async t => {
+  configureSmtp(t)
+  t.mock.method(console, 'warn', () => {})
+  let connections = 0
+  let envelopes = 0
+  let bodies = 0
+  const server = createServer(socket => {
+    connections++
+    socket.setEncoding('utf8')
+    socket.write('220 localhost ESMTP\r\n')
+    let pending = ''
+    let data = false
+    socket.on('data', chunk => {
+      pending += chunk
+      while (pending.includes('\r\n')) {
+        const line = pending.slice(0, pending.indexOf('\r\n'))
+        pending = pending.slice(line.length + 2)
+        if (data) {
+          if (line !== '.') continue
+          data = false
+          if (++bodies === 3) return socket.destroy()
+          socket.write('250 queued\r\n')
+        } else if (line.startsWith('MAIL FROM') && ++envelopes === 2) {
+          return socket.destroy()
+        } else if (line === 'DATA') {
+          data = true
+          socket.write('354 continue\r\n')
+        } else socket.write('250 localhost\r\n')
+      }
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const create = nodemailer.createTransport
+  t.mock.method(nodemailer, 'createTransport', (options: SMTPPoolOptions) => create({
+    ...options, host: '127.0.0.1', port: address.port, secure: false, requireTLS: false, auth: undefined,
+  }))
+  const send = () => accountMailer()(recipient, 'login', '008705', new AbortController().signal, Date.now() + 8000)
+  await send()
+  await send()
+  assert.equal(connections, 2)
+  assert.equal(bodies, 2)
+  await assert.rejects(send(), unavailable)
+  assert.equal(connections, 2)
+  assert.equal(envelopes, 4)
+  assert.equal(bodies, 3)
 })

@@ -18,7 +18,7 @@ export interface StorefrontChromeProps {
   children: ReactNode
 }
 
-// Keep floating promotions out of payment forms without changing global navigation.
+// Keep floating promotions off payment and sign-in controls.
 export function StorefrontChrome({
   announcement,
   announcements,
@@ -31,6 +31,7 @@ export function StorefrontChrome({
     /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
     /^\/pay\/[^/]+(?:\/thank-you)?\/?$/.test(pathname)
   const standalone = isStandaloneAuthPath(pathname)
+  const authForm = /^\/account\/(?:login|reset-password)\/?$/.test(pathname)
 
   return (
     <>
@@ -53,7 +54,7 @@ export function StorefrontChrome({
           </div>
         </>
       )}
-      {!checkout && (
+      {!checkout && !authForm && (
         <FloatingContactWidget>
           <StatementVideo />
           <DailyShipmentsToast />

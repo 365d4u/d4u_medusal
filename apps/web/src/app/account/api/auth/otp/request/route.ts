@@ -1,6 +1,6 @@
 import {
   handlePublicAuthForward,
-  SYNC_OTP_UPSTREAM_TIMEOUT_MS,
+  LOGIN_OTP_UPSTREAM_TIMEOUT_MS,
 } from '@/lib/bff-auth'
 
 export const dynamic = 'force-dynamic'
@@ -12,6 +12,6 @@ export async function POST(request: Request): Promise<Response> {
     request,
     '/store/account/auth/otp/request',
     ALLOWED_FIELDS,
-    { timeoutMs: SYNC_OTP_UPSTREAM_TIMEOUT_MS }
+    { timeoutMs: LOGIN_OTP_UPSTREAM_TIMEOUT_MS }
   )
 }

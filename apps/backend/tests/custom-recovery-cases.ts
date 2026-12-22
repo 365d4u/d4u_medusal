@@ -84,7 +84,8 @@ export async function verifyInterruptedRecovery(rt: CustomizationRuntime, draft:
     assert.equal((await getIntent(rt.reader,id)).status,'settled')
     assert.equal((await getOrder(rt.reader,order.id)).paid_total_cents,100)
   }
-  for (const id of [idle.id,opEmpty.intent.id]) assert.equal((await getIntent(rt.reader,id)).status,'expired')
+  assert.equal((await getIntent(rt.reader,idle.id)).status,'pending_gateway')
+  assert.equal((await getIntent(rt.reader,opEmpty.intent.id)).status,'created')
   assert.equal((await getIntent(rt.reader,stillPending.id)).status,'pending_gateway')
   // Even after close, a signed late sale with the original merchant order number is durable.
   await assert.rejects(confirmCustomWebhook(runtime,'ocean',opEmpty.intent.intent_no,

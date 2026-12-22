@@ -145,9 +145,9 @@ test('hosted Ocean Card and Apple Pay retain effective billing and payer email w
   const {rt,pg,card,draft}=await fixture()
   t.after(()=>pg.close())
   rt.intentGateway=protocolFixture().gateway
-  const order=await draft()
-  const issued=await card([{custom_order_id:order.id,amount_cents:400}])
   for (const provider of ['ocean_card','ocean_applepay']) {
+    const order=await draft()
+    const issued=await card([{custom_order_id:order.id,amount_cents:400}])
     const start=(patch:Row={})=>createPaymentIntent(rt,{actor,id:issued.access_token,ip:'192.0.2.1',body:{
       ...contact,payment_provider:provider,idempotency_key:provider,same_address:false,
       billing_address:{...address,first_name:'Payer',address_1:'1 Billing St'},...patch}})

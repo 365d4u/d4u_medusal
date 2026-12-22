@@ -8,7 +8,7 @@ import { sha256 } from '../src/modules/payment-shared/security'
 import { listFinancialRecords } from '../src/modules/customization/finance-queries'
 import { listRefunds } from '../src/modules/customization/workbench-queries'
 import type { Row } from '../src/modules/customization/store'
-import { confirmCustomWebhook, confirmPaymentReturn, createPaymentIntent, getIntent } from '../src/workflows/customization/intents'
+import { confirmCustomWebhook, confirmPaymentReturn, createPaymentIntent, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundOrder, refundUnallocatedIntent } from '../src/workflows/customization/refunds'
 import { billing } from './custom-gateway-fixture'
 import { finance, fixture } from './customization-fixture'
@@ -31,6 +31,8 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   config.revision = provider === 'klarna' ? 0 : 2
   const trades = new Map<string, Row>()
   const routes: string[] = []
+  let authStatus = '0', lostClose = false
+  let duringClose: (()=>Promise<void>) | undefined
   let queryResult = '-1', wrongTrade = false, invalidRedirect = false
   const response = (fields: Row, query = false) => {
     const signValue = sha256(Object.values(fields).join('') + code)
@@ -55,11 +57,13 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
     if (pathname === '/service/check/normal') {
       assert.equal(f.signValue, sha256(account + terminal + order_number + code))
       return response({ account, terminal, order_number, order_currency: 'USD', order_amount: trades.get(order_number)!.order_amount,
-        order_sourceUrl: '', payment_id: wrongTrade ? 'other' : payment_id, payment_results: queryResult, payment_dateTime: '', auth_status: '0' }, true)
+        order_sourceUrl: '', payment_id: queryResult==='2' ? '' : wrongTrade ? 'other' : payment_id, payment_results: queryResult, payment_dateTime: '', auth_status: authStatus }, true)
     }
     if (pathname === '/gateway/service/auth') {
       assert.equal(f.payment_id, payment_id)
       assert.equal(f.signValue, sha256(account + terminal + payment_id + order_number + '4' + code))
+      if (lostClose) throw new Error('Reply lost')
+      await duringClose?.()
       return response({ account, terminal, payment_id, order_number, payment_status: '1', payment_details: '80103:closed' })
     }
     const refund_number = f.refund_number, refund_id = 'refund-' + refund_number
@@ -110,15 +114,58 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
     outbound.ship_firstName,outbound.ship_country,outbound.ship_addr,outbound.ship_city,outbound.ship_phone,outbound.ship_zip],
     ['Ada',email,'US',address.address_1,'Recipient','CA',recipient.address_1,'Toronto',recipient.phone,recipient.postal_code])
   assert.equal((await pg.query<Row>('SELECT provider_id FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0].provider_id,provider)
+  assert.equal((await confirm(v1.return_ref,true)).safe_to_retry,true)
+  routes.length=0
   invalidRedirect = true
-  await assert.rejects(start('invalid-url'), { code: 'SESSION_FAILED' })
+  const other = await card([{custom_order_id:(await draft()).id,amount_cents:501}])
+  await assert.rejects(createPaymentIntent(rt,{actor:holder,id:other.access_token,ip:'192.0.2.1',
+    body:{payment_provider:provider,idempotency_key:'invalid-url',billing_address:billing}}), { code: 'SESSION_FAILED' })
   invalidRedirect = false
+  const newTrade = async (key:string) => {
+    const fresh=await card([{custom_order_id:(await draft()).id,amount_cents:501}])
+    return createPaymentIntent(rt,{actor:holder,id:fresh.access_token,ip:'192.0.2.1',
+      body:{payment_provider:provider,idempotency_key:key,billing_address:billing}})
+  }
+  // A missing trade, a preauthorization, or a lost close reply cannot allow a new charge.
+  const approved=await newTrade('approved')
+  queryResult='2'
+  assert.equal((await confirm(approved.return_ref,true)).safe_to_retry,false)
+  queryResult='1'
+  authStatus='1'
+  assert.equal((await confirm(approved.return_ref,true)).can_request_cancel,false)
+  queryResult='-1'
+  authStatus='0'
+  assert.equal((await confirm(approved.return_ref,true)).safe_to_retry,false)
+  assert.ok(!routes.includes('/gateway/service/auth'))
+  const lost=await newTrade('lost')
+  lostClose=true
+  for (let n=0;n<2;n++) assert.equal((await confirm(lost.return_ref,true)).safe_to_retry,false)
+  assert.equal(routes.filter(p=>p==='/gateway/service/auth').length,1)
+  lostClose=false
+  queryResult='15'
+  assert.equal((await confirm(lost.return_ref)).safe_to_retry,true)
+  queryResult='14'
+  const racing=await newTrade('race')
+  duringClose=async()=>{
+    const body:Row={...trades.get(racing.intent_no),payment_id:'trade-'+racing.intent_no,
+      notice_type:'transaction',response_type:'1',payment_status:'1',payment_authType:'0'}
+    body.signValue=sha256(RESPONSE_FIELDS.map(k=>body[k]??'').join('')+code)
+    await confirmCustomWebhook(rt,'ocean',racing.intent_no,{body,headers:{}})
+  }
+  assert.equal((await confirm(racing.return_ref,true)).status,'settled')
+  duringClose=undefined
+  routes.length=0
+  queryResult='-1'
   const cancelled = await start('cancel')
+  await pg.query("UPDATE d4u_custom_payment_intent SET expires_at=now()-interval '10 hours 12 minutes' WHERE id=$1",[cancelled.id])
+  await recoverCapturedIntents(rt)
+  assert.equal((await getIntent(pg,cancelled.id)).gateway_session_json!.recovery!.rounds,1)
+  assert.equal((await confirm(cancelled.return_ref)).can_request_cancel,true)
   wrongTrade = true
-  await assert.rejects(confirm(cancelled.return_ref, true), { code: 'UNVERIFIED_PAYMENT' })
+  assert.equal((await confirm(cancelled.return_ref, true)).status_classification,'gateway_or_sig_error')
   assert.ok(!routes.includes('/gateway/service/auth'))
   wrongTrade = false
-  assert.deepEqual(await confirm(cancelled.return_ref, true), { status: 'cancelled' })
+  assert.equal((await confirm(cancelled.return_ref, true)).safe_to_retry,true)
   assert.ok(routes.includes('/gateway/service/auth'))
   const before = routes.length
   const attempts = await Promise.allSettled([start('new'), start('new')])
@@ -146,7 +193,8 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal(saved.payment_mode, 'installment')
   assert.equal(saved.provider_session_id, 'trade-' + intent.intent_no)
   assert.ok(!JSON.stringify(saved).includes(code))
-  const second = await start('concurrent')
+  await assert.rejects(start('concurrent'),{code:'PAYMENT_PENDING'})
+  const second = cancelled // A late sale from the first, closed trade still needs a refund.
   process.env[flag] = 'false'
   process.env[plan.prefix + '_SECURE_CODE'] = 'rotated'
   const notify = (no: string, change: Row = {}) => {
@@ -162,7 +210,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(notify(intent.intent_no, { payment_authType: '1' }), { code: 'PAYMENT_PENDING' })
   queryResult = '1'
   wrongTrade = true
-  await assert.rejects(confirm(intent.return_ref), { code: 'UNVERIFIED_PAYMENT' })
+  assert.equal((await confirm(intent.return_ref)).status_classification,'gateway_or_sig_error')
   wrongTrade = false
   if (provider === 'klarna') await notify(intent.intent_no)
   const result = await confirm(intent.return_ref)

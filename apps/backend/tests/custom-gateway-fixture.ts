@@ -23,7 +23,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
   const orders = new Map<string, Row>(), refunds = new Map<string, Row>()
   const oceanOrders = new Map<string, Row | Row[]>()
   const operations: string[] = []
-  const calls = { failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
+  const calls = { paypal404:'', missingPaymentInfo:false, failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
   const signed = (fields: Row, keys: string[], secret: string) => sha(keys.map(k => fields[k] ?? '').join('') + secret)
   const capture = (order: Row, id = 'CAP-' + order.id) => {
     const unit = order.purchase_units[0]
@@ -60,6 +60,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       const code = (f.terminal.startsWith('apple-') ? 'a-' : 'c-') + f.terminal.split('-')[1]
       if (path.endsWith('check/normal')) {
         assert.equal(f.signValue, signed(f, ['account','terminal','order_number'], code))
+        if (calls.missingPaymentInfo) return xml({result:'empty'})
         const found = oceanOrders.get(f.order_number)
         const rows = found ? (Array.isArray(found) ? found : [found]) : []
         const keys = ['account','terminal','order_number','order_currency','order_amount','order_sourceUrl','payment_id','payment_results','payment_dateTime','auth_status']
@@ -104,6 +105,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       return json(order)
     }
     if (path.includes('/checkout/orders/')) {
+      if (calls.paypal404) return Response.json({name:calls.paypal404},{status:404})
       const order = orders.get(path.split('/')[4])!
       assert.equal(order.revision, rev)
       if (path.endsWith('/capture')) capture(order)

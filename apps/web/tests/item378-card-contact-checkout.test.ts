@@ -1452,7 +1452,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       amount_cents: 10000, currency_code: 'usd', payment_provider: 'paypal_ppcp',
       expires_at: '2099-12-31T00:00:00.000Z', session: { approval_url: provider },
     } }])
-    state.returnReplies.set(ref, { status: 200, body: { status: 'cancelled' } })
+    state.returnReplies.set(ref, { status: 200, body: { status: 'cancelled', intent_id:'pi_464',safe_to_retry:true } })
     await page.route(provider, route => route.fulfill({ contentType: 'text/html', body: '<h1>Outside checkout</h1>' }))
     const link = '/pay/' + token
     await page.goto(link)

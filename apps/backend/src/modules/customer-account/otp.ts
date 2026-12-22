@@ -4,7 +4,15 @@ import type { Connection } from '../customization/store'
 import { seal } from './cipher'
 import { AccountError } from './errors'
 
-export const synchronousMailTimeout = 6_000
+export const setPasswordMailTimeout = 6_000
+
+export function loginOtpDeliveryTimeoutMs(value = process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS) {
+  const ms = Number(value)
+  if (!value || !/^-?\d+$/.test(value.trim()) || !Number.isSafeInteger(ms)) return 15_000
+  // Leave at least 2s for OTP issuance and response delivery inside the 20s BFF limit.
+  return Math.max(3_000, Math.min(ms, 18_000))
+}
+
 export type OtpSender = (email: string, purpose: AccountOtpPurpose, code: string, signal: AbortSignal, deadline: number) => Promise<void>
 export const otpReceipt = (purpose: AccountOtpPurpose) => ({ ok: true, purpose, cooldown_seconds: 60, expires_in_seconds: 600 })
 const mac = (secret: string, value: string) => createHmac('sha256', secret).update(value).digest()

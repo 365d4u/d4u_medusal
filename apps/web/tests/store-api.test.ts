@@ -8,6 +8,7 @@ import {
   CANCELLED_NO_REF_RETURN_MESSAGE,
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
+  checkCardPayment,
   capturePaymentIntent,
   clearCardPaymentAttempt,
   clearLegacyCustomerSessionStorage,
@@ -1854,7 +1855,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
 
     const cancelled = await runStatelessReturnCheck(
       { returnRef: 'rt_cancel_1', isExplicitlyCancelled: true },
-      { confirmFn: async () => ({ status: 'cancelled' }) }
+      { confirmFn: async () => ({ status: 'cancelled',safe_to_retry:true }) }
     )
     assert.equal(cancelled.kind, 'cancelled')
     assert.equal(cancelled.cleanupLocal, true)
@@ -2263,5 +2264,22 @@ describe('next.config.ts security headers', () => {
       assert.match(byKey.get('Cache-Control') ?? '', /no-store/)
       assert.equal(byKey.get('X-Content-Type-Options'), 'nosniff')
     }
+  })
+})
+
+describe('Item 471 card status',()=>{
+  it('does not turn a lookup into capture or pass PayPal credentials, including during cancellation',async()=>{
+    const requests:unknown[]=[]
+    const transport:typeof fetch=async (url,init)=>{
+      assert.match(String(url),/payment-cards\/card-471\/payment-intents\/probe_471\/status$/)
+      assert.equal(init?.method,'POST')
+      assert.equal(new Headers(init?.headers).has('authorization'),false)
+      requests.push(JSON.parse(String(init?.body)))
+      return Response.json({status:'pending',safe_to_retry:false})
+    }
+    const extra={provider_token:'do-not-send',payer_id:'private',return_ref:'secret',sdk_event:undefined}
+    await checkCardPayment('card-471','probe_471',extra,transport)
+    await checkCardPayment('card-471','probe_471',{...extra,cancelled:true},transport)
+    assert.deepEqual(requests,[{},{cancelled:true}])
   })
 })
