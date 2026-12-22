@@ -5,7 +5,8 @@ import { Quarantine, scanNotifications, reviewNotification } from './notificatio
 import { drainMailOutbox, sendMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
 import { enqueueKlarnaNotices, klarnaApprovalNotified, klarnaNoticeCurrent } from './klarna-notifications'
-import { chinaTime, notificationKey, notificationTargets, paidEmail, saveInternalNotification } from './payment-notification-outbox'
+import { chinaTime, notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
+import { paymentEmailDetails, paymentSuccessEmail } from './payment-success-email'
 import { KLARNA_PROVIDER, oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { oceanPaidTimes } from '../modules/payment-shared/ocean-payment-time'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
@@ -16,7 +17,6 @@ import { verifyNotification } from "../modules/oceanpayment/protocol"
 import { installmentProvider, planCredentials, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
-import { orderSource } from './woocommerce-contract'
 import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
@@ -31,19 +31,15 @@ export function paidPayload(order: any, payment: any, paidAt = payment.captured_
   if (!method) return null // The old manual "Paypal Direct" method never sent these notifications.
   const transaction = paypal ? payment.data?.capture_id : payment.data?.ocean_payment_id
   if (!transaction) throw new Error('Verified provider transaction ID is missing')
-  const address = (a: any = {}) => ({firstName:a.first_name||'',lastName:a.last_name||'',address1:a.address_1||'',address2:a.address_2||'',company:a.company||'',city:a.city||'',country:String(a.country_code||'').toUpperCase(),state:a.province||'',postCode:a.postal_code||'',phone:order.billing_address?.phone||''})
+  const details = paymentEmailDetails(order, method)
   return {
-    email: order.email || '',
+    ...details,
+    // The legacy queue uses the billing phone for both addresses. Mail keeps each contact's own phone.
+    shipping: { ...details.shipping, phone: details.billing.phone },
     transaction_id: transaction,
     paypal_transaction_id: paypal ? transaction : '',
     ocean_transaction_id: paypal ? '' : transaction,
-    order_no: String(order.display_id),
     pay_time: chinaTime(paidAt),
-    shipping: address(order.shipping_address ?? {}),
-    billing: address(order.billing_address ?? {}),
-    amount: Number(order.total),
-    method,
-    source_type: orderSource(order.metadata, 'unknown'),
     order_date: chinaTime(order.created_at),
   }
 }
@@ -131,12 +127,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
   const evidence = crmPaymentEvidence(order, payload, paidAt)
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
-  const emailDetails = { ...payload, shipping: { ...payload.shipping, phone: order.shipping_address?.phone ?? '' } }
-  const email = await customizedMail('paid_notification', {
-    ORDER_ID: payload.order_no,
-    EMAIL: payload.email,
-    AMOUNT: order.currency_code.toUpperCase() + ' ' + payload.amount.toFixed(2),
-  }, paidEmail(emailDetails, order.currency_code, process.env.STOREFRONT_URL!, evidence ? orderStatus : null))
+  const email = await paymentSuccessEmail(paymentEmailDetails(order, payload.method), order.currency_code, evidence ? orderStatus : null)
   await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
     ...(payment.provider_id===KLARNA_PROVIDER && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
   await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,

@@ -5,7 +5,7 @@ import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer, request, type Server } from 'node:http'
 import { join, resolve } from 'node:path'
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
-import { chromium, type Browser, type Locator, type Page } from 'playwright'
+import { chromium, type Browser, type Locator, type Page, type Route } from 'playwright'
 
 const web = resolve(import.meta.dirname, '..')
 const token = 'inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
@@ -1379,6 +1379,264 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(writes, [])
   })
 
+  const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+  const afterpay = 'pp_oceanpayment-afterpay_oceanpayment'
+  const handoffKey = 'd4u_checkout_klarna_return_v1'
+  const gateway = 'https://test-secure.oceanpayment.com/hosted?token=private-fixture'
+  const resetting = 'Cancelling previous Klarna session…'
+  const resetDone = 'Previous Klarna checkout cancelled. You can retry Klarna or choose another payment method.'
+  const restoredPage = () => page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  })
+
+  // Start through the actual storefront submit path. A 204 keeps the document
+  // alive for a persisted pageshow in Chromium, which disables BFCache under automation.
+  async function leaveForKlarna(persisted = false) {
+    const cart = {
+      id: 'cart_448', cart_revision: 'rev1', currency_code: 'usd', email: invoice.email,
+      shipping_address: address, billing_address: address, item_count: 1, promotions: [],
+      items: [{ id: 'line', product_title: 'Ring', quantity: 1, line_total: '59.97', unit_price: '59.97' }],
+      shipping_methods: [{ shipping_option_id: 'standard' }], item_subtotal: '59.97', total: '59.97',
+      shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+    }
+    const bound = {
+      cart_id: cart.id, cart_revision: cart.cart_revision, provider_id: klarna, attempt_ref: 'chk_448',
+      safe_to_retry: false, amount: '59.97', currency_code: 'usd',
+    }
+    const pending = { ...bound, state: 'awaiting_provider',
+      action: { kind: 'ocean_redirect', method: 'Klarna', sandbox: true, approval_url: gateway } }
+    const closed = { ...bound, state: 'cancelled', safe_to_retry: true }
+    const flow = {
+      bound, pending, closed, status: null as Record<string, unknown> | null,
+      cancellation: { json: closed } as { json: Record<string, unknown>; status?: number } | 'offline',
+      cancels: [] as unknown[], payments: [] as string[], wait: Promise.resolve(), dialogs: 0, mockCheckout,
+    }
+    page.on('dialog', async dialog => { flow.dialogs++; await dialog.dismiss() })
+    await page.route(gateway, route => route.fulfill(persisted
+      ? { status: 204 }
+      : { contentType: 'text/html', body: 'Local hosted Klarna' }))
+    async function mockCheckout(route: Route) {
+      const request = route.request()
+      const action = new URL(request.url()).pathname.split('/').at(-1)
+      if (action === 'cart' || action === 'bind') return route.fulfill({ json: { cart } })
+      if (action === 'payment-methods') return route.fulfill({ json: {
+        methods: [...methods, { id: apple, label: 'Apple Pay', enabled: true },
+          { id: klarna, label: 'Klarna', enabled: true }, { id: afterpay, label: 'Afterpay', enabled: true }],
+        applepay_enabled: true, applepay_hosted: true, ocean_sandbox: true,
+      } })
+      if (action === 'address') return route.fulfill({ json: { cart, shipping_options: [
+        { id: 'standard', name: 'Free shipping', amount: '0.00', is_free: true },
+      ] } })
+      if (action === 'prepare') return route.fulfill({ json: { prepared: true } })
+      if (action === 'payment') {
+        flow.payments.push(request.postDataJSON().provider_id)
+        flow.status = pending
+        return route.fulfill({ json: pending })
+      }
+      if (action === 'status' && flow.status) return route.fulfill({ json: flow.status })
+      if (action === 'cancel') {
+        flow.cancels.push([request.method(), request.postDataJSON()])
+        await flow.wait
+        if (flow.cancellation === 'offline') return route.abort()
+        if (flow.cancellation.json.safe_to_retry) flow.status = null
+        return route.fulfill(flow.cancellation)
+      }
+      return route.fulfill({ status: 404, json: {} })
+    }
+    await page.route('**/account/api/**', mockCheckout)
+    await page.goto('/checkout')
+    await page.getByTestId('payment-method-' + klarna).click()
+    const opened = page.waitForResponse(gateway)
+    await page.getByTestId('checkout-pay-button').click()
+    await opened
+    if (!persisted) await page.waitForURL(gateway)
+    assert.deepEqual(flow.payments, [klarna])
+    assert.deepEqual(flow.cancels, [])
+    return flow
+  }
+
+  async function assertPaymentLocked() {
+    await blocked(page.locator('#express-paypal'))
+    for (const id of [card, paypal, apple, afterpay, klarna]) {
+      assert.ok(await page.getByTestId('payment-method-' + id).isDisabled())
+    }
+    assert.equal(await page.getByTestId('checkout-pay-button').count(), 0)
+    assert.equal(await page.getByTestId('checkout-mobile-pay-button').count(), 0)
+    await page.locator('#checkout-form').evaluate(el => (el as HTMLFormElement).requestSubmit())
+  }
+
+  for (const mode of ['fresh Back', 'persisted Back', 'storage denied'] as const) {
+    it('Item 448 unlocks only after verified closure on ' + mode + ' and permits another payment', async () => {
+      if (mode === 'storage denied') {
+        await page.addInitScript(key => {
+          const set = Storage.prototype.setItem
+          Storage.prototype.setItem = function (name, value) {
+            if (name === key) throw new Error('Storage unavailable')
+            return set.call(this, name, value)
+          }
+        }, handoffKey)
+      }
+      const preserved = mode !== 'fresh Back'
+      const flow = await leaveForKlarna(preserved)
+      const pending = gate()
+      flow.wait = pending.wait
+      const request = page.waitForRequest('**/account/api/checkout/cancel')
+      try {
+        if (preserved) {
+          const raw = await page.evaluate(key => sessionStorage.getItem(key), handoffKey)
+          if (mode === 'storage denied') assert.equal(raw, null)
+          else {
+            const saved = JSON.parse(raw!)
+            assert.deepEqual(saved, {
+              attemptRef: flow.bound.attempt_ref, cartId: flow.bound.cart_id, provider: klarna, issuedAt: saved.issuedAt,
+            })
+            assert.ok(Number.isSafeInteger(saved.issuedAt))
+          }
+          flow.status = { ...flow.bound, state: 'expired' }
+          await restoredPage()
+        } else {
+          await page.goBack()
+        }
+        await request
+        await page.getByText(resetting).waitFor()
+        assert.equal(await page.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
+        await restoredPage()
+        await assertPaymentLocked()
+        assert.deepEqual(flow.payments, [klarna])
+      } finally { pending.release() }
+      await page.getByText(resetDone).waitFor()
+      await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+      for (const id of [card, paypal, apple, afterpay, klarna]) {
+        assert.ok(await page.getByTestId('payment-method-' + id).isEnabled())
+      }
+      await page.getByTestId('payment-method-' + card).click()
+      await page.getByTestId('payment-method-' + paypal).click()
+      assert.ok(await page.locator('#express-paypal').isEnabled())
+      await page.setViewportSize({ width: 375, height: 667 })
+      const sticky = page.getByTestId('checkout-mobile-pay-button')
+      await sticky.waitFor()
+      assert.ok(await sticky.isEnabled())
+      assert.deepEqual(flow.cancels, [['POST', { ref: flow.bound.attempt_ref, provider_id: klarna }]])
+      assert.equal(flow.dialogs, 0)
+      if (!preserved) {
+        await page.getByTestId('payment-method-' + klarna).click()
+        await sticky.click()
+        await page.waitForURL(gateway)
+        assert.deepEqual(flow.payments, [klarna, klarna])
+      }
+    })
+  }
+
+  for (const result of ['already approved', 'approval during cancel', 'approval after 409', 'captured_order_pending', 'completed'] as const) {
+    it('Item 448 blocks another charge on ' + result, async () => {
+      const flow = await leaveForKlarna()
+      const approved = { ...flow.bound, state: 'verifying', klarna_approved: true }
+      if (result === 'already approved') flow.status = approved
+      else if (result === 'approval after 409') {
+        flow.cancellation = { status: 409, json: { code: 'CANCELLATION_UNCONFIRMED' } }
+        flow.wait = page.waitForRequest('**/account/api/checkout/cancel').then(() => { flow.status = approved })
+      } else flow.cancellation = { json: result === 'approval during cancel' ? approved
+        : { ...flow.bound, state: result, ...(result === 'completed' && { order: { id: 'order_448' } }) } }
+      await page.goBack()
+      if (result === 'captured_order_pending') await page.waitForURL('**/checkout/return?ref=chk_448')
+      else if (result === 'completed') await page.waitForURL('**/checkout/success')
+      else {
+        await page.getByText('Payment Approved', { exact: true }).waitFor()
+        await assertPaymentLocked()
+        assert.equal(await page.getByRole('button', { name: /Cancel Klarna/ }).count(), 0)
+      }
+      assert.equal(await page.getByText(resetDone).count(), 0)
+      assert.equal(flow.cancels.length, result === 'already approved' ? 0 : 1)
+      assert.deepEqual(flow.payments, [klarna])
+    })
+  }
+
+  for (const failure of ['409', 'offline'] as const) {
+    it('Item 448 keeps recovery locked on ' + failure + ' and never retries automatically after reload', async () => {
+      const flow = await leaveForKlarna()
+      flow.cancellation = failure === 'offline' ? 'offline' : { status: 409, json: { code: 'CANCELLATION_UNCONFIRMED' } }
+      await page.goBack()
+      await page.getByText(/We couldn’t confirm cancellation/).waitFor()
+      await assertPaymentLocked()
+      const check = page.getByRole('button', { name: 'Check payment status' })
+      const cancel = page.getByRole('button', { name: /Cancel Klarna and change payment method/ })
+      assert.ok(await cancel.isEnabled())
+      await check.click()
+      await restoredPage()
+      await page.reload()
+      await page.getByText('Continue with Klarna', { exact: true }).waitFor()
+      await assertPaymentLocked()
+      assert.equal(flow.cancels.length, 1)
+      assert.equal(flow.dialogs, 0)
+      assert.deepEqual(flow.payments, [klarna])
+    })
+  }
+
+  it('Item 448 keeps the manual recovery panel when even the first status check fails', async () => {
+    const flow = await leaveForKlarna()
+    await page.route('**/account/api/checkout/status*', route => route.abort())
+    await page.goBack()
+    await page.getByText(/We couldn’t confirm cancellation/).waitFor()
+    await assertPaymentLocked()
+    assert.ok(await page.getByRole('button', { name: /Cancel Klarna and change payment method/ }).isEnabled())
+    assert.deepEqual(flow.cancels, [])
+    assert.deepEqual(flow.payments, [klarna])
+  })
+
+  it('Item 448 never unlocks on safe_to_retry for a different attempt', async () => {
+    const flow = await leaveForKlarna()
+    flow.status = { ...flow.closed, attempt_ref: 'chk_another' }
+    await page.goBack()
+    await page.getByText(/We couldn’t confirm cancellation/).waitFor()
+    await assertPaymentLocked()
+    assert.deepEqual(flow.cancels, [])
+    assert.deepEqual(flow.payments, [klarna])
+  })
+
+  for (const invalid of ['expired', 'future', 'wrong provider', 'another cart', 'malformed'] as const) {
+    it('Item 448 discards a handoff that is ' + invalid, async () => {
+      const flow = await leaveForKlarna(true)
+      await page.evaluate(({ key, invalid }) => {
+        const marker = JSON.parse(sessionStorage.getItem(key)!)
+        if (invalid === 'expired') marker.issuedAt = Date.now() - 3600000
+        if (invalid === 'future') marker.issuedAt = Date.now() + 60000
+        if (invalid === 'wrong provider') marker.provider = 'pp_oceanpayment-afterpay_oceanpayment'
+        if (invalid === 'another cart') marker.cartId = 'cart_other'
+        sessionStorage.setItem(key, invalid === 'malformed' ? '{' : JSON.stringify(marker))
+      }, { key: handoffKey, invalid })
+      const status = page.waitForResponse('**/account/api/checkout/status*')
+      await restoredPage()
+      await status
+      await page.getByText('Continue with Klarna', { exact: true }).waitFor()
+      await assertPaymentLocked()
+      assert.equal(await page.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
+      assert.deepEqual(flow.cancels, [])
+    })
+  }
+
+  it('Item 448 leaves a live checkout alone in other tabs and ignores a replaced attempt on Back', async () => {
+    const flow = await leaveForKlarna()
+    for (const features of ['noopener', '']) {
+      const opened = page.context().waitForEvent('page')
+      await page.evaluate(features => { window.open('about:blank', '_blank', features) }, features)
+      const other = await opened
+      try {
+        other.setDefaultTimeout(5000)
+        await other.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+        await other.route('**/account/api/**', flow.mockCheckout)
+        await other.goto(origin + '/checkout')
+        await other.getByText('Pending Klarna payment').waitFor()
+        assert.equal(await other.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
+        assert.deepEqual(flow.cancels, [])
+      } finally { await other.close() }
+    }
+    flow.status = { ...flow.pending, attempt_ref: 'chk_replacement' }
+    await page.goBack()
+    await page.getByText('Continue with Klarna', { exact: true }).waitFor()
+    await assertPaymentLocked()
+    assert.deepEqual(flow.cancels, [])
+  })
+
   it('restores a pending installment, rejects unconfirmed cancellation and unlocks after verified cancellation', async () => {
     const plan = 'pp_oceanpayment-klarna_oceanpayment'
     const plan2 = 'pp_oceanpayment-afterpay_oceanpayment'
@@ -1426,7 +1684,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await cancel.click()
     await page.getByText(/The payment window has closed/).waitFor()
     assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
-    assert.doesNotMatch(await page.locator('main').innerText(),/could not find an active checkout session/i)
+    // A hidden empty-bag fallback can coexist briefly with the visible checkout.
+    assert.doesNotMatch(await page.getByRole('main').innerText(),/could not find an active checkout session/i)
     await cancel.click()
     await page.getByTestId('payment-method-'+plan2).click()
     assert.equal(await page.getByText('Pending Klarna payment').count(),0)
@@ -1434,7 +1693,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(cancelCalls,3)
     assert.equal(await page.getByTestId('payment-method-'+plan2).getAttribute('aria-checked'),'true')
     await page.getByTestId('payment-method-'+apple).click()
-    assert.doesNotMatch(await page.locator('main').innerText(),/oceanpayment/i)
+    assert.doesNotMatch(await page.getByRole('main').innerText(),/oceanpayment/i)
     assert.equal(payments,0)
   })
 
@@ -1623,7 +1882,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     })
     await page.goto('/checkout')
     const button = page.getByTestId('checkout-pay-button')
-    await button.waitFor()
+    // The button is visible while the initial bound-attempt check still blocks Pay.
+    await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
     assert.ok(await button.isEnabled())
     await button.click()
     await page.waitForFunction(() => document.activeElement?.id === 'shipping-phone')

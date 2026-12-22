@@ -38,10 +38,17 @@ function paidAddressHtml(address: OrderPaidAddressV1 | undefined) {
     .map(mailEscape).join('<br>')
 }
 
-export function paidEmail(payload: OrderPaidQueueEventV10, currency: string, website: string,
-  orderStatus: 'processing' | 'completed' | null = 'processing') {
-  const status = orderStatus ? `, and changed to ${mailEscape(orderStatus)}` : ''
-  const title = `Your Order ${mailEscape(payload.order_no)} had been paid${status}`
+// Rendering an approval must not require a captured payment or a paid queue event.
+export type PaymentEmailDetails = Pick<OrderPaidQueueEventV10,
+  'order_no' | 'email' | 'amount' | 'method' | 'shipping' | 'billing' | 'source_type'>
+export type PaymentEmailStatus = 'processing' | 'completed' | 'klarna_approved' | null
+
+export function paidEmail(payload: PaymentEmailDetails, currency: string, website: string,
+  orderStatus: PaymentEmailStatus = 'processing') {
+  const order = `Your Order ${mailEscape(payload.order_no)}`
+  const title = orderStatus === 'klarna_approved'
+    ? `${order} · Klarna payment approved. Capture is pending.`
+    : `${order} had been paid${orderStatus ? ', and changed to ' + mailEscape(orderStatus) : ''}`
   const amount = new Intl.NumberFormat('en-US', {
     style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).format(payload.amount)
