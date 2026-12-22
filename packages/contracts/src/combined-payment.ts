@@ -219,6 +219,7 @@ export function assertPaymentCardItem(value: unknown): PaymentCardItem {
 
 export interface PaymentCardReceipt {
   tracking_purchases?: import('./tracking').PurchaseSignal[]
+  is_self_serve_deposit?: boolean
   amount_cents: Cents
   currency_code: CurrencyCode
   payment_method: string

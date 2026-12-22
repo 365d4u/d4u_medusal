@@ -387,11 +387,13 @@ test('the account, order center and paid card agree without changing settlement 
   const card = await getCard(pg,checkout.card_id)
   const snapshot = JSON.stringify(card)
   const receipt = await requirePaidReceipt(pg,card)
+  assert.equal(receipt.is_self_serve_deposit,true)
   assert.equal(receipt.items[0].order_no,orders[0].order_no)
   assert.equal(receipt.tracking_purchases?.[0].event_id,'cst_pay_'+card.receipt_json?.receipts[0].tranche_id)
   assert.match(receipt.tracking_purchases![0].event_id,/^cst_pay_tr_/)
   assert.deepEqual((await checkoutCard(pg,card)).receipt,receipt)
   assert.equal(JSON.stringify(card),snapshot)
+  assert.equal(card.receipt_json?.card.receipt?.is_self_serve_deposit,undefined)
   assert.equal(card.receipt_json?.card.settled_items[0].custom_order_no,checkout.draft_number)
   const {rows} = await pg.query<Row>(`SELECT delivery_channel,payload_json FROM d4u_custom_outbox_event
     WHERE aggregate_id=$1 AND event_type='custom_order.payment_recorded' ORDER BY delivery_channel`,[checkout.draft_id])
@@ -409,12 +411,15 @@ test('only a single self-serve first deposit is projected and a failed link look
     {...card,items_json:[item,item]},
     {...card,items_json:[{...item,item_kind:'active_order_installment' as const}]},
   ]) {
-    assert.equal((await requirePaidReceipt(pg,other)).items[0].order_no,checkout.draft_number)
+    const otherReceipt = await requirePaidReceipt(pg,other)
+    assert.equal(otherReceipt.is_self_serve_deposit,undefined)
+    assert.equal(otherReceipt.items[0].order_no,checkout.draft_number)
   }
   await pg.query(`UPDATE "order" SET metadata='{}' WHERE id=$1`,['order_'+checkout.draft_id])
   const broken = {async query(){throw new Error('lookup unavailable')}}
   for (const db of [pg,broken]) {
     const receipt = await requirePaidReceipt(db,card)
+    assert.equal(receipt.is_self_serve_deposit,true)
     assert.equal(receipt.items[0].order_no,'—')
     assert.equal(receipt.amount_cents,3000)
     assert.deepEqual((await checkoutCard(db,card)).receipt,receipt)

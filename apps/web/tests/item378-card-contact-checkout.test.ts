@@ -16,8 +16,10 @@ import {
   buildCardPaymentAttemptFingerprint,
   createCardPaymentIntent,
   EMPTY_CARD_PAYMENT_ADDRESS,
+  formatSelfServeDisplayOrderNo,
   getOrCreateCardPaymentAttempt,
   hashCardPaymentContact,
+  isSelfServeDepositReceipt,
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   validateCardPaymentContact,
@@ -589,6 +591,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     for (const relPath of [
       'src/components/checkout/PaymentContactAddressForm.tsx',
       'src/components/checkout/CheckoutLayout.tsx',
+      'src/components/checkout/SelfServeOrderConfirmedCard.tsx',
       'src/components/invoice/InvoiceOrder.tsx',
       'src/components/PaymentMethodSelector.tsx',
       'src/components/CardCheckoutClient.tsx',
@@ -602,6 +605,72 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     const cardSrc = readFileSync(join(WEB_ROOT, 'src/components/CardCheckoutClient.tsx'), 'utf8')
     assert.equal(cardSrc.includes("'@d4u/contracts'"), true)
     assert.match(cardSrc, /trackAddPaymentInfo\?\.\(\{\s*kind:\s*'custom'/)
+  })
+
+  it('scopes self-serve deposit receipt layout strictly to flagged single-item custom deposits and normalizes display order numbers', () => {
+    const baseSelfServe: PaymentCardReceipt = {
+      is_self_serve_deposit: true,
+      amount_cents: 3000,
+      currency_code: 'usd',
+      payment_method: 'paypal_ppcp',
+      masked_customer_email: 'm***@example.com',
+      paid_at: '2026-12-22T06:15:00.000Z',
+      items: [
+        {
+          item_type: 'custom_order',
+          order_no: '#204825',
+          title: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+        },
+      ],
+    }
+
+    assert.equal(isSelfServeDepositReceipt(baseSelfServe), true)
+    assert.equal(isSelfServeDepositReceipt(baseSelfServe, 1), false)
+    assert.equal(
+      isSelfServeDepositReceipt({ ...baseSelfServe, is_self_serve_deposit: undefined }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({ ...baseSelfServe, is_self_serve_deposit: false }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({
+        ...baseSelfServe,
+        items: [...baseSelfServe.items, baseSelfServe.items[0]],
+      }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({
+        ...baseSelfServe,
+        items: [
+          {
+            item_type: 'shipping_fee_bill',
+            shipping_fee_bill_id: 'sfb_1',
+            bill_no: 'SFB-2026-001',
+            source_order_type: 'custom_order',
+            source_order_id: 'co_1',
+            source_order_no: '204825',
+            original_shipping_method: 'Standard',
+            requested_shipping_method: 'DHL Express',
+            order_no: 'SFB-2026-001',
+            title: 'Shipping Upgrade',
+            amount_cents: 3000,
+          },
+        ],
+      }),
+      false
+    )
+
+    assert.equal(formatSelfServeDisplayOrderNo('#204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('INV-204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('##204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('—'), '—')
+    assert.equal(formatSelfServeDisplayOrderNo(''), '—')
+    assert.equal(formatSelfServeDisplayOrderNo(null), '—')
   })
 })
 
@@ -1524,5 +1593,127 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'Failed to load resource: the server responded with a status of 502 (Bad Gateway)',
     ])
     consoleErrors.length = 0
+  })
+
+  it('renders the CheckoutSuccess-aligned Order Confirmed layout for self-serve deposit receipts on both /pay/return and /pay/[token]', async () => {
+    const token = 'tok_item444_self_serve_01'
+    const returnRef = 'rt_item444selfserve000000000000000000000001'
+    const selfServeReceipt: PaymentCardReceipt = {
+      is_self_serve_deposit: true,
+      amount_cents: 3000,
+      currency_code: 'usd',
+      payment_method: 'paypal_ppcp',
+      masked_customer_email: 'm***@example.com',
+      paid_at: '2026-12-22T06:15:00.000Z',
+      items: [
+        {
+          item_type: 'custom_order',
+          order_no: '#204825',
+          title: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+        },
+      ],
+    }
+
+    state.returnReplies.set(returnRef, {
+      status: 200,
+      body: { status: 'settled', receipt: selfServeReceipt },
+    })
+    state.cards.set(token, {
+      card_no: 'CC_550e8400-e29b-41d4-a716-446655440444',
+      status: 'paid',
+      effective_status: 'paid',
+      masked_customer_email: 'm***@example.com',
+      currency_code: 'usd',
+      total_amount_cents: 3000,
+      suggested_total_cents: 3000,
+      expires_at: '2026-12-25T00:00:00.000Z',
+      ocean_over_limit: false,
+      ocean_exempt: false,
+      payment_policy: FIVE_CHANNEL_POLICY,
+      items: [
+        {
+          ...DEPOSIT_ITEM,
+          label: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+          suggested_amount_cents: 3000,
+        },
+      ],
+      receipt: selfServeReceipt,
+      settled_total_cents: 3000,
+      deselected_order_ids: [],
+      executed_at: '2026-12-22T06:15:00.000Z',
+    })
+
+    const assertConfirmedReceipt = async (
+      url: string,
+      testId: 'return-settled-receipt' | 'card-paid-receipt',
+      totalTestId: 'return-receipt-total' | 'card-receipt-settled-total',
+      expectedSubtitleFragment: string
+    ) => {
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 393, height: 852 },
+      ]) {
+        await page.setViewportSize(viewport)
+        await page.goto(url)
+        const card = page.getByTestId(testId)
+        await card.waitFor()
+        assert.equal(await card.getAttribute('data-receipt-layout'), 'self-serve-confirmed')
+        assert.equal(await card.getByTestId('receipt-display-id').innerText(), '#204825')
+        assert.equal(await card.getByTestId(totalTestId).innerText(), '$30.00')
+
+        const bodyText = await card.innerText()
+        assert.match(bodyText, /ORDER CONFIRMED/i)
+        assert.match(bodyText, /Thank You for Your Order/)
+        assert.ok(bodyText.includes(expectedSubtitleFragment), bodyText)
+        assert.match(bodyText, /Deposit Paid/)
+        assert.match(bodyText, /Custom Oval Solitaire Ring/)
+        assert.match(bodyText, /PayPal/)
+        assert.match(bodyText, /m\*\*\*@example\.com/)
+        assert.match(bodyText, /1\.5-year complimentary warranty/)
+        assert.match(bodyText, /support@365d4u\.com/)
+
+        assert.doesNotMatch(
+          bodyText,
+          /Settled Jewelry Pieces|This payment covers only the items listed above|Order updates belong to|Craftsmanship Guarantee|Card CC_|##|INV-|Pending/i
+        )
+
+        const trackLink = card.getByRole('link', { name: 'Track My Custom Order' })
+        assert.equal(await trackLink.getAttribute('href'), '/account/custom-orders')
+        const shopLink = card.getByRole('link', { name: 'Continue Shopping' })
+        assert.equal(await shopLink.getAttribute('href'), '/')
+
+        const metrics = await page.evaluate(() => {
+          const overflow = document.documentElement.scrollWidth - window.innerWidth
+          const hasBlur = Array.from(document.querySelectorAll('*')).some((el) => {
+            const style = window.getComputedStyle(el)
+            return (
+              (style.backdropFilter && style.backdropFilter !== 'none') ||
+              ((style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+                (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none')
+            )
+          })
+          return { overflow, hasBlur }
+        })
+        assert.equal(metrics.overflow, 0, `${url} overflowed at ${viewport.width}px`)
+        assert.equal(metrics.hasBlur, false, `${url} used backdrop-filter at ${viewport.width}px`)
+      }
+    }
+
+    await assertConfirmedReceipt(
+      `/pay/return?ref=${encodeURIComponent(returnRef)}`,
+      'return-settled-receipt',
+      'return-receipt-total',
+      'A confirmation email with next steps is on its way.'
+    )
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.'
+    )
+
+    assert.deepEqual(consoleErrors, [])
   })
 })

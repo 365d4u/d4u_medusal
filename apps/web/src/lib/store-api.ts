@@ -518,6 +518,7 @@ export type PaymentCardReceiptItem =
 
 export interface PaymentCardReceipt {
   tracking_purchases?: import('./tracking/types.ts').PurchaseSignal[]
+  is_self_serve_deposit?: boolean
   amount_cents: number
   currency_code: string
   payment_method: string
@@ -670,6 +671,35 @@ export function isPaymentCardReceiptResponse(
     'receipt' in receipt &&
     Boolean(receipt.receipt)
   )
+}
+
+/**
+ * Returns true only for single-item storefront self-serve custom deposit receipts
+ * explicitly flagged by the backend, never for staff-issued, multi-item, or
+ * shipping-fee-bill payment cards.
+ */
+export function isSelfServeDepositReceipt(
+  receipt: PaymentCardReceipt | null | undefined,
+  deselectedCount = 0
+): boolean {
+  if (!receipt || receipt.is_self_serve_deposit !== true) return false
+  if (deselectedCount > 0) return false
+  if (!Array.isArray(receipt.items) || receipt.items.length !== 1) return false
+  return !isShippingFeeBillItem(receipt.items[0])
+}
+
+/**
+ * Normalizes a customer-facing self-serve order number so it renders as a single
+ * `#204825` (never `##204825`, never `INV-204825`) or `—` when unavailable.
+ */
+export function formatSelfServeDisplayOrderNo(
+  raw: string | null | undefined
+): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed === '—') return '—'
+  const cleaned = trimmed.replace(/^#+/, '').replace(/^INV-/i, '')
+  if (/^[1-9]\d*$/.test(cleaned)) return `#${cleaned}`
+  return trimmed.startsWith('##') ? `#${trimmed.replace(/^#+/, '')}` : trimmed
 }
 
 export function formatPaymentMethodLabel(method?: string | null): string {
