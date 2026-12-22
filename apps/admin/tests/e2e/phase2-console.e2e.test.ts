@@ -1007,6 +1007,37 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     }
 
     // Customers & orders & cards
+    if (pathname === '/admin/customer-tools/search' && method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+      const filtered = q
+        ? customers.filter(c =>
+            [c.email, c.first_name, c.last_name, c.phone]
+              .filter(Boolean)
+              .some(v => String(v).toLowerCase().includes(q))
+          )
+        : customers
+      const authorizedKinds =
+        actor.role === 'superadmin' ? ['standard', 'custom', 'invoice'] : []
+      return sendJson(200, {
+        customers: filtered.map(c => ({
+          id: c.id,
+          email: c.email ?? null,
+          first_name: c.first_name ?? null,
+          last_name: c.last_name ?? null,
+          company_name: c.company_name ?? null,
+          phone: c.phone ?? null,
+          has_account: Boolean(c.has_account),
+          created_at: c.created_at ?? new Date().toISOString(),
+          updated_at: c.updated_at ?? c.created_at ?? new Date().toISOString(),
+          order_count: authorizedKinds.length > 0 ? nativeOrders.length + customOrders.length : null,
+        })),
+        count: filtered.length,
+        limit: 20,
+        offset: 0,
+        can_preview_orders: authorizedKinds.length > 0,
+        authorized_order_kinds: authorizedKinds,
+      })
+    }
     if (pathname === '/admin/customers' && method === 'GET') {
       return sendJson(200, { customers, count: customers.length, limit: 20, offset: 0 })
     }

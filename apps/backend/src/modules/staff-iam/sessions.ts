@@ -109,16 +109,30 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
 }
 
 export async function validateSession(config: IamConfig, sid: string, apps: boolean, originAllowed: boolean) {
+  return loadSession(config, { tokenHash: sha256(sid) }, apps, originAllowed)
+}
+
+// A derived preview must not survive logout, key rotation or replacement of its
+// exact local session, even if the same upstream IAM session signs in again.
+export async function previewSessionActive(config: IamConfig, localId: string, sessionId: string,
+  userId: string, openId: string) {
+  const current = await loadSession(config, { localId }, false, true)
+  return !!current && current !== 'forbidden' && current.context.actor_id === userId &&
+    current.context.user_metadata.iam.session_id === sessionId && current.openId === openId
+}
+
+async function loadSession(config: IamConfig, lookup: { tokenHash: string } | { localId: string },
+  apps: boolean, originAllowed: boolean) {
   const { rows:[s] } = await pool().query(`SELECT s.id,s.access_token_enc,s.user_id,s.issuer,s.subject,
     s.iam_session_id,s.applications,s.expires_at,b.upstream_subject,b.id AS binding_id,b.display_name,b.avatar_url
     FROM d4u_staff_iam_session s JOIN d4u_staff_iam_binding b
       ON b.issuer=s.issuer AND b.subject=s.subject AND b.user_id=s.user_id
     JOIN "user" u ON u.id=s.user_id AND u.deleted_at IS NULL AND ${human}
-    WHERE s.session_token_hash=$1 AND s.issuer=$2 AND s.client_id=$3
+    WHERE ${'tokenHash' in lookup ? 's.session_token_hash' : 's.id'}=$1 AND s.issuer=$2 AND s.client_id=$3
       AND b.upstream_provider='feishu' AND b.upstream_app_id=$4
       AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT EXISTS (
         SELECT 1 FROM d4u_staff_iam_revoked_session r WHERE r.issuer=s.issuer AND r.iam_session_id=s.iam_session_id)`,
-    [sha256(sid),config.issuer,config.clientId,config.appId])
+    ['tokenHash' in lookup ? lookup.tokenHash : lookup.localId,config.issuer,config.clientId,config.appId])
   if (!s) return null
   if (!originAllowed) return 'forbidden' as const
   try {
@@ -129,7 +143,7 @@ export async function validateSession(config: IamConfig, sid: string, apps: bool
       auth_provider:'staff-iam',app_metadata:{user_id:s.user_id},
       user_metadata:{ iam:{issuer:s.issuer,subject:s.subject,session_id:s.iam_session_id} } },
     profile: { subject:s.subject,display_name:s.display_name,email:null,avatar_url:s.avatar_url },
-    openId: s.upstream_subject as string, expiresAt: new Date(s.expires_at).toISOString(),
+    localSessionId: s.id as string, openId: s.upstream_subject as string, expiresAt: new Date(s.expires_at).toISOString(),
     applications: apps ? s.applications : undefined,
   }
 }

@@ -5,15 +5,20 @@ import { trackNewsletterSignup } from '@/lib/tracking'
 
 export interface NewsletterFormProps {
   variant?: 'dark' | 'light'
+  previewMode?: boolean
 }
 
-export function NewsletterForm({ variant = 'dark' }: NewsletterFormProps) {
+export function NewsletterForm({
+  variant = 'dark',
+  previewMode = false,
+}: NewsletterFormProps) {
   const [email, setEmail] = useState('')
   const [status, setStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle')
   const [feedback, setFeedback] = useState('')
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (previewMode) return
     if (status === 'submitting') return
 
     const trimmed = email.trim()
@@ -84,8 +89,9 @@ export function NewsletterForm({ variant = 'dark' }: NewsletterFormProps) {
               setFeedback('')
             }
           }}
-          disabled={status === 'submitting'}
+          disabled={status === 'submitting' || previewMode}
           placeholder="Enter your email"
+          title={previewMode ? '仅支持订单只读预览' : undefined}
           className={`flex-1 min-w-0 rounded-[10px] px-[14px] py-[12px] text-[14px] transition-colors focus:outline-none disabled:opacity-60 ${
             isDark
               ? 'border border-[#2b2f3a] bg-[#12141b] text-white placeholder:text-[#7c8496] focus:border-white/50'
@@ -94,7 +100,8 @@ export function NewsletterForm({ variant = 'dark' }: NewsletterFormProps) {
         />
         <button
           type="submit"
-          disabled={status === 'submitting'}
+          disabled={status === 'submitting' || previewMode}
+          title={previewMode ? '仅支持订单只读预览' : undefined}
           className={`rounded-[10px] px-[16px] py-[12px] text-[14px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
             isDark
               ? 'bg-white text-[#0b0d12] hover:bg-[#79b2f8]'

@@ -138,6 +138,208 @@ function getCustomerInitials(customer: AccountCustomerProfile): string {
   return (customer.email[0] || 'C').toUpperCase()
 }
 
+export interface AccountShellFrameProps {
+  customer: AccountCustomerProfile
+  activeTab: AccountTabKey
+  signingOut?: boolean
+  signOutError?: string | null
+  onSignOut?: () => void
+  previewMode?: boolean
+  onPreviewNavBlocked?: (label: string) => void
+  children: ReactNode
+}
+
+/**
+ * Pure presentational Personal Center layout shared 1:1 between the real
+ * `AccountShell` and read-only staff storefront preview (`previewMode`).
+ * Contains ZERO session/auth/cart network side effects.
+ */
+export function AccountShellFrame({
+  customer,
+  activeTab,
+  signingOut = false,
+  signOutError = null,
+  onSignOut,
+  previewMode = false,
+  onPreviewNavBlocked,
+  children,
+}: AccountShellFrameProps) {
+  const displayName = getCustomerDisplayName(customer)
+  const initials = getCustomerInitials(customer)
+  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+
+  return (
+    <PageContainer maskSensitiveContent>
+      {/* Mobile Header + Horizontal Scrollable Tab Bar */}
+      <div className="lg:hidden mb-6 space-y-4">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/60">
+              {initials}
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#0D0D0D] truncate">
+                {displayName}
+              </p>
+              <p className="text-xs text-[#595959] truncate">
+                {customer.email || '—'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!previewMode && signingOut}
+            title={previewBlockedTitle}
+            onClick={
+              previewMode
+                ? (e) => {
+                    e.preventDefault()
+                    onPreviewNavBlocked?.('Sign out')
+                  }
+                : () => onSignOut?.()
+            }
+            className="shrink-0 rounded-full border border-[#D4D4D4] bg-white px-3 py-1.5 text-xs font-medium text-[#0D0D0D] hover:bg-[#F7F7F7] disabled:opacity-50 cursor-pointer"
+          >
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
+        </div>
+
+        <nav
+          aria-label="Account sections"
+          className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = item.key === activeTab
+            return (
+              <Link
+                key={item.key}
+                href={item.href}
+                prefetch={previewMode ? false : undefined}
+                aria-current={isActive ? 'page' : undefined}
+                title={previewBlockedTitle}
+                onClick={
+                  previewMode
+                    ? (e) => {
+                        e.preventDefault()
+                        onPreviewNavBlocked?.(item.label)
+                      }
+                    : undefined
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+                  isActive
+                    ? 'bg-[#0D0D0D] text-white'
+                    : 'border border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
+                }`}
+              >
+                <span>{item.label}</span>
+              </Link>
+            )
+          })}
+        </nav>
+      </div>
+
+      {/* Desktop 240px Left Sidebar + Content */}
+      <div className="flex flex-col lg:flex-row gap-8 lg:gap-10 items-start">
+        <aside className="hidden lg:flex lg:flex-col w-[240px] shrink-0 sticky top-[calc(var(--d4u-header-height,158px)+20px)] space-y-6">
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/70">
+                {initials}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#0D0D0D] truncate">
+                  {displayName}
+                </p>
+                <p className="text-xs text-[#595959] truncate">
+                  {customer.email || '—'}
+                </p>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-[#E5E5E5] flex items-center justify-between text-[11px] text-[#737373]">
+              <span>365D4U Member</span>
+              <span className="text-[#C9A96E] font-medium">Atelier</span>
+            </div>
+          </div>
+
+          <nav aria-label="Account navigation" className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const isActive = item.key === activeTab
+              return (
+                <Link
+                  key={item.key}
+                  href={item.href}
+                  prefetch={previewMode ? false : undefined}
+                  aria-current={isActive ? 'page' : undefined}
+                  title={previewBlockedTitle}
+                  onClick={
+                    previewMode
+                      ? (e) => {
+                          e.preventDefault()
+                          onPreviewNavBlocked?.(item.label)
+                        }
+                      : undefined
+                  }
+                  className={`flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm transition-colors ${
+                    isActive
+                      ? 'bg-[#0D0D0D] text-white font-medium'
+                      : 'text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span className={isActive ? 'text-[#C9A96E]' : 'text-[#737373]'}>
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                </Link>
+              )
+            })}
+          </nav>
+
+          <div className="pt-4 border-t border-[#E5E5E5]">
+            <button
+              type="button"
+              disabled={!previewMode && signingOut}
+              title={previewBlockedTitle}
+              onClick={
+                previewMode
+                  ? (e) => {
+                      e.preventDefault()
+                      onPreviewNavBlocked?.('Sign out')
+                    }
+                  : () => onSignOut?.()
+              }
+              className="w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" x2="9" y1="12" y2="12" />
+              </svg>
+              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+            </button>
+          </div>
+        </aside>
+
+        <section className="flex-1 min-w-0 w-full space-y-4">
+          {signOutError ? <Alert variant="danger">{signOutError}</Alert> : null}
+          {children}
+        </section>
+      </div>
+    </PageContainer>
+  )
+}
+
 export function AccountShell({ activeTab, children }: AccountShellProps) {
   const router = useRouter()
   const pathname = usePathname()
@@ -438,141 +640,17 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
     )
   }
 
-  const displayName = getCustomerDisplayName(customer)
-  const initials = getCustomerInitials(customer)
-
   return (
-    <PageContainer maskSensitiveContent>
-      {/* Mobile Header + Horizontal Scrollable Tab Bar */}
-      <div className="lg:hidden mb-6 space-y-4">
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/60">
-              {initials}
-            </span>
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-[#0D0D0D] truncate">
-                {displayName}
-              </p>
-              <p className="text-xs text-[#595959] truncate">{customer.email}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={signingOut}
-            onClick={() => void handleSignOut()}
-            className="shrink-0 rounded-full border border-[#D4D4D4] bg-white px-3 py-1.5 text-xs font-medium text-[#0D0D0D] hover:bg-[#F7F7F7] disabled:opacity-50 cursor-pointer"
-          >
-            {signingOut ? 'Signing out…' : 'Sign out'}
-          </button>
-        </div>
-
-        <nav
-          aria-label="Account sections"
-          className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
-        >
-          {NAV_ITEMS.map((item) => {
-            const isActive = item.key === activeTab
-            return (
-              <Link
-                key={item.key}
-                href={item.href}
-                aria-current={isActive ? 'page' : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-                  isActive
-                    ? 'bg-[#0D0D0D] text-white'
-                    : 'border border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
-                }`}
-              >
-                <span>{item.label}</span>
-              </Link>
-            )
-          })}
-        </nav>
-      </div>
-
-      {/* Desktop 240px Left Sidebar + Content */}
-      <div className="flex flex-col lg:flex-row gap-8 lg:gap-10 items-start">
-        <aside className="hidden lg:flex lg:flex-col w-[240px] shrink-0 sticky top-[calc(var(--d4u-header-height,158px)+20px)] space-y-6">
-          <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4 space-y-3">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/70">
-                {initials}
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-[#0D0D0D] truncate">
-                  {displayName}
-                </p>
-                <p className="text-xs text-[#595959] truncate">
-                  {customer.email}
-                </p>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-[#E5E5E5] flex items-center justify-between text-[11px] text-[#737373]">
-              <span>365D4U Member</span>
-              <span className="text-[#C9A96E] font-medium">Atelier</span>
-            </div>
-          </div>
-
-          <nav aria-label="Account navigation" className="space-y-1">
-            {NAV_ITEMS.map((item) => {
-              const isActive = item.key === activeTab
-              return (
-                <Link
-                  key={item.key}
-                  href={item.href}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm transition-colors ${
-                    isActive
-                      ? 'bg-[#0D0D0D] text-white font-medium'
-                      : 'text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span className={isActive ? 'text-[#C9A96E]' : 'text-[#737373]'}>
-                      {item.icon}
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                </Link>
-              )
-            })}
-          </nav>
-
-          <div className="pt-4 border-t border-[#E5E5E5]">
-            <button
-              type="button"
-              disabled={signingOut}
-              onClick={() => void handleSignOut()}
-              className="w-full flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm text-[#595959] hover:bg-[#F7F7F7] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" x2="9" y1="12" y2="12" />
-              </svg>
-              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
-            </button>
-          </div>
-        </aside>
-
-        <section className="flex-1 min-w-0 w-full space-y-4">
-          {signOutError ? <Alert variant="danger">{signOutError}</Alert> : null}
-          {shellContext ? (
-            <Fragment key={customer.id}>{children(shellContext)}</Fragment>
-          ) : null}
-        </section>
-      </div>
-    </PageContainer>
+    <AccountShellFrame
+      customer={customer}
+      activeTab={activeTab}
+      signingOut={signingOut}
+      signOutError={signOutError}
+      onSignOut={() => void handleSignOut()}
+    >
+      {shellContext ? (
+        <Fragment key={customer.id}>{children(shellContext)}</Fragment>
+      ) : null}
+    </AccountShellFrame>
   )
 }

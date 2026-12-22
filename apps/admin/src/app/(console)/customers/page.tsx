@@ -4,13 +4,19 @@ import * as React from 'react'
 import {
   AlertTriangle,
   Eye,
+  MonitorSmartphone,
   RefreshCw,
   Search,
   ShieldAlert,
   Users,
+  X,
 } from 'lucide-react'
-import { adminApi } from '@/lib/api-client'
-import type { AdminCustomerSummary } from '@/lib/admin-types'
+import { adminApi, AdminApiError } from '@/lib/api-client'
+import type {
+  AdminCustomerSummary,
+  CustomerSearchItem,
+  OrderKind,
+} from '@/lib/admin-types'
 import { formatDateTime, translateCustomerAccountType } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
@@ -29,8 +35,24 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Customer360Sheet } from '@/components/customers/customer-360-sheet'
+import { StorefrontOrdersDialog } from '@/components/customers/storefront-orders-dialog'
 
 const PAGE_SIZE = 20
+const SEARCH_DEBOUNCE_MS = 300
+
+function toCustomer360InitialSummary(item: CustomerSearchItem): AdminCustomerSummary {
+  return {
+    id: item.id,
+    email: item.email ?? '',
+    first_name: item.first_name,
+    last_name: item.last_name,
+    phone: item.phone,
+    company_name: item.company_name,
+    has_account: item.has_account,
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  }
+}
 
 export default function CustomersPage() {
   const { locale, t } = useAdminI18n()
@@ -42,14 +64,47 @@ export default function CustomersPage() {
 
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
-  const [customers, setCustomers] = React.useState<AdminCustomerSummary[]>([])
+  const [orderSearchDenied, setOrderSearchDenied] = React.useState(false)
+  const [customers, setCustomers] = React.useState<CustomerSearchItem[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
+  const [canPreviewOrders, setCanPreviewOrders] = React.useState(false)
+  const [authorizedOrderKinds, setAuthorizedOrderKinds] = React.useState<OrderKind[]>([])
 
   const [activeCustomer, setActiveCustomer] = React.useState<AdminCustomerSummary | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
 
+  const [previewCustomer, setPreviewCustomer] = React.useState<CustomerSearchItem | null>(null)
+  const [previewOpen, setPreviewOpen] = React.useState(false)
+
   const listSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
+  const debounceTimerRef = React.useRef<number | null>(null)
+  const isComposingRef = React.useRef(false)
+
+  const cancelPendingDebounce = React.useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleDebouncedSearch = React.useCallback(
+    (nextValue: string) => {
+      cancelPendingDebounce()
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null
+        setOffset(0)
+        setSubmittedQ(nextValue)
+      }, SEARCH_DEBOUNCE_MS)
+    },
+    [cancelPendingDebounce]
+  )
+
+  React.useEffect(() => {
+    return () => {
+      cancelPendingDebounce()
+    }
+  }, [cancelPendingDebounce])
 
   const loadCustomers = React.useCallback(async () => {
     if (!permissions.canAccessCustomers) return
@@ -60,8 +115,9 @@ export default function CustomersPage() {
 
     setLoading(true)
     setLoadError(null)
+    setOrderSearchDenied(false)
     try {
-      const res = await adminApi.listCustomers(
+      const res = await adminApi.searchCustomerTools(
         {
           q: submittedQ.trim() || undefined,
           limit: PAGE_SIZE,
@@ -73,15 +129,28 @@ export default function CustomersPage() {
       const fetched = res.customers || []
       setCustomers(fetched)
       setTotalCount(res.count ?? fetched.length)
+      setCanPreviewOrders(res.can_preview_orders === true)
+      setAuthorizedOrderKinds(
+        Array.isArray(res.authorized_order_kinds) ? res.authorized_order_kinds : []
+      )
     } catch (err) {
       if (controller.signal.aborted || seq !== listSeqRef.current) return
       setCustomers([])
       setTotalCount(0)
-      setLoadError(err instanceof Error ? err.message : 'Failed to load customers')
+      if (err instanceof AdminApiError && err.status === 403 && err.code === 'ORDER_ACCESS_DENIED') {
+        setOrderSearchDenied(true)
+        setLoadError(null)
+      } else {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : t('加载客户列表失败', 'Failed to load customers')
+        )
+      }
     } finally {
       if (seq === listSeqRef.current) setLoading(false)
     }
-  }, [permissions.canAccessCustomers, submittedQ, offset])
+  }, [permissions.canAccessCustomers, submittedQ, offset, t])
 
   React.useEffect(() => {
     void loadCustomers()
@@ -107,15 +176,53 @@ export default function CustomersPage() {
     )
   }
 
+  const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextValue = e.target.value
+    setSearchInput(nextValue)
+    if (!isComposingRef.current) {
+      scheduleDebouncedSearch(nextValue)
+    }
+  }
+
+  const handleCompositionStart = () => {
+    isComposingRef.current = true
+    cancelPendingDebounce()
+  }
+
+  const handleCompositionEnd = (e: React.CompositionEvent<HTMLInputElement>) => {
+    isComposingRef.current = false
+    const finalValue = e.currentTarget.value
+    setSearchInput(finalValue)
+    scheduleDebouncedSearch(finalValue)
+  }
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault()
+    cancelPendingDebounce()
+    if (submittedQ === searchInput && offset === 0) {
+      void loadCustomers()
+      return
+    }
     setOffset(0)
     setSubmittedQ(searchInput)
   }
 
-  const openCustomer360 = (customer: AdminCustomerSummary) => {
-    setActiveCustomer(customer)
+  const handleClearSearch = () => {
+    cancelPendingDebounce()
+    setSearchInput('')
+    setOrderSearchDenied(false)
+    setOffset(0)
+    setSubmittedQ('')
+  }
+
+  const openCustomer360 = (customer: CustomerSearchItem) => {
+    setActiveCustomer(toCustomer360InitialSummary(customer))
     setSheetOpen(true)
+  }
+
+  const openStorefrontPreview = (customer: CustomerSearchItem) => {
+    setPreviewCustomer(customer)
+    setPreviewOpen(true)
   }
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
@@ -128,7 +235,7 @@ export default function CustomersPage() {
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
           {t('客户', 'Customers')}
         </h1>
-        {!loadError && (
+        {!loadError && !orderSearchDenied && (
           <Badge variant="muted" className="tabular-nums">
             {totalCount}
           </Badge>
@@ -139,15 +246,32 @@ export default function CustomersPage() {
       <Card>
         <CardContent className="p-4">
           <form onSubmit={handleSearch} className="flex flex-wrap items-center gap-2.5">
-            <div className="relative min-w-[240px] flex-1 max-w-md">
+            <div className="relative min-w-[260px] flex-1 max-w-lg">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={searchInput}
-                onChange={e => setSearchInput(e.target.value)}
-                placeholder={t('按客户姓名或邮箱搜索...', 'Search by customer name or email...')}
-                className="pl-8"
+                onChange={handleSearchInputChange}
+                onCompositionStart={handleCompositionStart}
+                onCompositionEnd={handleCompositionEnd}
+                placeholder={t(
+                  '搜索邮箱、姓名、电话、#订单号或 CO 单号',
+                  'Search email, name, phone, #order, or CO number'
+                )}
+                maxLength={254}
+                className="pl-8 pr-8"
                 data-testid="customers-search-input"
               />
+              {searchInput ? (
+                <button
+                  type="button"
+                  aria-label={t('清空搜索', 'Clear search')}
+                  onClick={handleClearSearch}
+                  data-testid="customers-search-clear"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
             </div>
             <Button type="submit" size="sm" variant="secondary" data-testid="customers-search-btn">
               {t('检索', 'Search')}
@@ -166,6 +290,32 @@ export default function CustomersPage() {
           </form>
         </CardContent>
       </Card>
+
+      {/* No Order Permission Notice (403 on explicit order number lookup) */}
+      {orderSearchDenied && (
+        <Alert variant="warning" data-testid="customers-order-search-no-permission">
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>
+            {t('当前账号暂无订单查看权限', 'Order Permission Required')}
+          </AlertTitle>
+          <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t(
+                '当前账号没有订单查看权限，无法按订单号检索客户。请改用邮箱、姓名或电话搜索，或联系管理员开通订单权限。',
+                'Your account does not have order access to search by order number. Search by email, name, or phone instead.'
+              )}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleClearSearch}
+            >
+              {t('清空搜索', 'Clear Search')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Error Alert (never mask 503 as empty!) */}
       {loadError && (
@@ -196,12 +346,12 @@ export default function CustomersPage() {
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
-        ) : !loadError && customers.length === 0 ? (
+        ) : !loadError && !orderSearchDenied && customers.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center text-sm text-muted-foreground">
             <Users className="h-6 w-6 text-muted-foreground/60" />
             <span>{t('未找到匹配的客户记录', 'No customers found')}</span>
           </div>
-        ) : !loadError ? (
+        ) : !loadError && !orderSearchDenied ? (
           <Table>
             <TableHeader>
               <TableRow>
@@ -209,6 +359,9 @@ export default function CustomersPage() {
                 <TableHead>{t('邮箱', 'Email')}</TableHead>
                 <TableHead>{t('联系电话', 'Phone')}</TableHead>
                 <TableHead>{t('账号类型', 'Account Type')}</TableHead>
+                <TableHead className="text-right whitespace-nowrap">
+                  {t('可见订单数', 'Visible Orders')}
+                </TableHead>
                 <TableHead>{t('创建时间', 'Created At')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
@@ -216,6 +369,7 @@ export default function CustomersPage() {
             <TableBody>
               {customers.map(c => {
                 const fullName = [c.first_name, c.last_name].filter(Boolean).join(' ').trim()
+                const hasOrderCount = canPreviewOrders && c.order_count !== null
                 return (
                   <TableRow
                     key={c.id}
@@ -224,9 +378,16 @@ export default function CustomersPage() {
                     onClick={() => openCustomer360(c)}
                   >
                     <TableCell className="font-medium text-foreground">
-                      {fullName || t('未填写姓名', 'Unnamed')}
+                      <div>{fullName || t('未填写姓名', 'Unnamed')}</div>
+                      {c.company_name ? (
+                        <div className="text-[11px] font-normal text-muted-foreground">
+                          {c.company_name}
+                        </div>
+                      ) : null}
                     </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground">{c.email}</TableCell>
+                    <TableCell className="font-mono text-xs text-foreground">
+                      {c.email || '—'}
+                    </TableCell>
                     <TableCell className="tabular-nums text-xs text-muted-foreground">
                       {c.phone || '—'}
                     </TableCell>
@@ -235,23 +396,52 @@ export default function CustomersPage() {
                         {translateCustomerAccountType(c.has_account, locale)}
                       </Badge>
                     </TableCell>
+                    <TableCell
+                      className="text-right tabular-nums text-xs whitespace-nowrap"
+                      data-testid={`customer-order-count-${c.id}`}
+                    >
+                      {!hasOrderCount ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : c.order_count === 0 ? (
+                        <span className="text-muted-foreground">0</span>
+                      ) : (
+                        <span className="font-medium text-foreground">{c.order_count}</span>
+                      )}
+                    </TableCell>
                     <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
                       {formatDateTime(c.created_at, locale)}
                     </TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={e => {
-                          e.stopPropagation()
-                          openCustomer360(c)
-                        }}
-                        data-testid={`open-customer-360-${c.id}`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {t('360° 档案', '360° Profile')}
-                      </Button>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openCustomer360(c)
+                          }}
+                          data-testid={`open-customer-360-${c.id}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          {t('360° 档案', '360° Profile')}
+                        </Button>
+                        {canPreviewOrders ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={e => {
+                              e.stopPropagation()
+                              openStorefrontPreview(c)
+                            }}
+                            data-testid={`open-storefront-preview-${c.id}`}
+                          >
+                            <MonitorSmartphone className="h-3.5 w-3.5" />
+                            {t('前台订单视角', 'Storefront Orders')}
+                          </Button>
+                        ) : null}
+                      </div>
                     </TableCell>
                   </TableRow>
                 )
@@ -301,8 +491,36 @@ export default function CustomersPage() {
         open={sheetOpen}
         onOpenChange={setSheetOpen}
         onCustomerUpdated={updated => {
-          setCustomers(prev => prev.map(item => (item.id === updated.id ? { ...item, ...updated } : item)))
-          setActiveCustomer(prev => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+          setCustomers(prev =>
+            prev.map(item =>
+              item.id === updated.id
+                ? {
+                    ...item,
+                    first_name: updated.first_name ?? item.first_name,
+                    last_name: updated.last_name ?? item.last_name,
+                    phone: updated.phone ?? item.phone,
+                    email: updated.email || item.email,
+                  }
+                : item
+            )
+          )
+          setActiveCustomer(prev =>
+            prev && prev.id === updated.id ? { ...prev, ...updated } : prev
+          )
+        }}
+      />
+
+      {/* Read-Only Storefront Orders Preview Dialog (keyed by previewCustomer.id to guarantee isolation) */}
+      <StorefrontOrdersDialog
+        key={previewCustomer?.id || 'none'}
+        customer={previewCustomer}
+        authorizedOrderKinds={authorizedOrderKinds}
+        open={previewOpen}
+        onOpenChange={nextOpen => {
+          setPreviewOpen(nextOpen)
+          if (!nextOpen) {
+            setPreviewCustomer(null)
+          }
         }}
       />
     </div>

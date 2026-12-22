@@ -1,0 +1,30 @@
+'use client'
+
+import { createContext, useContext } from 'react'
+import type { OrderKind } from '@/lib/order-center-api'
+
+export type PreviewOrderRouteTarget =
+  | { kind: 'all' }
+  | { kind: 'custom-list' }
+  | { kind: 'custom-detail'; customOrderId: string }
+
+export interface OrderReadContextValue {
+  readOnlyPreview: boolean
+  fetchImpl?: typeof fetch
+  authorizedOrderKinds?: readonly OrderKind[]
+  buildOrderHref?: (target: PreviewOrderRouteTarget) => string
+  navigateToCustomOrder?: (customOrderId: string) => void
+  onPreviewAuthError?: (status: 401 | 403, code?: string) => void
+}
+
+const DEFAULT_ORDER_READ_CONTEXT: OrderReadContextValue = Object.freeze({
+  readOnlyPreview: false,
+})
+
+export const OrderReadContext = createContext<OrderReadContextValue>(
+  DEFAULT_ORDER_READ_CONTEXT
+)
+
+export function useOrderReadContext(): OrderReadContextValue {
+  return useContext(OrderReadContext)
+}

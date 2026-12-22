@@ -46,6 +46,8 @@ import type {
   ArtifactReviewDecision,
   CombinedPaymentConflict,
   CreateShippingFeeBillInput,
+  CustomerSearchQuery,
+  CustomerSearchResponse,
   CustomOrderDbStatus,
   CustomOrderDetailResponse,
   CustomOrderRecord,
@@ -81,6 +83,7 @@ import type {
   StaffLogoutResponse,
   StaffSession,
   StoreCustomProductPricing,
+  StorefrontPreviewCodeResponse,
   WorkbenchContext,
 } from './admin-types'
 
@@ -108,6 +111,15 @@ const CODE_MESSAGES: Record<string, string> = {
   UPLOAD_CONFLICT: '文件上传未完成或已变更，请重新上传 / Upload incomplete, please try again.',
   RATE_LIMITED: '上传过于频繁，请稍后重试 / Too many upload requests.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
+  CUSTOMER_ACCESS_DENIED: '当前账号无权查看客户列表 / You do not have permission to view customers.',
+  ORDER_ACCESS_DENIED: '当前账号无订单查看权限，无法按订单号检索客户 / You do not have order access to search by order number.',
+  INVALID_CUSTOMER_QUERY: '搜索条件格式无效，请检查后重试 / Invalid search query.',
+  CUSTOMER_SEARCH_UNAVAILABLE: '客户搜索服务暂时不可用，请稍后重试 / Customer search is temporarily unavailable.',
+  CUSTOMER_NOT_FOUND: '未找到该客户记录 / Customer not found.',
+  PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
+  READ_ONLY_PREVIEW_FORBIDDEN: '当前账号无权预览该客户的前台订单 / You do not have permission to preview storefront orders.',
+  INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
+  PREVIEW_UNAVAILABLE: '前台订单预览服务暂时不可用，请稍后重试 / Storefront order preview is temporarily unavailable.',
   [SELF_SERVE_PDF_ERROR]:
     '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
 }
@@ -457,6 +469,7 @@ export const adminApi = {
   // Order Center (Unified Standard + Custom) & Native Medusa Order Detail
   listOrderCenterOrders(
     params: {
+      view?: 'page'
       order_kind?: 'standard' | 'custom' | 'invoice'
       source?: string
       order_status?: string
@@ -746,6 +759,32 @@ export const adminApi = {
   },
 
   // Customers & Products
+  searchCustomerTools(
+    params: CustomerSearchQuery = {},
+    signal?: AbortSignal
+  ): Promise<CustomerSearchResponse> {
+    return requestJson<CustomerSearchResponse>(
+      `/api/admin/customer-tools/search${qs({
+        q: params.q,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  createStorefrontPreviewCode(
+    customerId: string,
+    signal?: AbortSignal
+  ): Promise<StorefrontPreviewCodeResponse> {
+    return requestJson<StorefrontPreviewCodeResponse>(
+      '/api/admin/customer-tools/preview-codes',
+      {
+        method: 'POST',
+        body: { customer_id: customerId },
+        signal,
+      }
+    )
+  },
   listCustomers(
     params: { q?: string; limit?: number; offset?: number; fields?: string } = {},
     signal?: AbortSignal

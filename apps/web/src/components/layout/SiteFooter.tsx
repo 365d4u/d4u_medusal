@@ -1,7 +1,7 @@
 'use client'
 
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type MouseEvent } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
@@ -62,7 +62,11 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
   },
 ]
 
-export function SiteFooter() {
+export interface SiteFooterProps {
+  previewMode?: boolean
+}
+
+export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     service: true,
     information: false,
@@ -73,13 +77,19 @@ export function SiteFooter() {
   useEffect(() => {
     setMounted(true)
   }, [])
-  const showMobileTabBar = mounted && shouldShowMobileBottomTabBar(pathname)
+  const showMobileTabBar =
+    !previewMode && mounted && shouldShowMobileBottomTabBar(pathname)
   const contactChannels = useContactChannels()
   const paymentBadges = getActiveFooterPaymentBadges()
   const footerSocialChannels = contactChannels.surfaces.footer_social
     .map((network) => contactChannels.social[network])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
   const footerEmail = contactChannels.email
+  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  const blockPreviewClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!previewMode) return
+    e.preventDefault()
+  }
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -142,7 +152,9 @@ export function SiteFooter() {
                     <li key={item.label} className="my-[8px] font-medium">
                       <Link
                         href={resolvedHref}
-                        prefetch={allowPrefetch ? undefined : false}
+                        prefetch={!previewMode && allowPrefetch ? undefined : false}
+                        title={previewBlockedTitle}
+                        onClick={previewMode ? blockPreviewClick : undefined}
                         className="text-[14px] leading-[1.6] text-[#cbd5e1] no-underline hover:text-white hover:underline transition-colors"
                       >
                         {item.label}
@@ -165,25 +177,38 @@ export function SiteFooter() {
           </p>
 
           <div data-clarity-mask="true">
-            <NewsletterForm variant="dark" />
+            <NewsletterForm variant="dark" previewMode={previewMode} />
           </div>
 
           {footerSocialChannels.length > 0 ? (
             <div className="mt-[14px] flex flex-wrap lg:flex-nowrap gap-[8px] lg:gap-[10px]">
-              {footerSocialChannels.map((channel) => (
-                <TrackedContactLink
-                  placement="footer_social"
-                  channel={channel.network}
-                  key={channel.network}
-                  href={channel.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={channel.name}
-                  className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
-                >
-                  {channel.name}
-                </TrackedContactLink>
-              ))}
+              {footerSocialChannels.map((channel) =>
+                previewMode ? (
+                  <a
+                    key={channel.network}
+                    href={channel.url}
+                    aria-label={channel.name}
+                    title={previewBlockedTitle}
+                    onClick={blockPreviewClick}
+                    className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
+                  >
+                    {channel.name}
+                  </a>
+                ) : (
+                  <TrackedContactLink
+                    placement="footer_social"
+                    channel={channel.network}
+                    key={channel.network}
+                    href={channel.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={channel.name}
+                    className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
+                  >
+                    {channel.name}
+                  </TrackedContactLink>
+                )
+              )}
             </div>
           ) : null}
         </section>
@@ -222,6 +247,8 @@ export function SiteFooter() {
             <Link
               href="/custom365d"
               prefetch={false}
+              title={previewBlockedTitle}
+              onClick={previewMode ? blockPreviewClick : undefined}
               className="text-white/70 underline decoration-white/30 underline-offset-[3px] hover:text-white hover:decoration-white transition-colors"
             >
               custom365d.com
@@ -233,14 +260,25 @@ export function SiteFooter() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-white/65">
           {footerEmail ? (
             <>
-              <TrackedContactLink
-                placement="footer_contact"
-                channel="email"
-                href={footerEmail.href}
-                className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-              >
-                {footerEmail.address}
-              </TrackedContactLink>
+              {previewMode ? (
+                <a
+                  href={footerEmail.href}
+                  title={previewBlockedTitle}
+                  onClick={blockPreviewClick}
+                  className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+                >
+                  {footerEmail.address}
+                </a>
+              ) : (
+                <TrackedContactLink
+                  placement="footer_contact"
+                  channel="email"
+                  href={footerEmail.href}
+                  className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+                >
+                  {footerEmail.address}
+                </TrackedContactLink>
+              )}
               <span aria-hidden="true" className="text-white/35 select-none">
                 ·
               </span>
@@ -249,6 +287,8 @@ export function SiteFooter() {
           <Link
             href="/privacy-policy"
             prefetch={false}
+            title={previewBlockedTitle}
+            onClick={previewMode ? blockPreviewClick : undefined}
             className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
           >
             Privacy
@@ -259,6 +299,8 @@ export function SiteFooter() {
           <Link
             href="/terms-conditions"
             prefetch={false}
+            title={previewBlockedTitle}
+            onClick={previewMode ? blockPreviewClick : undefined}
             className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
           >
             Terms

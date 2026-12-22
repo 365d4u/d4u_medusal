@@ -377,6 +377,26 @@ async function proxyRequest(
     )
   }
 
+  if (validation.adminPath === '/admin/customer-tools/search' && method !== 'GET') {
+    return NextResponse.json(
+      {
+        code: 'METHOD_NOT_ALLOWED',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      },
+      { status: 405, headers: privateNoStoreHeaders({ Allow: 'GET' }) }
+    )
+  }
+
+  if (validation.adminPath === '/admin/customer-tools/preview-codes' && method !== 'POST') {
+    return NextResponse.json(
+      {
+        code: 'METHOD_NOT_ALLOWED',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      },
+      { status: 405, headers: privateNoStoreHeaders({ Allow: 'POST' }) }
+    )
+  }
+
   const reqUrl = new URL(request.url)
   const upstreamUrl = buildUpstreamAdminUrl(
     getMedusaBackendUrl(),

@@ -8,6 +8,7 @@ import {
   trackPageView,
 } from './events.ts'
 import type { TrackDispatchOptions } from './dispatcher.ts'
+import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
 export interface DocumentNavigationInput {
   pathname: string
@@ -61,6 +62,11 @@ export function processDocumentNavigation(
   try {
     const pathname = input.pathname || '/'
     const search = input.search || ''
+
+    if (isStorefrontPreviewPath(pathname)) {
+      state.initialReferrerConsumed = true
+      return
+    }
 
     // Always consume initial document.referrer on the very first call in this document,
     // even if the entry route is a private route such as /pay/[token].

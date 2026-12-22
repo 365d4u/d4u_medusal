@@ -19,6 +19,7 @@ import { invoiceOrder } from "./invoices"
 import { orderSource } from './woocommerce-contract'
 import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
+import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
@@ -185,6 +186,7 @@ export async function drainPaidNotifications(scope:any) {
     deliver:deliverNotification,verify:async p=>{
       if (p.channel==='klarna_approved_email'||p.channel==='klarna_failed_email')
         return await klarnaNoticeCurrent(db(),p) ? null : 'KLARNA_STATUS_CHANGED'
+      if (p.self_serve_tranche_id) return verifySelfServe(db(),p)
       // This is the only legacy publisher. Recheck the live link even for a
       // pre-upgrade envelope with missing custom metadata.
       const row=await authoritativeOrder(db(),p.order_id,internalAccess)
@@ -234,7 +236,10 @@ export async function reconcilePaidNotifications(scope:any) {
         if (await enqueuePaidOrder(scope,row.id)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')
       },scope.resolve('logger'))
   } finally {
-    try { await enqueueInvoiceHolds(db()); await enqueueKlarnaNotices(db()) }
+    try {
+      try { await reconcileSelfServe(db(),cutoff,scope.resolve('logger')) }
+      finally { await enqueueInvoiceHolds(db()); await enqueueKlarnaNotices(db()) }
+    }
     finally { await drainPaidNotifications(scope) }
   }
 }
