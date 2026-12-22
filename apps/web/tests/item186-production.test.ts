@@ -963,6 +963,86 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['/complete', '/method', 'GET'])
   })
 
+  for (const draft of [true, false]) it('Item 463 restores the server choice after a failed ' +
+    (draft ? 'draft submission' : 'direct switch') + ' and refreshes beside the alert without replay', async () => {
+    await page.setViewportSize({ width: 375, height: 568 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+    const order = { ...switched.body.invoice, payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
+    const pending = gate()
+    replies.push({ body: { invoice: { ...order, email: draft ? '' : order.email } } },
+      { status: 400, body: { message: 'Cancellation has not been confirmed. Check the payment status before paying again.' } },
+      { body: { invoice: order }, wait: pending.wait },
+      { body: { invoice: { ...order, status: 'on_hold' } } })
+    await page.goto(link)
+    const chooseKlarna = page.getByTestId('invoice-method-' + klarna)
+    await choosePaypal.waitFor()
+    const reading = page.waitForRequest(req => req.method() === 'GET' && req.url().endsWith('/pay/api/invoices/' + token))
+    await chooseKlarna.click()
+    if (draft) {
+      assert.ok(await chooseKlarna.isChecked())
+      assert.deepEqual(apiPaths(), ['GET'])
+      await email.fill('edited@example.test')
+      await mobilePay.click()
+    }
+    try {
+      await reading
+      await blocked(mobilePay, pay, chooseKlarna)
+      await page.locator('form:has(#invoice-terms)').evaluate(form => (form as HTMLFormElement).requestSubmit())
+    } finally { pending.release() }
+    const alert = page.locator('#invoice-error-message [role="alert"]')
+    const check = alert.getByRole('button', { name: 'Refresh Status' })
+    await check.waitFor()
+    assert.match(await alert.innerText(), /Cancellation has not been confirmed/)
+    assert.equal(await refresh.count(), 1)
+    assert.ok(await choosePaypal.isChecked())
+    assert.equal(await chooseKlarna.isChecked(), false)
+    assert.equal(await email.inputValue(), draft ? 'edited@example.test' : order.email)
+    assert.equal(await pay.isVisible(), false)
+    assert.equal(await mobilePay.innerText(), 'Pay with PayPal')
+    // Wait for the automatic focus/scroll effect, without Playwright scrolling
+    // the button into view on our behalf.
+    await page.waitForFunction(() => {
+      const button = document.querySelector('#invoice-error-message button')
+      const bar = document.querySelector('[data-testid="invoice-mobile-sticky-bar"]')
+      if (!button || !bar) return false
+      const rect = button.getBoundingClientRect()
+      return rect.top >= 0 && rect.bottom <= bar.getBoundingClientRect().top &&
+        button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+    })
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
+    await check.click()
+    await page.getByTestId('invoice-payment-status').waitFor()
+    assert.equal(await mobilePay.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', 'GET'])
+  })
+
+  it('Item 463 keeps a failed recovery read locked until Refresh Status returns a new choice', async () => {
+    replies.push(unpaid, failure, failure, switched)
+    await page.goto(link)
+    await choosePaypal.click()
+    const check = page.locator('#invoice-error-message').getByRole('button', { name: 'Refresh Status' })
+    await check.waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.equal(await mobilePay.count(), 0)
+    await check.click()
+    await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
+    assert.ok(await choosePaypal.isChecked())
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', 'GET'])
+  })
+
+  it('Item 463 never highlights the rejected alternative when the current provider has become unavailable', async () => {
+    replies.push(switched, failure, { body: { invoice: { ...switched.body.invoice, payment_methods: [methods[0]] } } })
+    await page.goto(link)
+    const chooseCard = page.getByTestId('invoice-method-' + card)
+    await chooseCard.click()
+    await page.locator('#invoice-error-message').waitFor()
+    assert.equal(await chooseCard.isChecked(), false)
+    assert.ok(await chooseCard.isEnabled())
+    assert.ok(await pay.isDisabled())
+    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
+  })
+
   const rotateAccount = () => page.evaluate(() => {
     window.dispatchEvent(new CustomEvent('d4u-session-changed', {
       detail: { senderId: 'other-tab', eventId: 'new-session' },

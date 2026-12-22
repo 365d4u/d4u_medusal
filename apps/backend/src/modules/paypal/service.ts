@@ -74,7 +74,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     }
     return allocated
   }
-  async checkoutEvidence(data: Record<string,unknown>, sessionId: string) {
+  async checkoutEvidence(data: Record<string,unknown>, sessionId: string, source: 'checkout' | 'invoice' = 'checkout') {
     const {binding,order} = await this.order(data)
     if (binding.session_id !== sessionId) throw new Error('Payment session mismatch')
     const captures = order.purchase_units[0].payments?.captures ?? []
@@ -82,6 +82,10 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
       const allocated = await this.confirmedCaptures(order,binding)
       return allocated.length ? 'captured' as const : 'unknown' as const
     }
+    // A failed capture alone cannot release an approved or completed invoice.
+    // Keep cart evidence and its cancellation policy unchanged.
+    if (source === 'invoice' && order.status === 'APPROVED') return 'approved' as const
+    if (source === 'invoice' && order.status === 'COMPLETED') return 'completed' as const
     if (order.status === 'VOIDED') return 'cancelled' as const
     if (captures.length && captures.every(c=>c.status === 'DECLINED' || c.status === 'DENIED')) return 'declined' as const
     if (!captures.length && order.status === 'APPROVED') return 'approved' as const
@@ -205,8 +209,8 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   }
 }
 
-export function readStorefrontPayPalEvidence(data: Record<string,unknown>, sessionId: string) {
+export function readStorefrontPayPalEvidence(data: Record<string,unknown>, sessionId: string, source: 'checkout' | 'invoice' = 'checkout') {
   const provider = new PayPalProvider({}, { database_url:process.env.DATABASE_URL!,session_secret:process.env.COOKIE_SECRET!,
     runtime_config:true,storefront_url:'',client_id:'',client_secret:'',webhook_id:'',environment:'sandbox' })
-  return provider.checkoutEvidence(data,sessionId)
+  return provider.checkoutEvidence(data,sessionId,source)
 }

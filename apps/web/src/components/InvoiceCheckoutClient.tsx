@@ -90,7 +90,7 @@ function revealInvoiceControl(element: HTMLElement | null) {
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
 type OperationKind = QueryKind | 'method' | 'payment' | 'ocean'
-interface Operation { kind: OperationKind; invalidated?: boolean }
+interface Operation { kind: OperationKind; invalidated?: boolean; changingMethod?: boolean }
 
 function paymentChoiceKey(invoice: PublicInvoiceView) {
   const { provider_id, version } = invoice.payment_choice
@@ -190,6 +190,7 @@ export function InvoiceCheckoutClient({
   // Open the selected row immediately. Only enable checkout after the server confirms the method.
   const selectedProvider = switchingMethod && pendingMethod ? pendingMethod
     : draftMethod && availableMethods.some(m => m.id === draftMethod && m.available) ? draftMethod
+    : submitError && !availableMethods.some(m => m.id === invoice?.payment_choice.provider_id && m.available) ? null
     : invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
   const cardSelected = selectedProvider === cardProvider
   const oceanSelected = selectedProvider !== null && isInvoiceOceanProvider(selectedProvider)
@@ -515,6 +516,15 @@ export function InvoiceCheckoutClient({
     }
   }), [finish, runQuery])
 
+  // A draft can trigger /method inside the payment operation, before /payment.
+  const changeMethod = async (owner: Operation, provider_id: InvoiceProviderId, payment_version: number) => {
+    owner.changingMethod = true
+    const result = await switchInvoicePaymentMethod(token, { provider_id, payment_version })
+    if (!result.invoice?.payment_choice) throw new Error('Missing payment choice')
+    owner.changingMethod = false
+    return result.invoice
+  }
+
   const runMutation = async (
     kind: 'payment' | 'method',
     action: (owner: Operation) => Promise<void>
@@ -526,12 +536,22 @@ export function InvoiceCheckoutClient({
       await action(owner)
     } catch (err) {
       if (activeRef.current !== owner || owner.invalidated) return
+      if (owner.changingMethod) {
+        setPendingMethod(null)
+        setDraftMethod(null)
+      }
       if (isInvoiceTerminalError(err)) await query(owner, 'status')
       else if (isInvoiceOpenPaymentError(err)) await query(owner, 'details')
       else if (isInvoiceVersionConflictError(err)) await query(owner, 'version')
-      else setSubmitError(navigator.onLine === false
-        ? 'You are offline. Reconnect and check your payment status before continuing.'
-        : describeInvoiceError(err))
+      else {
+        // A lost response can hide a committed switch. Read under the same lock,
+        // without replaying either write or replacing the buyer's form.
+        if (owner.changingMethod) await query(owner, 'refresh')
+        if (activeRef.current !== owner || owner.invalidated || terminalRef.current) return
+        setSubmitError(navigator.onLine === false
+          ? 'You are offline. Reconnect and check your payment status before continuing.'
+          : describeInvoiceError(err))
+      }
     } finally {
       finish(owner)
     }
@@ -548,11 +568,8 @@ export function InvoiceCheckoutClient({
     }
     await runMutation('method', async owner => {
       setPendingMethod(nextProvider)
-      const result = await switchInvoicePaymentMethod(token, {
-        provider_id: nextProvider,
-        payment_version: invoice.payment_choice.version,
-      })
-      applySnapshot(owner, result.invoice, { methodChange: true })
+      const updated = await changeMethod(owner, nextProvider, invoice.payment_choice.version)
+      applySnapshot(owner, updated, { methodChange: true })
     })
   }
 
@@ -610,12 +627,8 @@ export function InvoiceCheckoutClient({
     await runMutation('payment', async owner => {
       let current = invoice
       if (current.payment_choice.provider_id !== selectedProvider) {
-        const switched = await switchInvoicePaymentMethod(token, {
-          provider_id: selectedProvider,
-          payment_version: current.payment_choice.version,
-        })
+        current = await changeMethod(owner, selectedProvider, current.payment_choice.version)
         if (activeRef.current !== owner || owner.invalidated) return
-        current = switched.invoice
         applySnapshot(owner, current, { methodChange: current.payment_choice.provider_id === selectedProvider })
         if (!canPayInvoice(current.status)) return
         const methods = resolveInvoicePaymentMethods(current, applePaySupported, billingCountry)
@@ -753,6 +766,15 @@ export function InvoiceCheckoutClient({
   const payButtonDisabled =
     busy || !selectedProvider || (cardSelected && formReady && !inlineCard)
   const showMobileBar = activeOceanSession?.method !== 'ApplePay'
+  const submitAlert = submitError && (
+    <div id="invoice-error-message" tabIndex={-1}
+      className="my-4 outline-none scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mb-0">
+      <Alert variant="danger" action={
+        <Button type="button" disabled={busy} className="min-h-11 w-full sm:w-auto"
+          onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</Button>
+      }>{submitError}</Alert>
+    </div>
+  )
   const triggerFormSubmit = () => {
     if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
       formRef.current.requestSubmit()
@@ -787,6 +809,8 @@ export function InvoiceCheckoutClient({
             Loading your private order details from 365D4U Studio.
           </p>
         </Card>
+      ) : loadError?.retry === 'refresh' && submitAlert ? (
+        <div className="mx-auto max-w-xl">{submitAlert}</div>
       ) : loadError || !invoice ? (
         <Card
           padding="lg"
@@ -981,7 +1005,7 @@ export function InvoiceCheckoutClient({
                       ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
                       : ' Please complete checkout securely with PayPal.'}</p>
                 )}
-                {!selectedProvider ? (
+                {!availableMethods.some(method => method.available) ? (
                   <Alert variant="warning" title="Payment Methods Unavailable">
                     Please contact {SITE_CONTACT_CONFIG.email.displayValue} for assistance.
                   </Alert>
@@ -1071,11 +1095,7 @@ export function InvoiceCheckoutClient({
                     </div>
                   ) : null}
                 </div>
-                {submitError && (
-                  <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
-                    <Alert variant="danger">{submitError}</Alert>
-                  </div>
-                )}
+                {submitAlert}
                 {validation.showSummary ? (
                   <div className="hidden lg:block">
                     <CheckoutValidationSummaryBanner
@@ -1091,8 +1111,10 @@ export function InvoiceCheckoutClient({
                   data-testid="invoice-pay-button">
                   {primaryButtonLabel}
                 </button>
-                <button className={styles.refresh} type="button" disabled={busy}
-                  onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
+                {!submitError && (
+                  <button className={styles.refresh} type="button" disabled={busy}
+                    onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
+                )}
               </div>
             </form>
           </div>
