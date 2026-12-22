@@ -49,7 +49,7 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
           throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Please accept the terms before paying.')
         return beginInvoicePayment(scope, record, body, String(body.ip_address || ''))
       }
-      return completeInvoicePayment(scope, record)
+      return completeInvoicePayment(scope, record, 'payment_return')
     })
     res.json(result)
   }

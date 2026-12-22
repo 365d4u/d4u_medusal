@@ -381,6 +381,41 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   const thankYou = link + '/thank-you'
 
+  it('keeps a returned Klarna invoice locked on mobile through refresh and reload until a confirmed failure', async () => {
+    await page.close()
+    await setupPage(2)
+    const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+    const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 },
+      payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
+    const held = { body: { invoice: { ...order, status: 'on_hold' } } }
+    replies.push(held, failure, { body: { invoice: order } }, held, { body: { invoice: { ...order, status: 'failed' } } })
+    await page.goto(returning)
+    const hold = page.getByRole('heading', { name: 'On Hold', exact: true })
+    await hold.waitFor()
+    assert.match(await page.getByTestId('invoice-payment-status').innerText(), /Klarna.*Please do not pay again/)
+    assert.equal(page.url(), origin + link)
+    await refresh.click()
+    const warning = page.getByText(/couldn't refresh the payment status/)
+    await warning.waitFor()
+    assert.ok(await hold.isVisible())
+    assert.equal(await pay.count(), 0)
+    await refresh.click()
+    await warning.waitFor({ state: 'hidden' })
+    for (const reload of [false, true]) {
+      if (reload) await page.reload()
+      await hold.waitFor()
+      assert.equal(await pay.count(), 0)
+      assert.equal(await choosePaypal.count(), 0)
+      assert.equal(await page.getByText('Change payment method').count(), 0)
+      assert.equal(await recheck.count(), 0)
+    }
+    await refresh.click()
+    await page.getByText('Payment Failed', { exact: true }).waitFor()
+    assert.ok(await pay.isVisible())
+    assert.ok(await choosePaypal.isVisible())
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET', 'GET'])
+  })
+
   it('shows On Hold after Klarna preauthorization and opens the receipt only after a paid read', async () => {
     const klarna = 'pp_oceanpayment-klarna_oceanpayment'
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }

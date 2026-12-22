@@ -131,6 +131,8 @@ export function InvoiceCheckoutClient({
   const [operation, setOperation] = useState<OperationKind | null>(null)
   const activeRef = useRef<Operation | null>(null)
   const terminalRef = useRef(false)
+  const klarnaHoldRef = useRef<string | null>(null)
+  const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
   const redirectingToReceiptRef = useRef(false)
@@ -262,6 +264,14 @@ export function InvoiceCheckoutClient({
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
+    setHoldRefreshFailed(false)
+    // Manual refresh and browser Back must ignore the same stale unpaid reads as polling.
+    if (loaded.status === 'unpaid' && klarnaHoldRef.current === loaded.id) {
+      setLoadError(null)
+      return
+    }
+    klarnaHoldRef.current = loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna'
+      ? loaded.id : null
     if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
@@ -319,6 +329,10 @@ export function InvoiceCheckoutClient({
       }
     } catch (err) {
       if (activeRef.current !== owner) return
+      if (kind === 'refresh' && klarnaHoldRef.current) {
+        setHoldRefreshFailed(true)
+        return
+      }
       if (kind === 'verify' && isInvoiceTerminalError(err)) {
         await query(owner, 'status')
         return
@@ -393,6 +407,7 @@ export function InvoiceCheckoutClient({
       try {
         const { invoice: next } = await fetchInvoiceByToken(token)
         if (stopped || terminalRef.current) return
+        if (next.status === 'on_hold') setHoldRefreshFailed(false)
         if (next.status === 'unpaid' || next.status === status) return
         // A verified capture can precede the embedded SDK callback.
         if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
@@ -758,9 +773,14 @@ export function InvoiceCheckoutClient({
               <p className="text-sm text-[#595959]">
                 {invoice.payment_reason === 'echeck'
                   ? 'Your PayPal eCheck is still clearing.'
-                  : 'We are waiting for confirmation of your payment.'}{' '}
+                  : installmentMethod(invoice.payment_choice.provider_id) === 'Klarna'
+                    ? 'We are waiting for Klarna to confirm your payment. This page will update automatically.'
+                    : 'We are waiting for confirmation of your payment.'}{' '}
                 Please do not pay again.
               </p>
+              {holdRefreshFailed && (
+                <p role="status" className="text-sm text-[#795425]">We couldn&apos;t refresh the payment status. We&apos;ll keep checking.</p>
+              )}
               <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
                 Refresh Status
               </Button>
