@@ -13,13 +13,13 @@ import {
   isSecureCookieRequest,
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
   parseAuthoritativeRefreshExpiresAt,
-  parseCookieHeader,
   readBoundedText,
   readJsonObjectBody,
   UPSTREAM_FETCH_TIMEOUT_MS,
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bff-auth.ts'
+import { toSafeMediaUrl } from './media-url.ts'
 import {
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
@@ -281,19 +281,136 @@ export function buildPreviewSessionCookie(
   return parts.join('; ')
 }
 
-export function readPreviewSessionCookie(
-  request: Request,
-  options: { secure: boolean }
+/**
+ * Scans a raw `Cookie` header strictly for the preview session cookie name and
+ * decodes ONLY that single value. Never touches or decodes unrelated customer
+ * session cookies (`d4u_cust_at`, `d4u_cust_rt`, `d4u_cust_did`).
+ */
+export function extractSinglePreviewCookieValue(
+  cookieHeader: string | null | undefined,
+  options: { secure: boolean; decode?: (raw: string) => string }
 ): string | null {
-  const cookies = parseCookieHeader(request.headers.get('cookie'))
-  const raw = options.secure
-    ? cookies[PREVIEW_COOKIE_NAME_SECURE]
-    : cookies[PREVIEW_COOKIE_NAME_SECURE] ?? cookies[PREVIEW_COOKIE_NAME_LOCAL]
-  const trimmed = raw?.trim() || ''
-  if (!trimmed || !PREVIEW_TOKEN_PATTERN.test(trimmed)) {
+  if (!cookieHeader) return null
+  const decode = options.decode ?? decodeURIComponent
+  let secureMatch: string | null = null
+  let localMatch: string | null = null
+
+  for (const segment of cookieHeader.split(';')) {
+    const idx = segment.indexOf('=')
+    if (idx <= 0) continue
+    const name = segment.slice(0, idx).trim()
+    if (name === PREVIEW_COOKIE_NAME_SECURE) {
+      if (secureMatch === null) {
+        secureMatch = segment.slice(idx + 1).trim()
+      }
+    } else if (!options.secure && name === PREVIEW_COOKIE_NAME_LOCAL) {
+      if (localMatch === null) {
+        localMatch = segment.slice(idx + 1).trim()
+      }
+    }
+  }
+
+  const rawMatched = options.secure ? secureMatch : (secureMatch ?? localMatch)
+  if (!rawMatched) return null
+
+  let decoded: string
+  try {
+    decoded = decode(rawMatched).trim()
+  } catch {
+    decoded = rawMatched.trim()
+  }
+  if (!decoded || !PREVIEW_TOKEN_PATTERN.test(decoded)) {
     return null
   }
-  return trimmed
+  return decoded
+}
+
+export function readPreviewSessionCookie(
+  request: Request,
+  options: { secure: boolean; decode?: (raw: string) => string }
+): string | null {
+  return extractSinglePreviewCookieValue(request.headers.get('cookie'), options)
+}
+
+export function sanitizePreviewMediaUrls(rawUrls: unknown): string[] {
+  if (!Array.isArray(rawUrls)) return []
+  const out: string[] = []
+  for (const item of rawUrls) {
+    const safe = toSafeMediaUrl(item)
+    if (safe) out.push(safe)
+  }
+  return out
+}
+
+/**
+ * Strips any untrusted external media URLs (including third-party trackers,
+ * non-HTTPS links, or query-bearing URLs) from preview payloads before they
+ * reach the browser, allowing ONLY strict HTTPS hosts in `ALLOWED_MEDIA_HOSTS`.
+ */
+export function sanitizePreviewPayloadMedia(
+  body: Record<string, unknown>
+): Record<string, unknown> {
+  const sanitizeArtifact = (raw: unknown): unknown => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+    const obj = raw as Record<string, unknown>
+    const next: Record<string, unknown> = { ...obj }
+    if ('media_urls' in obj) {
+      next.media_urls = sanitizePreviewMediaUrls(obj.media_urls)
+    }
+    if ('url' in obj) {
+      next.url = toSafeMediaUrl(obj.url)
+    }
+    return next
+  }
+
+  const sanitizeOrderObject = (raw: unknown): unknown => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+    const obj = raw as Record<string, unknown>
+    const next: Record<string, unknown> = { ...obj }
+    if (Array.isArray(obj.artifacts)) {
+      next.artifacts = obj.artifacts.map(sanitizeArtifact)
+    }
+    if (Array.isArray(obj.items)) {
+      next.items = obj.items.map((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+        const itemObj = item as Record<string, unknown>
+        if ('thumbnail' in itemObj) {
+          return { ...itemObj, thumbnail: toSafeMediaUrl(itemObj.thumbnail) }
+        }
+        return item
+      })
+    }
+    if (
+      obj.custom &&
+      typeof obj.custom === 'object' &&
+      !Array.isArray(obj.custom)
+    ) {
+      const customObj = obj.custom as Record<string, unknown>
+      if (Array.isArray(customObj.artifacts)) {
+        next.custom = {
+          ...customObj,
+          artifacts: customObj.artifacts.map(sanitizeArtifact),
+        }
+      }
+    }
+    return next
+  }
+
+  const sanitized: Record<string, unknown> = { ...body }
+  if (Array.isArray(body.artifacts)) {
+    sanitized.artifacts = body.artifacts.map(sanitizeArtifact)
+  }
+  if (
+    body.order &&
+    typeof body.order === 'object' &&
+    !Array.isArray(body.order)
+  ) {
+    sanitized.order = sanitizeOrderObject(body.order)
+  }
+  if (Array.isArray(body.orders)) {
+    sanitized.orders = body.orders.map(sanitizeOrderObject)
+  }
+  return sanitized
 }
 
 export function parsePreviewOrderCenterQuery(
@@ -823,7 +940,12 @@ export async function handlePreviewResourceRead(
     return previewUnavailableResponse()
   }
 
-  return previewJsonResponse(upstreamResult.body, {
+  const responseBody =
+    upstreamResult.status === 200
+      ? sanitizePreviewPayloadMedia(upstreamResult.body)
+      : upstreamResult.body
+
+  return previewJsonResponse(responseBody, {
     status: upstreamResult.status,
   })
 }

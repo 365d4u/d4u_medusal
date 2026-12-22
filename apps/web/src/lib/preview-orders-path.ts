@@ -1,5 +1,10 @@
+import { ALLOWED_MEDIA_HOSTS } from './site-assets.ts'
+
 export const PREVIEW_ORDERS_ROOT = '/account/preview-orders'
 export const PRODUCTION_PREVIEW_PARENT_ORIGIN = 'https://madmin.365d4u.com'
+export const PREVIEW_TRUSTED_MEDIA_ORIGINS: readonly string[] = Object.freeze(
+  [...ALLOWED_MEDIA_HOSTS].map((host) => `https://${host}`)
+)
 
 export const PREVIEW_HANDSHAKE_MESSAGE_TYPES = {
   READY: 'd4u.storefront_preview.ready',
@@ -125,5 +130,6 @@ export function buildStorefrontPreviewCsp(
     validOrigins.length > 0
       ? validOrigins.join(' ')
       : PRODUCTION_PREVIEW_PARENT_ORIGIN
-  return `frame-ancestors ${ancestors}; form-action 'none'; base-uri 'none'`
+  const mediaOrigins = PREVIEW_TRUSTED_MEDIA_ORIGINS.join(' ')
+  return `frame-ancestors ${ancestors}; form-action 'none'; base-uri 'none'; img-src 'self' data: ${mediaOrigins}; media-src 'self' ${mediaOrigins}`
 }

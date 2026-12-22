@@ -12,6 +12,7 @@ import {
   parseMajorToCents,
   toSafeHttpUrl,
 } from '@/lib/format'
+import { toSafeMediaUrl } from '@/lib/media-url'
 import {
   createBffOrderPaymentIntent,
   describeAccountError,
@@ -1450,7 +1451,7 @@ export function OrderDetailContent({
                           <div className="space-y-4">
                             {list.map((artifact) => {
                               const safeUrls = (artifact.media_urls ?? [])
-                                .map((u) => toSafeHttpUrl(u))
+                                .map((u) => (isPreview ? toSafeMediaUrl(u) : toSafeHttpUrl(u)))
                                 .filter((u): u is string => u !== null)
                               const reviewStatus = resolveArtifactReviewStatus(artifact)
                               const reviewedAt =

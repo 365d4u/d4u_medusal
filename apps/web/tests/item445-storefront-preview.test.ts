@@ -7,11 +7,14 @@ import { fileURLToPath } from 'node:url'
 import { isCrispExcludedRoute, shouldProbeCustomerSessionForCrisp } from '../src/lib/crisp.ts'
 import {
   buildPreviewSessionCookie,
+  extractSinglePreviewCookieValue,
   handlePreviewExchange,
   handlePreviewResourceRead,
   PREVIEW_COOKIE_NAME_LOCAL,
   PREVIEW_COOKIE_NAME_SECURE,
+  readPreviewSessionCookie,
   resolvePreviewResourceUpstreamPath,
+  sanitizePreviewPayloadMedia,
 } from '../src/lib/preview-orders-bff.ts'
 import {
   createPreviewScopedFetch,
@@ -110,10 +113,12 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
       },
     })
     assert.deepEqual(prodOrigins, [PRODUCTION_PREVIEW_PARENT_ORIGIN])
+    const prodCsp = buildStorefrontPreviewCsp(prodOrigins)
     assert.equal(
-      buildStorefrontPreviewCsp(prodOrigins),
-      "frame-ancestors https://madmin.365d4u.com; form-action 'none'; base-uri 'none'"
+      prodCsp,
+      "frame-ancestors https://madmin.365d4u.com; form-action 'none'; base-uri 'none'; img-src 'self' data: https://img.3654u.top https://img.365d4u.com; media-src 'self' https://img.3654u.top https://img.365d4u.com"
     )
+    assert.equal(/\bhttps:\s|\bhttps:;|[*]/i.test(prodCsp), false, 'CSP must never allow wildcard https: or *')
 
     // Even with local smoke override, non-loopback origins are strictly rejected
     const prodLoopback = resolveAllowedPreviewParentOrigins({
@@ -393,6 +398,194 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     })
     assert.ok(localCookie.startsWith(`${PREVIEW_COOKIE_NAME_LOCAL}=${VALID_43_TOKEN};`))
     assert.equal(localCookie.includes('Secure'), false)
+  })
+
+  it('P1-1: sanitizes untrusted external media URLs in preview BFF responses and enforces trusted media allowlist', async () => {
+    const trustedImg = 'https://img.365d4u.com/c365/medusa/cad-render.webp'
+    const trustedVideo = 'https://img.3654u.top/c365/medusa/bench-qc.mp4'
+    const untrustedUrls = [
+      'https://tracker.evil.example/open-beacon.gif',
+      'https://cdn.thirdparty.example/sketch.mp4',
+      'http://img.365d4u.com/insecure-http.jpg',
+      'https://img.365d4u.com/tracked.png?uid=order_123',
+      'https://user:pass@img.365d4u.com/cred.jpg',
+      'https://img.365d4u.com:8443/custom-port.jpg',
+    ]
+
+    const sanitized = sanitizePreviewPayloadMedia({
+      order: {
+        id: 'co_1',
+        items: [
+          { id: 'item_1', thumbnail: 'https://tracker.evil.example/thumb.png' },
+          { id: 'item_2', thumbnail: trustedImg },
+        ],
+      },
+      artifacts: [
+        {
+          id: 'art_1',
+          url: 'https://tracker.evil.example/direct.jpg',
+          media_urls: [trustedImg, ...untrustedUrls, trustedVideo],
+        },
+      ],
+    }) as {
+      order: { items: Array<{ thumbnail: string | null }> }
+      artifacts: Array<{ url: string | null; media_urls: string[] }>
+    }
+
+    assert.deepEqual(sanitized.artifacts[0]?.media_urls, [trustedImg, trustedVideo])
+    assert.equal(sanitized.artifacts[0]?.url, null)
+    assert.equal(sanitized.order.items[0]?.thumbnail, null)
+    assert.equal(sanitized.order.items[1]?.thumbnail, trustedImg)
+
+    // Verify handlePreviewResourceRead strips untrusted media_urls from /custom-orders/:id
+    const env = {
+      NODE_ENV: 'production',
+      MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+      STOREFRONT_PREVIEW_INTERNAL_SECRET: 'super-secret-internal-key',
+    }
+    const detailRes = await handlePreviewResourceRead(
+      new Request(
+        `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/custom-orders/co_1`,
+        {
+          method: 'GET',
+          headers: {
+            cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}`,
+          },
+        }
+      ),
+      { view: VALID_43_VIEW, resource: ['custom-orders', 'co_1'] },
+      {
+        env,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              order: { id: 'co_1', order_no: 'CO-1' },
+              stages: [],
+              remaining_balance_cents: 0,
+              artifacts: [
+                {
+                  id: 'art_ext',
+                  stage: 1,
+                  kind: 'concept_sketch',
+                  title: 'Sketch',
+                  media_urls: [
+                    'https://tracker.evil.example/pixel.gif',
+                    'https://tracker.evil.example/leak.mp4',
+                    trustedImg,
+                  ],
+                  customer_confirmed_at: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+      }
+    )
+    assert.equal(detailRes.status, 200)
+    const detailJson = (await detailRes.json()) as {
+      artifacts: Array<{ media_urls: string[] }>
+    }
+    assert.deepEqual(detailJson.artifacts[0]?.media_urls, [trustedImg])
+
+    // Static guard: OrderDetailClient enforces toSafeMediaUrl in preview mode
+    const detailClientSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/OrderDetailClient.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      detailClientSrc.includes('isPreview ? toSafeMediaUrl(u) : toSafeHttpUrl(u)'),
+      true
+    )
+  })
+
+  it('P1-2: extracts ONLY the exact preview cookie without decoding unrelated customer auth cookies', async () => {
+    const customerCookieHeader =
+      'd4u_cust_at=custA_access%2Bsecret; d4u_cust_rt=custA_refresh%2Bsecret; d4u_cust_did=custA_device%2Bsecret'
+
+    // 1) When only the 3 customer cookies are present, ZERO values are decoded
+    const decodedWhenAbsent: string[] = []
+    assert.equal(
+      extractSinglePreviewCookieValue(customerCookieHeader, {
+        secure: true,
+        decode: (raw) => {
+          decodedWhenAbsent.push(raw)
+          return decodeURIComponent(raw)
+        },
+      }),
+      null
+    )
+    assert.deepEqual(decodedWhenAbsent, [])
+
+    // 2) When preview cookie is present alongside all 3 customer cookies, ONLY the preview cookie is decoded
+    const combinedHeader = `${customerCookieHeader}; ${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}; extra_cookie=ignored%2Bval`
+    const decodedInputs: string[] = []
+    const extracted = extractSinglePreviewCookieValue(combinedHeader, {
+      secure: true,
+      decode: (raw) => {
+        decodedInputs.push(raw)
+        return decodeURIComponent(raw)
+      },
+    })
+    assert.equal(extracted, VALID_43_TOKEN)
+    assert.deepEqual(decodedInputs, [VALID_43_TOKEN])
+
+    // 3) Spy on globalThis.decodeURIComponent during readPreviewSessionCookie + handlePreviewResourceRead
+    const origDecode = globalThis.decodeURIComponent
+    const globalDecoded: string[] = []
+    globalThis.decodeURIComponent = ((encoded: string) => {
+      globalDecoded.push(encoded)
+      return origDecode(encoded)
+    }) as typeof decodeURIComponent
+
+    try {
+      const token = readPreviewSessionCookie(
+        new Request(
+          `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/order-center/orders`,
+          {
+            method: 'GET',
+            headers: { cookie: combinedHeader },
+          }
+        ),
+        { secure: true }
+      )
+      assert.equal(token, VALID_43_TOKEN)
+      assert.deepEqual(globalDecoded, [VALID_43_TOKEN])
+      assert.equal(
+        globalDecoded.some((v) => v.includes('custA_')),
+        false,
+        'Customer cookies must NEVER be decoded'
+      )
+
+      globalDecoded.length = 0
+      const res = await handlePreviewResourceRead(
+        new Request(
+          `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/order-center/orders`,
+          {
+            method: 'GET',
+            headers: { cookie: customerCookieHeader },
+          }
+        ),
+        { view: VALID_43_VIEW, resource: ['order-center', 'orders'] },
+        {
+          env: {
+            NODE_ENV: 'production',
+            MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+            STOREFRONT_PREVIEW_INTERNAL_SECRET: 'super-secret-internal-key',
+          },
+        }
+      )
+      assert.equal(res.status, 401)
+      assert.deepEqual(globalDecoded, [], 'Zero cookies decoded when preview cookie is absent')
+    } finally {
+      globalThis.decodeURIComponent = origDecode
+    }
+
+    // Static guard: preview-orders-bff.ts never imports or calls parseCookieHeader
+    const bffSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/lib/preview-orders-bff.ts'),
+      'utf8'
+    )
+    assert.equal(bffSrc.includes('parseCookieHeader'), false)
   })
 
   it('client scoped fetch rewrites only the 4 allowed GET routes and blocks writes/auth without network', async () => {

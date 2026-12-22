@@ -63,7 +63,8 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
   })
 }
 
-function createMockMedusa() {
+function createMockMedusa(options: { externalTrackerOrigin: string }) {
+  const { externalTrackerOrigin } = options
   const state = {
     staffMode: 'full' as 'full' | 'customers_only',
     forcePreviewExpired: false,
@@ -274,7 +275,12 @@ function createMockMedusa() {
         stage: 2,
         kind: 'cad_3d_render',
         title: '3D CAD Preview — Bezel & Bail Geometry',
-        media_urls: [],
+        media_urls: [
+          `${externalTrackerOrigin}/beacon-pixel.gif`,
+          `${externalTrackerOrigin}/untrusted-preview.mp4`,
+          'https://tracker.evil.invalid/open-tracker.png',
+          'https://tracker.evil.invalid/leak-video.mp4',
+        ],
         customer_confirmed_at: null,
         review_status: 'pending_review',
         review_channel: null,
@@ -587,12 +593,26 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
   const medusaPort = await getFreePort()
   const webPort = await getFreePort()
   const adminPort = await getFreePort()
+  const trackerPort = await getFreePort()
 
   const medusaOrigin = `http://127.0.0.1:${medusaPort}`
   const webOrigin = `http://127.0.0.1:${webPort}`
   const adminOrigin = `http://127.0.0.1:${adminPort}`
+  const trackerOrigin = `http://127.0.0.1:${trackerPort}`
 
-  const { server: mockMedusa, state } = createMockMedusa()
+  const externalTrackerHits: string[] = []
+  const externalTrackerServer = http.createServer((req, res) => {
+    externalTrackerHits.push(req.url || '/')
+    res.writeHead(200, { 'content-type': 'image/gif' })
+    res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'))
+  })
+  await new Promise<void>(resolve =>
+    externalTrackerServer.listen(trackerPort, '127.0.0.1', resolve)
+  )
+
+  const { server: mockMedusa, state } = createMockMedusa({
+    externalTrackerOrigin: trackerOrigin,
+  })
   await new Promise<void>(resolve => mockMedusa.listen(medusaPort, '127.0.0.1', resolve))
 
   let webProc: ChildProcess | null = null
@@ -649,10 +669,22 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     assert.equal(entryHeadRes.headers.get('cache-control'), 'private, no-store')
     assert.equal(entryHeadRes.headers.get('referrer-policy'), 'no-referrer')
     assert.equal(entryHeadRes.headers.get('x-robots-tag'), 'noindex, nofollow')
+    const entryCsp = entryHeadRes.headers.get('content-security-policy') || ''
     assert.ok(
-      (entryHeadRes.headers.get('content-security-policy') || '').includes(
-        `frame-ancestors https://madmin.365d4u.com ${adminOrigin}`
-      )
+      entryCsp.includes(`frame-ancestors https://madmin.365d4u.com ${adminOrigin}`)
+    )
+    assert.ok(
+      entryCsp.includes("img-src 'self' data: https://img.3654u.top https://img.365d4u.com"),
+      `Expected strict img-src in preview CSP, got: ${entryCsp}`
+    )
+    assert.ok(
+      entryCsp.includes("media-src 'self' https://img.3654u.top https://img.365d4u.com"),
+      `Expected strict media-src in preview CSP, got: ${entryCsp}`
+    )
+    assert.equal(
+      /\bhttps:\s|\bhttps:;|[*]/i.test(entryCsp),
+      false,
+      `Preview CSP must never contain wildcard https: or *, got: ${entryCsp}`
     )
     assert.equal(
       (entryHeadRes.headers.get('set-cookie') || '').includes('_d4u_sms_seed'),
@@ -872,6 +904,13 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       '$1,500.00'
     )
     assert.equal(await frame.locator('[data-testid="confirm-quote-btn"]').isDisabled(), true)
+    // P1-1: Verify untrusted external media_urls were stripped (zero untrusted img/video elements, zero external egress!)
+    assert.equal(await frame.locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]').count(), 0)
+    assert.deepEqual(
+      externalTrackerHits,
+      [],
+      `Modal preview triggered external media tracker requests: ${externalTrackerHits.join(', ')}`
+    )
 
     // Prove non-GET and non-allowlisted endpoints under /account/preview-orders/<view>/api/... return 403
     allowExpectedHttpErrors = true
@@ -907,12 +946,16 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     })
     allowExpectedHttpErrors = false
 
-    // Test "Open in New Tab": issues a fresh independent code and completes handshake cleanly
+    // Test "Open in New Tab": issues a fresh independent code, completes handshake, AND blocks external media egress in new tab too!
+    const newTabTrafficUrls: string[] = []
     const issuedBeforeNewTab = state.issuedCodes.length
     const [newTab] = await Promise.all([
       context.waitForEvent('page'),
       page.click('[data-testid="preview-open-new-tab"]'),
     ])
+    newTab.on('request', req => {
+      newTabTrafficUrls.push(req.url())
+    })
     await newTab.locator('[data-testid="order-card-CO-2026-8812"]').waitFor({ timeout: 15_000 })
     assert.equal(state.issuedCodes.length, issuedBeforeNewTab + 1, 'New tab must issue a fresh code')
     assert.notEqual(
@@ -922,6 +965,29 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
     )
     const openerCleared = await newTab.evaluate(() => window.opener === null)
     assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
+
+    // Navigate to Custom Orders -> Custom Order Detail in New Tab and assert 0 external media requests
+    await newTab.click('[data-testid="preview-tab-custom-orders"]')
+    await newTab.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').waitFor({ timeout: 10_000 })
+    await newTab.locator('text=18K Yellow Gold VVS Emerald-Cut Pendant').click()
+    await newTab.locator('[data-testid="preview-artifact-readonly-art_cad_01"]').waitFor({ timeout: 10_000 })
+    assert.equal(
+      await newTab.locator('img[src*="beacon-pixel"], img[src*="tracker.evil"], video[src*="untrusted"], video[src*="tracker.evil"]').count(),
+      0
+    )
+    assert.deepEqual(
+      externalTrackerHits,
+      [],
+      `New-tab preview triggered external media tracker requests: ${externalTrackerHits.join(', ')}`
+    )
+    const newTabExternalMedia = newTabTrafficUrls.filter(
+      u => u.startsWith(trackerOrigin) || u.includes('tracker.evil.invalid')
+    )
+    assert.deepEqual(
+      newTabExternalMedia,
+      [],
+      `New-tab preview requested untrusted external media: ${newTabExternalMedia.join(', ')}`
+    )
     await newTab.close()
 
     // Test Expired Session Handling: force 401 -> iframe clears content & Admin modal shows clean retry state
@@ -946,15 +1012,17 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
 
     // 3. ZERO TRACKING & COOKIE ISOLATION PROOF
     const forbiddenRequestMatches = previewTrafficUrls.filter(u =>
-      /googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/payment-requests|\/api\/tracking/i.test(
+      u.startsWith(trackerOrigin) ||
+      /tracker\.evil\.invalid|googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/payment-requests|\/api\/tracking/i.test(
         u
       )
     )
     assert.deepEqual(
       forbiddenRequestMatches,
       [],
-      `Preview triggered forbidden tracking/chat/auth/cart requests: ${forbiddenRequestMatches.join(', ')}`
+      `Preview triggered forbidden tracking/chat/auth/cart/external-media requests: ${forbiddenRequestMatches.join(', ')}`
     )
+    assert.deepEqual(externalTrackerHits, [], 'External media tracker server must receive 0 hits')
 
     const allCookiesAfter = await context.cookies()
     const findWebCookie = (name: string) =>
@@ -1000,5 +1068,6 @@ test('Item 445 E2E: Admin customer search, dual-viewport storefront preview, rea
       }
     }
     await new Promise<void>(resolve => mockMedusa.close(() => resolve()))
+    await new Promise<void>(resolve => externalTrackerServer.close(() => resolve()))
   }
 })
