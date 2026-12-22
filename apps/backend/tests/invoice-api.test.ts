@@ -59,7 +59,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   scope.register(Modules.LOCKING,asValue({ execute: (_key,run) => run() }))
   scope.register(Modules.ORDER,asValue({ updateOrders: (id,fields) => updates.push({id,...fields}) }))
   scope.register(Modules.PAYMENT,asValue({
-    listPaymentSessions: () => [],
+    listPaymentSessions: () => attempts,
     createPaymentSession: (id,input) => {
       assert.equal(id,'pc_a')
       sessions.push(input)
@@ -194,6 +194,53 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     context.mock.timers.tick(15000)
     assert.match(await readUntil('"failed"'), /event: payment-status\ndata: {"status":"failed"}/)
     assert.equal((await reader.read()).done,true)
+  })
+  await t.test('a Klarna return blocks both payment routes before any receipt and releases only on a terminal result', async () => {
+    const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+    const selection = { ...record, payment_provider:klarna, payment_version:3 }
+    const change = { provider_id:'pp_paypal_paypal', payment_version:3 }
+    const retry = { provider_id:klarna, payment_version:3, terms_accepted:true }
+    const choose = () => db.query("UPDATE d4u_content_record SET payload=$1 WHERE key='invoice:200005'", [selection])
+    const attempt = (id:string) => ({id, provider_id:klarna, status:'pending', data:{
+      invoice_payment_version:3, mode:'installment', invoice_number:record.display_id,
+      binding:{method:'Klarna', session_id:id, trade_id:'trade-'+id, amount:'125.00', currency:'USD'},
+    }})
+    const confirmation = () => request(path+'/complete',200,{status:'canceled'})
+    const sessionCount = sessions.length
+    attempts.length = 0
+    await choose()
+    assert.equal((await confirmation()).invoice.status,'unpaid')
+    attempts.push(attempt('payses_klarna'))
+    assert.equal((await request(path,200)).invoice.status,'unpaid')
+    assert.equal((await confirmation()).invoice.status,'on_hold')
+    assert.equal((await confirmation()).invoice.status,'on_hold')
+    assert.equal((await request(old,200,undefined,key(record.token))).invoice.status,'on_hold')
+    assert.equal((await request(path,200)).invoice.status,'on_hold')
+    for (const [route, headers] of [[old,key(keys[0])],[path,{}]] as const) {
+      assert.match((await request(route+'/method',400,change,headers)).message,/awaiting confirmation/)
+      assert.match((await request(route+'/payment',400,retry,headers)).message,/awaiting confirmation/)
+    }
+    assert.equal(sessions.length,sessionCount)
+    assert.equal((await db.query("SELECT 1 FROM d4u_content_record WHERE key LIKE 'ocean-receipt:%'")).rows.length,0)
+    const receipt = {response_type:'1',notice_type:'transaction',methods:'Klarna',order_number:attempts[0].id,
+      payment_id:attempts[0].data.binding.trade_id,payment_status:'0',payment_authType:'1'}
+    await db.query('INSERT INTO d4u_content_record(key,payload) VALUES ($1,$2)', ['ocean-receipt:'+attempts[0].id,receipt])
+    assert.equal((await confirmation()).invoice.status,'failed')
+    assert.equal((await request(path+'/method',200,change)).invoice.payment_choice.provider_id,change.provider_id)
+
+    await choose()
+    attempts[0] = attempt('payses_canceled')
+    assert.equal((await confirmation()).invoice.status,'on_hold')
+    attempts[0].status = 'canceled'
+    assert.equal((await request(path,200)).invoice.status,'failed')
+    assert.equal((await request(path+'/method',200,change)).invoice.payment_choice.provider_id,change.provider_id)
+
+    await choose()
+    attempts[0] = attempt('payses_success')
+    assert.equal((await confirmation()).invoice.status,'on_hold')
+    captured = record.amount
+    assert.equal((await request(path,200)).invoice.status,'paid')
+    assert.match((await request(path+'/payment',400,retry)).message,/already been paid/)
   })
   assert.equal(identityReads,0)
 })

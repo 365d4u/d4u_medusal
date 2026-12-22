@@ -10,10 +10,11 @@ import PayPal from '../src/modules/paypal/service'
 import { OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { enqueueInvoiceHolds } from '../src/lib/invoice-hold-email'
+import { billProjection } from '../src/lib/payment-bills-sql'
 import { recoverInstallmentInvoices } from '../src/lib/invoice-installment-recovery'
 import { listEmailLog } from '../src/lib/email-management'
 import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
-import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
+import { beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
 import { drainPaidNotifications, enqueuePaidOrder, reconcilePaidNotifications } from '../src/lib/paid-notifications'
 import { notificationTargets, saveInternalNotification } from '../src/lib/payment-notification-outbox'
 import { drainInvoiceEmails, enqueueInvoiceEmail } from '../src/lib/invoice-email'
@@ -80,6 +81,34 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
   const tasks=async()=>(await pg.query<Row>(`SELECT payload FROM d4u_content_record WHERE key LIKE 'paid-notification:%' ORDER BY key`)).rows.map(r=>r.payload)
   return {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}
 }
+
+test('early Klarna return holds the staff bill without a receipt, payment, or notification', async t=>{
+  const provider='pp_oceanpayment-klarna_oceanpayment'
+  const {pg,scope,tasks,requests,data,id,collection}=await heldInvoice(t,provider,true)
+  await pg.exec('ALTER TABLE "order" ADD COLUMN billing_address_id text')
+  await pg.query("UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE key='invoice:17'",
+    [{payment_version:1,payment_provider:provider,token:'a'.repeat(64)}])
+  const record=await invoiceRecord('17')
+  const session={id,provider_id:provider,status:'pending',data}
+  collection.payment_sessions=[session]
+  const worker={resolve(name:string) {
+    if(name===Modules.LOCKING) return {execute:async(_key:string,run:()=>Promise<any>)=>run()}
+    if(name===Modules.PAYMENT) return {listPaymentSessions:async()=>[session]}
+    return scope.resolve(name)
+  }}
+  const bill=async()=> (await pg.query<Row>(billProjection(true,false,false,false)+
+    " SELECT status,captured::int,paid_at FROM bills WHERE number='17'",['test','',[]])).rows[0]
+  assert.equal((await completeInvoicePayment(worker,record)).invoice.status,'unpaid')
+  assert.equal((await bill()).status,'unpaid')
+  assert.equal((await completeInvoicePayment(worker,record,'payment_return')).invoice.status,'on_hold')
+  assert.deepEqual(await bill(),{status:'on_hold',captured:0,paid_at:null})
+  await enqueueInvoiceHolds(pg)
+  assert.deepEqual(await tasks(),[])
+  assert.deepEqual(requests,[])
+  assert.equal((await pg.query('SELECT 1 FROM d4u_payment_gateway_evidence')).rows.length,0)
+  await pg.query("UPDATE payment_session SET status='canceled' WHERE id=$1",[id])
+  assert.equal((await bill()).status,'failed')
+})
 
 for (const numbered of [false,true]) test('verified installment hold → full capture sends two distinct internal emails and just one paid event ('+
   (numbered?'invoice number':'legacy session')+')',async t=>{

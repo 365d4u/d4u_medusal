@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
 import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
-import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
+import { InvoiceAlreadyPaid, InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
@@ -131,6 +131,8 @@ export function InvoiceCheckoutClient({
   const [operation, setOperation] = useState<OperationKind | null>(null)
   const activeRef = useRef<Operation | null>(null)
   const terminalRef = useRef(false)
+  const klarnaHoldRef = useRef<string | null>(null)
+  const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
   const redirectingToReceiptRef = useRef(false)
@@ -262,6 +264,14 @@ export function InvoiceCheckoutClient({
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
+    setHoldRefreshFailed(false)
+    // Manual refresh and browser Back must ignore the same stale unpaid reads as polling.
+    if (loaded.status === 'unpaid' && klarnaHoldRef.current === loaded.id) {
+      setLoadError(null)
+      return
+    }
+    klarnaHoldRef.current = loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna'
+      ? loaded.id : null
     if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
@@ -319,6 +329,10 @@ export function InvoiceCheckoutClient({
       }
     } catch (err) {
       if (activeRef.current !== owner) return
+      if (kind === 'refresh' && klarnaHoldRef.current) {
+        setHoldRefreshFailed(true)
+        return
+      }
       if (kind === 'verify' && isInvoiceTerminalError(err)) {
         await query(owner, 'status')
         return
@@ -393,6 +407,7 @@ export function InvoiceCheckoutClient({
       try {
         const { invoice: next } = await fetchInvoiceByToken(token)
         if (stopped || terminalRef.current) return
+        if (next.status === 'on_hold') setHoldRefreshFailed(false)
         if (next.status === 'unpaid' || next.status === status) return
         // A verified capture can precede the embedded SDK callback.
         if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
@@ -745,34 +760,27 @@ export function InvoiceCheckoutClient({
           <h1 className="text-2xl font-bold">Payment not confirmed</h1>
           <a className="underline" href={paymentPath}>Check order status</a>
         </Card>
-      ) : invoice.status === 'on_hold' || invoice.status === 'refunded' ? (
+      ) : invoice.status === 'on_hold' ? (
+        <InvoiceOnHold
+          invoice={invoice}
+          refreshFailed={holdRefreshFailed}
+          action={
+            <Button className="mt-4" variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
+              Refresh Status
+            </Button>
+          }
+        />
+      ) : invoice.status === 'refunded' ? (
         <Card
           padding="lg"
           className="mx-auto max-w-xl text-center space-y-5"
           data-testid="invoice-payment-status"
         >
           <p className="text-sm text-[#595959]">Order #{invoice.display_id} · {formattedTotal}</p>
-          {invoice.status === 'on_hold' ? (
-            <>
-              <h1 className="text-2xl font-bold">On Hold</h1>
-              <p className="text-sm text-[#595959]">
-                {invoice.payment_reason === 'echeck'
-                  ? 'Your PayPal eCheck is still clearing.'
-                  : 'We are waiting for confirmation of your payment.'}{' '}
-                Please do not pay again.
-              </p>
-              <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
-                Refresh Status
-              </Button>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold">Payment Refunded</h1>
-              <p className="text-sm text-[#595959]">
-                This order has been fully refunded. No further payment is due.
-              </p>
-            </>
-          )}
+          <h1 className="text-2xl font-bold">Payment Refunded</h1>
+          <p className="text-sm text-[#595959]">
+            This order has been fully refunded. No further payment is due.
+          </p>
         </Card>
       ) : invoice.status === 'canceled' ? (
         <Card

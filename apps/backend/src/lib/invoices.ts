@@ -16,7 +16,7 @@ import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
 import { requireMutableInvoice } from './invoice-mutations'
-import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState } from './invoice-payment-status'
+import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, klarnaReturnSession } from './invoice-payment-status'
 
 export { currentInvoiceSession } from './invoice-payment-status'
 
@@ -302,8 +302,9 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
 // A recovery may only finish the specific installment that supplied the
 // stored success. Never fall back to another session (especially PayPal).
 export type InstallmentRecovery = {sessionId:string; transactionId:string}
-export async function completeInvoicePayment(scope:any,record:any,recovery?:InstallmentRecovery){
+export async function completeInvoicePayment(scope:any,record:any,source:InstallmentRecovery|'payment_return'|'webhook'='webhook'){
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
+    const recovery=typeof source==='object'?source:undefined
     const original=record
     record=await invoiceRecord(String(record.display_id))
     if(recovery && (record.order_id!==original.order_id || record.payment_collection_id!==original.payment_collection_id))
@@ -352,6 +353,21 @@ export async function completeInvoicePayment(scope:any,record:any,recovery?:Inst
       if(invoiceView(record,order).status==='paid')break
     }
     order=await invoiceOrder(scope,record)
+    if(source==='payment_return' && invoiceStatus(record,order)==='unpaid'){
+      const collection=order.payment_collections.find((c:any)=>c.id===record.payment_collection_id)
+      const sessionId=klarnaReturnSession(record,collection?.payment_sessions??[])
+      if(sessionId){
+        // The same invoice lock guards payment submission and switching. Keep
+        // the retry restriction separate from signed receipts and settlement.
+        const {rows:[saved]}=await db().query(`UPDATE d4u_content_record
+          SET payload=payload||jsonb_build_object('klarna_return_session_id',$2::text),updated_at=now()
+          WHERE key=$1 AND deleted_at IS NULL AND payload->>'payment_collection_id'=$3
+          AND coalesce(payload->>'payment_version','0')=$4 RETURNING payload`,
+          ['invoice:'+record.display_id,sessionId,record.payment_collection_id,String(record.payment_version??0)])
+        if(!saved)throw invalid('Invoice changed before payment confirmation.')
+        record=saved.payload
+      }
+    }
     return {invoice:invoiceView(record,order)}
   },{timeout:30})
 }

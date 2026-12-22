@@ -381,6 +381,69 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   const thankYou = link + '/thank-you'
 
+  for (const original of ['/payit/200005/wc_order_F2ab7F2ab71Zz',
+    '/checkout/order-pay/200005/?pay_for_order=true&key=wc_order_F2ab7F2ab71Zz']) {
+    it('shows a held order notice on ' + original.split('/')[1] + ' and lets a failed attempt continue', async () => {
+      await page.setViewportSize({ width: 393, height: 852 })
+      const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+      const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 },
+        payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
+      replies.push({ body: { invoice: { ...order, status: 'on_hold' } } },
+        { body: { invoice: { ...order, status: 'failed' } } }, switched)
+      await page.goto(original)
+      const notice = page.getByTestId('invoice-payment-status')
+      await notice.getByRole('heading', { name: 'Order #200005', exact: true }).waitFor()
+      assert.ok(await notice.getByRole('heading', { name: 'On Hold', exact: true }).isVisible())
+      assert.match(await notice.innerText(), /Klarna.*Please do not pay again/)
+      assert.doesNotMatch(await page.locator('main').innerText(), /successful|now Paid|View receipt|buyer@example\.test|20 Billing St/)
+      assert.equal(await notice.getByRole('link', { name: 'contact us' }).getAttribute('href'), '/contact')
+      assert.equal(await pay.count(), 0)
+      assert.equal(await choosePaypal.count(), 0)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await refresh.click()
+      await page.getByText('Payment Failed', { exact: true }).waitFor()
+      assert.ok(await pay.isEnabled())
+      await choosePaypal.click()
+      await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
+      assert.deepEqual(apiPaths(), ['GET', 'GET', '/method'])
+    })
+  }
+
+  it('keeps a returned Klarna invoice locked on mobile through refresh and reload until a confirmed failure', async () => {
+    await page.close()
+    await setupPage(2)
+    const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+    const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 },
+      payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
+    const held = { body: { invoice: { ...order, status: 'on_hold' } } }
+    replies.push(held, failure, { body: { invoice: order } }, held, { body: { invoice: { ...order, status: 'failed' } } })
+    await page.goto(returning)
+    const hold = page.getByRole('heading', { name: 'On Hold', exact: true })
+    await hold.waitFor()
+    assert.match(await page.getByTestId('invoice-payment-status').innerText(), /Klarna.*Please do not pay again/)
+    assert.equal(page.url(), origin + link)
+    await refresh.click()
+    const warning = page.getByText(/couldn't refresh the payment status/)
+    await warning.waitFor()
+    assert.ok(await hold.isVisible())
+    assert.equal(await pay.count(), 0)
+    await refresh.click()
+    await warning.waitFor({ state: 'hidden' })
+    for (const reload of [false, true]) {
+      if (reload) await page.reload()
+      await hold.waitFor()
+      assert.equal(await pay.count(), 0)
+      assert.equal(await choosePaypal.count(), 0)
+      assert.equal(await page.getByText('Change payment method').count(), 0)
+      assert.equal(await recheck.count(), 0)
+    }
+    await refresh.click()
+    await page.getByText('Payment Failed', { exact: true }).waitFor()
+    assert.ok(await pay.isVisible())
+    assert.ok(await choosePaypal.isVisible())
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET', 'GET'])
+  })
+
   it('shows On Hold after Klarna preauthorization and opens the receipt only after a paid read', async () => {
     const klarna = 'pp_oceanpayment-klarna_oceanpayment'
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }

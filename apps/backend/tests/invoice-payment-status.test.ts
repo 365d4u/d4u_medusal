@@ -1,11 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { canPayInvoice, invoicePaymentState } from '../src/lib/invoice-payment-status'
+import { canPayInvoice, invoicePaymentState, klarnaReturnSession } from '../src/lib/invoice-payment-status'
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 
 const invoice = { amount: 10, payment_version: 1 }
 const card = { id: 'card', provider_id: 'pp_oceanpayment_oceanpayment', status: 'pending', data: { invoice_payment_version: 1 } }
 const paypal = { ...card, id: 'paypal', provider_id: 'pp_paypal_paypal' }
+
+test('a return belongs only to the current Klarna trade and cannot confirm payment or block a later retry', () => {
+  const binding = { session_id: 'klarna', trade_id: 'trade-1', method: 'Klarna' }
+  const session = { ...card, id: binding.session_id, provider_id: 'pp_oceanpayment-klarna_oceanpayment',
+    data: { ...card.data, mode: 'installment', binding } }
+  const returned = { ...invoice, klarna_return_session_id: klarnaReturnSession(invoice, [session]) }
+  const order = (attempt = session) => ({status:'pending', payment_collections:[{payment_sessions:[attempt]}]})
+  assert.equal(returned.klarna_return_session_id, session.id)
+  assert.equal(invoicePaymentState(returned, order()).status, 'on_hold')
+  assert.equal(invoicePaymentState(invoice, order()).status, 'unpaid')
+  assert.equal(invoicePaymentState(returned, order({...session, id:'retry'})).status, 'unpaid')
+  assert.equal(invoicePaymentState({...returned, payment_version:2}, order()).status, 'unpaid')
+  assert.equal(invoicePaymentState(returned, {...order(),status:'canceled'}).status, 'canceled')
+  assert.equal(klarnaReturnSession({...invoice, payment_version:2}, [session]), undefined)
+  assert.equal(klarnaReturnSession(invoice, [{...session, id:'wrong'}]), undefined)
+  for (const provider_id of [card.provider_id, paypal.provider_id, 'pp_oceanpayment-afterpay_oceanpayment']) {
+    const other = {...session, provider_id}
+    assert.equal(klarnaReturnSession(invoice, [other]), undefined)
+    assert.equal(invoicePaymentState(returned, order(other)).status, 'unpaid')
+  }
+})
 
 test('Klarna preauthorization holds the invoice until the asynchronous success is posted', () => {
   const binding = { session_id: 'payses_hold', trade_id: 'trade-1', method: 'Klarna', amount: '10.00', currency: 'USD' }
@@ -27,7 +48,11 @@ test('Klarna preauthorization holds the invoice until the asynchronous success i
   assert.equal(oceanFinality('notification', receipt, binding), 'pending')
   assert.equal(state(), 'on_hold')
   assert.equal(canPayInvoice(state()), false)
+  session.status = 'canceled'
+  assert.equal(state(), 'failed')
   receipt.payment_status = '1'
+  assert.equal(state(), 'on_hold')
+  session.status = 'pending'
   assert.equal(oceanFinality('notification', receipt, binding), 'captured')
   assert.equal(oceanFinality('notification', receipt), 'pending')
   assert.equal(state(), 'on_hold')

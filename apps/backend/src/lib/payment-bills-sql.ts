@@ -3,6 +3,7 @@ import { decimal } from '../adapters/order-center-invoices'
 import { oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
 import { invoiceCaptureCTE } from './invoice-reporting'
+import { KLARNA_INVOICE_PROVIDER } from './invoice-payment-status'
 
 // Only explicitly public fields can participate in a search. In particular never
 // stringify a payment, a Woo order, a binding, or an entire metadata object.
@@ -43,6 +44,8 @@ const wooSearch = match(`n.number,n.transaction_id,n.method,n.attempt_ids,n.payp
 // Extend the existing running-sum report with the winning payment and its
 // timestamp provenance. Never join raw refunds to raw captures (fan-out).
 function nativeSql(search: boolean) {
+  const currentAttempt = `coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
+    AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)`
   // A detail lookup still needs migration counterparts. Compute running
   // totals once, even when PostgreSQL chooses a nested loop over invoices.
   return invoiceCaptureCTE + `, settlements AS MATERIALIZED (
@@ -130,11 +133,14 @@ function nativeSql(search: boolean) {
       SELECT (array_agg(a.provider_id ORDER BY a.created_at DESC))[1] AS provider,
         (array_agg(a.data#>>'{binding,order_id}' ORDER BY a.created_at DESC) FILTER (WHERE a.provider_id='pp_paypal_paypal'))[1] AS paypal,
         (array_agg(r.payload->>'payment_id' ORDER BY a.created_at DESC))[1] AS tx,
-        bool_or(a.status='pending_authorization' OR r.payload->>'status' IN ('pending','completed') OR (a.data->>'mode'='installment'
-          AND r.payload IS NOT NULL AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))) AS held,
+        bool_or(a.status='pending_authorization' OR r.payload->>'status' IN ('pending','completed') OR
+          (a.provider_id='${KLARNA_INVOICE_PROVIDER}' AND a.id=i.payload->>'klarna_return_session_id'
+            AND ${currentAttempt} AND a.status NOT IN ('error','canceled') AND r.payload IS NULL) OR
+          (a.data->>'mode'='installment' AND r.payload IS NOT NULL
+            AND NOT (a.provider_id='${KLARNA_INVOICE_PROVIDER}' AND a.status='canceled' AND r.payload->>'payment_status'='-1')
+            AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))) AS held,
         (array_agg(a.status IN ('error','canceled') OR r.payload->>'status'='failed' OR ${oceanDeclinedSql('r.payload','a.id')}
-          ORDER BY a.created_at DESC) FILTER (WHERE coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
-          AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)))[1] AS failed,
+          ORDER BY a.created_at DESC) FILTER (WHERE ${currentAttempt}))[1] AS failed,
         bool_or(a.status NOT IN ('error','canceled')) AS active,
         string_agg(concat_ws(' ',${publicIds('a')},r.payload->>'payment_id',r.payload->>'order_number',r.payload->>'capture_id'),' ') AS ids
       FROM payment_session a LEFT JOIN d4u_content_record r ON r.deleted_at IS NULL AND r.key=

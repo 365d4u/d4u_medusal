@@ -1,4 +1,5 @@
 import { installmentMethod } from '@/lib/installments'
+import type { ReactNode } from 'react'
 import {
   formatInvoiceLineTotal,
   formatInvoiceMajorMoney,
@@ -96,19 +97,56 @@ export function InvoiceReceipt({ invoice }: { invoice: PublicInvoiceView }) {
   )
 }
 
-export function InvoiceAlreadyPaid({ number, receiptPath }: { number: number; receiptPath: string }) {
+function InvoiceLinkNotice({ number, testId, children, action }: {
+  number: number
+  testId: string
+  children: ReactNode
+  action: ReactNode
+}) {
   return (
     <div className={styles.paidLink}>
-      <section className={styles.paidNotice} data-testid="invoice-already-paid" aria-labelledby="invoice-already-paid-title">
+      <section className={styles.paidNotice} data-testid={testId} aria-labelledby={testId + '-title'}>
         <span className={styles.paidIcon} aria-hidden="true">!</span>
         <div>
-          <h1 id="invoice-already-paid-title">Order #{number}</h1>
-          <p><span className={styles.paidCheck} aria-hidden="true">✓</span> Your payment was successful, and the order status is now <strong>Paid</strong>.</p>
-          <p>This link can no longer be used to make another payment.</p>
+          <h1 id={testId + '-title'}>Order #{number}</h1>
+          {children}
           <p>If you need any assistance, please feel free to <a href="/contact">contact us</a>.</p>
         </div>
       </section>
-      <a className={styles.receiptLink} href={receiptPath}>View receipt</a>
+      {action}
     </div>
+  )
+}
+
+export function InvoiceAlreadyPaid({ number, receiptPath }: { number: number; receiptPath: string }) {
+  return (
+    <InvoiceLinkNotice number={number} testId="invoice-already-paid"
+      action={<a className={styles.receiptLink} href={receiptPath}>View receipt</a>}>
+      <p><span className={styles.paidCheck} aria-hidden="true">✓</span> Your payment was successful, and the order status is now <strong>Paid</strong>.</p>
+      <p>This link can no longer be used to make another payment.</p>
+    </InvoiceLinkNotice>
+  )
+}
+
+export function InvoiceOnHold({ invoice, refreshFailed, action }: {
+  invoice: PublicInvoiceView
+  refreshFailed: boolean
+  action: ReactNode
+}) {
+  const message = invoice.payment_reason === 'echeck'
+    ? 'Your PayPal eCheck is still clearing.'
+    : installmentMethod(invoice.payment_choice.provider_id) === 'Klarna'
+      ? 'We are waiting for Klarna to confirm your payment.'
+      : 'We are waiting for confirmation of your payment.'
+  return (
+    <InvoiceLinkNotice number={invoice.display_id} testId="invoice-payment-status" action={action}>
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-3">
+        <h2 className="text-lg font-bold">On Hold</h2>
+        <span>{formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}</span>
+      </div>
+      <p>{message} <strong>Please do not pay again.</strong></p>
+      <p>This page will update automatically. You can retry if the payment fails or is canceled.</p>
+      {refreshFailed && <p role="status">We couldn&apos;t refresh the payment status. We&apos;ll keep checking.</p>}
+    </InvoiceLinkNotice>
   )
 }

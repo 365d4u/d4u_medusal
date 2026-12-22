@@ -6,6 +6,13 @@
 
 日常更新统一走 Biz 的 `d4u_medusa_prod`。在仓库根目录运行 `biz start` 和 `biz context`，确认权限和上下文。Windows 有多个同名命令时，优先使用官方安装的 `biz.cmd`。核对远程默认分支为 `main`，本地工作区干净，已测试并推送的提交与远程一致，且包含当前线上提交。
 
+### 所有电脑统一执行的生产发布规则
+
+1. 修改前确认当前分支是 `main`。执行 `git status --short --branch`、`git fetch origin --prune` 和 `git log --left-right --oneline origin/main...HEAD`。核对已暂存、未暂存、未跟踪文件和其他人的提交。保留无关工作，禁止用强制重置、清理工作区或整批选取冲突一侧来覆盖修改。
+2. 将本次要发布的改动全部提交并合入 `main`。远端前进时先整合，逐处对照双方代码解决冲突，复核合并差异和删除项。无法判断业务意图时保留双方内容并暂停发布。对合并结果运行受影响的测试。
+3. 按分支保护规则正常执行 `git push origin main`，再用 `git ls-remote --symref origin HEAD refs/heads/main` 核对远端默认分支和提交。远端 HEAD、远端 main 与本地 `git rev-parse HEAD` 必须完全一致。推送失败、离线、存在未合并内容或无法核验时禁止发布。不得强推、使用缓存代替回读或直接上传工作区文件。
+4. 仅从该干净提交预检、构建和发布。远端或线上版本在过程中发生变化时，重新整合、测试、推送、核验并生成计划。记录分支、提交、推送核验、验收结果和可回滚版本。
+
 | 操作 | Biz 命令 | 仓库入口 |
 |---|---|---|
 | 查看线上版本、服务和磁盘 | `biz project deploy d4u_medusa_prod --status` | `python scripts/deploy-production.py status` |

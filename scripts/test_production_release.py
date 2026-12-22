@@ -115,6 +115,16 @@ class ProductionRelease(unittest.TestCase):
                     biz.assert_called_once_with('--check')
             native.assert_not_called()
 
+    def test_publish_stops_if_main_moves_during_preflight(self):
+        publish = deploy['publish']
+        pin = 'b' * 64
+        plan = dict(commit='a' * 40, branch='main', plan_sha256=pin, blocked=[], drift=[], migrations=[])
+        biz = Mock(return_value={'data': plan})
+        with patch.dict(publish.__globals__, release_commit=Mock(side_effect=['a' * 40, 'c' * 40]), biz_deploy=biz):
+            with self.assertRaisesRegex(SystemExit, 'Main changed'):
+                publish(pin)
+        biz.assert_called_once_with('--check')
+
     def test_publish_never_replays_an_unexpected_receipt(self):
         main = deploy['main']
         commit, pin = 'a' * 40, 'b' * 64

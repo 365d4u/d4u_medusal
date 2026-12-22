@@ -3,7 +3,14 @@ import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
 type Receipt = { payment_status?: string; payment_authType?: string; status?: string; reason?: string }
-type InvoiceSelection = { amount: number; payment_provider?: string; payment_version?: number }
+type InvoiceSelection = {
+  amount: number
+  payment_provider?: string
+  payment_version?: number
+  klarna_return_session_id?: string
+}
+
+export const KLARNA_INVOICE_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
 
 export type InvoicePaymentState = { status: 'unpaid' | 'paid' | 'failed' | 'on_hold' | 'refunded' | 'canceled'; payment_reason?: 'echeck' }
 
@@ -23,6 +30,21 @@ export function invoiceAttemptFailed(session: Attempt, receipts: Record<string, 
   return oceanFinality('notification', receipt,session.data?.binding) === 'declined' || receipt?.status === 'failed' || ['error', 'canceled'].includes(session.status)
 }
 
+function latestInvoiceAttempt(record: InvoiceSelection, sessions: Attempt[]) {
+  return sessions.filter(session => currentInvoiceSession(record, session))
+    .sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime())[0]
+}
+
+// The return can arrive before the first gateway notice. Only a real trade
+// for this invoice selection can be held, never a method selection alone.
+export function klarnaReturnSession(record: InvoiceSelection, sessions: Attempt[]) {
+  const attempt = latestInvoiceAttempt(record, sessions)
+  if (attempt?.provider_id !== KLARNA_INVOICE_PROVIDER || attempt.data?.mode !== 'installment' ||
+      ['error', 'canceled'].includes(attempt.status)) return
+  const binding = attempt.data.binding
+  if (binding?.method === 'Klarna' && binding.session_id === attempt.id && binding.trade_id) return attempt.id
+}
+
 export function invoicePaymentState(record: InvoiceSelection, order: {
   status: string; payment_collections?: Collection[]; invoice_receipts?: Record<string, Receipt>
 }): InvoicePaymentState {
@@ -40,14 +62,19 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (sessions.some(session => {
     if (!session.provider_id.startsWith('pp_oceanpayment')) return false
     const receipt = receipts[invoiceAttemptKey(session)]
+    if (session.provider_id === KLARNA_INVOICE_PROVIDER) {
+      // A canceled payment session supersedes an old pending notice, never a success.
+      if (session.status === 'canceled' && String(receipt?.payment_status) === '-1') return false
+      if (!receipt && session.id === record.klarna_return_session_id && currentInvoiceSession(record, session))
+        return !invoiceAttemptFailed(session, receipts)
+    }
     return receipt && oceanFinality('notification',receipt,session.data?.binding)!=='declined'
   })) return {status:'on_hold'}
   const held = sessions.map(session => receipts[invoiceAttemptKey(session)])
     .find(receipt => receipt?.status === 'pending' || receipt?.status === 'completed')
   if (held) return { status: 'on_hold', ...(held.reason === 'ECHECK' ? { payment_reason: 'echeck' } : {}) }
 
-  const latest = sessions.filter(session => currentInvoiceSession(record, session))
-    .sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime())[0]
+  const latest = latestInvoiceAttempt(record, sessions)
   return { status: latest && invoiceAttemptFailed(latest, receipts) ? 'failed' : 'unpaid' }
 }
 
