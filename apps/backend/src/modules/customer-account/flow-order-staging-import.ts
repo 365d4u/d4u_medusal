@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { accountEmail } from '../../shared/contracts/account'
+import { flowMailbox as mailbox, mailboxWhitespace } from './flow-customer-candidates'
 import type { Connection } from '../customization/store'
 import { type FlowProduct, projectFlowProduct } from './flow-order-staging-projection'
 
@@ -9,10 +9,6 @@ const buckets = [
 ] as const
 type Bucket = typeof buckets[number]
 type AccountMatch = { mailbox: string, n: number, id: string, registered: boolean }
-
-function mailbox(value: string) {
-  try { return value.includes('/') ? null : accountEmail(value) } catch { return null }
-}
 
 function identity(row: FlowProduct) {
   const raw = row.email ?? ''
@@ -143,7 +139,7 @@ export async function importFlowStaging(
     SELECT lower(btrim(email,$2)) AS mailbox, count(*)::int AS n, min(id) AS id,
            bool_and(has_account IS TRUE) AS registered
     FROM public.customer WHERE deleted_at IS NULL AND lower(btrim(email,$2)) = ANY($1::text[])
-    GROUP BY 1`, [emails,' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'])
+    GROUP BY 1`, [emails,mailboxWhitespace])
   const matches = new Map(customers.map(c => [c.mailbox,c]))
   const audit_buckets = Object.fromEntries(buckets.map(b => [b,{count:0,percent:0}]))
   const issue_flags: Record<string,number> = {}
