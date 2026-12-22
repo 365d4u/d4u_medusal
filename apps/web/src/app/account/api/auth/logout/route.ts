@@ -1,7 +1,9 @@
+import { clearDraftOnAuthChange } from '@/lib/checkout-draft-cookie'
 import { handleAccountLogout } from '@/lib/bff-auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: Request): Promise<Response> {
-  return handleAccountLogout(request)
+  const response = await handleAccountLogout(request)
+  return clearDraftOnAuthChange(response)
 }

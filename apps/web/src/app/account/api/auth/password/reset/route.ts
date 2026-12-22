@@ -1,3 +1,4 @@
+import { clearDraftOnAuthChange } from '@/lib/checkout-draft-cookie'
 import { handlePublicAuthIssue } from '@/lib/bff-auth'
 
 export const dynamic = 'force-dynamic'
@@ -10,9 +11,10 @@ const ALLOWED_FIELDS = [
 ] as const
 
 export async function POST(request: Request): Promise<Response> {
-  return handlePublicAuthIssue(
+  const response = await handlePublicAuthIssue(
     request,
     '/store/account/auth/password/reset',
     ALLOWED_FIELDS
   )
+  return clearDraftOnAuthChange(response)
 }

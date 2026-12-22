@@ -1,5 +1,7 @@
+import type { CheckoutDraft } from './checkout-draft.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
+  ADDRESS_FIELD_ORDER,
   validateCheckoutAddress,
   validateCheckoutEmail,
   type ValidateCheckoutAddressOptions,
@@ -203,6 +205,23 @@ export function toInvoiceAddressForm(
     country_code: (addr.country_code?.trim() || 'US').toUpperCase(),
     phone: addr.phone?.trim() || '',
   }
+}
+
+// A partial order may provide only an email or country. Restore its empty
+// fields only if every populated field agrees with this payer. Never merge
+// a different recipient's address with the private contact.
+export function compatibleInvoiceDraft(invoice: PublicInvoiceView, draft: CheckoutDraft | null) {
+  if (!draft || (invoice.email && invoice.email.trim().toLowerCase() !== draft.email.trim().toLowerCase())) return null
+  function matches(order: InvoiceAddress | null | undefined, payer: InvoiceAddressFormState | undefined) {
+    return ADDRESS_FIELD_ORDER.every(key => {
+      const value = order?.[key]?.trim()
+      if (!value) return true
+      const saved = payer?.[key]?.trim()
+      return key === 'country_code' ? value.toUpperCase() === saved?.toUpperCase() : value === saved
+    })
+  }
+  return matches(invoice.shipping_address, draft.shipping) &&
+    matches(invoice.billing_address, draft.sameAddress ? draft.shipping : draft.billing) ? draft : null
 }
 
 export function invoiceAddressesDiffer(

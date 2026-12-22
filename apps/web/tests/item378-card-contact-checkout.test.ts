@@ -1,3 +1,4 @@
+import { inspectDraft } from './checkout-draft-assertions.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -853,6 +854,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     origin = `http://${HOST}:${port}`
     await new Promise<void>((resolveClose) => probe.close(() => resolveClose()))
 
+    env.APP_ORIGIN = origin
+    env.STOREFRONT_COOKIE_SECRET = 'item464-local-test-cookie-secret-only'
     nextProc = spawn(process.execPath, [cli, 'start', '-H', HOST, '-p', String(port)], {
       cwd,
       env,
@@ -904,10 +907,11 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     pageErrors.length = 0
     authProbes.length = 0
 
-    page = await browser!.newPage({
+    const context = await browser!.newContext({
       baseURL: origin,
       viewport: { width: 1440, height: 900 },
     })
+    page = await context.newPage()
     page.setDefaultTimeout(7000)
     page.on('pageerror', (err) => pageErrors.push(err.message))
     page.on('console', (msg) => {
@@ -938,7 +942,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
   })
 
   afterEach(async () => {
-    await page?.close()
+    await page?.context().close()
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
     assert.deepEqual(authProbes, [], 'Card checkout must never probe /account/api/auth/session')
@@ -1404,6 +1408,57 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal((body.billing_address as Record<string, string>).country_code, 'us')
     assert.equal((body.billing_address as Record<string, string>).city, 'New York')
     assert.equal('email' in (body.billing_address as Record<string, unknown>), false)
+  })
+
+  it('Item 464 restores a verified cancelled card once, scoped to the submitting tab, including separate billing', async () => {
+    const token = 'tok_item464_card_cancel'
+    const ref = 'rt_item464paypal000000000000000000000000001'
+    const provider = 'https://www.sandbox.paypal.com/checkoutnow?token=item464'
+    state.cards.set(token, {
+      card_no: 'CC-464', status: 'open', effective_status: 'open', currency_code: 'usd',
+      total_amount_cents: 10000, suggested_total_cents: 10000, expires_at: null,
+      ocean_over_limit: false, ocean_exempt: false, payment_policy: FIVE_CHANNEL_POLICY,
+      items: [DEPOSIT_ITEM], receipt: null,
+    })
+    state.intentReplies.set(token, [{ status: 201, body: {
+      id: 'pi_464', intent_no: 'ci_464', return_ref: ref, status: 'pending_gateway',
+      amount_cents: 10000, currency_code: 'usd', payment_provider: 'paypal_ppcp',
+      expires_at: '2099-12-31T00:00:00.000Z', session: { approval_url: provider },
+    } }])
+    state.returnReplies.set(ref, { status: 200, body: { status: 'cancelled' } })
+    await page.route(provider, route => route.fulfill({ contentType: 'text/html', body: '<h1>Outside checkout</h1>' }))
+    const link = '/pay/' + token
+    await page.goto(link)
+    await page.getByTestId('card-payment-method-paypal_ppcp').click()
+    await fillDelivery()
+    await page.getByTestId('card-same-billing-address').uncheck()
+    await fillSeparateBilling()
+    const response = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForURL(provider)
+    assert.equal((await response).status(), 200)
+    const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
+    assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax')
+    assert.equal(cookie.path, '/pay/api/checkout-draft')
+    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065550123/)
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    const other = await page.context().newPage()
+    await other.goto(link)
+    assert.equal(await other.inputValue('#card-email'), '')
+    await other.close()
+    await page.goto(link)
+    assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
+    assert.equal(await page.inputValue('#card-shipping-first-name'), 'Casey')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
+    assert.equal(await page.inputValue('#card-shipping-address-1'), '3 Main St')
+    assert.equal(await page.inputValue('#card-billing-address-1'), '725 Fifth Avenue')
+    assert.equal(await page.inputValue('#card-billing-first-name'), 'Morgan')
+    assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
+    await page.reload()
+    assert.equal(await page.inputValue('#card-email'), '')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '')
+    assert.equal(state.intentCalls.length, 1)
   })
 
   it('rotates idempotency keys on contact edits & 409 conflicts, keeps raw PII out of storage/tracking/masked receipts', async () => {

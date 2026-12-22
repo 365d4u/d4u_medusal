@@ -1,8 +1,10 @@
 import type { TrackingClient } from '../modules/tracking/service'
-import { freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { cancelOceanCheckout } from '../modules/oceanpayment/cancel-checkout'
 import { readStorefrontPayPalEvidence } from '../modules/paypal/service'
+import { PayPalAuthenticationError, PayPalOrderRequestError, PayPalRequestError } from '../modules/paypal/client'
 import type { Connection } from '../modules/customization/store'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
@@ -218,27 +220,117 @@ function assertInvoicePayable(status:string){
 export function assertInvoiceChoice(choice:any,input:any){
   if(input.payment_version!==choice.version||input.provider_id!==choice.provider_id)throw invalid("The payment method changed in another page. Refresh this page before paying.")
 }
-async function retireInvoiceSelection(record:any,order:any) {
+const paypalExpiryMs = 3 * 60 * 60 * 1000
+const unconfirmed = () => invalid('Cancellation has not been confirmed. Check the payment status before paying again.')
+
+// A missing order is only a candidate for expiry. Recheck local state after
+// the network call, under the same invoice evidence lock as recordEvidence.
+async function switchAfterPayPalExpiry(record:any, next:any, sessions:any[]) {
+  return accountDatabase(db()).run(work=>work.transaction(async tx=>{
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [JSON.stringify([businessEnvironment(),'invoice',record.order_id])])
+    for (const session of sessions) {
+      const {rows} = await tx.query(`SELECT id FROM payment_session
+        WHERE id=$1 AND payment_collection_id=$2 AND provider_id='pp_paypal_paypal'
+          AND deleted_at IS NULL AND status='pending' AND authorized_at IS NULL
+          AND created_at <= now() - interval '3 hours' AND amount=$3 AND lower(currency_code)=lower($4)
+          AND data->>'invoice_number'=$5 AND data->>'invoice_payment_version'=$6
+          AND data->'binding'=$7::jsonb AND data->>'seal'=$8 AND data->>'capture_id' IS NULL
+        FOR UPDATE`,[session.id,record.payment_collection_id,record.amount,record.currency_code,
+        String(record.display_id),String(record.payment_version??0),session.data.binding,session.data.seal])
+      if (rows.length!==1) return false
+    }
+    // Check both receipt namespaces, all evidence outcomes and even partial
+    // captures at the write. Keep the signed sessions intact for late callbacks.
+    const {rows} = await tx.query(`UPDATE d4u_content_record SET payload=$2,updated_at=now()
+      WHERE key=$1 AND deleted_at IS NULL AND payload=$3::jsonb
+        AND EXISTS (SELECT 1 FROM payment_collection pc WHERE pc.id=$4 AND pc.deleted_at IS NULL
+          AND coalesce(pc.authorized_amount,0)=0 AND coalesce(pc.captured_amount,0)=0 AND coalesce(pc.refunded_amount,0)=0)
+        AND NOT EXISTS (SELECT 1 FROM payment_session s JOIN d4u_content_record r
+          ON r.key IN ('paypal-receipt:'||s.id,'ocean-receipt:'||s.id)
+          WHERE s.payment_collection_id=$4 AND r.deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e
+          WHERE (e.target_type='invoice' AND e.target_ref=$5) OR e.session_id IN
+            (SELECT id FROM payment_session WHERE payment_collection_id=$4))
+        AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.payment_collection_id=$4 AND p.deleted_at IS NULL
+          AND (p.captured_at IS NOT NULL OR p.data->>'capture_id' IS NOT NULL OR EXISTS
+            (SELECT 1 FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL)))
+      RETURNING key`,['invoice:'+record.display_id,JSON.stringify(next),JSON.stringify(record),record.payment_collection_id,record.order_id])
+    return rows.length===1
+  }))
+}
+
+async function retireInvoiceSelection(scope:any,record:any,order:any,next:any) {
   const sessions = order.payment_collections.find((c:any)=>c.id===record.payment_collection_id)?.payment_sessions ?? []
+  const missing: { session:any; warn:(code:string,retired:boolean)=>void }[] = []
   for (const session of sessions) {
-    if (!currentInvoiceSession(record,session) || invoiceAttemptFailed(session,order.invoice_receipts) ||
+    const paypal = session.provider_id==='pp_paypal_paypal'
+    if (!currentInvoiceSession(record,session) ||
+        (invoiceAttemptFailed(session,order.invoice_receipts) && !(paypal && session.status==='pending')) ||
         installmentProvider(session.provider_id)) continue
     const data = session.data, binding = data?.binding
+    const created = session.created_at
+    const age = created instanceof Date || typeof created==='string' ? Date.now()-new Date(created).getTime() : NaN
+    let httpStatus:number|null = null, gatewayErrorName:string|null = null, code = 'INVALID_SESSION'
+    const warn = (code:string,retired:boolean) => scope.resolve('logger').warn(JSON.stringify({
+      event:'invoice_selection_retirement',order_id:record.order_id,invoice_number:record.display_id,
+      payment_version:record.payment_version??0,provider_id:session.provider_id,session_id:session.id,
+      session_age_seconds:Number.isFinite(age)?Math.floor(age/1000):null,http_status:httpStatus,
+      gateway_error_name:gatewayErrorName,code,retired,
+    }))
+    if (paypal && (session.authorized_at!=null || session.deleted_at || data?.capture_id!=null ||
+        order.invoice_receipts[invoiceAttemptKey(session)] || capturedSessions(order).length ||
+        order.payment_collections.some((c:any)=>Number(c.captured_amount)>0 || Number(c.refunded_amount)>0))) {
+      warn('LOCAL_PAYMENT_EVIDENCE',false)
+      throw unconfirmed()
+    }
     let retired = false
     if (session.status==='pending' && binding?.session_id===session.id && binding.amount===decimal(record.amount) &&
         binding.currency===record.currency_code.toUpperCase() && !binding.attempt_ref) {
       try {
-        if (session.provider_id==='pp_paypal_paypal') {
-          const state = await readStorefrontPayPalEvidence(data,session.id)
+        if (paypal) {
+          const state = await readStorefrontPayPalEvidence(data,session.id,'invoice')
+          httpStatus = 200
+          code = 'PAYPAL_'+state.toUpperCase()
           retired = ['pending','cancelled','declined'].includes(state)
         } else if (binding.method === (session.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' : 'Credit Card') &&
                    OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)) {
+          code = 'OCEAN_UNCONFIRMED'
           retired = await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,order.invoice_receipts[invoiceAttemptKey(session)])
         }
-      } catch { /* Keep the current selection on an unverified response. */ }
+      } catch (error) {
+        if (error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError) httpStatus = error.status
+        if (error instanceof PayPalOrderRequestError) gatewayErrorName = error.gatewayErrorName
+        code = error instanceof Error && ['AbortError','TimeoutError'].includes(error.name) ? 'TIMEOUT' : 'UNVERIFIED_RESPONSE'
+        if (paypal && error instanceof PayPalOrderRequestError && httpStatus===404 && gatewayErrorName==='RESOURCE_NOT_FOUND') {
+          if (!Number.isFinite(age) || age < paypalExpiryMs) code = 'EXPIRY_AGE_UNCONFIRMED'
+          else if (binding.invoice_id!==String(record.display_id) || String(data.invoice_number)!==binding.invoice_id ||
+                   typeof binding.order_id!=='string' || !/^[A-Z0-9]{1,20}$/.test(binding.order_id)) code = 'INVALID_INVOICE_BINDING'
+          else {
+            missing.push({session,warn})
+            continue
+          }
+        }
+      }
     }
-    if (!retired) throw invalid('Cancellation has not been confirmed. Check the payment status before paying again.')
+    if (!retired) {
+      warn(code,false)
+      throw unconfirmed()
+    }
   }
+  if (missing.length) {
+    let retired = false
+    try {
+      retired = await switchAfterPayPalExpiry(record,next,missing.map(entry=>entry.session))
+    } catch {
+      for (const entry of missing) entry.warn('LOCAL_CHECK_FAILED',false)
+      throw unconfirmed()
+    }
+    for (const entry of missing) entry.warn(retired?'PAYPAL_EXPIRED':'LOCAL_STATE_CONFLICT',retired)
+    if (!retired) throw unconfirmed()
+    return
+  }
+  await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
   return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
@@ -252,12 +344,11 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     checkInvoiceLimit(provider,record,order)
     if(input.payment_version!==choice.version)throw invalid('The payment method changed in another page. Refresh this page before switching.')
     if(provider===choice.provider_id)return {invoice:view}
-    await retireInvoiceSelection(record,order)
     // Preserve both families' signed sessions for late callbacks. The version
     // fences stale checkout actions without deleting the funds reference.
-    record={...record,payment_provider:provider,payment_version:choice.version+1}
-    await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(record)])
-    return {invoice:invoiceView(record,await invoiceOrder(scope,record))}
+    const next={...record,payment_provider:provider,payment_version:choice.version+1}
+    await retireInvoiceSelection(scope,record,order,next)
+    return {invoice:invoiceView(next,await invoiceOrder(scope,next))}
   },{timeout:60})
 }
 export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient){

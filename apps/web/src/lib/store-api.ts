@@ -12,6 +12,7 @@ import type {
   CardPaymentIntentRequest,
 } from '../../../../packages/contracts/src/combined-payment.ts'
 import { ContractValidationError } from '../../../../packages/contracts/src/errors.ts'
+import { clearCheckoutDraft } from './checkout-draft.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   validateCheckoutAddress,
@@ -905,11 +906,36 @@ function subscribeChange(topic: ChangeTopic, onChange: (local: boolean) => void)
 
 // Do not put credentials, account identifiers or cart contents on either bus.
 export function notifySessionChanged(_reason?: string) {
+  clearCheckoutDraft()
   notifyChange(sessionTopic)
 }
 
 export function subscribeSessionChanges(onChange: () => void) {
   return subscribeChange(sessionTopic, onChange)
+}
+
+// A page frozen in BFCache can miss the logout broadcast. Compare only
+// the existing opaque signal on resume, never an account or a payer ID.
+export function subscribePaymentSessionChanges(onChange: () => void) {
+  const readSignal = () => {
+    try { return window.localStorage.getItem(SESSION_SYNC_STORAGE_KEY) }
+    catch { return undefined }
+  }
+  let previous = readSignal()
+  const reset = () => {
+    previous = readSignal()
+    clearCheckoutDraft()
+    onChange()
+  }
+  const resume = (event: PageTransitionEvent) => {
+    if (event.persisted && (previous === undefined || previous !== readSignal())) reset()
+  }
+  const unsubscribe = subscribeSessionChanges(reset)
+  window.addEventListener('pageshow', resume)
+  return () => {
+    unsubscribe()
+    window.removeEventListener('pageshow', resume)
+  }
 }
 
 export function notifyCartSynced() {

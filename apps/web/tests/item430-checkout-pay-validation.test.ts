@@ -428,7 +428,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page?.close()
   })
 
-  async function openCheckout() {
+  async function openCheckout(bind?: Promise<void>) {
     const checkoutWrites: string[] = []
     const cart = {
       id: 'cart_430',
@@ -450,9 +450,14 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       discount_total: '0.00',
       tax_total: '0.00',
     }
-    await page.route('**/account/api/**', (route) => {
+    await page.route('**/account/api/**', async (route) => {
       const path = new URL(route.request().url()).pathname
       if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+      if (bind && path === '/account/api/addresses') return route.fulfill({ json: { addresses: [] } })
+      if (bind && path === '/account/api/cart/bind') {
+        await bind
+        return route.fulfill({ json: { cart: { ...cart, cart_revision: 'rev2', email: 'member464@example.test' } } })
+      }
       if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
       if (path === '/account/api/checkout/payment-methods') {
         return route.fulfill({
@@ -472,7 +477,11 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     })
 
     await page.goto('/checkout')
-    const pay = page.getByTestId('checkout-pay-button')
+    const pay = page.getByTestId(
+      (page.viewportSize()?.width ?? 1440) < 1024
+        ? 'checkout-mobile-pay-button'
+        : 'checkout-pay-button'
+    )
     await pay.waitFor()
 
     return { pay, checkoutWrites }
@@ -511,6 +520,25 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       window.dispatchEvent(new CustomEvent('d4u-session-changed', {
         detail: { senderId: 'another-tab', eventId: 'rotation' },
       }))
+    })
+  }
+
+  for (const edit of ['untouched', 'typed', 'deleted']) {
+    it('Item 464 handles late signed-in email on the same cart with input ' + edit, async () => {
+      let release!: () => void
+      const bind = new Promise<void>(resolve => { release = resolve })
+      const bound = page.waitForResponse(r => r.url().endsWith('/account/api/cart/bind'))
+      await openCheckout(bind)
+      const input = page.locator('#checkout-email')
+      assert.equal(await input.inputValue(), '')
+      if (edit !== 'untouched') await input.fill('manual@example.test')
+      if (edit === 'deleted') await input.fill('')
+      release()
+      await bound
+      await page.waitForFunction(() => !!localStorage.getItem('d4u_cart_signal_v1'))
+      await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+      assert.equal(await input.inputValue(), edit === 'untouched' ? 'member464@example.test'
+        : edit === 'typed' ? 'manual@example.test' : '')
     })
   }
 
@@ -591,6 +619,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const stickyBar = page.getByTestId('checkout-mobile-sticky-bar')
     await stickyBar.waitFor()
     assert.equal(await stickyBar.isVisible(), true)
+    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), false)
+    assert.equal(await page.getByTestId('checkout-mobile-pay-button').isVisible(), true)
     assert.equal(
       await stickyBar.evaluate((el) => getComputedStyle(el).backdropFilter),
       'none'
@@ -785,7 +815,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/payit/200005/${PAYIT_KEY}`)
-    const pay = page.getByTestId('invoice-pay-button')
+    const pay = page.getByTestId('invoice-mobile-pay-button')
     await pay.waitFor()
     await page.locator('#oceanpayment-iframe-card').waitFor()
 
@@ -859,8 +889,12 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
   for (const gesture of ['click', 'tap'] as const) {
     it('validates on the first ' + gesture + ' near the Pay edge when a field blurs without a focus target', async () => {
-      const pay = await openInvoice()
+      await openInvoice()
       if (gesture === 'click') await page.setViewportSize({ width: 1200, height: 850 })
+      const pay = page.getByTestId(
+        gesture === 'click' ? 'invoice-pay-button' : 'invoice-mobile-pay-button'
+      )
+      await pay.waitFor()
       const phone = page.locator('#invoice-shipping-phone')
       await phone.fill('123')
       // A new inline error moves the button down further than this offset.
@@ -884,6 +918,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     // Pristine load despite missing prefilled State & invalid Phone -> 0 red borders, Pay clickable!
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await pay.isDisabled(), false)
+    assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), false)
+    assert.equal(await pay.isVisible(), true)
 
     // Clicking mobile sticky Pay bar triggers full validation -> flags State & Phone, focuses State, fires 0 POSTs
     await page.getByTestId('invoice-mobile-pay-button').click()

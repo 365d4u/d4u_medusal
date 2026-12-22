@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { clearCheckoutDraft } from '@/lib/checkout-draft'
 import { useSearchParams } from 'next/navigation'
 import { trackConfirmedPurchases } from '@/lib/tracking'
 import { Truck } from 'lucide-react'
@@ -139,6 +140,7 @@ export function PaymentReturnClient() {
     // Settled card and direct single-order receipts carry server-issued tranche IDs.
     // Never derive Purchase event IDs or amounts from return URL parameters.
     if (phase !== 'settled') return
+    clearCheckoutDraft()
     const directPurchases =
       receipt && isSingleOrderCaptureReceipt(receipt)
         ? receipt.tracking_purchases
