@@ -15,7 +15,7 @@ const candidates = `WITH candidates AS (
         OR (s.status='canceled' AND r.payload->>'payment_status'='-1')
       THEN 'klarna_failed_email'
       WHEN f.target_type='invoice' AND s.status NOT IN ('error','canceled','captured')
-        AND s.deleted_at IS NULL AND o.status NOT IN ('canceled','cancelled','completed')
+        AND s.deleted_at IS NULL AND o.status NOT IN ('canceled','completed')
         AND r.payload->>'payment_status'='-1' AND ${klarnaApprovedSql('r.payload','s')}
         AND coalesce(s.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
         AND coalesce(i.payload->>'payment_provider',s.provider_id)=s.provider_id

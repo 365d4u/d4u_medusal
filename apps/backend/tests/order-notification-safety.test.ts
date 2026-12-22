@@ -10,6 +10,7 @@ import PayPal from '../src/modules/paypal/service'
 import { OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { enqueueInvoiceHolds } from '../src/lib/invoice-hold-email'
+import { enqueueKlarnaNotices } from '../src/lib/klarna-notifications'
 import { billProjection } from '../src/lib/payment-bills-sql'
 import { recoverInstallmentInvoices } from '../src/lib/invoice-installment-recovery'
 import { listEmailLog } from '../src/lib/email-management'
@@ -127,6 +128,22 @@ async function klarnaFixture(t:TestContext, numbered:boolean) {
   }
   return {...fixture,ocean,notice,provider}
 }
+
+test('enqueueKlarnaNotices excludes canceled and completed invoices with Medusa order_status_enum',async t=>{
+  const {pg,notice,tasks}=await klarnaFixture(t,true)
+  // Keep the approval for the scheduled scan instead of queuing it from the webhook.
+  process.env.PAID_NOTIFICATIONS_ENABLED='false'
+  await notice('-1')
+  process.env.PAID_NOTIFICATIONS_ENABLED='true'
+  await pg.exec(`CREATE TYPE order_status_enum AS ENUM ('pending','completed','draft','archived','canceled','requires_action');
+    ALTER TABLE "order" ALTER COLUMN status DROP DEFAULT,
+      ALTER COLUMN status TYPE order_status_enum USING status::order_status_enum`)
+  for (const status of ['canceled','completed','pending']) {
+    await pg.query(`UPDATE "order" SET status=$1 WHERE id='bill'`,[status])
+    await enqueueKlarnaNotices(pg)
+    assert.deepEqual((await tasks()).map(p=>p.channel),status==='pending'?['klarna_approved_email']:[],status)
+  }
+})
 
 for (const numbered of [false,true]) for (const approved of [false,true]) test('verified Klarna '+(approved?'approval':'hold')+
   ' then capture sends one success email and one paid event ('+(numbered?'invoice number':'legacy session')+')',async t=>{
