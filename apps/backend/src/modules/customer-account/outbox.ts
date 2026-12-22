@@ -10,9 +10,19 @@ import type { OtpSender } from './otp'
 interface Delivery { id: string; email: string; purpose: AccountOtpPurpose; code: string }
 const unavailable = () => new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE')
 
-async function deliver(send: OtpSender, message: Delivery, deadline: number) {
+async function deliver(mailer: () => OtpSender, message: Delivery, deadline: number) {
   const remaining = deadline - Date.now()
   if (remaining <= 0) throw unavailable()
+  let send: OtpSender
+  try { send = mailer() }
+  catch {
+    console.warn({
+      kind: message.purpose === 'login' ? 'login_otp' : message.purpose,
+      error_code: 'ECONFIG', smtp_response_code: null, attempt: 1,
+      elapsed_ms: 0, reused_pool: false, timeout_budget_ms: remaining,
+    })
+    throw unavailable()
+  }
   const controller = new AbortController()
   let timer: NodeJS.Timeout | undefined
   try {
@@ -42,7 +52,7 @@ async function finish(tx: Connection, id: string, attempt: number, outcome: 'sen
 
 export async function sendImmediate(db: AccountDatabase, mailer: () => OtpSender, message: Delivery, deadline: number) {
   let success = false
-  try { await deliver(mailer(),message,deadline); success = true }
+  try { await deliver(mailer,message,deadline); success = true }
   catch { /* Store a fixed delivery outcome. */ }
   await db.run(work => work.transaction(tx => finish(tx,message.id,1,success ? 'sent' : 'failed')))
   if (!success) throw unavailable()
@@ -123,7 +133,7 @@ export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, m
     try {
       if (await exists(row.email_normalized)) {
         const { code } = open<{code:string}>(secret,'mail:'+row.id,row.payload_ciphertext)
-        await deliver(mailer(),{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code },Date.now()+20_000)
+        await deliver(mailer,{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code },Date.now()+20_000)
         outcome = 'sent'
       } else outcome = 'skipped'
     } catch { /* The lease and attempt number fence concurrent dispatchers. */ }
