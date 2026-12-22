@@ -10,6 +10,7 @@ import ts from 'typescript'
 import robots from '../src/app/robots.ts'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as contactChannelsLib from '../src/lib/contact-channels.ts'
+import * as mobileTabbar from '../src/lib/mobile-tabbar.ts'
 import { EDITORIAL_CANONICAL_ROUTES } from '../src/content/pages/editorial-routes.ts'
 import * as editorialMetadata from '../src/lib/editorial-metadata.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
@@ -288,6 +289,8 @@ describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d
       SiteFooter: React.ComponentType
     }>('src/components/layout/SiteFooter.tsx', {
       'next/link': nextLinkStub,
+      'next/navigation': { usePathname: () => '/' },
+      '@/lib/mobile-tabbar': mobileTabbar,
       '@/components/layout/NewsletterForm': {
         NewsletterForm: () => React.createElement('form'),
       },

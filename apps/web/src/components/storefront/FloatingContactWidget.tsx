@@ -38,6 +38,10 @@ import {
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
 import { trackOpenContactWidget } from '@/lib/tracking'
+import {
+  shouldHideFloatingContactOnMobile,
+  shouldHideOrderHelpOnMobile,
+} from '@/lib/mobile-tabbar'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   getFloatingContactLayoutMode,
@@ -106,31 +110,40 @@ function MobileMedallionGlyph({ open }: { open: boolean }) {
 }
 
 function getPositionClasses(
-  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>
+  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>,
+  mobileTabBarVisible: boolean
 ): string {
   if (layoutMode === 'pdp') {
     // Sit cleanly above the PDP sticky bottom bar on both mobile (~65px) and desktop (~72px)
     return 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px]'
   }
   if (layoutMode === 'listing') {
-    // On mobile listing routes, lift strictly above the centered Filter & Sort pill (bottom 24px..70px)
-    return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
+    // On mobile listing routes, lift strictly above the centered Filter & Sort pill (which clears the 5-tab bar)
+    return mobileTabBarVisible
+      ? 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+146px)] md:right-6 md:bottom-6'
+      : 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
   }
-  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  return mobileTabBarVisible
+    ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+    : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
 }
 
 function getPanelMaxHeightClasses(
-  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>
+  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>,
+  mobileTabBarVisible: boolean
 ): string {
   if (layoutMode === 'pdp') {
     // Reserves mobile bottom offset (78px) + trigger (48px) + gap (12px) + 12px top margin = 150px
     return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)]'
   }
   if (layoutMode === 'listing') {
-    // Reserves mobile bottom offset (82px) + trigger (48px) + gap (12px) + 12px top margin = 154px
-    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
+    return mobileTabBarVisible
+      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-110px)]'
+      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
   }
-  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)]'
+  return mobileTabBarVisible
+    ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-112px)] md:max-h-[calc(100dvh-110px)]'
+    : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)]'
 }
 
 function isElementFocusableAndVisible(
@@ -180,13 +193,14 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const unreadCount = isCrispEnabled ? rawUnreadCount : 0
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
+  const [isMobileViewport, setIsMobileViewport] = useState(false)
   const [open, setOpen] = useState(false)
   const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
 
-  // Keep client-mount flag and fallback browser pathname synced after commit
+  // Keep client-mount flag, mobile viewport flag, and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
   useEffect(() => {
     setMounted(true)
@@ -197,8 +211,18 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
     syncBrowserPath()
     window.addEventListener('popstate', syncBrowserPath)
+
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 767px)')
+        : null
+    const syncViewport = () => setIsMobileViewport(mql ? mql.matches : false)
+    syncViewport()
+    mql?.addEventListener('change', syncViewport)
+
     return () => {
       window.removeEventListener('popstate', syncBrowserPath)
+      mql?.removeEventListener('change', syncViewport)
     }
   }, [pathname])
 
@@ -571,8 +595,22 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
   }, [dockMode, pathname])
 
+  const mobileTabBarRoute = hasConcreteRouterPathname
+    ? normalizedRouterPathname
+    : pathname
+  const hideTriggerForMobileTabBar = shouldHideFloatingContactOnMobile(
+    mobileTabBarRoute,
+    browserPathname
+  )
+  const hideOrderHelpForMobileTabBar =
+    isMobileViewport &&
+    shouldHideOrderHelpOnMobile(mobileTabBarRoute, browserPathname)
+
   const showContact = layoutMode !== 'hidden'
-  const showOrderHelp = dockMode !== 'hidden' && !(isCrispEnabled && chatOpen)
+  const showOrderHelp =
+    dockMode !== 'hidden' &&
+    !(isCrispEnabled && chatOpen) &&
+    !hideOrderHelpForMobileTabBar
   const dockContextValue = useMemo(
     () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
     [showOrderHelp, orderHelpExpanded]
@@ -586,11 +624,15 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   if (!mounted) return null
   const positionClasses = dockMode !== 'hidden'
-    ? getPositionClasses(dockMode)
+    ? getPositionClasses(dockMode, hideTriggerForMobileTabBar)
     : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
       ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
-      : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
-  const panelMaxHeightClasses = showContact ? getPanelMaxHeightClasses(layoutMode) : ''
+      : hideTriggerForMobileTabBar
+        ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+        : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  const panelMaxHeightClasses = showContact
+    ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
+    : ''
   const hideForMobileProtectedZone =
     dockMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
@@ -614,11 +656,14 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       data-testid="floating-contact-widget"
       data-layout-mode={layoutMode}
       data-open={open ? 'true' : 'false'}
+      data-mobile-tabbar-suppressed={hideTriggerForMobileTabBar ? 'true' : 'false'}
       data-pdp-mobile-avoidance={hideForMobileProtectedZone ? 'hidden' : 'visible'}
       style={dynamicBottomStyle}
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
-      } flex flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${
+      } ${
+        hideTriggerForMobileTabBar && !open ? 'hidden md:flex' : 'flex'
+      } flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${
         hideForMobileProtectedZone ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
@@ -638,7 +683,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         />
       ) : null}
 
-      {/* White Monochrome Trigger Pill (Desktop >=640px) / S2 48x48 Chat-Bubble Medallion (Mobile <640px) */}
+      {/* White Monochrome Trigger Pill (Desktop >=640px) / S2 48x48 Chat-Bubble Medallion (Mobile <640px; hidden on mobile TabBar pages) */}
       <button
         ref={triggerRef}
         type="button"
@@ -665,7 +710,9 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
-        className="relative inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
+        className={`relative ${
+          hideTriggerForMobileTabBar ? 'hidden md:inline-flex' : 'inline-flex'
+        } h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer`}
       >
         <MobileMedallionGlyph open={open} />
         <BrandBadgeGlyph />

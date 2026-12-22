@@ -104,8 +104,8 @@ export function CartPageClient() {
 
   if (!cart || cart.items.length === 0) {
     return (
-      <PageContainer width="narrow">
-        <Card padding="lg" className="my-8 text-center space-y-5">
+      <PageContainer width="narrow" className="pb-12 md:pb-12">
+        <Card padding="lg" className="my-4 sm:my-8 text-center space-y-5">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#f5f5f5] text-[#111111]">
             <ShoppingBag className="h-7 w-7" strokeWidth={1.6} />
           </div>
@@ -132,9 +132,9 @@ export function CartPageClient() {
   }
 
   return (
-    <PageContainer width="default">
-      <div className="space-y-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#e5e5e5] pb-5">
+    <PageContainer width="default" className="py-6 sm:py-12 pb-12 md:pb-12">
+      <div className="space-y-6 sm:space-y-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3 border-b border-[#e5e5e5] pb-4 sm:pb-5">
           <div className="space-y-1">
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#737373]">
               365D4U Boutique
@@ -179,11 +179,11 @@ export function CartPageClient() {
                     <li
                       key={item.id}
                       data-testid="cart-line-item"
-                      className="p-4 sm:p-6 flex flex-col sm:flex-row gap-4 sm:gap-5"
+                      className="p-4 sm:p-6 flex flex-row gap-3.5 sm:gap-5"
                     >
                       <Link
                         href={productHref}
-                        className="h-24 w-24 sm:h-28 sm:w-28 shrink-0 overflow-hidden rounded-[12px] border border-[#ebebeb] bg-[#f5f5f5] block"
+                        className="h-20 w-20 sm:h-28 sm:w-28 shrink-0 overflow-hidden rounded-[12px] border border-[#ebebeb] bg-[#f5f5f5] block"
                       >
                         <SafeMediaImage
                           src={item.thumbnail}
@@ -197,7 +197,7 @@ export function CartPageClient() {
                           <div className="min-w-0 space-y-1">
                             <Link
                               href={productHref}
-                              className="text-base font-semibold text-[#111111] hover:underline no-underline block leading-snug"
+                              className="text-sm sm:text-base font-semibold text-[#111111] hover:underline no-underline block leading-snug"
                             >
                               {item.product_title}
                             </Link>
@@ -222,7 +222,7 @@ export function CartPageClient() {
 
                           <p
                             data-testid="cart-item-total"
-                            className="m-0 text-base font-semibold text-[#111111] tabular-nums shrink-0"
+                            className="m-0 text-sm sm:text-base font-semibold text-[#111111] tabular-nums shrink-0"
                           >
                             {formatMajorDecimalCurrency(
                               item.line_total,
@@ -286,8 +286,11 @@ export function CartPageClient() {
             </Card>
           </div>
 
-          {/* Right Column: Promo Code & Order Summary */}
-          <div className="lg:col-span-4 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-4">
+          {/* Right Column: Promo Code & Order Summary (clean single-column flow on mobile, zero sticky overlap above 5-tab bar) */}
+          <div
+            data-testid="cart-order-summary"
+            className="lg:col-span-4 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-4 scroll-mb-[116px] md:scroll-mb-0"
+          >
             <Card padding="md" className="space-y-5">
               <h2 className="m-0 text-lg font-semibold text-[#111111]">
                 Order Summary
@@ -437,6 +440,7 @@ export function CartPageClient() {
                 variant="primary"
                 size="lg"
                 fullWidth
+                className="scroll-mb-[116px] md:scroll-mb-0"
                 data-testid="cart-proceed-checkout"
               >
                 <span>Proceed to Checkout</span>

@@ -49,6 +49,7 @@ export function CartDrawer() {
         if (!open) clearError()
       }}
       side="right"
+      className="max-md:!z-[60]"
       title={itemCount > 0 ? `Your shopping bag (${itemCount})` : 'Your shopping bag'}
       description="Insured delivery & taxes calculated at checkout."
     >
@@ -172,7 +173,7 @@ export function CartDrawer() {
               </ul>
             </div>
 
-            <div className="border-t border-[#e8e8e8] bg-white px-5 py-4 space-y-3.5">
+            <div className="border-t border-[#e8e8e8] bg-white px-5 py-4 max-md:pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3.5">
               <div className="space-y-1.5 text-[13.5px]">
                 <div className="flex items-center justify-between text-[#595959]">
                   <span>Subtotal</span>
