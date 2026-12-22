@@ -13,6 +13,7 @@ import nextConfig from '../next.config.ts'
 import { buildStorefrontPreviewCsp, resolveAllowedPreviewParentOrigins } from '../src/lib/preview-orders-path.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
 import * as siteHeaderLayout from '../src/lib/site-header-layout.ts'
+import * as mobileTabBar from '../src/lib/mobile-tabbar.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
 import {
   loginWithGoogleIdToken,
@@ -1433,6 +1434,8 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     const { SiteFooter } = loadTsxModule<{
       SiteFooter: React.ComponentType
     }>('src/components/layout/SiteFooter.tsx', {
+      'next/navigation': { usePathname: () => '/' },
+      '@/lib/mobile-tabbar': mobileTabBar,
       'next/link': {
         default: ({ href, children, prefetch: _prefetch, ...rest }: Record<string, unknown>) =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
