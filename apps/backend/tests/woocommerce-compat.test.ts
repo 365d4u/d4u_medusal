@@ -252,7 +252,7 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
       await assert.rejects(repo.detail('200000'),{code:'woocommerce_order_id_conflict',status:409})
       await assert.rejects(repo.status(['200000']),{status:409})
       await assert.rejects(repo.list(listOptions({})),{status:409})
-      assert.equal((await db.query<any>('SELECT display_id FROM "order"')).rows[0].display_id,200000)
+      assert.equal((await db.query<any>(`SELECT display_id FROM "order" WHERE id='native'`)).rows[0].display_id,200000)
       assert.equal((await repo.detail('123')).order.id,123)
     })
   }finally{await db.close()}
