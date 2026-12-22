@@ -36,6 +36,7 @@ import {
   subscribeContactMenuOpened,
 } from '@/lib/floating-contact-bus'
 import {
+  MOBILE_TABBAR_BAG_HREF,
   MOBILE_TABBAR_HOME_HREF,
   MOBILE_TABBAR_ME_HREF,
   MOBILE_TABBAR_MESSAGE_HREF,
@@ -128,9 +129,11 @@ export function MobileBottomTabBar() {
   const visible =
     mounted && resolveMobileBottomTabBarVisibility(pathname, browserPathname)
 
-  // Close guest popup cleanly on route change
+  // Close guest popup cleanly on route change and invalidate stale auth cache
+  // so logins completed on /account/login or external redirects are recognized immediately.
   useEffect(() => {
     setGuestSheetOpen(false)
+    invalidateFeedbackSessionCache()
   }, [pathname])
 
   // Close guest popup if another contact menu opens (e.g. HeroBanner -> FloatingContactWidget)
@@ -140,12 +143,29 @@ export function MobileBottomTabBar() {
     })
   }, [])
 
-  // Keep guest popup aligned if customer signs in/out in another tab
+  // Keep auth awareness synchronized across same-tab/cross-tab logins, focus, and visibility changes
+  // without issuing idle /account/api/auth/session probes on anonymous storefront pages.
   useEffect(() => {
-    return subscribeSessionChangesWithCache(() => {
+    const unsubscribeSession = subscribeSessionChangesWithCache(() => {
       if (!mountedRef.current) return
       setGuestSheetOpen(false)
     })
+    const handleFocusOrVisible = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+      invalidateFeedbackSessionCache()
+    }
+    window.addEventListener('focus', handleFocusOrVisible)
+    document.addEventListener('visibilitychange', handleFocusOrVisible)
+    return () => {
+      unsubscribeSession()
+      window.removeEventListener('focus', handleFocusOrVisible)
+      document.removeEventListener('visibilitychange', handleFocusOrVisible)
+    }
   }, [])
 
   // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open
@@ -180,10 +200,13 @@ export function MobileBottomTabBar() {
     messageTapInFlightRef.current = true
     setCheckingMessageSession(true)
     try {
-      const result = await probeFeedbackSession()
+      // Always verify live session state on user tap so customers who signed in via
+      // /account/login, Google OAuth, another tab, or the in-sheet flow go straight to /account/chat-history.
+      const result = await probeFeedbackSession({ force: true })
       if (!mountedRef.current) return
       if (result.status === 'authenticated') {
         setGuestSheetOpen(false)
+        cart?.setDrawerOpen(false)
         router.push(MOBILE_TABBAR_MESSAGE_HREF)
         return
       }
@@ -253,9 +276,17 @@ export function MobileBottomTabBar() {
     }
   }
 
-  const handleBagClick = () => {
+  const handleBagClick = (event: MouseEvent<HTMLAnchorElement>) => {
     setGuestSheetOpen(false)
-    cart?.openDrawer()
+    cart?.setDrawerOpen(false)
+    if (
+      normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_BAG_HREF &&
+      isUnmodifiedPrimaryClick(event) &&
+      typeof window !== 'undefined'
+    ) {
+      event.preventDefault()
+      smoothScrollToTop()
+    }
   }
 
   return (
@@ -311,19 +342,20 @@ export function MobileBottomTabBar() {
             </span>
           </Link>
 
-          {/* Left 2: Bag */}
-          <button
-            type="button"
+          {/* Left 2: Bag (navigates to /cart on mobile for native TabBar consistency; desktop header preserves CartDrawer) */}
+          <Link
+            href={MOBILE_TABBAR_BAG_HREF}
+            prefetch={false}
             onClick={handleBagClick}
             aria-label={
               itemCount > 0
                 ? `Shopping bag (${itemCount} item${itemCount === 1 ? '' : 's'})`
                 : 'Shopping bag'
             }
-            aria-expanded={bagOpen}
+            aria-current={activeTab === 'bag' ? 'page' : undefined}
             data-testid="mobile-tab-bag"
             data-active={activeTab === 'bag' ? 'true' : 'false'}
-            className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
+            className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
               activeTab === 'bag'
                 ? 'bg-[#F4F2EE] text-[#0B0B0B]'
                 : 'text-[#6E6A63] hover:text-[#0B0B0B]'
@@ -351,7 +383,7 @@ export function MobileBottomTabBar() {
             >
               Bag
             </span>
-          </button>
+          </Link>
 
           {/* Center Hero Medallion: Message */}
           <button

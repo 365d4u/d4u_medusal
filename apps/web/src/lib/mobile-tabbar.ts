@@ -3,6 +3,7 @@ import { isStorefrontPreviewPath } from './preview-orders-path.ts'
 export type MobileTabId = 'home' | 'bag' | 'message' | 'orders' | 'me'
 
 export const MOBILE_TABBAR_HOME_HREF = '/' as const
+export const MOBILE_TABBAR_BAG_HREF = '/cart' as const
 export const MOBILE_TABBAR_MESSAGE_HREF = '/account/chat-history' as const
 // Single-line destination config for the 4th tab (Flow Products page).
 export const MOBILE_TABBAR_ORDERS_HREF = '/account/products' as const
@@ -40,7 +41,7 @@ export interface MobileTabBarItemDefinition {
 
 export const MOBILE_TABBAR_ITEMS: readonly MobileTabBarItemDefinition[] = [
   { id: 'home', label: 'Home', href: MOBILE_TABBAR_HOME_HREF, kind: 'link' },
-  { id: 'bag', label: 'Bag', kind: 'bag' },
+  { id: 'bag', label: 'Bag', href: MOBILE_TABBAR_BAG_HREF, kind: 'bag' },
   {
     id: 'message',
     label: 'Message',
@@ -136,7 +137,7 @@ export function getActiveMobileTabId(
     return null
   }
   if (normalized === '/') return 'home'
-  if (normalized === '/cart') return 'bag'
+  if (matchesRoutePrefix(normalized, MOBILE_TABBAR_BAG_HREF)) return 'bag'
   if (matchesRoutePrefix(normalized, MOBILE_TABBAR_MESSAGE_HREF)) {
     return 'message'
   }
@@ -194,7 +195,8 @@ export function shouldHideOrderHelpOnMobile(
 
 /**
  * Mobile declutter rule 4: Hide the floating `Official update` video pill (`StatementVideo`)
- * inside `/account` and `/account/*` on mobile (< 768px) so Personal Center content stays unobstructed.
+ * inside `/account`, `/account/*`, and `/cart` on mobile (< 768px) so Personal Center and
+ * Shopping Bag totals / Proceed to Checkout CTA stay 100% unobstructed.
  */
 export function shouldHideStatementVideoOnMobile(
   pathname: string | null | undefined,
@@ -202,10 +204,9 @@ export function shouldHideStatementVideoOnMobile(
 ): boolean {
   const normalizedRouter = normalizeMobileTabPathname(pathname)
   const normalizedBrowser = normalizeMobileTabPathname(browserPathname)
-  return (
-    (Boolean(normalizedRouter) &&
-      matchesRoutePrefix(normalizedRouter, MOBILE_TABBAR_ACCOUNT_ROUTE)) ||
-    (Boolean(normalizedBrowser) &&
-      matchesRoutePrefix(normalizedBrowser, MOBILE_TABBAR_ACCOUNT_ROUTE))
-  )
+  const isHiddenPath = (path: string) =>
+    Boolean(path) &&
+    (matchesRoutePrefix(path, MOBILE_TABBAR_ACCOUNT_ROUTE) ||
+      matchesRoutePrefix(path, MOBILE_TABBAR_BAG_HREF))
+  return isHiddenPath(normalizedRouter) || isHiddenPath(normalizedBrowser)
 }

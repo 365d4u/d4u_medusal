@@ -13,6 +13,7 @@ import {
   type ContactChannelsPublicSettings,
 } from '../src/lib/contact-channels.ts'
 import {
+  MOBILE_TABBAR_BAG_HREF,
   MOBILE_TABBAR_GOOGLE_LOGIN_HREF,
   MOBILE_TABBAR_HIDDEN_PREFIXES,
   MOBILE_TABBAR_HOME_HREF,
@@ -80,6 +81,8 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       ['Home', 'Bag', 'Message', 'Orders', 'Me']
     )
     assert.equal(MOBILE_TABBAR_HOME_HREF, '/')
+    assert.equal(MOBILE_TABBAR_BAG_HREF, '/cart')
+    assert.equal(MOBILE_TABBAR_ITEMS[1]?.href, '/cart')
     assert.equal(MOBILE_TABBAR_MESSAGE_HREF, '/account/chat-history')
     assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/products')
     assert.equal(MOBILE_TABBAR_ME_HREF, '/account')
@@ -185,6 +188,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
   it('resolves active tab and mobile declutter predicates accurately without breaking preview isolation', () => {
     assert.equal(getActiveMobileTabId('/'), 'home')
     assert.equal(getActiveMobileTabId('/cart'), 'bag')
+    assert.equal(resolveActiveTab('/cart/'), 'bag')
     assert.equal(getActiveMobileTabId('/shop', { bagOpen: true }), 'bag')
     assert.equal(
       getActiveMobileTabId('/', { messageMenuOpen: true }),
@@ -219,6 +223,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     assert.equal(shouldHideStatementVideoOnMobile('/account'), true)
     assert.equal(shouldHideStatementVideoOnMobile('/account/orders'), true)
     assert.equal(shouldHideStatementVideoOnMobile('/account/chat-history'), true)
+    assert.equal(shouldHideStatementVideoOnMobile('/cart'), true)
     assert.equal(shouldHideStatementVideoOnMobile('/'), false)
     assert.equal(shouldHideStatementVideoOnMobile('/shop'), false)
   })
@@ -234,6 +239,8 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       'components/storefront/FloatingContactWidget.tsx',
       'components/storefront/StatementVideo.tsx',
       'components/catalog/WaterfallFloatingFilterClient.tsx',
+      'components/cart/CartPageClient.tsx',
+      'components/cart/CartDrawer.tsx',
     ]
 
     const uuidRegex =
@@ -267,6 +274,14 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       assert.equal(src.includes('/account/api/auth/session'), false)
       assert.equal(src.includes('fetchAccountSession'), false)
     }
+
+    // CartDrawer sits cleanly above MobileBottomTabBar (z-60 > z-48 > z-44) with safe-area footer spacing
+    const cartDrawerSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/cart/CartDrawer.tsx'),
+      'utf8'
+    )
+    assert.ok(cartDrawerSrc.includes('!z-[60]'))
+    assert.ok(cartDrawerSrc.includes('env(safe-area-inset-bottom)'))
 
     // Root layout remains static SSG
     const layoutSrc = readFileSync(path.join(SRC_ROOT, 'app/layout.tsx'), 'utf8')
@@ -584,6 +599,12 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           }
           return route.fulfill({ status: 202, json: { ok: true } })
         }
+        if (
+          u.pathname === '/api/tracking/attribution' &&
+          route.request().method() === 'POST'
+        ) {
+          return route.fulfill({ status: 202, json: { ok: true } })
+        }
         if (u.pathname === '/account/api/auth/session') {
           state.sessionProbes += 1
           return route.fulfill({
@@ -649,29 +670,52 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           return route.fulfill({ json: { cart: mockCart } })
         }
         if (u.pathname === '/account/api/chat-history') {
+          const igKey = 'thread_ig_alex_jewelry_20261222_00001'
+          const waKey = 'thread_wa_concierge_vip_20261222_0002'
+          const requestedThread = u.searchParams.get('thread')
+          const selected = requestedThread === waKey ? waKey : igKey
           return route.fulfill({
             json: {
-              selected: 'ig_1',
+              selected,
               threads: [
                 {
-                  key: 'ig_1',
+                  key: igKey,
                   channel: 'instagram',
                   instagram_handle: 'alex_jewelry',
-                  last_at: '2026-12-20T16:30:00.000Z',
-                },
-              ],
-              messages: [
-                {
-                  side: 'customer',
-                  text: 'Hi! Checking on my custom pendant CAD preview.',
-                  at: '2026-12-20T16:28:00.000Z',
+                  last_at: '2026-12-21T16:30:00.000Z',
                 },
                 {
-                  side: 'staff',
-                  text: 'Your CAD preview is ready for review inside your account!',
-                  at: '2026-12-20T16:30:00.000Z',
+                  key: waKey,
+                  channel: 'whatsapp',
+                  last_at: '2026-12-20T14:15:00.000Z',
                 },
               ],
+              messages:
+                selected === waKey
+                  ? [
+                      {
+                        side: 'customer',
+                        text: 'Can I confirm insured shipping for my custom order?',
+                        at: '2026-12-20T14:10:00.000Z',
+                      },
+                      {
+                        side: 'staff',
+                        text: 'Yes! Your order ships via insured DHL Express once final QC passes.',
+                        at: '2026-12-20T14:15:00.000Z',
+                      },
+                    ]
+                  : [
+                      {
+                        side: 'customer',
+                        text: 'Hi! Checking on my custom pendant CAD preview.',
+                        at: '2026-12-21T16:28:00.000Z',
+                      },
+                      {
+                        side: 'staff',
+                        text: 'Your CAD preview is ready for review inside your account!',
+                        at: '2026-12-21T16:30:00.000Z',
+                      },
+                    ],
               earlier: null,
             },
           })
@@ -728,7 +772,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     return { page, state }
   }
 
-  it('Mobile 390x844 Home: renders Option C 5-tab bar with gold-ringed Message medallion, 0 blur, simplified top header, 0 legacy floating trigger/OrderHelp, 0 idle session probes, live Bag badge & drawer', async (t: TestContext) => {
+  it('Mobile 390x844 Home & Bag -> /cart: renders Option C 5-tab bar with gold-ringed Message medallion, 0 blur, simplified top header, 0 legacy floating trigger/OrderHelp, 0 idle session probes, Bag navigates cleanly to /cart with active highlight & unobstructed Checkout CTA', async (t: TestContext) => {
     currentPublicSettings = makePublicSettings({
       crispEnabled: false,
       quick: ['sms', 'whatsapp', 'phone', 'email'],
@@ -758,6 +802,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(
       await page.getByTestId('mobile-tab-home').getAttribute('data-active'),
       'true'
+    )
+    assert.equal(
+      await page.getByTestId('mobile-tab-bag').getAttribute('href'),
+      '/cart'
     )
     assert.equal(
       await page.getByTestId('mobile-tab-orders').getAttribute('href'),
@@ -835,11 +883,6 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(metrics.orderHelpCount, 0, 'Redundant Find my order card must be hidden on mobile TabBar pages')
     assert.ok(metrics.scrollOverflow <= 1)
 
-    // Bag tab opens live slide-over CartDrawer
-    await page.getByTestId('mobile-tab-bag').click()
-    await page.getByRole('dialog').waitFor({ state: 'visible' })
-    await page.keyboard.press('Escape')
-
     // Footer bottom clearance ensures Privacy / Terms sits cleanly above TabBar at max scroll
     await page.evaluate(() =>
       window.scrollTo({
@@ -860,6 +903,66 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
 
     // Tapping Home while already on / smoothly scrolls back to top
     await page.getByTestId('mobile-tab-home').click()
+    await page.waitForFunction(() => window.scrollY < 40)
+
+    // Bag tab navigates directly to /cart (no conflicting desktop side drawer), keeps 5-tab bar active on Bag, and renders Proceed to Checkout cleanly unobstructed
+    await Promise.all([
+      page.waitForURL('**/cart'),
+      page.getByTestId('mobile-tab-bag').click(),
+    ])
+    assert.equal(new URL(page.url()).pathname, '/cart')
+    assert.equal(await page.getByTestId('cart-drawer').count(), 0)
+    assert.equal(await page.locator('[data-statement-video="true"]').count(), 0)
+    await tabBar.waitFor({ state: 'visible' })
+    assert.equal(
+      await page.getByTestId('mobile-tab-bag').getAttribute('data-active'),
+      'true'
+    )
+    assert.equal(
+      await page.getByTestId('mobile-tab-home').getAttribute('data-active'),
+      'false'
+    )
+    await page.getByTestId('cart-line-item').waitFor({ state: 'visible' })
+    const proceedBtn = page.getByTestId('cart-proceed-checkout')
+    await proceedBtn.waitFor({ state: 'visible' })
+    await proceedBtn.evaluate((el) =>
+      el.scrollIntoView({ block: 'end', behavior: 'instant' })
+    )
+    const cartClearance = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="cart-proceed-checkout"]')!
+      const bar = document.querySelector('[data-testid="mobile-bottom-tabbar"]')!
+      const btnRect = btn.getBoundingClientRect()
+      const barRect = bar.getBoundingClientRect()
+      const hitEl = document.elementFromPoint(
+        btnRect.left + btnRect.width / 2,
+        btnRect.top + btnRect.height / 2
+      )
+      return {
+        btnBottom: btnRect.bottom,
+        barTop: barRect.top,
+        hitInsideBtn: Boolean(hitEl && btn.contains(hitEl)),
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+      }
+    })
+    assert.ok(
+      cartClearance.btnBottom <= cartClearance.barTop,
+      `Proceed to Checkout bottom (${cartClearance.btnBottom}) must sit above TabBar top (${cartClearance.barTop})`
+    )
+    assert.equal(
+      cartClearance.hitInsideBtn,
+      true,
+      'Proceed to Checkout button must be directly clickable and unobstructed by TabBar'
+    )
+    assert.ok(cartClearance.overflowX <= 1)
+
+    // Tapping Bag while already on /cart scrolls smoothly back to top
+    await page.evaluate(() =>
+      window.scrollTo({
+        top: document.documentElement.scrollHeight,
+        behavior: 'instant',
+      })
+    )
+    await page.getByTestId('mobile-tab-bag').click()
     await page.waitForFunction(() => window.scrollY < 40)
 
     assert.deepEqual(state.errors, [])
@@ -1039,12 +1142,44 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.deepEqual(state.errors, [])
   })
 
-  it('Mobile 390x844 Logged-In Account -> Message direct navigation, auto-hide routes, and Desktop 1440x900 100% unchanged', async (t: TestContext) => {
+  it('Mobile 390x844 Logged-In Message -> Real /account/chat-history (including live session transition without reload), auto-hide routes, and Desktop 1440x900 100% unchanged (CartDrawer preserved)', async (t: TestContext) => {
     const { page, state } = await setupSessionPage(
       t,
       { width: 390, height: 844 },
-      { mobile: true, authenticated: true }
+      { mobile: true, authenticated: false, cartItemCount: 1 }
     )
+
+    // 0. Start as guest on /, open guest Message menu once (proving stale guest cache cannot stick), close it, then become authenticated externally (e.g. login / focus) and tap Message -> MUST go straight to /account/chat-history without showing guest sheet!
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.getByTestId('mobile-tab-message').click()
+    await page.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-message-sheet-close').click()
+    await page.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'hidden' })
+
+    state.authenticated = true
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await Promise.all([
+      page.waitForURL('**/account/chat-history'),
+      page.getByTestId('mobile-tab-message').click(),
+    ])
+    assert.equal(new URL(page.url()).pathname, '/account/chat-history')
+    assert.equal(await page.getByTestId('mobile-message-guest-sheet').count(), 0)
+    assert.equal(
+      await page.getByTestId('mobile-tab-message').getAttribute('data-active'),
+      'true'
+    )
+    await page.getByRole('heading', { name: 'Chat History' }).waitFor({ state: 'visible' })
+    await page
+      .getByText('Your CAD preview is ready for review inside your account!')
+      .waitFor({ state: 'visible' })
+    // Switch chat channel inside real Chat History page
+    await page.getByRole('button', { name: 'WhatsApp', exact: true }).click()
+    await page
+      .getByText('Yes! Your order ships via insured DHL Express once final QC passes.')
+      .waitFor({ state: 'visible' })
+    // Tapping Message while already on /account/chat-history scrolls to top without popping guest Contact sheet
+    await page.getByTestId('mobile-tab-message').click()
+    assert.equal(await page.getByTestId('mobile-message-guest-sheet').count(), 0)
 
     // 1. Logged-in /account on mobile: clean UI, no Official update pill, Orders goes to /account/products & highlights Orders, Message goes straight to /account/chat-history
     await page.goto('/account', { waitUntil: 'networkidle' })
@@ -1092,16 +1227,19 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
 
-    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + FloatingContactWidget + OrderHelp visible)
+    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible)
     const { page: desktopPage, state: desktopState } = await setupSessionPage(
       t,
       { width: 1440, height: 900 },
-      { mobile: false, authenticated: false }
+      { mobile: false, authenticated: false, cartItemCount: 2 }
     )
     await desktopPage.goto('/', { waitUntil: 'networkidle' })
     assert.equal(await desktopPage.getByTestId('mobile-bottom-tabbar').isVisible(), false)
     assert.equal(await desktopPage.getByTestId('header-account-link').isVisible(), true)
     assert.equal(await desktopPage.getByTestId('header-cart-button').isVisible(), true)
+    await desktopPage.getByTestId('header-cart-button').click()
+    await desktopPage.getByTestId('cart-drawer').waitFor({ state: 'visible' })
+    await desktopPage.keyboard.press('Escape')
     await desktopPage.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     await desktopPage.getByTestId('order-help').waitFor({ state: 'visible' })
     assert.equal(desktopState.sessionProbes, 0)
