@@ -1,8 +1,9 @@
 .field { min-width: 0 }
-.field p { color: #b91c1c; font-size: 14px; margin-top: 4px }
-.selectLabel { position: absolute; left: .75rem; top: .35rem; font-size: 12px; color: #595959; pointer-events: none }
-.field [aria-invalid="true"], .terms [aria-invalid="true"] { outline: 2px solid #b91c1c }
-.pair { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0,1fr)) }
+.selectLabel { position: absolute; left: .75rem; top: .375rem; font-size: 12px; color: #595959; pointer-events: none }
+.field [aria-invalid="true"] { border: 1.5px solid #b91c1c; background-color: #fef2f2 }
+.field [aria-invalid="true"]:focus { border: 2px solid #b91c1c; box-shadow: 0 0 0 3px #fee2e2; outline: none }
+.terms [aria-invalid="true"] { outline: 2px solid #b91c1c; outline-offset: 2px }
+.pair { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: start }
 .notice { white-space: pre-line; margin: 0 0 16px; font-size: 14px; color: #595959 }
 .option { font-size: 16px; line-height: 1.5 }
 .option[data-selected="true"] { position: relative; border-radius: 8px; outline: 1px solid #111; outline-offset: -1px }
@@ -20,7 +21,7 @@
 .refresh { display: block; margin-inline: auto; color: #555; font-size: 13px; text-decoration: underline; cursor: pointer }
 @media (max-width: 639px) {
   .pair { gap: 10px }
-  .selectLabel { left: .5rem; top: .25rem; font-size: 11px }
+  .selectLabel { left: .75rem; top: .375rem; font-size: 11px }
   .option label { padding: 12px; font-size: 14px }
   .detail { padding-inline: 10px }
 }

@@ -57,6 +57,33 @@ test('test mode sends exactly the v2 fields and hashes identities and click IDs 
   }}]})
   expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123|browser|gclick|meta-click|tt-click|v-id/)
 })
+test.each(['view_item','add_to_cart','begin_checkout','add_to_wishlist','purchase'] as const)(
+  '%s sends the same product content IDs and item references even when optional SKUs are dropped',async event_name=>{
+    const {adapter,calls} = setup(testEnv)
+    const purchase = event_name==='purchase'
+    await adapter.deliver({...event,event_name,source:purchase?'server':'web',
+      order_type:purchase?'standard':null,payment_stage:purchase?'standard_full':null,
+      metadata:{product_id:'prod_42'},items:[
+        {item_id:'variant_42',sku:'WP-1',quantity:2,price_cents:5999},
+        {item_id:'variant_43',quantity:1},
+        {item_id:'secret_bad',sku:'buyer@example.test',quantity:1},
+      ]},identity)
+    expect(calls[0].body.events[0]).toMatchObject({
+      platformData:{content_type:'product',content_ids:['variant_42','variant_43']},
+      items:[{id:'variant_42',quantity:2,price:59.99},{id:'variant_43',quantity:1}],
+    })
+    expect(JSON.stringify(calls[0].body.events[0].items)).not.toMatch(/secret|WP-|buyer/)
+  })
+
+test('custom views preserve the parent ID and invoice purchases preserve their separate SKU',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  await adapter.deliver({...event,event_name:'view_item',source:'web',order_type:null,payment_stage:null,
+    metadata:{product_id:'prod_design',page_type:'pdp_custom'},items:[{item_id:'prod_design',quantity:1}]},identity)
+  expect(calls[0].body.events[0].platformData).toEqual({content_type:'product',content_ids:['prod_design']})
+  await adapter.deliver({...event,event_name:'purchase',order_type:'invoice',payment_stage:'invoice_full'},identity)
+  expect(calls[1].body.events[0].items[0].id).toBe('R01')
+})
+
 test('profile routing omits destinations and uses the original click time for app events',async ()=>{
   for (const ids of [undefined,'  ']) {
     const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:ids,ANALYTICS_ZERNIO_API_BASE_URL:'https://proxy.test/api/'})
@@ -70,13 +97,48 @@ test('profile routing omits destinations and uses the original click time for ap
     }]})
   }
 })
-test('unsafe landing pages and empty click IDs are omitted while user is always present',async ()=>{
-  for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/invoices/abc',
-    '/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token']) {
-    const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
-    await adapter.deliver({...event,attribution:{anonymous_id:'anon',last_touch:{landing_page}}})
-    expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
-    expect(calls[0].body.events[0].user).toEqual({externalId:'anon'})
+test('app events without a landing page still omit sourceUrl',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  await adapter.deliver({...event,event_name:'lead',source:'app',attribution:{}})
+  expect(calls[0].body.events[0].actionSource).toBe('app')
+  expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
+})
+test.each([
+  ['purchase','/checkout'],['custom_payment_received','/tracking/meta-payment'],
+  ['complete_registration','/account/login'],['contact','/contact'],['lead','/contact'],
+  ['add_payment_info','/checkout'],['begin_checkout','/checkout'],['add_to_cart','/shop'],
+  ['page_view','/shop'],['view_item','/shop'],['search','/shop'],['add_to_wishlist','/shop'],
+] as const)('%s without a landing page uses a fixed storefront URL',async (event_name,path)=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  const standard = event_name==='purchase'
+  const custom = event_name==='custom_payment_received'
+  const result = await adapter.deliver({...event,event_name,metadata:{},attribution:{},
+    source:standard || custom || event_name==='complete_registration' ? 'server' : 'web',
+    order_type:standard ? 'standard' : custom ? 'custom' : null,
+    payment_stage:standard ? 'standard_full' : custom ? 'custom_final' : null},identity)
+  expect(result.status).toBe('sent')
+  const expected = {actionSource:'web',sourceUrl:'https://store.test'+path}
+  expect(calls[0].body.events[0]).toMatchObject(expected)
+  expect(result.request.body).toMatchObject({events:[expected]})
+})
+test('production Contact falls back on the allowed origin for unsafe pages and omits empty click IDs',async ()=>{
+  const {adapter,calls} = setup({...testEnv,NODE_ENV:'production',ANALYTICS_ZERNIO_MODE:'production',
+    ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS:'store.test',ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/payit/1/private?token=x',
+    '/invoices/abc','/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token',
+    'https://localhost/path','https://backend.internal/path','https://store.test.evil.test/path']) {
+    await adapter.deliver({...event,event_name:'contact',source:'web',attribution:{anonymous_id:'anon',last_touch:{landing_page}}})
+    const wire = calls.at(-1)!.body.events[0]
+    expect(wire.sourceUrl).toBe('https://store.test/contact')
+    expect(wire.user).toEqual({externalId:'anon'})
+  }
+})
+test('a standard purchase keeps the clean public landing page in preference to checkout',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  for (const landing_page of ['/rings?token=private','https://store.test/rings#private']) {
+    await adapter.deliver({...event,event_name:'purchase',order_type:'standard',payment_stage:'standard_full',
+      metadata:{},attribution:{first_touch:{landing_page}}},identity)
+    expect(calls.at(-1)!.body.events[0].sourceUrl).toBe('https://store.test/rings')
   }
 })
 test('malformed destination configuration fails closed before sending',async ()=>{
@@ -165,6 +227,7 @@ test('Contact uses flat v2 platformData, server hints and hashed user previews',
     attribution:{last_touch}},person)
   const wire = calls[0].body.events[0]
   expect(wire.eventName).toBe('Contact')
+  expect(wire.sourceUrl).toBe('https://www.365d4u.com/contact')
   expect(wire.eventId).toBe(event.event_id)
   expect(wire.platformData).toEqual(metadata)
   expect(wire.user).toMatchObject({...person,ipAddress:'192.0.2.1',userAgent:'TestBrowser'})
@@ -221,11 +284,23 @@ test('invoice purchases require payer email and never inherit recipient identifi
   }
 })
 
+test('invoice and verified card purchases suppress even public recipient pages on the configured origin',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
+  for (const landing_page of [undefined,'/recipient','https://store.test/owner?token=private','/payit/1/private']) {
+    const attribution = {first_touch:{landing_page}}
+    await adapter.deliver({...event,event_name:'purchase',order_type:'invoice',payment_stage:'invoice_full',attribution},identity)
+    await adapter.deliver({...event,metadata:{payment_card_id:'card'},attribution},{...identity,verifiedCardPayer:true})
+  }
+  expect(calls).toHaveLength(8)
+  for (const {body} of calls) expect(body.events[0]).toMatchObject({
+    eventName:'Purchase',actionSource:'web',sourceUrl:'https://store.test/tracking/meta-payment'})
+})
+
 test('isolated AddPaymentInfo sends the page UUID only as externalId and hashes it in previews',async ()=>{
   const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
   const anonymous_id = '9ad87b1b-1978-44f6-a0d8-b58e8e944732'
   const result = await adapter.deliver({...event,event_name:'add_payment_info',source:'web',
-    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{anonymous_id},
+    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{anonymous_id,first_touch:{landing_page:'/owner'}},
     client:{client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}})
   const wire = calls[0].body.events[0]
   expect(wire.sourceUrl).toBe('https://store.test/tracking/meta-payment')

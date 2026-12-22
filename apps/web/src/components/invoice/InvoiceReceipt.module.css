@@ -73,6 +73,8 @@
   font-weight: 700;
   line-height: 28px;
 }
+.paidNotice[data-approved] { border-color: #378356; background: #f1faf4; }
+.paidNotice[data-approved] .paidIcon { background: #216a41; }
 .paidCheck {
   display: inline-block;
   width: 16px;

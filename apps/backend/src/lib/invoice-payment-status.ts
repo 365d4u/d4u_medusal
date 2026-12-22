@@ -1,4 +1,4 @@
-import { oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { KLARNA_PROVIDER, klarnaApproved, oceanFinality } from '../modules/payment-shared/ocean-finality'
 
 type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
@@ -10,9 +10,9 @@ type InvoiceSelection = {
   klarna_return_session_id?: string
 }
 
-export const KLARNA_INVOICE_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
+export const KLARNA_INVOICE_PROVIDER = KLARNA_PROVIDER
 
-export type InvoicePaymentState = { status: 'unpaid' | 'paid' | 'failed' | 'on_hold' | 'refunded' | 'canceled'; payment_reason?: 'echeck' }
+export type InvoicePaymentState = { status: 'unpaid' | 'paid' | 'approved' | 'failed' | 'on_hold' | 'refunded' | 'canceled'; payment_reason?: 'echeck' }
 
 export function currentInvoiceSession(record: Omit<InvoiceSelection, 'amount'>, session: Pick<Attempt, 'data' | 'provider_id'>) {
   return Number(session.data?.invoice_payment_version ?? 0) === Number(record.payment_version ?? 0) &&
@@ -57,6 +57,12 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
 
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
+  if (sessions.some(session => {
+    const receipt = receipts[invoiceAttemptKey(session)]
+    return currentInvoiceSession(record,session) && session.data?.mode==='installment' &&
+      !['canceled','error'].includes(session.status) && Number(session.data.binding?.amount)===Number(record.amount) &&
+      klarnaApproved(session.id,session.provider_id,session.data.binding,receipt)
+  })) return {status:'approved'}
   // A verified card, wallet or installment receipt can arrive before Medusa
   // records the capture, including for a previous selection.
   if (sessions.some(session => {

@@ -1,6 +1,6 @@
 import { depositSql } from './deposit-bill'
 import { decimal } from '../adapters/order-center-invoices'
-import { oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
+import { klarnaApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
 import { invoiceCaptureCTE } from './invoice-reporting'
 import { KLARNA_INVOICE_PROVIDER } from './invoice-payment-status'
@@ -72,6 +72,7 @@ function nativeSql(search: boolean) {
       CASE WHEN s.paid_at IS NOT NULL THEN 'paid'
            WHEN o.status='canceled' THEN 'canceled'
            WHEN coalesce(s.captured,0)>0 OR pc.captured_amount>0 THEN 'pending_review'
+           WHEN attempt.approved THEN 'approved'
            WHEN attempt.held THEN 'on_hold' WHEN attempt.failed THEN 'failed' ELSE 'unpaid' END AS state,
       array_remove(ARRAY[
         CASE WHEN pc.id IS NULL OR pc.amount IS DISTINCT FROM ${decimal("i.payload->>'amount'")}
@@ -133,7 +134,10 @@ function nativeSql(search: boolean) {
       SELECT (array_agg(a.provider_id ORDER BY a.created_at DESC))[1] AS provider,
         (array_agg(a.data#>>'{binding,order_id}' ORDER BY a.created_at DESC) FILTER (WHERE a.provider_id='pp_paypal_paypal'))[1] AS paypal,
         (array_agg(r.payload->>'payment_id' ORDER BY a.created_at DESC))[1] AS tx,
-        bool_or(a.status='pending_authorization' OR r.payload->>'status' IN ('pending','completed') OR
+        bool_or(${currentAttempt} AND a.data->>'mode'='installment' AND a.status NOT IN ('error','canceled')
+          AND ${klarnaApprovedSql('r.payload','a')} AND ${decimal("r.payload->>'order_amount'")}=pc.amount) AS approved,
+        bool_or((a.status='pending_authorization' AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))
+          OR r.payload->>'status' IN ('pending','completed') OR
           (a.provider_id='${KLARNA_INVOICE_PROVIDER}' AND a.id=i.payload->>'klarna_return_session_id'
             AND ${currentAttempt} AND a.status NOT IN ('error','canceled') AND r.payload IS NULL) OR
           (a.data->>'mode'='installment' AND r.payload IS NOT NULL

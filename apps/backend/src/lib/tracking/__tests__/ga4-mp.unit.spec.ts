@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { StandardTrackingEvent } from '../../../shared/contracts'
 import { Ga4MpTrackingAdapter, ga4MpConfig } from '../ga4-mp'
 
@@ -18,6 +19,13 @@ const event: StandardTrackingEvent = {
 const identity = {externalId:'cus_private',email:'pat@example.test',phone:'12025550123',
   firstName:'Pat',lastName:'Payer',city:'Seattle',zip:'98101'}
 const sensitive = /@example|12025550123|192\.0\.2\.1|private|\bPat\b|Payer|Seattle|\b98101\b|api_secret/i
+const signup: StandardTrackingEvent = {...event,event_name:'complete_registration',event_id:'cust_reg_private',
+  order_type:null,payment_stage:null,value_cents:null,currency:null,items:[],metadata:{...event.metadata,method:'email_otp'}}
+
+function refund(purchase: StandardTrackingEvent, value_cents = purchase.value_cents): StandardTrackingEvent {
+  return {...purchase,event_name:'order_refunded',event_id:'ref_private',payment_stage:'refund',value_cents,
+    metadata:{...purchase.metadata,original_event_id:purchase.event_id}}
+}
 
 function setup(config: NodeJS.ProcessEnv = env, response = Response.json({validationMessages:[]})) {
   const calls: {url:URL; init:RequestInit; body:any}[] = []
@@ -173,10 +181,107 @@ test('invoice and custom card receipts never inherit owner identifiers or free t
   expect(calls[0].body.client_id).not.toBe(calls[2].body.client_id)
 })
 
-test('only authoritative purchases and custom card allocations qualify, with valid money and quantity',async ()=>{
+test('sign_up sends only an allowlisted method and a validated client/session pair to debug',async ()=>{
+  const {adapter,calls} = setup()
+  for (const method of ['email_otp','google','password','apple','pat@example.test','Pat Payer','?name=private','']) {
+    const result = await adapter.deliver({...signup,metadata:{...signup.metadata,method}},identity)
+    const {url,body} = calls.at(-1)!
+    expect(url.pathname).toBe('/debug/mp/collect')
+    expect(result).toMatchObject({status:'sent',response:{validationMessages:0}})
+    expect(body).toEqual({client_id:hints.ga_client_id,timestamp_micros:Date.parse(signup.event_time)*1000,
+      events:[{name:'sign_up',params:{engagement_time_msec:1,session_id:1767225700,
+        method:['email_otp','google','password','apple'].includes(method) ? method : 'unknown'}}]})
+    expect(JSON.stringify([result,body])).not.toMatch(sensitive)
+  }
+  await adapter.deliver({...signup,metadata:{},attribution:{first_touch:hints,last_touch:{ga_client_id:'222.333'}}})
+  expect(calls.at(-1)!.body).toMatchObject({client_id:'222.333'})
+  expect(calls.at(-1)!.body.events[0].params).toEqual({method:'unknown',engagement_time_msec:1})
+  await adapter.deliver({...signup,attribution:{first_touch:hints,last_touch:{ga_client_id:'bad',ga_session_id:'111'}}})
+  expect(calls.at(-1)!.body).toMatchObject({client_id:hints.ga_client_id,events:[{params:{session_id:1767225700}}]})
+})
+
+test('sign_up numeric fallback uses anonymous, customer, then event ID and never borrows a session',async ()=>{
+  const {adapter,calls} = setup()
+  for (const [anonymous_id,externalId,seed] of [
+    ['private-visitor',identity.externalId,'private-visitor'],['',identity.externalId,identity.externalId],['','',signup.event_id],
+  ]) {
+    await adapter.deliver({...signup,attribution:{anonymous_id,last_touch:{ga_session_id:'123',ga_client_id:'pat@example.test'}}},
+      {...identity,externalId})
+    const hash = createHash('sha256').update(seed).digest()
+    const body = calls.at(-1)!.body
+    expect(body.client_id).toBe(hash.readUInt32BE(0)+'.'+hash.readUInt32BE(4))
+    expect(body.events[0].params).toEqual({engagement_time_msec:1,method:'email_otp'})
+    expect(JSON.stringify(body)).not.toMatch(sensitive)
+  }
+})
+
+test('full and partial refunds reuse the purchase transaction and client, with no invented refund items',async ()=>{
+  const {adapter,calls} = setup()
+  const purchases: StandardTrackingEvent[] = [
+    event,{...event,event_id:'std_pay_12025550123',attribution:{}},
+    {...event,event_id:'inv_pay_pay_1',order_type:'invoice',payment_stage:'invoice_full'},
+    {...event,event_id:'cst_pay_tr_1',order_type:'custom',event_name:'custom_payment_received',
+      payment_stage:'custom_deposit',metadata:{payment_card_id:'private-card'}},
+  ]
+  for (const purchase of purchases) {
+    await adapter.deliver(purchase,identity)
+    const original = calls.at(-1)!.body
+    const transaction_id = original.events[0].params.transaction_id
+    expect(transaction_id).toBe(purchase.event_id==='std_pay_12025550123'
+      ? createHash('sha256').update(purchase.event_id).digest('hex') : purchase.event_id)
+    for (const cents of [12345,501]) {
+      const result = await adapter.deliver(refund(purchase,cents),identity)
+      const {url,body} = calls.at(-1)!
+      expect(result).toMatchObject({status:'sent',response:{validationMessages:0}})
+      expect(url.pathname).toBe('/debug/mp/collect')
+      expect(body).toEqual({client_id:original.client_id,timestamp_micros:Date.parse(event.event_time)*1000,
+        events:[{name:'refund',params:{transaction_id,currency:'USD',value:cents/100,engagement_time_msec:1}}]})
+      expect(JSON.stringify([body,result])).not.toMatch(sensitive)
+      if (purchase.order_type!=='standard') {
+        expect(body.client_id).not.toBe(hints.ga_client_id)
+        await adapter.deliver({...refund(purchase,cents),event_id:'ref_other',attribution:{}})
+        expect(calls.at(-1)!.body).toEqual(body)
+      }
+    }
+  }
+  await adapter.deliver({...refund(event),attribution:{}})
+  const guest = calls.at(-1)!.body
+  await adapter.deliver({...event,attribution:{}})
+  expect(guest.client_id).toBe(calls.at(-1)!.body.client_id)
+})
+
+test('refund skips manual tranches and fails closed on invalid amounts, currency and original references',async ()=>{
+  const {adapter,calls} = setup()
+  const manual = refund({...event,order_type:'custom',event_id:'cst_pay_tr_1'})
+  expect(await adapter.deliver(manual)).toEqual({status:'not_supported_by_platform',request:{}})
+  const invalid: Partial<StandardTrackingEvent>[] = [{value_cents:0},{value_cents:null},{value_cents:-1},{value_cents:1.5},
+    {value_cents:Number.MAX_SAFE_INTEGER+1},{currency:'US'},{currency:'ZZZ'},{currency:null},{metadata:{}},
+    {metadata:{original_event_id:'std_pay_'}},{metadata:{original_event_id:'inv_pay_1'}},
+    {metadata:{original_event_id:'cst_pay_tr_1'}},{metadata:{original_event_id:'ref_123'}}]
+  for (const patch of invalid) {
+    expect(await adapter.deliver({...refund(event),...patch})).toMatchObject({status:'failed',retry:false,request:{}})
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test('sign_up and refund previews redact browser identifiers without network I/O',async ()=>{
+  const {adapter,calls} = setup({ANALYTICS_GA4_MP_ENABLED:'true'})
+  for (const input of [signup,refund(event)]) {
+    const result = await adapter.deliver(input,identity)
+    expect(result).toMatchObject({status:'skipped_dry_run',request:{body:{client_id:'[redacted]',events:[
+      input===signup ? {name:'sign_up',params:{method:'email_otp',session_id:'[redacted]'}} :
+        {name:'refund',params:{transaction_id:event.event_id,value:123.45}}]}}})
+    expect(JSON.stringify(result)).not.toMatch(sensitive)
+    expect(JSON.stringify(result)).not.toContain(hints.ga_client_id)
+    expect(JSON.stringify(result)).not.toContain(hints.ga_session_id)
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test('only authoritative conversions qualify, with valid purchase money and quantity',async ()=>{
   const {adapter,calls} = setup()
   for (const patch of [{source:'web'},{event_name:'page_view'},{event_name:'contact'},{event_name:'add_to_cart'},
-    {event_name:'complete_registration'},{event_name:'order_refunded'},{event_name:'custom_payment_received'}] as const)
+    {event_name:'complete_registration',source:'web'},{event_name:'order_refunded',source:'app'},{event_name:'custom_payment_received'}] as const)
     expect((await adapter.deliver({...event,...patch})).status).toBe('not_supported_by_platform')
   for (const patch of [{value_cents:0},{value_cents:1.2},{currency:'XX'},{event_id:''},{items:[{item_id:'item',quantity:-1}]}])
     expect((await adapter.deliver({...event,...patch})).status).toBe('failed')

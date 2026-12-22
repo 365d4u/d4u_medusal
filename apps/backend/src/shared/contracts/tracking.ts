@@ -154,7 +154,8 @@ export type TrackingAdapterCard =
   | { key: 'zernio'; status: 'active' | 'dry_run' | 'test' | 'disabled'; mode: TrackingMode; enabled: boolean
       implemented: true; covers: ['meta_capi_relay']; missing_env: string[]; note: string }
   | { key: 'ga4_mp'; status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'; mode: TrackingMode
-      enabled: boolean; implemented: true; measurement_id?: string; supported_events: ['purchase']; missing_env: string[] }
+      enabled: boolean; implemented: true; measurement_id?: string
+      supported_events: ['purchase'] | ['purchase','sign_up','refund']; missing_env: string[] }
   | { key: 'meta_capi'; status: 'delegated'; delegated_to: 'zernio'; implemented: false; enabled: false; note: string }
 
 export interface AdminTrackingOverviewResponse {
@@ -393,6 +394,16 @@ export function trackingMetadataValue(key: string, value: unknown): string {
     if (!/^[a-z0-9][\w.-]*$/i.test(id)) invalid(key)
   } else if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) invalid(key)
   return id
+}
+
+// Standard item_id is the Medusa variant ID throughout the funnel. Optional
+// SKUs can disappear when a browser payload is compacted and must never win.
+export function metaProductContentId(itemId: unknown, sku?: unknown): string | undefined {
+  for (const value of [itemId, sku]) {
+    if (value == null) continue
+    try { return trackingMetadataValue('product_id',value) }
+    catch { /* Ignore malformed or private references, including historical data. */ }
+  }
 }
 
 export function isPaymentLinkSubmission(name: string, pageType?: string) {

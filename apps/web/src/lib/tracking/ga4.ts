@@ -2,11 +2,11 @@ import {
   isSensitiveTrackingValue,
   scrubFreeTextPrivacy,
 } from './attribution.ts'
-import type {
-  DispatchedWebEvent,
-  Ga4AdapterConfig,
-  StoreTrackingEventName,
-  WebTrackingAdapter,
+import {
+  GA4_ONLY_EVENTS,
+  type DispatchedWebEvent,
+  type Ga4AdapterConfig,
+  type WebTrackingAdapter,
 } from './types.ts'
 
 export const GA4_SCRIPT_ORIGIN = 'https://www.googletagmanager.com'
@@ -102,8 +102,9 @@ const PRIVATE_ROUTE_PREFIX_PATTERN =
   /^\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
 
-const ALLOWED_GA4_STORE_EVENTS = new Set<StoreTrackingEventName | 'newsletter_signup'>([
-  'contact', 'newsletter_signup', 'add_payment_info',
+const ALLOWED_GA4_EVENTS = new Set<DispatchedWebEvent['event_name']>([
+  ...GA4_ONLY_EVENTS,
+  'contact', 'add_payment_info',
   'page_view',
   'view_item',
   'search',
@@ -609,9 +610,22 @@ export function resolveSafeGa4PageTitle(
   return '365D4U Store'
 }
 
+// Checkout confirms free options only. Never relay arbitrary method text, which
+// could include a destination or recipient even after email/phone scrubbing.
+const SHIPPING_TIERS = [
+  'Free shipping', 'Free shipping (orders $300+)', 'Free Insured Express Delivery',
+  'Free Express', 'Standard Insured Delivery', 'Standard Delivery', 'Express Delivery',
+  'Standard', 'Express',
+]
+
+export function safeShippingTier(name: unknown): string {
+  const label = typeof name === 'string' ? name.trim().toLowerCase() : ''
+  return SHIPPING_TIERS.find(tier => tier.toLowerCase() === label) ?? 'Free shipping'
+}
+
 function mapItemsToGa4(
   event: DispatchedWebEvent,
-  options: { rejectOpaqueIds?: boolean; omitVariant?: boolean } = {}
+  options: { rejectOpaqueIds?: boolean; omitVariant?: boolean; includeItemNames?: boolean } = {}
 ): { items: Ga4EcommerceItem[]; allItemsHavePrice: boolean; itemsTotalCents: number } {
   if (!Array.isArray(event.items) || event.items.length === 0) {
     return { items: [], allItemsHavePrice: false, itemsTotalCents: 0 }
@@ -654,10 +668,11 @@ function mapItemsToGa4(
       variant = undefined
     }
 
+    const title = options.includeItemNames ? sanitizeGa4Text(raw.item_name, 128) : singleTitle
     out.push({
       item_id: itemId,
       quantity,
-      ...(singleTitle ? { item_name: singleTitle } : {}),
+      ...(title ? { item_name: title } : {}),
       ...(variant ? { item_variant: variant } : {}),
       ...(category ? { item_category: category } : {}),
       ...(price !== undefined ? { price } : {}),
@@ -726,7 +741,7 @@ export function mapWebEventToGa4(
     resolvedPageReferrer?: string
   }
 ): Ga4MappedEvent | null {
-  if (!ALLOWED_GA4_STORE_EVENTS.has(event.event_name)) {
+  if (!ALLOWED_GA4_EVENTS.has(event.event_name)) {
     return null
   }
 
@@ -869,19 +884,27 @@ export function mapWebEventToGa4(
       }
     }
 
+    case 'view_cart':
+    case 'remove_from_cart':
+    case 'add_shipping_info':
     case 'begin_checkout': {
       // P1-A6: Per GA4 begin_checkout spec, `value` MUST equal the sum of sent
       // item `price * quantity` (excluding shipping & tax). Omit when any item
       // lacks a reliable unit price instead of falling back to cart payable total.
-      const { items, allItemsHavePrice, itemsTotalCents } = mapItemsToGa4(event)
+      const cartEvent = event.event_name !== 'begin_checkout'
+      const { items, allItemsHavePrice, itemsTotalCents } = mapItemsToGa4(event, { includeItemNames: cartEvent })
+      if (cartEvent && !items.length) return null
       const itemsSubtotal = allItemsHavePrice
         ? centsToGa4Amount(itemsTotalCents)
         : undefined
       return {
-        name: 'begin_checkout',
+        name: event.event_name,
         params: {
           ...baseParams,
           currency,
+          ...(event.event_name === 'add_shipping_info'
+            ? { shipping_tier: safeShippingTier(event.properties.shipping_tier) }
+            : {}),
           ...(itemsSubtotal !== undefined ? { value: itemsSubtotal } : {}),
           items,
         },

@@ -224,7 +224,18 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.equal((await db.query("SELECT 1 FROM d4u_content_record WHERE key LIKE 'ocean-receipt:%'")).rows.length,0)
     const receipt = {response_type:'1',notice_type:'transaction',methods:'Klarna',order_number:attempts[0].id,
       payment_id:attempts[0].data.binding.trade_id,payment_status:'0',payment_authType:'1'}
-    await db.query('INSERT INTO d4u_content_record(key,payload) VALUES ($1,$2)', ['ocean-receipt:'+attempts[0].id,receipt])
+    const receiptKey='ocean-receipt:'+attempts[0].id
+    await db.query('INSERT INTO d4u_content_record(key,payload) VALUES ($1,$2)', [receiptKey,{
+      ...receipt,payment_status:'-1',payment_details:'80000:Transaction Approved',order_amount:'125.00',order_currency:'USD',
+    }])
+    assert.equal((await confirmation()).invoice.status,'approved')
+    assert.equal((await request(old,200,undefined,key(record.token))).invoice.status,'approved')
+    for (const [route,headers] of [[old,key(keys[0])],[path,{}]] as const) {
+      assert.match((await request(route+'/method',400,change,headers)).message,/approved/i)
+      assert.match((await request(route+'/payment',400,retry,headers)).message,/approved/i)
+    }
+    assert.equal(sessions.length,sessionCount)
+    await db.query('UPDATE d4u_content_record SET payload=$1 WHERE key=$2',[receipt,receiptKey])
     assert.equal((await confirmation()).invoice.status,'failed')
     assert.equal((await request(path+'/method',200,change)).invoice.payment_choice.provider_id,change.provider_id)
 

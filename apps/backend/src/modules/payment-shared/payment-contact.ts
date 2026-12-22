@@ -124,7 +124,7 @@ export async function receiptContact(db:Connection, order:Row) {
   }
   if (typeof c.email!=='string' || !validInvoiceEmail(c.email) || ![c.shipping_address,c.billing_address].every(a=>a?.address_1 && a.city && a.country_code))
     throw new Quarantine('INVALID_SESSION_CONTACT')
-  return {session_id:session,payment_version:f.payment_version,order:{...order,email:c.email,
+  return {session_id:session,payment_version:f.payment_version,target_type:f.target_type,order:{...order,email:c.email,
     shipping_address:c.shipping_address,billing_address:c.billing_address}}
 }
 

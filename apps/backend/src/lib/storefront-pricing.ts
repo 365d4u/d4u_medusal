@@ -79,3 +79,30 @@ export function catalogOffer(product: any, variant: any, price: number, currency
     version: saleVersion(legacy,sale),
   }
 }
+
+// Share sale limits and the PDP choice of one fulfillable sales channel with the feed.
+export function pricedVariants(p: any, variants: any[], holds: any[], currency: string, now: number, stock?: Set<string>) {
+  let hasStandardPrice = false
+  const priced = variants.flatMap(v=>{
+    const price = priceAmount(v.calculated_price?.calculated_amount)
+    if (price == null) return []
+    hasStandardPrice = true
+    const original = priceAmount(v.calculated_price?.original_amount)
+    const offer = catalogOffer(p,v,price,currency,now)
+    if (offer && holds.length) {
+      const usage = holds.filter(h=>h.sale_version===offer.version)
+      const productUsed = usage.reduce((n,h)=>n+Number(h.product_reserved),0)
+      const variantUsed = usage.filter(h=>h.variant_id===v.id).reduce((n,h)=>n+Number(h.variant_reserved),0)
+      offer.remaining = Math.max(0,Math.min((offer.productLimit ?? Infinity)-productUsed,(offer.variantLimit ?? Infinity)-variantUsed))
+      offer.active = offer.active && offer.remaining>0
+    }
+    if (offer && !offer.active) return []
+    const availableIn = (channel: string) => !!v.allow_backorder || (v.metadata?.source_stock_status !== 'outofstock' &&
+      (!v.manage_inventory || (stock ? stock.has(channel+'/'+v.id) : v.inventory_quantity > 0)))
+    return [{price,original,offer,availableIn,v,id:v.id}]
+  }).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id))
+  const channel = p.preferred_channel_id ?? p.channel_ids?.find(id=>priced.some(v=>v.availableIn(id))) ??
+    p.sales_channel_id ?? p.channel_ids?.[0]
+  const available = priced.filter(v=>v.availableIn(channel))
+  return {hasStandardPrice, priced, channel, available}
+}

@@ -1,6 +1,8 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import * as checkoutValidation from '../src/lib/checkout-validation.ts'
+import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { chromium } from 'playwright'
@@ -833,6 +835,9 @@ test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading re
       'next/link': { default: noop },
       '@/components/checkout/OceanEmbeddedPanel': { CardResources: noop, OceanEmbeddedPanel: noop },
       './checkout/CheckoutLayout': { CheckoutTitle: noop, SameBillingAddress: noop, checkoutUI: {} },
+      './checkout/CheckoutValidationUI': { CheckoutFieldErrorText: noop, CheckoutMobileStickyBar: noop, CheckoutValidationSummaryBanner: noop },
+      './checkout/useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+      '@/lib/checkout-validation': checkoutValidation,
       '@/components/invoice/InvoiceOrder': { InvoiceAddressFields: noop, InvoiceOrder: noop },
       '@/components/invoice/InvoiceReceipt': { InvoiceAlreadyPaid: noop, InvoiceReceipt: noop },
       '@/components/invoice/OrderPay.module.css': { default: {} },
@@ -1290,4 +1295,145 @@ test('Chromium runs the actual receipt parent and opaque CSP child, including po
     assert.equal(await page.evaluate(()=>(window as any).tracks[0][1]),'AddToCart')
     assert.deepEqual(errors,[])
   } finally { await browser.close() }
+})
+
+test('Item 427 Wave 2: Meta Pixel aligns ViewContent, AddToCart, InitiateCheckout, AddToWishlist, and Purchase to variant IDs over SKU/product ID while handling custom views, unsafe refs, and empty receipts', () => {
+  setTrackingAdaptersForTests([createMetaPixelAdapter()])
+
+  // Distinct variant ID, SKU, and product ID across all standard catalog events
+  trackViewItem({
+    productId: 'prod_ring_427',
+    variantId: 'variant_01RING_427_G',
+    sku: 'SKU-RING-427-GOLD',
+    handle: 'vvs-cuban-ring',
+    title: 'VVS Cuban Ring',
+    isCustomQuote: false,
+    priceCents: 24900,
+    currency: 'USD',
+  })
+
+  trackAddToWishlist({
+    productId: 'prod_ring_427',
+    variantId: 'variant_01RING_427_W',
+    sku: 'SKU-RING-427-WHITE',
+    handle: 'vvs-cuban-ring',
+    title: 'VVS Cuban Ring',
+    priceCents: 25900,
+    currency: 'USD',
+  })
+
+  // Wishlist without variant falls back cleanly to productId
+  trackAddToWishlist({
+    productId: 'prod_no_var_427',
+    sku: 'SKU-SHOULD-NOT-WIN-OVER-PROD',
+    priceCents: 18000,
+    currency: 'USD',
+  })
+
+  trackAddToCart({
+    productId: 'prod_ring_427',
+    variantId: 'variant_01RING_427_G',
+    sku: 'SKU-RING-427-GOLD',
+    quantity: 2,
+    unitPriceCents: 24900,
+    currency: 'USD',
+  })
+
+  // Multi-line checkout: variant IDs win over SKUs, quantities do not repeat IDs, num_items sums quantities
+  trackBeginCheckout({
+    cartId: 'cart_427_multi',
+    totalCents: 74700,
+    currency: 'USD',
+    items: [
+      { item_id: 'variant_01RING_427_G', sku: 'SKU-RING-427-GOLD', quantity: 2, price_cents: 24900 },
+      { item_id: 'variant_01CHAIN_427_20', sku: 'SKU-CHAIN-427-20IN', quantity: 1, price_cents: 24900 },
+    ],
+  })
+
+  // Custom quote view retains product ID (no variant ID, no SKU)
+  trackViewItem({
+    productId: 'prod_custom_427',
+    handle: 'custom-name-pendant',
+    title: 'Custom Name Pendant',
+    isCustomQuote: true,
+    priceCents: 120000,
+    depositCents: 10000,
+    currency: 'USD',
+  })
+
+  // Unsafe item_id falls back to safe SKU; when both unsafe, falls back to safe metadata.product_id; when all unsafe, yields []
+  const adapter = createMetaPixelAdapter()
+  adapter.track({
+    event_id: 'web_427_unsafe_item_safe_sku',
+    event_name: 'add_to_cart',
+    event_time: new Date().toISOString(),
+    source: 'web',
+    items: [{ item_id: 'tok_secret_variant', sku: 'SKU-SAFE-FALLBACK', quantity: 1 }],
+    attribution: {},
+    metadata: { product_id: 'prod_fallback_427' },
+    properties: {},
+    currency: 'USD',
+    value_cents: 9900,
+  })
+  adapter.track({
+    event_id: 'web_427_both_unsafe_prod_fallback',
+    event_name: 'add_to_cart',
+    event_time: new Date().toISOString(),
+    source: 'web',
+    items: [{ item_id: 'tok_secret_variant', sku: 'secret_sku_123', quantity: 1 }],
+    attribution: {},
+    metadata: { product_id: 'prod_fallback_427' },
+    properties: {},
+    currency: 'USD',
+    value_cents: 9900,
+  })
+  adapter.track({
+    event_id: 'web_427_all_unsafe',
+    event_name: 'add_to_cart',
+    event_time: new Date().toISOString(),
+    source: 'web',
+    items: [{ item_id: 'a'.repeat(43), sku: '13105550192', quantity: 1 }],
+    attribution: {},
+    metadata: { product_id: 'tok_unsafe_prod' },
+    properties: {},
+    currency: 'USD',
+    value_cents: 9900,
+  })
+
+  // Contact and Lead do NOT synthesize catalog variant matches
+  trackContact({ channel: 'whatsapp', placement: 'pdp_custom_quote', productId: 'prod_custom_427', productHandle: 'custom-name-pendant' })
+  trackLead({ leadType: 'custom_inquiry', channel: 'email', placement: 'custom_form', productId: 'prod_custom_427' })
+
+  const trackCalls = win.fbq!.queue.filter((entry) => entry[0] === 'track')
+  assert.deepEqual(
+    trackCalls.map((entry) => [entry[1], entry[2]]),
+    [
+      ['ViewContent', { content_ids: ['variant_01RING_427_G'], content_type: 'product', currency: 'USD', value: 249, content_name: 'VVS Cuban Ring' }],
+      ['AddToWishlist', { content_ids: ['variant_01RING_427_W'], content_type: 'product', currency: 'USD', value: 259 }],
+      ['AddToWishlist', { content_ids: ['prod_no_var_427'], content_type: 'product', currency: 'USD', value: 180 }],
+      ['AddToCart', { content_ids: ['variant_01RING_427_G'], content_type: 'product', currency: 'USD', value: 498 }],
+      ['InitiateCheckout', { content_ids: ['variant_01RING_427_G', 'variant_01CHAIN_427_20'], content_type: 'product', currency: 'USD', value: 747, num_items: 3 }],
+      ['ViewContent', { content_ids: ['prod_custom_427'], content_type: 'product', currency: 'USD', value: 1200, content_name: 'Custom Name Pendant' }],
+      ['AddToCart', { content_ids: ['SKU-SAFE-FALLBACK'], content_type: 'product', currency: 'USD', value: 99 }],
+      ['AddToCart', { content_ids: ['prod_fallback_427'], content_type: 'product', currency: 'USD', value: 99 }],
+      ['AddToCart', { content_ids: [], content_type: 'product', currency: 'USD', value: 99 }],
+      ['Contact', { content_category: 'whatsapp', channel: 'whatsapp', placement: 'pdp_custom_quote', content_name: 'pdp_custom_quote', content_ids: ['prod_custom_427'], product_id: 'prod_custom_427' }],
+      ['Lead', { content_category: 'custom_inquiry', channel: 'email', placement: 'custom_form', content_name: 'custom_form', content_ids: ['prod_custom_427'], product_id: 'prod_custom_427' }],
+    ]
+  )
+
+  // Confirmed Purchase receipts: standard variant IDs, custom receipt SKU/order ID verbatim, and empty receipt IDs
+  location.pathname = '/checkout/success'
+  trackConfirmedPurchases([
+    { event_id: 'std_pay_427_var', value_cents: 49800, currency: 'USD', content_ids: ['variant_01RING_427_G', 'variant_01CHAIN_427_20', 'tok_drop_me'] },
+    { event_id: 'cst_pay_427_custom', value_cents: 10000, currency: 'USD', content_ids: ['CUSTOM-JEWELRY-GENERIC'] },
+    { event_id: 'std_pay_427_empty', value_cents: 74700, currency: 'USD', content_ids: [] },
+  ])
+  finishPublicSdk()
+  const purchaseCalls = win.fbq!.queue.filter((entry) => entry[0] === 'track' && entry[1] === 'Purchase')
+  assert.deepEqual(purchaseCalls, [
+    ['track', 'Purchase', { currency: 'USD', value: 498, content_ids: ['variant_01RING_427_G', 'variant_01CHAIN_427_20'], content_type: 'product' }, { eventID: 'std_pay_427_var' }],
+    ['track', 'Purchase', { currency: 'USD', value: 100, content_ids: ['CUSTOM-JEWELRY-GENERIC'], content_type: 'product' }, { eventID: 'cst_pay_427_custom' }],
+    ['track', 'Purchase', { currency: 'USD', value: 747, content_ids: [], content_type: 'product' }, { eventID: 'std_pay_427_empty' }],
+  ])
 })

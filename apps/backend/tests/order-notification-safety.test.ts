@@ -10,12 +10,16 @@ import PayPal from '../src/modules/paypal/service'
 import { OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { enqueueInvoiceHolds } from '../src/lib/invoice-hold-email'
+import { enqueueKlarnaNotices } from '../src/lib/klarna-notifications'
 import { billProjection } from '../src/lib/payment-bills-sql'
 import { recoverInstallmentInvoices } from '../src/lib/invoice-installment-recovery'
 import { listEmailLog } from '../src/lib/email-management'
 import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
-import { drainPaidNotifications, enqueuePaidOrder, reconcilePaidNotifications } from '../src/lib/paid-notifications'
+import { drainPaidNotifications, enqueuePaidOrder, paidPayload, reconcilePaidNotifications } from '../src/lib/paid-notifications'
+import { recordCartSource, storefrontSource } from '../src/lib/storefront-order-source'
+import { checkoutProducts, verifiedPaidEvent } from '../src/lib/website-order-alert'
+import { websiteOrderReplay } from '../src/scripts/replay-website-order-alert'
 import { notificationTargets, saveInternalNotification } from '../src/lib/payment-notification-outbox'
 import { drainInvoiceEmails, enqueueInvoiceEmail } from '../src/lib/invoice-email'
 import { dispatchOrderEvents } from '../src/modules/customization/order-delivery'
@@ -71,6 +75,8 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
     DELETE FROM payment; DELETE FROM capture;
     UPDATE payment_collection SET captured_amount=0,authorized_amount=0,status='not_paid' WHERE id='invoice'`)
   await pg.query("UPDATE payment_session SET id=$1,provider_id=$2,data=$3 WHERE id='ip'",[id,provider,data])
+  await pg.query("UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE key='invoice:17'",
+    [{payment_version:1,payment_provider:provider}])
   await freezePaymentContact(pg,{session_id:id,collection_id:'invoice',target_type:'invoice',target_id:'bill',
     provider_id:provider,payment_version:'1',customer_id:'cus_b',owner_email:'payer@example.test',
     amount:150,currency_code:'usd',email:'buyer@example.test',shipping_address:address,billing_address:billing})
@@ -110,10 +116,10 @@ test('early Klarna return holds the staff bill without a receipt, payment, or no
   assert.equal((await bill()).status,'failed')
 })
 
-for (const numbered of [false,true]) test('verified installment hold → full capture sends two distinct internal emails and just one paid event ('+
-  (numbered?'invoice number':'legacy session')+')',async t=>{
+async function klarnaFixture(t:TestContext, numbered:boolean) {
   const provider='pp_oceanpayment-klarna_oceanpayment'
-  const {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}=await heldInvoice(t,provider,numbered)
+  const fixture=await heldInvoice(t,provider,numbered)
+  const {trade,reference}=fixture
   const ocean=new OceanKlarnaProvider({},{database_url:process.env.DATABASE_URL!,session_secret:'test-secret',
     account:'unused',terminal:'unused',secure_code:'unused',environment:'production',storefront_url:'',backend_url:''})
   const notice=(status:string,extra:Row={})=>{
@@ -123,22 +129,45 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
     fields.signValue=sha256(RESPONSE_FIELDS.map(k=>fields[k]??'').join('')+'test-key')
     return ocean.getWebhookActionAndData({data:fields,headers:{},rawData:''})
   }
+  return {...fixture,ocean,notice,provider}
+}
+
+test('enqueueKlarnaNotices excludes canceled and completed invoices with Medusa order_status_enum',async t=>{
+  const {pg,notice,tasks}=await klarnaFixture(t,true)
+  // Keep the approval for the scheduled scan instead of queuing it from the webhook.
+  process.env.PAID_NOTIFICATIONS_ENABLED='false'
+  await notice('-1')
+  process.env.PAID_NOTIFICATIONS_ENABLED='true'
+  await pg.exec(`CREATE TYPE order_status_enum AS ENUM ('pending','completed','draft','archived','canceled','requires_action');
+    ALTER TABLE "order" ALTER COLUMN status DROP DEFAULT,
+      ALTER COLUMN status TYPE order_status_enum USING status::order_status_enum`)
+  for (const status of ['canceled','completed','pending']) {
+    await pg.query(`UPDATE "order" SET status=$1 WHERE id='bill'`,[status])
+    await enqueueKlarnaNotices(pg)
+    assert.deepEqual((await tasks()).map(p=>p.channel),status==='pending'?['klarna_approved_email']:[],status)
+  }
+})
+
+for (const numbered of [false,true]) for (const approved of [false,true]) test('verified Klarna '+(approved?'approval':'hold')+
+  ' then capture sends one success email and one paid event ('+(numbered?'invoice number':'legacy session')+')',async t=>{
+  const {pg,scope,sent,requests,tasks,data,id,trade,collection,ocean,notice,provider}=await klarnaFixture(t,numbered)
+  const pending=()=>notice('-1',approved?{}:{payment_details:'Pending review'})
   await enqueueInvoiceHolds(pg)
   assert.deepEqual(await tasks(),[])
   await assert.rejects(notice('1',{payment_id:'wrong'}),/mismatch/)
   await assert.rejects(notice('1',{response_type:'0'}),/mismatch/)
   await assert.rejects(notice('1',{order_amount:'1.00'}),/does not match/)
-  assert.equal((await notice('-1')).action,'not_supported')
+  assert.equal((await pending()).action,'not_supported')
   assert.equal((await ocean.getPaymentStatus({data})).status,'pending')
-  assert.deepEqual((await tasks()).map(p=>p.channel),['on_hold_email'])
-  await notice('-1')
+  assert.deepEqual((await tasks()).map(p=>p.channel),[approved?'klarna_approved_email':'on_hold_email'])
+  await pending()
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com','Order On Hold#17']])
+  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com',approved?'Order Pay Success#17':'Order On Hold#17']])
   assert.doesNotMatch(sent[0].html,/payment received|<Main>/i)
   assert.match(sent[0].html,/Klarna/)
   assert.equal(requests.length,0)
   assert.equal((await pg.query('SELECT * FROM d4u_payment_gateway_evidence')).rows.length,0)
-  assert.equal((await listEmailLog({})).emails[0].type,'Payment on hold - internal')
+  assert.equal((await listEmailLog({})).emails[0].type,approved?'Klarna approved - internal':'Payment on hold - internal')
   for (let i=0;i<2;i++) assert.equal((await notice('1')).action,'captured')
   await notice('-1')
   assert.equal((await ocean.getPaymentStatus({data})).status,'captured')
@@ -159,13 +188,21 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   await enqueuePaidOrder(scope,'bill')
   await reconcilePaidNotifications(scope)
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
-  assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
-  assert.match(sent[1].html, /Shipping Address:<\/th>\s*<td[^>]*>Buyer<br>&lt;Main&gt;<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
-  assert.match(sent[1].html, /Billing Address:<\/th>\s*<td[^>]*>Buyer<br>Billing street<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
-  assert.match(sent[1].html, /Shipping Phone:<\/th>\s*<td[^>]*>5550101<\/td>/)
-  assert.match(sent[1].html, /Billing Phone:<\/th>\s*<td[^>]*>5550102<\/td>/)
-  assert.notEqual(sent[0].messageId,sent[1].messageId)
+  if (approved) {
+    await notice('0')
+    await reconcilePaidNotifications(scope)
+    assert.deepEqual(sent.map(m=>m.subject),['Order Pay Success#17'])
+    assert.match(sent[0].html,/Capture is pending/)
+    assert.equal((await tasks()).find(m=>m.channel==='email')?.state,'suppressed')
+  } else {
+    assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
+    assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
+    assert.match(sent[1].html, /Shipping Address:<\/th>\s*<td[^>]*>Buyer<br>&lt;Main&gt;<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+    assert.match(sent[1].html, /Billing Address:<\/th>\s*<td[^>]*>Buyer<br>Billing street<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+    assert.match(sent[1].html, /Shipping Phone:<\/th>\s*<td[^>]*>5550101<\/td>/)
+    assert.match(sent[1].html, /Billing Phone:<\/th>\s*<td[^>]*>5550102<\/td>/)
+    assert.notEqual(sent[0].messageId,sent[1].messageId)
+  }
   assert.equal(requests.length,1)
   assert.equal(requests[0].routing_key,'order_paid_test')
   const body=JSON.parse(requests[0].payload)
@@ -174,10 +211,191 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   assert.equal(body.shipping.phone,'5550102')
   assert.equal(body.source_type,'CRM')
   assert.equal(body.order_kind,'invoice')
+  assert.equal(body.website_order,undefined)
   assert.equal(body.ocean_transaction_id,trade)
   assert.equal(body.crm_payment_evidence.row.date_paid_gmt,'2026-12-20T06:00:17+00:00')
   assert.equal(body.crm_payment_evidence.row.order_id,'17')
-  assert.deepEqual((await tasks()).map(p=>p.state),['sent','sent','sent'])
+  assert.deepEqual((await tasks()).map(p=>p.state),[approved?'suppressed':'sent','sent','sent'])
+})
+
+for (const outcome of ['declined','canceled','early decline','decline before mail','pre-upgrade approval']) test('Klarna '+outcome+' only alerts once after approval',async t=>{
+  const {pg,scope,sent,requests,tasks,id,notice}=await klarnaFixture(t,true)
+  await pg.exec('ALTER TABLE "order" ADD COLUMN billing_address_id text')
+  const bill=async()=> (await pg.query<Row>(billProjection(true,false,false,false)+
+    " SELECT status,captured::int,paid_at FROM bills WHERE number='17'",['test','',[]])).rows[0]
+  if (outcome!=='early decline') {
+    await notice('-1',{payment_details:'80000'})
+    await notice('-1',{payment_details:'Pending'})
+    assert.deepEqual(await bill(),{status:'approved',captured:0,paid_at:null})
+    if (outcome!=='decline before mail') await reconcilePaidNotifications(scope)
+    if (outcome==='pre-upgrade approval') await pg.query("DELETE FROM d4u_content_record WHERE key=$1",['klarna-approval:'+id])
+  }
+  if (outcome==='canceled') await pg.query("UPDATE payment_session SET status='canceled' WHERE id=$1",[id])
+  else {
+    await notice('0')
+    await notice('0')
+    await notice('-1')
+  }
+  await reconcilePaidNotifications(scope)
+  await reconcilePaidNotifications(scope)
+  assert.deepEqual(await bill(),{status:'failed',captured:0,paid_at:null})
+  assert.equal(requests.length,0)
+  assert.equal((await pg.query('SELECT 1 FROM d4u_payment_gateway_evidence')).rows.length,0)
+  if (outcome==='early decline') {
+    assert.deepEqual(await tasks(),[])
+    assert.deepEqual(sent,[])
+  } else {
+    assert.deepEqual(sent.map(m=>m.subject),outcome==='decline before mail'?['Order Pay Failed#17']:
+      ['Order Pay Success#17','Order Pay Failed#17'])
+    assert.equal((await tasks()).filter(m=>m.channel==='klarna_failed_email').length,1)
+    assert.ok(sent.every(m=>m.to==='zsc@365d4u.com'))
+    assert.match(sent.at(-1)!.html,/after approval/)
+    assert.equal((await listEmailLog({})).emails.some((m:Row)=>m.type==='Klarna failed - internal'),true)
+  }
+})
+
+test('a cart approval that fails before an order exists sends one internal alert with the checkout reference',async t=>{
+  const {pg,data,id,scope,sent,requests,tasks,notice}=await klarnaFixture(t,false)
+  const binding={...data.binding,attempt_ref:'chk_cart'}
+  await pg.exec(`ALTER TABLE d4u_storefront_checkout_attempt ADD COLUMN id text, ADD COLUMN state text,
+    ADD COLUMN action_ciphertext text, ADD COLUMN failure_code text, ADD COLUMN recovery_status text,
+    ADD COLUMN deleted_at timestamptz;
+    CREATE TEMP TABLE d4u_catalog_sale_hold(attempt_id text,status text,updated_at timestamptz,deleted_at timestamptz);
+    INSERT INTO d4u_storefront_checkout_attempt(id,cart_id,payment_collection_id,payment_session_id,
+      attempt_ref,state,recovery_status) VALUES ('test','cart','invoice','payses_test','chk_cart','verifying','pending');
+    UPDATE d4u_payment_contact SET target_type='cart',target_id='cart' WHERE session_id='payses_test'`)
+  await pg.query('UPDATE payment_session SET data=$1 WHERE id=$2',
+    [{mode:'installment',binding,seal:seal(binding,'test-secret')},id])
+  await notice('-1')
+  assert.deepEqual(await tasks(),[])
+  await notice('0',{payment_details:'Declined'})
+  await reconcilePaidNotifications(scope)
+  await reconcilePaidNotifications(scope)
+  assert.deepEqual(sent.map(m=>m.subject),['Checkout Pay Failed#'+id])
+  assert.equal(requests.length,0)
+})
+
+test('storefront traffic uses Woo categories without accepting arbitrary labels',()=>{
+  assert.equal(storefrontSource({}),'typein')
+  assert.equal(storefrontSource({first_touch:{referrer:'https://www.365d4u.com/shop'}}),'typein')
+  assert.equal(storefrontSource({last_touch:{referrer:'invalid'}}),'typein')
+  assert.equal(storefrontSource({first_touch:{referrer:'https://www.google.co.uk/'}}),'organic')
+  assert.equal(storefrontSource({last_touch:{referrer:'https://www.google.com.evil.example/'}}),'referral')
+  assert.equal(storefrontSource({last_touch:{referrer:'https://social.example/'}}),'referral')
+  assert.equal(storefrontSource({last_touch:{gclid:'click',referrer:'https://www.google.com/'}}),'utm')
+  assert.equal(storefrontSource({first_touch:{utm_source:'CRM'}}),'utm')
+  assert.equal(storefrontSource({first_touch:{utm_id:'campaign'}}),'utm')
+  assert.equal(storefrontSource({first_touch:{utm_id:'campaign'},last_touch:{landing_page:'/cart'}}),'utm')
+  assert.equal(storefrontSource({first_touch:{utm_source:'initial'},last_touch:{referrer:'https://other.example/'}}),'referral')
+})
+
+test('organic cart attribution survives Apple Pay and reaches the standard order queue once',async t=>{
+  const {pg,scope,requests}=await heldInvoice(t,'pp_oceanpayment-klarna_oceanpayment')
+  await pg.exec(`CREATE TEMP TABLE cart(id text PRIMARY KEY,metadata jsonb,updated_at timestamptz,completed_at timestamptz,deleted_at timestamptz);
+    CREATE TEMP TABLE d4u_attribution_record(entity_type text,entity_id text,first_touch_json jsonb,last_touch_json jsonb);
+    INSERT INTO cart(id,metadata) VALUES ('shop','{"checkout_note":"gift"}'), ('direct',null),
+      ('campaign','{"d4u_attribution_v1":{"last_touch":{"utm_campaign":"sale"}}}');
+    INSERT INTO cart(id,completed_at) VALUES ('closed',now());
+    INSERT INTO d4u_attribution_record VALUES ('cart','shop','{"landing_page":"/"}','{"referrer":"https://www.google.com/"}'),
+      ('customer','shop',null,'{"utm_source":"elsewhere"}')`)
+  for (const id of ['shop','direct','campaign','closed']) await recordCartSource(pg,id,'session-'+id)
+  const carts=async()=> (await pg.query<Row>('SELECT id,metadata,updated_at::text FROM cart ORDER BY id')).rows
+  const initial=await carts()
+  assert.deepEqual(initial.map(r=>r.metadata?._wc_order_attribution_source_type),['utm',undefined,'typein','organic'])
+  await recordCartSource(pg,'shop','session-shop')
+  assert.deepEqual(await carts(),initial)
+  await freezePaymentContact(pg,{session_id:'session-shop',collection_id:'pc',target_type:'cart',target_id:'shop',
+    provider_id:'pp_oceanpayment-applepay_oceanpayment',payment_version:initial[3].updated_at,amount:399,currency_code:'usd',
+    email:'buyer@example.test',shipping_address:{},billing_address:{}})
+  await pg.exec(`UPDATE d4u_attribution_record SET last_touch_json='{"utm_source":"later"}' WHERE entity_type='cart'`)
+  await recordCartSource(pg,'shop','session-shop')
+  assert.deepEqual(await carts(),initial)
+  const metadata=initial[3].metadata
+  assert.deepEqual(metadata,{checkout_note:'gift',_wc_order_attribution_source_type:'organic'})
+  // Medusa complete-cart copies cart.metadata into the new order.
+  const payload=paidPayload({display_id:10001,total:399,metadata,created_at:'2026-12-21T17:23:46Z'},
+    {provider_id:'pp_oceanpayment-applepay_oceanpayment',data:{ocean_payment_id:'sample'},captured_at:'2026-12-21T17:23:46Z'})!
+  for (let i=0;i<2;i++) {
+    await saveInternalNotification(pg,notificationTargets(),'ordinary',{channel:'queue',order_no:payload.order_no,payload})
+    await drainPaidNotifications(scope)
+  }
+  assert.equal(requests.length,1)
+  const body=JSON.parse(requests[0].payload)
+  assert.equal(body.source_type,'organic')
+  assert.equal(body.order_kind,'standard')
+  assert.equal(body.method,'oceanapplepay')
+  assert.doesNotMatch(requests[0].payload,/google|referrer/)
+})
+
+test('website bell requires a verified cart, eligible product and settled ledger',()=>{
+  const image='https://img.3654u.top/c365/2026/chain.jpg'
+  const product={product_id:'prod',title:'Chain',quantity:1,thumbnail:image}
+  const order={items:[product,{...product,metadata:{payment_stage:'j2'}},
+    {...product,title:'Deposit',metadata:{'pa_payment-type':'deposit'},thumbnail:'https://example.com/private'},
+    {title:'Fee',quantity:1},{...product,quantity:0}]}
+  const website_order=checkoutProducts(order,'cart')
+  assert.deepEqual(website_order,{checkout:'cart',products:['Chain','Deposit'],thumbnails:[image,null]})
+  for(const target of [undefined,'invoice','payment_card']) assert.equal(checkoutProducts(order,target),undefined)
+  for(const metadata of [{is_invoice:true},{is_crm_order:1},{is_respond_order:1},{_payment_stage:'balance'},
+    {_payment_link_token:'x'},{_cus365d_fee_id:2},{woo_mobile_staff_id:'x'},{woo_compat:true},{invoice_created_by:'x'},
+    ...['admin','rest-api','mobile_app','CRM','Respond','payment_link'].map(v=>({_wc_order_attribution_source_type:v}))])
+    assert.equal(checkoutProducts({...order,metadata},'cart'),undefined)
+  assert.equal(checkoutProducts({items:[{...product,metadata:{payment_stage:'j3'}}]},'cart'),undefined)
+  const payload={website_order,order_no:'1',amount:399,crm_payment_evidence:{row:{currency:'USD'}}}
+  const row={order_kind:'standard',order_status:'active',priced:true,payment_status:'settled',refund_status:'none',
+    display_id:'1',currency_code:'usd',total:39900,minor_digits:2,reasons:[]}
+  assert.deepEqual(verifiedPaidEvent(payload,row).website_order,website_order)
+  for(const change of [{order_kind:'invoice'},{order_status:'cancelled'},{payment_status:'partial'},
+    {refund_status:'partial'},{busy_id:'refund'},{reasons:['NATIVE_LEDGER']},{total:40000},{currency_code:'eur'}]){
+    const event=verifiedPaidEvent(payload,{...row,...change})
+    assert.equal(event.website_order,undefined)
+    assert.equal(event.amount,399)
+  }
+})
+
+test('only one normal queue message, then a separate CRM-only envelope for a confirmed old checkout',async t=>{
+  const {pg,scope,requests,sent}=await heldInvoice(t,'pp_oceanpayment-klarna_oceanpayment')
+  const provider_id='pp_oceanpayment-applepay_oceanpayment'
+  const address={first_name:'Example',address_1:'Example street',city:'Seattle',country_code:'us',phone:'123'}
+  await pg.exec(`INSERT INTO order_cart VALUES ('ordinary','cart');
+    INSERT INTO payment(id,payment_collection_id,payment_session_id,provider_id,captured_at,data)
+      VALUES ('p','pc','ps','pp_oceanpayment-applepay_oceanpayment',now(),'{"ocean_payment_id":"sample"}');
+    INSERT INTO capture VALUES ('cap','p',399);
+    UPDATE payment_session SET provider_id='pp_oceanpayment-applepay_oceanpayment', amount=399 WHERE id='ps';
+    UPDATE "order" SET customer_id=null WHERE id='ordinary'`)
+  await freezePaymentContact(pg,{session_id:'ps',collection_id:'pc',target_type:'cart',target_id:'cart',
+    provider_id,payment_version:'v1',amount:399,currency_code:'usd',owner_email:'payer@example.test',
+    email:'payer@example.test',shipping_address:address,billing_address:address})
+  const payment={id:'p',provider_id,payment_session_id:'ps',amount:399,captured_at:'2026-12-21T17:23:46Z',
+    data:{ocean_payment_id:'sample'}}
+  const order={id:'ordinary',display_id:10001,email:'payer@example.test',customer_id:null,total:399,metadata:{},
+    currency_code:'usd',created_at:'2026-12-21T17:23:00Z',status:'pending',
+    items:[{title:'Chain',product_id:'prod',quantity:1}],payment_collections:[{id:'pc',captured_amount:399,payments:[payment]}]}
+  const context={resolve:(name:string)=>name==='query'?{graph:async()=>({data:[structuredClone(order)]})}:scope.resolve(name)}
+  await enqueuePaidOrder(context,order.id)
+  await assert.rejects(websiteOrderReplay(pg,context,'10001'),/Confirmed original/)
+  await drainPaidNotifications(context)
+  await enqueuePaidOrder(context,order.id)
+  await drainPaidNotifications(context)
+  assert.equal(requests.length,1)
+  const normal=JSON.parse(requests[0].payload)
+  assert.equal(normal.source_type,'unknown')
+  assert.deepEqual(normal.website_order,{checkout:'cart',products:['Chain']})
+  // The original order_paid envelope for a pre-upgrade order had no products.
+  await pg.exec(`UPDATE d4u_content_record SET payload=payload #- '{payload,website_order}' WHERE payload->>'channel'='queue'`)
+  const count=sent.length
+  const replay=await websiteOrderReplay(pg,context,'10001')
+  assert.deepEqual(replay,await websiteOrderReplay(pg,context,'10001'))
+  assert.notEqual(replay.message_id,requests[0].properties.message_id)
+  assert.deepEqual(Object.keys(replay.payload).sort(),['method','order_no','website_order_only'])
+  assert.equal(replay.payload.method,'website-order-alert-only-v1')
+  assert.equal(replay.payload.order_no,'10001')
+  assert.deepEqual(replay.payload.website_order_only.website_order,normal.website_order)
+  assert.doesNotMatch(JSON.stringify(replay.payload),/Example street/)
+  await pg.exec(`UPDATE "order" SET status='canceled' WHERE id='ordinary'`)
+  await assert.rejects(websiteOrderReplay(pg,context,'10001'),/eligible/)
+  assert.equal(requests.length,1)
+  assert.equal(sent.length,count)
 })
 
 test('queued payments use the verified order kind independently of attribution',async t=>{

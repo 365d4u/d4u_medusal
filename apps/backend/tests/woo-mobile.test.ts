@@ -330,6 +330,14 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     await request(me,401,paired)
   })
 
+  await t.test('iOS Collect Payment can resolve the store country from general settings', async () => {
+    const rows = await get(wc+'/settings/general/', mobile)
+    const countries = rows.filter((row:{id:string}) => row.id === 'woocommerce_default_country')
+    assert.equal(countries.length, 1)
+    assert.equal(countries[0].type, 'select')
+    assert.equal(countries[0].value, 'US')
+  })
+
   await t.test('Staff only see their invoices, including totals, notes, search and Android timestamps',async () => {
     const list=await request(orders+'?search=Ring&status=pending,on-hold',200,mobile)
     assert.equal(list.headers.get('x-wp-total'),'1')

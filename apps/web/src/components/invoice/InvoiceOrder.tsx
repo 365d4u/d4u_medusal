@@ -57,14 +57,26 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   )
 }
 
-export function InvoiceAddressFields({ kind, address, errors, email, emailError, onEmail, onChange }: {
+export function InvoiceAddressFields({
+  kind,
+  address,
+  errors,
+  email,
+  emailError,
+  onEmail,
+  onEmailBlur,
+  onChange,
+  onBlur,
+}: {
   kind: 'shipping' | 'billing'
   address: InvoiceAddressFormState
   errors: InvoiceAddressErrors
   email?: string
   emailError?: string | null
   onEmail?: (value: string) => void
+  onEmailBlur?: (value: string) => void
   onChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
 }) {
   return (
     <PaymentAddressFields
@@ -75,7 +87,9 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
       email={email}
       emailError={emailError}
       onEmail={onEmail}
+      onEmailBlur={onEmailBlur}
       onChange={onChange}
+      onBlur={onBlur}
       postalRequiredMode="us_ca"
       emailMaxLength={254}
     />

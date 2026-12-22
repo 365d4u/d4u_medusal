@@ -39,6 +39,7 @@ export function mobileSiteIndex(now = new Date()) {
 
 // The fixed-amount invoice workflow in invoices.ts bills in USD and takes no separate tax or shipping charges.
 export const mobileGeneralSettings = [
+  { id: 'woocommerce_default_country', label: 'Country / State', type: 'select', value: 'US' },
   { id: 'woocommerce_currency', label: 'Currency', type: 'select', value: 'USD' },
   { id: 'woocommerce_currency_pos', label: 'Currency position', type: 'select', value: 'left' },
   { id: 'woocommerce_price_thousand_sep', label: 'Thousands separator', type: 'text', value: ',' },

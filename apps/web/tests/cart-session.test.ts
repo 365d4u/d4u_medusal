@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { browser, component, find } from './cart-component.ts'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
-import ts from 'typescript'
-import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as api from '../src/lib/cart-api.ts'
 import * as store from '../src/lib/store-api.ts'
-import * as format from '../src/lib/format.ts'
 import * as installments from '../src/lib/installments.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import type { CartContextValue } from '../src/components/cart/CartProvider'
 
-const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '123' }
+const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '2125550194' }
 const bag = (id: string, selected = false) => projectStorefrontCart({
   id, email: 'buyer@example.test', currency_code: 'usd', total: 10, shipping_address: address,
   items: [{ id: 'line', variant_id: 'variant', title: 'Ring', quantity: 1, unit_price: 10, total: 10 }],
@@ -19,87 +16,6 @@ const bag = (id: string, selected = false) => projectStorefrontCart({
 })
 const member = bag('cart_member', true)
 const local = bag('cart_local', true)
-
-// Run the actual TSX callbacks with deterministic hooks. The node test runner
-// has no DOM. Preserve refs and dependency changes across explicit renders.
-function component(t: TestContext, name: string, modules: Record<string, unknown>) {
-  const source = readFileSync(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8')
-  const { outputText } = ts.transpileModule(source, { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'element',
-    jsxFragmentFactory: 'fragment',
-  } })
-  let index = 0
-  const slots: any[] = []
-  const effects: (() => void)[] = []
-  const memo = (create: () => unknown, deps: unknown[]) => {
-    const i = index++
-    if (!slots[i] || deps.some((value, j) => slots[i].deps[j] !== value)) {
-      slots[i] = { deps, value: create() }
-    }
-    return slots[i].value
-  }
-  const hooks = {
-    createContext: () => ({ Provider: 'Provider' }),
-    useState(initial: unknown) {
-      const i = index++
-      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
-      return [slots[i], (next: any) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
-    },
-    useRef: (current: unknown) => memo(() => ({ current }), []),
-    useMemo: memo,
-    useCallback: (fn: unknown, deps: unknown[]) => memo(() => fn, deps),
-    useEffect(run: () => void | (() => void), deps: unknown[]) {
-      const i = index
-      const old = slots[i]
-      memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
-    },
-  }
-  t.after(() => { for (const slot of slots) slot?.cleanup?.() })
-  const imports: Record<string, unknown> = {
-    '@/content/pages/contact-config': contactConfig,
-    '@/lib/installments': installments,
-    './CheckoutLayout': { checkoutUI: {} },
-    react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
-    '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
-  }
-  const exports: Record<string, Function> = {}
-  const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
-  new Function('require', 'exports', 'element', 'fragment', outputText)(
-    (key: string) => imports[key] ?? {}, exports, element, 'fragment'
-  )
-  return () => {
-    index = 0
-    const tree = exports[name.split('/').at(-1)!]({})
-    for (const run of effects.splice(0)) run()
-    return tree
-  }
-}
-
-function find(tree: any, matches: (node: any) => boolean): any {
-  if (!tree || typeof tree !== 'object') return
-  if (!Array.isArray(tree) && matches(tree)) return tree
-  for (const child of Array.isArray(tree) ? tree : tree.children ?? []) {
-    const result = find(child, matches)
-    if (result) return result
-  }
-}
-
-function browser(t: TestContext) {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  const stored = new Map<string, string>()
-  const tab = Object.assign(new EventTarget(), {
-    location: { pathname: '/checkout' },
-    localStorage: { setItem: (key: string, value: string) => stored.set(key, value) },
-  })
-  const activate = () => Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
-  const replay = (key: string, value: string) => tab.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: value }))
-  activate()
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'window', previous)
-    else Reflect.deleteProperty(globalThis, 'window')
-  })
-  return { activate, replay, stored }
-}
 
 function provider(t: TestContext, fetchCart: () => Promise<{ cart: api.StorefrontCartView | null }>, path = '/checkout') {
   const render = component(t, 'cart/CartProvider', {
@@ -296,6 +212,13 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   return { ctx, render, pay, save, calls }
 }
 
+test('simultaneous checkout submit events cannot start duplicate address or payment writes', async t => {
+  const { render, calls } = await checkout(t, {})
+  const submit = find(render(), n => n.props.id === 'checkout-form').props.onSubmit
+  await Promise.all([submit({ preventDefault() {} }), submit({ preventDefault() {} })])
+  assert.deepEqual(calls, ['address', 'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success'])
+})
+
 test('checkout keeps all eligible payment methods selectable at and above the old card limit', async t => {
   const methods = [
     'pp_paypal_paypal', 'pp_oceanpayment_oceanpayment', 'pp_oceanpayment-applepay_oceanpayment',
@@ -353,11 +276,12 @@ test('checkout mounts card OceanEmbeddedPanel inside the selected card drawer an
   assert.ok(find(cardOption, n => n.props.provider === card && !n.props.compact))
   assert.ok(find(cardOption, n => n.props.method === 'Credit Card' && n.props.sandbox === true))
 
-  // Clearing email enforces Item 388 gate: Ocean panel unmounts from cardOption while 9-brand strip remains.
+  // Clearing email keeps OceanEmbeddedPanel pre-mounted (Item 430) so entered card digits are never wiped,
+  // while the 9-brand strip stays visible and submit validation blocks all payment requests.
   find(tree, n => n.props.id === 'checkout-email').props.onChange({ target: { value: '' } })
   tree = render()
   cardOption = find(tree, n => n.props['data-testid'] === 'payment-option-' + card)
-  assert.equal(find(tree, n => n.props.method === 'Credit Card'), undefined)
+  assert.ok(find(cardOption, n => n.props.method === 'Credit Card' && n.props.sandbox === true))
   assert.ok(find(cardOption, n => n.props.provider === card && !n.props.compact))
 
   // Switching back to PayPal restores compact card badge in Card header.
@@ -371,7 +295,8 @@ for (const sync of [false, true]) {
   test('checkout confirms free shipping before enabling payment (save to account ' + sync + ')', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const { save, calls, ctx, pay } = await checkout(t, {}, false)
-    assert.equal(pay().props.disabled, true)
+    // Item 430: Pay CTA is never silently disabled for incomplete delivery; submitting blocks API calls.
+    assert.equal(pay().props.disabled, false)
     await save(false)
     assert.deepEqual(calls, [])
     t.mock.timers.tick(500)
@@ -409,7 +334,7 @@ test('a stale delivery quote cannot select shipping or enable payment for a new 
     },
   }, false)
   const edit = () => find(render(), n => n.props.kind === 'shipping').props
-  assert.ok(pay().props.disabled)
+  assert.equal(pay().props.disabled, false)
   t.mock.timers.tick(500)
   await tick()
   edit().onChange({ ...edit().value, city:'New York', phone:'' })
@@ -421,15 +346,15 @@ test('a stale delivery quote cannot select shipping or enable payment for a new 
   await tick()
   assert.deepEqual(requests, [address.city, 'New York', 'selected-New York'])
   assert.equal(ctx().cart?.shipping_address?.city, 'New York')
-  assert.ok(pay().props.disabled)
+  assert.equal(pay().props.disabled, false)
   await save(false)
   assert.deepEqual(calls, [])
 })
 
 test('required fields are checked in display order for shipping and separate billing', () => {
   for (const kind of ['shipping', 'billing'] as const) {
-    for (const country_code of ['US','CA']) {
-      const valid = { ...address, company:'', address_2:'', country_code }
+    for (const [country_code, province, postal_code] of [['US', 'NY', '10022'], ['CA', 'ON', 'M5V 3L9']] as const) {
+      const valid = { ...address, company:'', address_2:'', country_code, province, postal_code }
       for (const key of ['country_code','first_name','last_name','address_1','city','province','postal_code','phone']) {
         const invalid = { ...valid, [key]:'   ' }
         assert.equal(api.checkoutAddressError(kind, invalid, [])?.id,
@@ -437,6 +362,8 @@ test('required fields are checked in display order for shipping and separate bil
       }
       assert.equal(api.checkoutAddressError(kind, {...valid, country_code:'HK', province:'', postal_code:''}, []), undefined)
     }
+    assert.equal(api.checkoutAddressError(kind, { ...address, company: '', address_2: '', country_code: 'CA', province: 'ON', postal_code: '10022' }, [])?.id, kind + '-postal-code')
+    assert.equal(api.checkoutAddressError(kind, { ...address, company: '', address_2: '', phone: '123' }, [])?.id, kind + '-phone')
   }
   for (const value of [' ', 'a..b@example.test', 'buyer@example', 'test@-invalid.test']) assert.ok(api.checkoutEmailError(value))
   assert.equal(api.checkoutEmailError(' buyer@example.test '), null)

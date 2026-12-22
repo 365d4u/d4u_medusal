@@ -13,6 +13,10 @@ import type {
 } from '../../../../packages/contracts/src/combined-payment.ts'
 import { ContractValidationError } from '../../../../packages/contracts/src/errors.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
+import {
+  validateCheckoutAddress,
+  validateCheckoutEmail,
+} from './checkout-validation.ts'
 import { toSafeHttpUrl } from './format.ts'
 
 export {
@@ -514,6 +518,8 @@ export type PaymentCardReceiptItem =
 
 export interface PaymentCardReceipt {
   tracking_purchases?: import('./tracking/types.ts').PurchaseSignal[]
+  is_self_serve_deposit?: boolean
+  receipt_email?: string | null
   amount_cents: number
   currency_code: string
   payment_method: string
@@ -666,6 +672,35 @@ export function isPaymentCardReceiptResponse(
     'receipt' in receipt &&
     Boolean(receipt.receipt)
   )
+}
+
+/**
+ * Returns true only for single-item storefront self-serve custom deposit receipts
+ * explicitly flagged by the backend, never for staff-issued, multi-item, or
+ * shipping-fee-bill payment cards.
+ */
+export function isSelfServeDepositReceipt(
+  receipt: PaymentCardReceipt | null | undefined,
+  deselectedCount = 0
+): boolean {
+  if (!receipt || receipt.is_self_serve_deposit !== true) return false
+  if (deselectedCount > 0) return false
+  if (!Array.isArray(receipt.items) || receipt.items.length !== 1) return false
+  return !isShippingFeeBillItem(receipt.items[0])
+}
+
+/**
+ * Normalizes a customer-facing self-serve order number so it renders as a single
+ * `#204825` (never `##204825`, never `INV-204825`) or `—` when unavailable.
+ */
+export function formatSelfServeDisplayOrderNo(
+  raw: string | null | undefined
+): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed === '—') return '—'
+  const cleaned = trimmed.replace(/^#+/, '').replace(/^INV-/i, '')
+  if (/^[1-9]\d*$/.test(cleaned)) return `#${cleaned}`
+  return trimmed.startsWith('##') ? `#${trimmed.replace(/^#+/, '')}` : trimmed
 }
 
 export function formatPaymentMethodLabel(method?: string | null): string {
@@ -1387,26 +1422,6 @@ export const EMPTY_CARD_PAYMENT_ADDRESS: CardPaymentAddressFormState = {
   phone: '',
 }
 
-const CARD_OCEAN_ADDRESS_LIMITS: Record<
-  keyof CardPaymentAddressFormState,
-  number
-> = {
-  first_name: 50,
-  last_name: 50,
-  address_1: 500,
-  address_2: 250,
-  city: 500,
-  province: 100,
-  postal_code: 50,
-  country_code: 2,
-  phone: 50,
-}
-
-const CARD_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
-const CARD_US_ZIP_RE = /^\d{5}(?:-?\d{4})?$/
-const CARD_CA_POSTAL_RE = /^[a-z]\d[a-z][ -]?\d[a-z]\d$/i
-const CARD_GENERAL_POSTAL_RE = /^[\p{L}\p{N}][\p{L}\p{N} -]*$/u
-
 function hashDeterministicHex(canonical: string): string {
   // Four independent 32-bit FNV-1a/mix lanes (128-bit lowercase hex), synchronous, zero raw PII.
   let h1 = 0x811c9dc5
@@ -1453,158 +1468,23 @@ export function validateCardPaymentEmail(
   email: string,
   provider: CustomProvider
 ): string | null {
-  if (CARD_CONTROL_CHAR_RE.test(email)) {
-    return 'Enter a valid email address.'
-  }
-  const ocean = isOceanProvider(provider)
-  const clean = email.trim().toLowerCase()
-  if (!clean) {
-    return 'Enter the payer email address.'
-  }
-  const maxLen = ocean ? 50 : 254
-  if (codePointLength(clean) > maxLen) {
-    return ocean
-      ? 'Email address must be 50 characters or fewer for this payment method.'
-      : 'Email address must be 254 characters or fewer.'
-  }
-  const [local, domain, extra] = clean.split('@')
-  if (
-    !domain ||
-    extra !== undefined ||
-    !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) ||
-    local.startsWith('.') ||
-    local.endsWith('.') ||
-    local.includes('..') ||
-    !domain.includes('.') ||
-    domain
-      .split('.')
-      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
-  ) {
-    return 'Enter a valid email address.'
-  }
-  if (ocean && local.includes("'")) {
-    return 'Email address cannot include apostrophes for this payment method.'
-  }
-  return null
+  return validateCheckoutEmail(email, {
+    ocean: isOceanProvider(provider),
+    context: 'payer',
+  })
 }
 
 export function validateCardPaymentAddressFields(
   input: Partial<CardPaymentAddress>,
-  provider: CustomProvider
+  provider: CustomProvider,
+  kind: 'shipping' | 'billing' = 'shipping'
 ): CardPaymentAddressErrors {
   const ocean = isOceanProvider(provider)
-  const errors: CardPaymentAddressErrors = {}
-  const rawRecord = input as Record<string, unknown>
-  const limitFor = (key: keyof CardPaymentAddressFormState) =>
-    ocean ? CARD_OCEAN_ADDRESS_LIMITS[key] : 200
-
-  const allKeys: Array<keyof CardPaymentAddressFormState> = [
-    'country_code',
-    'first_name',
-    'last_name',
-    'address_1',
-    'address_2',
-    'city',
-    'province',
-    'postal_code',
-    'phone',
-  ]
-  for (const key of allKeys) {
-    const rawVal = rawRecord[key]
-    if (typeof rawVal === 'string' && CARD_CONTROL_CHAR_RE.test(rawVal)) {
-      errors[key] = 'Remove invalid characters.'
-    }
-  }
-
-  const clean = normalizeCardPaymentAddress(input)
-  const us = clean.country_code === 'us'
-  const ca = clean.country_code === 'ca'
-
-  if (!errors.country_code && !/^[a-z]{2}$/.test(clean.country_code)) {
-    errors.country_code = 'Select a valid country or region.'
-  }
-
-  if (!errors.first_name) {
-    if (!clean.first_name || (ocean && !cleanHostedText(clean.first_name))) {
-      errors.first_name = 'Enter a first name.'
-    } else if (codePointLength(clean.first_name) > limitFor('first_name')) {
-      errors.first_name = `First name must be ${limitFor('first_name')} characters or fewer.`
-    }
-  }
-
-  if (!errors.last_name) {
-    if (!clean.last_name || (ocean && !cleanHostedText(clean.last_name))) {
-      errors.last_name = 'Enter a last name.'
-    } else if (codePointLength(clean.last_name) > limitFor('last_name')) {
-      errors.last_name = `Last name must be ${limitFor('last_name')} characters or fewer.`
-    }
-  }
-
-  if (!errors.address_2 && clean.address_2) {
-    if (codePointLength(clean.address_2) > limitFor('address_2')) {
-      errors.address_2 = `Apartment or suite must be ${limitFor('address_2')} characters or fewer.`
-    }
-  }
-
-  if (!errors.address_1) {
-    const joinedStreet = [clean.address_1, clean.address_2]
-      .filter(Boolean)
-      .join(' ')
-    if (!clean.address_1 || (ocean && !cleanHostedText(clean.address_1))) {
-      errors.address_1 = 'Enter a street address.'
-    } else if (codePointLength(clean.address_1) > limitFor('address_1')) {
-      errors.address_1 = `Street address must be ${limitFor('address_1')} characters or fewer.`
-    } else if (ocean && codePointLength(joinedStreet) > 500) {
-      errors.address_1 =
-        'Combined street address lines must be 500 characters or fewer.'
-    }
-  }
-
-  if (!errors.city) {
-    if (!clean.city) {
-      errors.city = 'Enter a city.'
-    } else if (codePointLength(clean.city) > limitFor('city')) {
-      errors.city = `City must be ${limitFor('city')} characters or fewer.`
-    }
-  }
-
-  if (!errors.province) {
-    if ((us || ca) && !clean.province) {
-      errors.province = us ? 'Select a state.' : 'Select a province.'
-    } else if (
-      clean.province &&
-      codePointLength(clean.province) > limitFor('province')
-    ) {
-      errors.province = `State / Province must be ${limitFor('province')} characters or fewer.`
-    }
-  }
-
-  if (!errors.postal_code) {
-    if ((ocean || us || ca) && !clean.postal_code) {
-      errors.postal_code = us ? 'Enter a ZIP code.' : 'Enter a postal code.'
-    } else if (clean.postal_code) {
-      if (codePointLength(clean.postal_code) > limitFor('postal_code')) {
-        errors.postal_code = `ZIP / Postal code must be ${limitFor('postal_code')} characters or fewer.`
-      } else if (!CARD_GENERAL_POSTAL_RE.test(clean.postal_code)) {
-        errors.postal_code = 'Enter a valid postal code.'
-      } else if (us && !CARD_US_ZIP_RE.test(clean.postal_code)) {
-        errors.postal_code = 'Enter a valid 5-digit or 9-digit US ZIP code.'
-      } else if (ca && !CARD_CA_POSTAL_RE.test(clean.postal_code)) {
-        errors.postal_code =
-          'Enter a valid Canadian postal code (e.g. M5V 3L9).'
-      }
-    }
-  }
-
-  if (!errors.phone) {
-    if (!clean.phone || (ocean && !cleanHostedText(clean.phone))) {
-      errors.phone = 'Enter a phone number.'
-    } else if (codePointLength(clean.phone) > limitFor('phone')) {
-      errors.phone = `Phone number must be ${limitFor('phone')} characters or fewer.`
-    }
-  }
-
-  return errors
+  return validateCheckoutAddress(input, {
+    ocean,
+    postalRequiredMode: ocean ? 'always' : 'us_ca',
+    kind,
+  })
 }
 
 export interface CardPaymentContactValidationResult {
@@ -1631,11 +1511,16 @@ export function validateCardPaymentContact(
   let emailError = validateCardPaymentEmail(input.email, provider)
   const shippingErrors = validateCardPaymentAddressFields(
     input.shipping_address,
-    provider
+    provider,
+    'shipping'
   )
   const billingErrors: CardPaymentAddressErrors = input.same_address
     ? {}
-    : validateCardPaymentAddressFields(input.billing_address, provider)
+    : validateCardPaymentAddressFields(
+        input.billing_address,
+        provider,
+        'billing'
+      )
 
   const effectiveBillingCountry = (
     input.same_address

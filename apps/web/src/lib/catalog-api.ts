@@ -41,6 +41,8 @@ import {
 } from './storefront-api.ts'
 
 export const MAX_CATALOG_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
+export const MAX_CATALOG_FEED_UPSTREAM_BYTES = 50 * 1024 * 1024 // 50 MiB
+export const DEFAULT_CATALOG_FEED_TIMEOUT_MS = 30_000
 const CATALOG_CONTEXT_CACHE_TTL_MS = 60 * 1000
 const SAFE_SALES_CHANNEL_ID = /^sc_[A-Za-z0-9_-]{1,120}$/
 const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
@@ -496,6 +498,7 @@ async function fetchStoreJsonDetailed(
   options: StorefrontFetchOptions & {
     revalidate?: number
     noStore?: boolean
+    redirect?: RequestRedirect
     maxResponseBytes?: number
   } = {}
 ): Promise<DetailedStoreFetchResult> {
@@ -529,6 +532,7 @@ async function fetchStoreJsonDetailed(
       },
       signal: controller.signal,
     }
+    if (options.redirect) init.redirect = options.redirect
     if (options.noStore) {
       init.cache = 'no-store'
     } else if (typeof options.revalidate === 'number') {
@@ -3386,4 +3390,24 @@ export async function fetchSitemapCatalogEntries(
   }
 
   return { categoryPaths, productHandles }
+}
+
+export type CatalogFeedUpstreamResult = DetailedStoreFetchResult
+
+/**
+ * Fetches the canonical channel-scoped USD ready-to-ship catalog feed payload
+ * from Medusa `/store/catalog-feed` using server publishable-key credentials
+ * only (no browser cookies, no user channel overrides, and no upstream cache).
+ */
+export async function fetchStoreCatalogFeedDetailed(
+  options: StorefrontFetchOptions & { maxResponseBytes?: number } = {}
+): Promise<CatalogFeedUpstreamResult> {
+  return fetchStoreJsonDetailed('/store/catalog-feed', {
+    ...options,
+    noStore: true,
+    redirect: 'error',
+    maxResponseBytes:
+      options.maxResponseBytes ?? MAX_CATALOG_FEED_UPSTREAM_BYTES,
+    timeoutMs: options.timeoutMs ?? DEFAULT_CATALOG_FEED_TIMEOUT_MS,
+  })
 }

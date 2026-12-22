@@ -76,7 +76,7 @@ medusaIntegrationTestRunner({
       expect(overview.data).toMatchObject({mode:'dry_run',enabled_adapters:['ga4_mp'],counts:{pending:4},
         success_rate_24h:null,adapter_cards:[
           {key:'zernio',status:'dry_run',enabled:false},
-          {key:'ga4_mp',status:'dry_run',measurement_id:'G-TEST402',supported_events:['purchase'],missing_env:[]},
+          {key:'ga4_mp',status:'dry_run',measurement_id:'G-TEST402',supported_events:['purchase','sign_up','refund'],missing_env:[]},
           {key:'meta_capi',status:'delegated',delegated_to:'zernio'},
         ]})
       expect(JSON.stringify(overview.data)).not.toContain('ga-private-fixture')
@@ -123,6 +123,9 @@ medusaIntegrationTestRunner({
       await capturePaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
       await waitForEvent('purchase',invoice.id)
       await dispatcher(scope).dispatch()
+      await refundPaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
+      await waitForEvent('order_refunded',invoice.id)
+      await dispatcher(scope).dispatch()
       const {rows:skips} = await db.query(`SELECT l.event_id,l.status,l.response_summary_json,l.request_summary_json,
           e.next_retry_at,e.retry_count FROM d4u_tracking_delivery_log l
         JOIN d4u_tracking_outbox_event e ON e.id=l.outbox_event_id
@@ -138,10 +141,19 @@ medusaIntegrationTestRunner({
       expect(user.phone).toBe(createHash('sha256').update('12025550123').digest('hex'))
       expect(JSON.stringify(log)).not.toMatch(/payer@example|Private street|Seattle|12025550123/)
       const {rows:ga} = await db.query("SELECT * FROM d4u_tracking_delivery_log WHERE adapter='ga4_mp' ORDER BY event_id")
-      expect(ga).toHaveLength(2)
+      expect(ga).toHaveLength(4)
       for (const [index,id] of ['inv_pay_'+paid.id,'std_pay_'+payment.id].entries()) {
-        expect(ga[index]).toMatchObject({event_id:id,status:'skipped_dry_run',http_status:null,request_summary_json:{
+        expect(ga.find(row=>row.event_id===id)).toMatchObject({event_id:id,status:'skipped_dry_run',http_status:null,request_summary_json:{
           body:{client_id:'[redacted]',events:[{name:'purchase',params:{transaction_id:id,currency:'USD',value:index ? 20.5 : 15}}]}}})
+        const refund = ga.find(row=>row.event_id.startsWith('ref_') &&
+          row.request_summary_json.body.events[0].params.transaction_id===id)
+        expect(refund).toMatchObject({status:'skipped_dry_run',http_status:null,request_summary_json:{
+          method:'POST',body:{client_id:'[redacted]',events:[{name:'refund',params:{currency:'USD',value:index ? 5 : 15}}]}}})
+        expect(refund.request_summary_json.body.events[0].params).not.toHaveProperty('items')
+        const {rows:[reversal]} = await db.query(`SELECT status,request_summary_json FROM d4u_tracking_delivery_log
+          WHERE adapter='zernio' AND event_id=$1`,[refund.event_id])
+        expect(reversal).toMatchObject({status:'skipped_dry_run',request_summary_json:{
+          method:'DELETE',path:expect.stringContaining('/v2/tracking/events/'+id+'?')}})
       }
       expect(JSON.stringify(ga)).not.toMatch(/ga-private-fixture|payer@example|Private street|Seattle|12025550123|api_secret/)
     })

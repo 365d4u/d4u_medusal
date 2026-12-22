@@ -28,6 +28,7 @@ import {
   formatShippingMethodTransition,
   isCombinedCardCaptureReceipt,
   isPaymentCardReceiptResponse,
+  isSelfServeDepositReceipt,
   isSingleOrderCaptureReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
@@ -47,6 +48,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
+import { SelfServeOrderConfirmedCard } from './checkout/SelfServeOrderConfirmedCard'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
@@ -527,6 +529,17 @@ export function PaymentReturnClient() {
             ])
           )
           const deselectedIds = paidCardDetails?.deselected_order_ids ?? []
+
+          if (isSelfServeDepositReceipt(statelessReceipt, deselectedIds.length)) {
+            return (
+              <SelfServeOrderConfirmedCard
+                receipt={statelessReceipt}
+                variant="return"
+                testId="return-settled-receipt"
+                totalTestId="return-receipt-total"
+              />
+            )
+          }
 
           return (
             <Card

@@ -16,8 +16,10 @@ import {
   buildCardPaymentAttemptFingerprint,
   createCardPaymentIntent,
   EMPTY_CARD_PAYMENT_ADDRESS,
+  formatSelfServeDisplayOrderNo,
   getOrCreateCardPaymentAttempt,
   hashCardPaymentContact,
+  isSelfServeDepositReceipt,
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   validateCardPaymentContact,
@@ -589,6 +591,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     for (const relPath of [
       'src/components/checkout/PaymentContactAddressForm.tsx',
       'src/components/checkout/CheckoutLayout.tsx',
+      'src/components/checkout/SelfServeOrderConfirmedCard.tsx',
       'src/components/invoice/InvoiceOrder.tsx',
       'src/components/PaymentMethodSelector.tsx',
       'src/components/CardCheckoutClient.tsx',
@@ -602,6 +605,72 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     const cardSrc = readFileSync(join(WEB_ROOT, 'src/components/CardCheckoutClient.tsx'), 'utf8')
     assert.equal(cardSrc.includes("'@d4u/contracts'"), true)
     assert.match(cardSrc, /trackAddPaymentInfo\?\.\(\{\s*kind:\s*'custom'/)
+  })
+
+  it('scopes self-serve deposit receipt layout strictly to flagged single-item custom deposits and normalizes display order numbers', () => {
+    const baseSelfServe: PaymentCardReceipt = {
+      is_self_serve_deposit: true,
+      amount_cents: 3000,
+      currency_code: 'usd',
+      payment_method: 'paypal_ppcp',
+      masked_customer_email: 'm***@example.com',
+      paid_at: '2026-12-22T06:15:00.000Z',
+      items: [
+        {
+          item_type: 'custom_order',
+          order_no: '#204825',
+          title: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+        },
+      ],
+    }
+
+    assert.equal(isSelfServeDepositReceipt(baseSelfServe), true)
+    assert.equal(isSelfServeDepositReceipt(baseSelfServe, 1), false)
+    assert.equal(
+      isSelfServeDepositReceipt({ ...baseSelfServe, is_self_serve_deposit: undefined }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({ ...baseSelfServe, is_self_serve_deposit: false }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({
+        ...baseSelfServe,
+        items: [...baseSelfServe.items, baseSelfServe.items[0]],
+      }),
+      false
+    )
+    assert.equal(
+      isSelfServeDepositReceipt({
+        ...baseSelfServe,
+        items: [
+          {
+            item_type: 'shipping_fee_bill',
+            shipping_fee_bill_id: 'sfb_1',
+            bill_no: 'SFB-2026-001',
+            source_order_type: 'custom_order',
+            source_order_id: 'co_1',
+            source_order_no: '204825',
+            original_shipping_method: 'Standard',
+            requested_shipping_method: 'DHL Express',
+            order_no: 'SFB-2026-001',
+            title: 'Shipping Upgrade',
+            amount_cents: 3000,
+          },
+        ],
+      }),
+      false
+    )
+
+    assert.equal(formatSelfServeDisplayOrderNo('#204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('INV-204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('##204825'), '#204825')
+    assert.equal(formatSelfServeDisplayOrderNo('—'), '—')
+    assert.equal(formatSelfServeDisplayOrderNo(''), '—')
+    assert.equal(formatSelfServeDisplayOrderNo(null), '—')
   })
 })
 
@@ -1076,7 +1145,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(mobileMetrics.overflowX, false)
   })
 
-  it('strictly disables Pay across ALL 5 channels (incl. $100 deposit & PayPal missing US ZIP), blocks requests/redirects, focuses first invalid field on Review/Enter, and immediately enables when completed', async () => {
+  it('gates all five channels including deposits and missing US ZIP on Pay/Enter before requests or redirects', async () => {
     const token = 'tok_item378_gate_01'
     state.cards.set(token, {
       card_no: 'CC-378-GATE-01',
@@ -1119,7 +1188,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const pay = page.getByTestId('card-pay-button')
     await pay.waitFor()
 
-    // 1. Blank form keeps Pay natively disabled on ALL 5 channels with 0 POSTs
+    // 1. Blank form keeps Pay clickable on ALL 5 channels (Item 430: never silently disabled),
+    //    and clicking Pay runs validation, shows summary banner, focuses #card-email, and fires 0 POSTs!
     for (const channel of [
       'paypal_ppcp',
       'ocean_card',
@@ -1128,10 +1198,12 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'afterpay',
     ] as const) {
       await page.getByTestId(`card-payment-method-${channel}`).click()
-      assert.equal(await pay.isDisabled(), true, `Blank form must disable Pay for ${channel}`)
-      await pay.evaluate((btn) => (btn as HTMLButtonElement).click())
+      assert.equal(await pay.isDisabled(), false, `Blank form must keep Pay clickable for ${channel}`)
+      await pay.click()
+      await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     }
     assert.equal(state.intentCalls.length, 0)
+    assert.equal(await page.getByTestId('card-validation-summary').isVisible(), true)
 
     // 2. Back to PayPal on $100 deposit: Enter triggers inline errors & focuses #card-email
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
@@ -1141,11 +1213,10 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(await page.locator('#card-email-error').isVisible(), true)
     assert.equal(state.intentCalls.length, 0)
 
-    // 3. OWNER EXPLICIT REQUIREMENT: On PayPal, fill EVERY field EXCEPT US ZIP -> Pay stays disabled, 0 requests, 0 redirect!
+    // 3. OWNER EXPLICIT REQUIREMENT: On PayPal, fill EVERY field EXCEPT US ZIP -> clicking Pay blocks submit, focuses ZIP, 0 requests, 0 redirect!
     await fillDelivery({ postalCode: '' })
-    assert.equal(await pay.isDisabled(), true, 'PayPal missing US ZIP must stay disabled')
-    await pay.evaluate((btn) => (btn as HTMLButtonElement).click())
-    await page.getByTestId('card-review-required-fields').click()
+    assert.equal(await pay.isDisabled(), false, 'PayPal missing US ZIP keeps Pay clickable to show validation')
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
@@ -1157,30 +1228,30 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(state.intentCalls.length, 0)
     assert.ok(page.url().includes(`/pay/${token}`))
 
-    // Invalid US ZIP also keeps Pay disabled
+    // Invalid US ZIP also blocks submit and focuses ZIP
     await page.fill('#card-shipping-postal-code', '1234')
-    assert.equal(await pay.isDisabled(), true)
     await page.locator('#card-shipping-postal-code').press('Enter')
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
     assert.equal(state.intentCalls.length, 0)
 
-    // Completing valid US ZIP immediately enables Pay!
+    // Completing valid US ZIP immediately clears the error & summary!
     await page.fill('#card-shipping-postal-code', '98101')
+    assert.equal(await page.locator('#card-shipping-postal-code-error').count(), 0)
+    assert.equal(await page.getByTestId('card-validation-summary').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
-    // 4. Unchecking Terms disables Pay and focuses #card-terms on Review / Enter
+    // 4. Unchecking Terms blocks Pay and focuses #card-terms on Pay click
     await page.locator('#card-terms').uncheck()
-    assert.equal(await pay.isDisabled(), true)
-    await page.getByTestId('card-review-required-fields').click()
+    await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'card-terms')
     assert.equal(await page.locator('#card-terms').getAttribute('aria-invalid'), 'true')
     assert.equal(state.intentCalls.length, 0)
     await page.locator('#card-terms').check()
     assert.equal(await pay.isDisabled(), false)
 
-    // 5. Non-US/CA market (HK) with blank postal code: enabled on PayPal, disabled on Ocean Card until postal provided
+    // 5. Non-US/CA market (HK) with blank postal code: allowed on PayPal, gated on Ocean Card until postal provided
     await fillDelivery({
       country: 'HK',
       city: 'Central',
@@ -1189,12 +1260,13 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     })
     assert.equal(await pay.isDisabled(), false, 'HK without postal code allowed on PayPal')
     await page.getByTestId('card-payment-method-ocean_card').click()
-    assert.equal(await pay.isDisabled(), true, 'HK without postal code must disable Pay on Ocean Card')
-    await page.getByTestId('card-review-required-fields').click()
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-shipping-postal-code'
     )
+    assert.equal(state.intentCalls.length, 0)
     await page.fill('#card-shipping-postal-code', '999077')
+    assert.equal(await page.locator('#card-shipping-postal-code-error').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
     // 6. Switch back to US + PayPal and submit: sends contact_version=1, same_address=true, omits billing_address
@@ -1300,9 +1372,9 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.getByTestId('card-payment-method-afterpay').waitFor()
     await page.getByTestId('card-payment-method-klarna').click()
 
-    // Pay must stay disabled while separate billing fields are empty; Review focuses #card-billing-first-name
-    assert.equal(await pay.isDisabled(), true)
-    await page.getByTestId('card-review-required-fields').click()
+    // Pay stays clickable while separate billing fields are empty; clicking Pay blocks submit & focuses #card-billing-first-name
+    assert.equal(await pay.isDisabled(), false)
+    await pay.click()
     await page.waitForFunction(
       () => document.activeElement?.id === 'card-billing-first-name'
     )
@@ -1361,7 +1433,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       items: [
         {
           item_type: 'custom_order',
-          order_no: 'CO-2026-3780',
+          order_no: '#204825',
           title: DEPOSIT_ITEM.label!,
           amount_cents: 10000,
         },
@@ -1480,6 +1552,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
 
     // Masked public receipts on BOTH /pay/return and /pay/[token] leak ZERO raw payer contact/address
     const returnText = await page.getByTestId('return-settled-receipt').innerText()
+    assert.match(returnText, /Order #204825/)
+    assert.doesNotMatch(returnText, /##|INV-/)
     assert.match(returnText, /o\*\*\*@example\.test/)
     for (const pii of [
       'secret.payer.378@example.test',
@@ -1493,6 +1567,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.goto(`/pay/${token}`)
     await page.getByTestId('card-paid-receipt').waitFor()
     const paidCardText = await page.getByTestId('card-paid-receipt').innerText()
+    assert.match(paidCardText, /Card CC-378-PRIV-01 · Paid /)
+    assert.match(paidCardText, /Order #204825/)
     assert.match(paidCardText, /o\*\*\*@example\.test/)
     for (const pii of [
       'secret.payer.378@example.test',
@@ -1503,6 +1579,13 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       assert.equal(paidCardText.includes(pii), false)
     }
 
+    state.cards.set(token, { ...state.cards.get(token)!, card_no: 'CC_550e8400-e29b-41d4-a716-446655440378' })
+    await page.reload()
+    const reopened = await page.getByTestId('card-paid-receipt').innerText()
+    assert.match(reopened, /Order #204825/)
+    assert.match(reopened, /^Paid /m)
+    assert.doesNotMatch(reopened, /Card CC_|##|INV-|· Paid /)
+
     // Only the three intentional mock 502/409/502 network error logs may appear; zero React/JS/unexpected console errors
     assert.deepEqual(consoleErrors, [
       'Failed to load resource: the server responded with a status of 502 (Bad Gateway)',
@@ -1510,5 +1593,162 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'Failed to load resource: the server responded with a status of 502 (Bad Gateway)',
     ])
     consoleErrors.length = 0
+  })
+
+  it('renders the CheckoutSuccess-aligned Order Confirmed layout for self-serve deposit receipts on both /pay/return and /pay/[token]', async () => {
+    const token = 'tok_item444_self_serve_01'
+    const returnRef = 'rt_item444selfserve000000000000000000000001'
+    const selfServeReceipt: PaymentCardReceipt = {
+      is_self_serve_deposit: true,
+      receipt_email: 'marcus.chen@example.com',
+      amount_cents: 3000,
+      currency_code: 'usd',
+      payment_method: 'paypal_ppcp',
+      masked_customer_email: 'm***@example.com',
+      paid_at: '2026-12-22T06:15:00.000Z',
+      items: [
+        {
+          item_type: 'custom_order',
+          order_no: '#204825',
+          title: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+        },
+      ],
+    }
+
+    state.returnReplies.set(returnRef, {
+      status: 200,
+      body: { status: 'settled', receipt: selfServeReceipt },
+    })
+    state.cards.set(token, {
+      card_no: 'CC_550e8400-e29b-41d4-a716-446655440444',
+      status: 'paid',
+      effective_status: 'paid',
+      masked_customer_email: 'm***@example.com',
+      currency_code: 'usd',
+      total_amount_cents: 3000,
+      suggested_total_cents: 3000,
+      expires_at: '2026-12-25T00:00:00.000Z',
+      ocean_over_limit: false,
+      ocean_exempt: false,
+      payment_policy: FIVE_CHANNEL_POLICY,
+      items: [
+        {
+          ...DEPOSIT_ITEM,
+          label: 'Custom Oval Solitaire Ring',
+          amount_cents: 3000,
+          suggested_amount_cents: 3000,
+        },
+      ],
+      receipt: selfServeReceipt,
+      settled_total_cents: 3000,
+      deselected_order_ids: [],
+      executed_at: '2026-12-22T06:15:00.000Z',
+    })
+
+    const assertConfirmedReceipt = async (
+      url: string,
+      testId: 'return-settled-receipt' | 'card-paid-receipt',
+      totalTestId: 'return-receipt-total' | 'card-receipt-settled-total',
+      expectedSubtitleFragment: string,
+      expectedEmail: string
+    ) => {
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 393, height: 852 },
+      ]) {
+        await page.setViewportSize(viewport)
+        await page.goto(url)
+        const card = page.getByTestId(testId)
+        await card.waitFor()
+        assert.equal(await card.getAttribute('data-receipt-layout'), 'self-serve-confirmed')
+        assert.equal(await card.getByTestId('receipt-display-id').innerText(), '#204825')
+        assert.equal(await card.getByTestId(totalTestId).innerText(), '$30.00')
+        assert.equal(await card.getByTestId('receipt-email').innerText(), expectedEmail)
+
+        const bodyText = await card.innerText()
+        assert.match(bodyText, /ORDER CONFIRMED/i)
+        assert.match(bodyText, /Thank You for Your Order/)
+        assert.ok(bodyText.includes(expectedSubtitleFragment), bodyText)
+        assert.match(bodyText, /Deposit Paid/)
+        assert.match(bodyText, /Custom Oval Solitaire Ring/)
+        assert.match(bodyText, /PayPal/)
+        assert.ok(bodyText.includes(expectedEmail), bodyText)
+        if (expectedEmail !== 'm***@example.com') {
+          assert.equal(bodyText.includes('m***@example.com'), false)
+        }
+        assert.match(bodyText, /1\.5-year complimentary warranty/)
+        assert.match(bodyText, /support@365d4u\.com/)
+
+        assert.doesNotMatch(
+          bodyText,
+          /Settled Jewelry Pieces|This payment covers only the items listed above|Order updates belong to|Craftsmanship Guarantee|Card CC_|##|INV-|Pending/i
+        )
+
+        const trackLink = card.getByRole('link', { name: 'Track My Custom Order' })
+        assert.equal(await trackLink.getAttribute('href'), '/account/custom-orders')
+        const shopLink = card.getByRole('link', { name: 'Continue Shopping' })
+        assert.equal(await shopLink.getAttribute('href'), '/')
+
+        const metrics = await page.evaluate(() => {
+          const overflow = document.documentElement.scrollWidth - window.innerWidth
+          const hasBlur = Array.from(document.querySelectorAll('*')).some((el) => {
+            const style = window.getComputedStyle(el)
+            return (
+              (style.backdropFilter && style.backdropFilter !== 'none') ||
+              ((style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter &&
+                (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter !== 'none')
+            )
+          })
+          return { overflow, hasBlur }
+        })
+        assert.equal(metrics.overflow, 0, `${url} overflowed at ${viewport.width}px`)
+        assert.equal(metrics.hasBlur, false, `${url} used backdrop-filter at ${viewport.width}px`)
+      }
+    }
+
+    await assertConfirmedReceipt(
+      `/pay/return?ref=${encodeURIComponent(returnRef)}`,
+      'return-settled-receipt',
+      'return-receipt-total',
+      'A confirmation email with next steps is on its way.',
+      'marcus.chen@example.com'
+    )
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.',
+      'marcus.chen@example.com'
+    )
+
+    // Verify long plaintext email wraps cleanly without horizontal overflow on 393px mobile
+    const longEmail = 'alexandra.montgomery.smith@fine-jewelry-collector.example.com'
+    state.cards.set(token, {
+      ...state.cards.get(token)!,
+      receipt: { ...selfServeReceipt, receipt_email: longEmail },
+    })
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.',
+      longEmail
+    )
+
+    // Verify graceful fallback to masked_customer_email when receipt_email is absent
+    state.cards.set(token, {
+      ...state.cards.get(token)!,
+      receipt: { ...selfServeReceipt, receipt_email: null },
+    })
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.',
+      'm***@example.com'
+    )
+
+    assert.deepEqual(consoleErrors, [])
   })
 })

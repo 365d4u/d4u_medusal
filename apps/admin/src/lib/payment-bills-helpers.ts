@@ -111,6 +111,7 @@ export function translateBillStatus(
 ): string {
   const zh: Record<string, string> = {
     paid: '已实付',
+    approved: '支付已批准，待入账',
     unpaid: '待支付',
     partially_refunded: '部分退款',
     refunded: '已全额退款',
@@ -121,6 +122,7 @@ export function translateBillStatus(
   }
   const en: Record<string, string> = {
     paid: 'Paid',
+    approved: 'Payment Approved',
     unpaid: 'Unpaid',
     partially_refunded: 'Partially Refunded',
     refunded: 'Refunded',
@@ -135,6 +137,7 @@ export function translateBillStatus(
 export function billStatusTone(status: PaymentBillStatus | string): StatusPillTone {
   switch (status) {
     case 'paid':
+    case 'approved':
       return 'emerald'
     case 'partially_refunded':
     case 'on_hold':
@@ -1003,6 +1006,7 @@ export function validateCustomDateRange(
 
 const STATUS_CONFLICT_CODES = new Set([
   'INVOICE_ON_HOLD',
+  'INVOICE_APPROVED',
   'INVOICE_PAID',
   'INVOICE_REFUNDED',
   'INVOICE_CANCELED',

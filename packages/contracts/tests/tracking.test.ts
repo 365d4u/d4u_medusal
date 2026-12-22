@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, purchaseSignals,
+import { freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
   parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
+test('Meta commerce IDs prefer the variant and retain product ID privacy checks',()=>{
+  assert.equal(metaProductContentId('variant_42','WP-47'),'variant_42')
+  assert.equal(metaProductContentId('variant_42'),'variant_42')
+  assert.equal(metaProductContentId('prod_custom'),'prod_custom')
+  assert.equal(metaProductContentId(undefined,'RING-1'),'RING-1')
+  for (const id of ['buyer@example.test','secret_abc','123456789','a'.repeat(43),'ab/c'])
+    assert.equal(metaProductContentId(id,id),undefined)
+})
 test('GA touch IDs accept only parsed client and positive numeric session strings',()=>{
   const touch = {ga_client_id:'123456789.1767225600',ga_session_id:'1767225700'}
   assert.deepEqual(parseStoreTrackingAttribution({cart_id:'cart',last_touch:touch}).last_touch,touch)

@@ -18,8 +18,18 @@
 |---|---|---|
 | 仅创建账单或打开付款页 | 无 | 无 |
 | Klarna 已返回账单页，尚未收到渠道回执 | 无 | 无 |
+| Klarna 账单预授权通过，尚未扣款 | `Order Pay Success#订单号`，正文标明批准待扣款 | 无 |
+| Klarna 批准后扣款失败或取消 | `Order Pay Failed#订单号`，提醒暂停履约 | 无 |
 | 渠道回执确认账单待处理 | `Order On Hold#订单号` | 无 |
-| 已核实足额收款 | `Order Pay Success#订单号` | 一条付款事件 |
+| 已核实足额收款 | `Order Pay Success#订单号`，同一次交易已发批准邮件则跳过 | 一条付款事件 |
+
+### Klarna 批准与实际入账
+
+按[钱海 Klarna 说明](https://dev.oceanpayment.com/en/docs/payment/methods/bnpl/klarna/)，只有验签通过、渠道和付款会话一致、订单号、交易号、金额及币种相符的服务端交易回执才可确认批准。预授权类型为 1 或 3、支付状态为 -1 且 `payment_details` 的完整代码为 `80000` 时，客户看到 **Payment Approved**，后台账单显示“支付已批准，待入账”。订单可开始处理，禁止再次付款和更换支付方式。其他待确认回执继续显示 On Hold。购物车在批准后继续查询原交易，实际收款才能完成结账并生成订单。
+
+批准记录随回执一起保存，按会话追踪后续结果。确认失败或取消付款后可重试，已取消的订单仍关闭。直接失败、重复回调和已成功扣款后的乱序失败不产生批准后失败提醒。批准、失败邮件分别按会话去重，发往原内部收款邮箱。尚无订单号的购物车失败提醒使用钱海订单引用。发送前复查当前结果，不补发历史邮件。
+
+批准阶段不记实收、不发收据、不生成 CRM 收款凭证。收到有效成功回执且足额入账后才更新为 Paid 并执行原收据、付款成功队列和统计流程。
 
 PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款时保存的联系信息生成内部邮件。每分钟复查未生成提醒的在途账单。渠道已经确认成功时，停止发送原来的待确认提醒，等店铺足额入账后发送成功通知。发送前重查状态，已取消、失败、已收款或已分配的交易会停止发送旧提醒。每个账单的 `on_hold_email` 独立去重，不向客户发送待确认邮件，不占用成功通知的键。
 
@@ -31,7 +41,7 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 从北京时间 2026 年 12 月 20 日起，原生钱海账单足额入账后，支付成功时间取官网首次收到该笔成功回调的时间。按账单号、平台交易号、订单引用和已验证回执匹配 `ocean_receipt` 审计记录。分期的首次待处理回调单列为 On Hold。官网收据、账单统计和后续付款通知使用成功时间，重复回调不改变它。未匹配到可核实的回调或分次捕获时沿用原结清时间。保留实际入账时间，不回写历史交易或重发通知。
 
-只有服务端确认收款且订单足额入账后才生成付款成功通知，订阅 `payment.captured`、`order.placed`。每分钟对账任务补漏，处理付款先于订单生成、回调和浏览器同时完成、进程中断等情况。历史导入不发送通知，捕获时间必须在 `PAID_NOTIFICATIONS_START_AT` 之后。
+付款成功队列和收据订阅 `payment.captured`、`order.placed`。每分钟对账任务补漏，处理付款先于订单生成、回调和浏览器同时完成、进程中断等情况。历史导入不发送通知，捕获时间必须在 `PAID_NOTIFICATIONS_START_AT` 之后。
 
 | 环境 | 邮件收件人 | RabbitMQ routing key |
 |---|---|---|
@@ -41,6 +51,31 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 环境由 `BUSINESS_ENVIRONMENT` 指定，不能用 `NODE_ENV=production` 判断业务环境。生产通知额外校验正式站域名，避免测试站配置错误向生产队列投递。
 
 成功消息保留 email、transaction_id、paypal_transaction_id、ocean_transaction_id、order_no、pay_time、shipping、billing、amount、method、source_type、order_date 和 crm_payment_evidence。PayPal 使用真实 capture ID，Ocean 使用签名回执的 payment_id。pay_time 和 order_date 使用上海时区。CRM 付款凭证使用 `woo-order-paid-proof-v1`、对外订单号与 UTC 收款时间。通知 HTML 对动态字段进行转义。
+
+### 官网自助订单的来源
+
+新购物车发起支付时，后端将来源写入 `cart.metadata._wc_order_attribution_source_type`。Medusa 结账时将该字段复制到订单，付款通知按原协议发送 `source_type`。同一支付会话重试沿用已保存的来源。该逻辑不回填历史订单，不修改已入队消息。
+
+按购物车的最近一次有效触达判断来源，缺少信号时使用首次触达。没有独立的购物车归因记录时使用 `d4u_attribution_v1`。同一次触达中推广参数优先于引荐域名。只传来源类别，不传原始引荐网址。
+
+| 访问方式 | 付款队列 source_type | cron_task 的「来源」 |
+|---|---|---|
+| 直接访问或没有可识别的外部信号 | typein | direct(typein) |
+| UTM 参数或 Google 广告点击标识 | utm | direct(utm) |
+| 可识别的搜索引擎自然流量 | organic | direct(organic) |
+| 其他外站引荐 | referral | direct(referral) |
+
+队列发送前由订单中心核实 `order_kind`。Flow 优先按 `standard` 识别商城自助订单，按 `invoice` 识别账单，再用来源细分 CRM、Respond、Woo App 和后台开单。
+
+### CRM 网站订单铃铛
+
+官网只通过现有阿里云 `order_paid` 投递。正常结账使用原消息 ID。发件箱把购物车付款会话、订单、金额和付款人核对一致后，按旧 WooCommerce 首单规则从商品行提取最多 50 个名称及可用缩略图，在付款消息中附上 `website_order`。排除账单、Woo App、CRM、Respond、员工建单、付款链接、纯费用、续款及定制分期。首付商品须已付清该次结账应付金额。只有已验证的购物车订单才可使用历史来源 `unknown`。
+
+投递时复核订单中心的 `standard`、已结清、无退款、无待审核或冲突、币种和总额一致。未通过时移除铃铛信息，保留原付款处理。生产 `cron_task` 的同一消费者处理收款后签名调用 CRM 网站订单接口。官网无 CRM 签名密钥、直发接口或独立铃铛定时任务。原 CRM 财务付款事件不负责铃铛。
+
+**单笔补发**须先确认生产唯一消费者已更新并配置签名和持久化目录，且已核对同一笔 Flow 收款。仅在授权的正式站运行环境使用 Medusa 命令 `medusa exec ./src/scripts/replay-website-order-alert.ts 200263 preview`。预览核对原始队列回执、交易号、购物车付款和当前台账。确认后将末尾参数换成 `publish-crm-only` 才会向同一个 `order_paid` 发布。该命令保留原发件箱和订单，使用独立且固定的消息 ID 与专用方法 `website-order-alert-only-v1`。严禁重置原消息或在旧消费者上执行。补发只调用铃铛，须核实 CRM 回执及 Flow 原单数量。回滚消费者前先停止补发并排空在途消息。
+
+### 投递和重试
 
 通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约和指数退避。SMTP 必须确认接收，发送结果不明确时标记为 uncertain，留待人工核对。队列转发服务须返回 `routed=true` 和对应的 `message_id`。日志不输出订单地址或通道密钥。
 

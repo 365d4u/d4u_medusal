@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { parseAttributionTouch, freshMetaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import { parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
 import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
@@ -71,6 +71,38 @@ function publicSourceUrl(landing_page?: string | null, origin?: string) {
     if (origin && page?.startsWith('/')) return origin + page
   } catch { return undefined }
 }
+
+function eventSourceUrl(event: TrackingPayload, identity: Identity, origin?: string) {
+  const {event_name,order_type,payment_stage,metadata,attribution} = event
+  const landing = attribution.last_touch?.landing_page ?? attribution.first_touch?.landing_page
+  const invoice = event_name==='purchase' && payment_stage==='invoice_full'
+  const isolated = identity.verifiedCardPayer || (event_name==='add_payment_info' && metadata.page_type?.startsWith('payment_card'))
+  const storefront = origin ?? 'https://www.365d4u.com'
+  const paymentPath = '/tracking/meta-payment'
+  if (event.source==='app' || event_name==='order_refunded') {
+    return publicSourceUrl(isolated ? paymentPath : landing,origin) ??
+      (invoice || identity.verifiedCardPayer ? storefront+paymentPath : undefined)
+  }
+
+  // Even a public landing page can belong to the recipient instead of the payer.
+  const payment = event_name==='purchase' || event_name==='custom_payment_received' || event_name==='add_payment_info'
+  if (isolated || invoice || (payment && (order_type==='invoice' || metadata.payment_card_id || metadata.payment_card_no)))
+    return storefront+paymentPath
+
+  const page = publicSourceUrl(landing,storefront)
+  if (page?.startsWith(storefront+'/')) return page
+  switch (event_name) {
+    case 'custom_payment_received': return storefront+paymentPath
+    case 'purchase':
+    case 'add_payment_info': return storefront+(order_type==='custom' ? paymentPath : '/checkout')
+    case 'begin_checkout': return storefront+'/checkout'
+    case 'complete_registration': return storefront+'/account/login'
+    case 'contact':
+    case 'lead': return storefront+'/contact'
+    default: return storefront+'/shop'
+  }
+}
+
 function present(fields: Record<string,string | null | undefined>) {
   const result: Record<string,string> = {}
   for (const [key,value] of Object.entries(fields)) if (value) result[key] = value
@@ -105,14 +137,19 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   // Order attribution can belong to the recipient, even with a complete frozen payer.
   const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice || identity.verifiedCardPayer ? {} : event.attribution
   const eventTime = trackingUnixSeconds(event.event_time)
-  const isolatedPayment = event.event_name==='add_payment_info' && event.metadata.page_type?.startsWith('payment_card')
-  const landing = event.attribution.last_touch?.landing_page ?? event.attribution.first_touch?.landing_page
-  const sourceUrl = publicSourceUrl(isolatedPayment || identity.verifiedCardPayer ? '/tracking/meta-payment' : landing,origin) ??
-    (invoice || identity.verifiedCardPayer ? (origin ?? 'https://www.365d4u.com')+'/tracking/meta-payment' : undefined)
+  const sourceUrl = eventSourceUrl(event,identity,origin)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
   const client = identity.verifiedCardPayer ? undefined : event.client ?? (last as TrackingClient | undefined)
   const fbc = freshMetaFbc({first_touch:first,last_touch:last},nowMs,Date.parse(event.event_time))
   const data = conversionData(event.metadata)
+  const catalog = ['view_item','add_to_cart','begin_checkout','add_to_wishlist'].includes(event.event_name) ||
+    (event.event_name==='purchase' && event.order_type==='standard')
+  const items = event.items.flatMap(i=>{
+    const id = catalog ? metaProductContentId(i.item_id,i.sku) : i.sku ?? i.item_id
+    return id ? [{id,quantity:i.quantity,...(i.price_cents != null && {price:i.price_cents/100})}] : []
+  })
+  const ids = items.map(item=>item.id)
+  if (!ids.length && data.product_id) ids.push(data.product_id)
   const clickIds = present({
     fbp:last?.fbp ?? first?.fbp,
     fbc,
@@ -128,12 +165,12 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   return {
     eventName:names[event.event_name],eventId:event.event_id,eventTime,
     ...((event.event_name==='contact' || event.event_name==='lead') && Object.keys(data).length && {platformData:data}),
+    ...(catalog && ids.length && {platformData:{content_ids:ids,content_type:'product'}}),
     actionSource:event.source === 'app' ? 'app' : 'web',
     ...(event.value_cents != null && {value:event.value_cents/100}),
     ...(event.currency && {currency:event.currency}),
     ...(sourceUrl && {sourceUrl}),...(campaign && {campaign:{name:campaign}}),
-    ...(event.items.length && {items:event.items.map(i=>({id:i.sku ?? i.item_id,quantity:i.quantity,
-      ...(i.price_cents != null && {price:i.price_cents/100})}))}),
+    ...(items.length && {items}),
     user:{...user,...(Object.keys(clickIds).length && {clickIds})},
   }
 }

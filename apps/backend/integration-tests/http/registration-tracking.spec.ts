@@ -4,13 +4,15 @@ import { asValue } from '@medusajs/framework/awilix'
 import { setTimeout as wait } from 'node:timers/promises'
 import { medusaAccount } from '../../src/adapters/medusa-account'
 import { registration } from '../../src/lib/tracking/authoritative'
+import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import type { AccountDependencies } from '../../src/modules/customer-account/account'
 import { accountDatabase } from '../../src/modules/customer-account/database'
 import { database } from '../../src/modules/payment-shared/security'
 import { attribution } from '../../src/modules/tracking/service'
 
 jest.setTimeout(60000)
-const env: Record<string,string> = {ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false'}
+const env: Record<string,string> = {ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false',
+  ANALYTICS_GA4_MP_ENABLED:'true',ANALYTICS_GA4_MP_MODE:'dry_run'}
 medusaIntegrationTestRunner({
   env,
   testSuite:({api,getContainer,dbConfig})=>{
@@ -28,7 +30,7 @@ medusaIntegrationTestRunner({
         mailer:()=>async (_email,_purpose,code)=>{ otp = code },
         google:async subject=>({subject,email:subject+'@account.test',hosted_domain:'account.test',
           email_authoritative:true,allow_nonce_less_native:true}),
-        onRegistered:id=>registration(db,id),
+        onRegistered:(id,method)=>registration(db,id,method),
       }
       scope.register('accountDependencies',asValue(deps))
       const auth = async (path:string,body:object)=>{
@@ -51,10 +53,11 @@ medusaIntegrationTestRunner({
       }
       for (const method of ['otp','google']) {
         const anonymous_id = 'visitor_'+method
-        const first_touch = {utm_source:'social',utm_medium:'paid',utm_campaign:method,fbclid:'fb_'+method,
-          fbp:'fb.1.100.200',fbc:'fb.1.1767225600000.fb_'+method,ad_id:'ad_'+method}
+        const fbclid = 'fb_click_'+method
+        const first_touch = {utm_source:'social',utm_medium:'paid',utm_campaign:method,fbclid,
+          fbp:'fb.1.100.200',fbc:'fb.1.1767225600000.'+fbclid,ad_id:'ad_'+method}
         const last_touch = {utm_source:'search',utm_medium:'cpc',utm_campaign:'later',utm_content:'ring',
-          utm_term:'gold',gclid:'google_'+method,ad_id:'last_'+method}
+          utm_term:'gold',gclid:'google_'+method,ad_id:'last_'+method,ga_client_id:'123.456',ga_session_id:'1767225700'}
         const source = {anonymous_id,first_touch,last_touch,zernio_visitor_id:'visitor_id'}
         await api.post('/store/tracking/attribution',source,options)
         const email = 'otp@account.test'
@@ -66,6 +69,15 @@ medusaIntegrationTestRunner({
           first_touch_json:first_touch,last_touch_json:last_touch,first_ad_id:first_touch.ad_id,last_ad_id:last_touch.ad_id,
           fbclid:first_touch.fbclid,gclid:last_touch.gclid,fbp:first_touch.fbp,fbc:first_touch.fbc})
         expect((await attribution(db,'session',anonymous_id)).customer_id).toBe(id)
+        await dispatcher(scope).dispatch()
+        const {rows} = await db.query(`SELECT adapter,status,request_summary_json FROM d4u_tracking_delivery_log
+          WHERE event_id=$1 ORDER BY adapter`,['cust_reg_'+id])
+        expect(rows).toMatchObject([
+          {adapter:'ga4_mp',status:'skipped_dry_run',request_summary_json:{body:{client_id:'[redacted]',
+            events:[{name:'sign_up',params:{method:method==='otp' ? 'email_otp' : 'google',session_id:'[redacted]'}}]}}},
+          {adapter:'zernio',status:'skipped_dry_run',request_summary_json:{body:{events:[{eventName:'CompleteRegistration'}]}}},
+        ])
+        expect(JSON.stringify(rows[0])).not.toMatch(/123\.456|1767225700|@account|visitor_|user_id/)
       }
       for (const body of [{id_token:'other',anonymous_id:'visitor_otp'},{id_token:'invalid',anonymous_id:'bad/id'},
         {id_token:'legacy'}]) {

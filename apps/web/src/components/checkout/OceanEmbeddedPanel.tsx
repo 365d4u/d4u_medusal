@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { fitSecureCardFrame } from './secure-card-frame'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
@@ -195,6 +194,22 @@ export function OceanEmbeddedPanel({
       activeAttemptRef.current !== mountedAttemptRef ||
       !guard.isActive(mountToken)
 
+    // Both pinned SDKs install an onload handler that copies the entire
+    // document URL (including private payment tokens) into the init message.
+    // Replace just that handler before the first load. The signed backUrl
+    // delivered to sdk.checkout is separate and must stay byte-for-byte intact.
+    const protectFrameInit = (frame: HTMLIFrameElement, options: Record<string, unknown>) => {
+      const targetOrigin = sandbox ? OCEAN_SANDBOX_ORIGIN : OCEAN_PROD_ORIGIN
+      frame.onload = () => {
+        if (isStale() || !containerRef.current?.contains(frame)) return
+        frame.contentWindow?.postMessage({
+          methodType: 'init',
+          backUrl: window.location.origin + '/',
+          ...options,
+        }, targetOrigin)
+      }
+    }
+
     const handleGatewayCallback = (result: unknown) => {
       if (isStale() || (onInlineCardChange && !processingRef.current)) return
       setProcessing(false)
@@ -270,7 +285,7 @@ export function OceanEmbeddedPanel({
           await loadPinnedScript(OCEAN_APPLEPAY_SCRIPT_SRC)
           if (isStale()) return
           const f = fieldsRef.current
-          win.onePageApplePay?.init(sandbox, {
+          const options = {
             language: 'en_US',
             terminal: f.terminal ?? '',
             transactionInfo: {
@@ -280,7 +295,15 @@ export function OceanEmbeddedPanel({
               orderNumber: f.order_number ?? '',
               billAddress: f.billing_address ?? '',
             },
-          })
+          }
+          win.onePageApplePay?.init(sandbox, options)
+          const walletFrame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-applepay')
+          if (walletFrame) {
+            protectFrameInit(walletFrame, {
+              transactionInfo: options.transactionInfo,
+              terminal: options.terminal,
+            })
+          }
           registeredOpApplepay = () => {
             if (isStale() || canSubmitApplePay?.(mountedAttemptRef) === false) return
             const sdk = win.onePageApplePay
@@ -296,6 +319,7 @@ export function OceanEmbeddedPanel({
           win.Oceanpayment.init(sandbox, cardStyles, 'en_US', { showCardName: false })
           const frame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-card')
           if (!frame) throw new Error('Card form unavailable')
+          protectFrameInit(frame, { cssUrl: cardStyles, language: 'en_US', showCardName: false })
           frame.title = 'Secure card details'
           releaseFrame = fitSecureCardFrame(frame)
           frame.addEventListener('load', () => {
@@ -364,10 +388,6 @@ export function OceanEmbeddedPanel({
             ? 'Authorize with Apple Pay'
             : 'Enter Card Details'}
         </p>
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.08em] text-[#595959]">
-          <Lock className="h-3 w-3" strokeWidth={2} />
-          <span>PCI Encrypted</span>
-        </span>
       </div>}
 
       {method === 'Credit Card' && !ready && !sdkError && (

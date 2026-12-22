@@ -93,7 +93,7 @@ function invoiceStatusTone(status: string): 'emerald' | 'amber' | 'zinc' | 'red'
   if (status === 'failed') return 'red'
   if (status === 'on_hold') return 'blue'
   if (status === 'refunded') return 'zinc'
-  if (status === 'paid') return 'emerald'
+  if (status === 'paid' || status === 'approved') return 'emerald'
   if (status === 'canceled' || status === 'cancelled') return 'zinc'
   return 'amber'
 }

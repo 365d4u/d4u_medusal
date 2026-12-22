@@ -211,7 +211,7 @@ export function validateInvoiceProvider(provider:string,appleEnabled=process.env
 }
 function assertInvoicePayable(status:string){
   if(canPayInvoice(status))return
-  const notices:Record<string,string>={paid:'This invoice has already been paid.',canceled:'This invoice is canceled.',refunded:'This invoice has been refunded.',on_hold:'Payment is awaiting confirmation. Please do not pay again.'}
+  const notices:Record<string,string>={paid:'This invoice has already been paid.',approved:'Klarna approved this payment. Please do not pay again.',canceled:'This invoice is canceled.',refunded:'This invoice has been refunded.',on_hold:'Payment is awaiting confirmation. Please do not pay again.'}
   throw invalid(notices[status]||'This invoice cannot be paid.')
 }
 export function assertInvoiceChoice(choice:any,input:any){
@@ -328,7 +328,7 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
     if(recovery){
       const [session]=confirmed
       const receipt=session && order.invoice_receipts[invoiceAttemptKey(session)]
-      if(view.status!=='on_hold' || confirmed.length!==1 || candidates.length!==1 || candidates[0].id!==session.id ||
+      if(!['on_hold','approved'].includes(view.status) || confirmed.length!==1 || candidates.length!==1 || candidates[0].id!==session.id ||
         session.id!==recovery.sessionId || !installmentProvider(session.provider_id) ||
         session.data?.mode!=='installment' || session.data.binding?.session_id!==session.id ||
         session.data.binding?.trade_id!==recovery.transactionId || receipt.payment_id!==recovery.transactionId ||
@@ -346,7 +346,7 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
       try{const payment=await service.authorizePaymentSession(session.id,{});if(payment)await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id}})}
       catch(error){
         const invoice=invoiceView(record,await invoiceOrder(scope,record))
-        if(invoice.status==='failed'||invoice.status==='on_hold')return {invoice}
+        if(['failed','on_hold','approved'].includes(invoice.status))return {invoice}
         throw invalid('Payment has not been confirmed. Please complete payment or try again shortly.')
       }
       order=await invoiceOrder(scope,record)

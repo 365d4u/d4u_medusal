@@ -91,6 +91,7 @@ export interface StorefrontCheckoutAttemptView {
   capability_token?: string
   state: CheckoutState
   safe_to_retry: boolean
+  klarna_approved?: true
   provider_id: string
   cart_id: string
   cart_revision: string
@@ -493,6 +494,7 @@ export function parseStorefrontCheckoutAttemptView(
     'capability_token',
     'state',
     'safe_to_retry',
+    'klarna_approved',
     'provider_id',
     'cart_id',
     'cart_revision',
@@ -521,6 +523,13 @@ export function parseStorefrontCheckoutAttemptView(
     amount: parseMajorDecimal(r.amount, 'amount'),
     currency_code: parseNonEmptyString(r.currency_code, 'currency_code', 3),
     expires_at: parseTimestamp(r.expires_at, 'expires_at'),
+  }
+  if (r.klarna_approved !== undefined) {
+    if (r.klarna_approved !== true || r.provider_id !== 'pp_oceanpayment-klarna_oceanpayment' ||
+        state !== 'verifying' || r.safe_to_retry || r.action !== undefined || r.order !== undefined) {
+      throw new StorefrontContractError('Invalid Klarna approval')
+    }
+    result.klarna_approved = true
   }
   if (r.capability_token !== undefined) {
     result.capability_token = parseNonEmptyString(

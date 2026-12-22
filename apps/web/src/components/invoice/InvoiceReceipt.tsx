@@ -97,16 +97,17 @@ export function InvoiceReceipt({ invoice }: { invoice: PublicInvoiceView }) {
   )
 }
 
-function InvoiceLinkNotice({ number, testId, children, action }: {
+function InvoiceLinkNotice({ number, testId, children, action, approved = false }: {
   number: number
+  approved?: boolean
   testId: string
   children: ReactNode
   action: ReactNode
 }) {
   return (
     <div className={styles.paidLink}>
-      <section className={styles.paidNotice} data-testid={testId} aria-labelledby={testId + '-title'}>
-        <span className={styles.paidIcon} aria-hidden="true">!</span>
+      <section className={styles.paidNotice} data-approved={approved || undefined} data-testid={testId} aria-labelledby={testId + '-title'}>
+        <span className={styles.paidIcon} aria-hidden="true">{approved ? '✓' : '!'}</span>
         <div>
           <h1 id={testId + '-title'}>Order #{number}</h1>
           {children}
@@ -133,19 +134,29 @@ export function InvoiceOnHold({ invoice, refreshFailed, action }: {
   refreshFailed: boolean
   action: ReactNode
 }) {
+  const approved = invoice.status === 'approved'
   const message = invoice.payment_reason === 'echeck'
     ? 'Your PayPal eCheck is still clearing.'
     : installmentMethod(invoice.payment_choice.provider_id) === 'Klarna'
       ? 'We are waiting for Klarna to confirm your payment.'
       : 'We are waiting for confirmation of your payment.'
   return (
-    <InvoiceLinkNotice number={invoice.display_id} testId="invoice-payment-status" action={action}>
+    <InvoiceLinkNotice number={invoice.display_id} testId="invoice-payment-status" action={action} approved={approved}>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-3">
-        <h2 className="text-lg font-bold">On Hold</h2>
+        <h2 className="text-lg font-bold">{approved ? 'Payment Approved' : 'On Hold'}</h2>
         <span>{formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}</span>
       </div>
-      <p>{message} <strong>Please do not pay again.</strong></p>
-      <p>This page will update automatically. You can retry if the payment fails or is canceled.</p>
+      {approved ? (
+        <>
+          <p>Klarna has approved your payment. <strong>No further payment is needed.</strong></p>
+          <p>Your receipt will be available here once the payment is complete.</p>
+        </>
+      ) : (
+        <>
+          <p>{message} <strong>Please do not pay again.</strong></p>
+          <p>This page will update automatically. You can retry if the payment fails or is canceled.</p>
+        </>
+      )}
       {refreshFailed && <p role="status">We couldn&apos;t refresh the payment status. We&apos;ll keep checking.</p>}
     </InvoiceLinkNotice>
   )

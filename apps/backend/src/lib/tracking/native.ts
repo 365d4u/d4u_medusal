@@ -2,7 +2,7 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import { minorUnits } from '../../modules/payment-shared/money-amount'
 import { database } from '../../modules/payment-shared/security'
 import { attribution, mergeAttribution, snapshot, type TrackingDatabase } from '../../modules/tracking/service'
-import { purchaseSignals, parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
+import { metaProductContentId, purchaseSignals, parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
 import { purchaseEventId, recentCapture, recordReceipt } from './authoritative'
 
 interface NativeOrder {
@@ -23,7 +23,8 @@ interface NativeOrder {
 export function capturedPurchases(order: NativeOrder, type: 'standard' | 'invoice') {
   try {
     if (order.metadata?.custom_order_id || order.metadata?.d4u_ledger_authority === 'customization_module') return []
-    const content_ids = order.items.map(i=>i.variant_sku || i.variant_id || i.id)
+    const content_ids = order.items.map(i=>type==='invoice' ? i.variant_sku || i.variant_id || i.id
+      : metaProductContentId(i.variant_id || i.id,i.variant_sku))
     return purchaseSignals(order.payment_collections.flatMap(c=>c.payments ?? []).flatMap(payment=>{
       if (!payment.captured_at || !recentCapture(payment.captured_at) ||
           !payment.captures?.length || payment.currency_code?.toLowerCase()!==order.currency_code.toLowerCase()) return []
