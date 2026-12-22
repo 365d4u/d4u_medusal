@@ -100,7 +100,7 @@ export function authorizedOrderKinds(grant: StaffGrant | null): OrderKind[] {
 }
 
 function hasCustomerAccess(grant: StaffGrant | null) {
-  return grant?.enabled && (grant.super_admin || grant.pages.includes('customers'))
+  return grant?.enabled === true && (grant.super_admin === true || grant.pages.includes('customers'))
 }
 
 export function previewPermissions(grant: StaffGrant | null, issued?: StorefrontPreviewPermissions): StorefrontPreviewPermissions {
@@ -108,8 +108,9 @@ export function previewPermissions(grant: StaffGrant | null, issued?: Storefront
   const authorized_order_kinds = issued ? kinds.filter(kind => issued.authorized_order_kinds.includes(kind)) : kinds
   return {
     authorized_order_kinds,
-    // Pre-Products credentials remain valid for local orders only.
     allowed_studio_orders: authorized_order_kinds.includes('custom') && (!issued || issued.allowed_studio_orders === true),
+    // Keep the existing customer + order preview gate. Never upgrade older codes or sessions.
+    allowed_chat_history: authorized_order_kinds.length > 0 && (!issued || issued.allowed_chat_history === true),
   }
 }
 

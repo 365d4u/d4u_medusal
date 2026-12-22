@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto'
 import { AccountError } from '../modules/customer-account/errors'
 import { open, seal } from '../modules/customer-account/cipher'
 import { configuredChatSources, type ChatAccount, type ChatSources } from './chat-sources'
+import type { ChatHistoryPage } from '../shared/contracts/customer-tools'
 
 export type ChatQuery = { thread?: string; earlier?: string }
 const invalid = () => new AccountError(400,'INVALID_INPUT')
@@ -28,6 +29,13 @@ export function parseChatQuery(fields: Record<string,unknown>): ChatQuery {
   }
   if (fields.earlier && !fields.thread) throw invalid()
   return fields as ChatQuery
+}
+
+export function parseChatMediaKey(fields: Record<string,unknown>) {
+  const { key } = fields
+  if (Object.keys(fields).length !== 1 || typeof key !== 'string' || !/^[A-Za-z0-9_-]{32,512}$/.test(key))
+    throw invalid()
+  return key
 }
 
 async function resolveOwner(source: ChatSources, email: string) {
@@ -88,7 +96,7 @@ export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSource
 }
 
 type Cursor = { at: string; id: string }
-async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
+async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): Promise<ChatHistoryPage> {
   const owner = await resolveOwner(source,user.email)
   if (!owner) return empty()
   const args = [source.workspace,owner.crm_id,channels]
@@ -132,7 +140,7 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
   if (!page.length) return empty()
   const end = page[page.length-1]
   const earlier = result.rows.length > pageSize ? seal(user.secret,context,{ at:end.at,id:end.id }) : null
-  const messages = page.reverse().map(m => ({
+  const messages: ChatHistoryPage['messages'] = page.reverse().map(m => ({
     media: chatFiles(m.attachments).map((file,slot) => ({
       type: file.type,
       key: seal(user.secret,mediaContext(user),{

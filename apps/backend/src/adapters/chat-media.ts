@@ -31,13 +31,15 @@ export function chatFiles(attachments: unknown): ChatFile[] {
   return files
 }
 
-export async function streamChatMedia(file:ChatFile, range:string | undefined, res:ServerResponse, request:typeof fetch=fetch) {
+export async function streamChatMedia(file:ChatFile, range:string | undefined, res:ServerResponse,
+  request:typeof fetch=fetch, beforeStream?: () => Promise<void>) {
   chatStep('media_origin')
   if (range && !/^bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})$/.test(range)) throw new AccountError(416,'INVALID_RANGE')
   const controller = new AbortController()
   const cancel = () => controller.abort()
   res.once('close',cancel)
   const timer = setTimeout(cancel,15000)
+  let checkingAccess = false
   try {
     // Retry transient errors before any response bytes have reached the client.
     // Keep one deadline for the entire set of attempts, including backoff.
@@ -73,6 +75,12 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
       await upstream.body?.cancel()
       throw missing()
     }
+    // The origin may take seconds. Revalidate before committing headers or any private bytes.
+    if (beforeStream) {
+      checkingAccess = true
+      await beforeStream()
+      checkingAccess = false
+    }
     chatStep('media_stream')
     res.statusCode = upstream.status
     res.setHeader('Content-Type',type)
@@ -85,6 +93,7 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     res.setTimeout(30000,cancel)
     await pipeline(Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream),res)
   } catch (error) {
+    if (checkingAccess) throw error // Preserve the caller's authorization failure. Finally aborts the origin.
     chatFailure(error)
     if (error instanceof AccountError) throw error
     throw missing()

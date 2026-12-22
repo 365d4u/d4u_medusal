@@ -28,6 +28,8 @@ export interface StorefrontPreviewPermissions {
   authorized_order_kinds: OrderKind[]
   /** Flow Products require customer access and the custom order grant. */
   allowed_studio_orders: boolean
+  /** Only a newly authorized customer preview may read conversations. */
+  allowed_chat_history: boolean
 }
 
 export interface CustomerSearchResponse extends StorefrontPreviewPermissions {
@@ -62,6 +64,7 @@ export interface StorefrontPreviewSession {
   authorized_order_kinds: OrderKind[]
   /** Older browser metadata omits this flag. Only explicit true grants access. */
   allowed_studio_orders?: boolean
+  allowed_chat_history?: boolean
   view_id: string
   expires_at: string // UTC ISO 8601, absolute and non-renewable
 }
@@ -69,7 +72,31 @@ export interface StorefrontPreviewSession {
 /** Internal server-to-server response. Never serialize preview_token to a browser. */
 export interface StorefrontPreviewExchangeResponse extends StorefrontPreviewSession {
   allowed_studio_orders: boolean
+  allowed_chat_history: boolean
   preview_token: string
+}
+
+/** The same customer-visible projection as /store/account/chat-history. */
+export interface ChatHistoryPage {
+  threads: {
+    key: string
+    channel: 'instagram' | 'whatsapp' | 'imessage' | 'facebook' | 'email' | 'apple_messages'
+    instagram_handle: string | null
+    last_at: string
+  }[]
+  selected: string | null
+  messages: {
+    side: 'customer' | 'support'
+    at: string
+    text: string | null
+    attachment: 'image' | 'video' | 'audio' | 'file' | 'share' | null
+    media: { key: string; type: 'image' | 'video' }[]
+  }[]
+  earlier: string | null
+}
+
+export interface PreviewChatHistoryResponse extends ChatHistoryPage {
+  empty_reason?: 'missing_customer_email'
 }
 
 export interface PreviewStudioOrdersResponse {

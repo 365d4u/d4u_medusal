@@ -1,5 +1,8 @@
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
+import { createHmac } from 'node:crypto'
+import { chatHistory, chatMedia, parseChatMediaKey, parseChatQuery } from '../adapters/chat-history'
+import { streamChatMedia } from '../adapters/chat-media'
 import { flowStudioOrderDetail, flowStudioOrders } from '../adapters/flow-studio-orders'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { accountOrderQuery } from '../adapters/order-center-query'
@@ -16,7 +19,8 @@ import { audit, pool, transaction } from '../modules/staff-iam/store'
 import {
   accountEmail, AccountInputError, ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery, studioOrderNumber,
   PREVIEW_CODE_TTL_SECONDS, PREVIEW_HEADERS, PREVIEW_SESSION_TTL_SECONDS, STOREFRONT_PREVIEW_SCOPE,
-  type PreviewCustomerSummary, type PreviewCustomOrdersMeta, type PreviewStudioOrderDetailResponse, type PreviewStudioOrdersResponse,
+  type PreviewChatHistoryResponse, type PreviewCustomerSummary, type PreviewCustomOrdersMeta,
+  type PreviewStudioOrderDetailResponse, type PreviewStudioOrdersResponse,
   type StorefrontPreviewCodeResponse, type StorefrontPreviewExchangeResponse, type StorefrontPreviewPermissions,
 } from '../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, previewPermissions, type StaffGrant } from './staff-access'
@@ -24,7 +28,7 @@ import { previewCache, previewKey } from './storefront-preview-redis'
 
 const issuePath = '/admin/customer-tools/preview-codes'
 const internal = '/api/internal/storefront-preview'
-const readPath = /^\/(?:(?:order-center\/orders|custom-orders)(?:\/[A-Za-z0-9_-]{1,128})?|studio-orders(?:\/detail)?)$/
+const readPath = /^\/(?:(?:order-center\/orders|custom-orders)(?:\/[A-Za-z0-9_-]{1,128})?|studio-orders(?:\/detail)?|chat-history(?:\/media)?)$/
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 
 interface PreviewGrant extends StorefrontPreviewPermissions {
@@ -141,7 +145,8 @@ function parseRecord(raw: string | null, view?: string): PreviewGrant {
       record.expires_at !== record.created_at + ttl * 1000 || record.expires_at <= Date.now() ||
       (view ? record.view_id !== view || record.scope !== STOREFRONT_PREVIEW_SCOPE : record.view_id || record.scope))
     expired()
-  return { ...record, allowed_studio_orders: record.allowed_studio_orders === true }
+  return { ...record, allowed_studio_orders: record.allowed_studio_orders === true,
+    allowed_chat_history: record.allowed_chat_history === true }
 }
 
 async function revalidate(config: IamConfig, record: PreviewGrant) {
@@ -174,7 +179,7 @@ export async function exchangePreviewCode(req: MedusaRequest, res: MedusaRespons
     await transaction(async db => {
       await audit(db, config, record.actor_user_id, 'customer_storefront_preview', record.customer_id, {
         staff_open_id: record.staff_open_id, customer_id: record.customer_id, scope: session.scope,
-        kinds: permissions.authorized_order_kinds,
+        kinds: permissions.authorized_order_kinds, allowed_chat_history: permissions.allowed_chat_history,
       })
       await previewCache.save(previewKey(config, 'session', preview_token), session, PREVIEW_SESSION_TTL_SECONDS)
     })
@@ -191,11 +196,11 @@ async function readPreviewSession(req: MedusaRequest) {
   if (!token || !view || !tokenPattern.test(token) || !tokenPattern.test(view)) expired()
   const config = iamConfig()
   const session = parseRecord(await previewCache.read(previewKey(config, 'session', token)), view)
-  return { customerId: session.customer_id, ...await revalidate(config, session) }
+  return { customerId: session.customer_id, viewId: view, ...await revalidate(config, session) }
 }
 
-async function studioMailbox(customerId: string) {
-  // Read the target and check all live owners in one snapshot, both before and after Flow.
+async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_CONFLICT' | 'CHAT_ACCOUNT_CONFLICT') {
+  // Read the target and check all live owners in one snapshot, both before and after remote reads.
   const { rows: [customer] } = await pool().query(`
     SELECT c.email, lower(trim(c.email)) AS mailbox_key, EXISTS (
       SELECT 1 FROM customer other
@@ -209,7 +214,7 @@ async function studioMailbox(customerId: string) {
     if (normalized.includes('/')) return null
     // JS trim also strips Unicode spaces. Only send the exact key checked by PostgreSQL.
     if (customer.shared_mailbox || normalized !== customer.mailbox_key)
-      throw new PreviewError(409, 'STUDIO_ORDER_OWNER_CONFLICT')
+      throw new PreviewError(409, conflict)
     return normalized
   } catch (error) {
     if (error instanceof AccountInputError) return null
@@ -225,7 +230,7 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
       fields.length !== 1 || typeof number !== 'string' || !studioOrderNumber.test(number)) invalid()
 
   // Pool queries release their connections before either Flow request starts.
-  const email = await studioMailbox(customerId)
+  const email = await previewMailbox(customerId, 'STUDIO_ORDER_OWNER_CONFLICT')
   if (!email) {
     if (mode === 'detail') throw new PreviewError(404, 'STUDIO_ORDER_NOT_FOUND')
     return { orders: [], count: 0, empty_reason: 'missing_customer_email' }
@@ -233,7 +238,7 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
   async function recheck() {
     const current = await readPreviewSession(req)
     if (!current.allowed_studio_orders) forbidden()
-    if (current.customerId !== customerId || await studioMailbox(customerId) !== email) expired()
+    if (current.customerId !== customerId || await previewMailbox(customerId, 'STUDIO_ORDER_OWNER_CONFLICT') !== email) expired()
   }
   if (typeof number === 'string') {
     const detail = await flowStudioOrderDetail(email, number)
@@ -246,6 +251,52 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
   await recheck()
   const orders = await excludeLocalCustomOrders(pool(), customerId, studio)
   return { orders, count: orders.length }
+}
+
+export function previewChat(resource: 'history' | 'media') {
+  return async (req: MedusaRequest, res: MedusaResponse) => {
+    try {
+      const { customerId, viewId, allowed_chat_history } = await readPreviewSession(req)
+      if (!allowed_chat_history) forbidden()
+      const query = resource === 'media' ? parseChatMediaKey(req.query) : parseChatQuery(req.query)
+      const email = await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT')
+      if (!email) {
+        if (resource === 'media') throw new PreviewError(404, 'MEDIA_UNAVAILABLE')
+        const empty: PreviewChatHistoryResponse = {
+          threads: [], selected: null, messages: [], earlier: null, empty_reason: 'missing_customer_email',
+        }
+        return res.json(empty)
+      }
+
+      // Separate preview tickets from real account sessions and from every other view.
+      const account = {
+        id: customerId, email, family: 'storefront-preview:' + viewId,
+        secret: createHmac('sha256', iamConfig().key).update('d4u/storefront-preview/chat/v1:' + viewId).digest('base64url'),
+      }
+      async function recheck() {
+        const current = await readPreviewSession(req)
+        if (!current.allowed_chat_history) forbidden()
+        if (current.customerId !== customerId || await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT') !== email) expired()
+      }
+      if (typeof query === 'string') {
+        const file = await chatMedia(account, query)
+        await recheck()
+        return await streamChatMedia(file, req.headers.range, res, fetch, recheck)
+      }
+      const page: PreviewChatHistoryResponse = await chatHistory(account, query)
+      await recheck()
+      return res.json(page)
+    } catch (error) {
+      if (res.headersSent || res.destroyed) { res.destroy(); return }
+      if (error instanceof AccountError) {
+        if (error.code === 'INVALID_INPUT') return failure(res, new PreviewError(400, 'INVALID_PREVIEW_REQUEST'))
+        if (error.code === 'RATE_LIMITED') res.setHeader('Retry-After', String(error.retryAfter ?? 60))
+        if (['CHAT_ACCOUNT_CONFLICT', 'CHAT_UNAVAILABLE', 'MEDIA_UNAVAILABLE', 'INVALID_RANGE', 'RATE_LIMITED'].includes(error.code))
+          return res.status(error.status).json({ code: error.code })
+      }
+      return failure(res, error)
+    }
+  }
 }
 
 export function previewOrders(resource: 'center' | 'custom' | 'studio', mode: 'list' | 'detail') {

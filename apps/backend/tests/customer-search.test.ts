@@ -27,6 +27,13 @@ test('exact customer tools permissions and URL redaction', () => {
   assert.equal(previewPermissions({...grant(),pages:[],super_admin:true}).allowed_studio_orders,true)
   assert.equal(previewPermissions({...all,enabled:false,super_admin:true}).allowed_studio_orders,false)
   assert.equal(previewPermissions({...all,pages:['custom-orders']}).allowed_studio_orders,false)
+  assert.equal(previewPermissions({...grant(),pages:[],super_admin:true}).allowed_chat_history,true)
+  for (const denied of [null,grant(),{...all,enabled:false,super_admin:true},{...all,pages:['orders','custom-orders']}])
+    assert.equal(previewPermissions(denied).allowed_chat_history,false)
+  const issued = previewPermissions(grant('orders'))
+  assert.equal(issued.allowed_chat_history,true)
+  assert.equal(previewPermissions(all,{...issued,allowed_chat_history:false}).allowed_chat_history,false)
+  assert.equal(previewPermissions(grant('invoices'),issued).allowed_chat_history,false)
   assert.equal(redactWooUrl(search+'?q=private%40example.org'),search)
   const exchange = '/api/internal/storefront-preview/exchange'
   assert.equal(redactWooUrl(exchange+'?code=secret'),exchange)
@@ -103,10 +110,12 @@ test('customer search in PostgreSQL with real Order Center visibility', async t 
     assert.deepEqual(result.authorized_order_kinds,[])
     assert.equal(result.can_preview_orders,false)
     assert.equal(result.allowed_studio_orders,false)
+    assert.equal(result.allowed_chat_history,false)
     assert.ok(result.customers.every(c => c.order_count === null))
     for (const access of [grant('orders'),grant('custom-orders'),grant('invoices'),all]) {
       const result = await find('',access)
       assert.equal(result.allowed_studio_orders,access.pages.includes('custom-orders'))
+      assert.equal(result.allowed_chat_history,true)
       for (const c of result.customers) {
         const page = await readOrderCenter(pg,{customerId:c.id,kinds:result.authorized_order_kinds,finance:false},{limit:20,offset:0})
         assert.ok('count' in page)
