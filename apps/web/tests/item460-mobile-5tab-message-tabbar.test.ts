@@ -241,6 +241,8 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       'components/catalog/WaterfallFloatingFilterClient.tsx',
       'components/cart/CartPageClient.tsx',
       'components/cart/CartDrawer.tsx',
+      'components/account/AccountShell.tsx',
+      'components/account/AccountChatHistory.tsx',
     ]
 
     const uuidRegex =
@@ -1172,6 +1174,74 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page
       .getByText('Your CAD preview is ready for review inside your account!')
       .waitFor({ state: 'visible' })
+
+    // Item 460 v4: Mobile (< 768px) /account/chat-history hides redundant AccountShell member card + horizontal tabs,
+    // shows compact header + Refresh + Contact us button, keeps last message & archive footer strictly above 5-tab bar, and 0 backdrop-blur
+    assert.equal(
+      await page.getByTestId('account-mobile-chrome').isVisible(),
+      false,
+      'Mobile /account/chat-history must hide redundant top member card and account tab bar'
+    )
+    await page.getByTestId('mobile-chat-header-subtitle').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-chat-refresh-button').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-chat-contact-trigger').waitFor({ state: 'visible' })
+
+    const mobileChatMetrics = await page.evaluate(() => {
+      const root = document.querySelector('[data-testid="account-chat-history-root"]')!
+      const bar = document.querySelector('[data-testid="mobile-bottom-tabbar"]')!
+      const msgs = Array.from(document.querySelectorAll('[data-testid="chat-history-message"]'))
+      const lastMsg = msgs[msgs.length - 1]!
+      const endNote = document.querySelector('[data-testid="mobile-chat-end-note"]')!
+      const blurNodes = [root, ...Array.from(root.querySelectorAll('*'))].filter((el) => {
+        const s = getComputedStyle(el)
+        return (s.backdropFilter || 'none') !== 'none'
+      })
+      return {
+        blurCount: blurNodes.length,
+        lastMsgBottom: Math.round(lastMsg.getBoundingClientRect().bottom),
+        endNoteBottom: Math.round(endNote.getBoundingClientRect().bottom),
+        tabBarTop: Math.round(bar.getBoundingClientRect().top),
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+      }
+    })
+    assert.equal(mobileChatMetrics.blurCount, 0, 'Mobile Chat History must have 0 backdrop-filter')
+    assert.ok(
+      mobileChatMetrics.lastMsgBottom <= mobileChatMetrics.tabBarTop,
+      `Last chat message bottom (${mobileChatMetrics.lastMsgBottom}) must sit cleanly above 5-tab bar top (${mobileChatMetrics.tabBarTop})`
+    )
+    assert.ok(
+      mobileChatMetrics.endNoteBottom <= mobileChatMetrics.tabBarTop,
+      `End archive note bottom (${mobileChatMetrics.endNoteBottom}) must sit cleanly above 5-tab bar top (${mobileChatMetrics.tabBarTop})`
+    )
+    assert.ok(mobileChatMetrics.overflowX <= 1)
+
+    // Clicking header Contact us pill opens solid live contact channels sheet with 0 blur & Item 455 tracking
+    const widgetOpensBeforeChatContact = state.trackingEvents.filter(
+      (ev) => ev.event_name === 'open_contact_widget'
+    ).length
+    await page.getByTestId('mobile-chat-contact-trigger').click()
+    await page.getByTestId('mobile-chat-contact-sheet').waitFor({ state: 'visible' })
+    await page.waitForTimeout(120)
+    const chatContactChannels = await page
+      .locator('[data-testid="mobile-chat-contact-panel"] [data-contact-channel-action="true"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-contact-channel-id')))
+    assert.deepEqual(chatContactChannels, ['sms', 'whatsapp', 'phone', 'email'])
+    const chatContactBlurCount = await page.evaluate(() => {
+      const sheet = document.querySelector('[data-testid="mobile-chat-contact-sheet"]')
+      const scrim = document.querySelector('[data-testid="mobile-chat-contact-backdrop"]')
+      const nodes = [scrim, sheet, ...(sheet ? Array.from(sheet.querySelectorAll('*')) : [])].filter(
+        (el): el is Element => Boolean(el)
+      )
+      return nodes.filter((el) => (getComputedStyle(el).backdropFilter || 'none') !== 'none').length
+    })
+    assert.equal(chatContactBlurCount, 0)
+    assert.equal(
+      state.trackingEvents.filter((ev) => ev.event_name === 'open_contact_widget').length,
+      widgetOpensBeforeChatContact + 1
+    )
+    await page.getByTestId('mobile-chat-contact-close').click()
+    await page.getByTestId('mobile-chat-contact-sheet').waitFor({ state: 'hidden' })
+
     // Switch chat channel inside real Chat History page
     await page.getByRole('button', { name: 'WhatsApp', exact: true }).click()
     await page
@@ -1181,9 +1251,14 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.getByTestId('mobile-tab-message').click()
     assert.equal(await page.getByTestId('mobile-message-guest-sheet').count(), 0)
 
-    // 1. Logged-in /account on mobile: clean UI, no Official update pill, Orders goes to /account/products & highlights Orders, Message goes straight to /account/chat-history
+    // 1. Logged-in /account on mobile: clean UI, keeps Personal Center shell visible, no Official update pill, Orders goes to /account/products & highlights Orders, Message goes straight to /account/chat-history
     await page.goto('/account', { waitUntil: 'networkidle' })
     await page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
+    assert.equal(
+      await page.getByTestId('account-mobile-chrome').isVisible(),
+      true,
+      'Non-chat /account pages must preserve Personal Center mobile header and tabs'
+    )
     assert.equal(
       await page.getByTestId('mobile-tab-me').getAttribute('data-active'),
       'true'
@@ -1227,11 +1302,11 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
 
-    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible)
+    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible, and /account/chat-history retains full left AccountSidebar)
     const { page: desktopPage, state: desktopState } = await setupSessionPage(
       t,
       { width: 1440, height: 900 },
-      { mobile: false, authenticated: false, cartItemCount: 2 }
+      { mobile: false, authenticated: true, cartItemCount: 2 }
     )
     await desktopPage.goto('/', { waitUntil: 'networkidle' })
     assert.equal(await desktopPage.getByTestId('mobile-bottom-tabbar').isVisible(), false)
@@ -1243,6 +1318,19 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await desktopPage.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     await desktopPage.getByTestId('order-help').waitFor({ state: 'visible' })
     assert.equal(desktopState.sessionProbes, 0)
+
+    await desktopPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
+    await desktopPage
+      .getByRole('navigation', { name: 'Account navigation' })
+      .waitFor({ state: 'visible' })
+    assert.equal(
+      await desktopPage.getByTestId('mobile-chat-contact-trigger').isVisible(),
+      false
+    )
+    await desktopPage.getByRole('heading', { name: 'Chat History' }).waitFor({ state: 'visible' })
+    await desktopPage
+      .getByText('Your CAD preview is ready for review inside your account!')
+      .waitFor({ state: 'visible' })
 
     assert.deepEqual(state.errors, [])
     assert.deepEqual(desktopState.errors, [])

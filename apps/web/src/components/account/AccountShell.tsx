@@ -53,6 +53,7 @@ export interface AccountShellContext {
 
 interface AccountShellProps {
   activeTab: AccountTabKey
+  hideMobileChrome?: boolean
   children: (ctx: AccountShellContext) => ReactNode
 }
 
@@ -146,6 +147,7 @@ export interface AccountShellFrameProps {
   onSignOut?: () => void
   previewMode?: boolean
   onPreviewNavBlocked?: (label: string) => void
+  hideMobileChrome?: boolean
   children: ReactNode
 }
 
@@ -162,6 +164,7 @@ export function AccountShellFrame({
   onSignOut,
   previewMode = false,
   onPreviewNavBlocked,
+  hideMobileChrome = false,
   children,
 }: AccountShellFrameProps) {
   const displayName = getCustomerDisplayName(customer)
@@ -169,9 +172,23 @@ export function AccountShellFrame({
   const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
 
   return (
-    <PageContainer maskSensitiveContent>
-      {/* Mobile Header + Horizontal Scrollable Tab Bar */}
-      <div className="lg:hidden mb-6 space-y-4">
+    <PageContainer
+      maskSensitiveContent
+      className={
+        hideMobileChrome
+          ? '!px-0 !py-0 md:!px-6 md:!py-12 lg:!px-8'
+          : undefined
+      }
+    >
+      {/* Mobile Header + Horizontal Scrollable Tab Bar (hidden < 768px on standalone mobile Message viewport) */}
+      <div
+        data-testid="account-mobile-chrome"
+        className={
+          hideMobileChrome
+            ? 'hidden md:block lg:hidden mb-6 space-y-4'
+            : 'lg:hidden mb-6 space-y-4'
+        }
+      >
         <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-xs font-semibold text-white ring-1 ring-[#C9A96E]/60">
@@ -340,7 +357,11 @@ export function AccountShellFrame({
   )
 }
 
-export function AccountShell({ activeTab, children }: AccountShellProps) {
+export function AccountShell({
+  activeTab,
+  hideMobileChrome = false,
+  children,
+}: AccountShellProps) {
   const router = useRouter()
   const pathname = usePathname()
   const { clearCartLocal } = useCart()
@@ -647,6 +668,7 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
       signingOut={signingOut}
       signOutError={signOutError}
       onSignOut={() => void handleSignOut()}
+      hideMobileChrome={hideMobileChrome}
     >
       {shellContext ? (
         <Fragment key={customer.id}>{children(shellContext)}</Fragment>
