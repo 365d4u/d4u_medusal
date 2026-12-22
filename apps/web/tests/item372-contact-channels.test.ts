@@ -1777,6 +1777,16 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     const custom365dEmailLink = page.locator('main #contact a[data-contact-channel-id="email"]')
     assert.equal(await custom365dEmailLink.getAttribute('href'), 'mailto:concierge@365d4u.com')
     assert.equal(await custom365dEmailLink.locator('svg.lucide-mail').count(), 1)
+    // A correct href and textContent can still hide the address or phone digits behind an ellipsis.
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      const destinations = page.locator('main #contact a[data-contact-channel-id]').getByText(/@|^\+1/)
+      assert.equal(await destinations.count(), 4)
+      const clipped = await destinations.evaluateAll(els =>
+        els.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)
+      )
+      assert.deepEqual(clipped, [], `Quick contact destinations clipped at ${width}px`)
+    }
     const before365Email = contactPosts.length
     await custom365dEmailLink.click()
     await page.waitForTimeout(120)
