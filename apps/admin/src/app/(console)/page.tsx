@@ -123,7 +123,7 @@ function PaymentBillsFocusedDashboard() {
           )
         : Promise.resolve(null),
       permissions.canAccessOrders
-        ? adminApi.listOrderCenterOrders({ limit: 1 }, controller.signal)
+        ? adminApi.listOrderCenterOrders({ view: 'page', limit: 1 }, controller.signal)
         : Promise.resolve(null),
       permissions.canAccessFinance
         ? adminApi.listPaymentAnomalies({ limit: 50 }, controller.signal)
@@ -677,7 +677,7 @@ function LegacyWorkbenchDashboard() {
             )
           : Promise.resolve(null),
         permissions.canAccessOrders
-          ? adminApi.listOrderCenterOrders({ limit: 8 }, controller.signal)
+          ? adminApi.listOrderCenterOrders({ view: 'page', limit: 8 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessCustomOrders
           ? adminApi.listPaymentCards({ status: 'open', limit: 50 }, controller.signal)

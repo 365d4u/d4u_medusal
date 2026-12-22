@@ -457,6 +457,7 @@ export const adminApi = {
   // Order Center (Unified Standard + Custom) & Native Medusa Order Detail
   listOrderCenterOrders(
     params: {
+      view?: 'page'
       order_kind?: 'standard' | 'custom' | 'invoice'
       source?: string
       order_status?: string
