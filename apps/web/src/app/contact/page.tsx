@@ -35,7 +35,7 @@ const DIRECT_RESOURCES = [
     title: 'Track Custom Orders',
     description:
       'Sign in to review your custom order milestones, payment records, and invoice history.',
-    href: '/account/custom-orders',
+    href: '/account/products',
     cta: 'View Custom Orders',
     icon: PackageCheck,
   },

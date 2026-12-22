@@ -2202,7 +2202,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       )
       await Promise.all([
         page.waitForURL((url) => url.pathname.startsWith('/account')),
-        page.locator('main a[href="/account/custom-orders"]').first().click(),
+        page.locator('main a[href="/account/products"]').first().click(),
       ])
       await page.waitForFunction(
         () =>

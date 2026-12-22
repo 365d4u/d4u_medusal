@@ -66,7 +66,7 @@ function checkOwner(cart: CartHeader | undefined, actor: string): asserts cart i
 
 export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor: string, channels: string[]) {
   const query = scope.resolve('query')
-  const {data:[customer]} = await query.graph({entity:'customer',filters:{id:actor},fields:['id','has_account','groups.id']})
+  const {data:[customer]} = await query.graph({entity:'customer',filters:{id:actor},fields:['id','email','has_account','groups.id']})
   if (customer?.id !== actor || customer.has_account !== true) throw new CheckoutError(401,'AUTH_REQUIRED')
   if (!channels.length) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
 
@@ -157,6 +157,11 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
         if (!current || current.deleted_at || current.customer_id!==actor) throw new CheckoutError(404,'CART_NOT_FOUND')
       }
       if (current.pending) await refresh(current.id,current.pending)
+      if (!current.in_checkout && typeof customer.email === 'string' && customer.email.trim()) {
+        await db.query(`UPDATE cart SET email=$2,updated_at=now()
+          WHERE id=$1 AND customer_id=$3 AND (email IS NULL OR btrim(email)='') AND deleted_at IS NULL`,
+          [current.id, customer.email.trim(), actor])
+      }
       return {...await project(current.id,fields),merged:false}
     }
     if (cart.deleted_at) throw new CheckoutError(404,'CART_NOT_FOUND')

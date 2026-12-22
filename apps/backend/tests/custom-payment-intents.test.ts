@@ -216,11 +216,14 @@ test('A returned Oceanpayment session requires a verified result to release the 
     psp.calls.forgedQuery = false
     const miss = await cancel()
     assert.equal(miss.status_classification,'signed_no_order')
-    assert.equal(miss.safe_to_retry,false)
-    psp.oceanOrders.set(order_number,{account,terminal,order_number,order_currency:'USD',order_amount:'5.00',
-      payment_results:'15',auth_status:'0',payment_id:'closed'})
-    assert.equal((await cancel()).safe_to_retry,true)
+    assert.equal(miss.safe_to_retry,true)
     assert.equal((await getIntent(pg, intent.id)).status, 'cancelled')
+    const closedIntent = await session(issued.access_token, `${provider}-closed`, { payment_provider: provider, billing_address: billing }, holder)
+    const closedFields = closedIntent.session!.fields
+    psp.oceanOrders.set(closedFields.order_number,{account:closedFields.account,terminal:closedFields.terminal,order_number:closedFields.order_number,order_currency:'USD',order_amount:'5.00',
+      payment_results:'15',auth_status:'0',payment_id:'closed'})
+    assert.equal((await confirmPaymentReturn(rt, { actor: holder, body: { return_ref: closedIntent.return_ref, cancelled: true } })).safe_to_retry,true)
+    assert.equal((await getIntent(pg, closedIntent.id)).status, 'cancelled')
   }
   const declined = await session(issued.access_token, 'declined-return', { payment_provider: 'ocean_card', billing_address: billing }, holder)
   const { account, terminal, order_number } = declined.session!.fields

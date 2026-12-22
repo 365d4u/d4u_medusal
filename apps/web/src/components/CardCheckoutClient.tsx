@@ -102,7 +102,6 @@ import {
 import { CheckoutTitle, checkoutUI } from './checkout/CheckoutLayout'
 import {
   CheckoutFieldErrorText,
-  CheckoutMobileStickyBar,
   CheckoutValidationSummaryBanner,
 } from './checkout/CheckoutValidationUI'
 import { useCheckoutValidation } from './checkout/useCheckoutValidation'
@@ -520,13 +519,33 @@ export function CardCheckoutClient({
         return
       }
       const terminal = isTerminalCardState(data)
-      const confirmedUnpaid = returnOutcome?.safe_to_retry === true && returnOutcome.intent_id === handoff?.intentId &&
-        !terminal && data.status === 'open' && data.effective_status === 'open' && !data.pending_attempt
+      const isBlockingPendingAttempt = (
+        attempt?: { manual_review?: boolean; status_classification?: string } | null
+      ) =>
+        Boolean(
+          attempt &&
+            (attempt.manual_review === true ||
+              attempt.status_classification === 'in_flight_or_authorized')
+        )
+      const hardBlockedByPending = isBlockingPendingAttempt(data.pending_attempt)
+      const hardBlockedByReturn = Boolean(
+        handoff &&
+          returnOutcome &&
+          returnOutcome.status !== 'settled' &&
+          returnOutcome.safe_to_retry !== true &&
+          isBlockingPendingAttempt(returnOutcome)
+      )
+      const confirmedUnpaid =
+        !terminal &&
+        data.status === 'open' &&
+        data.effective_status === 'open' &&
+        !hardBlockedByPending &&
+        !hardBlockedByReturn
       // The form is still hidden on first load. Never touch live inputs on
-      // status refresh, BFCache resume, or while the gateway is unresolved.
+      // status refresh, BFCache resume, or while a real gateway capture is in flight.
       if (terminal || existingLock || data.effective_status !== 'open' || persistedShippingConflict.length ||
           data.pending_attempt?.manual_review) clearCheckoutDraft()
-      else if (initial && payer === submitSeqRef.current && !data.pending_attempt && (!handoff || confirmedUnpaid)) {
+      else if (initial && payer === submitSeqRef.current && confirmedUnpaid) {
         const draft = await takeCheckoutDraft('card', currentToken)
         if (!mountedRef.current || loadSeqRef.current !== seq || activeTokenRef.current !== currentToken) return
         if (draft && payer === submitSeqRef.current) {
@@ -544,8 +563,8 @@ export function CardCheckoutClient({
         clearCardPaymentAttempt(`card:${data.card_no}`, inMemoryAttemptsRef.current, { returnRef: handoff.attemptRef })
         if (handoffRef.current?.payment.intentId === handoff.intentId) handoffRef.current = null
       }
-      if (!terminal && (data.pending_attempt || (handoff && !confirmedUnpaid))) {
-        const attempt = data.pending_attempt ?? returnOutcome
+      if (!terminal && (hardBlockedByPending || hardBlockedByReturn)) {
+        const attempt = hardBlockedByPending ? data.pending_attempt : returnOutcome
         const id = handoff && returnOutcome?.intent_id === handoff.intentId && returnOutcome.status === 'pending'
           && returnOutcome.probe_id && attempt?.intent_id === returnOutcome.probe_id
           ? handoff.intentId : attempt?.intent_id ?? handoff?.intentId ?? ''
@@ -1178,11 +1197,22 @@ export function CardCheckoutClient({
       setPendingVerification({ ...target, ...details, message, retryAt, retryStep:(target.retryStep ?? 0)+1 })
     }
     try {
-      const result = await checkCardPayment(target.cardToken,target.intentId,
+      let result = await checkCardPayment(target.cardToken,target.intentId,
         cancel ? {cancelled:true} : !previous && active
           ? {sdk_event:sdkEvent,elapsed_ms:Math.max(0,Date.now()-active.startedAt)} : {})
       if (!current()) return
       if (result.intent_id && result.intent_id !== target.intentId) throw new Error('Payment changed.')
+      // If a read-only check confirms the intent is unapproved or signed_no_order with zero authorization,
+      // retire it immediately instead of trapping the shopper in a yellow pending banner.
+      if (!cancel && result.status === 'pending' && result.can_request_cancel === true &&
+          !result.manual_review &&
+          (result.status_classification === 'unapproved' || result.status_classification === 'signed_no_order')) {
+        const retiredResult = await checkCardPayment(target.cardToken, target.intentId, { cancelled: true })
+        if (!current()) return
+        if (!retiredResult.intent_id || retiredResult.intent_id === target.intentId) {
+          result = retiredResult
+        }
+      }
       if (result.status === 'unallocated_needs_refund') {
         const review = {message:'Please contact us so we can help with this payment.', reference:target.cardNo,
           intent_id:target.intentId, created_at:new Date().toISOString()}
@@ -1591,13 +1621,12 @@ export function CardCheckoutClient({
       setDepositBriefErrors({})
     }
 
-    if (
-      currentToken &&
-      (readCardPaymentHandoff(currentToken) ||
-        handoffRef.current?.token === currentToken)
-    ) {
-      await loadCard(false, currentToken)
-      return
+    if (currentToken) {
+      const staleHandoff = readCardPaymentHandoff(currentToken)
+      if (staleHandoff) {
+        clearCardPaymentHandoff(currentToken, staleHandoff.intentId)
+        if (handoffRef.current?.token === currentToken) handoffRef.current = null
+      }
     }
 
     if (currentSelectedIds.length === 0) {
@@ -2215,7 +2244,7 @@ export function CardCheckoutClient({
               Try Again
             </Button>
             <ButtonLink
-              href="/account/custom-orders"
+              href="/account/products"
               variant="primary"
               className="w-full sm:w-auto"
             >
@@ -2516,7 +2545,7 @@ export function CardCheckoutClient({
                     href={
                       receiptHasShipping && !receiptHasCustom
                         ? '/account/orders'
-                        : '/account/custom-orders'
+                        : '/account/products'
                     }
                     variant="primary"
                     className="flex-1"
@@ -2565,7 +2594,7 @@ export function CardCheckoutClient({
               Check Card Status
             </Button>
             <ButtonLink
-              href="/account/custom-orders"
+              href="/account/products"
               variant="primary"
               className="w-full sm:w-auto"
             >
@@ -2604,16 +2633,6 @@ export function CardCheckoutClient({
                         computedSelection.totalCents,
                         card.currency_code
                       )} Securely`
-          const showMobileBar =
-            !activeApplePaySession &&
-            !pendingVerification
-          const triggerFormSubmit = () => {
-            if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
-              formRef.current.requestSubmit()
-            } else {
-              void handleSubmitPayment()
-            }
-          }
           const summarySubcopy =
             selectedIds.length === 0
               ? 'Select at least one item above to continue.'
@@ -2707,7 +2726,7 @@ export function CardCheckoutClient({
           }
 
           return (
-            <div className="space-y-8 pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0" data-testid="card-open-checkout">
+            <div className="space-y-8 pb-8 lg:pb-0" data-testid="card-open-checkout">
               {embeddedCardCapable &&
               !pendingVerification &&
               !isShippingConflictBlockingCurrentSelection ? (
@@ -3235,19 +3254,6 @@ export function CardCheckoutClient({
                       )
                     }
                     disabled={formBusy}
-                    contactDescription={
-                      isPendingDeposit
-                        ? "We'll send your deposit receipt and custom design updates to this email."
-                        : card.requires_matching_email
-                          ? depositEmailHelp
-                          : "Enter the payer's email. Proxy payment will not change order ownership."
-                    }
-                    shippingDescription={
-                      cardComposition.isShippingOnly
-                        ? "Enter the delivery address for this payment record. This payment does not change your original order's shipping address."
-                        : 'Enter the delivery address for this payment record. Our studio will confirm your shipping address before dispatch.'
-                    }
-                    billingDescription="Enter the billing address that matches your payment method."
                     postalRequiredMode={oceanSelected ? 'always' : 'us_ca'}
                     emailMaxLength={254}
                     fieldMaxLengths={CARD_ADDRESS_MAX_LENGTHS}
@@ -3495,14 +3501,12 @@ export function CardCheckoutClient({
                     ) : null}
 
                     {validation.showSummary ? (
-                      <div className="hidden lg:block">
-                        <CheckoutValidationSummaryBanner
-                          issues={validation.visibleIssues}
-                          onJumpToFirst={validation.jumpToFirst}
-                          testId="card-validation-summary-bottom"
-                          announce={false}
-                        />
-                      </div>
+                      <CheckoutValidationSummaryBanner
+                        issues={validation.visibleIssues}
+                        onJumpToFirst={validation.jumpToFirst}
+                        testId="card-validation-summary-bottom"
+                        announce={false}
+                      />
                     ) : null}
 
                     <Button
@@ -3514,11 +3518,7 @@ export function CardCheckoutClient({
                         submitting || oceanProcessing || verifyingEmbedded
                       }
                       disabled={!canSubmitPayment}
-                      className={
-                        showMobileBar
-                          ? `${checkoutUI.action} max-lg:hidden`
-                          : checkoutUI.action
-                      }
+                      className={checkoutUI.action}
                       data-checkout-submit="true"
                       data-testid="card-pay-button"
                     >
@@ -3527,18 +3527,6 @@ export function CardCheckoutClient({
                   </div>
                 </form>
               </div>
-              {showMobileBar ? (
-                <CheckoutMobileStickyBar
-                  buttonLabel={primaryPayLabel}
-                  loading={submitting || oceanProcessing || verifyingEmbedded}
-                  disabled={!canSubmitPayment}
-                  issues={validation.visibleIssues}
-                  showIssues={validation.showSummary}
-                  onSubmitClick={triggerFormSubmit}
-                  onJumpNext={validation.jumpToNext}
-                  testIdPrefix="card"
-                />
-              ) : null}
             </div>
           )
         })()

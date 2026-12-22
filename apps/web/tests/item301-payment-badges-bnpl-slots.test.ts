@@ -677,6 +677,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       if (route.request().method() === 'OPTIONS') return route.fallback()
       returnChecks.push(route.request().postDataJSON())
       await route.fulfill({ json: { status, safe_to_retry:status === 'cancelled',can_request_cancel:true,
+        status_classification: status === 'pending' ? 'in_flight_or_authorized' : 'cancelled',
         intent_id:'test-intent-'+attempts.length }, headers: { 'access-control-allow-origin': '*' } })
     })
     await page.route('**/payment-intents/test-intent-1/status',async route=>{

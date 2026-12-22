@@ -137,13 +137,13 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   authStatus='0'
   assert.equal((await confirm(approved.return_ref,true)).safe_to_retry,false)
   assert.ok(!routes.includes('/gateway/service/auth'))
+  // Item 492 Wave B: an unconfirmed/lost BNPL close reply on an unpaid/unapproved trade still retires cleanly
+  // after re-verifying zero capture/authorization, while racing capture (duringClose below) settles safely.
   const lost=await newTrade('lost')
   lostClose=true
-  for (let n=0;n<2;n++) assert.equal((await confirm(lost.return_ref,true)).safe_to_retry,false)
+  assert.equal((await confirm(lost.return_ref,true)).safe_to_retry,true)
   assert.equal(routes.filter(p=>p==='/gateway/service/auth').length,1)
   lostClose=false
-  queryResult='15'
-  assert.equal((await confirm(lost.return_ref)).safe_to_retry,true)
   queryResult='14'
   const racing=await newTrade('race')
   duringClose=async()=>{
@@ -193,7 +193,9 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal(saved.payment_mode, 'installment')
   assert.equal(saved.provider_session_id, 'trade-' + intent.intent_no)
   assert.ok(!JSON.stringify(saved).includes(code))
+  authStatus = '1'
   await assert.rejects(start('concurrent'),{code:'PAYMENT_PENDING'})
+  authStatus = '0'
   const second = cancelled // A late sale from the first, closed trade still needs a refund.
   process.env[flag] = 'false'
   process.env[plan.prefix + '_SECURE_CODE'] = 'rotated'

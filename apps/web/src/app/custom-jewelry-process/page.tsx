@@ -179,7 +179,7 @@ export default function CustomJewelryProcessPage() {
                 <span>Start a Custom Quote</span>
               </Link>
               <Link
-                href="/account/custom-orders"
+                href="/account/products"
                 prefetch={false}
                 className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
               >

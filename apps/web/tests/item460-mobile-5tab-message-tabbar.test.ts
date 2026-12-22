@@ -1435,8 +1435,8 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       '/account/orders'
     )
     assert.equal(
-      await page.getByTestId('mobile-products-custom-orders-link').getAttribute('href'),
-      '/account/custom-orders'
+      await page.getByTestId('mobile-products-custom-orders-link').count(),
+      0
     )
 
     // P1-4: Standard-orders-only customer (0 Studio orders) still has clear 1-tap access to /account/orders and /account/custom-orders

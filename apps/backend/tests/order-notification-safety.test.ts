@@ -94,7 +94,7 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
   return {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}
 }
 
-for (const {method,id:provider} of plans) test('early '+method+' return holds the staff bill without a receipt, payment, or notification', async t=>{
+for (const {method,id:provider} of plans) test('early unpaid '+method+' return keeps the staff bill unpaid without a receipt, payment, or notification', async t=>{
   const {pg,scope,tasks,requests,data,id,collection}=await heldInvoice(t,provider,true)
   await pg.exec('ALTER TABLE "order" ADD COLUMN billing_address_id text')
   await pg.query("UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE key='invoice:17'",
@@ -111,8 +111,8 @@ for (const {method,id:provider} of plans) test('early '+method+' return holds th
     " SELECT status,captured::int,paid_at FROM bills WHERE number='17'",['test','',[]])).rows[0]
   assert.equal((await completeInvoicePayment(worker,record)).invoice.status,'unpaid')
   assert.equal((await bill()).status,'unpaid')
-  assert.equal((await completeInvoicePayment(worker,record,'payment_return')).invoice.status,'on_hold')
-  assert.deepEqual(await bill(),{status:'on_hold',captured:0,paid_at:null})
+  assert.equal((await completeInvoicePayment(worker,record,'payment_return')).invoice.status,'unpaid')
+  assert.deepEqual(await bill(),{status:'unpaid',captured:0,paid_at:null})
   await enqueueInvoiceHolds(pg)
   assert.deepEqual(await tasks(),[])
   assert.deepEqual(requests,[])

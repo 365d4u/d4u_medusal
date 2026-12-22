@@ -251,7 +251,7 @@ export function CartDrawer() {
                   Continue shopping
                 </ButtonLink>
                 <ButtonLink
-                  href="/account/custom-orders"
+                  href="/account/products"
                   prefetch={false}
                   variant="secondary"
                   size="md"

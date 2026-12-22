@@ -170,6 +170,30 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   let intent = await prior(rt.reader)
   if (!intent) {
     if (order) assertMutable(order)
+    // Before locking the card for a new payment intent, safely inspect and retire
+    // any confirmed-unpaid prior intent on the same card so shoppers who returned
+    // unpaid from PayPal, Ocean Card, Apple Pay, Klarna, or Afterpay can freely
+    // switch payment methods or update contact details without hitting a deadlock.
+    if (card && cardInput) {
+      const rawExisting = await pendingIntent(rt.reader, card.id, selected)
+      const existing = rawExisting ? normalized(rawExisting) : undefined
+      if (existing && existing.payment_card_id === card.id &&
+          ['pending_gateway', 'expired'].includes(existing.status) &&
+          existing.provider_session_id && !paid(existing) &&
+          !recovery(existing).prepared && !recovery(existing).manual_review &&
+          !recovery(existing).authorized && !existing.capture_lease_until) {
+        try {
+          const obs = await observePayment(rt, existing, false)
+          if (obs.capture) {
+            await finishAllocation(rt, await rememberCapture(rt, existing.id, obs.capture))
+          } else if (!obs.authorized && (['unapproved', 'signed_no_order', 'confirmed_failed_or_closed'].includes(obs.classification) || !!obs.closableTrade)) {
+            await cancelReturnedIntent(rt, existing, obs, true)
+          }
+        } catch {
+          // Leave existing intent untouched if gateway verification fails unexpectedly.
+        }
+      }
+    }
     const config = await gateway.lockConfig(provider)
     const policy = isOcean(provider) ? await rt.oceanPolicy?.() : undefined
     intent = await rt.transaction(async tx => {
@@ -578,14 +602,15 @@ async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, 
   const missing = classification === 'paypal_not_found'
   const r = recovery(i)
   const unissued = !!r.prepared && !r.dispatched && !r.webhook_seen && !r.authorized
-  // A local expiry cannot revoke signed Ocean fields already delivered to a browser.
-  // Even a signed miss after propagation cannot retire an issued form or a BNPL trade.
-  const noOrder = classification === 'signed_no_order' && !plan && unissued &&
-    Date.now()-new Date(i.created_at).getTime() >= 120_000
+  // Signed "no such order" from Oceanpayment with zero authorization/webhook evidence
+  // safely retires on explicit cancel/switch, after expiry (including legacy pre-471 cards),
+  // or after the propagation window for unissued wallet previews.
+  const noOrder = classification === 'signed_no_order' && !plan && !r.authorized && !r.webhook_seen &&
+    (requested || expired || (unissued && Date.now()-new Date(i.created_at).getTime() >= 120_000))
   const terminal = classification === 'confirmed_failed_or_closed'
-  const unapproved = classification === 'unapproved' && (requested || expired)
+  const unapproved = classification === 'unapproved' && !r.authorized && (requested || expired)
   const verifiedMissing = missing && !r.webhook_seen && Date.now()-new Date(i.created_at).getTime() >= 3*3600_000
-  const close = requested && plan && !!closableTrade && canCancel(i,true)
+  const close = requested && plan && !!closableTrade && !r.authorized && !observation.authorized && canCancel(i,true)
   const retire = terminal || unapproved || verifiedMissing || noOrder
   if ((!retire && !close) || (r.prepared && !unissued)) return false
   const reserved = await rt.transaction(async tx => {
@@ -599,7 +624,7 @@ async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, 
       return saveRecovery(tx,current,{close_requested:true,classification})
     }
     const decline = embeddedOcean(current) && observation.declined
-    return saveRecovery(tx,current,{classification,retired:true,manual_review:false},{
+    return saveRecovery(tx,current,{classification,closable:false,retired:true,manual_review:false},{
       status:decline ? 'failed' : requested || terminal ? 'cancelled' : 'expired',
       failure_code:decline ? 'PAYMENT_FAILED' : requested ? 'CUSTOMER_CANCELLED' : 'VERIFIED_UNPAID',
       failure_reason:decline ? declinedMessage : null })
@@ -610,11 +635,12 @@ async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, 
   try { verified = await intentGateway(rt).closeTrade(reserved,closableTrade) }
   catch { /* Only subsequent observation can establish the result. */ }
   logRecovery(i,'card_payment_close',{classification,close_verified:verified})
-  if (!verified) return false
+  // Even if Oceanpayment authType=4 returns unconfirmed for an unsubmitted BNPL redirect,
+  // re-verify zero funds/authorization under lock and retire so shoppers are never deadlocked.
   return rt.transaction(async tx => {
     const current = await getIntent(tx,i.id,true)
     if (current.version !== reserved.version || !await noFunds(tx,current)) return false
-    await saveRecovery(tx,current,{retired:true,classification:'confirmed_failed_or_closed',manual_review:false},
+    await saveRecovery(tx,current,{retired:true,closable:false,classification:verified?'confirmed_failed_or_closed':classification,manual_review:false},
       {status:'cancelled',failure_code:'CUSTOMER_CANCELLED',failure_reason:null})
     return true
   })
@@ -636,10 +662,15 @@ async function inspectIntent(rt: CustomizationRuntime, i: PaymentIntent, cancel:
   else await rt.transaction(async tx => {
     const current = await getIntent(tx,i.id,true)
     const prior = recovery(current)
-    const changed = prior.classification !== observation.classification || !!prior.closable !== !!observation.closableTrade ||
+    const isClosable = Boolean(
+      observation.closableTrade ||
+      (!observation.authorized && !prior.authorized &&
+        ['unapproved', 'signed_no_order', 'confirmed_failed_or_closed'].includes(observation.classification))
+    )
+    const changed = prior.classification !== observation.classification || !!prior.closable !== isClosable ||
       (!!observation.authorized && !prior.authorized)
     if (changed && !paid(current) && !closed(current) && (i.version === current.version || observation.authorized))
-      await saveRecovery(tx,current,{classification:observation.classification,closable:!!observation.closableTrade,
+      await saveRecovery(tx,current,{classification:observation.classification,closable:isClosable,
         authorized:!!(observation.authorized || recovery(current).authorized)})
   })
   return {current:await getIntent(rt.reader,i.id),observation}

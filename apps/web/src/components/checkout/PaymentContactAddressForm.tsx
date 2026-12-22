@@ -72,9 +72,9 @@ export function PaymentAddressFields({
   onEmailBlur,
   onChange,
   onBlur,
-  contactDescription = "We'll use this email to send you details and updates about your order.",
-  shippingDescription = 'Enter the address where you want your order delivered.',
-  billingDescription = 'Enter the billing address that matches your payment method.',
+  contactDescription,
+  shippingDescription,
+  billingDescription,
   postalRequiredMode = 'us_ca',
   emailMaxLength = 254,
   fieldMaxLengths,
@@ -219,7 +219,9 @@ export function PaymentAddressFields({
       {onEmail && (
         <section className="space-y-3">
           <h2 className={checkoutUI.heading}>Contact</h2>
-          <p className="text-[13px] lg:text-base text-[#595959]">{contactDescription}</p>
+          {contactDescription ? (
+            <p className="text-[13px] lg:text-base text-[#595959]">{contactDescription}</p>
+          ) : null}
           <div className={styles.field}>
             <CheckoutField
               id={emailId}
@@ -243,9 +245,11 @@ export function PaymentAddressFields({
         <h2 className={checkoutUI.heading}>
           {kind === 'shipping' ? 'Delivery' : 'Billing address'}
         </h2>
-        <p className="text-[13px] lg:text-base text-[#595959]">
-          {kind === 'shipping' ? shippingDescription : billingDescription}
-        </p>
+        {(kind === 'shipping' ? shippingDescription : billingDescription) ? (
+          <p className="text-[13px] lg:text-base text-[#595959]">
+            {kind === 'shipping' ? shippingDescription : billingDescription}
+          </p>
+        ) : null}
         {field('country_code', 'Country/Region', 'country')}
         <div className={styles.pair}>
           {field('first_name', 'First name', 'given-name')}

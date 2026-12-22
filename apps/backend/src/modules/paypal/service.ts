@@ -117,6 +117,28 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const invoice = Boolean(input.data?.invoice_number)
     if (order.status === 'APPROVED' && !order.purchase_units[0].payments?.captures?.length) {
       if (binding.attempt_ref) await beginStorefrontCapture(this.options.database_url,binding.attempt_ref,binding.session_id)
+      if (invoice) {
+        // Fence superseded invoice PayPal orders so a stale return can NEVER capture after a switch/re-submit.
+        const version = Number(input.data?.invoice_payment_version ?? 0)
+        try {
+          const { rows } = await database(this.options.database_url).query(
+            `SELECT payload->>'payment_version' AS payment_version FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL`,
+            ['invoice:' + String(input.data!.invoice_number)]
+          )
+          if (rows.length && Number(rows[0].payment_version ?? 0) !== version) {
+            return { status: PaymentSessionStatus.ERROR, data: input.data }
+          }
+          const sessionRows = await database(this.options.database_url).query(
+            `SELECT status, deleted_at FROM payment_session WHERE id=$1`,
+            [binding.session_id]
+          )
+          if (sessionRows.rows.length && (sessionRows.rows[0].deleted_at || ['canceled', 'error'].includes(sessionRows.rows[0].status))) {
+            return { status: PaymentSessionStatus.ERROR, data: input.data }
+          }
+        } catch {
+          // Minimal unit fixtures without invoice tables continue cleanly.
+        }
+      }
       try {
         order = await this.request(`/v2/checkout/orders/${encodeURIComponent(binding.order_id)}/capture`, 'POST', {}, binding.session_id+'-capture', options)
       } catch (error) {

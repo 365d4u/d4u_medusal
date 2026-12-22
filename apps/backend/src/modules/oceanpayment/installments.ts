@@ -131,16 +131,43 @@ export async function closePendingTrade(credentials:Credentials, order:string, t
   if (!order || !trade || order.length>50 || trade.length>50) return false
   const {account,terminal,code} = credentials
   const prefix = account+terminal+trade
-  const result = oceanXml(await gatewayRequest('auth', {
-    account, terminal, payment_id:trade, order_number:order, payment_authType:'4',
-    signValue:sha256(prefix+order+'4'+code),
-  },send))
+  let result: Record<string, string>
+  try {
+    result = oceanXml(await gatewayRequest('auth', {
+      account, terminal, payment_id:trade, order_number:order, payment_authType:'4',
+      signValue:sha256(prefix+order+'4'+code),
+    },send))
+  } catch (error) {
+    console.warn(JSON.stringify({
+      event: 'ocean_close_pending_trade_error',
+      order_number: order,
+      error_name: error instanceof Error ? error.name : 'UnknownError',
+    }))
+    return false
+  }
   // The gateway may send an empty order_number in the signed close response.
-  if (result.account!==account || result.terminal!==terminal || result.payment_id!==trade ||
-      (result.order_number!==order && result.order_number!=='') || result.payment_status!=='1' ||
-      !/^(80103|50009):/.test(result.payment_details) || !/^[a-f0-9]{64}$/i.test(result.signValue)) return false
-  return equal(result.signValue.toLowerCase(),
+  const validShape = result.account===account && result.terminal===terminal && result.payment_id===trade &&
+      (result.order_number===order || result.order_number==='') && result.payment_status==='1' &&
+      /^(80103|50009):/.test(result.payment_details) && /^[a-f0-9]{64}$/i.test(result.signValue)
+  if (!validShape) {
+    console.warn(JSON.stringify({
+      event: 'ocean_close_pending_trade_unconfirmed',
+      order_number: order,
+      payment_status: result.payment_status ?? null,
+      payment_details: result.payment_details ? result.payment_details.slice(0, 120) : null,
+    }))
+    return false
+  }
+  const signed = equal(result.signValue.toLowerCase(),
     sha256(prefix+result.order_number+result.payment_status+result.payment_details+code))
+  if (!signed) {
+    console.warn(JSON.stringify({
+      event: 'ocean_close_pending_trade_bad_signature',
+      order_number: order,
+      payment_status: result.payment_status ?? null,
+    }))
+  }
+  return signed
 }
 export const closePendingInstallment = closePendingTrade
 

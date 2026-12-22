@@ -3618,15 +3618,46 @@ export async function handleCheckoutPreparePost(
       })
 
       let safeToRotate = false
+      let canAutoCancel = false
       if (statusRes.status === 200) {
         try {
           const existingView = parseStorefrontCheckoutAttemptView(statusRes.body)
-          safeToRotate =
-            existingView.safe_to_retry === true &&
+          const sameAttempt =
             existingView.attempt_ref === existingChk.attempt_ref &&
             existingView.cart_id === cartId
+          safeToRotate = sameAttempt && existingView.safe_to_retry === true
+          canAutoCancel =
+            sameAttempt &&
+            existingView.safe_to_retry === false &&
+            ['awaiting_provider', 'expired'].includes(existingView.state) &&
+            !existingView.klarna_approved &&
+            !existingView.afterpay_approved
         } catch {
           safeToRotate = false
+        }
+      }
+
+      if (!safeToRotate && canAutoCancel) {
+        const cancelRes = await callMedusaStore(request, {
+          ...options,
+          method: 'POST',
+          path: `/store/checkout/attempts/${encodeURIComponent(existingChk.attempt_ref)}/cancel`,
+          body: {},
+          extraHeaders: {
+            'X-D4U-Checkout-Capability': existingChk.capability_token,
+          },
+          authMode: 'none',
+        })
+        if (cancelRes.status === 200) {
+          try {
+            const cancelledView = parseStorefrontCheckoutAttemptView(cancelRes.body)
+            safeToRotate =
+              cancelledView.safe_to_retry === true &&
+              cancelledView.attempt_ref === existingChk.attempt_ref &&
+              cancelledView.cart_id === cartId
+          } catch {
+            safeToRotate = false
+          }
         }
       }
 

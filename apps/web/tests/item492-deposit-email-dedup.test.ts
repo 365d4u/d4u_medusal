@@ -644,11 +644,9 @@ describe('Item 492 Wave A E2E: Guest 5-channel zero-dedup direct deposit & /pay/
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     })
     if (options?.applePaySupported) {
-      await page.addInitScript(() => {
-        ;(window as unknown as { ApplePaySession?: { canMakePayments: () => boolean } }).ApplePaySession = {
-          canMakePayments: () => true,
-        }
-      })
+      await page.addInitScript(
+        'window.ApplePaySession = { canMakePayments: function() { return true; } };'
+      )
     }
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url())

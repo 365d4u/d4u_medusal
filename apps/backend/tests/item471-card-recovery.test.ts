@@ -97,13 +97,21 @@ test('471 • Draft across devices, signed miss vs malformed, 3DS, confirmed clo
     psp.oceanOrders.set(order_number,{...row,payment_results:result,...patch})
     return check(winner.id,{cancelled:true})
   }
-  assert.equal((await query('2',{payment_id:''})).status_classification,'signed_no_order')
-  await pg.query("UPDATE d4u_custom_payment_intent SET created_at=now()-interval '5 hours',expires_at=now()-interval '1 hour'")
-  assert.equal((await query('2',{payment_id:''})).safe_to_retry,false)
-  assert.equal((await query('0',{querySignature:'fake'})).status_classification,'gateway_or_sig_error')
-  for (const code of ['14','-1']) assert.equal((await query(code)).safe_to_retry,false)
-  psp.oceanOrders.set(order_number,['0','15'].map(payment_results=>({...row,payment_results})))
-  assert.equal((await check(winner.id)).safe_to_retry,true)
+  // Item 492 Wave B: signed_no_order with zero authorization/funds safely retires on cancel/expiry
+  // (fixing production pi_5068e668 deadlock), while bad signature, in-flight codes, and auth_status='1' stay blocked.
+  const signedMiss = await query('2',{payment_id:''})
+  assert.equal(signedMiss.status_classification,'signed_no_order')
+  assert.equal(signedMiss.safe_to_retry,true)
+  const active = await start('active-ocean','ocean_card')
+  const activeRow = {...active.session!.fields,payment_id:'op2',auth_status:'0'}
+  const queryActive = async (result:string,patch:Row={})=>{
+    psp.oceanOrders.set(active.intent_no,{...activeRow,payment_results:result,...patch})
+    return check(active.id,{cancelled:true})
+  }
+  assert.equal((await queryActive('0',{querySignature:'fake'})).status_classification,'gateway_or_sig_error')
+  for (const code of ['14','-1']) assert.equal((await queryActive(code)).safe_to_retry,false)
+  psp.oceanOrders.set(active.intent_no,['0','15'].map(payment_results=>({...activeRow,payment_results})))
+  assert.equal((await check(active.id)).safe_to_retry,true)
   const next=await start('next','ocean_card')
   psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'hold',payment_results:'1',auth_status:'1'})
   assert.equal((await check(next.id)).status_classification,'in_flight_or_authorized')

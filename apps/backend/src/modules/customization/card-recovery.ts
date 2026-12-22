@@ -38,7 +38,7 @@ export function canCancel(i: PaymentIntent, verifiedTrade = false) {
   const r = recovery(i)
   return ['pending_gateway','expired'].includes(i.status) && !!i.provider_session_id && !closed(i) &&
     !paid(i) && !i.capture_lease_until && !r.close_requested && !r.authorized && !r.manual_review &&
-    !!(verifiedTrade || r.prepared || r.closable || r.classification === 'unapproved')
+    !!(verifiedTrade || r.prepared || r.closable || r.classification === 'unapproved' || r.classification === 'signed_no_order')
 }
 
 export function recoveryView(i: PaymentIntent, safe = false) {

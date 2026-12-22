@@ -817,7 +817,7 @@ export function EditorialConciergeHelpStrip({
               </TrackedContactLink>
             ) : null}
             <Link
-              href="/account/custom-orders"
+              href="/account/products"
               prefetch={false}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E5E5] bg-[#F8F9FA] px-4 py-2.5 text-[13px] font-medium text-[#333333] no-underline hover:border-[#0B0B0B] hover:text-[#0B0B0B] transition-colors"
             >

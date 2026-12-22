@@ -175,11 +175,6 @@ export function CheckoutAddress({
   return (
     <section className="flex flex-col gap-3 lg:gap-4">
       <h2 className={checkoutUI.heading}>{kind === 'shipping' ? 'Delivery' : 'Billing address'}</h2>
-      <p className="m-0 text-[13px] lg:text-base text-[#595959]">
-        {kind === 'shipping'
-          ? 'Enter the address where you want your order delivered.'
-          : 'Enter the billing address that matches your payment method.'}
-      </p>
       {saved && !editing && !hasVisibleError ? (
         <div className="flex justify-between items-start border border-[#E5E2DC] rounded-[8px] bg-[#F7F6F3] p-4 text-sm">
           <div className="min-w-0 break-words">

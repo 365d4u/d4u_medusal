@@ -535,14 +535,20 @@ export async function beginInvoicePaymentSession(
   token: string,
   payload: InvoicePaymentPayload,
   fetchImpl?: typeof fetch
-): Promise<{ session: InvoicePaymentSession }> {
+): Promise<{
+  session: InvoicePaymentSession
+  payment_choice?: { provider_id: InvoiceProviderId | string; version: number }
+}> {
   const shipping = normalizeInvoiceAddressForSubmit(payload.shipping_address)
   const billing =
     payload.same_address === false && payload.billing_address
       ? normalizeInvoiceAddressForSubmit(payload.billing_address)
       : undefined
 
-  return invoiceBffRequest<{ session: InvoicePaymentSession }>(
+  return invoiceBffRequest<{
+    session: InvoicePaymentSession
+    payment_choice?: { provider_id: InvoiceProviderId | string; version: number }
+  }>(
     `/pay/api/invoices/${encodeURIComponent(token)}/payment`,
     {
       method: 'POST',

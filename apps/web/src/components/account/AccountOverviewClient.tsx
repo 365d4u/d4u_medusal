@@ -32,7 +32,7 @@ const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
   { title: 'Products', href: '/account/products' },
-  { title: 'Payment Links', href: '/account/custom-orders?tab=payments' },
+  { title: 'Orders & Invoices', href: '/account/orders' },
   { title: 'Address Book', href: '/account/addresses' },
   { title: 'Profile & Security', href: '/account/profile' },
 ] as const
@@ -182,12 +182,11 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
       ) {
         return
       }
-      const customId = detail.custom?.custom_order_id
-      if (customId) {
-        router.push(`/account/custom-orders/${encodeURIComponent(customId)}`)
+      if (detail) {
+        router.push('/account/products')
         return
       }
-      router.push('/account/custom-orders')
+      router.push('/account/products')
     } catch (err) {
       if (
         !mountedRef.current ||
@@ -433,7 +432,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             </p>
           </div>
           <ButtonLink
-            href={hasPendingQuoteOrReview ? "/account/custom-orders" : "/account/orders"}
+            href={hasPendingQuoteOrReview ? "/account/products" : "/account/orders"}
             variant="primary"
             size="sm"
             className="shrink-0 bg-[#0B0B0B] hover:bg-[#262626]"

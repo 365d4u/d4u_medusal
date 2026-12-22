@@ -55,28 +55,15 @@ async function assertSingleVisiblePayCta(
   const mobileBar = page.getByTestId(`${prefix}-mobile-sticky-bar`)
   const mobileBtn = page.getByTestId(`${prefix}-mobile-pay-button`)
 
-  assert.equal(await inlineBtn.count(), 1, `${prefix}: inline button should stay mounted`)
-  assert.equal(await mobileBar.count(), 1, `${prefix}: mobile bar should stay mounted`)
-  assert.equal(await mobileBtn.count(), 1, `${prefix}: mobile button should stay mounted`)
+  // Wave B hard rule: ZERO fixed-bottom floating pay bars on narrow screens;
+  // all three payment pages use the single in-flow full-width primary Pay button at every width.
+  assert.equal(await inlineBtn.count(), 1, `${prefix}: in-flow pay button must be mounted`)
+  assert.equal(await mobileBar.count(), 0, `${prefix}: floating mobile sticky pay bar must be removed`)
+  assert.equal(await mobileBtn.count(), 0, `${prefix}: duplicate mobile sticky pay button must be removed`)
+  assert.equal(await inlineBtn.isVisible(), true, `${prefix}: in-flow pay button must be visible (mobile=${mobile})`)
+  assert.equal((await inlineBtn.innerText()).trim(), expectedLabel)
 
-  assert.equal(
-    await inlineBtn.isVisible(),
-    !mobile,
-    `${prefix}: inline button visibility mismatch (mobile=${mobile})`
-  )
-  assert.equal(
-    await mobileBar.isVisible(),
-    mobile,
-    `${prefix}: mobile sticky bar visibility mismatch (mobile=${mobile})`
-  )
-  assert.equal(
-    await mobileBtn.isVisible(),
-    mobile,
-    `${prefix}: mobile button visibility mismatch (mobile=${mobile})`
-  )
-
-  const activeBtn = mobile ? mobileBtn : inlineBtn
-  assert.equal((await activeBtn.innerText()).trim(), expectedLabel)
+  await inlineBtn.scrollIntoViewIfNeeded()
 
   const metrics = await page.evaluate((p) => {
     const visibleSubmitButtons = Array.from(
@@ -93,29 +80,30 @@ async function assertSingleVisiblePayCta(
         rect.height > 0
       )
     })
-    const bar = document.querySelector(`[data-testid="${p}-mobile-sticky-bar"]`) as HTMLElement | null
-    const barStyle = bar ? getComputedStyle(bar) : null
-    const barRect = bar ? bar.getBoundingClientRect() : null
-    const btn = document.querySelector(`[data-testid="${p}-mobile-pay-button"]`) as HTMLElement | null
+    const btn = document.querySelector(`[data-testid="${p}-pay-button"]`) as HTMLElement | null
+    const btnStyle = btn ? getComputedStyle(btn) : null
     const btnRect = btn ? btn.getBoundingClientRect() : null
-    let hitInsideMobileBtn = false
+    let hitInsideBtn = false
     if (btn && btnRect && btnRect.width > 0 && btnRect.height > 0) {
       const hit = document.elementFromPoint(
         btnRect.left + btnRect.width / 2,
         btnRect.top + btnRect.height / 2
       )
-      hitInsideMobileBtn = Boolean(hit && (hit === btn || btn.contains(hit)))
+      hitInsideBtn = Boolean(hit && (hit === btn || btn.contains(hit)))
     }
+    const fixedBottomBars = Array.from(document.querySelectorAll('[data-testid$="-mobile-sticky-bar"], [data-testid="mobile-bottom-tabbar"], [data-testid="floating-contact-widget"]'))
+      .filter((el) => getComputedStyle(el).display !== 'none').length
     return {
       visibleSubmitCount: visibleSubmitButtons.length,
       visibleSubmitIds: visibleSubmitButtons.map((el) => el.getAttribute('data-testid')),
-      backdropFilter: barStyle?.backdropFilter ?? 'none',
+      btnPosition: btnStyle?.position ?? 'static',
+      backdropFilter: btnStyle?.backdropFilter ?? 'none',
       webkitBackdropFilter:
-        (barStyle as (CSSStyleDeclaration & { webkitBackdropFilter?: string }) | null)
+        (btnStyle as (CSSStyleDeclaration & { webkitBackdropFilter?: string }) | null)
           ?.webkitBackdropFilter ?? 'none',
-      barBottomDelta: barRect ? Math.abs(barRect.bottom - window.innerHeight) : null,
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      hitInsideMobileBtn,
+      hitInsideBtn,
+      fixedBottomBars,
     }
   }, prefix)
 
@@ -124,27 +112,20 @@ async function assertSingleVisiblePayCta(
     1,
     `${prefix}: expected exactly 1 visible submit CTA, got ${JSON.stringify(metrics.visibleSubmitIds)}`
   )
-  assert.deepEqual(metrics.visibleSubmitIds, [
-    mobile ? `${prefix}-mobile-pay-button` : `${prefix}-pay-button`,
-  ])
+  assert.deepEqual(metrics.visibleSubmitIds, [`${prefix}-pay-button`])
+  assert.notEqual(metrics.btnPosition, 'fixed', `${prefix}: primary pay button must stay in document flow, never fixed`)
+  assert.equal(metrics.fixedBottomBars, 0, `${prefix}: payment routes must render 0 floating bottom bars/widgets`)
   assert.equal(metrics.overflowX, false, `${prefix}: horizontal overflow detected`)
-
-  if (mobile) {
-    assert.equal(metrics.backdropFilter, 'none', `${prefix}: backdropFilter must be none`)
-    assert.ok(
-      metrics.webkitBackdropFilter === 'none' || metrics.webkitBackdropFilter === '',
-      `${prefix}: webkitBackdropFilter must be none, got ${metrics.webkitBackdropFilter}`
-    )
-    assert.ok(
-      metrics.barBottomDelta !== null && metrics.barBottomDelta <= 1,
-      `${prefix}: sticky bar must be anchored to viewport bottom (delta=${metrics.barBottomDelta})`
-    )
-    assert.equal(
-      metrics.hitInsideMobileBtn,
-      true,
-      `${prefix}: mobile pay button must be unobstructed and hit-testable`
-    )
-  }
+  assert.equal(metrics.backdropFilter, 'none', `${prefix}: backdropFilter must be none`)
+  assert.ok(
+    metrics.webkitBackdropFilter === 'none' || metrics.webkitBackdropFilter === '',
+    `${prefix}: webkitBackdropFilter must be none, got ${metrics.webkitBackdropFilter}`
+  )
+  assert.equal(
+    metrics.hitInsideBtn,
+    true,
+    `${prefix}: in-flow pay button must be unobstructed and hit-testable`
+  )
 
   if (checkAriaCount) {
     assert.equal(
@@ -433,7 +414,10 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         status: 200,
         contentType: 'application/json',
         headers: { 'access-control-allow-origin': '*' },
-        body: JSON.stringify({ status: 'pending' }),
+        body: JSON.stringify({
+          status: 'pending',
+          status_classification: 'in_flight_or_authorized',
+        }),
       })
     })
     await page.setViewportSize({ width: 390, height: 844 })
@@ -446,7 +430,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.selectOption('#card-shipping-province', 'NY')
     await page.fill('#card-shipping-postal-code', '10022')
     await page.fill('#card-shipping-phone', '+12125550194')
-    await page.getByTestId('card-mobile-pay-button').click()
+    await page.getByTestId('card-pay-button').click()
     await page.waitForURL(approvalPage)
     await page.goBack()
     await page.getByText('Payment Confirmation Pending').waitFor()
@@ -532,7 +516,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/pay/${INVOICE_TOKEN}`)
     await page.getByTestId('invoice-method-pp_oceanpayment-applepay_oceanpayment').click()
-    await page.getByTestId('invoice-mobile-pay-button').click()
+    await page.getByTestId('invoice-pay-button').click()
     await page.getByTestId('ocean-embedded-panel').waitFor()
     assert.equal(await page.getByTestId('invoice-mobile-sticky-bar').count(), 0)
     assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), true)
@@ -597,7 +581,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     })
 
     await page.goto('/checkout')
-    await page.getByTestId('checkout-mobile-pay-button').waitFor()
+    await page.getByTestId('checkout-pay-button').waitFor()
     await page.getByTestId('payment-method-pp_oceanpayment-afterpay_oceanpayment').click()
 
     for (const [width, height, mobile] of [
@@ -616,23 +600,21 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
 
       await assertSingleVisiblePayCta(page, {
         prefix: 'checkout',
-        expectedLabel: mobile ? 'Continue to Afterpay · $100.00' : 'Continue to Afterpay',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
-        // Inline checkout button has an explicit aria-label with amount (`Place order · $100.00`),
-        // so check ARIA count strictly on mobile where visible text equals accessible name.
-        checkAriaCount: mobile,
+        // Inline checkout button has an explicit aria-label with amount (`Place order · $100.00`).
+        checkAriaCount: false,
       })
 
-      // Verify inner content wrapper keeps 10rem (160px) bottom padding at 390/640/768/1023px
-      // (not overridden by PageContainer's sm:py-12) and resets to 0px at >=1024px.
+      // Inner content wrapper keeps clean breathing room at narrow viewports without giant sticky-bar padding.
       const paddingBottom = await page.evaluate(() => {
         const inner = document.querySelector('main.checkout-form > div.space-y-8')
         return inner ? getComputedStyle(inner).paddingBottom : null
       })
       assert.equal(
         paddingBottom,
-        mobile ? '160px' : '0px',
-        `/checkout inner paddingBottom at ${width}px must be ${mobile ? '160px' : '0px'}, got ${paddingBottom}`
+        mobile ? '32px' : '0px',
+        `/checkout inner paddingBottom at ${width}px must be ${mobile ? '32px' : '0px'}, got ${paddingBottom}`
       )
     }
   })
@@ -787,36 +769,34 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       await page.setViewportSize({ width, height })
       await assertSingleVisiblePayCta(page, {
         prefix: 'checkout',
-        expectedLabel: 'Proceed to PayPal · $450.00',
+        expectedLabel: 'Proceed to PayPal',
         mobile: true,
+        checkAriaCount: false,
       })
 
       await page.getByTestId('checkout-return-to-cart').scrollIntoViewIfNeeded()
       const mobileLayout = await page.evaluate(() => {
         const methods = document.querySelector('[data-testid="checkout-payment-methods"]')?.getBoundingClientRect()
-        const actions = document.querySelector('[data-testid="checkout-cta-actions"]')?.getBoundingClientRect()
+        const payBtn = document.querySelector('[data-testid="checkout-pay-button"]')?.getBoundingClientRect()
         const returnLink = document.querySelector('[data-testid="checkout-return-to-cart"]')?.getBoundingClientRect()
-        const bar = document.querySelector('[data-testid="checkout-mobile-sticky-bar"]')?.getBoundingClientRect()
-        return { methods, actions, returnLink, bar }
+        const bar = document.querySelector('[data-testid="checkout-mobile-sticky-bar"]')
+        return { methods, payBtn, returnLink, hasBar: Boolean(bar) }
       })
-      assert.ok(mobileLayout.methods && mobileLayout.actions && mobileLayout.returnLink && mobileLayout.bar)
+      assert.ok(mobileLayout.methods && mobileLayout.payBtn && mobileLayout.returnLink)
+      assert.equal(mobileLayout.hasBar, false, `${width}px: mobile sticky bar must not exist`)
       assert.ok(
-        mobileLayout.actions.height <= mobileLayout.returnLink.height + 12,
-        `${width}px: hidden desktop CTA must not leave phantom height in actions container (actions=${mobileLayout.actions.height}, link=${mobileLayout.returnLink.height})`
+        Math.abs(mobileLayout.payBtn.width - mobileLayout.methods.width) <= 1,
+        `${width}px: in-flow mobile Pay button must span full width of payment methods`
       )
       assert.ok(
-        mobileLayout.returnLink.top - mobileLayout.actions.top <= 12,
-        `${width}px: Return to Cart must sit at top of actions container without hidden-button gap`
+        mobileLayout.returnLink.top >= mobileLayout.payBtn.bottom + 8,
+        `${width}px: Return to Cart must sit cleanly below in-flow Pay button`
       )
       const methodsCenter = mobileLayout.methods.left + mobileLayout.methods.width / 2
       const returnCenter = mobileLayout.returnLink.left + mobileLayout.returnLink.width / 2
       assert.ok(
         Math.abs(returnCenter - methodsCenter) <= 2,
         `${width}px: Return to Cart must stay horizontally centered`
-      )
-      assert.ok(
-        mobileLayout.returnLink.bottom < mobileLayout.bar.top,
-        `${width}px: Return to Cart must stay unobstructed above mobile sticky bar`
       )
     }
   })

@@ -1106,9 +1106,9 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(desktopMetrics.overflowX, false)
     assert.equal(desktopMetrics.hasBackdropBlur, false)
 
-    // Exact proxy-payer copy, Terms checked by default with 3 policy links, required * markers
+    // Minimal luxury form copy (zero verbose helper blurbs), Terms checked by default with 3 policy links, required * markers
     const formText = await page.getByTestId('card-checkout-form').innerText()
-    assert.match(
+    assert.doesNotMatch(
       formText,
       /Enter the payer's email\. Proxy payment will not change order ownership\./
     )

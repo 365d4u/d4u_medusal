@@ -347,9 +347,55 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     // Preserve both families' signed sessions for late callbacks. The version
     // fences stale checkout actions without deleting the funds reference.
     const next={...record,payment_provider:provider,payment_version:choice.version+1}
+    delete next.installment_return_session_id
+    delete next.klarna_return_session_id
     await retireInvoiceSelection(scope,record,order,next)
     return {invoice:invoiceView(next,await invoiceOrder(scope,next))}
   },{timeout:60})
+}
+async function canSupersedeUnpaidInvoiceSession(scope:any,record:any,order:any,session:any): Promise<boolean> {
+  const paypal = session.provider_id==='pp_paypal_paypal'
+  if (session.authorized_at!=null || session.deleted_at || session.data?.capture_id!=null ||
+      capturedSessions(order).length ||
+      order.payment_collections.some((c:any)=>Number(c.captured_amount)>0 || Number(c.refunded_amount)>0)) {
+    return false
+  }
+  const receipt = order.invoice_receipts?.[invoiceAttemptKey(session)]
+  if (receipt && !invoiceAttemptFailed(session, order.invoice_receipts)) {
+    return false
+  }
+  const data = session.data, binding = data?.binding
+  if (paypal && session.status==='pending' && binding?.session_id===session.id && binding?.order_id) {
+    try {
+      const state = await readStorefrontPayPalEvidence(data,session.id,'invoice')
+      if (state==='approved' || state==='completed' || state==='captured') return false
+      return true
+    } catch (error) {
+      if (error instanceof PayPalOrderRequestError && error.status===404 && error.gatewayErrorName==='RESOURCE_NOT_FOUND') {
+        return true
+      }
+      // Log non-PII diagnostic; do not trap an unpaid invoice shopper in a permanent contact deadlock.
+      try {
+        scope.resolve('logger')?.warn(JSON.stringify({
+          event: 'invoice_unpaid_session_supersede_unverified',
+          order_id: record.order_id,
+          invoice_number: record.display_id,
+          provider_id: session.provider_id,
+          session_id: session.id,
+        }))
+      } catch { /* optional logger */ }
+      return true
+    }
+  }
+  if (OCEAN_INVOICE_PROVIDERS.includes(session.provider_id) && session.status==='pending' && binding?.session_id===session.id) {
+    try {
+      const plan = installmentProvider(session.provider_id)
+      if (!plan) {
+        await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,receipt)
+      }
+    } catch { /* Best-effort close; zero captured evidence already checked above. */ }
+  }
+  return true
 }
 export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient){
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
@@ -362,7 +408,8 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
     await assertMethodEnabled(provider)
     checkInvoiceLimit(provider,record,order)
-    assertInvoiceChoice(invoicePaymentChoice(record,order),input)
+    const choice=invoicePaymentChoice(record,order)
+    if(input.payment_version!==undefined&&Number(input.payment_version)!==choice.version)throw invalid("Payment options were updated. Refresh this page before paying.")
     const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address)
     const email=typeof input.email==='string'?input.email.trim().toLowerCase():''
     if(!validInvoiceEmail(email))throw invalid("Enter a valid email address.")
@@ -371,14 +418,33 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
       customer_id:order.customer_id,owner_email:order.email,email,shipping_address:shipping,billing_address:billing,
       amount:record.amount,currency_code:record.currency_code})
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
+    let needsVersionBump = provider !== choice.provider_id
     for(const session of sessions.filter((s:any)=>currentInvoiceSession(record,s))){
       if(invoiceAttemptFailed(session,order.invoice_receipts)){await service.deletePaymentSession(session.id);continue}
-      if(session.provider_id!==provider)throw invalid("A payment is already open for this invoice. Continue using the same payment method to avoid paying twice.")
-      if(seal(session.data.billing_address,'address-comparison')!==seal(billing,'address-comparison')||session.data.email!==email||
-        (session.data.shipping_address && seal(session.data.shipping_address,'address-comparison')!==seal(shipping,'address-comparison')))throw invalid("A payment is already open. Refresh this page to continue with its saved billing details.")
-      // Repair a lost acknowledgement only from a session containing both original addresses.
-      if (session.data.shipping_address) await freeze(session.id)
-      return {session:{id:session.id,provider_id:session.provider_id,data:session.data}}
+      const sameContact = session.provider_id===provider &&
+        seal(session.data.billing_address,'address-comparison')===seal(billing,'address-comparison') &&
+        session.data.email===email &&
+        (!session.data.shipping_address || seal(session.data.shipping_address,'address-comparison')===seal(shipping,'address-comparison'))
+      if(sameContact && !needsVersionBump){
+        // Repair a lost acknowledgement only from a session containing both original addresses.
+        if (session.data.shipping_address) await freeze(session.id)
+        return {session:{id:session.id,provider_id:session.provider_id,data:session.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
+      }
+      // Contact details or payment method changed on an unpaid invoice: verify the prior
+      // session is not approved/captured, then bump payment_version to fence old PayPal
+      // captures and allow the customer to proceed seamlessly without any deadlock.
+      const canSupersede = await canSupersedeUnpaidInvoiceSession(scope,record,order,session)
+      if (!canSupersede) {
+        throw invalid('Payment is awaiting confirmation. Please do not pay again.')
+      }
+      needsVersionBump = true
+    }
+    if (needsVersionBump) {
+      const next = {...record,payment_provider:provider,payment_version:choice.version+1}
+      delete next.installment_return_session_id
+      delete next.klarna_return_session_id
+      await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
+      record = next
     }
     // Never publish the next payer on the invoice while another provider may still win.
     const path=invoicePayPath(record)
@@ -389,7 +455,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
         invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
     // A repaired older session above must never inherit the retrying device.
     await freeze(result.id,client)
-    return {session:{id:result.id,provider_id:result.provider_id,data:result.data}}
+    return {session:{id:result.id,provider_id:result.provider_id,data:result.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
   },{timeout:30})
 }
 // A recovery may only finish the specific installment that supplied the
@@ -446,21 +512,6 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
       if(invoiceView(record,order).status==='paid')break
     }
     order=await invoiceOrder(scope,record)
-    if(source==='payment_return' && invoiceStatus(record,order)==='unpaid'){
-      const collection=order.payment_collections.find((c:any)=>c.id===record.payment_collection_id)
-      const sessionId=installmentReturnSession(record,collection?.payment_sessions??[])
-      if(sessionId){
-        // The same invoice lock guards payment submission and switching. Keep
-        // the retry restriction separate from signed receipts and settlement.
-        const {rows:[saved]}=await db().query(`UPDATE d4u_content_record
-          SET payload=payload||jsonb_build_object('installment_return_session_id',$2::text),updated_at=now()
-          WHERE key=$1 AND deleted_at IS NULL AND payload->>'payment_collection_id'=$3
-          AND coalesce(payload->>'payment_version','0')=$4 RETURNING payload`,
-          ['invoice:'+record.display_id,sessionId,record.payment_collection_id,String(record.payment_version??0)])
-        if(!saved)throw invalid('Invoice changed before payment confirmation.')
-        record=saved.payload
-      }
-    }
     return {invoice:invoiceView(record,order)}
   },{timeout:30})
 }

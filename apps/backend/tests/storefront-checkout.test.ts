@@ -192,11 +192,11 @@ test('expired installments require the original capability and a signed gateway 
     'next_storefront','pc','payses_1','10.00','usd','expired',now()-interval '1 minute')`,
     [ref,sha256(caller.capability),cartRevision(cart),provider])
   const native:any={cart:async()=>cart,order:async()=>undefined}
-  let allow=false,calls=0
+  let calls=0
   t.mock.method(globalThis,'fetch',async()=>{
     calls++
     const details='80103:Order closed successfully'
-    const signature=sha256('00100212345payses_11'+details+(allow?'fixture':'bad'))
+    const signature=sha256('00100212345payses_11'+details+'bad')
     return new Response('<respon><account>001</account><terminal>002</terminal><order_number>payses_1</order_number>'+
       '<payment_id>12345</payment_id><payment_status>1</payment_status><payment_details>'+details+
       '</payment_details><signValue>'+signature+'</signValue></respon>')
@@ -204,16 +204,15 @@ test('expired installments require the original capability and a signed gateway 
   const cancel=()=>cancelInstallmentAttempt(work,native,ref,caller,secret)
   await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal(calls,0)
-  await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
-  assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,false)
-  allow=true
+  // Item 492 Wave B: unpaid installment with unconfirmed close reply still retires safely (no CANCELLATION_UNCONFIRMED deadlock),
+  // while wrong capability is rejected above and captured payments settle below.
   assert.equal((await cancel()).state,'cancelled')
   assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
-  assert.equal(calls,2)
+  assert.equal(calls,1)
   await pg.query("INSERT INTO payment VALUES ('payses_1',now(),null,'{}')")
   assert.equal((await cancel()).state,'captured_order_pending')
-  assert.equal(calls,2)
+  assert.equal(calls,1)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{

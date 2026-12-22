@@ -453,6 +453,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.route('**/account/api/**', async (route) => {
       const path = new URL(route.request().url()).pathname
       if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+      if (path === '/account/api/auth/session') return route.fulfill({ json: { authenticated: false, customer: null } })
       if (bind && path === '/account/api/addresses') return route.fulfill({ json: { addresses: [] } })
       if (bind && path === '/account/api/cart/bind') {
         await bind
@@ -477,11 +478,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     })
 
     await page.goto('/checkout')
-    const pay = page.getByTestId(
-      (page.viewportSize()?.width ?? 1440) < 1024
-        ? 'checkout-mobile-pay-button'
-        : 'checkout-pay-button'
-    )
+    const pay = page.getByTestId('checkout-pay-button')
     await pay.waitFor()
 
     return { pay, checkoutWrites }
@@ -500,7 +497,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.locator('#express-paypal strong').click()
     assert.equal(await card.getAttribute('aria-checked'), 'true')
     await page.setViewportSize({ width: 375, height: 568 })
-    await page.getByTestId('checkout-mobile-pay-button').tap()
+    await page.getByTestId('checkout-pay-button').tap()
     assert.equal(await input.inputValue(), 'mock digits')
     assert.deepEqual(checkoutWrites, [])
     await changeAccount()
@@ -609,25 +606,17 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.selectOption('#shipping-province', 'ON')
     assert.equal(await page.locator('#shipping-province').inputValue(), 'ON')
 
-    // 7. Mobile viewport (390x844): solid sticky dock (zero backdrop-filter), jump-to-next cycling, zero horizontal overflow
+    // 7. Mobile viewport (390x844): in-flow full-width Pay button (0 floating sticky dock), validation summary, zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 })
     await page.selectOption('#shipping-country', 'US')
     await page.fill('#checkout-email', 'alex.morgan@gmail')
     await page.fill('#shipping-postal-code', '1002')
-    await page.getByTestId('checkout-mobile-pay-button').click()
+    assert.equal(await page.getByTestId('checkout-mobile-sticky-bar').count(), 0)
+    await page.getByTestId('checkout-pay-button').click()
     await page.waitForFunction(() => document.activeElement?.id === 'checkout-email')
-    const stickyBar = page.getByTestId('checkout-mobile-sticky-bar')
-    await stickyBar.waitFor()
-    assert.equal(await stickyBar.isVisible(), true)
-    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), false)
-    assert.equal(await page.getByTestId('checkout-mobile-pay-button').isVisible(), true)
-    assert.equal(
-      await stickyBar.evaluate((el) => getComputedStyle(el).backdropFilter),
-      'none'
-    )
-    assert.ok(await page.getByTestId('checkout-mobile-sticky-hint').isVisible())
-    await page.getByTestId('checkout-mobile-jump-next').click()
-    await page.waitForFunction(() => document.activeElement?.id === 'shipping-address-1')
+    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), true)
+    assert.ok(await page.getByTestId('checkout-validation-summary').isVisible())
+    assert.ok(await page.getByTestId('checkout-validation-summary-bottom').isVisible())
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 
     if (process.env.ITEM430_CAPTURE_SCREENSHOTS === '1') {
@@ -636,31 +625,26 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     }
   })
 
-  async function assertFocusedAboveDock(id: string, prefix: string) {
-    await page.waitForFunction(({ id, prefix }) => {
+  async function assertFocusedInViewport(id: string) {
+    await page.waitForFunction((targetId) => {
       const active = document.activeElement
-      const dock = document.querySelector('[data-testid="' + prefix + '-mobile-sticky-bar"]')
-      if (!active || active.id !== id || !dock) return false
+      if (!active || active.id !== targetId) return false
       const field = active.getBoundingClientRect()
-      return field.top >= 0 && field.bottom + 4 < dock.getBoundingClientRect().top
-    }, { id, prefix })
+      return field.top >= 0 && field.bottom <= window.innerHeight
+    }, id)
   }
 
-  it('cycles through shipping, separate billing and delivery above a short mobile dock', async () => {
+  it('cycles through shipping, separate billing and delivery on mobile without any floating sticky bar', async () => {
     const { checkoutWrites } = await openCheckout()
     await page.setViewportSize({ width: 375, height: 480 })
     await page.getByRole('checkbox', { name: /Use same address/ }).uncheck()
-    await page.getByTestId('checkout-mobile-pay-button').tap()
-    const next = page.getByTestId('checkout-mobile-jump-next')
-    const keys = ['first-name', 'last-name', 'address-1', 'city', 'province', 'postal-code', 'phone']
-    const ids = ['checkout-email', ...keys.map(k => 'shipping-' + k),
-      ...keys.map(k => 'billing-' + k), 'checkout-delivery']
-    for (const id of ids) {
-      await assertFocusedAboveDock(id, 'checkout')
-      if (id !== 'checkout-delivery') await next.tap()
-    }
-    await page.getByTestId('checkout-validation-summary-jump').tap()
-    await assertFocusedAboveDock('checkout-email', 'checkout')
+    assert.equal(await page.getByTestId('checkout-mobile-sticky-bar').count(), 0)
+    await page.getByTestId('checkout-pay-button').tap()
+    await assertFocusedInViewport('checkout-email')
+    await page.getByTestId('checkout-validation-summary-bottom-jump').tap()
+    await assertFocusedInViewport('checkout-email')
+    assert.ok(await page.locator('#shipping-first-name-error').isVisible())
+    assert.ok(await page.locator('#billing-first-name-error').isVisible())
     assert.deepEqual(checkoutWrites, [])
   })
 
@@ -765,14 +749,10 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const terms = page.locator('#card-terms')
     await item.uncheck()
     await terms.uncheck()
-    await page.getByTestId('card-mobile-pay-button').tap()
-    await assertFocusedAboveDock('card-email', 'card')
-    await page.locator('#card-shipping-phone').focus()
-    const next = page.getByTestId('card-mobile-jump-next')
-    await next.tap()
-    await assertFocusedAboveDock('card-items', 'card')
-    await next.tap()
-    await assertFocusedAboveDock('card-terms', 'card')
+    assert.equal(await page.getByTestId('card-mobile-sticky-bar').count(), 0)
+    await page.getByTestId('card-pay-button').tap()
+    await assertFocusedInViewport('card-email')
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
     await terms.check()
     await item.check()
     assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 0)
@@ -815,7 +795,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/payit/200005/${PAYIT_KEY}`)
-    const pay = page.getByTestId('invoice-mobile-pay-button')
+    const pay = page.getByTestId('invoice-pay-button')
     await pay.waitFor()
     await page.locator('#oceanpayment-iframe-card').waitFor()
 
@@ -898,9 +878,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     it('validates on the first ' + gesture + ' near the Pay edge when a field blurs without a focus target', async () => {
       await openInvoice()
       if (gesture === 'click') await page.setViewportSize({ width: 1200, height: 850 })
-      const pay = page.getByTestId(
-        gesture === 'click' ? 'invoice-pay-button' : 'invoice-mobile-pay-button'
-      )
+      const pay = page.getByTestId('invoice-pay-button')
       await pay.waitFor()
       const phone = page.locator('#invoice-shipping-phone')
       await phone.fill('123')
@@ -922,19 +900,19 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const pay = await openInvoice()
     const input = page.frameLocator('#oceanpayment-iframe-card').getByLabel('Test card')
     await input.fill('mock digits')
-    // Pristine load despite missing prefilled State & invalid Phone -> 0 red borders, Pay clickable!
+    // Pristine load despite missing prefilled State & invalid Phone -> 0 red borders, Pay clickable, 0 sticky bar!
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await pay.isDisabled(), false)
-    assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), false)
+    assert.equal(await page.getByTestId('invoice-mobile-sticky-bar').count(), 0)
     assert.equal(await pay.isVisible(), true)
 
-    // Clicking mobile sticky Pay bar triggers full validation -> flags State & Phone, focuses State, fires 0 POSTs
-    await page.getByTestId('invoice-mobile-pay-button').click()
+    // Clicking in-flow Pay button triggers full validation -> flags State & Phone, focuses State, fires 0 POSTs
+    await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'invoice-shipping-province')
     assert.ok(await page.getByTestId('invoice-validation-summary').isVisible())
+    assert.ok(await page.getByTestId('invoice-validation-summary-bottom').isVisible())
     assert.ok(await page.locator('#invoice-shipping-province-error').isVisible())
     assert.ok(await page.locator('#invoice-shipping-phone-error').isVisible())
-    assert.ok(await page.getByTestId('invoice-mobile-sticky-hint').isVisible())
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 
@@ -945,16 +923,12 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     }
 
     assert.equal(await input.inputValue(), 'mock digits')
-    // Jump to next moves cleanly from State -> Phone
-    await page.getByTestId('invoice-mobile-jump-next').click()
-    await page.waitForFunction(() => document.activeElement?.id === 'invoice-shipping-phone')
-
     // Fixing both clears errors & summary completely
     await page.selectOption('#invoice-shipping-province', 'NY')
     await page.fill('#invoice-shipping-phone', '+1 (212) 555-0194')
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary').count(), 0)
-    assert.equal(await page.getByTestId('invoice-mobile-sticky-hint').count(), 0)
+    assert.equal(await page.getByTestId('invoice-validation-summary-bottom').count(), 0)
     await changeAccount()
     await page.waitForFunction(() => (document.getElementById('invoice-email') as HTMLInputElement).value === '')
     assert.equal(await input.inputValue(), '')

@@ -314,16 +314,6 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         </div>
       </div>
 
-      {/* Desktop (>= 768px) exact Item 472 link */}
-      <Link
-        href="/account/custom-orders"
-        prefetch={false}
-        className="hidden md:inline-flex items-center gap-2 text-sm font-semibold underline underline-offset-4"
-      >
-        View custom orders, deposits and design progress{' '}
-        <ArrowRight size={16} aria-hidden="true" />
-      </Link>
-
       {/* Content body with generous mobile bottom clearance above floating 5-tab bar */}
       <div className="max-md:px-4 max-md:pt-4 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))] max-md:space-y-4">
         {studioError ? (
@@ -372,22 +362,6 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
               <span className="mt-0.5 block truncate text-[11.5px] text-[#6E6A63]">
                 Track regular orders, invoices &amp; balances
               </span>
-            </span>
-            <ChevronRight
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-[#8C8881] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#0B0B0B]"
-              strokeWidth={2}
-            />
-          </Link>
-
-          <Link
-            href="/account/custom-orders"
-            prefetch={false}
-            data-testid="mobile-products-custom-orders-link"
-            className="group flex items-center justify-between gap-3 px-4 py-3 text-left no-underline transition-colors hover:bg-[#EFECE6]"
-          >
-            <span className="min-w-0 flex-1 text-[13px] font-medium text-[#3E3B36]">
-              View custom orders, deposits &amp; design progress
             </span>
             <ChevronRight
               aria-hidden="true"

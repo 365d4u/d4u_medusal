@@ -126,10 +126,10 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
   const customDetailHref = (customOrderId: string) =>
     readCtx.buildOrderHref
       ? readCtx.buildOrderHref({ kind: 'custom-detail', customOrderId })
-      : `/account/custom-orders/${encodeURIComponent(customOrderId)}`
+      : '/account/products'
   const customListHref = readCtx.buildOrderHref
     ? readCtx.buildOrderHref({ kind: 'custom-list' })
-    : '/account/custom-orders'
+    : '/account/products'
   const initialQuery = fixedKind ? '' : searchParams?.get('q')?.trim() || ''
 
   const { customer, redirectToLogin } = ctx
@@ -518,7 +518,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
             ) : (
               <>
                 <ButtonLink
-                  href="/account/custom-orders"
+                  href="/account/products"
                   variant="primary"
                   size="sm"
                 >

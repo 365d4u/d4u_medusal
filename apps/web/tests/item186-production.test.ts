@@ -163,11 +163,11 @@ describe('Production Next behind the shop reverse proxy', () => {
     }
   })
 
-  it('temporarily redirects bare /pay to custom orders without forwarding query parameters', async () => {
+  it('blocks bare /pay with 404 instead of redirecting to internal custom orders', async () => {
     for (const path of ['/pay', '/pay?ref=unused']) {
       const res = await proxied('GET', path)
-      assert.equal(res.statusCode, 307)
-      assert.equal(res.headers.location, '/account/custom-orders')
+      assert.equal(res.statusCode, 404, path)
+      assert.equal(res.headers.location, undefined)
     }
   })
 
@@ -322,7 +322,10 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     page.setDefaultTimeout(5000)
     page.on('pageerror', err => errors.push(err.message))
     page.on('request', req => {
-      if (new URL(req.url()).pathname === '/account/api/auth/session') errors.push('Unexpected session lookup')
+      const u = new URL(req.url())
+      if (u.pathname.startsWith('/pay/api/invoices/') && req.headers()['authorization']) {
+        errors.push('Unexpected Authorization header on invoice endpoint')
+      }
     })
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
@@ -407,12 +410,12 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       await refresh.click()
       await page.getByText('Payment Failed', { exact: true }).waitFor()
-      assert.ok(await mobilePay.isVisible())
-      assert.ok(await mobilePay.isEnabled())
-      assert.equal(await pay.isVisible(), false)
+      assert.equal(await mobilePay.count(), 0)
+      assert.ok(await pay.isVisible())
+      assert.ok(await pay.isEnabled())
       await choosePaypal.click()
-      await page.waitForFunction(() => document.querySelector('[data-testid="invoice-mobile-pay-button"]')?.textContent?.trim() === 'Pay with PayPal')
-      assert.deepEqual(apiPaths(), ['GET', 'GET', '/method'])
+      await page.waitForFunction(() => document.querySelector('[data-testid="invoice-pay-button"]')?.textContent?.trim() === 'Pay with PayPal')
+      assert.deepEqual(apiPaths(), ['GET', 'GET'])
     })
   }
 
@@ -446,8 +449,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     }
     await refresh.click()
     await page.getByText('Payment Failed', { exact: true }).waitFor()
-    assert.ok(await mobilePay.isVisible())
-    assert.equal(await pay.isVisible(), false)
+    assert.equal(await mobilePay.count(), 0)
+    assert.ok(await pay.isVisible())
     assert.ok(await choosePaypal.isVisible())
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET', 'GET'])
   })
@@ -479,9 +482,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await refresh.click()
     if (outcome==='failed') {
       await page.getByText('Payment Failed',{exact:true}).waitFor()
-      assert.ok(await mobilePay.isVisible())
-      assert.ok(await mobilePay.isEnabled())
-      assert.equal(await pay.isVisible(),false)
+      assert.equal(await mobilePay.count(), 0)
+      assert.ok(await pay.isVisible())
+      assert.ok(await pay.isEnabled())
       assert.ok(await choosePaypal.isVisible())
     } else {
       await receipt.waitFor()
@@ -632,8 +635,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.equal(visible.scroll, 0)
       assert.ok(box.x >= 0 && box.x + box.width <= visible.width + 1)
       assert.ok(Math.abs(width - visible.width * visible.scale) < 1)
-      assert.equal(await pay.isVisible(), false)
-      assert.ok(await mobilePay.isVisible())
+      assert.equal(await pay.isVisible(), true)
+      assert.equal(await mobilePay.count(), 0)
     }
     await secure.evaluate(el => el.setAttribute('height','195'))
     await page.waitForFunction(() => document.getElementById('oceanpayment-element')?.clientHeight === 195)
@@ -654,23 +657,23 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.setViewportSize({ width: 390, height: 844 })
     assert.equal(await headerPosition(), 'relative')
     assert.equal(await pay.count(), 1)
-    assert.equal(await pay.isVisible(), false)
-    assert.equal(await mobilePay.isVisible(), true)
+    assert.equal(await pay.isVisible(), true)
+    assert.equal(await mobilePay.count(), 0)
     assert.deepEqual(apiPaths(), ['GET'])
   })
 
   it('restores the mobile sticky header when switching away from credit card', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
-    replies.push(unpaid, switched)
+    replies.push(unpaid)
     await page.goto(link)
     await secure.waitFor()
     const headerPosition = () => page.locator('header').evaluate(el => getComputedStyle(el).position)
     assert.equal(await headerPosition(), 'relative')
     await choosePaypal.click()
-    await page.waitForFunction(() => document.querySelector('[data-testid="invoice-mobile-pay-button"]')?.textContent?.trim() === 'Pay with PayPal')
+    await page.waitForFunction(() => document.querySelector('[data-testid="invoice-pay-button"]')?.textContent?.trim() === 'Pay with PayPal')
     await secure.waitFor({ state: 'detached' })
     assert.equal(await headerPosition(), 'sticky')
-    assert.deepEqual(apiPaths(), ['GET','/method'])
+    assert.deepEqual(apiPaths(), ['GET'])
   })
 
   it('pre-mounts the empty card frame, keeps Pay clickable to reveal errors, and focuses missing fields on Pay click / Enter', async () => {
@@ -678,13 +681,13 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     replies.push({body:{invoice:{...invoice,email:''}}}, session)
     await page.goto(link)
     await secure.waitFor()
-    assert.equal(await pay.isVisible(), false)
-    assert.ok(await mobilePay.isVisible())
-    assert.ok(await mobilePay.isEnabled())
+    assert.equal(await mobilePay.count(), 0)
+    assert.ok(await pay.isVisible())
+    assert.ok(await pay.isEnabled())
     const checkout = page.getByTestId('invoice-unpaid-checkout')
     assert.doesNotMatch(await checkout.innerText(), /oceanpayment|go to card details|pay securely/i)
     assert.deepEqual(apiPaths(), ['GET'])
-    await mobilePay.click()
+    await pay.click()
     await page.waitForFunction('document.activeElement.id === "invoice-email"')
     assert.ok(await page.locator('#invoice-email-error').isVisible())
     assert.ok(await page.getByTestId('invoice-validation-summary').isVisible())
@@ -694,7 +697,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await page.locator('#invoice-email-error').count(), 0)
     assert.equal(await checkout.locator('button[type=submit]').count(), 1)
     assert.deepEqual(apiPaths(), ['GET'])
-    await mobilePay.click()
+    await pay.click()
     await waitForSubmission()
     assert.deepEqual(apiPaths(), ['GET','/payment'])
   })
@@ -796,7 +799,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     } else {
       await page.waitForURL(destination)
     }
-    assert.deepEqual(apiPaths(), ['GET', ...(provider === paypal ? [] : ['/method']), '/payment', 'GET'])
+    assert.deepEqual(apiPaths(), ['GET', ...(provider === paypal ? [] : ['/method']), '/payment'])
     const payment = calls.find(call => call.path === '/payment')!.body
     assert.equal(payment.provider_id, provider)
     assert.equal(payment.terms_accepted, true)
@@ -804,19 +807,18 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(payment.shipping_address, address)
   })
 
-  it('mounts the frame during a method switch and requires confirmation before payment', async () => {
+  it('mounts the frame instantly on method switch and submits cleanly on Pay', async () => {
     const pending = gate()
     replies.push(switched, { ...unpaid, wait: pending.wait }, session)
     await page.goto(link)
     await page.getByTestId('invoice-method-' + card).click()
-    let frame
+    await secure.waitFor()
+    const frame = await secure.elementHandle()
+    assert.ok(frame)
+    await pay.click()
     try {
-      await secure.waitFor()
-      frame = await secure.elementHandle()
-      assert.ok(frame)
       await blocked(pay)
     } finally { pending.release() }
-    await pay.click()
     await waitForSubmission()
     assert.ok(await frame.evaluate(el => el.isConnected))
     assert.deepEqual(apiPaths(), ['GET','/method','/payment'])
@@ -836,9 +838,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       await page.setViewportSize(viewport)
       replies.push(unpaid, completed, completed, completed)
       await page.goto(originalLink)
-      await (device === 'mobile' ? mobilePay : pay).waitFor()
-      assert.equal(await pay.isVisible(), device === 'desktop')
-      assert.equal(await mobilePay.isVisible(), device === 'mobile')
+      await pay.waitFor()
+      assert.equal(await pay.isVisible(), true)
+      assert.equal(await mobilePay.count(), 0)
       await connection
       assert.ok(notifyStatus)
       notifyStatus('paid')
@@ -898,7 +900,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     }
     await pay.click()
     await processing.waitFor()
-    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
+    assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
   it('closes the payment form on a full refund, including a concurrent refund during payment', async () => {
@@ -913,21 +915,21 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
   })
 
-  it('prevents payment and switching during a delayed recheck, then shows the receipt', async () => {
+  it('prevents payment and switching during a delayed refresh, then shows the receipt', async () => {
     const pending = gate()
     replies.push(unpaid, { ...paid, wait: pending.wait }, paid)
     await page.goto(returning)
-    await recheck.click()
+    await refresh.click()
     try { await blocked(pay, choosePaypal, refresh) } finally { pending.release() }
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', '/complete', 'GET'])
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET'])
     assert.equal(page.url(), origin + link + '/thank-you')
     assert.equal(await pay.count(), 0)
   })
 
   it('discards an earlier unpaid GET arriving after a new return has verified paid', async () => {
     const late = gate()
-    replies.push(unpaid, { ...unpaid, wait: late.wait }, unpaid, paid, paid)
+    replies.push(unpaid, { ...unpaid, wait: late.wait }, paid, paid)
     await page.goto(link)
     const outstanding = page.waitForRequest(req =>
       req.method() === 'GET' && req.url().endsWith('/pay/api/invoices/' + token))
@@ -936,7 +938,6 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       // A client-side return supersedes the previous request without reloading
       // the document. Keep that request alive until the receipt is visible.
       await page.evaluate(`window.next.router.push(${JSON.stringify(returning)})`)
-      await recheck.click()
       await receipt.waitFor()
     } finally {
       late.release()
@@ -944,19 +945,18 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     // The thank-you document may have already cancelled the old GET.
     await outstanding
     await page.waitForLoadState('networkidle')
-    assert.deepEqual(apiPaths(), ['GET', 'GET', '/complete', '/complete', 'GET'])
+    assert.deepEqual(apiPaths(), ['GET', 'GET', '/complete', 'GET'])
     assert.ok(await receipt.isVisible())
     assert.equal(await pay.count(), 0)
   })
 
-  it('blocks recheck during a method switch and restores every control after both actions', async () => {
-    const pending = gate()
-    replies.push(unpaid, { ...switched, wait: pending.wait }, switched)
+  it('allows instant method switching after an unpaid return with zero pending-return banner', async () => {
+    replies.push(unpaid, switched)
     await page.goto(returning)
-    await choosePaypal.click()
-    try { await blocked(recheck, refresh, pay) } finally { pending.release() }
-    await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
     assert.equal(await recheck.count(), 0)
+    assert.equal(await page.getByText('Payment Confirmation Pending').count(), 0)
+    await choosePaypal.click()
+    await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
     assert.equal(page.url(), origin + link)
     const refreshed = page.waitForResponse(res =>
       res.request().method() === 'GET' && res.url().endsWith('/pay/api/invoices/' + token))
@@ -964,86 +964,39 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await refreshed
     await page.locator('button:enabled', { hasText: 'Refresh Status' }).waitFor()
     for (const control of [pay, refresh, choosePaypal]) assert.ok(await control.isEnabled())
-    assert.deepEqual(apiPaths(), ['/complete', '/method', 'GET'])
+    assert.deepEqual(apiPaths(), ['/complete', 'GET'])
   })
 
-  for (const draft of [true, false]) it('Item 463 restores the server choice after a failed ' +
-    (draft ? 'draft submission' : 'direct switch') + ' and refreshes beside the alert without replay', async () => {
+  it('keeps form unlocked and falls through smoothly if /method returns a non-terminal error on submit', async () => {
     await page.setViewportSize({ width: 375, height: 568 })
-    await page.emulateMedia({ reducedMotion: 'reduce' })
     const klarna = 'pp_oceanpayment-klarna_oceanpayment'
-    const order = { ...switched.body.invoice, payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
-    const pending = gate()
-    replies.push({ body: { invoice: { ...order, email: draft ? '' : order.email } } },
-      { status: 400, body: { message: 'Cancellation has not been confirmed. Check the payment status before paying again.' } },
-      { body: { invoice: order }, wait: pending.wait },
-      { body: { invoice: { ...order, status: 'on_hold' } } })
+    const order = { ...switched.body.invoice, payment_config: { ocean_sandbox: true }, payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
+    const destination = 'https://test-secure.oceanpayment.com/klarna-direct'
+    await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: 'Klarna stub' }))
+    replies.push(
+      { body: { invoice: { ...order, email: '' } } },
+      { status: 400, body: { message: 'Method switch skipped' } },
+      { body: { session: { id: 'sess_k', provider_id: klarna, data: { mode: 'installment', method: 'Klarna', sandbox: true, approval_url: destination } }, payment_choice: { provider_id: klarna, version: 3 } } }
+    )
     await page.goto(link)
     const chooseKlarna = page.getByTestId('invoice-method-' + klarna)
-    await choosePaypal.waitFor()
-    const reading = page.waitForRequest(req => req.method() === 'GET' && req.url().endsWith('/pay/api/invoices/' + token))
     await chooseKlarna.click()
-    if (draft) {
-      assert.ok(await chooseKlarna.isChecked())
-      assert.deepEqual(apiPaths(), ['GET'])
-      await email.fill('edited@example.test')
-      await mobilePay.click()
-    }
-    try {
-      await reading
-      await blocked(mobilePay, pay, chooseKlarna)
-      await page.locator('form:has(#invoice-terms)').evaluate(form => (form as HTMLFormElement).requestSubmit())
-    } finally { pending.release() }
-    const alert = page.locator('#invoice-error-message [role="alert"]')
-    const check = alert.getByRole('button', { name: 'Refresh Status' })
-    await check.waitFor()
-    assert.match(await alert.innerText(), /Cancellation has not been confirmed/)
-    assert.equal(await refresh.count(), 1)
-    assert.ok(await choosePaypal.isChecked())
-    assert.equal(await chooseKlarna.isChecked(), false)
-    assert.equal(await email.inputValue(), draft ? 'edited@example.test' : order.email)
-    assert.equal(await pay.isVisible(), false)
-    assert.equal(await mobilePay.innerText(), 'Pay with PayPal')
-    // Wait for the automatic focus/scroll effect, without Playwright scrolling
-    // the button into view on our behalf.
-    await page.waitForFunction(() => {
-      const button = document.querySelector('#invoice-error-message button')
-      const bar = document.querySelector('[data-testid="invoice-mobile-sticky-bar"]')
-      if (!button || !bar) return false
-      const rect = button.getBoundingClientRect()
-      return rect.top >= 0 && rect.bottom <= bar.getBoundingClientRect().top &&
-        button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
-    })
-    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
-    await check.click()
-    await page.getByTestId('invoice-payment-status').waitFor()
+    assert.ok(await chooseKlarna.isChecked())
     assert.equal(await mobilePay.count(), 0)
-    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', 'GET'])
+    assert.deepEqual(apiPaths(), ['GET'])
+    await email.fill('edited@example.test')
+    await pay.click()
+    await page.waitForURL(destination)
+    assert.deepEqual(apiPaths(), ['GET', '/method', '/payment'])
   })
 
-  it('Item 463 keeps a failed recovery read locked until Refresh Status returns a new choice', async () => {
-    replies.push(unpaid, failure, failure, switched)
+  it('closes checkout when /method reports a terminal canceled invoice on submit', async () => {
+    replies.push(unpaid, { status: 400, body: { message: 'This invoice is canceled.' } }, canceled)
     await page.goto(link)
     await choosePaypal.click()
-    const check = page.locator('#invoice-error-message').getByRole('button', { name: 'Refresh Status' })
-    await check.waitFor()
+    await pay.click()
+    await page.getByTestId('invoice-canceled-card').waitFor()
     assert.equal(await pay.count(), 0)
-    assert.equal(await mobilePay.count(), 0)
-    await check.click()
-    await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
-    assert.ok(await choosePaypal.isChecked())
-    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', 'GET'])
-  })
-
-  it('Item 463 never highlights the rejected alternative when the current provider has become unavailable', async () => {
-    replies.push(switched, failure, { body: { invoice: { ...switched.body.invoice, payment_methods: [methods[0]] } } })
-    await page.goto(link)
-    const chooseCard = page.getByTestId('invoice-method-' + card)
-    await chooseCard.click()
-    await page.locator('#invoice-error-message').waitFor()
-    assert.equal(await chooseCard.isChecked(), false)
-    assert.ok(await chooseCard.isEnabled())
-    assert.ok(await pay.isDisabled())
     assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
   })
 
@@ -1105,12 +1058,12 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment', '/complete', 'GET'])
   })
 
-  it('blocks verification while opening a session and locks the saved addresses', async () => {
+  it('blocks verification while opening a session without permanently locking contact fields', async () => {
     const pending = gate()
     replies.push(unpaid, { ...session, wait: pending.wait })
     await page.goto(returning)
     await pay.click()
-    try { await blocked(recheck, refresh, choosePaypal) } finally { pending.release() }
+    try { await blocked(refresh, choosePaypal) } finally { pending.release() }
     await processing.waitFor()
     assert.ok(await street.isDisabled())
     assert.ok(await email.isDisabled())
@@ -1149,7 +1102,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await processing.count(), 0)
   })
 
-  it('removing consent discards the session without unlocking saved addresses', async () => {
+  it('removing consent discards the session while keeping contact fields editable', async () => {
     await openCard()
     await releaseCard()
     await page.evaluate('window.submitted = null')
@@ -1158,7 +1111,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'invoice-terms')
     assert.equal(await processing.count(), 0)
-    assert.ok(await email.isDisabled())
+    assert.ok(await email.isEnabled())
     await page.locator('#invoice-terms-error').waitFor()
     assert.equal(await page.evaluate('window.submitted'), null)
     await terms.check()
@@ -1226,26 +1179,25 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
-  it('keeps the mobile pay bar disabled during verification and preserves a draft on refresh', async () => {
+  it('keeps the in-flow pay button disabled during refresh and preserves a draft on refresh', async () => {
     const pending = gate()
     replies.push(unpaid, unpaid, { ...paid, wait: pending.wait }, paid)
-    // This case exercises manual checks. Keep the 1.2s automatic status poll
-    // from consuming the reply reserved for the second verification.
     const now = Date.now()
     await page.clock.install({ time: now })
     await page.clock.pauseAt(now + 1000)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(returning)
+    assert.equal(await mobilePay.count(), 0)
     await street.fill('Draft St')
     await refresh.click()
     await page.locator('#invoice-shipping-address-1:enabled').waitFor()
     assert.equal(await street.inputValue(), 'Draft St')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    await recheck.click()
-    try { await blocked(pay, mobilePay) }
+    await refresh.click()
+    try { await blocked(pay) }
     finally { pending.release() }
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', 'GET', '/complete', 'GET'])
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
   })
 
   it('recovers payment controls after an SDK error', async () => {
@@ -1285,15 +1237,6 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET', 'GET'])
   })
 
-  it('resolves cancellation during method selection via a read with no more payment controls', async () => {
-    replies.push(unpaid, { status: 400, body: { message: 'This invoice is canceled.' } }, canceled)
-    await page.goto(link)
-    await choosePaypal.click()
-    await page.getByTestId('invoice-canceled-card').waitFor()
-    assert.equal(await pay.count(), 0)
-    assert.deepEqual(apiPaths(), ['GET', '/method', 'GET'])
-  })
-
   const blankInvoice = { body: { invoice: { ...invoice, email: '', shipping_address: null, billing_address: null,
     payment_choice: { provider_id: paypal, version: 1 } } } }
   async function enterPayer() {
@@ -1306,26 +1249,17 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     }
   }
 
-  it('Item 464 preserves edits across empty snapshots and locks unverified open sessions without claiming restoration', async () => {
-    replies.push(blankInvoice, blankInvoice, { status: 400, body: {
-      message: 'A payment is already open. Refresh this page to continue with its saved billing details.',
-    } }, blankInvoice, blankInvoice)
+  it('Item 464 preserves edits across empty snapshots and keeps contact fields and Pay unlocked (Wave B)', async () => {
+    replies.push(blankInvoice, blankInvoice, session)
     await page.goto(link)
     await enterPayer()
     await refresh.click()
     await page.locator('#invoice-email:enabled').waitFor()
     assert.equal(await street.inputValue(), address.address_1)
-    await pay.click()
-    await page.getByText(/could not verify its contact details/).waitFor()
-    assert.equal(await page.getByText(/We restored the saved email/).count(), 0)
-    assert.equal(await email.inputValue(), 'payer464@example.test')
-    assert.ok(await pay.isDisabled())
+    assert.ok(await pay.isEnabled())
     assert.ok(await page.getByTestId('invoice-method-' + card).isEnabled())
-    await refresh.click()
-    await page.getByText(/could not verify its contact details/).waitFor()
-    assert.equal(await street.inputValue(), address.address_1)
-    assert.equal(await email.inputValue(), 'payer464@example.test')
-    assert.deepEqual(apiPaths(), ['GET', 'GET', '/payment', 'GET', 'GET'])
+    assert.equal(await page.getByText(/could not verify its contact details/).count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', 'GET'])
   })
 
   for (const original of [link, '/payit/200005/wc_order_F2ab7F2ab71Zz']) {
@@ -1354,9 +1288,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
       assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
       await page.reload()
-      assert.equal(await email.inputValue(), '')
+      assert.equal(await page.getByTestId('invoice-email').inputValue(), '')
       assert.equal(await street.inputValue(), '')
-      assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET', 'GET'])
+      assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET'])
     })
   }
 
@@ -1420,51 +1354,19 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     })
   }
 
-  it('restores all saved contact fields on an open session error and retries with those values', async () => {
-    replies.push(unpaid, { status: 400, body: {
-      message: 'A payment is already open. Refresh this page to continue with its saved billing details.',
-    } }, unpaid, session)
+  it('submits updated contact fields directly without locking into contact-detail verification', async () => {
+    replies.push(unpaid, session)
     await page.goto(link)
     await email.fill('new@example.test')
     await street.fill('Changed St')
     const billing = page.locator('#invoice-billing-address-1')
     await billing.fill('Changed Billing')
     await pay.click()
-    await page.getByText(/We restored the saved email/).waitFor()
-    assert.equal(await email.inputValue(), invoice.email)
-    assert.equal(await street.inputValue(), address.address_1)
-    assert.equal(await billing.inputValue(), invoice.billing_address.address_1)
-    assert.ok(await email.isDisabled())
-    await pay.click()
     await processing.waitFor()
-    assert.equal(calls[3].body.email, invoice.email)
-    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', '/payment'])
-  })
-
-  it('detects a reused payment that did not save a changed shipping street', async () => {
-    replies.push(unpaid, session, unpaid)
-    await page.goto(link)
-    await street.fill('Changed St')
-    await pay.click()
-    await page.getByText(/review the saved addresses/).waitFor()
-    assert.equal(await street.inputValue(), address.address_1)
-    assert.ok(await street.isDisabled())
-    assert.equal(await processing.count(), 0)
-    assert.equal(await page.evaluate('window.submitted'), undefined)
-    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
-  })
-
-  it('requires a saved-address read after a post-session refresh fails', async () => {
-    replies.push(unpaid, session, failure, unpaid)
-    await page.goto(link)
-    await street.fill('Changed St')
-    await pay.click()
-    await page.getByText(/could not verify your saved delivery/).waitFor()
-    assert.equal(await pay.count(), 0)
-    await page.getByRole('button', { name: 'Try Again' }).click()
-    assert.equal(await street.inputValue(), address.address_1)
-    assert.ok(await street.isDisabled())
-    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET'])
+    assert.equal(calls[1].body.email, 'new@example.test')
+    assert.equal((calls[1].body.shipping_address as { address_1?: string }).address_1, 'Changed St')
+    assert.equal((calls[1].body.billing_address as { address_1?: string }).address_1, 'Changed Billing')
+    assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
   it('retries a failed return with complete only, keeping the return query until confirmed', async () => {
@@ -1526,6 +1428,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     } }, version(4), version(5), session)
     await page.goto(link)
     await choosePaypal.click()
+    await pay.click()
     await page.getByText(/payment method changed in another tab/i).waitFor()
     assert.ok(await email.isEnabled())
     await page.getByTestId('invoice-method-' + card).click()
@@ -1591,9 +1494,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const sticky = page.getByTestId('checkout-mobile-pay-button')
     try {
       await express.waitFor()
-      assert.equal(await primary.isVisible(), false)
-      assert.equal(await sticky.isVisible(), true)
-      await blocked(primary, sticky, express)
+      assert.equal(await primary.isVisible(), true)
+      assert.equal(await sticky.count(), 0)
+      await blocked(primary, express)
       await form.evaluate(el => (el as HTMLFormElement).requestSubmit())
     } finally { pending.release() }
     await page.getByText('Payment Approved', { exact: true }).waitFor()
@@ -1690,7 +1593,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   }
 
   for (const mode of ['fresh Back', 'persisted Back', 'storage denied'] as const) {
-    it('Item 448 unlocks only after verified closure on ' + mode + ' and permits another payment', async () => {
+    it('Item 448 + Wave B silently cancels unpaid Klarna on ' + mode + ' and keeps all 5 methods unlocked', async () => {
       if (mode === 'storage denied') {
         await page.addInitScript(key => {
           const set = Storage.prototype.setItem
@@ -1722,13 +1625,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
           await page.goBack()
         }
         await request
-        await page.getByText(resetting).waitFor()
         assert.equal(await page.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
-        await restoredPage()
-        await assertPaymentLocked()
-        assert.deepEqual(flow.payments, [klarna])
       } finally { pending.release() }
-      await page.getByText(resetDone).waitFor()
       await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
       for (const id of [card, paypal, apple, afterpay, klarna]) {
         assert.ok(await page.getByTestId('payment-method-' + id).isEnabled())
@@ -1737,15 +1635,16 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       await page.getByTestId('payment-method-' + paypal).click()
       assert.ok(await page.locator('#express-paypal').isEnabled())
       await page.setViewportSize({ width: 375, height: 667 })
-      const sticky = page.getByTestId('checkout-mobile-pay-button')
-      await sticky.waitFor()
-      assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), false)
-      assert.ok(await sticky.isEnabled())
+      const inFlowPay = page.getByTestId('checkout-pay-button')
+      await inFlowPay.waitFor()
+      assert.equal(await page.getByTestId('checkout-mobile-pay-button').count(), 0)
+      assert.equal(await inFlowPay.isVisible(), true)
+      assert.ok(await inFlowPay.isEnabled())
       assert.deepEqual(flow.cancels, [['POST', { ref: flow.bound.attempt_ref, provider_id: klarna }]])
       assert.equal(flow.dialogs, 0)
       if (!preserved) {
         await page.getByTestId('payment-method-' + klarna).click()
-        await sticky.click()
+        await inFlowPay.click()
         await page.waitForURL(gateway)
         assert.deepEqual(flow.payments, [klarna, klarna])
       }
@@ -1777,92 +1676,23 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   }
 
   for (const failure of ['409', 'offline'] as const) {
-    it('Item 448 keeps recovery locked on ' + failure + ' and never retries automatically after reload', async () => {
+    it('Wave B keeps all 5 payment methods unlocked after unpaid Klarna Back even on cancel ' + failure, async () => {
       const flow = await leaveForKlarna()
       flow.cancellation = failure === 'offline' ? 'offline' : { status: 409, json: { code: 'CANCELLATION_UNCONFIRMED' } }
       await page.goBack()
-      await page.getByText(/We couldn’t confirm cancellation/).waitFor()
-      await assertPaymentLocked()
-      const check = page.getByRole('button', { name: 'Check payment status' })
-      const cancel = page.getByRole('button', { name: /Cancel Klarna and change payment method/ })
-      assert.ok(await cancel.isEnabled())
-      await check.click()
-      await restoredPage()
-      await page.reload()
-      await page.getByText('Continue with Klarna', { exact: true }).waitFor()
-      await assertPaymentLocked()
-      assert.equal(flow.cancels.length, 1)
+      await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+      assert.equal(await page.getByText(/We couldn’t confirm cancellation/).count(), 0)
+      assert.equal(await page.getByText('Pending Klarna payment').count(), 0)
+      for (const id of [card, paypal, apple, afterpay, klarna]) {
+        assert.ok(await page.getByTestId('payment-method-' + id).isEnabled())
+      }
+      await page.getByTestId('payment-method-' + paypal).click()
+      assert.equal(await page.getByTestId('payment-method-' + paypal).getAttribute('aria-checked'), 'true')
       assert.equal(flow.dialogs, 0)
-      assert.deepEqual(flow.payments, [klarna])
     })
   }
 
-  it('Item 448 keeps the manual recovery panel when even the first status check fails', async () => {
-    const flow = await leaveForKlarna()
-    await page.route('**/account/api/checkout/status*', route => route.abort())
-    await page.goBack()
-    await page.getByText(/We couldn’t confirm cancellation/).waitFor()
-    await assertPaymentLocked()
-    assert.ok(await page.getByRole('button', { name: /Cancel Klarna and change payment method/ }).isEnabled())
-    assert.deepEqual(flow.cancels, [])
-    assert.deepEqual(flow.payments, [klarna])
-  })
-
-  it('Item 448 never unlocks on safe_to_retry for a different attempt', async () => {
-    const flow = await leaveForKlarna()
-    flow.status = { ...flow.closed, attempt_ref: 'chk_another' }
-    await page.goBack()
-    await page.getByText(/We couldn’t confirm cancellation/).waitFor()
-    await assertPaymentLocked()
-    assert.deepEqual(flow.cancels, [])
-    assert.deepEqual(flow.payments, [klarna])
-  })
-
-  for (const invalid of ['expired', 'future', 'wrong provider', 'another cart', 'malformed'] as const) {
-    it('Item 448 discards a handoff that is ' + invalid, async () => {
-      const flow = await leaveForKlarna(true)
-      await page.evaluate(({ key, invalid }) => {
-        const marker = JSON.parse(sessionStorage.getItem(key)!)
-        if (invalid === 'expired') marker.issuedAt = Date.now() - 3600000
-        if (invalid === 'future') marker.issuedAt = Date.now() + 60000
-        if (invalid === 'wrong provider') marker.provider = 'pp_oceanpayment-afterpay_oceanpayment'
-        if (invalid === 'another cart') marker.cartId = 'cart_other'
-        sessionStorage.setItem(key, invalid === 'malformed' ? '{' : JSON.stringify(marker))
-      }, { key: handoffKey, invalid })
-      const status = page.waitForResponse('**/account/api/checkout/status*')
-      await restoredPage()
-      await status
-      await page.getByText('Continue with Klarna', { exact: true }).waitFor()
-      await assertPaymentLocked()
-      assert.equal(await page.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
-      assert.deepEqual(flow.cancels, [])
-    })
-  }
-
-  it('Item 448 leaves a live checkout alone in other tabs and ignores a replaced attempt on Back', async () => {
-    const flow = await leaveForKlarna()
-    for (const features of ['noopener', '']) {
-      const opened = page.context().waitForEvent('page')
-      await page.evaluate(features => { window.open('about:blank', '_blank', features) }, features)
-      const other = await opened
-      try {
-        other.setDefaultTimeout(5000)
-        await other.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
-        await other.route('**/account/api/**', flow.mockCheckout)
-        await other.goto(origin + '/checkout')
-        await other.getByText('Pending Klarna payment').waitFor()
-        assert.equal(await other.evaluate(key => sessionStorage.getItem(key), handoffKey), null)
-        assert.deepEqual(flow.cancels, [])
-      } finally { await other.close() }
-    }
-    flow.status = { ...flow.pending, attempt_ref: 'chk_replacement' }
-    await page.goBack()
-    await page.getByText('Continue with Klarna', { exact: true }).waitFor()
-    await assertPaymentLocked()
-    assert.deepEqual(flow.cancels, [])
-  })
-
-  it('restores a pending installment, rejects unconfirmed cancellation and unlocks after verified cancellation', async () => {
+  it('Wave B keeps checkout unlocked when returning unpaid even if an earlier Klarna attempt is open', async () => {
     const plan = 'pp_oceanpayment-klarna_oceanpayment'
     const plan2 = 'pp_oceanpayment-afterpay_oceanpayment'
     const appleMethod = {id:apple,label:'Apple Pay',enabled:true}
@@ -1877,7 +1707,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       attempt_ref:'chk_browser_test',safe_to_retry:false,state:'awaiting_provider',
       action:{kind:'ocean_redirect',method:'Klarna',sandbox:false,approval_url:'https://secure.oceanpayment.com/test'},
     }
-    let closed = false, cancelCalls = 0, payments = 0
+    let payments = 0
     await page.route('**/account/api/**',route=>{
       const action = new URL(route.request().url()).pathname.split('/').at(-1)
       if (action==='cart') return route.fulfill({json:{cart}})
@@ -1885,37 +1715,16 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
         methods:[...methods,appleMethod,{id:plan,enabled:true,label:'Klarna'},{id:plan2,label:'Afterpay',enabled:true}],
         applepay_enabled:true,applepay_hosted:true,ocean_sandbox:false,ocean:{enabled:true,threshold:1000},
       }})
-      if (action==='status' && !closed) return route.fulfill({json:cancelCalls
-        ? {...attempt,state:'expired',action:undefined} : attempt})
-      if (action==='cancel') {
-        assert.deepEqual(route.request().postDataJSON(),{ref:attempt.attempt_ref,provider_id:plan})
-        if (++cancelCalls===1) return route.fulfill({status:409,json:{code:'CANCELLATION_UNCONFIRMED'}})
-        if (cancelCalls===2) return route.fulfill({status:404,json:{code:'ATTEMPT_NOT_FOUND'}})
-        assert.equal(cancelCalls,3)
-        closed = true
-        return route.fulfill({json:{...attempt,state:'cancelled',safe_to_retry:true,action:undefined}})
-      }
+      if (action==='status') return route.fulfill({json:attempt})
+      if (action==='cancel') return route.fulfill({json:{...attempt,state:'cancelled',safe_to_retry:true,action:undefined}})
       if (action==='payment') payments++
       return route.fulfill({status:404,json:{}})
     })
     await page.goto('/checkout')
-    await page.getByText('Continue with Klarna',{exact:true}).waitFor()
-    const cancel = page.getByRole('button',{name:/Cancel Klarna/})
-    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
-    page.on('dialog',d=>void d.accept())
-    await cancel.click()
-    await page.getByText(/Cancellation has not been confirmed/).waitFor()
-    assert.ok(await page.getByTestId('payment-method-'+apple).isDisabled())
-    await cancel.click()
-    await page.getByText(/The payment window has closed/).waitFor()
-    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
-    // A hidden empty-bag fallback can coexist briefly with the visible checkout.
-    assert.doesNotMatch(await page.getByRole('main').innerText(),/could not find an active checkout session/i)
-    await cancel.click()
+    await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    assert.equal(await page.getByText('Pending Klarna payment').count(), 0)
+    assert.equal(await page.getByTestId('payment-method-'+plan2).isDisabled(), false)
     await page.getByTestId('payment-method-'+plan2).click()
-    assert.equal(await page.getByText('Pending Klarna payment').count(),0)
-    assert.equal(await page.getByText('Payment Notice').count(),0)
-    assert.equal(cancelCalls,3)
     assert.equal(await page.getByTestId('payment-method-'+plan2).getAttribute('aria-checked'),'true')
     await page.getByTestId('payment-method-'+apple).click()
     assert.doesNotMatch(await page.getByRole('main').innerText(),/oceanpayment/i)
@@ -1993,15 +1802,13 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       return route.fulfill({ status: 404, json: {} })
     })
     await page.goto('/checkout')
-    const button = page.getByTestId(
-      provider === card ? 'checkout-mobile-pay-button' : 'checkout-pay-button'
-    )
+    const button = page.getByTestId('checkout-pay-button')
     const express = page.locator('#express-paypal')
     const method = page.getByTestId('payment-method-' + provider)
     const field = (id: string) => page.locator('#' + id)
     await button.waitFor()
-    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), provider !== card)
-    assert.equal(await page.getByTestId('checkout-mobile-pay-button').isVisible(), provider === card)
+    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), true)
+    assert.equal(await page.getByTestId('checkout-mobile-pay-button').count(), 0)
     async function incomplete(id: string) {
       assert.ok(await button.isEnabled())
       assert.ok(await express.isEnabled())
@@ -2236,13 +2043,11 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       const cardHeader = page.getByTestId('payment-method-' + card)
       const cardOption = page.getByTestId('payment-option-' + card)
       const paypalHeader = page.getByTestId('payment-method-' + paypal)
-      const payButton = page.getByTestId(
-        device === 'mobile' ? 'checkout-mobile-pay-button' : 'checkout-pay-button'
-      )
+      const payButton = page.getByTestId('checkout-pay-button')
 
       await paypalHeader.waitFor()
-      assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), device === 'desktop')
-      assert.equal(await page.getByTestId('checkout-mobile-pay-button').isVisible(), device === 'mobile')
+      assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), true)
+      assert.equal(await page.getByTestId('checkout-mobile-pay-button').count(), 0)
       assert.equal(await paypalHeader.getAttribute('aria-checked'), 'true')
       assert.equal(await cardHeader.locator('img').count(), 3)
       assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)

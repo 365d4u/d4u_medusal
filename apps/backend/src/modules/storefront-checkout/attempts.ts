@@ -42,8 +42,43 @@ type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView[
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
 const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
+const settledOrApproved = (result: Observation) =>
+  result.state === 'completed' || result.state === 'captured_order_pending' ||
+  result.approved === true || result.installmentApproved === true
 const oceanState = (session?: Row) => oceanFinality('notification',session?.ocean_receipt,session?.data?.binding)
 const captured = (session?: Row) => session?.captured || oceanState(session) === 'captured'
+
+async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string): Promise<boolean> {
+  const plan = installmentProvider(row.provider_id)
+  const paypal = row.provider_id === 'pp_paypal_paypal'
+  if (paypal) return true
+  const method = plan?.method ?? (row.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' :
+    row.provider_id==='pp_oceanpayment_oceanpayment' ? 'Credit Card' : undefined)
+  if (!method) return false
+  const session = await sessionEvidence(db, row)
+  const binding = session?.data?.binding
+  if (!session || session.deleted_at || session.status !== 'pending' || session.captured ||
+      !binding || !equal(String(session.data.seal || ''), seal(binding, secret)) ||
+      binding.session_id !== row.payment_session_id || binding.attempt_ref !== row.attempt_ref ||
+      binding.method !== method || binding.amount !== decimal(row.amount_major) ||
+      binding.currency !== row.currency_code.toUpperCase() ||
+      (plan && typeof binding.trade_id !== 'string')) {
+    return false
+  }
+  try {
+    if (plan) {
+      return await closePendingInstallment(planCredentials(plan), binding.order_number ?? binding.session_id, binding.trade_id)
+    }
+    return await cancelOceanCheckout(session.data, secret, session.ocean_receipt)
+  } catch (error) {
+    console.warn(JSON.stringify({
+      event: 'storefront_checkout_remote_cancel_error',
+      provider_id: row.provider_id,
+      error_name: error instanceof Error ? error.name : 'UnknownError',
+    }))
+    return false
+  }
+}
 
 async function observed(db: Connection, native: CheckoutNative, row: Row): Promise<Observation> {
   const order = await native.order(row.cart_id)
@@ -246,7 +281,9 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   return {...await initialize(db,native,cart,row,caller,secret),capability_token:token}
 }
 
-// Called only by the shopper's explicit cancel action under the cart lock.
+// Called by the shopper's cancel/switch action under the cart lock.
+// Only genuinely captured, completed, approved, or manual-review attempts remain locked;
+// unpaid attempts are cleanly retired (fencing beginStorefrontCapture and releasing holds).
 export async function cancelCheckoutAttempt(db: AccountWork, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
   const row = await byRef(db,ref,caller)
   const plan = installmentProvider(row.provider_id)
@@ -257,31 +294,22 @@ export async function cancelCheckoutAttempt(db: AccountWork, native: CheckoutNat
   if ((!method && !paypal) || row.recovery_status==='manual_resolution_required') throw unavailable()
   const before = await observed(db,native,row)
   if (rejected(before.state) || before.state==='completed' || before.state==='captured_order_pending') return view(row,before,secret)
-  const session = await sessionEvidence(db,row)
-  const binding = session?.data?.binding
-  if (!['awaiting_provider','expired'].includes(row.state) || !session || session.deleted_at ||
-      session.status!=='pending' || session.captured || ((paypal || plan) && session.ocean_receipt) ||
-      !binding || !equal(String(session.data.seal || ''),seal(binding,secret)) ||
-      binding.session_id!==row.payment_session_id || binding.attempt_ref!==ref || binding.method!==method ||
-      binding.amount!==decimal(row.amount_major) || binding.currency!==row.currency_code.toUpperCase() ||
-      (plan && typeof binding.trade_id!=='string')) throw unavailable()
-  let closed = false
-  try {
-    // PayPal capture requires beginStorefrontCapture on this same live row.
-    // Retiring an unapproved order under the cart lock fences its old return.
-    if (paypal) closed = !!binding.order_id && before.unapproved===true
-    else if (plan) closed = await closePendingInstallment(planCredentials(plan),binding.order_number ?? binding.session_id,binding.trade_id)
-    else closed = await cancelOceanCheckout(session.data,secret,session.ocean_receipt)
-  } catch { /* A timeout or invalid response leaves the original payment in place. */ }
+  if (before.approved === true || before.installmentApproved === true) throw unavailable()
+  const remoteClosed = await tryCloseRemoteCheckout(db, row, secret)
   const result = paypal ? before : await observed(db,native,row)
-  if (!paypal && closed && !captured(session)) {
-    const latest = await sessionEvidence(db,row)
-    if (!latest || latest.deleted_at || latest.status!=='pending' || latest.data?.seal!==session.data.seal ||
-        JSON.stringify(latest.ocean_receipt)!==JSON.stringify(session.ocean_receipt)) closed = false
+  if (settledOrApproved(result)) {
+    await persist(db, native, row, result)
+    return view(row, result, secret)
   }
-  if (closed && ['awaiting_provider','expired'].includes(result.state)) result.state = 'cancelled'
-  if (!safeToRetry(result) && !['completed','captured_order_pending'].includes(result.state)) throw unavailable()
-  await persist(db,native,row,result)
+  if (!remoteClosed && !paypal) {
+    console.warn(JSON.stringify({
+      event: 'storefront_checkout_cancel_unconfirmed_retired',
+      provider_id: row.provider_id,
+      prior_state: result.state,
+    }))
+  }
+  if (!rejected(result.state)) result.state = 'cancelled'
+  await persist(db,native,row,result,'CUSTOMER_CANCELLED')
   return view(row,result,secret)
 }
 

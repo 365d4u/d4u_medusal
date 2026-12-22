@@ -720,7 +720,7 @@ export function PaymentReturnClient() {
                   href={
                     receiptHasShipping && !receiptHasCustom
                       ? '/account/orders'
-                      : '/account/custom-orders'
+                      : '/account/products'
                   }
                   variant="primary"
                   className="flex-1 bg-[#0B0B0B] hover:bg-[#262626]"
@@ -858,23 +858,13 @@ export function PaymentReturnClient() {
           <ComplianceAssurance compact />
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            {savedOrderId ? (
-              <ButtonLink
-                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
-                variant="primary"
-                className="flex-1"
-              >
-                Return to Custom Order
-              </ButtonLink>
-            ) : (
-              <ButtonLink
-                href="/account/custom-orders"
-                variant="primary"
-                className="flex-1"
-              >
-                Go to My Custom Orders
-              </ButtonLink>
-            )}
+            <ButtonLink
+              href="/account/products"
+              variant="primary"
+              className="flex-1"
+            >
+              {savedOrderId ? 'Return to Custom Order' : 'Go to My Custom Orders'}
+            </ButtonLink>
             {savedCardToken ? (
               <ButtonLink
                 href={`/pay/${encodeURIComponent(savedCardToken)}`}
@@ -912,22 +902,14 @@ export function PaymentReturnClient() {
               >
                 Return to Payment Card
               </ButtonLink>
-            ) : savedOrderId ? (
-              <ButtonLink
-                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
-                variant="secondary"
-                className="w-full sm:w-auto"
-              >
-                Return to Custom Order
-              </ButtonLink>
             ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/account/products"
                 prefetch={false}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                My Custom Orders
+                {savedOrderId ? 'Return to Custom Order' : 'My Custom Orders'}
               </ButtonLink>
             )}
           </div>
@@ -951,22 +933,14 @@ export function PaymentReturnClient() {
               >
                 Change payment method
               </ButtonLink>
-            ) : savedOrderId ? (
-              <ButtonLink
-                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
-                variant="primary"
-                className="w-full sm:w-auto"
-              >
-                Return to Custom Order
-              </ButtonLink>
             ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/account/products"
                 prefetch={false}
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                My Custom Orders
+                {savedOrderId ? 'Return to Custom Order' : 'My Custom Orders'}
               </ButtonLink>
             )}
             {queryRef &&
@@ -1016,7 +990,7 @@ export function PaymentReturnClient() {
               Contact Support
             </ButtonLink>
             <ButtonLink
-              href="/account/custom-orders"
+              href="/account/products"
               variant="secondary"
               className="w-full sm:w-auto"
             >
@@ -1045,15 +1019,7 @@ export function PaymentReturnClient() {
             </div>
           ) : null}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-            {savedOrderId ? (
-              <ButtonLink
-                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
-                variant="primary"
-                className="w-full sm:w-auto"
-              >
-                Return to Custom Order
-              </ButtonLink>
-            ) : savedCardToken ? (
+            {savedCardToken ? (
               <ButtonLink
                 href={`/pay/${encodeURIComponent(savedCardToken)}`}
                 variant="primary"
@@ -1063,11 +1029,11 @@ export function PaymentReturnClient() {
               </ButtonLink>
             ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/account/products"
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                View My Custom Orders
+                {savedOrderId ? 'Return to Custom Order' : 'View My Custom Orders'}
               </ButtonLink>
             )}
             <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
@@ -1187,7 +1153,7 @@ export function PaymentReturnClient() {
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <ButtonLink
-              href="/account/custom-orders"
+              href="/account/products"
               variant="primary"
               className="w-full sm:w-auto"
             >
@@ -1237,22 +1203,14 @@ export function PaymentReturnClient() {
               >
                 Return to Payment Card
               </ButtonLink>
-            ) : savedOrderId ? (
-              <ButtonLink
-                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
-                variant="secondary"
-                className="w-full sm:w-auto"
-              >
-                Return to Custom Order
-              </ButtonLink>
             ) : (
               <ButtonLink
-                href="/account/custom-orders"
+                href="/account/products"
                 prefetch={false}
                 variant="secondary"
                 className="w-full sm:w-auto"
               >
-                My Custom Orders
+                {savedOrderId ? 'Return to Custom Order' : 'My Custom Orders'}
               </ButtonLink>
             )}
           </div>

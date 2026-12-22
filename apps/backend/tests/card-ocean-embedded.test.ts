@@ -100,8 +100,9 @@ test('only a signed sale for the pinned card, intent, amount and currency settle
   const {account,terminal,order_number,order_currency,order_amount} = i.session!.fields
   const sale = {account,terminal,order_number,order_currency,order_amount,payment_results:'1',auth_status:'0',payment_id:'approved'}
   psp.rotate()
+  const opsBeforeWrongCard = psp.operations.length
   await assert.rejects(capture(i.id,(await issue()).access_token),{httpStatus:404})
-  assert.equal(psp.operations.length,0)
+  assert.equal(psp.operations.length,opsBeforeWrongCard)
   await assert.rejects(capture(i.id),{code:'PAYMENT_PENDING'})
   for (const patch of [{order_number:other.intent_no},{order_currency:'EUR'},{order_amount:'75.001'},
     {terminal:'card-2'},{querySignature:'f'.repeat(64)},{payment_results:'0',order_amount:'74.00'}]) {

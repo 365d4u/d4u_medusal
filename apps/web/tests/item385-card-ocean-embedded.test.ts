@@ -1368,7 +1368,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     ])
-    state.returnReplies.set(tdsRef, { status: 200, body: { status: 'pending' } })
+    state.returnReplies.set(tdsRef, { status: 200, body: { status: 'pending', status_classification: 'in_flight_or_authorized' } })
     await page.route(tdsUrl, (route) =>
       route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>3DS Challenge</h1>' })
     )
@@ -1402,11 +1402,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
   })
 
   async function enableWallet() {
-    await page.addInitScript(() => {
-      ;(window as unknown as Record<string, unknown>).ApplePaySession = {
-        canMakePayments: () => true,
-      }
-    })
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: function() { return true; } };')
   }
 
   function walletReply() {
@@ -1443,7 +1439,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
   it('Item 471 restores a cross-device lock and requires verified cancellation plus a fresh open card', async () => {
     const token = 'tok_471_cross_device'
     const intent_id = 'pi_471_cross'
-    const attempt = {intent_id,method:'klarna' as const,status:'pending_gateway',safe_to_retry:false,can_request_cancel:true}
+    const attempt = {intent_id,method:'klarna' as const,status:'pending_gateway',status_classification:'in_flight_or_authorized',safe_to_retry:false,can_request_cancel:true}
     state.cards.set(token,makeCard('CC-471',{pending_attempt:attempt}))
     state.statusReplies.set(intent_id,[
       {status:200,body:{...attempt,status:'pending',can_request_cancel:false}},
@@ -1473,7 +1469,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     const token='tok_471_manual'
     const intent_id='pi_471_manual'
     state.cards.set(token,makeCard('CC-471-REVIEW',{pending_attempt:{
-      intent_id,status:'pending_gateway',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,
+      intent_id,status:'pending_gateway',status_classification:'in_flight_or_authorized',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,
     }}))
     state.statusReplies.set(intent_id,[{status:429,body:{code:'RATE_LIMITED',message:'Try later'}}])
     await page.goto(`/pay/${token}`)
@@ -1612,7 +1608,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     state.statusReplies.set(reply.body.id, [
       { status: 409, body: { code: 'PAYMENT_PENDING', message: 'Pending' } },
     ])
-    state.returnReplies.set(reply.body.return_ref, { status: 200, body: { status: 'pending' } })
+    state.returnReplies.set(reply.body.return_ref, { status: 200, body: { status: 'pending', status_classification: 'in_flight_or_authorized' } })
     await page.goto(`/pay/${token}`)
     await page.getByTestId('card-payment-method-ocean_applepay').click()
     await fillContact()
