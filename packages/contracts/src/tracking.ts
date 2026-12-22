@@ -153,7 +153,8 @@ export type TrackingAdapterCard =
   | { key: 'zernio'; status: 'active' | 'dry_run' | 'test' | 'disabled'; mode: TrackingMode; enabled: boolean
       implemented: true; covers: ['meta_capi_relay']; missing_env: string[]; note: string }
   | { key: 'ga4_mp'; status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'; mode: TrackingMode
-      enabled: boolean; implemented: true; measurement_id?: string; supported_events: ['purchase']; missing_env: string[] }
+      enabled: boolean; implemented: true; measurement_id?: string
+      supported_events: ['purchase'] | ['purchase','sign_up','refund']; missing_env: string[] }
   | { key: 'meta_capi'; status: 'delegated'; delegated_to: 'zernio'; implemented: false; enabled: false; note: string }
 
 export interface AdminTrackingOverviewResponse {

@@ -163,8 +163,8 @@ test('OTP and Google record only first registration after successful session iss
   const pg = await setup(t,(await fixture()).pg)
   const f = await accountFixture(pg,'local-only')
   const posted: Promise<boolean>[] = []
-  const service = accountService({...f.deps,onRegistered:id=>{
-    const promise = registration(pg,id)
+  const service = accountService({...f.deps,onRegistered:(id,method)=>{
+    const promise = registration(pg,id,method)
     posted.push(promise)
     return promise
   }})
@@ -176,7 +176,9 @@ test('OTP and Google record only first registration after successful session iss
     await service.google({id_token:'first'})
   }
   assert.deepEqual(await Promise.all(posted),[true,true])
-  for (const row of await rows(pg)) {
+  const registrations = await rows(pg)
+  assert.deepEqual(registrations.map(row=>row.payload_json.metadata),[{method:'email_otp'},{method:'google'}])
+  for (const row of registrations) {
     assert.equal(row.event_name,'complete_registration')
     assert.equal(row.event_id,'cust_reg_'+row.entity_id)
     assert.equal(await registration(pg,row.entity_id),false)
@@ -289,7 +291,7 @@ test('overview preserves legacy fields and reports the configuration and delegat
     covers:['meta_capi_relay'],missing_env:[],note:relay.note})
   assert.match(relay.note,/Meta/)
   assert.deepEqual(ga,{key:'ga4_mp',status:'unconfigured',mode:'dry_run',implemented:true,enabled:false,
-    supported_events:['purchase'],missing_env:['ANALYTICS_GA4_MEASUREMENT_ID','ANALYTICS_GA4_API_SECRET','ANALYTICS_GA4_MP_ENABLED']})
+    supported_events:['purchase','sign_up','refund'],missing_env:['ANALYTICS_GA4_MEASUREMENT_ID','ANALYTICS_GA4_API_SECRET','ANALYTICS_GA4_MP_ENABLED']})
   assert.deepEqual(direct,{key:'meta_capi',status:'delegated',delegated_to:'zernio',implemented:false,
     enabled:false,note:direct.note})
   assert.match(direct.note,/disabled/)
@@ -393,30 +395,101 @@ test('purchase retries deliver only to the failed destination and store no GA cr
   assert.doesNotMatch(JSON.stringify(logs),/123456789\.1767225600|1767225650/)
 })
 
-test('GA-only dispatch leaves unrelated work pending and previews the actual custom card allocation',async t=>{
+test('GA retries sign-up automatically and refund by replay without repeating Zernio POST or DELETE',async t=>{
+  productionTracking(t)
+  Object.assign(process.env,gaProduction)
+  const pg = await setup(t)
+  const hints = {ga_client_id:'123.456',ga_session_id:'1767225650'}
+  await mergeAttribution(pg,{entity_type:'customer',entity_id:'cus_test'},{last_touch:hints})
+  await registration(pg,'cus_test','google')
+  await projectNativeOrder(pg,{id:'order_test',currency_code:'usd',items:[],customer_id:'cus_test',
+    payment_collections:[{payments:[{id:'pay_123',currency_code:'usd',captured_at:new Date().toISOString(),
+      captures:[{amount:30}],refunds:[{id:'adjust',status:'succeeded',amount:'3.25',created_at:new Date().toISOString()}]}]}]},
+    undefined,{refundOnly:true})
+  const ga: Row[] = [], zernio: string[] = []
+  t.mock.method(globalThis,'fetch',async (url: string,init: RequestInit)=>{
+    if (url.startsWith('https://www.google-analytics.com/mp/collect?')) {
+      const body = JSON.parse(String(init.body))
+      ga.push(body)
+      const first = ga.filter(b=>b.events[0].name===body.events[0].name).length===1
+      return new Response(null,{status:first ? 503 : 204})
+    }
+    zernio.push(init.method+' '+new URL(url).pathname)
+    if (init.method==='DELETE') {
+      assert.equal(init.body,undefined)
+      return new Response(null,{status:204})
+    }
+    assert.equal(JSON.parse(String(init.body)).events[0].eventName,'CompleteRegistration')
+    return Response.json({queuedDestinations:1},{status:202})
+  })
+  const query = {graph:async()=>({data:[{email:'private@example.test',phone:'12025550123'}]})}
+  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
+  assert.deepEqual(await worker.dispatch(),{processed:2})
+  const [signup,refund] = await rows(pg)
+  assert.equal(signup.status,'partial_failed')
+  assert.equal(refund.status,'partial_failed')
+  await pg.query('UPDATE d4u_tracking_outbox_event SET next_retry_at=now() WHERE id=$1',[signup.id])
+  assert.deepEqual(await worker.dispatch(),{processed:1})
+  assert.deepEqual(await worker.replay(refund.id),{event_id:'ref_adjust',processed:1})
+  assert.deepEqual(zernio,['POST /v2/tracking/events','DELETE /v2/tracking/events/std_pay_pay_123'])
+  assert.equal(ga.length,4)
+  assert.deepEqual(ga.slice(2),ga.slice(0,2))
+  assert.equal(ga[0].client_id,hints.ga_client_id)
+  assert.deepEqual(ga[0].events,[{name:'sign_up',params:{method:'google',session_id:1767225650,engagement_time_msec:1}}])
+  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,engagement_time_msec:1}}])
+  assert.ok((await rows(pg)).every(r=>r.status==='sent'))
+  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
+  for (const row of [signup,refund]) {
+    assert.deepEqual(logs.filter(l=>l.outbox_event_id===row.id).map(l=>l.adapter+'/'+l.status).sort(),
+      ['ga4_mp/failed','ga4_mp/sent','zernio/sent'])
+  }
+  assert.doesNotMatch(JSON.stringify(ga),/cus_test|user_id|private|@example|12025550123/)
+  assert.doesNotMatch(JSON.stringify(logs),/123\.456|1767225650|private|@example|12025550123|api_secret/)
+})
+
+test('GA-only dispatch previews sign-up and custom card receipts, leaving manual tranches and refunds for Zernio',async t=>{
   productionTracking(t)
   Object.assign(process.env,gaProduction,{ANALYTICS_ZERNIO_ENABLED:'false',ANALYTICS_GA4_MP_MODE:'dry_run'})
-  const {pg,draft,card,settle,pay} = await trackedFixture(t)
+  const {pg,rt,draft,card,settle,pay} = await trackedFixture(t)
   const order = await draft({sku:'RING'})
   const issued = await card([{custom_order_id:order.id,amount_cents:10000}])
-  await settle(issued.access_token,'deposit')
-  await pay(order.id,25000,'manual')
+  const deposit = await settle(issued.access_token,'deposit')
+  const manual = await pay(order.id,25000,'manual')
   await registration(pg,'cus_test')
+  for (const tranche_id of [deposit.receipts[0].tranche_id,manual.tranche_id]) {
+    await refundOrder(rt,{actor:finance,id:order.id,body:{tranche_id,amount_cents:1010,
+      reason:'Adjustment',offline_reference:'offline_'+tranche_id,idempotency_key:'refund_'+tranche_id}})
+  }
   const send = t.mock.method(globalThis,'fetch',async()=>{throw new Error('No network')})
-  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : {graph:async()=>({data:[]})}} as any)
-  assert.deepEqual(await worker.dispatch(),{processed:1})
+  const scope = {resolve:(key:string)=>key==='tracking' ? {db:pg} : {graph:async()=>({data:[]})}} as any
+  const worker = dispatcher(scope)
+  assert.deepEqual(await worker.dispatch(),{processed:3})
   assert.deepEqual(await worker.dispatch(),{processed:0})
   const all = await rows(pg)
-  assert.deepEqual(all.map(r=>r.status),['skipped_dry_run','pending','pending'])
-  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
-  assert.equal(logs.length,1)
-  assert.equal(logs[0].adapter,'ga4_mp')
-  assert.equal(logs[0].status,'skipped_dry_run')
-  const [wire] = logs[0].request_summary_json.body.events
+  assert.deepEqual(all.map(r=>r.status),['skipped_dry_run','pending','skipped_dry_run','skipped_dry_run','pending'])
+  assert.equal(all[3].payload_json.metadata.payment_card_id,issued.id)
+  assert.equal(all[4].payload_json.metadata.payment_card_id,undefined)
+  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log ORDER BY created_at')).rows
+  assert.equal(logs.length,3)
+  assert.ok(logs.every(l=>l.adapter==='ga4_mp' && l.status==='skipped_dry_run'))
+  const [wire,signup,refund] = logs.map(log=>log.request_summary_json.body.events[0])
   assert.equal(wire.name,'purchase')
   assert.equal(wire.params.transaction_id,all[0].event_id)
   assert.equal(wire.params.value,100)
+  assert.deepEqual(signup,{name:'sign_up',params:{method:'unknown',engagement_time_msec:1}})
+  assert.deepEqual(refund,{name:'refund',params:{transaction_id:wire.params.transaction_id,currency:'USD',value:10.1,engagement_time_msec:1}})
   assert.doesNotMatch(JSON.stringify(logs),/ga-private|RING|api_secret|@example/)
+  process.env.ANALYTICS_ZERNIO_MODE='dry_run'
+  assert.deepEqual(await dispatcher(scope).dispatch(),{processed:2})
+  const {rows:reversals} = await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log WHERE event_id=$1 ORDER BY adapter',[all[4].event_id])
+  assert.deepEqual(reversals.map(l=>[l.adapter,l.status,l.request_summary_json.method]),[
+    ['ga4_mp','not_supported_by_platform',undefined],['zernio','skipped_dry_run','DELETE'],
+  ])
+  assert.equal((await rows(pg))[4].status,'skipped_dry_run')
+  assert.equal(await worker.replay(all[4].id),undefined)
+  assert.deepEqual(await dispatcher(scope).replay(all[4].id),{event_id:all[4].event_id,processed:1})
+  const {rows:afterReplay} = await pg.query<Row>('SELECT adapter FROM d4u_tracking_delivery_log WHERE event_id=$1 ORDER BY adapter',[all[4].event_id])
+  assert.deepEqual(afterReplay.map(l=>l.adapter),['ga4_mp','zernio','zernio'])
   assert.equal(send.mock.callCount(),0)
 })
 
