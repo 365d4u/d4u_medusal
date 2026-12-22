@@ -4,7 +4,7 @@ import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import type { OrderAccess } from '../adapters/order-center-query'
 import { ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery } from '../shared/contracts'
 import { replayOrderEvent } from '../modules/customization/order-delivery'
-import { readOrderCenter } from '../modules/customization/order-center'
+import { readOrderCenter, readStaffOrderWindow } from '../modules/customization/order-center'
 import { executeOrderCommand } from '../workflows/order-center'
 import { CustomizationError, type Actor } from '../modules/customization/store'
 import { crmPrincipal } from './crm-integration-auth'
@@ -55,11 +55,16 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
       const id = mode === 'detail' ? parseOrderId(req.params.id) : undefined
       if (mode === 'detail' && Object.keys(req.query).length)
         throw new ContractValidationError('INVALID_ORDER_QUERY', 'Expected an order ID only')
-      const query = parseOrderQuery(req.query)
+      const windowOnly = area === 'admin' && mode === 'list' && req.query.view === 'page'
+      const input = { ...req.query }
+      if (windowOnly) delete input.view
+      const query = parseOrderQuery(input)
       const { reader } = customizationRuntime(req.scope)
       // This additional scope is only passed to reads. Commands retain their original kinds.
-      const result = await readOrderCenter(reader, area==='admin' && !access.manage
-        ? {...access,readSelfServe:true} : access, query, id)
+      const readAccess = area==='admin' && !access.manage ? {...access,readSelfServe:true} : access
+      const result = windowOnly
+        ? await readStaffOrderWindow(reader, readAccess, query)
+        : await readOrderCenter(reader, readAccess, query, id)
       return res.status(200).json(result)
     } catch (error) {
       if (error instanceof UnpaidShippingBills) return res.status(409).json(error.response())
