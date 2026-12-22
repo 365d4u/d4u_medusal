@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { AccountError } from '../modules/customer-account/errors'
+import { matchesChatMediaRange, parseChatMediaRange } from '../shared/contracts/chat-media-range'
 import { chatFailure, chatStep } from './chat-diagnostics'
 
 export type ChatFile = { type:'image' | 'video'; url:string }
@@ -34,9 +35,14 @@ export function chatFiles(attachments: unknown): ChatFile[] {
 export async function streamChatMedia(file:ChatFile, range:string | undefined, res:ServerResponse,
   request:typeof fetch=fetch, beforeStream?: () => Promise<void>) {
   chatStep('media_origin')
-  if (range && !/^bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})$/.test(range)) throw new AccountError(416,'INVALID_RANGE')
+  const requested = range === undefined ? null : parseChatMediaRange(range)
+  if (range !== undefined && !requested) throw new AccountError(416,'INVALID_RANGE')
   const controller = new AbortController()
-  const cancel = () => controller.abort()
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  const cancel = () => {
+    void reader?.cancel().catch(() => {})
+    controller.abort()
+  }
   res.once('close',cancel)
   const timer = setTimeout(cancel,15000)
   let checkingAccess = false
@@ -62,25 +68,41 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
       }
     }
     if (!upstream) throw new AccountError(503,'MEDIA_UNAVAILABLE')
-    clearTimeout(timer)
     const type = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || ''
-    const length = Number(upstream.headers.get('content-length'))
+    const rawLength = upstream.headers.get('content-length') ?? ''
+    const length = Number(rawLength)
     const partial = upstream.headers.get('content-range')
     const validType = file.type === 'image' ? /^image\/(?:jpeg|png|webp|gif|avif|bmp)$/ : /^video\/(?:mp4|quicktime|webm|ogg)$/
     if (upstream.status===416) throw new AccountError(416,'INVALID_RANGE')
     if (![200,206].includes(upstream.status) || !upstream.body || !validType.test(type) ||
-        !Number.isSafeInteger(length) || length<=0 || length>(file.type==='image'?32:512)*1024*1024 ||
-        (upstream.status===206 && (!range || !partial || !/^bytes \d+-\d+\/\d+$/.test(partial)))) {
+        !/^[1-9]\d{0,11}$/.test(rawLength) || length>(file.type==='image'?32:512)*1024*1024 ||
+        (upstream.status===206 && !matchesChatMediaRange(requested,partial,length))) {
       chatFailure(null,'invalid_media',upstream.status)
       await upstream.body?.cancel()
       throw missing()
     }
-    // The origin may take seconds. Revalidate before committing headers or any private bytes.
+    // Headers can arrive well before the body. Keep the origin deadline and disconnect
+    // guard active until we have a non-empty chunk, without piping any bytes yet.
+    let first: Uint8Array | undefined
     if (beforeStream) {
+      reader = upstream.body.getReader()
+      if (controller.signal.aborted) throw new AccountError(503,'MEDIA_UNAVAILABLE')
+      do {
+        const chunk = await reader.read()
+        if (controller.signal.aborted) throw new AccountError(503,'MEDIA_UNAVAILABLE')
+        if (chunk.done) throw missing()
+        first = chunk.value
+      } while (!first.byteLength)
       checkingAccess = true
       await beforeStream()
       checkingAccess = false
+      if (controller.signal.aborted) throw new AccountError(503,'MEDIA_UNAVAILABLE')
+      reader.releaseLock()
+      reader = undefined
     }
+    clearTimeout(timer)
+    const source = Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream)
+    if (first) source.unshift(first)
     chatStep('media_stream')
     res.statusCode = upstream.status
     res.setHeader('Content-Type',type)
@@ -91,7 +113,7 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     if (upstream.headers.get('accept-ranges')==='bytes' || upstream.status===206) res.setHeader('Accept-Ranges','bytes')
     if (partial && upstream.status===206) res.setHeader('Content-Range',partial)
     res.setTimeout(30000,cancel)
-    await pipeline(Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream),res)
+    await pipeline(source,res)
   } catch (error) {
     if (checkingAccess) throw error // Preserve the caller's authorization failure. Finally aborts the origin.
     chatFailure(error)
@@ -101,5 +123,6 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     clearTimeout(timer)
     res.off('close',cancel)
     cancel()
+    reader?.releaseLock()
   }
 }

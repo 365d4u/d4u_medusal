@@ -585,7 +585,14 @@ test('storefront preview through the Medusa file router with verified human IAM 
     await mailbox(' A@Example.test ')
     await pg.exec("INSERT INTO customer(id,email,deleted_at) VALUES('cus_extra','a@example.test',now())")
     const crmId = () => Response.json({crm_id:'84001'})
-    const video = () => new Response('clip',{status:206,headers:{
+    // A successful response must preserve both the guarded first chunk and the rest in order.
+    const video = () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from('cl'))
+        controller.enqueue(Buffer.from('ip'))
+        controller.close()
+      },
+    }),{status:206,headers:{
       'content-length':'4','content-range':'bytes 0-3/24','content-type':'video/mp4',
     }})
     flow.mock.mockImplementation(async url => String(url).startsWith('https://img.3654u.top/') ? video() : crmId())
@@ -614,7 +621,10 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.deepEqual(files.map(f => f.type),['image','video'])
     const clip = media+'?key='+files[1].key
     await expect(clip,404,other)
-    await expect(clip,416,{...auth,range:'bytes=0-4,6-7'})
+    const beforeRanges = flow.mock.callCount()
+    for (const range of ['bytes=-0','bytes=-000','bytes=8-5','bytes=0-4,6-7'])
+      assert.deepEqual(await expect(clip,416,{...auth,range}),{code:'INVALID_RANGE'})
+    assert.equal(flow.mock.callCount(),beforeRanges)
     const partial = await request(clip,'GET',{...auth,range:'bytes=0-3'})
     assert.equal(partial.status,206)
     assert.equal(partial.text,'clip')
@@ -642,6 +652,44 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.equal(throttled.headers.get('retry-after'),'19')
       flow.mock.mockImplementationOnce(async () => { throw new Error('a@example.test '+flowToken) })
       assert.deepEqual(await expect(chat,503,auth),{code:'CHAT_UNAVAILABLE'})
+    })
+    await t.test('media rechecks after the first nonempty chunk and discloses zero bytes on denial',async () => {
+      for (const [status,code,change] of [
+        [403,'READ_ONLY_PREVIEW_FORBIDDEN',() => permissions('orders')],
+        [401,'PREVIEW_EXPIRED',() => pg.exec('UPDATE d4u_staff_iam_session SET revoked_at=now()')],
+        [401,'PREVIEW_EXPIRED',() => mailbox('changed@example.test')],
+        [409,'CHAT_ACCOUNT_CONFLICT',() => pg.exec("UPDATE customer SET deleted_at=NULL WHERE id='cus_extra'")],
+      ] as const) {
+        let pulls = 0, cancelled = false
+        flow.mock.mockImplementation(async url => {
+          if (!String(url).startsWith('https://img.3654u.top/')) return crmId()
+          // Deliver 200 headers immediately. No prefetch: revoke only while a body read is pending.
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (++pulls === 1) return controller.enqueue(new Uint8Array())
+              if (pulls === 2) {
+                await change()
+                return controller.enqueue(Buffer.from('PRIVATE'))
+              }
+              controller.enqueue(Buffer.from('CLIP'))
+              controller.close()
+            },
+            cancel() { cancelled = true },
+          }, { highWaterMark: 0 })
+          return new Response(body,{status:200,headers:{'content-type':'video/mp4','content-length':'11'}})
+        })
+        const result = await request(clip,'GET',auth)
+        assert.equal(result.status,status)
+        assert.match(result.headers.get('content-type') ?? '',/^application\/json/)
+        assert.equal(result.text,JSON.stringify({code}))
+        assert.equal(pulls,2)
+        assert.equal(cancelled,true)
+        await pg.exec('UPDATE d4u_staff_iam_session SET revoked_at=NULL')
+        await restore()
+        await mailbox('a@example.test')
+        await pg.exec("UPDATE customer SET deleted_at=now() WHERE id='cus_extra'")
+      }
+      flow.mock.mockImplementation(async url => String(url).startsWith('https://img.3654u.top/') ? video() : crmId())
     })
     await t.test('in-flight change of live owner, mailbox or permission discards JSON and media',async () => {
       for (const path of [chat,clip]) {

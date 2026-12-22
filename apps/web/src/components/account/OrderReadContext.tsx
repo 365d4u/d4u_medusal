@@ -19,6 +19,7 @@ export interface OrderReadContextValue {
   allowedChatHistory?: boolean
   buildOrderHref?: (target: PreviewOrderRouteTarget) => string
   buildChatMediaUrl?: (key: string) => string | null
+  onChatMediaError?: (key: string) => void
   navigateToCustomOrder?: (customOrderId: string) => void
   onPreviewAuthError?: (status: 401 | 403, code?: string) => void
 }

@@ -3,6 +3,7 @@ import type { RequestHandler } from 'express'
 import { createHmac } from 'node:crypto'
 import { chatHistory, chatMedia, parseChatMediaKey, parseChatQuery } from '../adapters/chat-history'
 import { streamChatMedia } from '../adapters/chat-media'
+import { parseChatMediaRange } from '../shared/contracts/chat-media-range'
 import { flowStudioOrderDetail, flowStudioOrders } from '../adapters/flow-studio-orders'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { accountOrderQuery } from '../adapters/order-center-query'
@@ -259,6 +260,8 @@ export function previewChat(resource: 'history' | 'media') {
       const { customerId, viewId, allowed_chat_history } = await readPreviewSession(req)
       if (!allowed_chat_history) forbidden()
       const query = resource === 'media' ? parseChatMediaKey(req.query) : parseChatQuery(req.query)
+      if (resource === 'media' && req.headers.range !== undefined && !parseChatMediaRange(req.headers.range))
+        throw new PreviewError(416, 'INVALID_RANGE')
       const email = await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT')
       if (!email) {
         if (resource === 'media') throw new PreviewError(404, 'MEDIA_UNAVAILABLE')

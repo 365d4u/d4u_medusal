@@ -1,6 +1,7 @@
 import type { StorefrontPreviewSession } from '../../../../packages/contracts/src/customer-tools.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
+  buildPreviewChatMediaUrl,
   PREVIEW_CHAT_TOKEN_PATTERN,
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
@@ -44,6 +45,53 @@ export function clearPreviewSessionMetadata(viewId?: string): void {
   }
   sessionStore.clear()
   handshakeStore.clear()
+}
+
+// Native image/video errors hide the HTTP status. Check only the failed ticket,
+// with one in-flight byte request per view. Never retry or consume the file here.
+export function createPreviewChatMediaProbe(
+  viewId: string,
+  onAuthError: (status: 401 | 403) => void,
+  fetchImpl: typeof fetch = fetch
+) {
+  let active = true
+  let pending: AbortController | null = null
+  return {
+    async check(key: string) {
+      if (!active || pending) return
+      const url = buildPreviewChatMediaUrl(viewId, key)
+      if (!url) return
+      const controller = new AbortController()
+      pending = controller
+      const timer = setTimeout(() => controller.abort(), 10_000)
+      try {
+        const response = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-0' },
+          signal: controller.signal,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+        })
+        void response.body?.cancel().catch(() => {})
+        if (!active || controller.signal.aborted) return
+        if (response.status === 401 || response.status === 403) {
+          active = false
+          onAuthError(response.status)
+        }
+      } catch {
+        // A network or decode error alone is not evidence of revoked access.
+      } finally {
+        clearTimeout(timer)
+        pending = null
+      }
+    },
+    dispose() {
+      active = false
+      pending?.abort()
+    },
+  }
 }
 
 /**

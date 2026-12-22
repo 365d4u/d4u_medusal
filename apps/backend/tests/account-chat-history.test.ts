@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decode } from 'jsonwebtoken'
 import { chatFixture } from './chat-fixture'
-import { createServer } from 'node:http'
+import { createServer, IncomingMessage, ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
 import { chatFiles, streamChatMedia } from '../src/adapters/chat-media'
 import { chatDbPhase, chatStep, traceChat } from '../src/adapters/chat-diagnostics'
 import { chatMedia, chatHistory, parseChatQuery } from '../src/adapters/chat-history'
@@ -221,6 +222,46 @@ test('video streaming retries temporary failures and forwards only the requested
   assert.deepEqual(ranges,['bytes=2-4','bytes=2-4'])
   assert.equal((await fetch(url,{headers:{range:'bytes=0-1,3-4'}})).status,416)
   assert.equal(attempts,2)
+})
+
+test('media refuses invalid requests locally and rejects inconsistent partial responses before any headers', async () => {
+  const file = {type:'video' as const,url:'https://img.3654u.top/crm/message/demo.mp4'}
+  const res = new ServerResponse(new IncomingMessage(new Socket()))
+  let calls = 0
+  for (const range of ['bytes=-0','bytes=-000','bytes=5-3','']) {
+    await assert.rejects(streamChatMedia(file,range,res,async () => {
+      calls++
+      return new Response()
+    }),{status:416,code:'INVALID_RANGE'})
+  }
+  assert.equal(calls,0)
+  for (const partial of ['bytes 8-5/4','bytes 2-4/4','bytes 3-5/10','bytes 2-3/10','bytes 2-4/9007199254740992']) {
+    await assert.rejects(streamChatMedia(file,'bytes=2-4',res,async () =>
+      new Response('abc',{status:206,headers:{'content-type':'video/mp4','content-range':partial,'content-length':'3'}})),
+    {status:404,code:'MEDIA_UNAVAILABLE'})
+  }
+  assert.equal(res.headersSent,false)
+})
+
+test('waiting for the first private byte is bounded and cancellable on disconnect', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  for (const reason of ['timeout','disconnect']) {
+    const res = new ServerResponse(new IncomingMessage(new Socket()))
+    let cancelled = false, checked = false
+    const body = new ReadableStream<Uint8Array>({cancel() { cancelled = true }})
+    const pending = streamChatMedia({type:'image',url:'https://img.3654u.top/crm/message/demo.jpg'},undefined,res,
+      async () => new Response(body,{headers:{'content-type':'image/jpeg','content-length':'100'}}),
+      async () => { checked = true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(body.locked,true)
+    if (reason === 'timeout') t.mock.timers.tick(15000)
+    else res.emit('close')
+    await assert.rejects(pending,{status:503,code:'MEDIA_UNAVAILABLE'})
+    assert.equal(checked,false)
+    assert.equal(cancelled,true)
+    assert.equal(body.locked,false)
+    assert.equal(res.headersSent,false)
+  }
 })
 
 test('Flow lookup sends the verified email only, rejects ambiguity and fails closed', async t => {

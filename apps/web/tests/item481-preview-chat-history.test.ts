@@ -13,6 +13,7 @@ import {
   resolvePreviewResourceUpstreamPath,
 } from '../src/lib/preview-orders-bff.ts'
 import {
+  createPreviewChatMediaProbe,
   createPreviewScopedFetch,
   rewriteToPreviewApiPath,
 } from '../src/lib/preview-orders-client.ts'
@@ -501,7 +502,7 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
 
     // Invalid / multi-range / inverted Range headers rejected with 416 INVALID_RANGE before upstream fetch
     let upstreamTouched = false
-    for (const badRange of ['bytes=0-10,20-30', 'bytes=500-100', 'items=0-5', 'bytes=-', '']) {
+    for (const badRange of ['bytes=0-10,20-30', 'bytes=500-100', 'items=0-5', 'bytes=-', 'bytes=-0', 'bytes=-000', '']) {
       const badRangeRes = await handlePreviewResourceRead(
         new Request(
           `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/chat-history/media?key=${VALID_MEDIA_KEY}`,
@@ -575,6 +576,84 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
       assert.equal(res.status, status)
       assert.deepEqual(await res.json(), { code })
     }
+  })
+
+  it('checks 206 bounds, declared length and the requested interval including suffixes and EOF clipping', async () => {
+    for (const [range, partial, length, expected] of [
+      ['bytes=0-3', 'bytes 8-5/4', '4', 404],
+      ['bytes=1-4', 'bytes 1-4/4', '4', 404],
+      ['bytes=0-3', 'bytes 0-3/8', '3', 404],
+      ['bytes=0-3', 'bytes 0-3/8', null, 404],
+      ['bytes=0-3', 'bytes 1-4/8', '4', 404],
+      ['bytes=4-', 'bytes 4-7/9', '4', 404],
+      ['bytes=-4', 'bytes 0-3/8', '4', 404],
+      ['bytes=-4', 'bytes 4-7/8', '4', 206],
+      ['bytes=-20', 'bytes 0-3/4', '4', 206],
+      ['bytes=4-', 'bytes 4-7/8', '4', 206],
+      ['bytes=4-99', 'bytes 4-7/8', '4', 206],
+    ] as const) {
+      const url = buildPreviewChatMediaUrl(VALID_43_VIEW, VALID_MEDIA_KEY)!
+      const result = await handlePreviewResourceRead(
+        new Request('https://www.365d4u.com' + url, {
+          headers: { cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}`, range },
+        }),
+        { view: VALID_43_VIEW, resource: ['chat-history', 'media'] },
+        {
+          env: PROD_ENV,
+          fetchImpl: async () => new Response('clip', {
+            status: 206,
+            headers: {
+              'content-type': 'video/mp4', 'content-range': partial,
+              ...(length ? { 'content-length': length } : {}),
+            },
+          }),
+        }
+      )
+      assert.equal(result.status, expected, range + ' -> ' + partial)
+      if (expected === 404) assert.deepEqual(await result.json(), { code: 'MEDIA_UNAVAILABLE' })
+      else assert.equal(await result.text(), 'clip')
+    }
+  })
+
+  it('rechecks a failed media ticket once and expires only on 401/403, leaving 404 retryable', async () => {
+    for (const status of [401, 403, 404, 503, 200]) {
+      const expired: number[] = []
+      const requests: Array<{ url: string; init?: RequestInit }> = []
+      let cancelled = false
+      const probe = createPreviewChatMediaProbe(VALID_43_VIEW, s => expired.push(s), async (url, init) => {
+        requests.push({ url: String(url), init })
+        return new Response(new ReadableStream({ cancel() { cancelled = true } }), { status })
+      })
+      await Promise.all([probe.check(VALID_MEDIA_KEY), probe.check('Z'.repeat(64))])
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, buildPreviewChatMediaUrl(VALID_43_VIEW, VALID_MEDIA_KEY))
+      assert.equal(new Headers(requests[0].init?.headers).get('range'), 'bytes=0-0')
+      assert.equal(requests[0].init?.redirect, 'error')
+      assert.equal(cancelled, true)
+      assert.deepEqual(expired, status === 401 || status === 403 ? [status] : [])
+      probe.dispose()
+    }
+  })
+
+  it('aborts a prior customer probe and ignores its late 401 after the view changes', async () => {
+    let resolveOld!: (response: Response) => void
+    const late = new Promise<Response>(resolve => { resolveOld = resolve })
+    const expired: string[] = []
+    const signals: AbortSignal[] = []
+    const previous = createPreviewChatMediaProbe(VALID_43_VIEW, () => expired.push('previous'), async (_, init) => {
+      signals.push(init!.signal!)
+      return late // Simulate a fetch implementation delivering a response even after abort.
+    })
+    const pending = previous.check(VALID_MEDIA_KEY)
+    previous.dispose()
+    const current = createPreviewChatMediaProbe('B'.repeat(43), () => expired.push('current'),
+      async () => Response.json({ code: 'MEDIA_UNAVAILABLE' }, { status: 404 }))
+    await current.check(VALID_MEDIA_KEY)
+    resolveOld(Response.json({ code: 'PREVIEW_EXPIRED' }, { status: 401 }))
+    await pending
+    assert.equal(signals[0].aborted, true)
+    assert.deepEqual(expired, [])
+    current.dispose()
   })
 
   it('rewrites chat-history client calls into view-scoped URLs and never calls /account/api/chat-history*', async () => {

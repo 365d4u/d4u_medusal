@@ -43,6 +43,11 @@ function ChatMediaItem({
   const [playing, setPlaying] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
+  const { readOnlyPreview, onChatMediaError } = useOrderReadContext()
+  const handleError = () => {
+    setFailed(true)
+    if (readOnlyPreview) onChatMediaError?.(file.key)
+  }
   if (!mediaUrl) {
     const FallbackIcon = file.type === 'video' ? Video : ImageIcon
     return (
@@ -70,7 +75,7 @@ function ChatMediaItem({
       controls
       playsInline
       autoPlay
-      onError={() => setFailed(true)}
+      onError={handleError}
     />
   ) : (
     <button
@@ -104,7 +109,7 @@ function ChatMediaItem({
           referrerPolicy="no-referrer"
           data-testid="chat-media-photo"
           className="block w-56 max-w-full aspect-[4/3] object-contain"
-          onError={() => setFailed(true)}
+          onError={handleError}
         />
       </button>
       <dialog
@@ -132,7 +137,7 @@ function ChatMediaItem({
             alt="Full-size photo"
             referrerPolicy="no-referrer"
             data-testid="chat-media-lightbox-img"
-            onError={() => setFailed(true)}
+            onError={handleError}
             className="block max-w-[90vw] max-h-[88dvh] cursor-zoom-out object-contain"
           />
         )}

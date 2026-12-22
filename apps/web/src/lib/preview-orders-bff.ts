@@ -9,6 +9,7 @@ import {
   type OrderKind,
 } from '../../../../packages/contracts/src/order-center.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
+import { matchesChatMediaRange, parseChatMediaRange } from '../../../../packages/contracts/src/chat-media-range.ts'
 import {
   isLocalDirectHttpRequest,
   isSecureCookieRequest,
@@ -53,10 +54,8 @@ const CHAT_MEDIA_TIMEOUT_MS = 18_000
 const MAX_CHAT_MEDIA_ERROR_BYTES = 16 * 1024
 const MAX_CHAT_IMAGE_BYTES = 32 * 1024 * 1024
 const MAX_CHAT_VIDEO_BYTES = 512 * 1024 * 1024
-const CHAT_MEDIA_RANGE_PATTERN = /^bytes=(?:(\d{1,12})-(\d{0,12})|-(\d{1,12}))$/
 const ALLOWED_CHAT_MEDIA_CONTENT_TYPE =
   /^(?:image\/(?:jpeg|png|webp|gif|avif|bmp)|video\/(?:mp4|quicktime|webm|ogg))$/
-const CHAT_CONTENT_RANGE_PATTERN = /^bytes \d+-\d+\/\d+$/
 const CHAT_CHANNELS: ReadonlySet<string> = new Set([
   'instagram',
   'whatsapp',
@@ -901,32 +900,6 @@ function parseValidRetryAfterHeader(raw: string | null): string | undefined {
   return /^[1-9]\d{0,4}$/.test(trimmed) ? trimmed : undefined
 }
 
-function parseValidChatMediaRange(
-  raw: string | null
-): { ok: true; range: string | null } | { ok: false; response: Response } {
-  if (raw === null) {
-    return { ok: true, range: null }
-  }
-  const match = CHAT_MEDIA_RANGE_PATTERN.exec(raw)
-  if (!match) {
-    return {
-      ok: false,
-      response: previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 }),
-    }
-  }
-  if (match[1] !== undefined && match[2]) {
-    const start = Number(match[1])
-    const end = Number(match[2])
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
-      return {
-        ok: false,
-        response: previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 }),
-      }
-    }
-  }
-  return { ok: true, range: raw }
-}
-
 function buildSafePreviewChatErrorResponse(
   status: number,
   body: Record<string, unknown>,
@@ -1115,8 +1088,11 @@ async function handlePreviewChatMediaStream(params: {
   fetchImpl: typeof fetch
   timeoutMs?: number
 }): Promise<Response> {
-  const rangeCheck = parseValidChatMediaRange(params.request.headers.get('range'))
-  if (!rangeCheck.ok) return rangeCheck.response
+  const range = params.request.headers.get('range')
+  const requested = range === null ? null : parseChatMediaRange(range)
+  if (range !== null && !requested) {
+    return previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 })
+  }
 
   const timeoutMs =
     typeof params.timeoutMs === 'number' && params.timeoutMs > 0
@@ -1140,7 +1116,7 @@ async function handlePreviewChatMediaStream(params: {
     [PREVIEW_HEADERS.internal]: params.internalSecret,
     [PREVIEW_HEADERS.session]: params.previewToken,
     [PREVIEW_HEADERS.view]: params.viewId,
-    ...(rangeCheck.range ? { Range: rangeCheck.range } : {}),
+    ...(range ? { Range: range } : {}),
   }
 
   let keepClientAbortListener = false
@@ -1177,9 +1153,7 @@ async function handlePreviewChatMediaStream(params: {
       const rawContentRange = upstream.headers.get('content-range')?.trim() || ''
       const partialInvalid =
         upstream.status === 206 &&
-        (!rangeCheck.range ||
-          !rawContentRange ||
-          !CHAT_CONTENT_RANGE_PATTERN.test(rawContentRange))
+        !matchesChatMediaRange(requested, rawContentRange, Number(validLength))
 
       if (!isValidType || !upstream.body || partialInvalid) {
         await upstream.body?.cancel().catch(() => {})

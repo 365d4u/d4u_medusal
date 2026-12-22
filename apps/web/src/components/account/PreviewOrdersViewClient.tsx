@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import type { StorefrontPreviewSession } from '@d4u/contracts/customer-tools'
@@ -8,6 +8,7 @@ import type { OrderKind } from '@d4u/contracts/order-center'
 import type { AccountCustomerProfile } from '@/lib/account-api'
 import {
   clearPreviewSessionMetadata,
+  createPreviewChatMediaProbe,
   createPreviewScopedFetch,
   getPreviewHandshakeContext,
   getPreviewSessionMetadata,
@@ -354,6 +355,23 @@ export function PreviewOrdersViewClient({
     [viewId]
   )
 
+  const mediaProbe = useRef<ReturnType<typeof createPreviewChatMediaProbe> | null>(null)
+  useLayoutEffect(() => {
+    if (!session || !allowedChatHistory || expiredReason || effectiveView.kind !== 'chat-history') return
+    const probe = createPreviewChatMediaProbe(viewId, status => {
+      if (getPreviewSessionMetadata(viewId) === session) handlePreviewAuthError(status)
+    })
+    mediaProbe.current = probe
+    return () => {
+      mediaProbe.current = null
+      probe.dispose()
+    }
+  }, [allowedChatHistory, effectiveView.kind, expiredReason, handlePreviewAuthError, session, viewId])
+
+  const onChatMediaError = useCallback((key: string) => {
+    void mediaProbe.current?.check(key)
+  }, [])
+
   const orderReadContextValue = useMemo<OrderReadContextValue>(
     () => ({
       readOnlyPreview: true,
@@ -363,6 +381,7 @@ export function PreviewOrdersViewClient({
       allowedChatHistory,
       buildOrderHref,
       buildChatMediaUrl,
+      onChatMediaError,
       navigateToCustomOrder,
       onPreviewAuthError: handlePreviewAuthError,
     }),
@@ -373,6 +392,7 @@ export function PreviewOrdersViewClient({
       buildChatMediaUrl,
       buildOrderHref,
       handlePreviewAuthError,
+      onChatMediaError,
       navigateToCustomOrder,
       scopedFetch,
     ]

@@ -13,7 +13,7 @@ import { chromium } from 'playwright'
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 const WEB_ROOT = path.resolve(ADMIN_ROOT, '../web')
-const SCREENSHOT_DIR = '/tmp'
+const SCREENSHOT_DIR = process.env.ITEM481_SCREENSHOT_DIR || '/tmp'
 const SCREENSHOT_PREFIX = 'item-481-preview'
 const INTERNAL_SECRET = 'e2e-preview-internal-secret-item481'
 const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item481'
@@ -179,6 +179,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
   const state = {
     staffMode: 'full' as 'full' | 'orders_only' | 'customers_only' | 'legacy_no_chat',
     forcePreviewExpired: false,
+    videoError: null as 401 | 404 | null,
     forceChatConflictCustomerId: null as string | null,
     issuedCodes: [] as string[],
     activeCodes: new Map<
@@ -932,6 +933,11 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
           payload = SAMPLE_CHAT_PHOTO_PNG
           contentType = 'image/png'
         } else if (key === ELENA_VIDEO_KEY) {
+          if (state.videoError) {
+            return sendJson(state.videoError, {
+              code: state.videoError === 401 ? 'PREVIEW_EXPIRED' : 'MEDIA_UNAVAILABLE',
+            })
+          }
           payload = SAMPLE_CHAT_VIDEO_MP4
           contentType = 'video/mp4'
         } else {
@@ -2001,6 +2007,30 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
       0
     )
     assert.deepEqual(externalTrackerHits, [])
+    // Make only video fail. The transcript API and the separate drawer view remain valid.
+    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).click()
+    await newTab.getByTestId('chat-transcript').waitFor()
+    const chatReads = state.chatUpstreamHits
+    const videoProbe = (status: number) => newTab.waitForResponse(response =>
+      response.request().resourceType() === 'fetch' &&
+      response.url().includes('/api/chat-history/media?key=') &&
+      response.request().headers().range === 'bytes=0-0' && response.status() === status
+    )
+    state.videoError = 404
+    await Promise.all([videoProbe(404), newTab.getByTestId('chat-media-video-play').click()])
+    const retry = newTab.getByRole('button', { name: 'Retry video' })
+    await retry.waitFor()
+    assert.equal(await newTab.getByTestId('chat-transcript').count(), 1)
+    assert.equal(await newTab.getByTestId('preview-session-expired').count(), 0)
+    state.videoError = 401
+    await Promise.all([videoProbe(401), retry.click()])
+    await newTab.getByTestId('preview-session-expired').waitFor({ timeout: 10_000 })
+    state.videoError = null
+    assert.equal(await newTab.getByTestId('chat-transcript').count(), 0)
+    assert.equal(await newTab.locator('[data-testid^="chat-media-"]').count(), 0)
+    assert.equal(state.chatUpstreamHits, chatReads)
+    assert.ok(newTab.url().endsWith('/chat-history'))
+    assert.equal(await frame.locator('[data-testid="preview-back-all-orders"]').count(), 1)
     const newTabForbidden = newTabTrafficUrls.filter(
       u =>
         u.startsWith(trackerOrigin) ||

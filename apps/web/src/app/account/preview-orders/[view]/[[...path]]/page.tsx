@@ -86,6 +86,7 @@ export default async function PreviewOrdersViewPage({
 
   return (
     <PreviewOrdersViewClient
+      key={view}
       viewId={view}
       routeView={resolveRouteView(path)}
       allowedParentOrigins={allowedParentOrigins}
