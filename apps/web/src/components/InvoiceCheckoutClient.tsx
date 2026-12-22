@@ -49,7 +49,6 @@ import {
   toInvoiceAddressForm,
   validateInvoiceAddressFields,
   validateInvoiceEmail,
-  type InvoiceAddressErrors,
   type InvoiceAddressFormState,
   type InvoiceProviderId,
   type PublicInvoiceView,
@@ -91,7 +90,7 @@ function revealInvoiceControl(element: HTMLElement | null) {
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
 type OperationKind = QueryKind | 'method' | 'payment' | 'ocean'
-interface Operation { kind: OperationKind }
+interface Operation { kind: OperationKind; invalidated?: boolean }
 
 function paymentChoiceKey(invoice: PublicInvoiceView) {
   const { provider_id, version } = invoice.payment_choice
@@ -199,34 +198,15 @@ export function InvoiceCheckoutClient({
   const detailsLocked = savedChoice !== null && savedChoice === choice
   const fieldsDisabled = busy || detailsLocked
   // Use the same checks for rendering, Enter, retries and the payment request.
-  const nextEmailError = validateInvoiceEmail(email, { ocean: oceanSelected })
-  const nextShippingErrors = validateInvoiceAddressFields(shipping, {
-    ocean: oceanSelected,
-    kind: 'shipping',
+  const validateDetails = (ocean: boolean) => ({
+    'invoice-email': validateInvoiceEmail(email, { ocean }),
+    ...buildAddressErrorMap('invoice', 'shipping',
+      validateInvoiceAddressFields(shipping, { ocean, kind: 'shipping' })),
+    ...(sameAddress ? {} : buildAddressErrorMap('invoice', 'billing',
+      validateInvoiceAddressFields(billing, { ocean, kind: 'billing' }))),
+    'invoice-terms': termsAccepted ? null : 'Please accept the terms and refund policy to continue.',
   })
-  const nextBillingErrors = sameAddress
-    ? {}
-    : validateInvoiceAddressFields(billing, {
-        ocean: oceanSelected,
-        kind: 'billing',
-      })
-  const shippingError = Object.values(nextShippingErrors)[0]
-  const fieldError = nextEmailError || shippingError || Object.values(nextBillingErrors)[0]
-  const nextTermsError = !termsAccepted
-    ? 'Please accept the terms and refund policy to continue.'
-    : null
-  const formReady = !fieldError && termsAccepted
-
-  const rawErrorMap = useMemo<Record<string, string | null>>(
-    () => ({
-      'invoice-email': nextEmailError,
-      ...buildAddressErrorMap('invoice', 'shipping', nextShippingErrors),
-      ...(sameAddress ? {} : buildAddressErrorMap('invoice', 'billing', nextBillingErrors)),
-      'invoice-terms': nextTermsError,
-    }),
-    [nextEmailError, nextShippingErrors, nextBillingErrors, sameAddress, nextTermsError]
-  )
-
+  const rawErrorMap = validateDetails(oceanSelected)
   const orderedFieldIds = useMemo(
     () => [
       'invoice-email',
@@ -238,15 +218,8 @@ export function InvoiceCheckoutClient({
   )
 
   const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
+  const formReady = validation.allIssues.length === 0
   resetValidationRef.current = validation.reset
-
-  useEffect(() => {
-    if (validation.hasSubmitted) {
-      validation.reconcileChannelErrors(rawErrorMap)
-    }
-    // Re-evaluate channel-specific rules only when provider changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedProvider])
 
   const visibleEmailError = validation.visibleErrors['invoice-email'] ?? null
   const visibleShippingErrors = useMemo(
@@ -320,7 +293,7 @@ export function InvoiceCheckoutClient({
   // controls. Only the owner can publish a snapshot or release the lock.
   const begin = useCallback((kind: OperationKind) => {
     if (activeRef.current || terminalRef.current) return null
-    const owner = { kind }
+    const owner: Operation = { kind }
     activeRef.current = owner
     setOperation(kind)
     setSubmitError(null)
@@ -338,7 +311,7 @@ export function InvoiceCheckoutClient({
     loaded: PublicInvoiceView,
     { resetForm, methodChange }: { resetForm?: boolean; methodChange?: boolean } = {}
   ) => {
-    if (activeRef.current !== owner || terminalRef.current) return
+    if (activeRef.current !== owner || owner.invalidated || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold', 'approved'].includes(loaded.status)) throw new Error()
     setHoldRefreshFailed(false)
     // Manual refresh and browser Back must ignore the same stale unpaid reads as polling.
@@ -387,7 +360,7 @@ export function InvoiceCheckoutClient({
       const { invoice: latest } = kind === 'verify'
         ? await completeInvoicePaymentByToken(token)
         : await fetchInvoiceByToken(token)
-      if (activeRef.current !== owner) return
+      if (activeRef.current !== owner || owner.invalidated) return
       if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
       applySnapshot(owner, latest, { resetForm: kind === 'load' || kind === 'details' })
       if (!canPayInvoice(latest.status)) return
@@ -402,7 +375,7 @@ export function InvoiceCheckoutClient({
         setSubmitError(INVOICE_VERSION_NOTICE)
       }
     } catch (err) {
-      if (activeRef.current !== owner) return
+      if (activeRef.current !== owner || owner.invalidated) return
       if (kind === 'refresh' && klarnaHoldRef.current) {
         setHoldRefreshFailed(true)
         return
@@ -520,9 +493,13 @@ export function InvoiceCheckoutClient({
   }, [applySnapshot, awaitingReturn, begin, finish, invoice?.id, invoice?.status, token])
 
   useEffect(() => subscribeSessionChanges(() => {
-    // No account lookup. An SDK submission owns its form until callback.
-    if (activeRef.current?.kind === 'ocean') return
-    formHydratedRef.current = false
+    // Keep an outstanding write locked until it settles, but never let its
+    // response launch the old payer's SDK, hosted form or redirect.
+    const owner = activeRef.current
+    if (owner?.kind === 'payment' || owner?.kind === 'method') owner.invalidated = true
+    setSameAddress(true)
+    setDraftMethod(null)
+    setSubmitError(null)
     setEmail('')
     setShipping({ ...EMPTY_INVOICE_ADDRESS })
     setBilling({ ...EMPTY_INVOICE_ADDRESS })
@@ -530,7 +507,13 @@ export function InvoiceCheckoutClient({
     setCardEpoch(n => n + 1)
     setSavedChoice(null)
     setActiveOceanSession(null)
-  }), [])
+    if (owner?.kind === 'ocean') {
+      // A dispatched card may already have settled. Replace the SDK lock
+      // synchronously with verification before retiring its iframe.
+      finish(owner)
+      void runQuery('verify')
+    }
+  }), [finish, runQuery])
 
   const runMutation = async (
     kind: 'payment' | 'method',
@@ -542,7 +525,7 @@ export function InvoiceCheckoutClient({
     try {
       await action(owner)
     } catch (err) {
-      if (activeRef.current !== owner) return
+      if (activeRef.current !== owner || owner.invalidated) return
       if (isInvoiceTerminalError(err)) await query(owner, 'status')
       else if (isInvoiceOpenPaymentError(err)) await query(owner, 'details')
       else if (isInvoiceVersionConflictError(err)) await query(owner, 'version')
@@ -558,7 +541,8 @@ export function InvoiceCheckoutClient({
     if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
     // A method write materializes a Woo preview and can retire a previous session.
     // Keep incomplete choices local. Locked attempts still need the change-method escape.
-    if (!formReady && !detailsLocked) {
+    if (!detailsLocked && (!formReady ||
+        Object.values(validateDetails(isInvoiceOceanProvider(nextProvider))).some(Boolean))) {
       setDraftMethod(nextProvider)
       return
     }
@@ -607,7 +591,7 @@ export function InvoiceCheckoutClient({
 
     setSubmitError(null)
     const check = validation.validateOnSubmit()
-    if (!check.ok || fieldError || !termsAccepted) {
+    if (!check.ok) {
       return
     }
     if (cardSelected && !inlineCard) {
@@ -630,7 +614,7 @@ export function InvoiceCheckoutClient({
           provider_id: selectedProvider,
           payment_version: current.payment_choice.version,
         })
-        if (activeRef.current !== owner) return
+        if (activeRef.current !== owner || owner.invalidated) return
         current = switched.invoice
         applySnapshot(owner, current, { methodChange: current.payment_choice.provider_id === selectedProvider })
         if (!canPayInvoice(current.status)) return
@@ -651,7 +635,7 @@ export function InvoiceCheckoutClient({
         same_address: sameAddress,
         ...(sameAddress ? {} : { billing_address: billing }),
       })
-      if (activeRef.current !== owner) return
+      if (activeRef.current !== owner || owner.invalidated) return
       const sessionChoice = paymentChoiceKey(current)
 
       // Medusa freezes shipping per attempt until capture. Recheck status and choice,
@@ -661,7 +645,7 @@ export function InvoiceCheckoutClient({
         try {
           saved = (await fetchInvoiceByToken(token)).invoice
         } catch {
-          if (activeRef.current === owner) {
+          if (activeRef.current === owner && !owner.invalidated) {
             setLoadError({
               retry: 'details',
               message: 'We could not verify your saved delivery details. Please check them again before paying.',
@@ -669,7 +653,7 @@ export function InvoiceCheckoutClient({
           }
           return
         }
-        if (activeRef.current !== owner) return
+        if (activeRef.current !== owner || owner.invalidated) return
         const changed = paymentChoiceKey(saved) !== sessionChoice ||
           invoiceAddressesDiffer(session.data?.shipping_address ?? saved.shipping_address, shipping) ||
           !resolveInvoicePaymentMethods(saved, applePaySupported, billingCountry)
@@ -899,7 +883,7 @@ export function InvoiceCheckoutClient({
           </div>
         </Card>
       ) : (
-        <div className="space-y-8 pb-28 lg:pb-0" data-testid="invoice-unpaid-checkout">
+        <div className="space-y-8 pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0" data-testid="invoice-unpaid-checkout">
           {availableMethods.some(method => method.available && method.id === cardProvider) &&
             <CardResources sandbox={cardSandbox} />}
           <CheckoutTitle detail={<>Order #{invoice.display_id}</>}>Invoice payment</CheckoutTitle>
@@ -1065,7 +1049,7 @@ export function InvoiceCheckoutClient({
                       aria-required="true"
                       aria-invalid={visibleTermsError ? true : undefined}
                       aria-describedby={visibleTermsError ? 'invoice-terms-error' : undefined}
-                      className="scroll-mt-36 lg:scroll-mt-44"
+                      className="scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0"
                       onChange={event => {
                         const checked = event.target.checked
                         setTermsAccepted(checked)

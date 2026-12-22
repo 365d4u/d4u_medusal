@@ -3,7 +3,6 @@
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   CA_PROVINCES,
-  isSubmitTriggerTarget,
   scrollAndFocusField,
   type PostalRequiredMode,
 } from '@/lib/checkout-validation'
@@ -145,7 +144,6 @@ export function PaymentAddressFields({
               className={fieldStyle}
               onChange={(e) => onChange(key, e.target.value)}
               onBlur={(e) => {
-                if (isSubmitTriggerTarget(e.relatedTarget)) return
                 onBlur?.(key, e.target.value)
               }}
             >
@@ -177,7 +175,6 @@ export function PaymentAddressFields({
               className={fieldStyle}
               onChange={(e) => onChange(key, e.target.value)}
               onBlur={(e) => {
-                if (isSubmitTriggerTarget(e.relatedTarget)) return
                 onBlur?.(key, e.target.value)
               }}
             >
@@ -208,7 +205,6 @@ export function PaymentAddressFields({
           errorId={errorId}
           onChange={(e) => onChange(key, e.target.value)}
           onBlur={(e) => {
-            if (isSubmitTriggerTarget(e.relatedTarget)) return
             onBlur?.(key, e.target.value)
           }}
         />
@@ -237,7 +233,6 @@ export function PaymentAddressFields({
               errorId={emailId + '-error'}
               onChange={(e) => onEmail(e.target.value)}
               onBlur={(e) => {
-                if (isSubmitTriggerTarget(e.relatedTarget)) return
                 onEmailBlur?.(e.target.value)
               }}
             />

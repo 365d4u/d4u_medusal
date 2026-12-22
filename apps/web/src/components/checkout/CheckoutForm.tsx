@@ -5,7 +5,6 @@ import { useState, type InputHTMLAttributes } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
 import {
   CA_PROVINCES,
-  isSubmitTriggerTarget,
   type CheckoutAddressErrors,
   type CheckoutAddressFieldKey,
 } from '@/lib/checkout-validation'
@@ -50,7 +49,7 @@ export function CheckoutReviews() {
 }
 
 export const fieldStyle =
-  'block w-full h-[52px] lg:h-[56px] rounded-[8px] border border-[#D4D2CC] bg-white px-3 pt-4 text-base text-[#111111] transition-colors hover:border-[#8C8A84] focus:outline-none focus:border-[1.5px] focus:border-[#0B0B0B] focus:shadow-[0_0_0_3px_#E5E2DC] aria-[invalid=true]:border-[1.5px] aria-[invalid=true]:border-[#B91C1C] aria-[invalid=true]:bg-[#FEF2F2] aria-[invalid=true]:focus:border-2 aria-[invalid=true]:focus:border-[#B91C1C] aria-[invalid=true]:focus:shadow-[0_0_0_3px_#FEE2E2] disabled:bg-[#F7F6F3] disabled:border-[#E5E2DC] disabled:text-[#737373] disabled:cursor-not-allowed scroll-mt-36 lg:scroll-mt-44'
+  'block w-full h-[52px] lg:h-[56px] rounded-[8px] border border-[#D4D2CC] bg-white px-3 pt-4 text-base text-[#111111] transition-colors hover:border-[#8C8A84] focus:outline-none focus:border-[1.5px] focus:border-[#0B0B0B] focus:shadow-[0_0_0_3px_#E5E2DC] aria-[invalid=true]:border-[1.5px] aria-[invalid=true]:border-[#B91C1C] aria-[invalid=true]:bg-[#FEF2F2] aria-[invalid=true]:focus:border-2 aria-[invalid=true]:focus:border-[#B91C1C] aria-[invalid=true]:focus:shadow-[0_0_0_3px_#FEE2E2] disabled:bg-[#F7F6F3] disabled:border-[#E5E2DC] disabled:text-[#737373] disabled:cursor-not-allowed scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0'
 
 export function CheckoutField({
   id,
@@ -162,7 +161,6 @@ export function CheckoutAddress({
         value={value[key]}
         onChange={(e) => edit({ ...value, [key]: e.target.value })}
         onBlur={(e) => {
-          if (isSubmitTriggerTarget(e.relatedTarget)) return
           onFieldBlur?.(key, e.target.value)
         }}
       />
@@ -228,7 +226,6 @@ export function CheckoutAddress({
                   })
                 }
                 onBlur={(e) => {
-                  if (isSubmitTriggerTarget(e.relatedTarget)) return
                   onFieldBlur?.('country_code', e.target.value)
                 }}
               >
@@ -292,7 +289,6 @@ export function CheckoutAddress({
                     value={value.province}
                     onChange={(e) => edit({ ...value, province: e.target.value })}
                     onBlur={(e) => {
-                      if (isSubmitTriggerTarget(e.relatedTarget)) return
                       onFieldBlur?.('province', e.target.value)
                     }}
                   >

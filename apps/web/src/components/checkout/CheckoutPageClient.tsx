@@ -68,7 +68,6 @@ import {
   addressFieldDomId,
   buildAddressErrorMap,
   buildOrderedAddressIds,
-  isSubmitTriggerTarget,
   pickAddressVisibleErrors,
   sanitizeCardFrameMessage,
   scrollAndFocusField,
@@ -206,6 +205,7 @@ export function CheckoutPageClient() {
   const [note, setNote] = useState('')
   const [includeNote, setIncludeNote] = useState(false)
   const [addressSaving, setAddressSaving] = useState(false)
+  const submitInFlight = useRef(false)
   const [addressSavedMessage, setAddressSavedMessage] = useState<string | null>(null)
   const [addressError, setAddressError] = useState<string | null>(null)
   const formRef = useRef<HTMLFormElement | null>(null)
@@ -229,6 +229,7 @@ export function CheckoutPageClient() {
   const [recoveryAction, setRecoveryAction] = useState<'resume' | 'check' | 'cancel' | null>(null)
   const recovering = recoveryAction !== null
   const recoveryRead = useRef(0)
+  const [checkingAttempt, setCheckingAttempt] = useState(false)
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const [activeAttempt, setActiveAttempt] =
     useState<PublicCheckoutAttemptView | null>(null)
@@ -366,11 +367,13 @@ export function CheckoutPageClient() {
     setPaymentError(null)
     setPendingRecoveryHint(false)
     recoveryRead.current++
+    setCheckingAttempt(false)
     setPendingAttempt(null)
     setRecoveryAction(null)
     setActiveAttempt(null)
     setPromoCode('')
     setPromoFeedback(null)
+    submitInFlight.current = false
     initializedFormCartIdRef.current = null
     autoBoundCartIdRef.current = null
     autoBindInFlightCartIdRef.current = null
@@ -604,42 +607,30 @@ export function CheckoutPageClient() {
     return COUNTRY_OPTIONS.map((c) => ({ iso_2: c.code, display_name: c.name }))
   }, [cart?.region_countries])
 
+  const validationProvider = pending?.provider_id ?? selectedProvider
   const isOceanSelected =
-    selectedProvider !== null && selectedProvider !== 'pp_paypal_paypal'
-  const rawEmailError = checkoutEmailError(email, { ocean: isOceanSelected })
-  const rawShippingErrors = checkoutAddressErrors(shipping, countryList, {
-    ocean: isOceanSelected,
-    kind: 'shipping',
-  })
-  const rawBillingErrors = sameAsShipping
-    ? {}
-    : checkoutAddressErrors(billing, countryList, {
-        ocean: isOceanSelected,
-        kind: 'billing',
-      })
-  const shippingHasRawError = Object.keys(rawShippingErrors).length > 0
-  const billingHasRawError = Object.keys(rawBillingErrors).length > 0
+    validationProvider !== null && validationProvider !== 'pp_paypal_paypal'
   const deliveryReady =
     !!cart && hasFreeDelivery(cart, shipping) && !shippingError && !shippingLoading
-  const rawDeliveryError = !deliveryReady
-    ? shippingError || 'Complete your address to confirm free insured delivery.'
-    : null
-
-  const rawErrorMap = useMemo(() => {
-    const map: Record<string, string | null> = {
-      'checkout-email': rawEmailError,
-      ...buildAddressErrorMap('', 'shipping', rawShippingErrors),
-      ...(sameAsShipping ? {} : buildAddressErrorMap('', 'billing', rawBillingErrors)),
-      'checkout-delivery': rawDeliveryError,
+  const validateDetails = (ocean: boolean) => {
+    const shippingErrors = checkoutAddressErrors(shipping, countryList, { ocean, kind: 'shipping' })
+    const billingErrors = sameAsShipping
+      ? {}
+      : checkoutAddressErrors(billing, countryList, { ocean, kind: 'billing' })
+    return {
+      shippingHasRawError: Object.keys(shippingErrors).length > 0,
+      billingHasRawError: Object.keys(billingErrors).length > 0,
+      rawErrorMap: {
+        'checkout-email': checkoutEmailError(email, { ocean }),
+        ...buildAddressErrorMap('', 'shipping', shippingErrors),
+        ...buildAddressErrorMap('', 'billing', billingErrors),
+        'checkout-delivery': deliveryReady
+          ? null
+          : shippingError || 'Complete your address to confirm free insured delivery.',
+      },
     }
-    return map
-  }, [
-    rawEmailError,
-    rawShippingErrors,
-    rawBillingErrors,
-    sameAsShipping,
-    rawDeliveryError,
-  ])
+  }
+  const { rawErrorMap, shippingHasRawError, billingHasRawError } = validateDetails(isOceanSelected)
 
   const orderedFieldIds = useMemo(
     () => [
@@ -653,14 +644,6 @@ export function CheckoutPageClient() {
 
   const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
   resetValidationRef.current = validation.reset
-
-  useEffect(() => {
-    if (validation.hasSubmitted) {
-      validation.reconcileChannelErrors(rawErrorMap)
-    }
-    // Re-evaluate channel-specific rules only when provider changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedProvider])
 
   const visibleEmailError = validation.visibleErrors['checkout-email'] ?? null
   const visibleShippingErrors = useMemo(
@@ -829,10 +812,16 @@ export function CheckoutPageClient() {
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
       const seq = ++recoveryRead.current
+      // A saved bag can already have a pending charge. Don't let Enter,
+      // Express or the sticky button cancel this read by starting a write.
+      if (!pendingRef) setCheckingAttempt(true)
       try {
         const attempt = await fetchCheckoutStatus(pendingRef)
         if (!stopped && seq === recoveryRead.current) restoreAttempt(attempt)
       } catch { /* A new bag has no bound attempt. A transient failure must not unlock one. */ }
+      finally {
+        if (!stopped && seq === recoveryRead.current) setCheckingAttempt(false)
+      }
       if (!stopped && pendingRef) timer = setTimeout(read, 12000)
     }
     const resume = () => {
@@ -844,6 +833,7 @@ export function CheckoutPageClient() {
     window.addEventListener('pageshow', resume)
     return () => {
       stopped = true
+      setCheckingAttempt(false)
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('pageshow', resume)
@@ -887,9 +877,11 @@ export function CheckoutPageClient() {
   }
 
   const recover = async (action: 'resume' | 'check' | 'cancel', next?: StorefrontProviderId) => {
-    if (action === 'resume' && !formReady) return
     const original = pending ?? activeAttempt
     if (!original || !cart || recovering || paymentSubmitting || sdkSubmitting) return
+    if (action === 'resume' && (processing || !formReady ||
+        !enabledPaymentMethods.some(m => m.id === original.provider_id) ||
+        !validation.validateOnSubmit().ok)) return
     const seq = ++recoveryRead.current
     setRecoveryAction(action)
     setPaymentError(null)
@@ -946,29 +938,31 @@ export function CheckoutPageClient() {
     }
   }
 
-  const handleCheckoutSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (!cart || processing || paymentMethodsLoading || pending || ownershipConflictError) return
-    const express = (e.nativeEvent as SubmitEvent)?.submitter?.id === 'express-paypal'
+  const handleCheckoutSubmit = async (express = false) => {
+    if (!cart || processing || checkingAttempt || submitInFlight.current || paymentMethodsLoading ||
+        pending || ownershipConflictError || (express && activeAttempt)) return
     const provider = express ? 'pp_paypal_paypal' : selectedProvider
+    if (!provider || !enabledPaymentMethods.some(m => m.id === provider)) return
+    // Enter uses the selected method. Express has its own rules, but an
+    // invalid Express click must leave the current card frame intact.
+    const check = validation.validateOnSubmit(express ? validateDetails(false).rawErrorMap : undefined)
+    if (!check.ok || initializedFormCartIdRef.current !== cart.id) return
     if (express) setSelectedProvider(provider)
-    const check = validation.validateOnSubmit()
-    if (!check.ok || !formReady) return
     if (activeAttempt) {
-      if (activeAttempt.provider_id === 'pp_oceanpayment_oceanpayment' &&
+      if (activeAttempt.provider_id === provider && provider === 'pp_oceanpayment_oceanpayment' &&
           activeAttempt.cart_revision === cart.cart_revision && inlineCard) {
         setPaymentError(null)
         submitCard(activeAttempt)
       }
       return
     }
-    if (!provider || !enabledPaymentMethods.some(m=>m.id===provider)) return
     if (provider === 'pp_oceanpayment_oceanpayment' && !inlineCard) {
       scrollAndFocusField('checkout-secure-form')
       return
     }
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
+    submitInFlight.current = true
     setAddressSaving(true)
     setAddressError(null)
     setAddressSavedMessage(null)
@@ -1067,6 +1061,7 @@ export function CheckoutPageClient() {
       setAddressError(describeCheckoutError(err))
     } finally {
       if (!sessionChanged(epoch, identityVersion)) {
+        submitInFlight.current = false
         setAddressSaving(false)
       }
     }
@@ -1106,7 +1101,7 @@ export function CheckoutPageClient() {
   }
 
   const handleInitiatePayment = async (cart: StorefrontCartView, selectedProvider: StorefrontProviderId) => {
-    if (!formReady || !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
+    if (!submitInFlight.current || !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
     setPaymentSubmitting(true)
@@ -1341,6 +1336,7 @@ export function CheckoutPageClient() {
           : 'Place order'
   const payButtonDisabled =
     processing ||
+    checkingAttempt ||
     paymentMethodsLoading ||
     !!pending ||
     !!ownershipConflictError ||
@@ -1350,11 +1346,11 @@ export function CheckoutPageClient() {
     if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
       formRef.current.requestSubmit()
     } else {
-      void handleCheckoutSubmit({ preventDefault() {} } as FormEvent<HTMLFormElement>)
+      void handleCheckoutSubmit()
     }
   }
   return (
-    <PageContainer width="default" maskSensitiveContent className={'checkout-form pb-28 lg:pb-0 ' + checkoutUI.page}>
+    <PageContainer width="default" maskSensitiveContent className={'checkout-form pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0 ' + checkoutUI.page}>
       {canCard && (cardSelected || formReady) && !pending && !ownershipConflictError && paymentPolicy ? (
         <CardResources sandbox={paymentPolicy.ocean_sandbox} />
       ) : null}
@@ -1417,9 +1413,9 @@ export function CheckoutPageClient() {
               <div>
                 <fieldset className="border border-[#ccc] px-5 pb-5 min-w-0">
                   <legend className="text-center px-3 text-xs font-medium">Express Checkout</legend>
-                  <button type="submit" form="checkout-form" id="express-paypal" data-checkout-submit="true"
-                    onClick={()=>{ setSelectedProvider('pp_paypal_paypal'); setActiveAttempt(null); setPaymentError(null) }}
-                    disabled={busy || paymentMethodsLoading || !!ownershipConflictError} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60 disabled:cursor-not-allowed">
+                  <button type="button" id="express-paypal" data-checkout-submit="true"
+                    onClick={() => void handleCheckoutSubmit(true)}
+                    disabled={busy || checkingAttempt || paymentMethodsLoading || !!ownershipConflictError} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60 disabled:cursor-not-allowed">
                     Pay with <strong className="text-base font-bold italic text-[#003087]">Pay<span className="text-[#0070ba]">Pal</span></strong>
                   </button>
                 </fieldset>
@@ -1459,7 +1455,10 @@ export function CheckoutPageClient() {
               </div>
             )}
 
-            <form ref={formRef} id="checkout-form" noValidate onSubmit={handleCheckoutSubmit} onChange={()=>setActiveAttempt(null)}>
+            <form ref={formRef} id="checkout-form" noValidate onSubmit={event => {
+              event.preventDefault()
+              return handleCheckoutSubmit()
+            }} onChange={()=>setActiveAttempt(null)}>
               {validation.showSummary ? (
                 <div className="mb-6">
                   <CheckoutValidationSummaryBanner
@@ -1494,7 +1493,6 @@ export function CheckoutPageClient() {
                       )
                     }}
                     onBlur={(e) => {
-                      if (isSubmitTriggerTarget(e.relatedTarget)) return
                       validation.markBlurred('checkout-email', e.target.value)
                     }}
                   />
@@ -1606,7 +1604,7 @@ export function CheckoutPageClient() {
                       aria-live="polite"
                       aria-invalid={visibleDeliveryError ? true : undefined}
                       aria-describedby={visibleDeliveryError ? 'checkout-delivery-error' : undefined}
-                      className={`flex items-center gap-6 p-3 lg:p-4 rounded-[8px] text-sm lg:text-base scroll-mt-36 lg:scroll-mt-44 transition-colors ${
+                      className={`flex items-center gap-6 p-3 lg:p-4 rounded-[8px] text-sm lg:text-base scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0 transition-colors ${
                         visibleDeliveryError
                           ? 'border-[1.5px] border-[#B91C1C] bg-[#FEF2F2] focus:outline-none focus:border-2 focus:shadow-[0_0_0_3px_#FEE2E2]'
                           : 'border border-[#111111] bg-white'
@@ -1637,7 +1635,7 @@ export function CheckoutPageClient() {
                     : 'We are checking your previous payment automatically. If you have already paid, please do not pay again.'}</p>
                   <div className="flex flex-wrap gap-3">
                     {pending.state === 'awaiting_provider' && pending.action && pending.cart_revision === cart.cart_revision && (
-                      <Button type="button" size="sm" disabled={!formReady || processing} onClick={() => void recover('resume')}>
+                      <Button type="button" size="sm" disabled={!formReady || processing || !enabledPaymentMethods.some(m => m.id === pending.provider_id)} onClick={() => void recover('resume')}>
                         Continue with {pendingName}
                       </Button>
                     )}

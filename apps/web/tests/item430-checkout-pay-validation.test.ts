@@ -6,7 +6,7 @@ import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { join, resolve } from 'node:path'
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
-import { chromium, type Browser, type Page } from 'playwright'
+import { chromium, webkit, type Browser, type Page } from 'playwright'
 import {
   CA_PROVINCES,
   computeVisibleErrors,
@@ -62,6 +62,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
   it('validates phone numbers strictly between 7 and 15 digits with international punctuation', () => {
     for (const good of [
       '5550100',
+      '123456789012345',
       '+1 (212) 555-0194',
       '+44 20 7946 0958',
       '+86 138 0013 8000',
@@ -70,7 +71,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       assert.equal(validateCheckoutPhone(good), null, `Expected valid phone: ${good}`)
     }
     assert.equal(validateCheckoutPhone('   '), 'Enter your phone number.')
-    for (const bad of ['123', '555-12', '123456', '1234567890123456', 'abc1234567', '+1 212 CALLNOW']) {
+    for (const bad of ['abc', '123', '555-12', '123456', '1234567890123456', 'abc1234567', '+1 212 CALLNOW']) {
       assert.ok(validateCheckoutPhone(bad), `Expected invalid phone: ${bad}`)
     }
     assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '2125550194', { ocean: true }))
@@ -109,6 +110,8 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       phone: '+1 (212) 555-0194',
     }
     assert.deepEqual(validateCheckoutAddress(baseUS), {})
+    assert.ok(validateCheckoutAddress({ ...baseUS, first_name: "'" }, { ocean: true }).first_name)
+    assert.ok(validateCheckoutAddress({ ...baseUS, address_1: '""' }, { ocean: true }).address_1)
     assert.ok(
       validateCheckoutAddress(baseUS, {
         allowedCountries: [{ iso_2: 'CA' }],
@@ -206,11 +209,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     view = computeVisibleErrors(state, rawTwoLeft, ordered)
     assert.deepEqual(view.visibleIssues.map((i) => i.id), ['street', 'zip'])
 
-    // Channel reconciliation after submit activates newly failing fields without wiping existing errors
-    state = reduceValidationState(state, {
-      type: 'reconcile_channel',
-      errorIds: ['email', 'street', 'zip'],
-    })
+    // Re-evaluate the latest raw errors without waiting for another submit.
     assert.deepEqual(
       computeVisibleErrors(state, rawAllMissing, ordered).visibleIssues.map((i) => i.id),
       ['email', 'street', 'zip']
@@ -231,6 +230,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       'src/lib/checkout-validation.ts',
       'src/components/checkout/useCheckoutValidation.ts',
       'src/components/checkout/CheckoutValidationUI.tsx',
+      'src/components/checkout/OceanEmbeddedPanel.tsx',
       'src/components/checkout/CheckoutForm.tsx',
       'src/components/checkout/PaymentContactAddressForm.tsx',
       'src/components/checkout/CheckoutPageClient.tsx',
@@ -243,7 +243,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       const src = readFileSync(join(WEB_ROOT, rel), 'utf8')
       assert.equal(src.includes('backdrop-blur'), false, `Forbidden backdrop-blur in ${rel}`)
       assert.equal(src.includes('backdrop-filter'), false, `Forbidden backdrop-filter in ${rel}`)
-      assert.equal(src.includes('256-Bit'), false, `Forbidden 256-Bit badge in ${rel}`)
+      assert.doesNotMatch(src, /256-Bit|PCI Encrypted/i, `Unexpected payment badge in ${rel}`)
     }
     assert.equal(typeof createUseCheckoutValidation, 'function')
   })
@@ -369,7 +369,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
         }
       })
     })
-    browser = await chromium.launch()
+    browser = await (process.env.ITEM430_BROWSER === 'webkit' ? webkit : chromium).launch()
   })
 
   after(async () => {
@@ -388,6 +388,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     backendCalls.length = 0
     page = await browser.newPage({
       baseURL: origin,
+      hasTouch: true,
+      reducedMotion: 'reduce',
       viewport: { width: 1440, height: 960 },
       extraHTTPHeaders: { 'X-Real-IP': '203.0.113.45' },
     })
@@ -409,7 +411,10 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
           body: `window.Oceanpayment = {
             init() {
               const el = document.getElementById('oceanpayment-element');
-              if (el) el.innerHTML = '<iframe id="oceanpayment-iframe-card" width="100%" height="130" srcdoc="<!doctype html><body style=\\"margin:8px;font-family:sans-serif;color:#595959;font-size:13px\\"><div style=\\"display:grid;gap:8px\\"><div style=\\"border:1px solid #d4d2cc;border-radius:6px;padding:10px;background:#fff\\">Card number · •••• •••• •••• ••••</div><div style=\\"display:grid;grid-template-columns:1fr 1fr;gap:8px\\"><div style=\\"border:1px solid #d4d2cc;border-radius:6px;padding:10px;background:#fff\\">MM / YY</div><div style=\\"border:1px solid #d4d2cc;border-radius:6px;padding:10px;background:#fff\\">CVC</div></div></div></body>"></iframe>';
+              const frame = document.createElement('iframe');
+              frame.id = 'oceanpayment-iframe-card';
+              frame.srcdoc = '<input aria-label="Test card" />';
+              el.replaceChildren(frame);
             },
             checkout() { window.__oceanSubmitted = (window.__oceanSubmitted || 0) + 1; }
           };`,
@@ -423,7 +428,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page?.close()
   })
 
-  it('verifies /checkout 4-beat cadence, pre-mounted card frame, CA province dropdown, zero API calls on invalid submit, and mobile sticky dock', async () => {
+  async function openCheckout() {
     const checkoutWrites: string[] = []
     const cart = {
       id: 'cart_430',
@@ -470,6 +475,48 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const pay = page.getByTestId('checkout-pay-button')
     await pay.waitFor()
 
+    return { pay, checkoutWrites }
+  }
+
+  it('keeps the selected card and its contents on invalid Enter, Express PayPal and mobile Pay', async () => {
+    const { checkoutWrites } = await openCheckout()
+    const card = page.getByTestId('payment-method-pp_oceanpayment_oceanpayment')
+    await card.click()
+    const input = page.frameLocator('#oceanpayment-iframe-card').getByLabel('Test card')
+    await input.fill('mock digits')
+    const street = page.locator('#shipping-address-1')
+    await street.press('Enter')
+    await page.getByTestId('checkout-validation-summary').waitFor()
+    assert.equal(await card.getAttribute('aria-checked'), 'true')
+    await page.locator('#express-paypal strong').click()
+    assert.equal(await card.getAttribute('aria-checked'), 'true')
+    await page.setViewportSize({ width: 375, height: 568 })
+    await page.getByTestId('checkout-mobile-pay-button').tap()
+    assert.equal(await input.inputValue(), 'mock digits')
+    assert.deepEqual(checkoutWrites, [])
+    await changeAccount()
+    await page.locator('#oceanpayment-iframe-card').waitFor({ state: 'detached' })
+    // CartProvider waits for the peer's post-bind signal before hydrating.
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
+      key: 'd4u_cart_signal_v1',
+      newValue: JSON.stringify({ senderId: 'another-tab', eventId: 'cart-synced' }),
+    })))
+    await card.click()
+    await page.waitForFunction(() => document.querySelector('iframe#oceanpayment-iframe-card'))
+    assert.equal(await input.inputValue(), '')
+  })
+
+  async function changeAccount() {
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('d4u-session-changed', {
+        detail: { senderId: 'another-tab', eventId: 'rotation' },
+      }))
+    })
+  }
+
+  it('verifies /checkout 4-beat cadence, pre-mounted card frame, CA province dropdown, zero API calls on invalid submit, and mobile sticky dock', async () => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const { pay, checkoutWrites } = await openCheckout()
     // 1. Pristine load: 0 invalid attributes, 0 summary banners, clickable Pay CTA
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await page.getByTestId('checkout-validation-summary').count(), 0)
@@ -488,7 +535,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     assert.equal(await page.locator('#checkout-email-error').count(), 0)
 
     await page.fill('#checkout-email', 'alex.morgan@gmail')
-    await page.locator('#shipping-first-name').focus()
+    await page.locator('#checkout-email').press('Tab')
     await page.locator('#checkout-email-error').waitFor()
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 1)
 
@@ -529,6 +576,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     // 6. Canada selects 13-province dropdown on /checkout!
     await page.selectOption('#shipping-country', 'CA')
     assert.equal(await page.locator('select#shipping-province').count(), 1)
+    await page.locator('#shipping-province-error').waitFor()
+    await page.locator('#shipping-postal-code-error').waitFor()
     await page.selectOption('#shipping-province', 'ON')
     assert.equal(await page.locator('#shipping-province').inputValue(), 'ON')
 
@@ -557,7 +606,35 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     }
   })
 
-  it('verifies /pay/[token] Custom Payment Card validation, channel-aware postal code, pre-mounted card frame, and zero login barrier', async () => {
+  async function assertFocusedAboveDock(id: string, prefix: string) {
+    await page.waitForFunction(({ id, prefix }) => {
+      const active = document.activeElement
+      const dock = document.querySelector('[data-testid="' + prefix + '-mobile-sticky-bar"]')
+      if (!active || active.id !== id || !dock) return false
+      const field = active.getBoundingClientRect()
+      return field.top >= 0 && field.bottom + 4 < dock.getBoundingClientRect().top
+    }, { id, prefix })
+  }
+
+  it('cycles through shipping, separate billing and delivery above a short mobile dock', async () => {
+    const { checkoutWrites } = await openCheckout()
+    await page.setViewportSize({ width: 375, height: 480 })
+    await page.getByRole('checkbox', { name: /Use same address/ }).uncheck()
+    await page.getByTestId('checkout-mobile-pay-button').tap()
+    const next = page.getByTestId('checkout-mobile-jump-next')
+    const keys = ['first-name', 'last-name', 'address-1', 'city', 'province', 'postal-code', 'phone']
+    const ids = ['checkout-email', ...keys.map(k => 'shipping-' + k),
+      ...keys.map(k => 'billing-' + k), 'checkout-delivery']
+    for (const id of ids) {
+      await assertFocusedAboveDock(id, 'checkout')
+      if (id !== 'checkout-delivery') await next.tap()
+    }
+    await page.getByTestId('checkout-validation-summary-jump').tap()
+    await assertFocusedAboveDock('checkout-email', 'checkout')
+    assert.deepEqual(checkoutWrites, [])
+  })
+
+  async function openCard() {
     currentCard = {
       card_no: 'CC-430-01',
       status: 'open',
@@ -580,7 +657,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
           label: 'Custom Iced Out Pendant Deposit',
           amount_cents: 245000,
           suggested_amount_cents: 245000,
-          allow_customer_deselect: false,
+          allow_customer_deselect: true,
           allow_amount_edit: false,
         },
       ],
@@ -591,6 +668,11 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const pay = page.getByTestId('card-pay-button')
     await pay.waitFor()
 
+    return pay
+  }
+
+  it('verifies /pay/[token] Custom Payment Card validation, channel-aware postal code, pre-mounted card frame, and zero login barrier', async () => {
+    const pay = await openCard()
     // Pristine: 0 errors, clickable Pay
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await pay.isDisabled(), false)
@@ -600,6 +682,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.locator('#oceanpayment-iframe-card').waitFor()
     const cardFrame = await page.locator('#oceanpayment-iframe-card').elementHandle()
     assert.ok(cardFrame)
+    const input = page.frameLocator('#oceanpayment-iframe-card').getByLabel('Test card')
+    await input.fill('mock digits')
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
 
     // Fill delivery record as UK, uncheck same billing, leave UK billing postal code blank (required on Card!)
@@ -633,13 +717,42 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       await page.screenshot({ path: '/tmp/item-430-live-verify/03-pay-card-desktop-live.png' })
     }
 
+    assert.equal(await input.inputValue(), 'mock digits')
+    await page.getByTestId('card-same-billing-address').check()
+    assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
+    await page.getByTestId('card-same-billing-address').uncheck()
+    await page.locator('#card-billing-postal-code-error').waitFor()
     // Channel switch from Card -> PayPal preserves existing email error while relaxing optional UK postal code
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
     assert.ok(await page.locator('#card-email-error').isVisible())
     assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
   })
 
-  it('verifies /payit/[number]/[key] partial prefill invoice validation on desktop & mobile with zero login barrier', async () => {
+  it('includes item selection and terms in mobile navigation, clears them and restores them on edits', async () => {
+    await openCard()
+    await page.setViewportSize({ width: 375, height: 520 })
+    const item = page.locator('#card-items input[type=checkbox]')
+    const terms = page.locator('#card-terms')
+    await item.uncheck()
+    await terms.uncheck()
+    await page.getByTestId('card-mobile-pay-button').tap()
+    await assertFocusedAboveDock('card-email', 'card')
+    await page.locator('#card-shipping-phone').focus()
+    const next = page.getByTestId('card-mobile-jump-next')
+    await next.tap()
+    await assertFocusedAboveDock('card-items', 'card')
+    await next.tap()
+    await assertFocusedAboveDock('card-terms', 'card')
+    await terms.check()
+    await item.check()
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 0)
+    await terms.uncheck()
+    await item.uncheck()
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
+    assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
+  })
+
+  async function openInvoice() {
     currentInvoice = {
       display_id: 200005,
       id: 'order_430',
@@ -676,6 +789,98 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await pay.waitFor()
     await page.locator('#oceanpayment-iframe-card').waitFor()
 
+    return pay
+  }
+
+  it('keeps private paths out of the pinned SDK init message on all three routes', async () => {
+    // Exercise the actual locally pinned SDK. Only its cross-origin iframe is
+    // simulated, with no external requests, currency, order or customer data.
+    const referrers: string[] = []
+    await page.route('**/vendor/oceanpayment-*.js', route => route.continue())
+    await page.route('https://test-secure.oceanpayment.com/**', route => {
+      referrers.push(route.request().headers().referer || '')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<body><output></output><script>addEventListener("message", e => document.querySelector("output").textContent += JSON.stringify(e.data))</script>',
+      })
+    })
+    async function assertPrivateInit() {
+      const body = page.frameLocator('#oceanpayment-iframe-card').locator('output')
+      await body.filter({ hasText: 'methodType' }).waitFor()
+      assert.deepEqual(JSON.parse(await body.innerText()), {
+        methodType: 'init', cssUrl: origin + '/vendor/card-expiry-v1.css',
+        language: 'en_US', backUrl: origin + '/', showCardName: false,
+      })
+    }
+    await openCard()
+    await page.getByTestId('card-payment-method-ocean_card').click()
+    await assertPrivateInit()
+    await openInvoice()
+    await assertPrivateInit()
+    const { checkoutWrites } = await openCheckout()
+    await page.getByTestId('payment-method-pp_oceanpayment_oceanpayment').click()
+    await assertPrivateInit()
+    assert.deepEqual(referrers, ['', '', ''])
+    assert.deepEqual(checkoutWrites, [])
+    assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
+  })
+
+  it('requires no account or cart hydration and loads no Crisp client on either anonymous link', async () => {
+    const unexpected: string[] = []
+    page.on('request', req => {
+      const url = new URL(req.url())
+      if (/^\/account\/api\/(auth\/session|cart|addresses)/.test(url.pathname) ||
+          url.hostname.endsWith('crisp.chat')) unexpected.push(url.pathname)
+    })
+    await openCard()
+    await openInvoice()
+    assert.deepEqual(unexpected, [])
+  })
+
+  it('reconciles the invoice province, postal and billing errors across markets', async () => {
+    await openInvoice()
+    await page.locator('#invoice-shipping-phone').press('Enter')
+    const same = page.getByRole('checkbox', { name: /Use same address/ })
+    await same.uncheck()
+    await page.locator('#invoice-billing-first-name-error').waitFor()
+    await same.check()
+    await same.uncheck()
+    await page.locator('#invoice-billing-first-name-error').waitFor()
+    const country = page.locator('#invoice-shipping-country')
+    await country.selectOption('GB')
+    assert.equal(await page.locator('#invoice-shipping-province-error').count(), 0)
+    await country.selectOption('CA')
+    await page.locator('#invoice-shipping-province-error').waitFor()
+    await page.locator('#invoice-shipping-postal-code-error').waitFor()
+    await country.selectOption('US')
+    assert.equal(await page.locator('#invoice-shipping-postal-code-error').count(), 0)
+    assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
+  })
+
+  for (const gesture of ['click', 'tap'] as const) {
+    it('validates on the first ' + gesture + ' near the Pay edge when a field blurs without a focus target', async () => {
+      const pay = await openInvoice()
+      if (gesture === 'click') await page.setViewportSize({ width: 1200, height: 850 })
+      const phone = page.locator('#invoice-shipping-phone')
+      await phone.fill('123')
+      // A new inline error moves the button down further than this offset.
+      await pay.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await page.evaluate(() => {
+        document.addEventListener('mouseup', () => {
+          document.body.dataset.shifted = String(!!document.querySelector('#invoice-shipping-phone-error'))
+        }, { once: true, capture: true })
+      })
+      await pay[gesture]({ position: { x: 18, y: 4 } })
+      assert.equal(await page.locator('body').getAttribute('data-shifted'), 'false')
+      await page.getByTestId('invoice-validation-summary').waitFor()
+      assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
+    })
+  }
+
+  it('verifies /payit/[number]/[key] partial prefill invoice validation on desktop & mobile with zero login barrier', async () => {
+    const pay = await openInvoice()
+    const input = page.frameLocator('#oceanpayment-iframe-card').getByLabel('Test card')
+    await input.fill('mock digits')
     // Pristine load despite missing prefilled State & invalid Phone -> 0 red borders, Pay clickable!
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await pay.isDisabled(), false)
@@ -696,6 +901,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       await page.screenshot({ path: '/tmp/item-430-live-verify/04-payit-mobile-live.png' })
     }
 
+    assert.equal(await input.inputValue(), 'mock digits')
     // Jump to next moves cleanly from State -> Phone
     await page.getByTestId('invoice-mobile-jump-next').click()
     await page.waitForFunction(() => document.activeElement?.id === 'invoice-shipping-phone')
@@ -706,5 +912,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary').count(), 0)
     assert.equal(await page.getByTestId('invoice-mobile-sticky-hint').count(), 0)
+    await changeAccount()
+    await page.waitForFunction(() => (document.getElementById('invoice-email') as HTMLInputElement).value === '')
+    assert.equal(await input.inputValue(), '')
   })
 })

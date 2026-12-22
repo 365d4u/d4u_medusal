@@ -104,7 +104,7 @@ export function codePointLength(value: string): number {
  */
 export function cleanOceanHostedText(value: string): string {
   return value
-    .replace(/[\u0000-\u001f\u007f<>`]/g, '')
+    .replace(/[\u0000-\u001f\u007f"'<>`]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -416,7 +416,6 @@ export type ValidationInteractionAction =
   | { type: 'change'; id: string; stillInvalid?: boolean }
   | { type: 'blur'; id: string; value: string; hasError: boolean }
   | { type: 'submit'; errorIds: string[] }
-  | { type: 'reconcile_channel'; errorIds: string[] }
   | { type: 'clear_ids'; ids: string[] }
   | { type: 'reset' }
 
@@ -440,8 +439,8 @@ export function reduceValidationState(
       const nextDirty = state.dirty[action.id]
         ? state.dirty
         : { ...state.dirty, [action.id]: true }
-      // Once a previously-active field becomes valid onChange, clear its active flag immediately
-      // so subsequent edits don't flash red mid-typing until the next blur or submit.
+      // Before submit, a corrected field should wait for its next blur before
+      // showing another error. After submit the current errors are always visible.
       if (state.active[action.id] && action.stillInvalid === false) {
         const nextActive = { ...state.active }
         delete nextActive[action.id]
@@ -480,15 +479,6 @@ export function reduceValidationState(
       }
     }
 
-    case 'reconcile_channel': {
-      if (!state.hasSubmitted) return state
-      const nextActive: Record<string, boolean> = { ...state.active }
-      for (const id of action.errorIds) {
-        nextActive[id] = true
-      }
-      return { ...state, active: nextActive }
-    }
-
     case 'clear_ids': {
       let changed = false
       const nextActive = { ...state.active }
@@ -525,7 +515,9 @@ export function computeVisibleErrors(
     const msg = rawErrors[id]
     if (!msg) continue
     allIssues.push({ id, message: msg })
-    if (state.active[id]) {
+    // After submit, the count and jump targets always reflect the current form,
+    // including newly required billing fields, terms, delivery and country rules.
+    if (state.hasSubmitted || state.active[id]) {
       visibleErrors[id] = msg
       visibleIssues.push({ id, message: msg })
     }
@@ -546,8 +538,7 @@ export function cycleNextErrorFieldId(
 }
 
 export function isSubmitTriggerTarget(target: EventTarget | null | undefined): boolean {
-  if (!target || typeof HTMLElement === 'undefined') return false
-  if (!(target instanceof HTMLElement)) return false
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   return Boolean(target.closest('[data-checkout-submit="true"]'))
 }
 

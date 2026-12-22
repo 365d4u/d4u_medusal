@@ -66,7 +66,6 @@ import {
   subscribeSessionChanges,
   validateCardPaymentContact,
   type CardOceanMode,
-  type CardPaymentAddressErrors,
   type CardPaymentAddressFormState,
   type CardPaymentHandoff,
   type CapturedReviewLock,
@@ -730,14 +729,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const validation = useCheckoutValidation(rawErrorMap, orderedFieldIds)
   resetValidationRef.current = validation.reset
-
-  useEffect(() => {
-    if (validation.hasSubmitted) {
-      validation.reconcileChannelErrors(rawErrorMap)
-    }
-    // Re-evaluate channel-specific rules only when provider changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider])
 
   const visibleEmailError = validation.visibleErrors['card-email'] ?? null
   const visibleShippingErrors = useMemo(
@@ -2165,7 +2156,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           }
 
           return (
-            <div className="space-y-8 pb-28 lg:pb-0" data-testid="card-open-checkout">
+            <div className="space-y-8 pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0" data-testid="card-open-checkout">
               {embeddedCardCapable &&
               !pendingReturnMessage &&
               !pendingVerification &&
@@ -2340,7 +2331,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       tabIndex={-1}
                       aria-invalid={visibleItemsError ? true : undefined}
                       aria-describedby={visibleItemsError ? 'card-items-error' : undefined}
-                      className={`space-y-3 min-w-0 scroll-mt-36 lg:scroll-mt-44 ${
+                      className={`space-y-3 min-w-0 scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0 ${
                         visibleItemsError
                           ? 'rounded-lg border-[1.5px] border-[#B91C1C] bg-[#FEF2F2] p-2.5'
                           : ''
@@ -2750,7 +2741,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           aria-describedby={
                             visibleTermsError ? 'card-terms-error' : undefined
                           }
-                          className="scroll-mt-36 lg:scroll-mt-44"
+                          className="scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0"
                           onChange={(event) => {
                             discardUnsubmittedEmbeddedIntent()
                             const checked = event.target.checked

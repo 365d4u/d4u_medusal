@@ -5,6 +5,7 @@ import {
   computeVisibleErrors,
   createInitialValidationState,
   cycleNextErrorFieldId,
+  isSubmitTriggerTarget,
   reduceValidationState,
   scrollAndFocusField,
   type ValidationInteractionState,
@@ -27,8 +28,7 @@ export interface CheckoutValidationController {
   showSummary: boolean
   markChanged: (id: string, stillInvalid?: boolean) => void
   markBlurred: (id: string, value: string) => void
-  validateOnSubmit: () => { ok: boolean; issues: ValidationIssue[] }
-  reconcileChannelErrors: (nextRawErrors?: Record<string, string | null | undefined>) => void
+  validateOnSubmit: (errors?: Record<string, string | null | undefined>) => { ok: boolean; issues: ValidationIssue[] }
   clearFields: (ids: string[]) => void
   reset: () => void
   jumpToFirst: () => void
@@ -54,25 +54,25 @@ export function createUseCheckoutValidation(hooks: ReactHookSubset) {
       [state, rawErrors, orderedIds]
     )
 
-    // Keep state.active tidy whenever a previously active field becomes valid
-    // (including async delivery confirmation or saved-address fill).
+    // WebKit often blurs an input with a null relatedTarget when a button is
+    // tapped. Capture the actual down target before blur can move the button.
+    // Keyboard Tab still validates the field, even when focus moves to Pay.
+    const pressingSubmit = hooks.useRef(false)
     hooks.useEffect(() => {
-      const staleActive = Object.keys(state.active).filter(
-        (id) => !rawErrors[id]
-      )
-      if (staleActive.length === 0) return
-      setState((prev) => {
-        let changed = false
-        const nextActive = { ...prev.active }
-        for (const id of staleActive) {
-          if (nextActive[id]) {
-            delete nextActive[id]
-            changed = true
-          }
-        }
-        return changed ? { ...prev, active: nextActive } : prev
-      })
-    }, [rawErrors, state.active])
+      if (typeof document === 'undefined') return
+      const down = (event: Event) => {
+        pressingSubmit.current = isSubmitTriggerTarget(event.target)
+      }
+      const clear = () => { pressingSubmit.current = false }
+      const starts = ['pointerdown', 'mousedown']
+      const ends = ['pointerup', 'pointercancel', 'mouseup', 'click', 'keydown']
+      for (const event of starts) document.addEventListener(event, down, true)
+      for (const event of ends) document.addEventListener(event, clear, true)
+      return () => {
+        for (const event of starts) document.removeEventListener(event, down, true)
+        for (const event of ends) document.removeEventListener(event, clear, true)
+      }
+    }, [])
 
     const markChanged = hooks.useCallback(
       (id: string, stillInvalid?: boolean) => {
@@ -85,6 +85,7 @@ export function createUseCheckoutValidation(hooks: ReactHookSubset) {
     )
 
     const markBlurred = hooks.useCallback((id: string, value: string) => {
+      if (pressingSubmit.current) return
       const hasError = Boolean(rawErrorsRef.current[id])
       if (hasError) lastFocusedErrorIdRef.current = id
       setState((prev) =>
@@ -92,8 +93,7 @@ export function createUseCheckoutValidation(hooks: ReactHookSubset) {
       )
     }, [])
 
-    const validateOnSubmit = hooks.useCallback(() => {
-      const currentErrors = rawErrorsRef.current
+    const validateOnSubmit = hooks.useCallback((currentErrors = rawErrorsRef.current) => {
       const currentOrdered = orderedIdsRef.current
       const issues: ValidationIssue[] = []
       for (const id of currentOrdered) {
@@ -121,20 +121,6 @@ export function createUseCheckoutValidation(hooks: ReactHookSubset) {
       lastFocusedErrorIdRef.current = null
       return { ok: true, issues: [] }
     }, [])
-
-    const reconcileChannelErrors = hooks.useCallback(
-      (nextRawErrors?: Record<string, string | null | undefined>) => {
-        const source = nextRawErrors ?? rawErrorsRef.current
-        const ids = orderedIdsRef.current.filter((id) => Boolean(source[id]))
-        setState((prev) =>
-          reduceValidationState(prev, {
-            type: 'reconcile_channel',
-            errorIds: ids,
-          })
-        )
-      },
-      []
-    )
 
     const clearFields = hooks.useCallback((ids: string[]) => {
       if (ids.length === 0) return
@@ -176,7 +162,6 @@ export function createUseCheckoutValidation(hooks: ReactHookSubset) {
       markChanged,
       markBlurred,
       validateOnSubmit,
-      reconcileChannelErrors,
       clearFields,
       reset,
       jumpToFirst,

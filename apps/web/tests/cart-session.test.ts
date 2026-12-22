@@ -305,6 +305,13 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   return { ctx, render, pay, save, calls }
 }
 
+test('simultaneous checkout submit events cannot start duplicate address or payment writes', async t => {
+  const { render, calls } = await checkout(t, {})
+  const submit = find(render(), n => n.props.id === 'checkout-form').props.onSubmit
+  await Promise.all([submit({ preventDefault() {} }), submit({ preventDefault() {} })])
+  assert.deepEqual(calls, ['address', 'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success'])
+})
+
 test('checkout keeps all eligible payment methods selectable at and above the old card limit', async t => {
   const methods = [
     'pp_paypal_paypal', 'pp_oceanpayment_oceanpayment', 'pp_oceanpayment-applepay_oceanpayment',

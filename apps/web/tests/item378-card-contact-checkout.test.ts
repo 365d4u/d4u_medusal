@@ -1076,7 +1076,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(mobileMetrics.overflowX, false)
   })
 
-  it('strictly disables Pay across ALL 5 channels (incl. $100 deposit & PayPal missing US ZIP), blocks requests/redirects, focuses first invalid field on Review/Enter, and immediately enables when completed', async () => {
+  it('gates all five channels including deposits and missing US ZIP on Pay/Enter before requests or redirects', async () => {
     const token = 'tok_item378_gate_01'
     state.cards.set(token, {
       card_no: 'CC-378-GATE-01',

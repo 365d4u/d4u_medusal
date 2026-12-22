@@ -925,7 +925,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.intentCalls[1].body.terms_accepted, true)
   })
 
-  it('Part B2: preloads CardResources when formReady, mounts embedded card iframe, guards double-clicks, verifies direct completion via capture {}, and deduplicates Meta Purchase', async () => {
+  it('Part B2: preloads CardResources without creating intents, mounts embedded card iframe, guards double-clicks, verifies direct completion via capture {}, and deduplicates Meta Purchase', async () => {
     const token = 'tok_385_embedded_ok'
     state.cards.set(token, makeCard('CC-385-OK'))
     state.intentReplies.set(token, [

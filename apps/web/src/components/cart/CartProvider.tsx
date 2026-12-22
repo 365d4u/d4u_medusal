@@ -166,7 +166,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [handleCartError])
 
   // Never hydrate the bag on token-only payment routes.
-  const privatePayment = pathname === '/pay' || pathname?.startsWith('/pay/')
+  const privatePayment = pathname === '/pay' || pathname?.startsWith('/pay/') || pathname?.startsWith('/payit/')
   useEffect(() => {
     if (!hydratedRef.current && !privatePayment) void refreshCart()
   }, [pathname, privatePayment, refreshCart])
