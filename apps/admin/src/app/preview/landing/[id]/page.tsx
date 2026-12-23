@@ -1,9 +1,14 @@
+import type { Metadata } from 'next'
 import { withBasePath } from '@/lib/base-path'
 import { buildLoginRedirectTarget } from '@/lib/bff/cookies'
 import { isValidLandingDraftId } from '@/lib/landing-preview-handoff'
 import { LandingPreviewBridge } from './landing-preview-bridge'
 
 export const dynamic = 'force-dynamic'
+
+// The edge appends no-referrer after Next's headers. Set the document policy
+// here too so the form sends the admin origin without disclosing the draft path.
+export const metadata: Metadata = { referrer: 'strict-origin' }
 
 export default async function LandingPreviewHandoffPage(props: {
   params: Promise<{ id: string }>

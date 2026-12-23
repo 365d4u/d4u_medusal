@@ -53,6 +53,15 @@ describe('Landing V1 M3 (Admin): New permission labels & protected preview hando
       ['/:path*', 'no-referrer'],
       ['/preview/landing/:id', 'strict-origin'],
     ])
+    const page = readFileSync(path.join(ADMIN_ROOT, 'src/app/preview/landing/[id]/page.tsx'), 'utf8')
+    assert.match(page, /referrer:\s*'strict-origin'/)
+  })
+
+  it('posts directly to canonical HTTPS www and preserves local development targets', () => {
+    for (const base of ['https://365d4u.com/app/', 'http://365d4u.com', 'http://www.365d4u.com']) {
+      assert.equal(resolveLandingPreviewExchangeUrl(base), 'https://www.365d4u.com/preview/landing/api/exchange')
+    }
+    assert.equal(resolveLandingPreviewExchangeUrl('http://localhost:3001'), 'http://localhost:3001/preview/landing/api/exchange')
   })
 
   it('validates CSRF, maps d4u_console_iam_sid -> d4u_staff_iam_sid without Authorization Bearer, and handles 200/401/403/410', async () => {
@@ -111,7 +120,7 @@ describe('Landing V1 M3 (Admin): New permission labels & protected preview hando
       {
         allowedOrigin: 'https://madmin.365d4u.com',
         backendUrl: 'https://api.365d4u.com',
-        storefrontUrl: 'https://www.365d4u.com',
+        storefrontUrl: 'https://365d4u.com',
         fetchImpl: async (input, init) => {
           assert.equal(
             String(input),

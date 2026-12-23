@@ -200,9 +200,11 @@ export function validateLandingExchangeOrigin(
 ): { ok: true; origin: string } | { ok: false; response: Response } {
   const allowed = collectAllowedLandingExchangeOrigins(request, env)
   const rawOrigin = request.headers.get('origin')
-  const rawReferer = request.headers.get('referer')
-  const candidate =
-    parseExactOrigin(rawOrigin) ?? parseExactOrigin(rawReferer)
+  // Only a missing Origin may use Referer. An explicit null or malformed
+  // Origin must fail closed, even alongside a trusted Referer.
+  const candidate = rawOrigin === null
+    ? parseExactOrigin(request.headers.get('referer'))
+    : rawOrigin.trim().toLowerCase()
 
   if (!candidate || !allowed.has(candidate)) {
     return {

@@ -46,6 +46,10 @@ gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_s
 - WooCommerce 的 `home` 和 `siteurl` 指向 `https://woo.365d4u.com`。保留 `wp-content/mu-plugins/woo-archive.php`，顾客付款转到 www，旧站不再接收顾客新订单。
 - [Woo 手机 App](woocommerce-compatibility.md) 使用 www。正式后端设置 `WOO_MOBILE_ENABLED=true`，保留员工权限检查。在 www 的 HTTPS 服务中，先于 PHP 拒绝规则加载 [Woo Mobile 配置](../deploy/domains/www-woo-mobile.inc)，线上文件为 `/etc/nginx/snippets/d365-www-woo-mobile.conf`。订单路径继续沿用原有 `^~ /wp-json/wc/v3/orders` 代理，保留访问日志关闭和错误日志脱敏配置。不要把 Woo App 的登录或 XML-RPC 请求转交给 PHP。
 
+落地页预览依赖 [madmin 代理配置](../deploy/domains/madmin.365d4u.com.conf) 中的独立路径 `/app/preview/landing/`。该路径用 `proxy_hide_header Referrer-Policy` 隐藏上游同名头，只返回一个 `Referrer-Policy: strict-origin`，并显式保留父级的 `X-Robots-Tag: noindex`。其他后台路径继续使用 `no-referrer`。若代理在桥接页追加 `no-referrer`，没有页面级策略兜底时，浏览器会把表单来源改为 `null`，Web 将拒绝换票。变更代理时检查已登录桥接页的实际响应头，确认表单直接 POST 到 `https://www.365d4u.com/preview/landing/api/exchange`，来源为 `https://madmin.365d4u.com`，Referer 不含草稿路径，成功后返回 303。不要记录短码或会话 Cookie。
+
+本地用两个终端验证 Chromium 和 WebKit。先从仓库根目录运行 `cd apps/admin && NEXT_PUBLIC_BASE_PATH=/app npm run build && NEXT_PUBLIC_BASE_PATH=/app ./node_modules/.bin/next start -H 127.0.0.1 -p 39123`，再从根目录运行 `cd apps/web && node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/landing-exchange.browser.ts`。测试拦截外部请求，模拟签发和消费短码。
+
 两个 HTTPS 服务共用以下 Nginx HTTP 级映射。
 
 ```nginx

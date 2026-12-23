@@ -49,7 +49,11 @@ export function resolveLandingPreviewExchangeUrl(
 ): string {
   const raw = configuredStorefrontUrl ?? getPublicStorefrontUrl() ?? DEFAULT_PRODUCTION_STOREFRONT_ORIGIN
   const target = resolveStorefrontPreviewTarget(raw)
-  return `${target.origin}${LANDING_PREVIEW_EXCHANGE_PATH}`
+  // Post directly to www. A cross-origin redirect can strip the form's Origin.
+  const origin = ['https://365d4u.com', 'http://365d4u.com', 'http://www.365d4u.com'].includes(target.origin)
+    ? DEFAULT_PRODUCTION_STOREFRONT_ORIGIN
+    : target.origin
+  return `${origin}${LANDING_PREVIEW_EXCHANGE_PATH}`
 }
 
 function mapHandoffErrorMessage(status: number, code: string): string {

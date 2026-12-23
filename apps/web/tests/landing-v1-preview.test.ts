@@ -20,6 +20,7 @@ import {
   handleLandingPreviewExchangePost,
   handleLandingPreviewSnapshotGet,
   parseLandingWaterfallQuery,
+  validateLandingExchangeOrigin,
   LANDING_PREVIEW_COOKIE_NAME,
 } from '../src/lib/landing-preview-bff.ts'
 import {
@@ -384,6 +385,39 @@ describe('Landing V1 M3: Dual-layer tracking hard interception & anti-indexing/c
 })
 
 describe('Landing V1 M3: Protected Exchange & Snapshot BFF', () => {
+  it('normalizes configured admin paths and only falls back to Referer when Origin is absent', () => {
+    const env = { NODE_ENV: 'production', ADMIN_CONSOLE_URL: 'https://admin.example.com/app/' }
+    assert.equal(buildAdminLandingHandoffUrl('draft', env), 'https://admin.example.com/app/preview/landing/draft')
+    const request = new Request('https://www.365d4u.com/preview/landing/api/exchange', {
+      method: 'POST',
+      headers: { Referer: 'https://admin.example.com/app/preview/landing/draft' },
+    })
+    assert.deepEqual(validateLandingExchangeOrigin(request, env), { ok: true, origin: 'https://admin.example.com' })
+  })
+
+  it('rejects opaque, malformed and third-party origins despite trusted Referer or spoofed proxy headers', async () => {
+    for (const origin of ['null', '', 'invalid', 'https://evil.example.com', 'https://madmin.365d4u.com.evil.example.com',
+      'https://evil.example.com@madmin.365d4u.com', 'https://madmin.365d4u.com/app', 'https://madmin.365d4u.com, https://evil.example.com']) {
+      const response = await handleLandingPreviewExchangePost(
+        new Request('http://127.0.0.1:3001/preview/landing/api/exchange', {
+          method: 'POST',
+          headers: {
+            Origin: origin,
+            Referer: 'https://madmin.365d4u.com/',
+            'X-Forwarded-Host': 'evil.example.com',
+            'X-Forwarded-Proto': 'https',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: `code=${VALID_43_CODE}`,
+        }),
+        { env: { NODE_ENV: 'production' } }
+      )
+      assert.equal(response.status, 403, origin)
+      assert.equal((await response.json()).code, 'FORBIDDEN_ORIGIN')
+      assert.equal(response.headers.get('set-cookie'), null)
+    }
+  })
+
   it('matches backend waterfall pagination boundaries', () => {
     const parse = (value: string) => parseLandingWaterfallQuery(new URLSearchParams(value)).ok
     assert.equal(parse('waterfall_page=100000&waterfall_limit=48'), true)
@@ -413,7 +447,7 @@ describe('Landing V1 M3: Protected Exchange & Snapshot BFF', () => {
 
     const env = {
       NODE_ENV: 'production',
-      ADMIN_CONSOLE_URL: 'https://madmin.365d4u.com',
+      ADMIN_CONSOLE_URL: 'https://madmin.365d4u.com/app',
       MEDUSA_BACKEND_URL: 'https://api.365d4u.com',
       MEDUSA_PUBLISHABLE_KEY: 'pk_live_123',
       LANDING_PREVIEW_INTERNAL_SECRET: 'secret_landing_xyz',
@@ -434,12 +468,14 @@ describe('Landing V1 M3: Protected Exchange & Snapshot BFF', () => {
     assert.equal(forbidden.status, 403)
 
     // Trusted form POST succeeds with 303 + clean Location + HttpOnly Secure SameSite=Strict cookie
+    assert.equal(buildAdminLandingHandoffUrl('drf_summer_01', env), 'https://madmin.365d4u.com/app/preview/landing/drf_summer_01')
     const okForm = await handleLandingPreviewExchangePost(
-      new Request('https://www.365d4u.com/preview/landing/api/exchange', {
+      new Request('http://127.0.0.1:3001/preview/landing/api/exchange', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Origin: 'https://madmin.365d4u.com',
+          'x-forwarded-host': 'www.365d4u.com',
           'x-forwarded-proto': 'https',
         },
         body: `code=${VALID_43_CODE}`,
