@@ -6,6 +6,7 @@ import type { OrderKind } from '@/lib/order-center-api'
 export type PreviewOrderRouteTarget =
   | { kind: 'all' }
   | { kind: 'products' }
+  | { kind: 'unified-detail'; orderId: string }
   | { kind: 'studio-detail'; orderNo: string }
   | { kind: 'custom-list' }
   | { kind: 'custom-detail'; customOrderId: string }

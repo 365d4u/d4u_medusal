@@ -4,8 +4,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ChevronRight, Heart, LogOut, MapPin, ShieldCheck } from 'lucide-react'
-import { describeAccountError } from '@/lib/account-api'
+import {
+  describeAccountError,
+  fetchUnifiedOrdersPage,
+  isOrderMasterDisabledError,
+  type StoreUnifiedOrderListResponse,
+} from '@/lib/account-api'
 import { formatDateTime } from '@/lib/format'
+import {
+  aggregateUnifiedOrderCurrencies,
+  formatBigIntMinorMoney,
+  formatPaidRatioLabel,
+  formatUnifiedOrderStatusBadge,
+  summarizeUnifiedOrderPayments,
+  UNIFIED_STAGE_LABELS,
+} from '@/lib/store-unified-orders-ui'
 import {
   fetchOrderCenterOrderDetail,
   fetchOrderCenterOrders,
@@ -82,6 +95,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
   const router = useRouter()
   const { customer, redirectToLogin, signOutThisDevice } = ctx
 
+  const [unifiedPage, setUnifiedPage] = useState<StoreUnifiedOrderListResponse | null>(null)
   const [orderPage, setOrderPage] = useState<OrderPage | null>(null)
   const [ordersLoading, setOrdersLoading] = useState(true)
   const [ordersError, setOrdersError] = useState<string | null>(null)
@@ -114,10 +128,46 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
   const loadOrderSummary = useCallback(async () => {
     const seq = ++reqSeqRef.current
     const requestCustomerId = activeCustomerIdRef.current
+    setUnifiedPage(null)
     setOrderPage(null)
     setOrdersLoading(true)
     setOrdersError(null)
 
+    try {
+      const unified = await fetchUnifiedOrdersPage({
+        limit: RECENT_ORDERS_LIMIT,
+        offset: 0,
+      })
+      if (
+        !mountedRef.current ||
+        seq !== reqSeqRef.current ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
+      setUnifiedPage(unified)
+      setOrdersLoading(false)
+      return
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        seq !== reqSeqRef.current ||
+        activeCustomerIdRef.current !== requestCustomerId
+      ) {
+        return
+      }
+      if (!isOrderMasterDisabledError(err)) {
+        if (err instanceof StoreApiError && err.status === 401) {
+          redirectToLogin('expired')
+          return
+        }
+        setOrdersError(describeAccountError(err))
+        setOrdersLoading(false)
+        return
+      }
+    }
+
+    // Only falls back when backend explicitly returns 404 ORDER_MASTER_DISABLED
     try {
       const res = await fetchOrderCenterOrders({
         limit: RECENT_ORDERS_LIMIT,
@@ -158,6 +208,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
     reqSeqRef.current += 1
+    setUnifiedPage(null)
     setOrderPage(null)
     setOrdersError(null)
     setNavigationError(null)
@@ -205,6 +256,19 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
       }
     }
   }
+
+  const unifiedCurrencies = unifiedPage
+    ? aggregateUnifiedOrderCurrencies(unifiedPage.orders)
+    : []
+  const unifiedAllSettled =
+    Boolean(unifiedPage) &&
+    unifiedPage!.count > 0 &&
+    unifiedPage!.orders.length === unifiedPage!.count &&
+    unifiedPage!.orders.every(
+      (o) => o.grand_total_cents !== null && o.balance_cents === '0'
+    )
+  const hasLoadedSummary = Boolean(unifiedPage || orderPage)
+  const totalOrdersCount = unifiedPage ? unifiedPage.count : orderPage?.count
 
   const greetingName = customer.first_name?.trim()
     ? `Welcome back, ${customer.first_name.trim()}`
@@ -341,14 +405,14 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           </p>
           <p
             data-testid="overview-total-orders"
-            className={`font-semibold text-[#0B0B0B] tabular-nums ${orderPage ? 'text-3xl' : 'text-lg'}`}
+            className={`font-semibold text-[#0B0B0B] tabular-nums ${hasLoadedSummary ? 'text-3xl' : 'text-lg'}`}
           >
-            {orderPage ? orderPage.count : pendingLabel}
+            {hasLoadedSummary ? totalOrdersCount : pendingLabel}
           </p>
           {summary.active_count > 0 && (
             <p className="text-xs text-[#595959]">{summary.active_count} active custom</p>
           )}
-          {unpricedCount > 0 ? (
+          {!unifiedPage && unpricedCount > 0 ? (
             <p className="text-[11px] font-medium text-[#92400E]">
               {unpricedCount} order{unpricedCount === 1 ? '' : 's'} under review
             </p>
@@ -385,7 +449,28 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             Payment Summary
           </p>
           <div data-testid="overview-payments" className="text-lg font-semibold text-[#0B0B0B]">
-            {!orderPage ? pendingLabel : !orderPage.count ? 'No orders yet' : allRefunded ? (
+            {unifiedPage ? (
+              unifiedPage.count === 0 ? (
+                'No orders yet'
+              ) : unifiedAllSettled ? (
+                'All settled'
+              ) : (
+                <>
+                  {unifiedCurrencies.map((item) => (
+                    <p key={item.currencyCode} className="break-words tabular-nums">
+                      {formatBigIntMinorMoney(
+                        item.netPaidCents,
+                        item.currencyCode,
+                        item.minorDigits
+                      )}{' '}
+                      <span className="text-xs text-[#595959]">
+                        {item.currencyCode} net paid
+                      </span>
+                    </p>
+                  ))}
+                </>
+              )
+            ) : !orderPage ? pendingLabel : !orderPage.count ? 'No orders yet' : allRefunded ? (
               'Refunded'
             ) : allSettled ? (
               'All settled'
@@ -452,7 +537,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           <Alert variant="danger">{navigationError}</Alert>
         ) : null}
 
-        {ordersLoading && !orderPage ? (
+        {ordersLoading && !hasLoadedSummary ? (
           <Card
             padding="md"
             className="border-[#E5E2DC] bg-[#F7F6F3] text-center space-y-2"
@@ -460,6 +545,87 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             <div className="mx-auto h-6 w-6 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
             <p className="text-xs text-[#595959]">Loading your recent orders…</p>
           </Card>
+        ) : unifiedPage && unifiedPage.count === 0 ? (
+          <Card
+            padding="md"
+            className="border-[#E5E2DC] bg-[#F7F6F3] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[#0B0B0B]">
+                No orders yet
+              </p>
+            </div>
+            <ButtonLink href="/shop" variant="secondary" size="sm">
+              Explore Jewelry
+            </ButtonLink>
+          </Card>
+        ) : unifiedPage ? (
+          <div
+            data-testid="overview-unified-orders-list"
+            className="rounded-xl border border-[#E5E2DC] bg-white divide-y divide-[#E5E2DC] overflow-hidden"
+          >
+            {unifiedPage.orders.map((order) => {
+              const payment = summarizeUnifiedOrderPayments(order)
+              const statusBadge = formatUnifiedOrderStatusBadge(order.status)
+              const isBespoke = order.fulfillment_mode === 'bespoke'
+              const stageLabel =
+                isBespoke && order.current_stage
+                  ? UNIFIED_STAGE_LABELS[order.current_stage]
+                  : null
+
+              return (
+                <div
+                  key={order.id}
+                  data-testid={`overview-order-row-${order.order_no}`}
+                  className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[#F7F6F3] transition-colors"
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-[#0B0B0B] tabular-nums">
+                        {order.order_no}
+                      </span>
+                      <Badge variant={isBespoke ? 'dark' : 'neutral'}>
+                        {isBespoke ? 'Custom' : 'Standard'}
+                      </Badge>
+                      <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
+                      {stageLabel ? (
+                        <span className="text-xs font-medium text-[#595959]">
+                          {stageLabel}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-sm font-medium text-[#0B0B0B] truncate">
+                      {order.title}
+                    </p>
+                    <p className="text-xs text-[#737373] tabular-nums">
+                      Placed {formatDateTime(order.created_at)}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 shrink-0">
+                    <div className="sm:text-right space-y-0.5">
+                      <p className="text-sm font-semibold text-[#0B0B0B] tabular-nums">
+                        {payment.grandTotalText}
+                      </p>
+                      <p className="text-xs text-[#595959] tabular-nums">
+                        {isBespoke
+                          ? `${payment.netPaidText} paid (${formatPaidRatioLabel(order.paid_ratio_bps)})`
+                          : `${payment.netPaidText} · ${payment.paymentStateLabel}`}
+                      </p>
+                    </div>
+
+                    <ButtonLink
+                      href={`/account/orders/${encodeURIComponent(order.id)}`}
+                      variant="secondary"
+                      size="sm"
+                    >
+                      View Details →
+                    </ButtonLink>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         ) : orderPage && orderPage.count === 0 ? (
           <Card
             padding="md"

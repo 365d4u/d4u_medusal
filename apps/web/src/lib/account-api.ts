@@ -3,7 +3,29 @@ import { readChatWithRetry } from './chat-retry.ts'
 import type { PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
 import { studioDetailKey, studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
+import {
+  storeMediaStages,
+  storeUnifiedOrderId,
+  type StoreMediaStage,
+  type StoreOrderPayment,
+  type StorePendingPayment,
+  type StoreUnifiedOrderDetail,
+  type StoreUnifiedOrderDetailResponse,
+  type StoreUnifiedOrderListResponse,
+  type StoreUnifiedOrderQuery,
+  type StoreUnifiedOrderSummary,
+} from '../../../../packages/contracts/src/store-unified-orders.ts'
 export type { NativeProductOrder, StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
+export type {
+  StoreMediaStage,
+  StoreOrderPayment,
+  StorePendingPayment,
+  StoreUnifiedOrderDetail,
+  StoreUnifiedOrderDetailResponse,
+  StoreUnifiedOrderListResponse,
+  StoreUnifiedOrderQuery,
+  StoreUnifiedOrderSummary,
+} from '../../../../packages/contracts/src/store-unified-orders.ts'
 import {
   clearLegacyCustomerSessionStorage,
   describeStoreError,
@@ -484,6 +506,7 @@ export function sanitizeAccountNextPath(
   const isAllowedAccountPath =
     parsed.search === '' &&
     (ALLOWED_EXACT_ACCOUNT_PATHS.has(pathname) ||
+      /^\/account\/orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
       /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
       /^\/account\/custom-orders\/studio\/[A-Z0-9](?:[A-Z0-9_-]|%20|%2F){0,79}$/.test(pathname))
 
@@ -1393,6 +1416,194 @@ export function fetchPaymentRequests(offset: number, signal: AbortSignal) {
   return bffRequest<{ requests: AccountPaymentRequest[]; count: number; limit: number; offset: number }>(
     `/account/api/payment-requests?limit=10&offset=${offset}`, { signal }
   )
+}
+
+const DECIMAL_STRING_RE = /^-?\d{1,19}$/
+const SAFE_STORE_PAYMENT_PATH_RE = /^\/pay\/[A-Za-z0-9_.-]{1,256}$/
+
+/**
+ * Strict P0 fallback predicate: ONLY returns true when the backend explicitly signals
+ * `404 ORDER_MASTER_DISABLED` (feature flag off). NEVER returns true for 401, 403,
+ * session expiry, 404 ORDER_NOT_FOUND, or server/network errors.
+ */
+export function isOrderMasterDisabledError(error: unknown): boolean {
+  return (
+    error instanceof StoreApiError &&
+    error.status === 404 &&
+    error.code === 'ORDER_MASTER_DISABLED'
+  )
+}
+
+export function isSafeStorePaymentPath(
+  value: unknown
+): value is `/pay/${string}` {
+  return (
+    typeof value === 'string' &&
+    !value.includes('..') &&
+    SAFE_STORE_PAYMENT_PATH_RE.test(value)
+  )
+}
+
+function isDecimalString(value: unknown): value is string {
+  return typeof value === 'string' && DECIMAL_STRING_RE.test(value)
+}
+
+function isNullableDecimalString(value: unknown): value is string | null {
+  return value === null || isDecimalString(value)
+}
+
+function isValidUnifiedOrderSummary(raw: unknown): raw is StoreUnifiedOrderSummary {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    !storeUnifiedOrderId.test(o.id) ||
+    typeof o.order_no !== 'string' ||
+    !o.order_no.trim() ||
+    typeof o.title !== 'string' ||
+    typeof o.status !== 'string' ||
+    typeof o.created_at !== 'string' ||
+    typeof o.currency_code !== 'string' ||
+    !/^[a-z]{3}$/i.test(o.currency_code) ||
+    typeof o.minor_digits !== 'number' ||
+    !Number.isSafeInteger(o.minor_digits) ||
+    o.minor_digits < 0 ||
+    o.minor_digits > 6 ||
+    !isNullableDecimalString(o.product_total_cents) ||
+    !isDecimalString(o.shipping_fee_cents) ||
+    !isDecimalString(o.adjustment_cents) ||
+    !isNullableDecimalString(o.grand_total_cents) ||
+    !isDecimalString(o.total_paid_cents) ||
+    !isNullableDecimalString(o.balance_cents)
+  ) {
+    return false
+  }
+  if (o.fulfillment_mode === 'standard') return true
+  if (o.fulfillment_mode === 'bespoke') {
+    return (
+      o.milestones !== null &&
+      typeof o.milestones === 'object' &&
+      !Array.isArray(o.milestones)
+    )
+  }
+  return false
+}
+
+function isValidUnifiedOrderDetail(raw: unknown): raw is StoreUnifiedOrderDetail {
+  if (!isValidUnifiedOrderSummary(raw)) return false
+  const o = raw as unknown as Record<string, unknown>
+  if (
+    !Array.isArray(o.items) ||
+    !Array.isArray(o.payments) ||
+    !Array.isArray(o.pending_payments)
+  ) {
+    return false
+  }
+  for (const p of o.payments) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return false
+    const entry = p as Record<string, unknown>
+    if (
+      (entry.kind !== 'paid' && entry.kind !== 'refunded') ||
+      !isDecimalString(entry.amount_cents) ||
+      typeof entry.occurred_at !== 'string'
+    ) {
+      return false
+    }
+  }
+  for (const pending of o.pending_payments) {
+    if (!pending || typeof pending !== 'object' || Array.isArray(pending)) return false
+    const entry = pending as Record<string, unknown>
+    if (
+      !isDecimalString(entry.amount_cents) ||
+      !isDecimalString(entry.bill_total_cents) ||
+      !isSafeStorePaymentPath(entry.payment_path)
+    ) {
+      return false
+    }
+  }
+  if (o.fulfillment_mode === 'bespoke') {
+    const media = o.stage_media
+    if (!media || typeof media !== 'object' || Array.isArray(media)) return false
+    const record = media as Record<string, unknown>
+    for (const stage of storeMediaStages) {
+      if (!Array.isArray(record[stage])) return false
+    }
+  }
+  return true
+}
+
+export async function fetchUnifiedOrdersPage(
+  params: StoreUnifiedOrderQuery = {},
+  options?: { signal?: AbortSignal; fetchImpl?: typeof fetch }
+): Promise<StoreUnifiedOrderListResponse> {
+  const qs = new URLSearchParams()
+  if (params.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params.offset !== undefined) qs.set('offset', String(params.offset))
+  if (params.fulfillment_mode) qs.set('fulfillment_mode', params.fulfillment_mode)
+  if (params.q && params.q.trim()) qs.set('q', params.q.trim())
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+
+  const result = await bffRequest<StoreUnifiedOrderListResponse>(
+    `/account/api/unified-orders${suffix}`,
+    {
+      method: 'GET',
+      signal: options?.signal,
+      fetchImpl: options?.fetchImpl,
+    }
+  )
+
+  if (
+    !Array.isArray(result.orders) ||
+    !result.orders.every(isValidUnifiedOrderSummary) ||
+    typeof result.count !== 'number' ||
+    !Number.isSafeInteger(result.count) ||
+    result.count < 0
+  ) {
+    throw new StoreApiError(
+      502,
+      'INVALID_UPSTREAM_RESPONSE',
+      'Invalid unified orders response.'
+    )
+  }
+
+  return {
+    orders: result.orders,
+    count: result.count,
+    limit:
+      typeof result.limit === 'number' && Number.isSafeInteger(result.limit)
+        ? result.limit
+        : (params.limit ?? 20),
+    offset:
+      typeof result.offset === 'number' && Number.isSafeInteger(result.offset)
+        ? result.offset
+        : (params.offset ?? 0),
+  }
+}
+
+export async function fetchUnifiedOrderDetail(
+  id: string,
+  options?: { signal?: AbortSignal; fetchImpl?: typeof fetch }
+): Promise<StoreUnifiedOrderDetail> {
+  const cleanId = id.trim()
+  if (!storeUnifiedOrderId.test(cleanId)) {
+    throw new StoreApiError(400, 'INVALID_ORDER_QUERY', 'Invalid order ID.')
+  }
+  const result = await bffRequest<StoreUnifiedOrderDetailResponse>(
+    `/account/api/unified-orders/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'GET',
+      signal: options?.signal,
+      fetchImpl: options?.fetchImpl,
+    }
+  )
+  if (!result.order || !isValidUnifiedOrderDetail(result.order)) {
+    throw new StoreApiError(
+      502,
+      'INVALID_UPSTREAM_RESPONSE',
+      'Invalid unified order detail response.'
+    )
+  }
+  return result.order
 }
 
 export async function fetchStudioOrdersPage(

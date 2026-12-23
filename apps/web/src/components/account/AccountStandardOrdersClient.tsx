@@ -2,8 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { describeAccountError } from '@/lib/account-api'
+import {
+  describeAccountError,
+  fetchUnifiedOrderDetail,
+  fetchUnifiedOrdersPage,
+  isOrderMasterDisabledError,
+  type StoreUnifiedOrderDetail,
+  type StoreUnifiedOrderListResponse,
+} from '@/lib/account-api'
 import { formatDateTime } from '@/lib/format'
+import {
+  formatPaidRatioLabel,
+  formatUnifiedOrderStatusBadge,
+  sanitizeUnifiedOrderForPreview,
+  summarizeUnifiedOrderPayments,
+  UNIFIED_STAGE_LABELS,
+} from '@/lib/store-unified-orders-ui'
+import { toSafePreviewMediaUrl } from '@/lib/preview-orders-path'
 import {
   fetchOrderCenterOrderDetail,
   fetchOrderCenterOrders,
@@ -25,6 +40,7 @@ import {
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { useOrderReadContext } from './OrderReadContext'
+import { UnifiedOrderDetailView } from './UnifiedOrderDetailView'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
@@ -89,6 +105,14 @@ const defaultQuery: OrdersQuery = {
   offset: 0, orderKind: 'all', q: '', paymentStatus: '', fulfillmentStatus: '',
 }
 
+type UnifiedModeFilter = 'all' | 'bespoke' | 'standard'
+
+type UnifiedDetailPanel = {
+  id: string
+  detail?: StoreUnifiedOrderDetail
+  error?: string
+}
+
 type OrdersResult = {
   query: OrdersQuery
   pageData: OrderPage | null
@@ -130,9 +154,26 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
   const customListHref = readCtx.buildOrderHref
     ? readCtx.buildOrderHref({ kind: 'custom-list' })
     : '/account/products'
+  const unifiedDetailHref = (orderId: string) =>
+    readCtx.buildOrderHref
+      ? readCtx.buildOrderHref({ kind: 'unified-detail', orderId })
+      : `/account/orders/${encodeURIComponent(orderId)}`
   const initialQuery = fixedKind ? '' : searchParams?.get('q')?.trim() || ''
 
   const { customer, redirectToLogin } = ctx
+  const [sourceMode, setSourceMode] = useState<'unified' | 'legacy'>(
+    fixedKind ? 'legacy' : 'unified'
+  )
+  const [unifiedModeFilter, setUnifiedModeFilter] = useState<UnifiedModeFilter>('all')
+  const [unifiedOffset, setUnifiedOffset] = useState(0)
+  const [unifiedSearchInput, setUnifiedSearchInput] = useState(initialQuery)
+  const [unifiedSubmittedQ, setUnifiedSubmittedQ] = useState(initialQuery)
+  const [unifiedPageData, setUnifiedPageData] =
+    useState<StoreUnifiedOrderListResponse | null>(null)
+  const [unifiedError, setUnifiedError] = useState<string | null>(null)
+  const [unifiedLoading, setUnifiedLoading] = useState(!fixedKind)
+  const [unifiedPanel, setUnifiedPanel] = useState<UnifiedDetailPanel | null>(null)
+
   const [searchInput, setSearchInput] = useState(initialQuery)
   const [{ query, pageData, error }, setResult] = useState<OrdersResult>({
     query: { ...defaultQuery, q: initialQuery }, pageData: null, error: null,
@@ -146,6 +187,110 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
   const seqRef = useRef(0)
   const detailSeqRef = useRef(0)
   const activeCustomerIdRef = useRef(customer.id)
+
+  const loadUnifiedOrders = useCallback(
+    async (params: {
+      offset: number
+      mode: UnifiedModeFilter
+      q: string
+    }) => {
+      const seq = ++seqRef.current
+      const isCurrent = () =>
+        seqRef.current === seq && activeCustomerIdRef.current === customer.id
+      detailSeqRef.current += 1
+      setUnifiedPanel(null)
+      setUnifiedLoading(true)
+      setUnifiedError(null)
+      try {
+        const page = await fetchUnifiedOrdersPage(
+          {
+            limit: PAGE_SIZE,
+            offset: params.offset,
+            ...(params.mode !== 'all' ? { fulfillment_mode: params.mode } : {}),
+            ...(params.q ? { q: params.q } : {}),
+          },
+          { fetchImpl: previewFetchImpl }
+        )
+        if (!isCurrent()) return
+        const sanitizedOrders = isPreview
+          ? page.orders.map((o) => ({
+              ...o,
+              preview_url: toSafePreviewMediaUrl(o.preview_url),
+            }))
+          : page.orders
+        setUnifiedPageData({ ...page, orders: sanitizedOrders })
+      } catch (err) {
+        if (!isCurrent()) return
+        // Strict P0 fallback: ONLY on 404 ORDER_MASTER_DISABLED
+        if (isOrderMasterDisabledError(err)) {
+          setSourceMode('legacy')
+          return
+        }
+        if (
+          err instanceof StoreApiError &&
+          (err.status === 401 || (isPreview && err.status === 403))
+        ) {
+          if (isPreview) {
+            setUnifiedPanel(null)
+            setUnifiedPageData(null)
+            readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+            return
+          }
+          redirectToLogin('expired')
+          return
+        }
+        setUnifiedPageData(null)
+        setUnifiedError(describeAccountError(err))
+      } finally {
+        if (isCurrent()) setUnifiedLoading(false)
+      }
+    },
+    [customer.id, isPreview, previewFetchImpl, readCtx, redirectToLogin]
+  )
+
+  const fetchUnifiedDetailPanel = async (id: string) => {
+    const seq = ++detailSeqRef.current
+    const listSeq = seqRef.current
+    const isCurrent = () =>
+      detailSeqRef.current === seq &&
+      seqRef.current === listSeq &&
+      activeCustomerIdRef.current === customer.id
+    setUnifiedPanel({ id })
+    try {
+      const detail = await fetchUnifiedOrderDetail(id, {
+        fetchImpl: previewFetchImpl,
+      })
+      if (!isCurrent()) return
+      setUnifiedPanel({
+        id,
+        detail: isPreview ? sanitizeUnifiedOrderForPreview(detail) : detail,
+      })
+    } catch (err) {
+      if (!isCurrent()) return
+      if (
+        err instanceof StoreApiError &&
+        (err.status === 401 || (isPreview && err.status === 403))
+      ) {
+        if (isPreview) {
+          setUnifiedPanel(null)
+          readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+          return
+        }
+        redirectToLogin('expired')
+        return
+      }
+      setUnifiedPanel({ id, error: describeAccountError(err) })
+    }
+  }
+
+  const handleToggleUnifiedExpand = (id: string) => {
+    if (unifiedPanel?.id === id) {
+      detailSeqRef.current += 1
+      setUnifiedPanel(null)
+      return
+    }
+    void fetchUnifiedDetailPanel(id)
+  }
 
   // Every filter, pagination or refresh intent replaces the whole result and panel.
   const loadOrders = useCallback(async (params: OrdersQuery) => {
@@ -195,13 +340,33 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
 
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
+    if (sourceMode === 'unified') {
+      void loadUnifiedOrders({
+        offset: unifiedOffset,
+        mode: unifiedModeFilter,
+        q: unifiedSubmittedQ,
+      })
+      return () => {
+        seqRef.current += 1
+        detailSeqRef.current += 1
+      }
+    }
     setSearchInput(initialQuery)
     void loadOrders({ ...defaultQuery, q: initialQuery })
     return () => {
       seqRef.current += 1
       detailSeqRef.current += 1
     }
-  }, [customer.id, initialQuery, loadOrders])
+  }, [
+    customer.id,
+    initialQuery,
+    loadOrders,
+    loadUnifiedOrders,
+    sourceMode,
+    unifiedModeFilter,
+    unifiedOffset,
+    unifiedSubmittedQ,
+  ])
 
   // There is only one open drawer or pending navigation. Discard it even on collapse.
   const fetchDetailSnapshot = async (id: string, navigating = false) => {
@@ -277,6 +442,434 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
     Boolean(submittedQuery) ||
     Boolean(paymentFilter) ||
     Boolean(fulfillmentFilter)
+
+  if (sourceMode === 'unified') {
+    const unifiedOrders = unifiedPageData?.orders ?? []
+    const unifiedTotal = unifiedPageData?.count ?? 0
+    const uHasPrevious = unifiedOffset > 0
+    const uHasNext = unifiedOffset + unifiedOrders.length < unifiedTotal
+    const uShowingFrom = unifiedTotal === 0 ? 0 : unifiedOffset + 1
+    const uShowingTo = unifiedOffset + unifiedOrders.length
+    const uHasFilters = unifiedModeFilter !== 'all' || Boolean(unifiedSubmittedQ)
+
+    const unifiedTabs: ReadonlyArray<{ key: UnifiedModeFilter; label: string }> =
+      isPreview && authorizedOrderKinds && authorizedOrderKinds.length > 0
+        ? [
+            { key: 'all', label: 'All' },
+            ...(authorizedOrderKinds.includes('custom')
+              ? [{ key: 'bespoke' as const, label: 'Custom' }]
+              : []),
+            ...(authorizedOrderKinds.includes('standard')
+              ? [{ key: 'standard' as const, label: 'Standard' }]
+              : []),
+          ]
+        : [
+            { key: 'all', label: 'All' },
+            { key: 'bespoke', label: 'Custom' },
+            { key: 'standard', label: 'Standard' },
+          ]
+
+    return (
+      <div data-testid="account-unified-orders-root" className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E2DC] pb-6">
+          <div className="space-y-1">
+            <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0B0B0B]">
+              Orders
+            </h1>
+            {unifiedPageData ? (
+              <p
+                data-testid="orders-total-count"
+                className="text-xs font-medium text-[#6E6A63] tabular-nums"
+              >
+                {unifiedTotal} order{unifiedTotal === 1 ? '' : 's'}
+              </p>
+            ) : null}
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={unifiedLoading}
+            onClick={() =>
+              void loadUnifiedOrders({
+                offset: unifiedOffset,
+                mode: unifiedModeFilter,
+                q: unifiedSubmittedQ,
+              })
+            }
+            className="shrink-0"
+          >
+            {unifiedLoading ? 'Refreshing…' : 'Refresh'}
+          </Button>
+        </div>
+
+        {/* Mode Tabs + Search */}
+        <div className="rounded-xl border border-[#E5E2DC] bg-white p-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Filter orders by type"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {unifiedTabs.map((tab) => {
+                const active = unifiedModeFilter === tab.key
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`unified-mode-tab-${tab.key}`}
+                    onClick={() => {
+                      setUnifiedOffset(0)
+                      setUnifiedModeFilter(tab.key)
+                    }}
+                    className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#0B0B0B] text-white border border-[#0B0B0B]'
+                        : 'border border-[#E5E2DC] bg-white text-[#595959] hover:border-[#0B0B0B] hover:text-[#0B0B0B]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                setUnifiedOffset(0)
+                setUnifiedSubmittedQ(unifiedSearchInput.trim())
+              }}
+              className="flex items-center gap-2 w-full md:w-auto"
+            >
+              <input
+                type="search"
+                aria-label="Search orders"
+                data-testid="order-search-input"
+                value={unifiedSearchInput}
+                onChange={(e) => setUnifiedSearchInput(e.target.value)}
+                placeholder="Order # or product title"
+                maxLength={100}
+                className="w-full md:w-72 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-1.5 text-xs text-[#111111] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:bg-white focus:outline-none"
+              />
+              <Button type="submit" variant="primary" size="sm">
+                Search
+              </Button>
+            </form>
+          </div>
+
+          {uHasFilters ? (
+            <div className="mt-3 flex justify-end border-t border-[#EFECE6] pt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setUnifiedSearchInput('')
+                  setUnifiedSubmittedQ('')
+                  setUnifiedModeFilter('all')
+                  setUnifiedOffset(0)
+                }}
+                className="text-xs font-medium text-[#595959] underline underline-offset-4 hover:text-[#0B0B0B] cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {unifiedError ? (
+          <Alert
+            variant="danger"
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  void loadUnifiedOrders({
+                    offset: unifiedOffset,
+                    mode: unifiedModeFilter,
+                    q: unifiedSubmittedQ,
+                  })
+                }
+              >
+                Retry
+              </Button>
+            }
+          >
+            {unifiedError}
+          </Alert>
+        ) : unifiedLoading && !unifiedPageData ? (
+          <Card
+            padding="lg"
+            className="border-[#E5E2DC] bg-white text-center space-y-3"
+          >
+            <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
+            <p className="text-xs text-[#595959]">Loading your orders…</p>
+          </Card>
+        ) : unifiedTotal === 0 ? (
+          <Card
+            padding="lg"
+            className="border-[#E5E2DC] bg-white text-center space-y-3"
+          >
+            <h2 className="font-serif-luxury text-2xl font-semibold text-[#0B0B0B]">
+              {uHasFilters ? 'No matching orders' : 'No orders yet'}
+            </h2>
+            {uHasFilters ? (
+              <div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setUnifiedSearchInput('')
+                    setUnifiedSubmittedQ('')
+                    setUnifiedModeFilter('all')
+                    setUnifiedOffset(0)
+                  }}
+                >
+                  Show All Orders
+                </Button>
+              </div>
+            ) : !isPreview ? (
+              <div>
+                <ButtonLink href="/shop" variant="secondary" size="sm">
+                  Explore Storefront
+                </ButtonLink>
+              </div>
+            ) : null}
+          </Card>
+        ) : (
+          <div className="space-y-4">
+            {unifiedOrders.map((order) => {
+              const payment = summarizeUnifiedOrderPayments(order)
+              const statusBadge = formatUnifiedOrderStatusBadge(order.status)
+              const isBespoke = order.fulfillment_mode === 'bespoke'
+              const stageLabel =
+                isBespoke && order.current_stage
+                  ? UNIFIED_STAGE_LABELS[order.current_stage]
+                  : null
+              const isExpanded = unifiedPanel?.id === order.id
+              const detail = isExpanded ? unifiedPanel.detail : undefined
+              const detailError = isExpanded ? unifiedPanel.error : undefined
+              const isDetailLoading = isExpanded && !detail && !detailError
+              const progressWidth =
+                isBespoke && order.paid_ratio_bps !== null
+                  ? Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
+                  : 0
+
+              return (
+                <div
+                  key={order.id}
+                  data-testid={`unified-order-card-${order.order_no}`}
+                  data-fulfillment-mode={order.fulfillment_mode}
+                  className="rounded-xl border border-[#E5E2DC] bg-white overflow-hidden transition-colors hover:border-[#0B0B0B]"
+                >
+                  <div className="p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        {order.preview_url ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={order.preview_url}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="h-14 w-14 shrink-0 rounded-lg border border-[#EFECE6] object-cover bg-[#F7F6F3]"
+                          />
+                        ) : null}
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              data-testid="order-primary-no"
+                              className="text-base font-semibold text-[#0B0B0B] tabular-nums"
+                            >
+                              {order.order_no}
+                            </span>
+                            <Badge variant={isBespoke ? 'dark' : 'neutral'}>
+                              {isBespoke ? 'Custom' : 'Standard'}
+                            </Badge>
+                            <Badge variant={statusBadge.variant}>
+                              {statusBadge.label}
+                            </Badge>
+                            {stageLabel ? (
+                              <span className="text-xs font-medium text-[#595959]">
+                                {stageLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-sm font-medium text-[#0B0B0B] break-words">
+                            {order.title}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-[#737373] sm:text-right shrink-0 space-y-0.5">
+                        <p className="tabular-nums">
+                          Placed {formatDateTime(order.created_at)}
+                        </p>
+                        <p className="uppercase tracking-[0.08em] text-[11px]">
+                          {order.currency_code.toUpperCase()}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Amounts Strip */}
+                    <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 sm:p-4 space-y-3">
+                      <div className="grid grid-cols-3 gap-3 sm:gap-6 [overflow-wrap:anywhere]">
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                            Total
+                          </p>
+                          <p
+                            data-testid="order-amount-total"
+                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#0B0B0B] tabular-nums"
+                          >
+                            {payment.grandTotalText}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                            Net Paid
+                          </p>
+                          <p
+                            data-testid="order-amount-net"
+                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#15803D] tabular-nums"
+                          >
+                            {payment.netPaidText}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                            Balance
+                          </p>
+                          <p
+                            data-testid="order-amount-due"
+                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#0B0B0B] tabular-nums"
+                          >
+                            {payment.isSettled ? 'Paid in Full' : payment.balanceText}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Bespoke ONLY payment progress bar (NEVER rendered for standard orders) */}
+                      {isBespoke ? (
+                        <div
+                          data-testid={`unified-list-bespoke-bar-${order.id}`}
+                          className="space-y-1.5 border-t border-[#E5E2DC] pt-2.5"
+                        >
+                          <div className="flex items-center justify-between text-[11px] tabular-nums">
+                            <span className="text-[#595959]">Payment Progress</span>
+                            <span className="font-semibold text-[#0B0B0B]">
+                              {payment.isSettled
+                                ? '100% Paid'
+                                : formatPaidRatioLabel(order.paid_ratio_bps)}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E5E2DC]">
+                            <div
+                              className={`h-full rounded-full ${
+                                payment.isSettled ? 'bg-[#15803D]' : 'bg-[#0B0B0B]'
+                              }`}
+                              style={{ width: `${payment.isSettled ? 100 : progressWidth}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Action Row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUnifiedExpand(order.id)}
+                        aria-expanded={isExpanded}
+                        data-testid={`toggle-unified-detail-${order.id}`}
+                        className="text-xs font-semibold text-[#0B0B0B] underline underline-offset-4 hover:opacity-75 cursor-pointer"
+                      >
+                        {isExpanded ? 'Hide Details' : 'Quick Details'}
+                      </button>
+
+                      <ButtonLink
+                        href={unifiedDetailHref(order.id)}
+                        prefetch={isPreview ? false : undefined}
+                        variant="secondary"
+                        size="sm"
+                      >
+                        Full Order Page →
+                      </ButtonLink>
+                    </div>
+                  </div>
+
+                  {isExpanded ? (
+                    <div
+                      data-testid={`unified-detail-drawer-${order.id}`}
+                      className="border-t border-[#E5E2DC] bg-[#F7F6F3] p-5"
+                    >
+                      {isDetailLoading ? (
+                        <div className="flex items-center gap-2.5 text-xs text-[#595959]">
+                          <span className="h-4 w-4 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
+                          <span>Loading order details…</span>
+                        </div>
+                      ) : detailError ? (
+                        <Alert
+                          variant="danger"
+                          action={
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => void fetchUnifiedDetailPanel(order.id)}
+                            >
+                              Retry
+                            </Button>
+                          }
+                        >
+                          {detailError}
+                        </Alert>
+                      ) : detail ? (
+                        <UnifiedOrderDetailView
+                          order={detail}
+                          readOnlyPreview={isPreview}
+                          compact
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
+
+            {unifiedTotal > PAGE_SIZE ? (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-[#E5E2DC]">
+                <p className="text-xs text-[#595959] tabular-nums">
+                  Showing {uShowingFrom}–{uShowingTo} of {unifiedTotal} orders
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!uHasPrevious || unifiedLoading}
+                    onClick={() =>
+                      setUnifiedOffset(Math.max(0, unifiedOffset - PAGE_SIZE))
+                    }
+                  >
+                    ← Previous
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!uHasNext || unifiedLoading}
+                    onClick={() => setUnifiedOffset(unifiedOffset + PAGE_SIZE)}
+                  >
+                    Next →
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6">

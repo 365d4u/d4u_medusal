@@ -9,6 +9,12 @@ import {
   type OrderKind,
 } from '../../../../packages/contracts/src/order-center.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
+import {
+  parseStoreUnifiedOrderQuery,
+  storeMediaStages,
+  storeUnifiedOrderId,
+} from '../../../../packages/contracts/src/store-unified-orders.ts'
+import { AccountInputError } from '../../../../packages/contracts/src/account.ts'
 import { matchesChatMediaRange, parseChatMediaRange } from '../../../../packages/contracts/src/chat-media-range.ts'
 import {
   isLocalDirectHttpRequest,
@@ -420,6 +426,33 @@ export function sanitizePreviewPayloadMedia(
     return out
   }
 
+  const sanitizeStageMedia = (
+    rawStageMedia: unknown
+  ): Record<string, Array<{ type: 'image' | 'video'; url: string }>> => {
+    const empty: Record<string, Array<{ type: 'image' | 'video'; url: string }>> = {}
+    for (const stage of storeMediaStages) {
+      empty[stage] = []
+    }
+    if (!rawStageMedia || typeof rawStageMedia !== 'object' || Array.isArray(rawStageMedia)) {
+      return empty
+    }
+    const obj = rawStageMedia as Record<string, unknown>
+    for (const stage of storeMediaStages) {
+      const list = obj[stage]
+      if (!Array.isArray(list)) continue
+      for (const rawMedia of list) {
+        if (!rawMedia || typeof rawMedia !== 'object' || Array.isArray(rawMedia)) {
+          continue
+        }
+        const mediaObj = rawMedia as Record<string, unknown>
+        const safeUrl = toSafePreviewMediaUrl(mediaObj.url)
+        if (!safeUrl || (mediaObj.type !== 'image' && mediaObj.type !== 'video')) continue
+        empty[stage].push({ type: mediaObj.type, url: safeUrl })
+      }
+    }
+    return empty
+  }
+
   const sanitizeOrderObject = (raw: unknown): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const obj = raw as Record<string, unknown>
@@ -429,6 +462,13 @@ export function sanitizePreviewPayloadMedia(
     }
     if ('galleries' in obj) {
       next.galleries = sanitizeStudioGalleries(obj.galleries)
+    }
+    if ('stage_media' in obj) {
+      next.stage_media = sanitizeStageMedia(obj.stage_media)
+    }
+    // Defense-in-depth: read-only preview must never expose payment links.
+    if ('pending_payments' in obj) {
+      next.pending_payments = []
     }
     if (Array.isArray(obj.artifacts)) {
       next.artifacts = obj.artifacts.map(sanitizeArtifact)
@@ -730,6 +770,58 @@ export function parsePreviewChatMediaQuery(
   return { ok: true, queryString: `?${qs}` }
 }
 
+export function parsePreviewUnifiedOrdersQuery(
+  searchParams: URLSearchParams
+): { ok: true; queryString: string } | { ok: false; response: Response } {
+  const allowedKeys = new Set(['limit', 'offset', 'fulfillment_mode', 'q'])
+  const rawInput: Record<string, string> = {}
+  const seen = new Set<string>()
+
+  for (const [key, value] of searchParams.entries()) {
+    if (!allowedKeys.has(key) || seen.has(key)) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: `Unsupported query parameter: ${key}`,
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    seen.add(key)
+    rawInput[key] = value
+  }
+
+  try {
+    const parsed = parseStoreUnifiedOrderQuery(rawInput)
+    const out = new URLSearchParams()
+    if (parsed.limit !== undefined) out.set('limit', String(parsed.limit))
+    if (parsed.offset !== undefined) out.set('offset', String(parsed.offset))
+    if (parsed.fulfillment_mode !== undefined) {
+      out.set('fulfillment_mode', parsed.fulfillment_mode)
+    }
+    if (parsed.q !== undefined) out.set('q', parsed.q)
+    const qs = out.toString()
+    return { ok: true, queryString: qs ? `?${qs}` : '' }
+  } catch (err) {
+    return {
+      ok: false,
+      response: previewJsonResponse(
+        {
+          code: 'INVALID_PREVIEW_REQUEST',
+          message:
+            err instanceof AccountInputError
+              ? err.message
+              : 'Invalid unified order query.',
+        },
+        { status: 400 }
+      ),
+    }
+  }
+}
+
 export function resolvePreviewResourceUpstreamPath(
   resource: readonly string[] | undefined | null,
   searchParams: URLSearchParams
@@ -809,6 +901,38 @@ export function resolvePreviewResourceUpstreamPath(
     return {
       ok: true,
       upstreamPath: `${PREVIEW_BACKEND_ROOT}/custom-orders/${encodeURIComponent(id)}`,
+    }
+  }
+
+  if (resource.length === 1 && resource[0] === 'unified-orders') {
+    const query = parsePreviewUnifiedOrdersQuery(searchParams)
+    if (!query.ok) return query
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/unified-orders${query.queryString}`,
+    }
+  }
+
+  if (resource.length === 2 && resource[0] === 'unified-orders') {
+    const id = resource[1] ?? ''
+    if (!storeUnifiedOrderId.test(id)) {
+      return { ok: false, response: previewForbiddenResponse() }
+    }
+    if (Array.from(searchParams.keys()).length > 0) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: 'Unexpected query parameters.',
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/unified-orders/${encodeURIComponent(id)}`,
     }
   }
 
@@ -1543,7 +1667,10 @@ export async function handlePreviewResourceRead(
         runtime.timeoutMs ??
         (resourceResult.resourceKind === 'chat-history'
           ? CHAT_HISTORY_TIMEOUT_MS
-          : params.resource?.[0] === 'studio-orders' ? STUDIO_PRODUCTS_TIMEOUT_MS : undefined),
+          : params.resource?.[0] === 'studio-orders' ||
+              params.resource?.[0] === 'unified-orders'
+            ? STUDIO_PRODUCTS_TIMEOUT_MS
+            : undefined),
       maxResponseBytes: runtime.maxResponseBytes,
       clientSignal: request.signal,
     }

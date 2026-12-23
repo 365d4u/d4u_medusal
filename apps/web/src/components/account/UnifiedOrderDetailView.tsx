@@ -1,0 +1,511 @@
+'use client'
+
+import Link from 'next/link'
+import { CheckCircle2, CreditCard, Package, Truck, Wallet } from 'lucide-react'
+import type { StoreUnifiedOrderDetail } from '@/lib/account-api'
+import {
+  formatBigIntMinorMoney,
+  formatUnifiedOrderStatusBadge,
+  projectUnifiedOrderDisplay,
+} from '@/lib/store-unified-orders-ui'
+import { Badge } from '@/components/ui/Badge'
+import { StudioMediaPreview } from './StudioOrderMedia'
+
+function FormattedOrderDate({ value }: { value: string }) {
+  const options: Intl.DateTimeFormatOptions =
+    value.length === 10
+      ? { dateStyle: 'medium', timeZone: 'UTC' }
+      : { dateStyle: 'medium', timeStyle: 'short' }
+  return (
+    <time dateTime={value} className="tabular-nums">
+      {new Date(value).toLocaleString('en-US', options)}
+    </time>
+  )
+}
+
+export interface UnifiedOrderDetailViewProps {
+  order: StoreUnifiedOrderDetail
+  readOnlyPreview?: boolean
+  compact?: boolean
+}
+
+export function UnifiedOrderDetailView({
+  order,
+  readOnlyPreview = false,
+  compact = false,
+}: UnifiedOrderDetailViewProps) {
+  const display = projectUnifiedOrderDisplay(order, { readOnlyPreview })
+  const statusBadge = formatUnifiedOrderStatusBadge(order.status)
+
+  return (
+    <div
+      data-testid={`unified-order-detail-${order.id}`}
+      data-fulfillment-mode={order.fulfillment_mode}
+      className={compact ? 'space-y-4' : 'space-y-5'}
+    >
+      {/* Order Overview Header + Bespoke 6-Step Milestones (Bespoke Only) */}
+      {!compact ? (
+        <div className="space-y-5 rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6">
+          <header className="flex items-start gap-4">
+            {order.preview_url ? (
+              <StudioMediaPreview
+                label={order.title || order.order_no}
+                item={{ type: 'image', url: order.preview_url }}
+              />
+            ) : null}
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#9A783A] tabular-nums">
+                  {order.order_no}
+                </span>
+                <Badge variant={order.fulfillment_mode === 'bespoke' ? 'dark' : 'neutral'}>
+                  {order.fulfillment_mode === 'bespoke' ? 'Custom' : 'Standard'}
+                </Badge>
+                <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
+              </div>
+              <h1 className="text-xl font-semibold leading-tight text-[#0B0B0B] sm:text-2xl break-words">
+                {order.title || (order.fulfillment_mode === 'bespoke' ? 'Custom Jewelry' : 'Jewelry Order')}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#6E6A63]">
+                <span>
+                  Placed <FormattedOrderDate value={order.created_at} />
+                </span>
+                {order.legacy_order_no && order.legacy_order_no !== order.order_no ? (
+                  <span className="tabular-nums">Ref {order.legacy_order_no}</span>
+                ) : null}
+              </div>
+            </div>
+          </header>
+
+          {display.showMilestones ? (
+            <section
+              data-testid="unified-bespoke-milestones"
+              className="border-t border-[#E5E2DC] pt-5"
+            >
+              <h2 className="mb-4 text-sm font-semibold text-[#0B0B0B]">
+                Order Progress
+              </h2>
+              <ol className="sm:flex">
+                {display.milestones.map((step, index) => {
+                  const isCurrent = step.state === 'current'
+                  const isCompleted = step.state === 'completed'
+                  return (
+                    <li
+                      key={step.stage}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      className="relative flex items-start gap-3 pb-4 last:pb-0 sm:flex-1 sm:flex-col sm:items-center sm:gap-2 sm:pb-0 sm:text-center"
+                    >
+                      {index < display.milestones.length - 1 ? (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-[9px] top-[10px] h-full w-0.5 sm:left-1/2 sm:top-[9px] sm:h-0.5 sm:w-full ${
+                            isCompleted ? 'bg-[#B79759]' : 'bg-[#E5E2DC]'
+                          }`}
+                        />
+                      ) : null}
+                      <span
+                        aria-hidden="true"
+                        className={`relative flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${
+                          isCurrent
+                            ? 'border-[#0B0B0B] bg-[#0B0B0B] ring-4 ring-[#F1E9DA]'
+                            : isCompleted
+                              ? 'border-[#B79759] bg-[#B79759]'
+                              : 'border-[#D8D4CC] bg-white'
+                        }`}
+                      >
+                        {isCurrent ? (
+                          <span className="size-2 rounded-full bg-[#E5C485]" />
+                        ) : null}
+                      </span>
+                      <div className="flex flex-1 flex-wrap items-center justify-between gap-x-3 sm:block">
+                        <p
+                          className={
+                            isCurrent
+                              ? 'text-xs font-semibold text-[#0B0B0B]'
+                              : 'text-xs text-[#595959]'
+                          }
+                        >
+                          {step.label}
+                        </p>
+                        {step.timestamp ? (
+                          <p className="text-[11px] text-[#737373] sm:mt-0.5">
+                            <FormattedOrderDate value={step.timestamp} />
+                          </p>
+                        ) : null}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ol>
+            </section>
+          ) : null}
+        </div>
+      ) : display.showMilestones ? (
+        <section
+          data-testid="unified-bespoke-milestones"
+          className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-3"
+        >
+          <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#737373]">
+            Order Progress
+          </h3>
+          <ol className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {display.milestones.map((step) => (
+              <li
+                key={step.stage}
+                aria-current={step.state === 'current' ? 'step' : undefined}
+                className={`rounded-lg border px-2.5 py-2 text-xs ${
+                  step.state === 'current'
+                    ? 'border-[#0B0B0B] bg-[#F7F6F3] font-semibold text-[#0B0B0B]'
+                    : step.state === 'completed'
+                      ? 'border-[#C9A96E] bg-[#FCFBF8] text-[#0B0B0B]'
+                      : 'border-[#E5E2DC] bg-white text-[#737373]'
+                }`}
+              >
+                <div className="truncate">{step.label}</div>
+                <div className="mt-0.5 text-[11px] font-normal text-[#737373]">
+                  {step.timestamp ? <FormattedOrderDate value={step.timestamp} /> : '—'}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+
+      {/* Bespoke Payment Progress & Reference Thresholds (NEVER shown for standard orders) */}
+      {display.showBespokeProgress ? (
+        <section
+          data-testid="unified-bespoke-payment-progress"
+          className="rounded-2xl border border-[#E5E2DC] bg-white p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#0B0B0B]">
+              Payment Progress
+            </h2>
+            <span
+              data-testid="unified-bespoke-paid-headline"
+              className={`text-sm font-semibold tabular-nums ${
+                display.paymentSummary.isSettled ? 'text-[#15803D]' : 'text-[#0B0B0B]'
+              }`}
+            >
+              {display.paidProgressHeadline}
+            </span>
+          </div>
+
+          <div
+            data-testid="unified-bespoke-progress-bar"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2DC]"
+          >
+            <div
+              className={`h-full rounded-full transition-all ${
+                display.paymentSummary.isSettled ? 'bg-[#15803D]' : 'bg-[#0B0B0B]'
+              }`}
+              style={{ width: `${display.barFillPercent}%` }}
+            />
+          </div>
+
+          {display.showThresholds ? (
+            <div
+              data-testid="unified-bespoke-thresholds"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+            >
+              {display.thresholds.map((item) => (
+                <div
+                  key={item.stageNo}
+                  data-testid={`unified-threshold-stage-${item.stageNo}`}
+                  className={`rounded-xl border px-3 py-2.5 ${
+                    item.isMet
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-[#E5E2DC] bg-[#F7F6F3]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="font-medium text-[#0B0B0B] truncate">
+                      {item.label}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-[#6E6A63] tabular-nums">
+                      {item.ratioLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-xs font-semibold text-[#0B0B0B] tabular-nums">
+                    {item.thresholdText}
+                  </div>
+                  <div className="mt-1 text-[11px] font-medium">
+                    {item.isMet ? (
+                      <span className="inline-flex items-center gap-1 text-[#15803D]">
+                        <CheckCircle2 size={12} aria-hidden />
+                        Met
+                      </span>
+                    ) : (
+                      <span className="text-[#92400E] tabular-nums">
+                        {item.shortfallText} due
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {display.paymentSummary.hasShippingBalanceOnly ? (
+            <p className="text-xs font-medium text-[#92400E] tabular-nums">
+              Product total paid. Shipping balance {display.paymentSummary.balanceText} due before delivery.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Bespoke 4-Stage Media Gallery (Direct URLs, Zero Proxy; NEVER shown for standard) */}
+      {display.showStageMedia ? (
+        <section
+          data-testid="unified-bespoke-stage-media"
+          className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6"
+        >
+          <h2 className="text-base font-semibold text-[#0B0B0B]">
+            Studio Photos &amp; Videos
+          </h2>
+          {display.stageMediaGroups.map((group) => (
+            <div key={group.stage} data-testid={`unified-media-group-${group.stage}`}>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#595959]">
+                {group.label}
+              </h3>
+              <div className="flex flex-wrap gap-3">
+                {group.media.map((item, idx) => (
+                  <StudioMediaPreview
+                    key={`${group.stage}-${item.url}-${idx}`}
+                    item={item}
+                    label={`${group.label} · ${idx + 1}`}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
+      {/* Order Items (when present) */}
+      {order.items.length > 0 ? (
+        <section
+          data-testid="unified-order-items"
+          className="rounded-2xl border border-[#E5E2DC] bg-white p-5 space-y-3"
+        >
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+            <Package size={16} aria-hidden />
+            Items
+          </h2>
+          <ul className="divide-y divide-[#EFECE6] text-sm">
+            {order.items.map((item, idx) => (
+              <li
+                key={`${item.sku ?? item.title}-${idx}`}
+                className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-[#0B0B0B] break-words">{item.title}</p>
+                  {item.sku ? (
+                    <p className="text-xs text-[#737373] tabular-nums">{item.sku}</p>
+                  ) : null}
+                </div>
+                <span className="shrink-0 text-xs font-medium text-[#595959] tabular-nums">
+                  Qty {item.quantity}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {/* Payments + Pending Payment Links & Shipping Grid */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <section
+          data-testid="unified-order-payments"
+          className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+              <Wallet size={16} aria-hidden />
+              Payments
+            </h2>
+            <Badge variant={display.paymentSummary.paymentStateVariant}>
+              {display.paymentSummary.paymentStateLabel}
+            </Badge>
+          </div>
+
+          <dl className="space-y-2.5 text-sm">
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[#595959]">Product Total</dt>
+              <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                {display.paymentSummary.productTotalText}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[#595959]">Shipping</dt>
+              <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                {display.paymentSummary.shippingFeeText}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2">
+              <dt className="text-[#595959]">Order Total</dt>
+              <dd className="font-semibold text-[#0B0B0B] tabular-nums">
+                {display.paymentSummary.grandTotalText}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[#595959]">Net Paid</dt>
+              <dd
+                data-testid="unified-detail-net-paid"
+                className="font-semibold text-[#15803D] tabular-nums"
+              >
+                {display.paymentSummary.netPaidText}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[#595959]">Remaining Balance</dt>
+              <dd
+                data-testid="unified-detail-balance"
+                className="font-semibold text-[#0B0B0B] tabular-nums"
+              >
+                {display.paymentSummary.balanceText}
+              </dd>
+            </div>
+          </dl>
+
+          {display.payments.length > 0 ? (
+            <div className="space-y-2 border-t border-[#EFECE6] pt-3">
+              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#737373]">
+                Payment Activity
+              </h3>
+              <ul className="space-y-1.5 text-xs">
+                {display.payments.map((entry, idx) => (
+                  <li
+                    key={`${entry.occurred_at}-${entry.amount_cents}-${idx}`}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <span className="text-[#595959]">
+                      <FormattedOrderDate value={entry.occurred_at} />
+                      <span className="ml-1.5 font-medium text-[#0B0B0B]">
+                        {entry.kind === 'refunded' ? 'Refund' : 'Payment'}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        entry.kind === 'refunded' ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                      }`}
+                    >
+                      {entry.kind === 'refunded' ? '-' : '+'}
+                      {formatBigIntMinorMoney(
+                        entry.amount_cents,
+                        order.currency_code,
+                        order.minor_digits
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {!readOnlyPreview && display.pendingPayments.length > 0 ? (
+            <div
+              data-testid="unified-pending-payments"
+              className="space-y-2.5 border-t border-[#EFECE6] pt-3"
+            >
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#9A783A]">
+                <CreditCard size={13} aria-hidden />
+                Available Payment
+              </h3>
+              {display.pendingPayments.map((pending) => {
+                const amountText = formatBigIntMinorMoney(
+                  pending.amount_cents,
+                  order.currency_code,
+                  order.minor_digits
+                )
+                const billTotalText = formatBigIntMinorMoney(
+                  pending.bill_total_cents,
+                  order.currency_code,
+                  order.minor_digits
+                )
+                const isCombinedBill = pending.bill_total_cents !== pending.amount_cents
+                return (
+                  <div
+                    key={pending.payment_path}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9A96E] bg-[#F7F6F3] px-3.5 py-2.5"
+                  >
+                    <div className="space-y-0.5 text-xs">
+                      <p className="font-semibold text-[#0B0B0B] tabular-nums">
+                        {amountText}
+                      </p>
+                      {isCombinedBill ? (
+                        <p className="text-[11px] text-[#595959] tabular-nums">
+                          Combined bill total {billTotalText}
+                        </p>
+                      ) : null}
+                    </div>
+                    <Link
+                      href={pending.payment_path}
+                      data-testid="unified-pending-pay-link"
+                      className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-xs font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                    >
+                      Pay Now →
+                    </Link>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+        </section>
+
+        <section
+          data-testid="unified-order-shipping"
+          className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
+        >
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+            <Truck size={16} aria-hidden />
+            Shipping &amp; Tracking
+          </h2>
+          {order.shipping_carrier ||
+          order.tracking_number ||
+          order.shipping_at ||
+          order.delivered_at ? (
+            <dl className="space-y-2.5 text-sm">
+              {order.shipping_carrier ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Carrier</dt>
+                  <dd className="font-medium text-[#0B0B0B]">
+                    {order.shipping_carrier}
+                  </dd>
+                </div>
+              ) : null}
+              {order.tracking_number ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Tracking Number</dt>
+                  <dd className="select-all font-mono text-xs font-semibold text-[#0B0B0B]">
+                    {order.tracking_number}
+                  </dd>
+                </div>
+              ) : null}
+              {order.shipping_at ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Shipped</dt>
+                  <dd className="text-[#0B0B0B]">
+                    <FormattedOrderDate value={order.shipping_at} />
+                  </dd>
+                </div>
+              ) : null}
+              {order.delivered_at ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Delivered</dt>
+                  <dd className="text-[#15803D] font-medium">
+                    <FormattedOrderDate value={order.delivered_at} />
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          ) : (
+            <p className="text-xs text-[#6E6A63]">
+              Tracking details will appear here once shipped.
+            </p>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}

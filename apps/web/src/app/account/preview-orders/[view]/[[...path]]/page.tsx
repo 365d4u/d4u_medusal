@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { studioOrderNumber } from '@d4u/contracts/studio-order'
+import { storeUnifiedOrderId } from '@d4u/contracts/store-unified-orders'
 import {
   PreviewOrdersViewClient,
   type PreviewOrderRouteView,
@@ -40,6 +41,13 @@ function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView
   }
   if (segments.length === 1 && segments[0] === 'chat-history') {
     return { kind: 'chat-history' }
+  }
+  if (
+    segments.length === 2 &&
+    segments[0] === 'unified-orders' &&
+    storeUnifiedOrderId.test(segments[1] ?? '')
+  ) {
+    return { kind: 'unified-detail', orderId: segments[1]! }
   }
   if (segments.length === 2 && segments[0] === 'studio') {
     const orderNo = decodeStudioOrderNoSegment(segments[1] ?? '')

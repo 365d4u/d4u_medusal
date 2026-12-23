@@ -34,6 +34,7 @@ import {
   type PreviewOrderRouteTarget,
 } from './OrderReadContext'
 import { StudioOrderDetailClient } from './StudioOrderDetailClient'
+import { UnifiedOrderDetailClient } from './UnifiedOrderDetailClient'
 import { MyOrders } from '@/components/AccountOrdersClient'
 import { OrderDetailContent } from '@/components/OrderDetailClient'
 import { PageContainer } from '@/components/layout/PageContainer'
@@ -41,6 +42,7 @@ import { PageContainer } from '@/components/layout/PageContainer'
 export type PreviewOrderRouteView =
   | { kind: 'default' }
   | { kind: 'products' }
+  | { kind: 'unified-detail'; orderId: string }
   | { kind: 'studio-detail'; orderNo: string }
   | { kind: 'orders' }
   | { kind: 'custom-list' }
@@ -88,6 +90,13 @@ function describeSyncedRoute(
       routeKind: 'products',
       storefrontPath: '/account/products',
       pageLabel: 'Products',
+    }
+  }
+  if (view.kind === 'unified-detail') {
+    return {
+      routeKind: 'orders',
+      storefrontPath: `/account/orders/${encodeURIComponent(view.orderId)}`,
+      pageLabel: 'Order Detail',
     }
   }
   if (view.kind === 'studio-detail') {
@@ -168,6 +177,9 @@ export function PreviewOrdersViewClient({
     (target: PreviewOrderRouteTarget): string => {
       if (target.kind === 'products') {
         return `${basePath}/products`
+      }
+      if (target.kind === 'unified-detail') {
+        return `${basePath}/unified-orders/${encodeURIComponent(target.orderId)}`
       }
       if (target.kind === 'studio-detail') {
         return `${basePath}/studio/${encodeURIComponent(target.orderNo)}`
@@ -587,6 +599,12 @@ export function PreviewOrdersViewClient({
                   </Link>
                 </div>
               )
+            ) : effectiveView.kind === 'unified-detail' ? (
+              <UnifiedOrderDetailClient
+                key={effectiveView.orderId}
+                orderId={effectiveView.orderId}
+                ctx={previewShellContext}
+              />
             ) : effectiveView.kind === 'orders' ? (
               <UnifiedOrdersContent ctx={previewShellContext} />
             ) : !canViewCustom && effectiveView.kind === 'custom-detail' ? (

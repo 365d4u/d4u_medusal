@@ -1,6 +1,10 @@
 import type { StorefrontPreviewSession } from '../../../../packages/contracts/src/customer-tools.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
+  parseStoreUnifiedOrderQuery,
+  storeUnifiedOrderId,
+} from '../../../../packages/contracts/src/store-unified-orders.ts'
+import {
   buildPreviewChatMediaUrl,
   PREVIEW_CHAT_TOKEN_PATTERN,
   PREVIEW_ORDERS_ROOT,
@@ -147,6 +151,47 @@ export function rewriteToPreviewApiPath(
       return null
     }
     return `${base}/custom-orders/${encodeURIComponent(rawId)}`
+  }
+
+  if (pathname === '/account/api/unified-orders') {
+    const allowedKeys = new Set(['limit', 'offset', 'fulfillment_mode', 'q'])
+    const rawInput: Record<string, string> = {}
+    const seen = new Set<string>()
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (!allowedKeys.has(key) || seen.has(key)) return null
+      seen.add(key)
+      rawInput[key] = value
+    }
+    try {
+      const validated = parseStoreUnifiedOrderQuery(rawInput)
+      const out = new URLSearchParams()
+      if (validated.limit !== undefined) out.set('limit', String(validated.limit))
+      if (validated.offset !== undefined) out.set('offset', String(validated.offset))
+      if (validated.fulfillment_mode !== undefined) {
+        out.set('fulfillment_mode', validated.fulfillment_mode)
+      }
+      if (validated.q !== undefined) out.set('q', validated.q)
+      const qs = out.toString()
+      return `${base}/unified-orders${qs ? `?${qs}` : ''}`
+    } catch {
+      return null
+    }
+  }
+
+  const unifiedDetailMatch = /^\/account\/api\/unified-orders\/([^/]+)$/.exec(
+    pathname
+  )
+  if (unifiedDetailMatch) {
+    let rawId: string
+    try {
+      rawId = decodeURIComponent(unifiedDetailMatch[1] ?? '')
+    } catch {
+      return null
+    }
+    if (!storeUnifiedOrderId.test(rawId) || parsed.search !== '') {
+      return null
+    }
+    return `${base}/unified-orders/${encodeURIComponent(rawId)}`
   }
 
   if (pathname === '/account/api/studio-orders') {

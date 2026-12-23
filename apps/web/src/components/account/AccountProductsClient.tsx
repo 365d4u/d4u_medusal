@@ -1,10 +1,24 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { ArrowRight, ChevronRight, Package, ReceiptText, RefreshCw } from 'lucide-react'
 import { formatMinorMoney } from '@/lib/order-center-api'
-import { fetchStudioOrdersPage, type NativeProductOrder, type StudioOrder } from '@/lib/account-api'
+import {
+  describeAccountError,
+  fetchStudioOrdersPage,
+  fetchUnifiedOrdersPage,
+  isOrderMasterDisabledError,
+  type NativeProductOrder,
+  type StoreUnifiedOrderSummary,
+  type StudioOrder,
+} from '@/lib/account-api'
+import {
+  formatPaidRatioLabel,
+  formatUnifiedOrderStatusBadge,
+  summarizeUnifiedOrderPayments,
+  UNIFIED_STAGE_LABELS,
+} from '@/lib/store-unified-orders-ui'
 import { toSafePreviewMediaUrl } from '@/lib/preview-orders-path'
 import { StoreApiError } from '@/lib/store-api'
 import { Alert } from '@/components/ui/Alert'
@@ -147,11 +161,152 @@ function StudioOrderList({
   )
 }
 
+function UnifiedProductList({
+  orders,
+  buildUnifiedDetailHref,
+  isPreview,
+}: {
+  orders: StoreUnifiedOrderSummary[]
+  buildUnifiedDetailHref: (orderId: string) => string
+  isPreview: boolean
+}) {
+  const [visible, setVisible] = useState(PAGE_SIZE)
+  return (
+    <section aria-label="Products" data-testid="unified-products-list" className="space-y-4">
+      <div
+        className={
+          isPreview
+            ? 'grid grid-cols-1 md:grid-cols-2 gap-5'
+            : 'grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5'
+        }
+      >
+        {orders.slice(0, visible).map((order) => {
+          const payment = summarizeUnifiedOrderPayments(order)
+          const statusBadge = formatUnifiedOrderStatusBadge(order.status)
+          const isBespoke = order.fulfillment_mode === 'bespoke'
+          const stageLabel =
+            isBespoke && order.current_stage
+              ? UNIFIED_STAGE_LABELS[order.current_stage]
+              : null
+          const progressWidth =
+            isBespoke && order.paid_ratio_bps !== null
+              ? Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
+              : 0
+
+          return (
+            <Link
+              key={order.id}
+              href={buildUnifiedDetailHref(order.id)}
+              prefetch={false}
+              data-testid={`unified-product-card-${order.id}`}
+              data-fulfillment-mode={order.fulfillment_mode}
+              className={
+                isPreview
+                  ? 'group flex min-w-0 flex-col gap-4 rounded-xl border border-[#E5E5E5] bg-white p-5 transition-colors hover:border-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2'
+                  : 'group flex min-w-0 flex-col gap-4 max-md:rounded-2xl md:rounded-xl max-md:border-[#E5E2DC] md:border-[#E5E5E5] border bg-white max-md:p-4 md:p-5 max-md:no-underline max-md:text-[#0B0B0B] transition-colors max-md:hover:border-[#0B0B0B] md:hover:border-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2'
+              }
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold tracking-wider text-[#595959] break-all tabular-nums">
+                    {order.order_no}
+                  </span>
+                  <Badge variant={isBespoke ? 'dark' : 'neutral'}>
+                    {isBespoke ? 'Custom' : 'Standard'}
+                  </Badge>
+                </div>
+                <Badge variant={statusBadge.variant}>
+                  {stageLabel ?? statusBadge.label}
+                </Badge>
+              </div>
+
+              <div className="flex items-center gap-4">
+                {order.preview_url ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    decoding="async"
+                    src={order.preview_url}
+                    alt=""
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className={
+                      isPreview
+                        ? 'h-20 w-20 shrink-0 rounded-lg object-cover'
+                        : 'h-20 w-20 shrink-0 max-md:rounded-xl md:rounded-lg max-md:border max-md:border-[#EFECE6] max-md:bg-[#F7F6F3] object-cover'
+                    }
+                  />
+                ) : null}
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <h2 className="text-base font-semibold break-words text-[#0B0B0B]">
+                    {order.title || (isBespoke ? 'Custom Jewelry' : 'Jewelry Order')}
+                  </h2>
+                  <p className="text-sm text-[#595959] tabular-nums">
+                    Paid <strong className="text-[#0B0B0B]">{payment.netPaidText}</strong>
+                    {!payment.isUnpriced ? <> of {payment.grandTotalText}</> : null}
+                  </p>
+                  {isBespoke ? (
+                    <div className="space-y-1 pt-0.5" data-testid={`unified-product-bespoke-progress-${order.id}`}>
+                      <div className="flex items-center justify-between text-[11px] text-[#6E6A63] tabular-nums">
+                        <span>Payment Progress</span>
+                        <span className="font-semibold text-[#0B0B0B]">
+                          {payment.isSettled
+                            ? 'Paid in Full'
+                            : formatPaidRatioLabel(order.paid_ratio_bps)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E2DC]">
+                        <div
+                          className={`h-full rounded-full ${
+                            payment.isSettled ? 'bg-[#15803D]' : 'bg-[#0B0B0B]'
+                          }`}
+                          style={{ width: `${payment.isSettled ? 100 : progressWidth}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#6E6A63]">
+                      {payment.paymentStateLabel}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <span
+                className={
+                  isPreview
+                    ? 'mt-auto flex items-center justify-end gap-2 text-sm font-medium group-hover:underline'
+                    : 'mt-auto flex items-center justify-end gap-2 max-md:border-t max-md:border-[#F3F1EC] max-md:pt-3 text-sm max-md:font-semibold md:font-medium group-hover:underline'
+                }
+              >
+                View details <ArrowRight aria-hidden size={15} />
+              </span>
+            </Link>
+          )
+        })}
+      </div>
+      {visible < orders.length ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => setVisible((n) => n + PAGE_SIZE)}
+        >
+          Show more products
+        </Button>
+      ) : null}
+    </section>
+  )
+}
+
 export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
   const readCtx = useOrderReadContext()
   const isPreview = readCtx.readOnlyPreview
   const previewFetchImpl = readCtx.fetchImpl
+  const [sourceMode, setSourceMode] = useState<'unified' | 'legacy'>('unified')
+  const [unifiedOrders, setUnifiedOrders] = useState<StoreUnifiedOrderSummary[]>([])
+  const [modeFilter, setModeFilter] = useState<'all' | 'bespoke' | 'standard'>('all')
+  const [searchInput, setSearchInput] = useState('')
+  const [submittedQ, setSubmittedQ] = useState('')
   const [nativeOrders, setNativeOrders] = useState<NativeProductOrder[]>([])
   const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
   const [emptyReason, setEmptyReason] = useState<'missing_customer_email' | null>(null)
@@ -165,16 +320,16 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
     setStudioLoading(true)
     setStudioError(null)
     setEmptyReason(null)
-    setStudioOrders([])
-    setNativeOrders([])
     if (isPreview && !previewFetchImpl) {
       setStudioLoading(false)
       setStudioError('Preview is unavailable.')
       return
     }
-    fetchStudioOrdersPage(signal, previewFetchImpl)
-      .then((page) => {
+
+    const loadLegacyStudio = () =>
+      fetchStudioOrdersPage(signal, previewFetchImpl).then((page) => {
         if (signal.aborted) return
+        setSourceMode('legacy')
         const sanitizedRows = isPreview
           ? page.orders.map((order) => ({
               ...order,
@@ -182,15 +337,53 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
             }))
           : page.orders
         setStudioOrders(sanitizedRows)
-        setNativeOrders((page.native_orders ?? []).filter(
-          order => !isPreview || readCtx.authorizedOrderKinds?.includes(order.order_kind)
-        ))
+        setNativeOrders(
+          (page.native_orders ?? []).filter(
+            (order) =>
+              !isPreview || readCtx.authorizedOrderKinds?.includes(order.order_kind)
+          )
+        )
         setEmptyReason(
           page.empty_reason === 'missing_customer_email'
             ? 'missing_customer_email'
             : null
         )
       })
+
+    const run = async () => {
+      if (sourceMode === 'legacy') {
+        await loadLegacyStudio()
+        return
+      }
+      try {
+        const page = await fetchUnifiedOrdersPage(
+          {
+            limit: 50,
+            offset: 0,
+            ...(modeFilter !== 'all' ? { fulfillment_mode: modeFilter } : {}),
+            ...(submittedQ ? { q: submittedQ } : {}),
+          },
+          { signal, fetchImpl: previewFetchImpl }
+        )
+        if (signal.aborted) return
+        const sanitized = isPreview
+          ? page.orders.map((order) => ({
+              ...order,
+              preview_url: toSafePreviewMediaUrl(order.preview_url),
+            }))
+          : page.orders
+        setUnifiedOrders(sanitized)
+      } catch (err) {
+        if (signal.aborted) return
+        if (isOrderMasterDisabledError(err)) {
+          await loadLegacyStudio()
+          return
+        }
+        throw err
+      }
+    }
+
+    run()
       .catch((err) => {
         if (signal.aborted) return
         if (
@@ -199,6 +392,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         ) {
           if (isPreview) {
             setStudioOrders([])
+            setUnifiedOrders([])
             readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
             return
           }
@@ -215,7 +409,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         } else if (err instanceof StoreApiError && err.status === 409) {
           setStudioError(
             isPreview
-              ? 'Multiple Flow customer profiles matched this email address. Please confirm ownership in Flow before sharing.'
+              ? 'Multiple customer profiles matched this email address.'
               : 'Please contact us to confirm which products belong to your account.'
           )
         } else if (
@@ -226,7 +420,9 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           setStudioError('Customer record is no longer available.')
         } else {
           setStudioError(
-            'We couldn’t load your products. Select Refresh to try again.'
+            sourceMode === 'unified'
+              ? describeAccountError(err)
+              : 'We couldn’t load your products. Select Refresh to try again.'
           )
         }
       })
@@ -234,18 +430,102 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         if (!signal.aborted) setStudioLoading(false)
       })
     return () => controller.abort()
-  }, [customer.id, isPreview, previewFetchImpl, readCtx, redirectToLogin, studioRefresh])
+  }, [
+    customer.id,
+    isPreview,
+    modeFilter,
+    previewFetchImpl,
+    readCtx,
+    redirectToLogin,
+    sourceMode,
+    studioRefresh,
+    submittedQ,
+  ])
 
   const buildDetailHref = (orderNo: string) =>
     readCtx.buildOrderHref
       ? readCtx.buildOrderHref({ kind: 'studio-detail', orderNo })
       : '/account/custom-orders/studio/' + encodeURIComponent(orderNo)
 
+  const buildUnifiedDetailHref = (orderId: string) =>
+    readCtx.buildOrderHref
+      ? readCtx.buildOrderHref({ kind: 'unified-detail', orderId })
+      : '/account/orders/' + encodeURIComponent(orderId)
+
   const allOrdersHref = readCtx.buildOrderHref
     ? readCtx.buildOrderHref({ kind: 'all' })
     : '/account/orders'
 
-  // Strict preview isolation: keep 100% baseline layout inside Admin read-only preview iframe.
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    setSubmittedQ(searchInput.trim())
+  }
+
+  const visibleModeTabs =
+    isPreview && readCtx.authorizedOrderKinds && readCtx.authorizedOrderKinds.length > 0
+      ? ([
+          { key: 'all', label: 'All' },
+          ...(readCtx.authorizedOrderKinds.includes('custom')
+            ? [{ key: 'bespoke' as const, label: 'Custom' }]
+            : []),
+          ...(readCtx.authorizedOrderKinds.includes('standard')
+            ? [{ key: 'standard' as const, label: 'Standard' }]
+            : []),
+        ] as const)
+      : ([
+          { key: 'all', label: 'All' },
+          { key: 'bespoke', label: 'Custom' },
+          { key: 'standard', label: 'Standard' },
+        ] as const)
+
+  const unifiedFilterBar =
+    sourceMode === 'unified' ? (
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter products">
+          {visibleModeTabs.map((tab) => {
+            const active = modeFilter === tab.key
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`products-mode-tab-${tab.key}`}
+                onClick={() => setModeFilter(tab.key)}
+                className={`rounded-full px-3.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0B0B0B] text-white border border-[#0B0B0B]'
+                    : 'border border-[#E5E2DC] bg-white text-[#595959] hover:border-[#0B0B0B] hover:text-[#0B0B0B]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </div>
+        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Order # or title"
+            maxLength={100}
+            aria-label="Search products"
+            data-testid="products-search-input"
+            className="w-full sm:w-56 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-1.5 text-xs text-[#0B0B0B] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:bg-white focus:outline-none"
+          />
+          <Button type="submit" variant="secondary" size="sm">
+            Search
+          </Button>
+        </form>
+      </div>
+    ) : null
+
+  const hasUnifiedRows = sourceMode === 'unified' && unifiedOrders.length > 0
+  const hasLegacyRows =
+    sourceMode === 'legacy' && (studioOrders.length > 0 || nativeOrders.length > 0)
+
+  // Strict preview isolation: keep clean baseline layout inside Admin read-only preview iframe.
   if (isPreview) {
     return (
       <div className="space-y-5">
@@ -262,11 +542,18 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
             Refresh
           </Button>
         </div>
+        {unifiedFilterBar}
         {studioError ? (
           <Alert variant="warning">{studioError}</Alert>
         ) : studioLoading ? (
           <p role="status">Loading products…</p>
-        ) : studioOrders.length || nativeOrders.length ? (
+        ) : hasUnifiedRows ? (
+          <UnifiedProductList
+            orders={unifiedOrders}
+            buildUnifiedDetailHref={buildUnifiedDetailHref}
+            isPreview
+          />
+        ) : hasLegacyRows ? (
           <StudioOrderList
             orders={studioOrders}
             nativeOrders={nativeOrders}
@@ -281,10 +568,6 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           >
             <p className="text-sm font-semibold text-[#0B0B0B]">
               No customer email on file
-            </p>
-            <p className="mx-auto max-w-md text-xs leading-relaxed text-[#595959]">
-              Flow Products are matched by customer email. This customer does not
-              have a valid email address, so no Flow studio works were queried.
             </p>
             <div className="pt-1">
               <Link
@@ -324,7 +607,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
             data-testid="mobile-products-subtitle"
             className="m-0 mt-0.5 truncate text-[11.5px] leading-tight text-[#6E6A63] md:hidden"
           >
-            Your custom pieces &amp; studio orders
+            Your custom pieces &amp; jewelry orders
           </p>
         </div>
 
@@ -356,12 +639,19 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
       </div>
 
       {/* Content body with generous mobile bottom clearance above floating 5-tab bar */}
-      <div className="max-md:px-4 max-md:pt-4 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))] max-md:space-y-4">
+      <div className="max-md:px-4 max-md:pt-4 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))] space-y-4">
+        {unifiedFilterBar}
         {studioError ? (
           <Alert variant="warning">{studioError}</Alert>
         ) : studioLoading ? (
           <p role="status">Loading products…</p>
-        ) : studioOrders.length || nativeOrders.length ? (
+        ) : hasUnifiedRows ? (
+          <UnifiedProductList
+            orders={unifiedOrders}
+            buildUnifiedDetailHref={buildUnifiedDetailHref}
+            isPreview={false}
+          />
+        ) : hasLegacyRows ? (
           <StudioOrderList
             orders={studioOrders}
             nativeOrders={nativeOrders}
