@@ -49,6 +49,8 @@ export function crmIntegrationAccess(req, res, next) {
 const humanAuth = authenticate('user', ['bearer', 'session', 'api-key'])
 export async function adminIntegrationAccess(req, res, next) {
   const path = req.originalUrl.split('?')[0]
+  if (/^\/admin\/customer-profiles(?:\/|$)/i.test(path) && !staffIam(req))
+    return res.status(401).json({ code: 'IAM_LOGIN_REQUIRED' })
   if (path === '/admin/customer-tools/preview-codes' && !staffIam(req))
     return res.status(403).json({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
   if (crmPrincipal(req)) return next()

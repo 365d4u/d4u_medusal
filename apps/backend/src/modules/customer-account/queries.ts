@@ -1,3 +1,4 @@
+import { resolveRootCustomer } from './customer-root'
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { accountOrderQuery } from '../../adapters/order-center-query'
 import type { AccountCustomerProfile, AccountStandardOrderSummary } from '../../shared/contracts'
@@ -17,7 +18,8 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
   const balances = groups.filter(row => Number(row.amount_cents)>0).map(row => ({
     currency_code: row.currency_code, amount_cents: Number(row.amount_cents),
   }))
-  return { id,email,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
+  const root = email ? await resolveRootCustomer(db,{email,medusa_customer_id:id}) : null
+  return { id,email,customer_no:root?.root_customer_no ?? null,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
     has_password: await native.hasPassword(id,email), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
     custom_orders_summary: { active_count: groups.reduce((n,row)=>n+Number(row.active_count),0),
       pending_review_count: groups.reduce((n,row)=>n+Number(row.pending),0),
