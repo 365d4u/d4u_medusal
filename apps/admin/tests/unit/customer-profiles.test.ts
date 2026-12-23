@@ -20,7 +20,10 @@ import {
   formatCustomerProfileError,
   getCustomerProfileErrorMessage,
   isCustomerProfileVersionConflict,
+  resolveCustomerProfilePreviewCustomerId,
   resolveStableMergeRequestId,
+  resolveStorefrontPreviewAccess,
+  toStorefrontPreviewCustomerItem,
   translateCustomerIdentityStatus,
   translateCustomerProfileSource,
   translateCustomerProfileStatus,
@@ -431,4 +434,88 @@ test('Customer master UI files enforce zero backdrop-blur, zero low-level jargon
   )
   assert.equal(existingCustomersPage.includes('StorefrontOrdersDialog'), true)
   assert.equal(existingCustomersPage.includes('前台客户视角'), true)
+
+  // Ensure /customer-profiles list and detail sheet both expose 订单数 and 前台客户视角 without 前台订单视角
+  const profilesPage = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/customer-profiles/page.tsx'),
+    'utf8'
+  )
+  const profileSheet = readFileSync(
+    path.join(ADMIN_SRC, 'components/customers/customer-profile-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.equal(profilesPage.includes("t('订单数', 'Orders')"), true)
+  assert.equal(profilesPage.includes('StorefrontOrdersDialog'), true)
+  assert.equal(profilesPage.includes('前台客户视角'), true)
+  assert.equal(profilesPage.includes('前台订单视角'), false)
+  assert.equal(profileSheet.includes('StorefrontOrdersDialog'), true)
+  assert.equal(profileSheet.includes('profile-detail-storefront-preview-btn'), true)
+  assert.equal(profileSheet.includes('前台客户视角'), true)
+  assert.equal(profileSheet.includes('前台订单视角'), false)
+})
+
+test('customer profiles Storefront Customer View access and linked-account resolution preserve strict IAM gating', () => {
+  // Permission matrix matches backend previewPermissions(): customers + at least one order kind
+  const superPerms = resolveStorefrontPreviewAccess(
+    resolveNavPermissions(makeGrant({ super_admin: true }))
+  )
+  assert.equal(superPerms.canPreview, true)
+  assert.deepEqual(superPerms.authorizedOrderKinds, ['standard', 'custom', 'invoice'])
+  assert.equal(superPerms.allowedStudioOrders, true)
+  assert.equal(superPerms.allowedChatHistory, true)
+
+  const custAndCustom = resolveStorefrontPreviewAccess(
+    resolveNavPermissions(makeGrant({ pages: ['customers', 'custom-orders'] }))
+  )
+  assert.equal(custAndCustom.canPreview, true)
+  assert.deepEqual(custAndCustom.authorizedOrderKinds, ['custom'])
+  assert.equal(custAndCustom.allowedStudioOrders, true)
+
+  const customersOnly = resolveStorefrontPreviewAccess(
+    resolveNavPermissions(makeGrant({ pages: ['customers'] }))
+  )
+  assert.equal(customersOnly.canPreview, false)
+  assert.deepEqual(customersOnly.authorizedOrderKinds, [])
+
+  const ordersOnly = resolveStorefrontPreviewAccess(
+    resolveNavPermissions(makeGrant({ pages: ['orders', 'custom-orders'] }))
+  )
+  assert.equal(ordersOnly.canPreview, false)
+
+  // Linked storefront account resolution: active only, supports primary or fallback identity, blocks merged/hold/unlinked
+  const linkedActive = makeProfileDetail({
+    status: 'active',
+    primary_medusa_customer_id: 'cus_01',
+    order_count: 5,
+  })
+  assert.equal(resolveCustomerProfilePreviewCustomerId(linkedActive), 'cus_01')
+  const previewItem = toStorefrontPreviewCustomerItem(linkedActive)
+  assert.ok(previewItem)
+  assert.equal(previewItem.id, 'cus_01')
+  assert.equal(previewItem.order_count, 5)
+
+  const fallbackIdentity = makeProfileDetail({
+    status: 'active',
+    primary_medusa_customer_id: null,
+    identities: [
+      makeIdentity({ is_primary: true, medusa_customer_id: null, status: 'active' }),
+      makeIdentity({ id: 'CID_22222222222222222222222222222222', is_primary: false, medusa_customer_id: 'cus_alt', status: 'active' }),
+    ],
+  })
+  assert.equal(resolveCustomerProfilePreviewCustomerId(fallbackIdentity), 'cus_alt')
+
+  const unlinkedActive = makeProfileDetail({
+    status: 'active',
+    primary_medusa_customer_id: null,
+    identities: [makeIdentity({ medusa_customer_id: null })],
+  })
+  assert.equal(resolveCustomerProfilePreviewCustomerId(unlinkedActive), null)
+  assert.equal(toStorefrontPreviewCustomerItem(unlinkedActive), null)
+
+  const mergedProfile = makeProfileDetail({
+    status: 'merged',
+    primary_medusa_customer_id: 'cus_01',
+    merged_into_customer_no: 'CUS9999',
+  })
+  assert.equal(resolveCustomerProfilePreviewCustomerId(mergedProfile), null)
 })

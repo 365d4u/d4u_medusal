@@ -3,7 +3,7 @@ import type { Connection } from '../customization/store'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
 import { resolveRootCustomer } from './customer-root'
-import { studioStages, unifiedOrderStatuses, type AdminUnifiedOrderCreateRequest,
+import { evaluateUnifiedOrderStagePaymentGate, studioStages, unifiedOrderStatuses, type AdminUnifiedOrderCreateRequest,
   type AdminUnifiedOrderMilestonesRequest, type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery, type AdminUnifiedOrderListResponse, type UnifiedOrder,
   type UnifiedOrderSummary } from '../../shared/contracts'
@@ -168,9 +168,35 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
     const shipping = input.shipping_at || input.delivered_at || input.tracking_number || input.tracking_url ||
       input.current_stage==='shipping' || input.current_stage==='delivered' ||
       ['shipping','shipped','delivered','completed'].includes(input.status??'')
-    if (shipping && (order.grand_total_cents===null || BigInt(order.total_paid_cents)<BigInt(order.grand_total_cents)))
-      throw new AccountError(409,'FULL_PAYMENT_REQUIRED')
-    if (shipping) await assertPaymentCurrent(db,order.id,order.total_paid_cents)
+    if (shipping) {
+      const targetStage = input.current_stage==='delivered' || input.status==='delivered' || input.status==='completed'
+        ? 'delivered' : 'shipping'
+      const deliveryGate = evaluateUnifiedOrderStagePaymentGate(order, targetStage)
+      if (deliveryGate.is_hard_blocked)
+        throw new AccountError(409,'FULL_PAYMENT_REQUIRED',undefined,{
+          target_stage: deliveryGate.target_stage,
+          grand_total_cents: deliveryGate.grand_total_cents,
+          total_paid_cents: deliveryGate.paid_cents,
+          shortfall_cents: deliveryGate.shortfall_cents,
+        })
+      await assertPaymentCurrent(db,order.id,order.total_paid_cents)
+    } else if (
+      order.fulfillment_mode==='bespoke' &&
+      input.current_stage!==undefined &&
+      input.current_stage!==order.current_stage
+    ) {
+      const stageGate = evaluateUnifiedOrderStagePaymentGate(order, input.current_stage)
+      if (!stageGate.is_met && input.confirm_under_threshold!==true)
+        throw new AccountError(409,'STAGE_THRESHOLD_CONFIRMATION_REQUIRED',undefined,{
+          target_stage: stageGate.target_stage,
+          threshold_cents: stageGate.threshold_cents,
+          threshold_ratio_bps: stageGate.threshold_ratio_bps,
+          total_paid_cents: stageGate.paid_cents,
+          paid_ratio_bps: stageGate.paid_ratio_bps,
+          shortfall_cents: stageGate.shortfall_cents,
+          is_unpriced: stageGate.is_unpriced,
+        })
+    }
     const set = keys.map((key,i)=>key+'=$'+(i+2))
     const {rows:[updated]} = await db.query<UnifiedOrder>('UPDATE public.d4u_order SET '+set.join(',')+
       ',version=version+1,updated_at=now() WHERE id=$1 RETURNING '+detail,[order.id,...keys.map(k=>input[k])])

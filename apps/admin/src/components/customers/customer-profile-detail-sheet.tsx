@@ -11,6 +11,7 @@ import {
   History,
   Loader2,
   Mail,
+  MonitorSmartphone,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -21,6 +22,9 @@ import {
   customerProfilesApi,
   formatCustomerProfileError,
   isCustomerProfileVersionConflict,
+  resolveCustomerProfilePreviewCustomerId,
+  resolveStorefrontPreviewAccess,
+  toStorefrontPreviewCustomerItem,
   translateCustomerIdentityStatus,
   translateCustomerProfileSource,
   translateCustomerProfileStatus,
@@ -30,6 +34,7 @@ import {
 } from '@/lib/customer-profiles-api'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -58,6 +63,7 @@ import {
   CustomerProfileMergeDialog,
   type MergeDirection,
 } from './customer-profile-merge-dialog'
+import { StorefrontOrdersDialog } from './storefront-orders-dialog'
 
 interface CustomerProfileDetailSheetProps {
   customerNo: string | null
@@ -101,10 +107,33 @@ export function CustomerProfileDetailSheet({
   onProfileChanged,
 }: CustomerProfileDetailSheetProps) {
   const { locale, t } = useAdminI18n()
+  const { permissions } = useStaffSession()
 
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [profile, setProfile] = React.useState<AdminCustomerProfileDetail | null>(null)
+  const [previewOpen, setPreviewOpen] = React.useState(false)
+
+  const previewAccess = React.useMemo(
+    () => resolveStorefrontPreviewAccess(permissions),
+    [permissions]
+  )
+  const previewCustomerId = React.useMemo(
+    () => resolveCustomerProfilePreviewCustomerId(profile),
+    [profile]
+  )
+  const previewCustomerItem = React.useMemo(
+    () => toStorefrontPreviewCustomerItem(profile),
+    [profile]
+  )
+  const canOpenStorefrontPreview = previewAccess.canPreview && Boolean(previewCustomerId)
+  const previewDisabledReason = !previewAccess.canPreview
+    ? t('当前账号无订单权限，不可使用前台客户视角', 'Order permission required')
+    : profile?.status === 'merged'
+      ? t('已合并客户请前往主档案查看', 'Merged profile — open root customer')
+      : profile && profile.status !== 'active'
+        ? t('仅活跃客户支持前台客户视角', 'Active profile required')
+        : t('该客户尚未关联前台账号', 'No storefront account linked')
 
   // Add identity state
   const [newEmail, setNewEmail] = React.useState('')
@@ -270,17 +299,37 @@ export function CustomerProfileDetailSheet({
                   ) : null}
                 </SheetTitle>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={loading}
-                onClick={() => void loadDetail()}
-                data-testid="profile-detail-refresh-btn"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                {t('刷新', 'Refresh')}
-              </Button>
+              <div className="flex items-center gap-2">
+                {profile ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!canOpenStorefrontPreview}
+                    title={
+                      canOpenStorefrontPreview
+                        ? t('以客户视角查看前台', 'View storefront as customer')
+                        : previewDisabledReason
+                    }
+                    onClick={() => setPreviewOpen(true)}
+                    data-testid="profile-detail-storefront-preview-btn"
+                  >
+                    <MonitorSmartphone className="h-3.5 w-3.5" />
+                    {t('前台客户视角', 'Storefront View')}
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loading}
+                  onClick={() => void loadDetail()}
+                  data-testid="profile-detail-refresh-btn"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  {t('刷新', 'Refresh')}
+                </Button>
+              </div>
             </div>
             <SheetDescription>
               {profile
@@ -844,6 +893,17 @@ export function CustomerProfileDetailSheet({
           onRefreshCurrentProfile={loadDetail}
         />
       ) : null}
+
+      {/* Storefront Customer View Dialog */}
+      <StorefrontOrdersDialog
+        key={previewCustomerItem?.id || 'detail-preview-none'}
+        customer={previewCustomerItem}
+        authorizedOrderKinds={previewAccess.authorizedOrderKinds}
+        allowedStudioOrders={previewAccess.allowedStudioOrders}
+        allowedChatHistory={previewAccess.allowedChatHistory}
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+      />
     </>
   )
 }

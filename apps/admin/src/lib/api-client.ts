@@ -115,6 +115,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PAYMENT_CONFLICT: '订单状态或报价提案存在冲突，请刷新后核对 / Payment or quote conflict.',
   PREVIOUS_STAGE_NOT_APPROVED: '前序阶段交付物尚未确认定稿，无法推进 / Previous stage deliverable must be approved first.',
   STAGE_GATE_NOT_MET: '未满足阶段推进门槛 / Stage gate threshold not met.',
+  STAGE_THRESHOLD_CONFIRMATION_REQUIRED: '当前实付金额未达本阶段要求阈值，请确认后再推进 / Paid amount below stage threshold; confirm to proceed.',
   OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写审计理由与审批凭据 / Override audit details required.',
   FINAL_PAYMENT_REQUIRED_BEFORE_SHIP: '发货前必须全额结清尾款 / Final payment required before shipment.',
   REFUND_EVIDENCE_REQUIRED: '非网关直连支付必须提供线下退款凭据 / Offline refund reference required.',

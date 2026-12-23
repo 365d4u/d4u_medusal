@@ -1,4 +1,8 @@
 import {
+  computeUnifiedOrderStageThresholds,
+  evaluateUnifiedOrderStagePaymentGate,
+  isDeliveryUnifiedOrderStage,
+  mapStudioStageToThresholdStageNo,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -18,6 +22,8 @@ import {
   type UnifiedOrder,
   type UnifiedOrderOrigin,
   type UnifiedOrderStageMedia,
+  type UnifiedOrderStagePaymentGate,
+  type UnifiedOrderStageThresholdPlan,
   type UnifiedOrderSummary,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from './api-client'
@@ -25,6 +31,10 @@ import type { AdminLocale } from './i18n'
 import { resolveNavPermissions, type StaffGrantOrSession } from './permissions'
 
 export {
+  computeUnifiedOrderStageThresholds,
+  evaluateUnifiedOrderStagePaymentGate,
+  isDeliveryUnifiedOrderStage,
+  mapStudioStageToThresholdStageNo,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -47,6 +57,8 @@ export type {
   UnifiedOrder,
   UnifiedOrderOrigin,
   UnifiedOrderStageMedia,
+  UnifiedOrderStagePaymentGate,
+  UnifiedOrderStageThresholdPlan,
   UnifiedOrderSummary,
 }
 
@@ -116,6 +128,10 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
   FULL_PAYMENT_REQUIRED: {
     zh: '订单尚未结清全款（含产品总价与运费），无法推进发货、签收、完结或登记运单，请先确认收款结清。',
     en: 'Full settlement (product total plus shipping) is required before shipping, delivery, completion, or tracking updates.',
+  },
+  STAGE_THRESHOLD_CONFIRMATION_REQUIRED: {
+    zh: '当前实付金额未达到目标阶段的参考收款阈值，请在确认弹窗中核对差额后显式确认再继续推进。',
+    en: 'Paid amount is below this stage payment threshold. Review the shortfall and confirm explicitly to proceed.',
   },
   CUSTOMER_NOT_ACTIVE: {
     zh: '所选客户主档非活跃状态（不存在、待核或已合并），请选择活跃的 CUS 客户主档。',
@@ -470,22 +486,6 @@ export interface OrderPaymentProgressSummary {
   shippingShortfallCents: bigint
 }
 
-export const DEFAULT_BESPOKE_DEPOSIT_CENTS = 10_000n
-export const DEFAULT_BESPOKE_STAGE2_RATIO_BPS = 2_000n
-export const DEFAULT_BESPOKE_STAGE3_RATIO_BPS = 5_000n
-
-function minBigInt(a: bigint, b: bigint): bigint {
-  return a < b ? a : b
-}
-
-function maxBigInt(a: bigint, b: bigint): bigint {
-  return a > b ? a : b
-}
-
-function roundRatioCentsBigInt(baseCents: bigint, ratioBps: bigint): bigint {
-  return (baseCents * ratioBps + 5_000n) / 10_000n
-}
-
 export type BespokeThresholdStageNo = 1 | 2 | 3 | 4
 
 export interface BespokeStageReferenceItem {
@@ -578,14 +578,8 @@ export function formatBespokeProgressHeadline(
 }
 
 /**
- * Computes the 4 bespoke stage release reference thresholds matching `packages/customization-core`
- * Policy B (`deposit_plus_ratio`, default) using pure BigInt integer-cent arithmetic:
- * - Stage 1 (平面设计): min(product_total, $100)
- * - Stage 2 (3D 设计): min(product_total, $100 + round(product_total * 20%))
- * - Stage 3 (生产制作): min(product_total, $100 + round(product_total * 50%))
- * - Stage 4 (产品交付): grand_total = product_total + shipping_fee (+ adjustment) (100% incl. shipping)
- *
- * Returns null when product_total_cents is null or <= 0 so callers can degrade cleanly.
+ * Projects the shared `@d4u/contracts` single-source-of-truth 4-stage threshold plan
+ * (`computeUnifiedOrderStageThresholds`) into Admin UI progress bar ticks and display labels.
  */
 export function computeBespokeStageReferences(
   order: Pick<
@@ -604,103 +598,55 @@ export function computeBespokeStageReferences(
   },
   locale: AdminLocale = 'zh-CN'
 ): BespokeStageReferencesSummary | null {
+  const plan = computeUnifiedOrderStageThresholds(order)
+  if (!plan) return null
+
   const progress = computeOrderPaymentProgress(order, locale)
-  if (progress.productTotalCents === null || progress.productTotalCents <= 0n) {
-    return null
+  const productTotal = parseCentsBigInt(plan.product_total_cents) ?? 0n
+  const shippingFee = parseCentsBigInt(plan.shipping_fee_cents) ?? 0n
+  const grandTotal = parseCentsBigInt(plan.grand_total_cents) ?? productTotal
+  const totalPaid = parseCentsBigInt(plan.total_paid_cents) ?? 0n
+
+  const stageLabels: Record<BespokeThresholdStageNo, { zh: string; en: string }> = {
+    1: { zh: '平面设计', en: '2D Design' },
+    2: { zh: '3D 设计', en: '3D Design' },
+    3: { zh: '生产制作', en: 'Production' },
+    4: { zh: '产品交付', en: 'Delivery' },
   }
 
-  const productTotal = progress.productTotalCents
-  const shippingFee = progress.shippingFeeCents
-  const grandTotal =
-    progress.grandTotalCents !== null && progress.grandTotalCents > 0n
-      ? progress.grandTotalCents
-      : productTotal + shippingFee + progress.adjustmentCents
-  const totalPaid = progress.totalPaidCents
-
-  const snapshot =
-    order.threshold_policy_snapshot_json &&
-    typeof order.threshold_policy_snapshot_json === 'object' &&
-    !Array.isArray(order.threshold_policy_snapshot_json)
-      ? (order.threshold_policy_snapshot_json as Record<string, unknown>)
-      : null
-
-  const policyMode: 'deposit_plus_ratio' | 'cumulative_ratio' =
-    snapshot?.mode === 'cumulative_ratio' || order.threshold_policy_code === 'policy_a_cumulative'
-      ? 'cumulative_ratio'
-      : 'deposit_plus_ratio'
-
-  const snapshotDeposit =
-    snapshot && typeof snapshot.fixed_deposit_cents === 'number' && Number.isSafeInteger(snapshot.fixed_deposit_cents) && snapshot.fixed_deposit_cents >= 0
-      ? BigInt(snapshot.fixed_deposit_cents)
-      : DEFAULT_BESPOKE_DEPOSIT_CENTS
-  const snapshotS2Bps =
-    snapshot && typeof snapshot.stage_2_ratio_bps === 'number' && Number.isSafeInteger(snapshot.stage_2_ratio_bps) && snapshot.stage_2_ratio_bps >= 0 && snapshot.stage_2_ratio_bps <= 10_000
-      ? BigInt(snapshot.stage_2_ratio_bps)
-      : DEFAULT_BESPOKE_STAGE2_RATIO_BPS
-  const snapshotS3Bps =
-    snapshot && typeof snapshot.stage_3_ratio_bps === 'number' && Number.isSafeInteger(snapshot.stage_3_ratio_bps) && snapshot.stage_3_ratio_bps >= 0 && snapshot.stage_3_ratio_bps <= 10_000
-      ? BigInt(snapshot.stage_3_ratio_bps)
-      : DEFAULT_BESPOKE_STAGE3_RATIO_BPS
-
-  const ratio2 = roundRatioCentsBigInt(productTotal, snapshotS2Bps)
-  const ratio3 = roundRatioCentsBigInt(productTotal, snapshotS3Bps)
-
-  const s1 = minBigInt(productTotal, snapshotDeposit)
-  const s2 =
-    policyMode === 'cumulative_ratio'
-      ? minBigInt(productTotal, maxBigInt(s1, ratio2))
-      : minBigInt(productTotal, snapshotDeposit + ratio2)
-  const s3 =
-    policyMode === 'cumulative_ratio'
-      ? minBigInt(productTotal, maxBigInt(s2, ratio3))
-      : minBigInt(productTotal, snapshotDeposit + ratio3)
-  const s4 = grandTotal
-
-  const makeStage = (
-    stageNo: BespokeThresholdStageNo,
-    key: BespokeStageReferenceItem['key'],
-    labelZh: string,
-    labelEn: string,
-    thresholdCents: bigint,
-    isFinalStage: boolean
-  ): BespokeStageReferenceItem => {
-    const productRatioBps = isFinalStage ? null : calculatePaidRatioBps(thresholdCents, productTotal)
-    const ratioLabel = isFinalStage
+  const mapped = plan.stages.map(entry => {
+    const isFinal = entry.stage_no === 4
+    const thresholdCents = parseCentsBigInt(entry.threshold_cents) ?? 0n
+    const shortfallCents = parseCentsBigInt(entry.shortfall_cents) ?? 0n
+    const productRatioBps = isFinal ? null : entry.threshold_ratio_bps
+    const ratioLabel = isFinal
       ? shippingFee > 0n
         ? locale === 'en'
           ? '100% + Ship'
           : '100% 含运费'
         : '100%'
       : formatCompactRatioPercent(productRatioBps)
-    const isMet = totalPaid >= thresholdCents
-    const shortfallCents = isMet ? 0n : thresholdCents - totalPaid
-    const barPositionPercent = computeBarPercentBigInt(thresholdCents, grandTotal)
-
+    const labels = stageLabels[entry.stage_no]
     return {
-      stageNo,
-      key,
-      labelZh,
-      labelEn,
+      stageNo: entry.stage_no,
+      key: entry.stage,
+      labelZh: labels.zh,
+      labelEn: labels.en,
       thresholdCents,
       productRatioBps,
       ratioLabel,
-      barPositionPercent,
-      isMet,
+      barPositionPercent: computeBarPercentBigInt(thresholdCents, grandTotal),
+      isMet: entry.is_met,
       shortfallCents,
-    }
-  }
+    } satisfies BespokeStageReferenceItem
+  })
 
   const stages: readonly [
     BespokeStageReferenceItem,
     BespokeStageReferenceItem,
     BespokeStageReferenceItem,
     BespokeStageReferenceItem,
-  ] = [
-    makeStage(1, 'sketch', '平面设计', '2D Design', s1, false),
-    makeStage(2, 'cad', '3D 设计', '3D Design', s2, false),
-    makeStage(3, 'production', '生产制作', 'Production', s3, false),
-    makeStage(4, 'shipping', '产品交付', 'Delivery', s4, true),
-  ]
+  ] = [mapped[0], mapped[1], mapped[2], mapped[3]]
 
   // Deduplicate overlapping tick marks (e.g., when product_total <= $100 caps stages 1..3 identically)
   const ticks: BespokeStageReferenceTick[] = []
@@ -722,7 +668,7 @@ export function computeBespokeStageReferences(
   }
 
   return {
-    policyMode,
+    policyMode: plan.policy_mode,
     productTotalCents: productTotal,
     shippingFeeCents: shippingFee,
     grandTotalCents: grandTotal,
@@ -735,6 +681,119 @@ export function computeBespokeStageReferences(
     }),
     stages,
     ticks,
+  }
+}
+
+export type StageAdvancePopoverState =
+  | 'met_intermediate'
+  | 'under_threshold_intermediate'
+  | 'blocked_delivery'
+  | 'met_delivery'
+
+export interface StageAdvancePopoverModel {
+  state: StageAdvancePopoverState
+  gate: UnifiedOrderStagePaymentGate
+  targetStage: StudioStage
+  targetStageLabel: string
+  paidFormatted: string
+  thresholdFormatted: string
+  grandTotalFormatted: string
+  shortfallFormatted: string
+  paidRatioLabel: string
+  thresholdRatioLabel: string
+  canSubmit: boolean
+  requiresUnderThresholdConfirm: boolean
+  showLogisticsForm: boolean
+  confirmButtonLabel: string
+}
+
+/**
+ * Computes the anchored popover state and copy for advancing an order to `targetStage`,
+ * delegating 100% of threshold and full-settlement evaluation to `@d4u/contracts`.
+ */
+export function buildStageAdvancePopoverModel(
+  order: Pick<
+    UnifiedOrder,
+    | 'fulfillment_mode'
+    | 'currency_code'
+    | 'minor_digits'
+    | 'product_total_cents'
+    | 'shipping_fee_cents'
+    | 'adjustment_cents'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+    | 'threshold_policy_code'
+    | 'threshold_policy_snapshot_json'
+  >,
+  targetStage: StudioStage,
+  locale: AdminLocale = 'zh-CN'
+): StageAdvancePopoverModel {
+  const gate = evaluateUnifiedOrderStagePaymentGate(order, targetStage)
+  const moneyOpts = {
+    currencyCode: order.currency_code,
+    minorDigits: order.minor_digits,
+    unpricedLabel: locale === 'en' ? 'Unpriced' : '未定价',
+  }
+
+  const state: StageAdvancePopoverState = gate.requires_full_payment
+    ? gate.is_hard_blocked
+      ? 'blocked_delivery'
+      : 'met_delivery'
+    : gate.is_met
+      ? 'met_intermediate'
+      : 'under_threshold_intermediate'
+
+  const targetStageLabel = translateStudioStage(targetStage, locale)
+  const paidFormatted = formatBigIntUsd(gate.paid_cents, moneyOpts)
+  const thresholdFormatted = formatBigIntUsd(gate.threshold_cents, moneyOpts)
+  const grandTotalFormatted = formatBigIntUsd(gate.grand_total_cents, moneyOpts)
+  const shortfallFormatted = formatBigIntUsd(gate.shortfall_cents, moneyOpts)
+  const paidRatioLabel =
+    gate.paid_ratio_bps === null
+      ? locale === 'en'
+        ? '—'
+        : '—'
+      : formatCompactRatioPercent(gate.paid_ratio_bps)
+  const thresholdRatioLabel = gate.requires_full_payment
+    ? '100%'
+    : gate.threshold_ratio_bps === null
+      ? locale === 'en'
+        ? '—'
+        : '—'
+      : formatCompactRatioPercent(gate.threshold_ratio_bps)
+
+  const confirmButtonLabel =
+    state === 'under_threshold_intermediate'
+      ? locale === 'en'
+        ? 'Confirm & Proceed Anyway'
+        : '仍要确认进入下一步'
+      : state === 'met_intermediate'
+        ? locale === 'en'
+          ? 'Confirm Advance'
+          : '确认推进'
+        : targetStage === 'shipping'
+          ? locale === 'en'
+            ? 'Confirm Delivery'
+            : '确认交付'
+          : locale === 'en'
+            ? 'Confirm Delivered'
+            : '确认已签收'
+
+  return {
+    state,
+    gate,
+    targetStage,
+    targetStageLabel,
+    paidFormatted,
+    thresholdFormatted,
+    grandTotalFormatted,
+    shortfallFormatted,
+    paidRatioLabel,
+    thresholdRatioLabel,
+    canSubmit: !gate.is_hard_blocked,
+    requiresUnderThresholdConfirm: gate.can_confirm_under_threshold,
+    showLogisticsForm: targetStage === 'shipping' && gate.is_met,
+    confirmButtonLabel,
   }
 }
 
@@ -1358,7 +1417,8 @@ export function buildAdvanceStagePayload(
   order: Pick<UnifiedOrderSummary, 'version' | 'fulfillment_mode'>,
   targetStage: StudioStage,
   now: Date = new Date(),
-  locale: AdminLocale = 'zh-CN'
+  locale: AdminLocale = 'zh-CN',
+  options?: { confirmUnderThreshold?: boolean }
 ): AdminUnifiedOrderMilestonesRequest {
   if (!Number.isSafeInteger(order.version) || order.version < 1) {
     throw new Error(
@@ -1375,12 +1435,16 @@ export function buildAdvanceStagePayload(
   }
 
   const tsKey = `${targetStage}_at` as const
-  return {
+  const payload: AdminUnifiedOrderMilestonesRequest = {
     version: order.version,
     current_stage: targetStage,
     status: deriveStatusForStage(targetStage),
     [tsKey]: now.toISOString(),
   }
+  if (options?.confirmUnderThreshold === true) {
+    payload.confirm_under_threshold = true
+  }
+  return payload
 }
 
 export interface LogisticsFormInput {

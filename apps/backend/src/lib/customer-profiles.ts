@@ -32,26 +32,77 @@ function fields(input:unknown,allowed:string[]) {
   return input as Record<string,unknown>
 }
 
-const summary = `SELECT p.*,i.email_normalized AS primary_email FROM public.d4u_customer_profile p
+const summary = `SELECT p.*,i.email_normalized AS primary_email,
+  CASE WHEN p.status='active' THEN coalesce(
+    p.primary_medusa_customer_id,
+    (SELECT i2.medusa_customer_id FROM public.d4u_customer_identity i2
+      WHERE i2.customer_no=p.customer_no AND i2.status='active' AND i2.medusa_customer_id IS NOT NULL
+      ORDER BY i2.is_primary DESC,i2.created_at,i2.id LIMIT 1)
+  ) END AS preview_medusa_customer_id
+  FROM public.d4u_customer_profile p
   LEFT JOIN public.d4u_customer_identity i ON i.customer_no=p.customer_no AND i.status='active' AND i.is_primary`
 
-async function list(db:Connection,query:unknown):Promise<AdminCustomerProfileListResponse> {
+function canReadUnifiedOrders(grant:StaffGrant): boolean {
+  return grant.enabled===true && (grant.super_admin===true ||
+    grant.pages.some(page=>page==='orders'||page==='custom-orders'))
+}
+
+async function hasUnifiedOrderTable(db:Connection): Promise<boolean> {
+  const {rows:[row]} = await db.query<{ready:boolean}>("SELECT to_regclass('public.d4u_order') IS NOT NULL AS ready")
+  return row?.ready===true
+}
+
+export async function listCustomerProfiles(
+  db:Connection,query:unknown,grant:StaffGrant
+):Promise<AdminCustomerProfileListResponse> {
   const input = fields(query,['q','status','limit','offset'])
   const limit = integer(input.limit,20), offset = integer(input.offset,0)
   const status = input.status===undefined ? null : field(input.status)
   if (!limit || limit>100 || (status && !['active','hold','merged'].includes(status))) invalid()
   const term = input.q===undefined || input.q==='' ? null : field(input.q,254)
   const pattern = term && '%'+term.replace(/[!%_]/g,'!$&')+'%'
+  const includeOrderCount = canReadUnifiedOrders(grant)
+  const orderTableReady = includeOrderCount && await hasUnifiedOrderTable(db)
+
+  const orderCountCtes = orderTableReady
+    ? `,
+    family AS (
+      SELECT customer_no AS target_no,customer_no AS member_no,
+        (status<>'merged') AS expand,ARRAY[customer_no] AS visited
+      FROM page
+      UNION ALL
+      SELECT f.target_no,child.customer_no,f.expand,f.visited || child.customer_no
+      FROM family f
+      JOIN public.d4u_customer_profile child ON child.merged_into_customer_no=f.member_no
+      WHERE f.expand AND cardinality(f.visited)<64 AND NOT child.customer_no=ANY(f.visited)
+    ),
+    order_counts AS (
+      SELECT f.target_no AS customer_no,count(o.id)::int AS order_count
+      FROM family f
+      JOIN public.d4u_order o ON o.customer_no=f.member_no AND o.deleted_at IS NULL
+      GROUP BY f.target_no
+    ),
+    enriched AS (
+      SELECT pg.*,coalesce(oc.order_count,0) AS order_count
+      FROM page pg
+      LEFT JOIN order_counts oc ON oc.customer_no=pg.customer_no
+    )`
+    : `,
+    enriched AS (
+      SELECT pg.*,${includeOrderCount ? '0::int' : 'NULL::int'} AS order_count
+      FROM page pg
+    )`
+
   const {rows:[result]} = await db.query<{profiles:AdminCustomerProfileSummary[],count:number}>(`
-    WITH matches AS (${summary}
+    WITH RECURSIVE matches AS (${summary}
       WHERE ($1::text IS NULL OR p.status=$1) AND ($2::text IS NULL
         OR p.customer_no ILIKE $2 ESCAPE '!' OR p.crm_id ILIKE $2 ESCAPE '!'
         OR p.display_name ILIKE $2 ESCAPE '!' OR p.phone ILIKE $2 ESCAPE '!'
         OR EXISTS (SELECT 1 FROM public.d4u_customer_identity e
           WHERE e.customer_no=p.customer_no AND e.email_normalized ILIKE $2 ESCAPE '!'))),
-    page AS (SELECT * FROM matches ORDER BY updated_at DESC,customer_no LIMIT $3 OFFSET $4)
+    page AS (SELECT * FROM matches ORDER BY updated_at DESC,customer_no LIMIT $3 OFFSET $4)${orderCountCtes}
     SELECT (SELECT count(*)::int FROM matches) AS count,
-      coalesce(json_agg(page ORDER BY updated_at DESC,customer_no),'[]') AS profiles FROM page`,
+      coalesce(json_agg(enriched ORDER BY updated_at DESC,customer_no),'[]') AS profiles FROM enriched`,
     [status,pattern,limit,offset])
   return {...result,limit,offset}
 }
@@ -72,7 +123,16 @@ async function detail(db:Connection,no:string,grant:StaffGrant):Promise<AdminCus
     FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder} AND ${familyOrderGrant}`,[family])).rows[0].n : null
   const native_count = kinds.length ? (await db.query(`SELECT count(*)::int AS n FROM (${customerOrderAttribution}) v
     WHERE customer_id=ANY($2)`,[kinds,root?.active_medusa_customer_ids ?? []])).rows[0].n : null
-  return {profile:{...profile,root_customer_no:root?.root_customer_no ?? null,identities,merge_logs,
+  const includeOrderCount = canReadUnifiedOrders(grant)
+  const order_count = includeOrderCount
+    ? (await hasUnifiedOrderTable(db)
+      ? (await db.query<{n:number}>(
+        'SELECT count(*)::int AS n FROM public.d4u_order WHERE deleted_at IS NULL AND customer_no=ANY($1)',
+        [profile.status==='merged' ? [no] : family]
+      )).rows[0].n
+      : 0)
+    : null
+  return {profile:{...profile,order_count,root_customer_no:root?.root_customer_no ?? null,identities,merge_logs,
     merged_from_customer_nos:family.filter(n=>n!==(root?.root_customer_no ?? no)),order_stats:{flow_count,native_count}}}
 }
 
@@ -85,7 +145,7 @@ export function customerProfiles(action:'list'|'detail'|'add'|'revoke'|'merge') 
       if (!grant || !allowsStaffRequest(grant,req.method,req.originalUrl)) throw new AccountError(403,'CUSTOMER_ACCESS_DENIED')
       const actor_id = iam.context.actor_id
       const result = await accountDatabase(pool()).run(async work=>{
-        if (action==='list') return list(work,req.query)
+        if (action==='list') return listCustomerProfiles(work,req.query,grant)
         fields(req.query,[])
         if (action==='merge') {
           const b = fields(req.body,['request_id','from_customer_no','to_customer_no','from_version','to_version','reason','evidence_ref'])

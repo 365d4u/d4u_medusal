@@ -1,12 +1,14 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import {
   AlertTriangle,
   ArrowRight,
   Contact,
   Eye,
+  MonitorSmartphone,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -15,11 +17,15 @@ import {
 import {
   customerProfilesApi,
   formatCustomerProfileError,
+  resolveCustomerProfilePreviewCustomerId,
+  resolveStorefrontPreviewAccess,
+  toStorefrontPreviewCustomerItem,
   translateCustomerProfileStatus,
   type AdminCustomerProfileDetail,
   type AdminCustomerProfileSummary,
   type CustomerProfileStatus,
 } from '@/lib/customer-profiles-api'
+import type { CustomerSearchItem } from '@/lib/admin-types'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
@@ -38,6 +44,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CustomerProfileDetailSheet } from '@/components/customers/customer-profile-detail-sheet'
+import { StorefrontOrdersDialog } from '@/components/customers/storefront-orders-dialog'
 
 const PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 300
@@ -72,6 +79,13 @@ function CustomerProfilesPageContent() {
     initialCus || null
   )
   const [sheetOpen, setSheetOpen] = React.useState(Boolean(initialCus))
+  const [previewCustomer, setPreviewCustomer] = React.useState<CustomerSearchItem | null>(null)
+  const [previewOpen, setPreviewOpen] = React.useState(false)
+
+  const previewAccess = React.useMemo(
+    () => resolveStorefrontPreviewAccess(permissions),
+    [permissions]
+  )
 
   const listSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
@@ -167,9 +181,12 @@ function CustomerProfilesPageContent() {
               ? {
                   ...item,
                   crm_id: detail.crm_id,
+                  primary_medusa_customer_id: detail.primary_medusa_customer_id,
+                  preview_medusa_customer_id: detail.preview_medusa_customer_id,
                   primary_email: detail.primary_email,
                   status: detail.status,
                   merged_into_customer_no: detail.merged_into_customer_no,
+                  order_count: detail.order_count ?? item.order_count,
                   version: detail.version,
                   updated_at: detail.updated_at,
                 }
@@ -246,6 +263,14 @@ function CustomerProfilesPageContent() {
   const openProfile = (customerNo: string) => {
     setSelectedCustomerNo(customerNo)
     setSheetOpen(true)
+  }
+
+  const openStorefrontPreview = (profile: AdminCustomerProfileSummary) => {
+    if (!previewAccess.canPreview) return
+    const item = toStorefrontPreviewCustomerItem(profile)
+    if (!item) return
+    setPreviewCustomer(item)
+    setPreviewOpen(true)
   }
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
@@ -396,6 +421,9 @@ function CustomerProfilesPageContent() {
                 <TableHead>CRM ID</TableHead>
                 <TableHead>{t('姓名 / 邮箱', 'Name / Email')}</TableHead>
                 <TableHead>{t('状态', 'Status')}</TableHead>
+                <TableHead className="text-right whitespace-nowrap">
+                  {t('订单数', 'Orders')}
+                </TableHead>
                 <TableHead>{t('创建时间', 'Created At')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
@@ -458,23 +486,78 @@ function CustomerProfilesPageContent() {
                       ) : null}
                     </div>
                   </TableCell>
+                  <TableCell
+                    className="text-right tabular-nums text-xs whitespace-nowrap"
+                    data-testid={`customer-profile-order-count-${p.customer_no}`}
+                  >
+                    {p.order_count === null || p.order_count === undefined ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : p.order_count === 0 ? (
+                      <span className="text-muted-foreground">0</span>
+                    ) : permissions.canAccessUnifiedOrders ? (
+                      <Link
+                        href={`/unified-orders?q=${encodeURIComponent(p.customer_no)}`}
+                        onClick={e => e.stopPropagation()}
+                        className="font-semibold text-foreground underline-offset-2 hover:underline"
+                      >
+                        {p.order_count}
+                      </Link>
+                    ) : (
+                      <span className="font-semibold text-foreground">{p.order_count}</span>
+                    )}
+                  </TableCell>
                   <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
                     {formatDateTime(p.created_at, locale)}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={e => {
-                        e.stopPropagation()
-                        openProfile(p.customer_no)
-                      }}
-                      data-testid={`open-customer-profile-${p.customer_no}`}
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      {t('查看', 'View')}
-                    </Button>
+                    {(() => {
+                      const previewCustomerId = resolveCustomerProfilePreviewCustomerId(p)
+                      const previewEnabled = previewAccess.canPreview && Boolean(previewCustomerId)
+                      const disabledReason = !previewAccess.canPreview
+                        ? t('当前账号无订单权限，不可使用前台客户视角', 'Order permission required')
+                        : p.status === 'merged'
+                          ? t('已合并客户请前往主档案查看', 'Merged profile — open root customer')
+                          : p.status !== 'active'
+                            ? t('仅活跃客户支持前台客户视角', 'Active profile required')
+                            : t('该客户尚未关联前台账号', 'No storefront account linked')
+
+                      return (
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={e => {
+                              e.stopPropagation()
+                              openProfile(p.customer_no)
+                            }}
+                            data-testid={`open-customer-profile-${p.customer_no}`}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            {t('查看', 'View')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={!previewEnabled}
+                            title={
+                              previewEnabled
+                                ? t('以客户视角查看前台', 'View storefront as customer')
+                                : disabledReason
+                            }
+                            onClick={e => {
+                              e.stopPropagation()
+                              openStorefrontPreview(p)
+                            }}
+                            data-testid={`open-storefront-preview-${p.customer_no}`}
+                          >
+                            <MonitorSmartphone className="h-3.5 w-3.5" />
+                            {t('前台客户视角', 'Storefront View')}
+                          </Button>
+                        </div>
+                      )
+                    })()}
                   </TableCell>
                 </TableRow>
               ))}
@@ -531,6 +614,20 @@ function CustomerProfilesPageContent() {
           setSheetOpen(true)
         }}
         onProfileChanged={handleProfileChanged}
+      />
+
+      {/* Storefront Customer View Dialog (strictly reuses existing backend preview-codes IAM gate) */}
+      <StorefrontOrdersDialog
+        key={previewCustomer?.id || 'none'}
+        customer={previewCustomer}
+        authorizedOrderKinds={previewAccess.authorizedOrderKinds}
+        allowedStudioOrders={previewAccess.allowedStudioOrders}
+        allowedChatHistory={previewAccess.allowedChatHistory}
+        open={previewOpen}
+        onOpenChange={nextOpen => {
+          setPreviewOpen(nextOpen)
+          if (!nextOpen) setPreviewCustomer(null)
+        }}
       />
     </div>
   )

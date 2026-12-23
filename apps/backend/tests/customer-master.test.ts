@@ -13,6 +13,7 @@ import { allocateNextCustomerNo, syncCustomerNoSequence, resolveRootCustomer, en
 import { mirrorDetail,mirrorRows } from '../src/modules/customer-account/flow-products-read'
 import { backfillCustomerMaster } from '../src/scripts/backfill-customer-master'
 import { allowsStaffRequest } from '../src/lib/staff-access'
+import { listCustomerProfiles } from '../src/lib/customer-profiles'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 
 const base = '/admin/customer-profiles'
@@ -28,6 +29,48 @@ test('additive migration, retained data, exact customer grant and redacted searc
   assert.ok(!allowsStaffRequest(grant,'POST',base+'/CUS1/other'))
   assert.ok(!allowsStaffRequest({...grant,pages:['orders']},'POST',base+'/merge'))
   assert.equal(redactWooUrl(base+'?q=name@example.test'),base)
+})
+
+test('listCustomerProfiles aggregates d4u_order counts in one GROUP BY query for order-authorized staff and hides counts otherwise',async()=>{
+  const runList = async (pages:string[],hasOrdersTable=true)=>{
+    const queries:string[] = []
+    const db = {
+      query: async (sql:string)=>{
+        queries.push(sql)
+        if (sql.includes("to_regclass('public.d4u_order')")) return {rows:[{ready:hasOrdersTable}]}
+        return {
+          rows:[{
+            count:2,
+            profiles:[
+              {customer_no:'CUS2',status:'active',order_count:pages.some(p=>p==='orders'||p==='custom-orders') ? 3 : null,preview_medusa_customer_id:'cus_2'},
+              {customer_no:'CUS3',status:'active',order_count:pages.some(p=>p==='orders'||p==='custom-orders') ? 0 : null,preview_medusa_customer_id:null},
+            ],
+          }],
+        }
+      },
+    }
+    const res = await listCustomerProfiles(db as any,{limit:'20',offset:'0'},{
+      enabled:true,super_admin:false,pages,create_invoices:false,manage_payment_limit:false
+    })
+    return {res,queries}
+  }
+
+  // With order grant: single GROUP BY query across merged family (zero N+1)
+  const authorized = await runList(['customers','orders'],true)
+  assert.equal(authorized.res.count,2)
+  assert.equal(authorized.res.profiles[0].order_count,3)
+  assert.equal(authorized.res.profiles[0].preview_medusa_customer_id,'cus_2')
+  const listSql = authorized.queries.find(q=>q.includes('WITH RECURSIVE matches'))
+  assert.ok(listSql)
+  assert.equal(authorized.queries.filter(q=>q.includes('JOIN public.d4u_order')).length,1)
+  assert.match(listSql,/GROUP BY f\.target_no/)
+  assert.match(listSql,/merged_into_customer_no=f\.member_no/)
+
+  // Without order grant: never queries d4u_order and emits NULL::int AS order_count
+  const customersOnly = await runList(['customers'],true)
+  assert.equal(customersOnly.queries.some(q=>q.includes('public.d4u_order')),false)
+  assert.equal(customersOnly.queries.length,1)
+  assert.match(customersOnly.queries[0],/NULL::int AS order_count/)
 })
 
 // Run only on a freshly migrated local PG17 copy.

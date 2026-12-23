@@ -5,6 +5,8 @@ export interface AdminCustomerProfileSummary {
   customer_no: string
   crm_id: string | null
   primary_medusa_customer_id: string | null
+  /** Active Medusa customer ID usable for Storefront Customer View (falls back to active non-primary identity when primary has none). */
+  preview_medusa_customer_id?: string | null
   primary_email: string | null
   merged_into_customer_no: string | null
   status: CustomerProfileStatus
@@ -13,6 +15,8 @@ export interface AdminCustomerProfileSummary {
   contact_channel: string | null
   audit_status: string
   source: 'website' | 'legacy_flow_migration' | 'admin_manual'
+  /** Aggregated active d4u_order count for this customer (active roots include merged source profiles); null without order grant. */
+  order_count?: number | null
   version: number
   created_at: string
   updated_at: string

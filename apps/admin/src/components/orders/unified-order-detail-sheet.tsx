@@ -21,11 +21,13 @@ import {
   RefreshCw,
   ShieldAlert,
   Truck,
+  X,
 } from 'lucide-react'
 import {
   buildAdvanceStagePayload,
   buildCancelOrderPayload,
   buildLogisticsUpdatePayload,
+  buildStageAdvancePopoverModel,
   buildUpdatePricingPayload,
   centsToUsdInputString,
   computeBespokeStageReferences,
@@ -88,6 +90,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CreatePaymentBillSheet } from '@/components/payment-bills/create-payment-bill-sheet'
+import { AnchoredPopover } from '@/components/ui/anchored-popover'
 
 type UnifiedOrderDetail = UnifiedOrder & {
   stage_media: UnifiedOrderStageMedia[]
@@ -144,10 +147,19 @@ export function UnifiedOrderDetailSheet({
   const [pricingError, setPricingError] = React.useState<string | null>(null)
   const [pricingVersionConflict, setPricingVersionConflict] = React.useState(false)
 
-  // Streamlined Stage Advance, Independent Logistics & Cancel State
-  const [pendingJumpStage, setPendingJumpStage] = React.useState<StudioStage | null>(null)
+  // Streamlined Stage Advance Anchored Popover, Independent Logistics & Cancel State
+  const [popoverPortalEl, setPopoverPortalEl] = React.useState<HTMLDivElement | null>(null)
+  const [stagePopover, setStagePopover] = React.useState<{
+    targetStage: StudioStage
+    anchorEl: HTMLElement
+  } | null>(null)
+  const [popoverCarrierInput, setPopoverCarrierInput] = React.useState('')
+  const [popoverTrackingNumberInput, setPopoverTrackingNumberInput] = React.useState('')
+  const [popoverTrackingUrlInput, setPopoverTrackingUrlInput] = React.useState('')
+  const [popoverError, setPopoverError] = React.useState<string | null>(null)
+  const [popoverVersionConflict, setPopoverVersionConflict] = React.useState(false)
+
   const [logisticsOpen, setLogisticsOpen] = React.useState(false)
-  const [logisticsMode, setLogisticsMode] = React.useState<'edit' | 'deliver'>('edit')
   const [carrierInput, setCarrierInput] = React.useState('')
   const [trackingNumberInput, setTrackingNumberInput] = React.useState('')
   const [trackingUrlInput, setTrackingUrlInput] = React.useState('')
@@ -192,6 +204,8 @@ export function UnifiedOrderDetailSheet({
       setMilestonesError(null)
       setMilestonesVersionConflict(false)
       setMilestonesPaymentBlocked(false)
+      setPopoverError(null)
+      setPopoverVersionConflict(false)
     } catch (err) {
       if (controller.signal.aborted || seq !== seqRef.current) return
       setLoadError(formatUnifiedOrderError(err, locale))
@@ -287,43 +301,103 @@ export function UnifiedOrderDetailSheet({
       setDetail(merged)
       syncFormsFromOrder(merged)
       onOrderChanged(merged)
-      setPendingJumpStage(null)
+      setStagePopover(null)
+      setPopoverError(null)
+      setPopoverVersionConflict(false)
       setLogisticsOpen(false)
       setCancelConfirmOpen(false)
       toast.success(successMessage)
       return true
     } catch (err) {
-      setMilestonesError(formatUnifiedOrderError(err, locale))
-      setMilestonesVersionConflict(isUnifiedOrderVersionConflict(err))
+      const formatted = formatUnifiedOrderError(err, locale)
+      const versionConflict = isUnifiedOrderVersionConflict(err)
+      setMilestonesError(formatted)
+      setMilestonesVersionConflict(versionConflict)
       setMilestonesPaymentBlocked(isFullPaymentRequiredError(err))
+      setPopoverError(formatted)
+      setPopoverVersionConflict(versionConflict)
       return false
     } finally {
       setSavingMilestones(false)
     }
   }
 
-  const handleAdvanceToStage = async (targetStage: StudioStage) => {
-    if (!detail) return
-    let payload
-    try {
-      payload = buildAdvanceStagePayload(detail, targetStage, new Date(), locale)
-    } catch (err) {
-      setMilestonesError(err instanceof Error ? err.message : t('无法切换阶段', 'Cannot switch stage'))
-      return
-    }
-    const label = translateStudioStage(targetStage, locale)
-    await submitMilestonePatch(payload, t(`已更新至「${label}」`, `Updated to ${label}`))
-  }
-
-  const handleOpenLogistics = (mode: 'edit' | 'deliver') => {
+  const openStageAdvancePopover = (targetStage: StudioStage, anchorEl: HTMLElement) => {
     if (!detail) return
     setMilestonesError(null)
     setMilestonesVersionConflict(false)
     setMilestonesPaymentBlocked(false)
-    setPendingJumpStage(null)
+    setPopoverError(null)
+    setPopoverVersionConflict(false)
+    setLogisticsOpen(false)
+    setCancelConfirmOpen(false)
+    setStagePopover(prev => {
+      if (prev && prev.targetStage === targetStage && prev.anchorEl === anchorEl) {
+        return null
+      }
+      setPopoverCarrierInput(detail.shipping_carrier ?? '')
+      setPopoverTrackingNumberInput(detail.tracking_number ?? '')
+      setPopoverTrackingUrlInput(detail.tracking_url ?? '')
+      return { targetStage, anchorEl }
+    })
+  }
+
+  const handleConfirmPopoverAdvance = async (e?: React.FormEvent) => {
+    e?.preventDefault()
+    if (!detail || !stagePopover) return
+    const model = buildStageAdvancePopoverModel(detail, stagePopover.targetStage, locale)
+    if (!model.canSubmit) return
+
+    setPopoverError(null)
+    setPopoverVersionConflict(false)
+
+    if (model.showLogisticsForm) {
+      let payload
+      try {
+        payload = buildLogisticsUpdatePayload(
+          detail,
+          {
+            shipping_carrier: popoverCarrierInput,
+            tracking_number: popoverTrackingNumberInput,
+            tracking_url: popoverTrackingUrlInput,
+            markAsShipped: true,
+          },
+          new Date(),
+          locale
+        )
+      } catch (err) {
+        setPopoverError(
+          err instanceof Error ? err.message : t('请核对物流信息', 'Check logistics inputs')
+        )
+        return
+      }
+      await submitMilestonePatch(payload, t('已确认产品交付', 'Order marked as delivered'))
+      return
+    }
+
+    let payload
+    try {
+      payload = buildAdvanceStagePayload(detail, stagePopover.targetStage, new Date(), locale, {
+        confirmUnderThreshold: model.requiresUnderThresholdConfirm,
+      })
+    } catch (err) {
+      setPopoverError(
+        err instanceof Error ? err.message : t('无法切换阶段', 'Cannot switch stage')
+      )
+      return
+    }
+    const label = translateStudioStage(stagePopover.targetStage, locale)
+    await submitMilestonePatch(payload, t(`已更新至「${label}」`, `Updated to ${label}`))
+  }
+
+  const handleOpenLogisticsEdit = () => {
+    if (!detail) return
+    setMilestonesError(null)
+    setMilestonesVersionConflict(false)
+    setMilestonesPaymentBlocked(false)
+    setStagePopover(null)
     setCancelConfirmOpen(false)
     syncFormsFromOrder(detail)
-    setLogisticsMode(mode)
     setLogisticsOpen(true)
   }
 
@@ -342,7 +416,7 @@ export function UnifiedOrderDetailSheet({
           shipping_carrier: carrierInput,
           tracking_number: trackingNumberInput,
           tracking_url: trackingUrlInput,
-          markAsShipped: logisticsMode === 'deliver',
+          markAsShipped: false,
         },
         new Date(),
         locale
@@ -354,12 +428,7 @@ export function UnifiedOrderDetailSheet({
       return
     }
 
-    await submitMilestonePatch(
-      payload,
-      logisticsMode === 'deliver'
-        ? t('已确认产品交付', 'Order marked as delivered to shipping')
-        : t('物流信息已保存', 'Logistics saved')
-    )
+    await submitMilestonePatch(payload, t('物流信息已保存', 'Logistics saved'))
   }
 
   const handleConfirmCancelOrder = async () => {
@@ -416,6 +485,13 @@ export function UnifiedOrderDetailSheet({
   )
   const hasLogistics = Boolean(
     detail?.shipping_carrier || detail?.tracking_number || detail?.tracking_url
+  )
+  const stagePopoverModel = React.useMemo(
+    () =>
+      detail && stagePopover
+        ? buildStageAdvancePopoverModel(detail, stagePopover.targetStage, locale)
+        : null,
+    [detail, stagePopover, locale]
   )
 
   return (
@@ -1147,13 +1223,9 @@ export function UnifiedOrderDetailSheet({
                           type="button"
                           size="sm"
                           disabled={savingMilestones}
-                          onClick={() => {
-                            if (nextAction.kind === 'open_logistics') {
-                              handleOpenLogistics('deliver')
-                            } else {
-                              void handleAdvanceToStage(nextAction.targetStage)
-                            }
-                          }}
+                          onClick={e =>
+                            openStageAdvancePopover(nextAction.targetStage, e.currentTarget)
+                          }
                           className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
                           data-testid="smart-advance-stage-btn"
                         >
@@ -1189,7 +1261,7 @@ export function UnifiedOrderDetailSheet({
                         const isCompleted =
                           Boolean(timestamp) ||
                           (currentStageIndex >= 0 && idx < currentStageIndex)
-                        const isSelectedJump = pendingJumpStage === stage
+                        const isSelectedJump = stagePopover?.targetStage === stage
                         const canClickStage = !isCancelled && !savingMilestones && !isCurrent
 
                         return (
@@ -1197,17 +1269,9 @@ export function UnifiedOrderDetailSheet({
                             <button
                               type="button"
                               disabled={!canClickStage}
-                              onClick={() => {
+                              onClick={e => {
                                 if (!canClickStage) return
-                                setMilestonesError(null)
-                                setMilestonesVersionConflict(false)
-                                setMilestonesPaymentBlocked(false)
-                                if (stage === 'shipping') {
-                                  handleOpenLogistics('deliver')
-                                } else {
-                                  setLogisticsOpen(false)
-                                  setPendingJumpStage(prev => (prev === stage ? null : stage))
-                                }
+                                openStageAdvancePopover(stage, e.currentTarget)
                               }}
                               data-testid={`stage-card-${stage}`}
                               className={
@@ -1243,46 +1307,6 @@ export function UnifiedOrderDetailSheet({
                       })}
                     </ol>
 
-                    {/* Lightweight inline confirmation strip when clicking a stage card */}
-                    {pendingJumpStage && !isCancelled ? (
-                      <div
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#0B0B0B]/20 bg-[#F7F6F3] px-3 py-2 text-xs dark:border-border dark:bg-muted/50"
-                        data-testid="stage-jump-confirm-bar"
-                      >
-                        <span className="font-medium text-foreground">
-                          {t(
-                            `切换至「${translateStudioStage(pendingJumpStage, locale)}」？`,
-                            `Switch stage to ${translateStudioStage(pendingJumpStage, locale)}?`
-                          )}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={savingMilestones}
-                            onClick={() => setPendingJumpStage(null)}
-                            className="h-7 px-2.5 text-xs"
-                          >
-                            {t('取消', 'Cancel')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={savingMilestones}
-                            onClick={() => void handleAdvanceToStage(pendingJumpStage)}
-                            className="h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
-                            data-testid="confirm-stage-jump-btn"
-                          >
-                            {savingMilestones ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : null}
-                            {t('确认切换', 'Confirm')}
-                          </Button>
-                        </div>
-                      </div>
-                    ) : null}
-
                     {/* Independent Lightweight Logistics Sub-Card */}
                     <div
                       className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 text-xs space-y-2.5 dark:border-border dark:bg-muted/40"
@@ -1308,7 +1332,7 @@ export function UnifiedOrderDetailSheet({
                               size="sm"
                               variant="outline"
                               disabled={savingMilestones}
-                              onClick={() => handleOpenLogistics('edit')}
+                              onClick={handleOpenLogisticsEdit}
                               className="h-7 px-2.5 text-xs bg-background"
                               data-testid="toggle-logistics-edit-btn"
                             >
@@ -1342,18 +1366,6 @@ export function UnifiedOrderDetailSheet({
                           className="space-y-3 pt-1"
                           data-testid="edit-logistics-form"
                         >
-                          {logisticsMode === 'deliver' && !progress.isFullSettlementMet ? (
-                            <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300 tabular-nums">
-                              {progress.remainingGrandCents !== null &&
-                              progress.remainingGrandCents > 0n
-                                ? t(
-                                    `尚差 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}，需结清全款后方可交付。`,
-                                    `Balance due ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })} — full settlement required.`
-                                  )
-                                : t('请先确认定价并结清全款后交付。', 'Set pricing and settle in full before delivery.')}
-                            </div>
-                          ) : null}
-
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <div className="space-y-1">
                               <Label htmlFor="logistics-carrier" className="text-xs">
@@ -1422,9 +1434,7 @@ export function UnifiedOrderDetailSheet({
                               {savingMilestones ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               ) : null}
-                              {logisticsMode === 'deliver'
-                                ? t('确认交付', 'Confirm Delivery')
-                                : t('保存物流', 'Save Logistics')}
+                              {t('保存物流', 'Save Logistics')}
                             </Button>
                           </div>
                         </form>
@@ -1563,7 +1573,7 @@ export function UnifiedOrderDetailSheet({
                             type="button"
                             disabled={savingMilestones}
                             onClick={() => {
-                              setPendingJumpStage(null)
+                              setStagePopover(null)
                               setLogisticsOpen(false)
                               setCancelConfirmOpen(true)
                             }}
@@ -1619,6 +1629,293 @@ export function UnifiedOrderDetailSheet({
               ) : null}
             </div>
           </ScrollArea>
+
+          {/* Portal layer inside SheetContent: escapes ScrollArea clipping while staying inside Dialog focus scope */}
+          <div
+            ref={setPopoverPortalEl}
+            className="pointer-events-none absolute inset-0 z-[60] overflow-visible"
+          />
+
+          <AnchoredPopover
+            open={Boolean(detail && stagePopover && stagePopoverModel)}
+            onOpenChange={nextOpen => {
+              if (!nextOpen) {
+                setStagePopover(null)
+                setPopoverError(null)
+                setPopoverVersionConflict(false)
+              }
+            }}
+            anchorEl={stagePopover?.anchorEl ?? null}
+            portalContainer={popoverPortalEl}
+            width={344}
+            data-testid="stage-advance-popover"
+          >
+            {detail && stagePopoverModel ? (
+              <form
+                onSubmit={e => void handleConfirmPopoverAdvance(e)}
+                className="space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-foreground">
+                    {stagePopoverModel.targetStage === 'shipping'
+                      ? t('填写物流并交付', 'Ship & Deliver')
+                      : t(
+                          `推进至「${stagePopoverModel.targetStageLabel}」`,
+                          `Advance to ${stagePopoverModel.targetStageLabel}`
+                        )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t('关闭', 'Close')}
+                    onClick={() => setStagePopover(null)}
+                    className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* State 1: Intermediate Stage — Threshold Met */}
+                {stagePopoverModel.state === 'met_intermediate' ? (
+                  <div
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-950 space-y-1 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                    data-testid="stage-popover-met-box"
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t('已达本阶段收款要求', 'Stage payment threshold met')}</span>
+                    </div>
+                    <div className="tabular-nums text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
+                      {t(
+                        `已付 ${stagePopoverModel.paidFormatted}（${stagePopoverModel.paidRatioLabel}） · 要求 ${stagePopoverModel.thresholdFormatted}（${stagePopoverModel.thresholdRatioLabel}）`,
+                        `Paid ${stagePopoverModel.paidFormatted} (${stagePopoverModel.paidRatioLabel}) · Required ${stagePopoverModel.thresholdFormatted} (${stagePopoverModel.thresholdRatioLabel})`
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* State 2: Intermediate Stage — Under Threshold (Prominent Warning, Explicit Confirm Allowed) */}
+                {stagePopoverModel.state === 'under_threshold_intermediate' ? (
+                  <div
+                    className="rounded-lg border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 space-y-1.5 dark:border-amber-600 dark:bg-amber-950/60 dark:text-amber-100"
+                    data-testid="stage-popover-under-threshold-warning"
+                  >
+                    <div className="flex items-start gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {stagePopoverModel.gate.is_unpriced
+                          ? t('尚未登记产品总价，暂无法核验阶段比例', 'Product total not set yet')
+                          : t(
+                              `未达本阶段要求阈值（${stagePopoverModel.thresholdRatioLabel}）`,
+                              `Below stage threshold (${stagePopoverModel.thresholdRatioLabel})`
+                            )}
+                      </span>
+                    </div>
+                    {stagePopoverModel.gate.is_unpriced ? (
+                      <div className="tabular-nums text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                        {t(
+                          `当前已付 ${stagePopoverModel.paidFormatted}，确认后仍可进入下一步。`,
+                          `Paid ${stagePopoverModel.paidFormatted}. You may still confirm to proceed.`
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1 tabular-nums text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-amber-900/80 dark:text-amber-200/80">
+                            {t('当前已付', 'Paid')}
+                          </span>
+                          <span className="font-semibold">
+                            {stagePopoverModel.paidFormatted}（{stagePopoverModel.paidRatioLabel}）
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-amber-900/80 dark:text-amber-200/80">
+                            {t('本阶段要求', 'Required')}
+                          </span>
+                          <span className="font-semibold">
+                            {stagePopoverModel.thresholdFormatted}（{stagePopoverModel.thresholdRatioLabel}）
+                          </span>
+                        </div>
+                        <div className="border-t border-amber-300/80 pt-1 font-semibold text-amber-950 dark:border-amber-700 dark:text-amber-100">
+                          {t(
+                            `尚差 ${stagePopoverModel.shortfallFormatted}，确认后仍可进入下一步`,
+                            `Shortfall ${stagePopoverModel.shortfallFormatted} — you can still confirm to proceed`
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {/* State 3: Delivery Stage — Unpaid Balance (Hard Blocked, Never Bypassable) */}
+                {stagePopoverModel.state === 'blocked_delivery' ? (
+                  <div
+                    className="rounded-lg border-2 border-red-400 bg-red-50 p-3 text-red-950 space-y-1.5 dark:border-red-600 dark:bg-red-950/60 dark:text-red-100"
+                    data-testid="stage-popover-delivery-blocked"
+                  >
+                    <div className="flex items-start gap-1.5 font-semibold text-red-900 dark:text-red-200">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>
+                        {t('必须全部金额付齐后才可交付', 'Full payment required before delivery')}
+                      </span>
+                    </div>
+                    {stagePopoverModel.gate.is_unpriced ? (
+                      <div className="text-[11px] text-red-900/90 dark:text-red-200/90">
+                        {t(
+                          '尚未登记产品总价，请先设置定价并结清全款后再交付。',
+                          'Set pricing and settle the full amount before delivery.'
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1 tabular-nums text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-red-900/80 dark:text-red-200/80">
+                            {t('已付金额', 'Paid')}
+                          </span>
+                          <span className="font-semibold">
+                            {stagePopoverModel.paidFormatted}（{stagePopoverModel.paidRatioLabel}）
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-red-900/80 dark:text-red-200/80">
+                            {t('应付总额（含运费）', 'Grand Total')}
+                          </span>
+                          <span className="font-semibold">
+                            {stagePopoverModel.grandTotalFormatted}
+                          </span>
+                        </div>
+                        <div className="border-t border-red-300/80 pt-1 font-semibold text-red-900 dark:border-red-700 dark:text-red-100">
+                          {t(
+                            `尚有未付金额 ${stagePopoverModel.shortfallFormatted}，结清前禁止交付`,
+                            `Unpaid balance ${stagePopoverModel.shortfallFormatted} — delivery blocked`
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {/* State 4: Delivery Stage — 100% Settled */}
+                {stagePopoverModel.state === 'met_delivery' ? (
+                  <>
+                    <div
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-950 space-y-1 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                      data-testid="stage-popover-delivery-met"
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t('已付齐全部金额（100%）', 'Paid in full (100%)')}</span>
+                      </div>
+                      <div className="tabular-nums text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
+                        {t(
+                          `实付 ${stagePopoverModel.paidFormatted} / 应付 ${stagePopoverModel.grandTotalFormatted}`,
+                          `Paid ${stagePopoverModel.paidFormatted} / Total ${stagePopoverModel.grandTotalFormatted}`
+                        )}
+                      </div>
+                    </div>
+
+                    {stagePopoverModel.showLogisticsForm ? (
+                      <div className="space-y-2.5" data-testid="stage-popover-logistics-fields">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <Label htmlFor="popover-logistics-carrier" className="text-[11px]">
+                              {t('承运商', 'Carrier')}
+                            </Label>
+                            <Input
+                              id="popover-logistics-carrier"
+                              value={popoverCarrierInput}
+                              onChange={e => setPopoverCarrierInput(e.target.value)}
+                              placeholder={t('FedEx / DHL / UPS', 'FedEx / DHL / UPS')}
+                              className="h-8 bg-background text-xs"
+                              data-testid="popover-logistics-carrier-input"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="popover-logistics-tracking-no" className="text-[11px]">
+                              {t('运单号', 'Tracking No')}
+                            </Label>
+                            <Input
+                              id="popover-logistics-tracking-no"
+                              value={popoverTrackingNumberInput}
+                              onChange={e => setPopoverTrackingNumberInput(e.target.value)}
+                              placeholder={t('输入运单号', 'Tracking number')}
+                              className="h-8 bg-background font-mono text-xs"
+                              data-testid="popover-logistics-tracking-input"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="popover-logistics-url" className="text-[11px]">
+                            {t('查询链接（选填）', 'Tracking URL (Optional)')}
+                          </Label>
+                          <Input
+                            id="popover-logistics-url"
+                            type="url"
+                            value={popoverTrackingUrlInput}
+                            onChange={e => setPopoverTrackingUrlInput(e.target.value)}
+                            placeholder="https://..."
+                            className="h-8 bg-background text-xs"
+                            data-testid="popover-logistics-url-input"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+
+                {popoverError ? (
+                  <div
+                    className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-2 text-[11px] text-red-900 space-y-1.5 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200"
+                    data-testid="stage-popover-error"
+                  >
+                    <div>{popoverError}</div>
+                    {popoverVersionConflict ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setStagePopover(null)
+                          void loadDetail()
+                        }}
+                        className="h-6 px-2 text-[11px] bg-background"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        {t('刷新最新订单', 'Refresh Order')}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingMilestones}
+                    onClick={() => setStagePopover(null)}
+                    className="h-7 px-2.5 text-xs"
+                    data-testid="stage-popover-cancel-btn"
+                  >
+                    {stagePopoverModel.canSubmit ? t('取消', 'Cancel') : t('关闭', 'Close')}
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!stagePopoverModel.canSubmit || savingMilestones}
+                    className={
+                      stagePopoverModel.state === 'under_threshold_intermediate'
+                        ? 'h-7 bg-amber-600 px-3 text-xs text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400'
+                        : 'h-7 bg-[#0B0B0B] px-3 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground'
+                    }
+                    data-testid="stage-popover-confirm-btn"
+                  >
+                    {savingMilestones ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                    {stagePopoverModel.confirmButtonLabel}
+                  </Button>
+                </div>
+              </form>
+            ) : null}
+          </AnchoredPopover>
         </SheetContent>
       </Sheet>
 

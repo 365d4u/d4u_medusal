@@ -1,5 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import type { StudioStage } from './studio-order'
+import { POLICY_A_CUMULATIVE, POLICY_B_DEFAULT } from './threshold-policy'
 
 export const unifiedOrderOrigins = ['website_checkout','website_admin','crm_api','legacy_flow','legacy_custom'] as const
 export const unifiedFulfillmentModes = ['standard','bespoke'] as const
@@ -32,6 +33,8 @@ export interface AdminUnifiedOrderMilestonesRequest extends Partial<Tracking>, P
   version: number
   current_stage?: StudioStage
   status?: typeof unifiedOrderStatuses[number]
+  /** Explicit operator confirmation when advancing an intermediate bespoke stage below its payment threshold. Never bypasses delivery full-payment enforcement. */
+  confirm_under_threshold?: boolean
 }
 export interface AdminUnifiedOrderQuery {
   q?: string
@@ -120,3 +123,363 @@ export interface PaymentLinkClaimRequest {
   reason: string
 }
 export interface PaymentLinkClaimResponse { claimed_cents: string }
+
+// ---------------------------------------------------------------------------
+// Single Source of Truth: Unified Order Stage Payment Thresholds & Gate Check
+// ---------------------------------------------------------------------------
+
+export type UnifiedOrderThresholdStageNo = 1 | 2 | 3 | 4
+
+export interface UnifiedOrderThresholdInput {
+  fulfillment_mode: UnifiedFulfillmentMode
+  product_total_cents: string | null
+  shipping_fee_cents: string
+  adjustment_cents?: string | null
+  grand_total_cents: string | null
+  total_paid_cents: string
+  threshold_policy_code?: string | null
+  threshold_policy_snapshot_json?: unknown
+}
+
+export interface UnifiedOrderStageThreshold {
+  stage_no: UnifiedOrderThresholdStageNo
+  stage: 'sketch' | 'cad' | 'production' | 'shipping'
+  threshold_cents: string
+  /** Basis points relative to product_total_cents (stages 1..3), or 10000 for stage 4 (100% of grand_total_cents). */
+  threshold_ratio_bps: number | null
+  is_met: boolean
+  shortfall_cents: string
+}
+
+export interface UnifiedOrderStageThresholdPlan {
+  policy_mode: 'deposit_plus_ratio' | 'cumulative_ratio'
+  product_total_cents: string
+  shipping_fee_cents: string
+  grand_total_cents: string
+  total_paid_cents: string
+  stages: readonly [
+    UnifiedOrderStageThreshold,
+    UnifiedOrderStageThreshold,
+    UnifiedOrderStageThreshold,
+    UnifiedOrderStageThreshold,
+  ]
+}
+
+export interface UnifiedOrderStagePaymentGate {
+  target_stage: StudioStage
+  /** Threshold stage number: 1=sketch, 2=cad, 3=production/ready, 4=shipping/delivered. */
+  threshold_stage_no: UnifiedOrderThresholdStageNo
+  /** True for shipping/delivered (100% full settlement including shipping; never bypassable). */
+  requires_full_payment: boolean
+  /** True when required total (product_total_cents for intermediate, grand_total_cents for delivery) is missing/unset. */
+  is_unpriced: boolean
+  /** Required cumulative paid amount in decimal cents string, or null if unpriced. */
+  threshold_cents: string | null
+  /** Required threshold ratio in bps (stages 1..3 against product_total_cents; delivery = 10000). */
+  threshold_ratio_bps: number | null
+  /** Current cumulative net paid amount in decimal cents string. */
+  paid_cents: string
+  /** Current paid ratio in bps (stages 1..3 against product_total_cents; delivery against grand_total_cents). */
+  paid_ratio_bps: number | null
+  product_total_cents: string | null
+  shipping_fee_cents: string
+  grand_total_cents: string | null
+  /** Remaining amount needed to meet this stage's threshold in decimal cents string, or null if unpriced. */
+  shortfall_cents: string | null
+  /** True when order is priced AND paid_cents >= threshold_cents. */
+  is_met: boolean
+  /** True when !is_met AND !requires_full_payment (intermediate stage: prominent warning, allow explicit confirmation). */
+  can_confirm_under_threshold: boolean
+  /** True when !is_met AND requires_full_payment (delivery: hard-blocked, cannot bypass). */
+  is_hard_blocked: boolean
+}
+
+const SIGNED_CENTS_RE = /^-?\d{1,19}$/
+const MAX_SIGNED_BIGINT_CENTS = 9223372036854775807n
+
+function parseSignedCents(value: string | number | bigint | null | undefined): bigint | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'bigint') {
+    if (value > MAX_SIGNED_BIGINT_CENTS || value < -MAX_SIGNED_BIGINT_CENTS - 1n) return null
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) return null
+    return BigInt(value)
+  }
+  const trimmed = value.trim()
+  if (!SIGNED_CENTS_RE.test(trimmed)) return null
+  const parsed = BigInt(trimmed)
+  if (parsed > MAX_SIGNED_BIGINT_CENTS || parsed < -MAX_SIGNED_BIGINT_CENTS - 1n) return null
+  return parsed
+}
+
+function minBig(a: bigint, b: bigint): bigint {
+  return a < b ? a : b
+}
+
+function maxBig(a: bigint, b: bigint): bigint {
+  return a > b ? a : b
+}
+
+function roundRatioCents(baseCents: bigint, ratioBps: bigint): bigint {
+  return (baseCents * ratioBps + 5_000n) / 10_000n
+}
+
+function calcRatioBps(numerator: bigint, denominator: bigint): number | null {
+  if (denominator <= 0n || numerator < 0n) return null
+  const ratio = (numerator * 20_000n + denominator) / (2n * denominator)
+  if (ratio > BigInt(Number.MAX_SAFE_INTEGER)) return null
+  return Number(ratio)
+}
+
+export function isDeliveryUnifiedOrderStage(stage: StudioStage): boolean {
+  return stage === 'shipping' || stage === 'delivered'
+}
+
+export function mapStudioStageToThresholdStageNo(stage: StudioStage): UnifiedOrderThresholdStageNo {
+  switch (stage) {
+    case 'sketch':
+      return 1
+    case 'cad':
+      return 2
+    case 'production':
+    case 'ready':
+      return 3
+    case 'shipping':
+    case 'delivered':
+      return 4
+  }
+}
+
+/**
+ * Single source of truth for bespoke 4-stage reference payment thresholds (Policy B default / Policy A cumulative).
+ * Uses pure BigInt integer-cent arithmetic matching `POLICY_B_DEFAULT` / `POLICY_A_CUMULATIVE`:
+ * - Stage 1 (sketch): min(product_total, fixed_deposit)
+ * - Stage 2 (cad): min(product_total, fixed_deposit + round(product_total * 20%)) [Policy B]
+ *                  or min(product_total, max(s1, round(product_total * 20%)))       [Policy A]
+ * - Stage 3 (production / ready): min(product_total, fixed_deposit + round(product_total * 50%)) [Policy B]
+ *                                 or min(product_total, max(s2, round(product_total * 50%)))       [Policy A]
+ * - Stage 4 (shipping / delivered): grand_total = product_total + shipping_fee + adjustment (100% incl. shipping)
+ *
+ * Returns null when product_total_cents is missing or <= 0.
+ */
+export function computeUnifiedOrderStageThresholds(
+  order: Omit<UnifiedOrderThresholdInput, 'fulfillment_mode'> & { fulfillment_mode?: UnifiedFulfillmentMode }
+): UnifiedOrderStageThresholdPlan | null {
+  const productTotal = parseSignedCents(order.product_total_cents)
+  if (productTotal === null || productTotal <= 0n) return null
+
+  const shippingFee = parseSignedCents(order.shipping_fee_cents) ?? 0n
+  const adjustment = parseSignedCents(order.adjustment_cents) ?? 0n
+  const parsedGrand = parseSignedCents(order.grand_total_cents)
+  const grandTotal =
+    parsedGrand !== null && parsedGrand >= 0n
+      ? parsedGrand
+      : productTotal + shippingFee + adjustment
+  const totalPaid = parseSignedCents(order.total_paid_cents) ?? 0n
+
+  const snapshot =
+    order.threshold_policy_snapshot_json &&
+    typeof order.threshold_policy_snapshot_json === 'object' &&
+    !Array.isArray(order.threshold_policy_snapshot_json)
+      ? (order.threshold_policy_snapshot_json as Record<string, unknown>)
+      : null
+
+  const policyMode: 'deposit_plus_ratio' | 'cumulative_ratio' =
+    snapshot?.mode === 'cumulative_ratio' ||
+    order.threshold_policy_code === POLICY_A_CUMULATIVE.policy_id
+      ? 'cumulative_ratio'
+      : 'deposit_plus_ratio'
+
+  const basePolicy = policyMode === 'cumulative_ratio' ? POLICY_A_CUMULATIVE : POLICY_B_DEFAULT
+
+  const depositCents =
+    snapshot &&
+    typeof snapshot.fixed_deposit_cents === 'number' &&
+    Number.isSafeInteger(snapshot.fixed_deposit_cents) &&
+    snapshot.fixed_deposit_cents >= 0
+      ? BigInt(snapshot.fixed_deposit_cents)
+      : BigInt(basePolicy.fixed_deposit_cents)
+
+  const stage2RatioBps =
+    snapshot &&
+    typeof snapshot.stage_2_ratio_bps === 'number' &&
+    Number.isSafeInteger(snapshot.stage_2_ratio_bps) &&
+    snapshot.stage_2_ratio_bps >= 0 &&
+    snapshot.stage_2_ratio_bps <= 10_000
+      ? BigInt(snapshot.stage_2_ratio_bps)
+      : BigInt(basePolicy.stage_2_ratio_bps)
+
+  const stage3RatioBps =
+    snapshot &&
+    typeof snapshot.stage_3_ratio_bps === 'number' &&
+    Number.isSafeInteger(snapshot.stage_3_ratio_bps) &&
+    snapshot.stage_3_ratio_bps >= 0 &&
+    snapshot.stage_3_ratio_bps <= 10_000
+      ? BigInt(snapshot.stage_3_ratio_bps)
+      : BigInt(basePolicy.stage_3_ratio_bps)
+
+  const ratio2 = roundRatioCents(productTotal, stage2RatioBps)
+  const ratio3 = roundRatioCents(productTotal, stage3RatioBps)
+
+  const s1 = minBig(productTotal, depositCents)
+  const s2 =
+    policyMode === 'cumulative_ratio'
+      ? minBig(productTotal, maxBig(s1, ratio2))
+      : minBig(productTotal, depositCents + ratio2)
+  const s3 =
+    policyMode === 'cumulative_ratio'
+      ? minBig(productTotal, maxBig(s2, ratio3))
+      : minBig(productTotal, depositCents + ratio3)
+  const s4 = grandTotal
+
+  const makeEntry = (
+    stage_no: UnifiedOrderThresholdStageNo,
+    stage: UnifiedOrderStageThreshold['stage'],
+    threshold: bigint,
+    isFinal: boolean
+  ): UnifiedOrderStageThreshold => {
+    const is_met = totalPaid >= threshold
+    const shortfall = is_met ? 0n : threshold - totalPaid
+    return {
+      stage_no,
+      stage,
+      threshold_cents: threshold.toString(),
+      threshold_ratio_bps: isFinal ? 10_000 : calcRatioBps(threshold, productTotal),
+      is_met,
+      shortfall_cents: shortfall.toString(),
+    }
+  }
+
+  return {
+    policy_mode: policyMode,
+    product_total_cents: productTotal.toString(),
+    shipping_fee_cents: shippingFee.toString(),
+    grand_total_cents: grandTotal.toString(),
+    total_paid_cents: totalPaid.toString(),
+    stages: [
+      makeEntry(1, 'sketch', s1, false),
+      makeEntry(2, 'cad', s2, false),
+      makeEntry(3, 'production', s3, false),
+      makeEntry(4, 'shipping', s4, true),
+    ],
+  }
+}
+
+/**
+ * Single source of truth for evaluating payment sufficiency when advancing a unified order
+ * to `targetStage` (used by both backend API enforcement and Admin UI anchored popovers).
+ *
+ * Rules:
+ * - Delivery stages (`shipping`, `delivered`) ALWAYS require 100% of `grand_total_cents`
+ *   (product total + shipping + adjustments). When unmet or unpriced, `is_hard_blocked` is true
+ *   and `can_confirm_under_threshold` is false (never bypassable).
+ * - Intermediate bespoke stages (`sketch`, `cad`, `production`, `ready`) compare `total_paid_cents`
+ *   against the Policy B/A threshold (denominator = `product_total_cents`). When unmet or unpriced,
+ *   `is_met` is false, `is_hard_blocked` is false, and `can_confirm_under_threshold` is true
+ *   (show prominent warning, allow explicit operator confirmation).
+ */
+export function evaluateUnifiedOrderStagePaymentGate(
+  order: UnifiedOrderThresholdInput,
+  targetStage: StudioStage
+): UnifiedOrderStagePaymentGate {
+  const threshold_stage_no = mapStudioStageToThresholdStageNo(targetStage)
+  const requires_full_payment = isDeliveryUnifiedOrderStage(targetStage)
+
+  const productTotal = parseSignedCents(order.product_total_cents)
+  const shippingFee = parseSignedCents(order.shipping_fee_cents) ?? 0n
+  const adjustment = parseSignedCents(order.adjustment_cents) ?? 0n
+  const parsedGrand = parseSignedCents(order.grand_total_cents)
+  const grandTotal =
+    parsedGrand !== null
+      ? parsedGrand
+      : productTotal !== null
+        ? productTotal + shippingFee + adjustment
+        : null
+  const totalPaid = parseSignedCents(order.total_paid_cents) ?? 0n
+
+  if (requires_full_payment) {
+    if (grandTotal === null || grandTotal < 0n) {
+      return {
+        target_stage: targetStage,
+        threshold_stage_no,
+        requires_full_payment: true,
+        is_unpriced: true,
+        threshold_cents: null,
+        threshold_ratio_bps: 10_000,
+        paid_cents: totalPaid.toString(),
+        paid_ratio_bps: null,
+        product_total_cents: productTotal === null ? null : productTotal.toString(),
+        shipping_fee_cents: shippingFee.toString(),
+        grand_total_cents: null,
+        shortfall_cents: null,
+        is_met: false,
+        can_confirm_under_threshold: false,
+        is_hard_blocked: true,
+      }
+    }
+    const is_met = totalPaid >= grandTotal
+    const shortfall = is_met ? 0n : grandTotal - totalPaid
+    const paid_ratio_bps = grandTotal === 0n ? 10_000 : calcRatioBps(totalPaid, grandTotal)
+    return {
+      target_stage: targetStage,
+      threshold_stage_no,
+      requires_full_payment: true,
+      is_unpriced: false,
+      threshold_cents: grandTotal.toString(),
+      threshold_ratio_bps: 10_000,
+      paid_cents: totalPaid.toString(),
+      paid_ratio_bps,
+      product_total_cents: productTotal === null ? null : productTotal.toString(),
+      shipping_fee_cents: shippingFee.toString(),
+      grand_total_cents: grandTotal.toString(),
+      shortfall_cents: shortfall.toString(),
+      is_met,
+      can_confirm_under_threshold: false,
+      is_hard_blocked: !is_met,
+    }
+  }
+
+  // Intermediate stages (sketch / cad / production / ready)
+  const plan = computeUnifiedOrderStageThresholds(order)
+  if (!plan || productTotal === null || productTotal <= 0n) {
+    return {
+      target_stage: targetStage,
+      threshold_stage_no,
+      requires_full_payment: false,
+      is_unpriced: true,
+      threshold_cents: null,
+      threshold_ratio_bps: null,
+      paid_cents: totalPaid.toString(),
+      paid_ratio_bps: null,
+      product_total_cents: productTotal === null ? null : productTotal.toString(),
+      shipping_fee_cents: shippingFee.toString(),
+      grand_total_cents: grandTotal === null ? null : grandTotal.toString(),
+      shortfall_cents: null,
+      is_met: false,
+      can_confirm_under_threshold: true,
+      is_hard_blocked: false,
+    }
+  }
+
+  const entry = plan.stages[threshold_stage_no - 1]
+  const paid_ratio_bps = calcRatioBps(totalPaid, productTotal)
+  return {
+    target_stage: targetStage,
+    threshold_stage_no,
+    requires_full_payment: false,
+    is_unpriced: false,
+    threshold_cents: entry.threshold_cents,
+    threshold_ratio_bps: entry.threshold_ratio_bps,
+    paid_cents: totalPaid.toString(),
+    paid_ratio_bps,
+    product_total_cents: plan.product_total_cents,
+    shipping_fee_cents: plan.shipping_fee_cents,
+    grand_total_cents: plan.grand_total_cents,
+    shortfall_cents: entry.shortfall_cents,
+    is_met: entry.is_met,
+    can_confirm_under_threshold: !entry.is_met,
+    is_hard_blocked: false,
+  }
+}

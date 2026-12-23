@@ -16,6 +16,7 @@ import {
   buildCancelOrderPayload,
   buildCreateUnifiedOrderPayload,
   buildLogisticsUpdatePayload,
+  buildStageAdvancePopoverModel,
   buildUpdateMilestonesPayload,
   buildUpdatePricingPayload,
   calculatePaidRatioBps,
@@ -599,13 +600,21 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
   )
   assert.equal(/\(CUS\)|未填写姓名|已设主邮箱|官网建档|统一管理正式客户编号/.test(cusPageSrc), false)
 
-  // Consolidated sidebar: single 订单 (/unified-orders), single 客户 (/customer-profiles), 交易与账单 (/payment-bills)
+  // Consolidated sidebar: single 产品订单 (/unified-orders), single 客户 (/customer-profiles), 交易与账单 (/payment-bills)
   assert.equal(shellSrc.includes("navigate('/unified-orders')"), true)
   assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)
   assert.equal(shellSrc.includes("navigate('/payment-bills')"), true)
   assert.equal(shellSrc.includes("navigate('/orders')"), false)
   assert.equal(shellSrc.includes("navigate('/customers')"), false)
+  assert.equal(shellSrc.includes('产品订单'), true)
   assert.equal(shellSrc.includes('交易与账单'), true)
+  assert.equal(cmdSrc.includes('产品订单'), true)
+
+  const ordersPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/unified-orders/page.tsx'),
+    'utf8'
+  )
+  assert.equal(ordersPageSrc.includes("t('产品订单', 'Product Orders')"), true)
 
   // Legacy deep-link route files must remain intact on disk to prevent 404s
   assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/orders/page.tsx')), true)
@@ -1137,6 +1146,7 @@ test('Phase 3C: claim permissions, allocation validation, idempotency reuse, pay
 
   // Financial redline & zero backdrop-blur check across order & payment-bill detail components
   const financialFiles = [
+    'components/ui/anchored-popover.tsx',
     'components/orders/unified-order-detail-sheet.tsx',
     'components/payment-bills/payment-bill-claim-panel.tsx',
     'components/payment-bills/payment-bill-detail-sheet.tsx',
@@ -1151,4 +1161,95 @@ test('Phase 3C: claim permissions, allocation validation, idempotency reuse, pay
       `${rel} must never expose backend refund execution buttons`
     )
   }
+})
+
+test('anchored stage progression popover covers all 4 payment-gate states and delegates thresholds to @d4u/contracts', () => {
+  const fixedNow = new Date('2026-12-23T14:00:00.000Z')
+  const bespokePartial = makeUnifiedOrder({
+    fulfillment_mode: 'bespoke',
+    product_total_cents: '120000',
+    shipping_fee_cents: '3000',
+    grand_total_cents: '123000',
+    total_paid_cents: '42000',
+    paid_ratio_bps: 3500,
+    current_stage: 'sketch',
+    version: 4,
+  })
+
+  // State 1: Intermediate stage threshold met (cad requires $340, paid $420)
+  const metModel = buildStageAdvancePopoverModel(bespokePartial, 'cad', 'zh-CN')
+  assert.equal(metModel.state, 'met_intermediate')
+  assert.equal(metModel.canSubmit, true)
+  assert.equal(metModel.requiresUnderThresholdConfirm, false)
+  assert.equal(metModel.showLogisticsForm, false)
+  assert.equal(metModel.confirmButtonLabel, '确认推进')
+  assert.equal(metModel.thresholdFormatted, '$340.00')
+  assert.equal(metModel.paidFormatted, '$420.00')
+
+  // State 2: Intermediate stage under threshold (production requires $700, paid $420 -> shortfall $280, explicit confirm allowed)
+  const underModel = buildStageAdvancePopoverModel(bespokePartial, 'production', 'zh-CN')
+  assert.equal(underModel.state, 'under_threshold_intermediate')
+  assert.equal(underModel.canSubmit, true)
+  assert.equal(underModel.requiresUnderThresholdConfirm, true)
+  assert.equal(underModel.shortfallFormatted, '$280.00')
+  assert.equal(underModel.confirmButtonLabel, '仍要确认进入下一步')
+  const underPayload = buildAdvanceStagePayload(bespokePartial, 'production', fixedNow, 'zh-CN', {
+    confirmUnderThreshold: underModel.requiresUnderThresholdConfirm,
+  })
+  assert.equal(underPayload.confirm_under_threshold, true)
+
+  // State 3: Delivery stage under 100% settlement -> hard blocked (cannot submit)
+  const blockedDelivery = buildStageAdvancePopoverModel(
+    makeUnifiedOrder({
+      fulfillment_mode: 'bespoke',
+      product_total_cents: '120000',
+      shipping_fee_cents: '3000',
+      grand_total_cents: '123000',
+      total_paid_cents: '120000',
+    }),
+    'shipping',
+    'zh-CN'
+  )
+  assert.equal(blockedDelivery.state, 'blocked_delivery')
+  assert.equal(blockedDelivery.canSubmit, false)
+  assert.equal(blockedDelivery.requiresUnderThresholdConfirm, false)
+  assert.equal(blockedDelivery.showLogisticsForm, false)
+  assert.equal(blockedDelivery.shortfallFormatted, '$30.00')
+
+  // State 4: Delivery stage 100% settled (standard or bespoke) -> submittable with logistics form
+  const metDelivery = buildStageAdvancePopoverModel(
+    makeUnifiedOrder({
+      fulfillment_mode: 'standard',
+      product_total_cents: '95000',
+      shipping_fee_cents: '3000',
+      grand_total_cents: '98000',
+      total_paid_cents: '98000',
+    }),
+    'shipping',
+    'zh-CN'
+  )
+  assert.equal(metDelivery.state, 'met_delivery')
+  assert.equal(metDelivery.canSubmit, true)
+  assert.equal(metDelivery.showLogisticsForm, true)
+  assert.equal(metDelivery.confirmButtonLabel, '确认交付')
+  assert.equal(metDelivery.paidRatioLabel, '100%')
+
+  // Single source of truth check: admin lib imports threshold/gate logic from @d4u/contracts instead of hardcoding Policy B constants
+  const apiSrc = readFileSync(path.join(ADMIN_SRC, 'lib/unified-orders-api.ts'), 'utf8')
+  assert.equal(apiSrc.includes('computeUnifiedOrderStageThresholds'), true)
+  assert.equal(apiSrc.includes('evaluateUnifiedOrderStagePaymentGate'), true)
+  assert.equal(apiSrc.includes('DEFAULT_BESPOKE_DEPOSIT_CENTS'), false)
+
+  // Detail sheet wires AnchoredPopover for stage progression with all 4 payment-gate test IDs
+  const detailSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.equal(detailSrc.includes('AnchoredPopover'), true)
+  assert.equal(detailSrc.includes('stage-advance-popover'), true)
+  assert.equal(detailSrc.includes('stage-popover-met-box'), true)
+  assert.equal(detailSrc.includes('stage-popover-under-threshold-warning'), true)
+  assert.equal(detailSrc.includes('stage-popover-delivery-blocked'), true)
+  assert.equal(detailSrc.includes('stage-popover-delivery-met'), true)
+  assert.equal(detailSrc.includes('stage-popover-confirm-btn'), true)
 })

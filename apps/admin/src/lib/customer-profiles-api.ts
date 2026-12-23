@@ -14,9 +14,14 @@ import type {
   CustomerIdentityStatus,
   CustomerProfileStatus,
 } from '@d4u/contracts'
+import type { CustomerSearchItem, OrderKind } from './admin-types'
 import { adminApi, AdminApiError } from './api-client'
 import type { AdminLocale } from './i18n'
-import { resolveNavPermissions, type StaffGrantOrSession } from './permissions'
+import {
+  resolveNavPermissions,
+  type NavPermissions,
+  type StaffGrantOrSession,
+} from './permissions'
 
 export type {
   AdminCustomerIdentity,
@@ -494,6 +499,104 @@ export function translateCustomerProfileSource(
       return locale === 'en' ? 'Manual Entry' : '运营手动维护'
     default:
       return source || '—'
+  }
+}
+
+export interface CustomerStorefrontPreviewAccess {
+  canPreview: boolean
+  authorizedOrderKinds: OrderKind[]
+  allowedStudioOrders: boolean
+  allowedChatHistory: boolean
+}
+
+/**
+ * Mirrors backend `previewPermissions()` in `apps/backend/src/lib/staff-access.ts`:
+ * requires `customers` access AND at least one order kind (`orders` / `custom-orders` / `invoices`).
+ */
+export function resolveStorefrontPreviewAccess(
+  permissions: Pick<
+    NavPermissions,
+    | 'canAccessCustomers'
+    | 'canAccessNativeOrders'
+    | 'canAccessCustomOrders'
+    | 'canAccessManualInvoices'
+  >
+): CustomerStorefrontPreviewAccess {
+  if (!permissions.canAccessCustomers) {
+    return {
+      canPreview: false,
+      authorizedOrderKinds: [],
+      allowedStudioOrders: false,
+      allowedChatHistory: false,
+    }
+  }
+  const authorizedOrderKinds: OrderKind[] = []
+  if (permissions.canAccessNativeOrders) authorizedOrderKinds.push('standard')
+  if (permissions.canAccessCustomOrders) authorizedOrderKinds.push('custom')
+  if (permissions.canAccessManualInvoices) authorizedOrderKinds.push('invoice')
+
+  return {
+    canPreview: authorizedOrderKinds.length > 0,
+    authorizedOrderKinds,
+    allowedStudioOrders: authorizedOrderKinds.includes('custom'),
+    allowedChatHistory: authorizedOrderKinds.length > 0,
+  }
+}
+
+/**
+ * Resolves the active Medusa storefront customer ID for a CUS profile.
+ * Returns null for non-active (merged / hold) profiles or profiles without any linked storefront account.
+ */
+export function resolveCustomerProfilePreviewCustomerId(
+  profile:
+    | (Pick<
+        AdminCustomerProfileSummary,
+        'status' | 'primary_medusa_customer_id' | 'preview_medusa_customer_id'
+      > & { identities?: readonly Pick<AdminCustomerIdentity, 'status' | 'is_primary' | 'medusa_customer_id'>[] })
+    | null
+    | undefined
+): string | null {
+  if (!profile || profile.status !== 'active') return null
+  const direct =
+    profile.preview_medusa_customer_id?.trim() || profile.primary_medusa_customer_id?.trim()
+  if (direct) return direct
+  if (Array.isArray(profile.identities)) {
+    const primaryActive = profile.identities.find(
+      i => i.status === 'active' && i.is_primary && i.medusa_customer_id?.trim()
+    )
+    if (primaryActive?.medusa_customer_id) return primaryActive.medusa_customer_id.trim()
+    const anyActive = profile.identities.find(
+      i => i.status === 'active' && i.medusa_customer_id?.trim()
+    )
+    if (anyActive?.medusa_customer_id) return anyActive.medusa_customer_id.trim()
+  }
+  return null
+}
+
+/**
+ * Adapts a CUS profile into the CustomerSearchItem shape expected by StorefrontOrdersDialog.
+ */
+export function toStorefrontPreviewCustomerItem(
+  profile:
+    | (AdminCustomerProfileSummary & {
+        identities?: readonly Pick<AdminCustomerIdentity, 'status' | 'is_primary' | 'medusa_customer_id'>[]
+      })
+    | null
+    | undefined
+): CustomerSearchItem | null {
+  const customerId = resolveCustomerProfilePreviewCustomerId(profile)
+  if (!profile || !customerId) return null
+  return {
+    id: customerId,
+    email: profile.primary_email,
+    first_name: profile.display_name,
+    last_name: null,
+    phone: profile.phone,
+    company_name: null,
+    has_account: true,
+    created_at: profile.created_at,
+    updated_at: profile.updated_at,
+    order_count: typeof profile.order_count === 'number' ? profile.order_count : null,
   }
 }
 

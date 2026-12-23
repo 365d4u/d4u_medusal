@@ -72,12 +72,12 @@ function resolveBreadcrumbs(
 ): Array<{ label: string; href?: string }> {
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
   if (pathname === '/payment-bills') return [{ label: t('交易与账单', 'Transactions & Bills') }]
-  if (pathname === '/unified-orders') return [{ label: t('订单', 'Orders') }]
-  if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('历史订单视图', 'Legacy Orders') }]
-  if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
-  if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
-  if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
-  if (pathname.startsWith('/orders/')) return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
+  if (pathname === '/unified-orders') return [{ label: t('产品订单', 'Product Orders') }]
+  if (pathname === '/orders') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('历史订单视图', 'Legacy Orders') }]
+  if (pathname === '/orders/custom') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
+  if (pathname === '/orders/payment-cards') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
+  if (pathname === '/orders/legacy') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
+  if (pathname.startsWith('/orders/')) return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers' || pathname === '/customer-profiles')
     return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
@@ -179,12 +179,12 @@ function AdminSidebarBody() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   active={isOrdersSection}
-                  tooltip={t('订单', 'Orders')}
+                  tooltip={t('产品订单', 'Product Orders')}
                   onClick={() => navigate('/unified-orders')}
                   data-testid="nav-unified-orders"
                 >
                   <ShoppingBag className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('订单', 'Orders')}</span>}
+                  {open && <span className="truncate">{t('产品订单', 'Product Orders')}</span>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}

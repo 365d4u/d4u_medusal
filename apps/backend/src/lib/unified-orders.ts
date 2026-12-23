@@ -34,6 +34,7 @@ const milestones = z.object({
   sketch_at:timestamp,cad_at:timestamp,production_at:timestamp,ready_at:timestamp,shipping_at:timestamp,delivered_at:timestamp,
   shipping_carrier:field.nullish(),tracking_number:field.nullish(),
   tracking_url:z.string().max(2048).url().regex(/^https:\/\//i).nullish(),
+  confirm_under_threshold:z.boolean().optional(),
 }).strict()
 
 const claimRequest = z.object({
@@ -76,7 +77,8 @@ export function unifiedOrders(action:'claim'|'list'|'detail'|'create'|'pricing'|
       })
       return res.status(action==='create'?201:200).json(result)
     } catch (error) {
-      if (error instanceof AccountError) return res.status(error.status).json({code:error.code})
+      if (error instanceof AccountError) return res.status(error.status).json(
+        error.details ? {code:error.code,...error.details} : {code:error.code})
       if (error instanceof z.ZodError) return res.status(400).json({code:'INVALID_ORDER_REQUEST'})
       return res.status(503).json({code:'ORDER_MASTER_UNAVAILABLE'})
     }

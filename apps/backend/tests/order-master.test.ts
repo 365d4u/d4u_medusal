@@ -44,6 +44,85 @@ test('additive DDL only, exact IAM resource grants and redacted search',async()=
   assert.equal(redactWooUrl(base+'?email=private@example.test'),base)
 })
 
+test('milestone payment gates enforce full settlement for delivery and explicit confirmation for under-threshold intermediate bespoke stages',async()=>{
+  const baseOrder = {
+    id:'ORD_GATE',order_no:'CD26DEC0001',legacy_order_no:null,customer_no:'CUS1',medusa_order_id:null,
+    origin:'website_admin',fulfillment_mode:'bespoke',title:'Custom Ring',status:'active',preview_url:null,
+    currency_code:'usd',minor_digits:2,product_total_cents:'120000',shipping_fee_cents:'3000',
+    adjustment_cents:'0',grand_total_cents:'123000',total_paid_cents:'42000',paid_ratio_bps:3500,
+    current_stage:'cad',is_test:false,version:2,created_at:'2026-12-23T00:00:00Z',updated_at:'2026-12-23T00:00:00Z',
+    threshold_policy_code:'policy_b_default',threshold_policy_snapshot_json:null,custom_stage_thresholds_json:null,
+    sketch_at:null,cad_at:null,production_at:null,ready_at:null,shipping_at:null,delivered_at:null,
+    spec_json:null,shipping_carrier:null,tracking_number:null,tracking_url:null,
+  }
+  const makeWork = (orderOverrides:Record<string,unknown>={})=>{
+    const current = {...baseOrder,...orderOverrides}
+    const queries:string[] = []
+    const work = {
+      transaction: async <T>(fn:(db:{query:(sql:string,params?:unknown[])=>Promise<{rows:unknown[]}>})=>Promise<T>)=>fn({
+        query: async (sql:string,params?:unknown[])=>{
+          queries.push(sql)
+          if (sql.includes('FROM public.d4u_order WHERE')) return {rows:[current]}
+          if (sql.includes('FROM d4u_order WHERE id=$1')) return {rows:[{basis:null,pending:null,customer_no:current.customer_no}]}
+          if (sql.includes('FROM d4u_order_payment_link')) return {rows:[]}
+          if (sql.startsWith('UPDATE public.d4u_order SET')) {
+            assert.equal(sql.includes('confirm_under_threshold'),false)
+            return {rows:[{...current,version:current.version+1,current_stage:params?.[1]??current.current_stage}]}
+          }
+          return {rows:[]}
+        },
+      }),
+    }
+    return {work: work as unknown as Parameters<typeof updateUnifiedOrderMilestones>[0], queries}
+  }
+
+  // 1) Intermediate bespoke stage under threshold (production needs $700, paid $420) rejects without explicit confirm
+  await assert.rejects(
+    updateUnifiedOrderMilestones(makeWork().work,{id:'ORD_GATE',version:2,current_stage:'production',status:'active'}),
+    (err:any)=>{
+      assert.equal(err.status,409)
+      assert.equal(err.code,'STAGE_THRESHOLD_CONFIRMATION_REQUIRED')
+      assert.equal(err.details?.threshold_cents,'70000')
+      assert.equal(err.details?.shortfall_cents,'28000')
+      return true
+    }
+  )
+
+  // 2) Intermediate bespoke stage under threshold SUCCEEDS when confirm_under_threshold=true
+  const overridden = await updateUnifiedOrderMilestones(makeWork().work,{
+    id:'ORD_GATE',version:2,current_stage:'production',status:'active',confirm_under_threshold:true
+  })
+  assert.equal(overridden.version,3)
+
+  // 3) Intermediate bespoke stage meeting threshold SUCCEEDS without confirm_under_threshold
+  const met = await updateUnifiedOrderMilestones(makeWork({current_stage:null}).work,{
+    id:'ORD_GATE',version:2,current_stage:'sketch',status:'active'
+  })
+  assert.equal(met.version,3)
+
+  // 4) Delivery stage unpaid ALWAYS rejects 409 FULL_PAYMENT_REQUIRED even when confirm_under_threshold=true
+  for (const stage of ['shipping','delivered'] as const) {
+    await assert.rejects(
+      updateUnifiedOrderMilestones(makeWork({total_paid_cents:'120000'}).work,{
+        id:'ORD_GATE',version:2,current_stage:stage,status:stage==='shipping'?'shipped':'delivered',
+        confirm_under_threshold:true
+      }),
+      (err:any)=>{
+        assert.equal(err.status,409)
+        assert.equal(err.code,'FULL_PAYMENT_REQUIRED')
+        assert.equal(err.details?.shortfall_cents,'3000')
+        return true
+      }
+    )
+  }
+
+  // 5) Delivery stage paid 100% including shipping SUCCEEDS
+  const delivered = await updateUnifiedOrderMilestones(makeWork({total_paid_cents:'123000'}).work,{
+    id:'ORD_GATE',version:2,current_stage:'shipping',status:'shipped',shipping_at:'2026-12-23T02:00:00Z'
+  })
+  assert.equal(delivered.version,3)
+})
+
 // Run against an independent copy of an empty locally migrated PG17 cluster.
 if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
   const url = new URL(process.env.DATABASE_URL!)
@@ -332,7 +411,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     assert.equal(priced.order.grand_total_cents,'9007199254741493')
     assert.equal((await patch('pricing',409,{version:1,shipping_fee_cents:20})).code,'ORDER_VERSION_CONFLICT')
     await patch('milestones',409,{version:1,current_stage:'cad'})
-    await patch('milestones',200,{version:2,current_stage:'cad',cad_at:'2026-12-23T01:00:00Z'})
+    assert.equal((await patch('milestones',409,{version:2,current_stage:'cad',cad_at:'2026-12-23T01:00:00Z'})).code,'STAGE_THRESHOLD_CONFIRMATION_REQUIRED')
+    await patch('milestones',200,{version:2,current_stage:'cad',cad_at:'2026-12-23T01:00:00Z',confirm_under_threshold:true})
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{custom-orders}'")
     assert.equal((await api('?q=buyer%40example.test&status=draft&origin=website_admin&fulfillment_mode=bespoke',200)).count,1)
     assert.equal((await api(path,200)).order.current_stage,'cad')

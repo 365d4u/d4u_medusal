@@ -142,8 +142,8 @@ export function CommandSearch({
     ]
     if (permissions.canAccessUnifiedOrders) {
       items.push({
-        label: t('订单', 'Orders'),
-        keywords: 'orders product bespoke standard 订单 定制 标品 建单',
+        label: t('产品订单', 'Product Orders'),
+        keywords: 'orders product bespoke standard 产品订单 订单 定制 标品 建单',
         href: '/unified-orders',
         icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
       })

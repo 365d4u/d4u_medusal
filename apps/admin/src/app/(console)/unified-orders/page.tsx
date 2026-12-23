@@ -295,7 +295,7 @@ function UnifiedOrdersPageContent() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('订单', 'Orders')}
+            {t('产品订单', 'Product Orders')}
           </h1>
           {!loadError ? (
             <Badge variant="muted" className="tabular-nums">
