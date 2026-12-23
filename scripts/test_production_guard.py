@@ -1,11 +1,16 @@
 """Offline tests for GitHub Actions. No credentials or production requests."""
 import os
 from pathlib import Path
-import runpy
+import sys
+import tempfile
+import json
 import unittest
 from unittest.mock import Mock, patch
 
-guard = runpy.run_path(str(Path(__file__).with_name("production_guard.py")))
+sys.path.insert(0, str(Path(__file__).parent))
+import production_guard
+
+guard = vars(production_guard)
 HEAD = "a" * 40
 BASE = "b" * 40
 
@@ -28,33 +33,38 @@ class Guard(unittest.TestCase):
         self.change["apps/web"] = "packages/contracts/src/x.ts"
         self.assertEqual(self.targets(self.commits, HEAD), "backend,web,admin")
 
-    def test_rejects_unsupported_targets_and_migrations(self):
-        for name in ("apps/storefront/src/x", "apps/backend/src/migrations/change.ts", "apps/backend/DDL.sql"):
-            self.change.clear()
-            self.change["/".join(name.split("/")[:2])] = name
-            with self.assertRaises(SystemExit):
-                self.targets(self.commits, HEAD)
-            self.assertEqual(self.targets(self.commits, HEAD, verify_only=True), "verify")
-
-    def test_only_exact_previously_applied_migrations_may_ship(self):
-        path = "apps/backend/src/modules/example/migrations/Migration20261223050600.ts"
-        self.change["apps/backend"] = path
-
-        def git(*args):
-            if args[0] == "diff":
-                return self.change.get(args[7], "")
-            return "f"*40 if args[0] == "rev-parse" else ""
-
-        self.git.side_effect = git
-        with patch.dict(os.environ, MEDUSA_APPLIED_MIGRATIONS_SHA256="6c12289966458a3f09486c10fe928de6d85ab473d4b89a408cbfd20ba8a85412"):
+    def test_compatibility_is_preserved_and_migrations_are_reported(self):
+        self.change["apps/storefront"] = "apps/storefront/src/x"
+        with self.assertRaises(SystemExit):
+            self.targets(self.commits, HEAD)
+        self.change.clear()
+        self.change["apps/backend"] = "apps/backend/src/migrations/change.ts"
+        with patch("builtins.print") as log:
             self.assertEqual(self.targets(self.commits, HEAD), "backend")
-            self.change["apps/backend"] = path.replace("50600", "50601")
+            self.assertIn("migrations/change.ts", str(log.call_args_list))
+        self.assertEqual(self.targets(self.commits, HEAD, verify_only=True), "verify")
+
+    def test_changes_during_upload_and_unselected_components_are_rejected(self):
+        base = dict(active="old", services=dict(web="old", backend="old"))
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp):
+            marker = guard["marker_path"]("web")
+            marker.parent.mkdir(parents=True)
+            marker.write_text(json.dumps("new"))
+            args = (base, "web", "new")
             with self.assertRaises(SystemExit):
-                self.targets(self.commits, HEAD)
-            self.change["apps/backend"] = path
-            self.git.side_effect = lambda *args: "exists" if args[0] == "ls-tree" else git(*args)
+                guard["compare"]("upload", dict(base, active="other"), *args)
+            candidate = dict(active="new", services=dict(web="new", backend="old"))
+            guard["compare"]("activate", dict(base, candidate=candidate), *args)
+            candidate["services"]["backend"] = "other"
             with self.assertRaises(SystemExit):
-                self.targets(self.commits, HEAD)
+                guard["compare"]("activate", dict(base, candidate=candidate), *args)
+
+    def test_workflow_is_independent_of_biz_and_never_runs_sql(self):
+        body = (Path(__file__).resolve().parents[1]/".github/workflows/deploy-production.yml").read_text()
+        for value in ("biz_plan", "BIZ_PLAN", "MEDUSA_APPLIED_MIGRATIONS_SHA256", "db:migrate", "bizcli.custom365d.com"):
+            self.assertNotIn(value, body)
+        for value in ("check_baseline upload", "check_baseline activate", "production_inventory.py", "environment: production"):
+            self.assertIn(value, body)
 
     def test_rejects_moved_main_or_dirty_checkout(self):
         check = guard["check_main"]

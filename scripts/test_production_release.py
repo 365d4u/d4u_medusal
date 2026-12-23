@@ -106,7 +106,7 @@ class ProductionRelease(unittest.TestCase):
                     self.assertEqual(main(args), 0)
                     self.assertEqual([c.args for c in biz.call_args_list], [('--check',), ('--yes', '--plan', pin)])
             for change in [dict(commit='c'*40), dict(branch='other'), dict(blocked=['dirty']),
-                           dict(drift=['app.ts']), dict(migrations=['m.ts']), dict(plan_sha256='f'*64),
+                           dict(drift=['app.ts']), dict(migrations=None), dict(plan_sha256='f'*64),
                            dict(plan_sha256=None)]:
                 biz = Mock(return_value={'data': dict(plan, **change)})
                 with self.subTest(change=change), patch.dict(main.__globals__, biz_deploy=biz):

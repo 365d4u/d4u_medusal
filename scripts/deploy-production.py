@@ -163,7 +163,7 @@ def publish(reviewed):
     pin = plan.get('plan_sha256')
     if (plan.get('branch') != 'main' or plan.get('commit') != commit
             or any(plan.get(k) != [] for k in ('blocked', 'drift'))
-            or (plan.get('migrations') != [] and plan.get('migrations_attested') is not True)
+            or not isinstance(plan.get('migrations'), list)
             or not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin)):
         print(json.dumps(plan), file=sys.stderr)
         raise SystemExit('Review the pinned main checkout and Biz preflight before publishing.')

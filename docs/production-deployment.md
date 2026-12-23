@@ -2,33 +2,26 @@
 
 ## 生产发布统一使用 GitHub Actions
 
-[官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。Biz 负责核对、发起工作流和验收，只有 Actions 可以上传和切换。测试站与其他项目沿用原流程。
+[官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。有发布权限的同事可以直接从 GitHub 发起，也可以使用 Biz 预检和发起工作流。只有 Actions 可以上传和切换。测试站与其他项目沿用原流程。
 
 ### 核对主分支与线上版本
 
 1. 在本项目的 `main` 上工作。执行 `git fetch origin --prune`、`git status --short --branch --untracked-files=all` 和 `git log --left-right --oneline origin/main...HEAD`。检查已暂存、未暂存、未跟踪内容。逐处保留并整合协作者的修改，遇到冲突核实双方意图，禁止强推或清除他人工作。
-2. 运行 `biz start`、`biz context`，再运行 `biz project deploy d4u_medusa_prod --status` 和 `biz project deploy d4u_medusa_prod --check`。按服务核对正在运行的代码与 main，并检查工作区与 main 的差异。完整保留线上独有修改并先合入 Git。再对照最近的 Actions 记录。展开部署作业的 `Stage, assemble, activate and collect old releases`，检查 `ACTIVATE_OK`、`ACTIVE`、`SVC_` 和 `GC_PROTECTED` 中的进程目录。按实际执行到的步骤核实失败的任务，烟测失败时可能已经切换。逐服务核实对应的提交、版本号、差异、依赖和回滚版本。未选中的服务可能继续使用旧版本目录。发现活动版本变化、未整合的线上改动、并发部署或数据库迁移时先查清并处理。
+2. 核对实际运行版本和待发布差异。可直接从 Actions 选择 verify 查看主分支与各服务的差异，或通过 Biz 的 `biz project deploy d4u_medusa_prod --status` 和 `--check` 核对全量文件。逐项审阅删除、迁移和线上独有修复，遇到意图不明或漂移先整合。
 3. 将本次变更完整合入并在 `main` 上测试。推送前再次获取远端更新，必要时整合并重测。正常执行 `git push origin main`，运行 `git ls-remote --symref origin HEAD refs/heads/main`，确认默认分支为 `main`、远程 HEAD、远程 main 和本地 `git rev-parse HEAD` 完全一致。工作区须干净。推送失败、版本不确定或存在未合入内容时停止发布。
 
 ### 选择服务、发布与验收
 
-仅核验工作流和已运行站点时，可以分别在 `--check` 和 `--yes --plan <plan_sha256>` 后加 `--verify-only`。待发布的业务代码与迁移仍会列出。此模式不构建、不上传、不切换、不执行迁移，也不会清理缓存或历史版本。验证计划不能用于发布待上线的代码。
+有仓库 Actions 运行权限和 production 环境使用权限即可直接运行 Deploy production。从 main 选择 targets 并传入已核对的 40 位 expected_sha。无需 Biz 票据、迁移摘要或 Biz 管理员账号。命令示例用于核验，正式发布时选择实际变更的服务组合。
 
-- 在干净、已推送的 `main` 再执行 `biz project deploy d4u_medusa_prod --check`。逐项审查 `service_diffs`、`removed` 和 `blocked`。仅在没有阻断项且测试通过时执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。等价入口是 `python scripts/deploy-production.py plan` 和 `publish --plan <plan_sha256>`。使用已登录的 GitHub CLI、系统 Git 凭据或具备仓库 Actions 读写权限的 GH_TOKEN。不得打印令牌。
-- Biz 核对管理员权限和线上基线，按差异选择 backend、web、admin，并绑定完整提交与一次运行。无应用变更时只执行 verify 烟测。兼容服务变更、未核验的迁移或未知线上版本会阻止发布。旧兼容服务 3 个社交链接模板按已核实的历史提交单独比较并原样保留。默认排空 15 秒，保留 3 个版本及进程引用的目录。
-- 查询回执使用 `biz project deploy d4u_medusa_prod --status --receipt <run_id>`。超时先查原运行和实际生效状态。计划过期或运行失败必须重新核实，禁止重放旧运行。
-- 工作流串行发布，预检依赖锁及活动目录。上传和切换前都要匹配预检时的活动版本及本次 `main` 提交号。切换后核对活动目录，完成回收和公网烟测。发生漂移时先重新核对 Git 和生产状态，整合、重测并重新选择提交，禁止改走其他上传渠道。
-- 记录工作流链接、提交、发布前后版本、服务状态、回滚版本和受保护目录。验收首页、结账、后台、后端健康及本次业务功能。需要回退时先检查数据库兼容性，在主分支提交并验证针对本次改动的回退，再通过同一 Actions 工作流发布受影响的服务。保留业务新增数据和此前可恢复的版本。
+```bash
+gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_sha="$(git rev-parse HEAD)"
+```
 
-### 已经单独完成的生产迁移
-
-日常发布不执行数据库迁移。遇到新增的 Medusa 迁移类，先停下核对影响、备份、回滚兼容性及独立迁移的实际结果。只有在确认清单中每个文件均已在生产成功执行、核对数据库结构并保存执行回执后，生产环境管理员才可将预检返回的 `migration_set_sha256` 登记为 GitHub 的 `production` 环境变量 `MEDUSA_APPLIED_MIGRATIONS_SHA256`。不得用仓库级变量代替，不要在变量中存放凭据。未执行、未确认或只有预检结果时禁止登记。
-
-Biz 需要 GitHub 环境变量读取权限来核对这项记录。重新预检，确认 `migrations_attested` 为真、`blocked` 为空，再按正常流程审阅发布。工作流在构建、上传和切换前都按迁移文件路径与 Git 对象号重新计算摘要。增删、改写或替换文件会使原记录失效。旧迁移修改、删除及独立 SQL 文件仍须单独处理。部署系统不会写入该变量或自动执行迁移。
-
-### 基线与漂移
-
-Actions 的活动目录形如 `YYYYMMDD-提交号-r运行号`。旧工具依据另一套 `.d4u-managed.json` 可能返回 `MEDUSA_UNVERIFIED`。核对 Actions 的完整提交、目标服务、实际活动目录和进程路径，依据每个服务最近一次成功切换的运行记录解释版本差异。禁止把旧清单改写成当前目录来消除告警。出现真实漂移时保留现场并先整合差异。
+- verify 只检查线上版本、差异和公网入口，不构建、不上传、不切换。发现迁移时先单独核实数据库实际状态、兼容性、备份和回滚。迁移路径会显示在运行日志中。工作流只发代码，不执行迁移或数据回填。
+- Actions 直接核对生产目录、各服务提交、启动文件、依赖锁及可读构建文件。旧受限管理后台仅核对已确认的提交和可读启动文件。兼容服务原样保留。新版本包内记录每个服务的提交和文件摘要，未更新的服务保留原版本。上传和切换前核对 main 与线上快照，切换后验收实际版本、页面和健康状态。保留回滚版本。
+- 也可使用 Biz。先 `biz start`、`biz context`，再执行 `biz project deploy d4u_medusa_prod --check`，审阅后执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。计划摘要只在本机核对，不作为 Actions 入参。两次命令均可加 `--verify-only`。回执查询用 `--status --receipt <run_id>`。
+- 超时或烟测失败时先查看原运行和实际活动版本。回退时在 main 上提交并测试针对本次变动的回退，沿用同一 Actions 入口，保留新增业务数据。
 
 ## 2026-12-20 正式域名切换
 
