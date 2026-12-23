@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises'
 import { test } from 'node:test'
 import { database } from '../src/modules/payment-shared/security'
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
+import { readUnifiedOrder } from '../src/modules/customer-account/order-master'
 import { assertPaymentCurrent, paymentLinks } from '../src/modules/customer-account/order-payment-links'
 import { flowClassification } from '../src/modules/customer-account/flow-order-staging-projection'
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
@@ -211,6 +212,30 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     assert.deepEqual([detail.refunded_cents,detail.net_cents,detail.payment_status,detail.items.length,
       detail.captures.length,detail.payment_url,detail.capabilities.can_void],[900,9100,'partially_refunded',2,1,null,false])
     await assert.rejects(paymentBillDetail(bills,{source:'standard_checkout',ref:'4'}),{type:'not_found'})
+  })
+  for (const fixture of [
+    {n:11,basis:'links',origin:'website_admin',opening:0,paid:'10000',ratio:5000,status:'partially_paid'},
+    {n:12,basis:'snapshot',origin:'legacy_custom',opening:10000,paid:'20000',ratio:10000,status:'paid_in_full'},
+  ]) await t.test(`single invoice capture refreshes ${fixture.basis} target before replay`,async()=>{
+    const {n,basis,origin,opening,paid,ratio,status}=fixture
+    const id='single-'+basis
+    await native(n,n,true)
+    await pg.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,title,status,product_total_cents,
+      grand_total_cents,total_paid_cents,detail_json) VALUES ($1,$2,'CUS1',$3,'Ring','active',20000,20000,$4,$5)`,
+      [id,'CD26DEC11'+n,origin,opening,{payment_basis:basis}])
+    await pg.query(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('target_order_id',$1::text)
+      WHERE key=$2`,[id,'invoice:'+n])
+    const state=async()=>{
+      const order=await readUnifiedOrder(pg,id)
+      const {rows:[row]}=await pg.query("SELECT detail_json->>'payment_basis' basis FROM d4u_order WHERE id=$1",[id])
+      return {paid:order.total_paid_cents,ratio:order.paid_ratio_bps,status:order.payment_status,
+        basis:row.basis,version:order.version,deltas:(await paymentLinks(pg,{order:id})).map(l=>l.delta_cents)}
+    }
+    assert.deepEqual(await projectPaidOrder('invoice',String(n)),{state:'verified',inserted:1})
+    const first=await state()
+    assert.deepEqual(first,{paid,ratio,status,basis,version:2,deltas:['10000']})
+    assert.deepEqual(await projectPaidOrder('payment','p'+n),{state:'verified',inserted:0})
+    assert.deepEqual(await state(),first)
   })
   await t.test('target capture, ownerless split, legacy snapshot, family binding and cancellation',async()=>{
     await native(8,10,true,true)

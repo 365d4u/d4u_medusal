@@ -195,6 +195,7 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
         splits.push({target,cents:BigInt(c.amount)})
       }
       const orders=mode.dryRun?[]:await lockOrders(db,[...ledger.ids(),...ids.values(),...claim?.items.map(i=>i.order_id)??[],
+        ...splits.filter(s=>s.target.startsWith('order:')).map(s=>s.target.slice(6)),
         ...history?.splits.map(i=>i.target.slice(6))??[]])
       const before=new Map(orders.map(o=>[o.id,ledger.balance('order:'+o.id)]))
       if (source!=='external') {
