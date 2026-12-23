@@ -75,6 +75,7 @@ import {
   findDiscussionCommentById,
   parseFeedbackReturnIntent,
   selectCuratedStoreReviews,
+  SHOW_PDP_COMMENTS,
   stripFeedbackIntentParamsFromUrl,
   type FeedbackAuthState,
   type FeedbackReturnIntent,
@@ -170,12 +171,14 @@ const CURATED_CUSTOM_FAQS: ReadonlyArray<{ question: string; answer: string }> =
   },
 ]
 
-const COMMUNITY_TAB_ORDER: readonly CustomPdpCommunityTab[] = [
-  'comments',
-  'how-to-start',
-  'faq',
-  'reviews',
-]
+export { SHOW_PDP_COMMENTS }
+
+export const COMMUNITY_TAB_ORDER: readonly CustomPdpCommunityTab[] =
+  SHOW_PDP_COMMENTS
+    ? ['reviews', 'comments', 'how-to-start', 'faq']
+    : ['reviews', 'how-to-start', 'faq']
+
+export const DEFAULT_CUSTOM_PDP_COMMUNITY_TAB: CustomPdpCommunityTab = 'reviews'
 
 function isOfficialConciergeComment(comment: ProductDiscussionComment): boolean {
   return Boolean(comment.isOfficial)
@@ -475,8 +478,10 @@ export function CustomProductCommunityClient({
     }
   }, [howToStartQuoteOpen])
 
-  // Default active pill is Comments (C1+C3 approved design)
-  const [activeTab, setActiveTab] = useState<CustomPdpCommunityTab>('comments')
+  // Default active pill is Reviews (first pill in the community bar)
+  const [activeTab, setActiveTab] = useState<CustomPdpCommunityTab>(
+    DEFAULT_CUSTOM_PDP_COMMUNITY_TAB
+  )
 
   useEffect(() => {
     if (activeTab !== 'how-to-start') {
@@ -744,6 +749,7 @@ export function CustomProductCommunityClient({
 
   const handleSelectTab = useCallback(
     (nextTab: CustomPdpCommunityTab) => {
+      if (!SHOW_PDP_COMMENTS && nextTab === 'comments') return
       // Cancel any in-flight feedback auth probe / redirect so switching to FAQ/How to Start
       // never opens a stale modal or triggers a delayed login redirect.
       actionSeqRef.current += 1
@@ -820,6 +826,10 @@ export function CustomProductCommunityClient({
     }
 
     const intent = parsed.intent
+    if (!SHOW_PDP_COMMENTS && (intent.type === 'question' || intent.type === 'reply')) {
+      stripCapturedIntentIfMatching()
+      return
+    }
     const intentSeq = ++actionSeqRef.current
     let cancelled = false
     void probeFeedbackSession().then((result) => {
@@ -900,8 +910,12 @@ export function CustomProductCommunityClient({
     setQaSuccessReceipt(null)
     setReviewSuccessReceipt(null)
     setLightboxState(null)
-    setActiveTab('comments')
-    if (initialPage.currentPage > 1) {
+    setActiveTab(
+      SHOW_PDP_COMMENTS && initialPage.currentPage > 1
+        ? 'comments'
+        : DEFAULT_CUSTOM_PDP_COMMUNITY_TAB
+    )
+    if (SHOW_PDP_COMMENTS && initialPage.currentPage > 1) {
       scrollSectionIntoView()
     }
   }, [productId, initialPage.currentPage, clearRedirectLock, scrollSectionIntoView])
@@ -911,6 +925,7 @@ export function CustomProductCommunityClient({
     triggerKey: string,
     triggerEl?: HTMLElement | null
   ) => {
+    if (!SHOW_PDP_COMMENTS) return
     if (checkingTrigger !== null || redirectingRef.current) return
     const actionSeq = ++actionSeqRef.current
     stripCurrentIntentUrl()
@@ -1338,7 +1353,7 @@ export function CustomProductCommunityClient({
       data-custom-pdp-community="true"
       className="scroll-mt-[calc(var(--d4u-header-height,105px)+20px)]"
     >
-      {/* Section 3: C1 Iconic 5-Pill Interactive Bar (4 ARIA tabs inside tablist + standalone Leave a Comment action pill) */}
+      {/* Section 3: C1 Interactive Pill Bar (Reviews first; Comments & Leave a Comment gated by SHOW_PDP_COMMENTS) */}
       <div
         ref={pillBarRef}
         data-testid="custom-pdp-pill-bar"
@@ -1352,25 +1367,47 @@ export function CustomProductCommunityClient({
         >
           <button
             ref={(el) => {
-              tabButtonRefs.current.comments = el
+              tabButtonRefs.current.reviews = el
             }}
-            id="custom-pill-comments"
+            id="custom-pill-reviews"
             type="button"
             role="tab"
-            tabIndex={activeTab === 'comments' ? 0 : -1}
-            aria-selected={activeTab === 'comments'}
-            aria-controls="custom-panel-comments"
-            data-custom-pdp-pill="comments"
-            data-pdp-tab="qa"
-            onClick={() => handleSelectTab('comments')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
+            tabIndex={activeTab === 'reviews' ? 0 : -1}
+            aria-selected={activeTab === 'reviews'}
+            aria-controls="custom-panel-reviews"
+            data-custom-pdp-pill="reviews"
+            data-pdp-tab="reviews"
+            onClick={() => handleSelectTab('reviews')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'reviews')}
             onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
-            className={pillClass(activeTab === 'comments')}
+            className={pillClass(activeTab === 'reviews')}
           >
-            <span>
-              {loadError ? 'Comments' : `Comments (${initialPage.total})`}
-            </span>
+            <span>Reviews</span>
           </button>
+
+          {SHOW_PDP_COMMENTS ? (
+            <button
+              ref={(el) => {
+                tabButtonRefs.current.comments = el
+              }}
+              id="custom-pill-comments"
+              type="button"
+              role="tab"
+              tabIndex={activeTab === 'comments' ? 0 : -1}
+              aria-selected={activeTab === 'comments'}
+              aria-controls="custom-panel-comments"
+              data-custom-pdp-pill="comments"
+              data-pdp-tab="qa"
+              onClick={() => handleSelectTab('comments')}
+              onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
+              onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
+              className={pillClass(activeTab === 'comments')}
+            >
+              <span>
+                {loadError ? 'Comments' : `Comments (${initialPage.total})`}
+              </span>
+            </button>
+          ) : null}
 
           <button
             ref={(el) => {
@@ -1409,53 +1446,35 @@ export function CustomProductCommunityClient({
           >
             <span>FAQ</span>
           </button>
-
-          <button
-            ref={(el) => {
-              tabButtonRefs.current.reviews = el
-            }}
-            id="custom-pill-reviews"
-            type="button"
-            role="tab"
-            tabIndex={activeTab === 'reviews' ? 0 : -1}
-            aria-selected={activeTab === 'reviews'}
-            aria-controls="custom-panel-reviews"
-            data-custom-pdp-pill="reviews"
-            data-pdp-tab="reviews"
-            onClick={() => handleSelectTab('reviews')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'reviews')}
-            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
-            className={pillClass(activeTab === 'reviews')}
-          >
-            <span>Reviews</span>
-          </button>
         </div>
 
-        <button
-          ref={leaveCommentButtonRef}
-          type="button"
-          disabled={busyTrigger !== null}
-          aria-busy={busyTrigger === 'leave-comment'}
-          data-custom-pdp-pill="leave-comment"
-          data-pdp-ask-question-trigger="true"
-          data-feedback-auth-checking={
-            checkingTrigger === 'leave-comment' ? 'true' : undefined
-          }
-          onClick={(e) =>
-            openAskQuestionModal(null, 'leave-comment', e.currentTarget)
-          }
-          onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
-          className={`${pillClass(false)} disabled:opacity-60 disabled:cursor-wait`}
-        >
-          {busyTrigger === 'leave-comment' ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
-          ) : null}
-          <span>Leave a Comment</span>
-        </button>
+        {SHOW_PDP_COMMENTS ? (
+          <button
+            ref={leaveCommentButtonRef}
+            type="button"
+            disabled={busyTrigger !== null}
+            aria-busy={busyTrigger === 'leave-comment'}
+            data-custom-pdp-pill="leave-comment"
+            data-pdp-ask-question-trigger="true"
+            data-feedback-auth-checking={
+              checkingTrigger === 'leave-comment' ? 'true' : undefined
+            }
+            onClick={(e) =>
+              openAskQuestionModal(null, 'leave-comment', e.currentTarget)
+            }
+            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
+            className={`${pillClass(false)} disabled:opacity-60 disabled:cursor-wait`}
+          >
+            {busyTrigger === 'leave-comment' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+            ) : null}
+            <span>Leave a Comment</span>
+          </button>
+        ) : null}
       </div>
 
-      {/* PANEL 1: COMMENTS (Instagram-style Community Discussion Stream) */}
-      {activeTab === 'comments' ? (
+      {/* PANEL 1: COMMENTS (Instagram-style Community Discussion Stream; gated by SHOW_PDP_COMMENTS) */}
+      {SHOW_PDP_COMMENTS && activeTab === 'comments' ? (
         <div
           id="custom-panel-comments"
           role="tabpanel"
@@ -2209,59 +2228,61 @@ export function CustomProductCommunityClient({
       ) : null}
 
       {/* Shared Item 247 Modals (Clarity-masked) & Media Lightbox */}
-      <AskQuestionModal
-        open={qaModalOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            const fallbackTarget =
-              qaTriggerRef.current ??
-              leaveCommentButtonRef.current ??
-              tabButtonRefs.current.comments
-            setActiveModal((prev) =>
-              prev.kind === 'qa' ? { kind: 'none' } : prev
-            )
-            setQaModalSeq((prev) => prev + 1)
-            if (staleAfter401Ref.current) {
-              staleAfter401Ref.current = false
-              invalidateFeedbackSessionCache()
-              setAuthState('idle')
-            }
-            if (fallbackTarget) {
-              ensurePillVisibleInBar(fallbackTarget)
-              requestAnimationFrame(() => {
-                if (fallbackTarget.isConnected) {
-                  ensurePillVisibleInBar(fallbackTarget)
-                  if (document.activeElement === document.body) {
-                    fallbackTarget.focus({ preventScroll: true })
+      {SHOW_PDP_COMMENTS ? (
+        <AskQuestionModal
+          open={qaModalOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              const fallbackTarget =
+                qaTriggerRef.current ??
+                leaveCommentButtonRef.current ??
+                tabButtonRefs.current.comments
+              setActiveModal((prev) =>
+                prev.kind === 'qa' ? { kind: 'none' } : prev
+              )
+              setQaModalSeq((prev) => prev + 1)
+              if (staleAfter401Ref.current) {
+                staleAfter401Ref.current = false
+                invalidateFeedbackSessionCache()
+                setAuthState('idle')
+              }
+              if (fallbackTarget) {
+                ensurePillVisibleInBar(fallbackTarget)
+                requestAnimationFrame(() => {
+                  if (fallbackTarget.isConnected) {
+                    ensurePillVisibleInBar(fallbackTarget)
+                    if (document.activeElement === document.body) {
+                      fallbackTarget.focus({ preventScroll: true })
+                    }
                   }
-                }
-              })
+                })
+              }
             }
-          }
-        }}
-        lifecycleKey={qaLifecycleKey}
-        sessionEpoch={sessionEpoch}
-        authState={authState}
-        accountKey={sessionAccountKey}
-        onRetryAuth={() => reverifyOpenModalSession(true)}
-        onSessionExpired={handleSessionExpired}
-        loginFallbackPath={loginFallbackPath}
-        productId={productId}
-        replyTarget={replyTarget}
-        prefill={sessionPrefill}
-        returnFocusRef={qaTriggerRef}
-        onSubmitted={(receipt, submittedKey) => {
-          if (activeQaLifecycleRef.current !== submittedKey) return
-          setQaSuccessReceipt(receipt)
-          if (receipt.status === 'approved' && !receipt.requiresApproval) {
-            setActiveModal((prev) =>
-              prev.kind === 'qa' ? { kind: 'none' } : prev
-            )
-            setQaModalSeq((prev) => prev + 1)
-            router.refresh()
-          }
-        }}
-      />
+          }}
+          lifecycleKey={qaLifecycleKey}
+          sessionEpoch={sessionEpoch}
+          authState={authState}
+          accountKey={sessionAccountKey}
+          onRetryAuth={() => reverifyOpenModalSession(true)}
+          onSessionExpired={handleSessionExpired}
+          loginFallbackPath={loginFallbackPath}
+          productId={productId}
+          replyTarget={replyTarget}
+          prefill={sessionPrefill}
+          returnFocusRef={qaTriggerRef}
+          onSubmitted={(receipt, submittedKey) => {
+            if (activeQaLifecycleRef.current !== submittedKey) return
+            setQaSuccessReceipt(receipt)
+            if (receipt.status === 'approved' && !receipt.requiresApproval) {
+              setActiveModal((prev) =>
+                prev.kind === 'qa' ? { kind: 'none' } : prev
+              )
+              setQaModalSeq((prev) => prev + 1)
+              router.refresh()
+            }
+          }}
+        />
+      ) : null}
 
       <WriteStoreReviewModal
         open={writeReviewOpen}
