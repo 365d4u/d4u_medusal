@@ -8,6 +8,13 @@ import {
   type AdminCustomerProfileDetailResponse,
   type AdminCustomerProfileListResponse,
   type AdminCustomerProfileQuery,
+  type AdminUnifiedOrderCreateRequest,
+  type AdminUnifiedOrderDetailResponse,
+  type AdminUnifiedOrderListResponse,
+  type AdminUnifiedOrderMilestonesRequest,
+  type AdminUnifiedOrderPricingRequest,
+  type AdminUnifiedOrderQuery,
+  type AdminUnifiedOrderResponse,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
@@ -154,6 +161,16 @@ const CODE_MESSAGES: Record<string, string> = {
     '客户主档请求参数无效，请检查输入格式后重试 / Invalid customer profile request.',
   CUSTOMER_MASTER_UNAVAILABLE:
     '客户主档服务暂时不可用，请稍后重试 / Customer master service is temporarily unavailable.',
+  ORDER_VERSION_CONFLICT:
+    '订单已被他人修改，请刷新最新订单数据后重试 / Order version conflict; please refresh and retry.',
+  FULL_PAYMENT_REQUIRED:
+    '订单尚未结清全款（含产品总价与运费），无法发货或完结 / Full payment is required before shipping or completion.',
+  ORDER_NOT_FOUND:
+    '未找到对应的统一订单 / Unified order not found.',
+  INVALID_ORDER_REQUEST:
+    '订单请求参数无效，请核对客户号、金额、时间与物流信息后重试 / Invalid order request parameters.',
+  ORDER_MASTER_UNAVAILABLE:
+    '统一订单服务暂时不可用，请稍后重试 / Unified order service is temporarily unavailable.',
   IAM_LOGIN_REQUIRED:
     '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
@@ -882,6 +899,69 @@ export const adminApi = {
       method: 'POST',
       body: body as unknown as Record<string, unknown>,
     })
+  },
+
+  // Unified Product Orders (CD)
+  listUnifiedOrders(
+    params: AdminUnifiedOrderQuery = {},
+    signal?: AbortSignal
+  ): Promise<AdminUnifiedOrderListResponse> {
+    return requestJson<AdminUnifiedOrderListResponse>(
+      `/api/admin/unified-orders${qs({
+        q: params.q,
+        order_no: params.order_no,
+        legacy_order_no: params.legacy_order_no,
+        customer_no: params.customer_no,
+        email: params.email,
+        status: params.status,
+        origin: params.origin,
+        fulfillment_mode: params.fulfillment_mode,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  getUnifiedOrderDetail(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<AdminUnifiedOrderDetailResponse> {
+    return requestJson<AdminUnifiedOrderDetailResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}`,
+      { signal }
+    )
+  },
+  createUnifiedOrder(
+    body: AdminUnifiedOrderCreateRequest
+  ): Promise<AdminUnifiedOrderResponse> {
+    return requestJson<AdminUnifiedOrderResponse>('/api/admin/unified-orders', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+  updateUnifiedOrderPricing(
+    id: string,
+    body: AdminUnifiedOrderPricingRequest
+  ): Promise<AdminUnifiedOrderResponse> {
+    return requestJson<AdminUnifiedOrderResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/pricing`,
+      {
+        method: 'PATCH',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  updateUnifiedOrderMilestones(
+    id: string,
+    body: AdminUnifiedOrderMilestonesRequest
+  ): Promise<AdminUnifiedOrderResponse> {
+    return requestJson<AdminUnifiedOrderResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/milestones`,
+      {
+        method: 'PATCH',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
   },
   listCustomers(
     params: { q?: string; limit?: number; offset?: number; fields?: string } = {},

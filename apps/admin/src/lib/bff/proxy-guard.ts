@@ -20,6 +20,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'customers',
   'customer-tools',
   'customer-profiles',
+  'unified-orders',
   'products',
   'product-categories',
   'product-options',
@@ -51,6 +52,7 @@ const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
 const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
 const CUSTOMER_NO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
+const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -191,6 +193,29 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'unified-orders') {
+    const len = normalized.length
+    const isListOrCreate = len === 1
+    const isValidOrderId =
+      len >= 2 &&
+      normalized[1] !== 'pricing' &&
+      normalized[1] !== 'milestones' &&
+      UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
+    const isDetail = len === 2 && isValidOrderId
+    const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
+    const isMilestones = len === 3 && isValidOrderId && normalized[2] === 'milestones'
+
+    if (!isListOrCreate && !isDetail && !isPricing && !isMilestones) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only GET/POST unified-orders, GET unified-orders/:id, PATCH unified-orders/:id/pricing, and PATCH unified-orders/:id/milestones are allowlisted.',
+      }
+    }
+  }
+
   return {
     ok: true,
     adminPath: `/admin/${normalized.map(s => encodeURIComponent(s)).join('/')}`,
@@ -278,6 +303,63 @@ export function validateAdminProxyMethod(
         allow: 'GET, POST',
         message: '不支持的请求方法 / Method not allowed.',
       }
+    }
+  }
+
+  if (prefix === 'unified-orders') {
+    const rest = adminPath.slice('/admin/unified-orders'.length)
+    const isListOrCreate = rest === ''
+    const isDetail =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
+      rest !== '/pricing' &&
+      rest !== '/milestones'
+    const isPatchAction =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
+      !rest.startsWith('/pricing/') &&
+      !rest.startsWith('/milestones/')
+
+    if (isListOrCreate) {
+      if (method !== 'GET' && method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, POST',
+          message: '仅支持 GET 或 POST 请求 / Only GET or POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (isDetail) {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (isPatchAction) {
+      if (method !== 'PATCH') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'PATCH',
+          message: '仅支持 PATCH 请求 / Only PATCH is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST, PATCH',
+      message: '不支持的请求方法 / Method not allowed.',
     }
   }
 

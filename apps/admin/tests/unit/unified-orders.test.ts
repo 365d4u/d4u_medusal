@@ -1,0 +1,532 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import type { StaffGrant, StaffSession } from '../../src/lib/admin-types.ts'
+import { AdminApiError } from '../../src/lib/api-client.ts'
+import {
+  validateAdminProxyMethod,
+  validateAdminProxySegments,
+} from '../../src/lib/bff/proxy-guard.ts'
+import { resolveNavPermissions } from '../../src/lib/permissions.ts'
+import {
+  buildCreateUnifiedOrderPayload,
+  buildUpdateMilestonesPayload,
+  buildUpdatePricingPayload,
+  calculatePaidRatioBps,
+  canAccessUnifiedOrders,
+  centsToUsdInputString,
+  computeOrderPaymentProgress,
+  formatBigIntUsd,
+  formatUnifiedOrderError,
+  getUnifiedOrderErrorMessage,
+  groupStageMediaByFourStages,
+  isFullPaymentRequiredError,
+  isUnifiedOrderVersionConflict,
+  parseUsdInputToCentsString,
+  translateFulfillmentMode,
+  translateStudioStage,
+  translateUnifiedOrderOrigin,
+  translateUnifiedOrderStatus,
+  type UnifiedOrder,
+  type UnifiedOrderStageMedia,
+} from '../../src/lib/unified-orders-api.ts'
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
+const ADMIN_SRC = path.resolve(THIS_DIR, '../../src')
+
+const VALID_ORD_ID = 'ORD_0123456789ABCDEF0123456789ABCDEF'
+
+function makeGrant(overrides: Partial<StaffGrant> = {}): StaffGrant {
+  return {
+    enabled: true,
+    super_admin: false,
+    pages: [],
+    create_invoices: false,
+    manage_payment_limit: false,
+    custom_order_role: 'staff',
+    ...overrides,
+  }
+}
+
+function makeUnifiedOrder(overrides: Partial<UnifiedOrder> = {}): UnifiedOrder {
+  return {
+    id: VALID_ORD_ID,
+    order_no: 'CD2612230001',
+    legacy_order_no: null,
+    customer_no: 'CUS10001',
+    medusa_order_id: null,
+    origin: 'website_admin',
+    fulfillment_mode: 'bespoke',
+    title: '18K Custom Ring',
+    status: 'active',
+    preview_url: null,
+    currency_code: 'usd',
+    minor_digits: 2,
+    product_total_cents: '10000',
+    shipping_fee_cents: '500',
+    adjustment_cents: '0',
+    grand_total_cents: '10500',
+    total_paid_cents: '10000',
+    paid_ratio_bps: 10000,
+    current_stage: 'production',
+    is_test: false,
+    version: 2,
+    created_at: '2026-12-23T08:00:00.000Z',
+    updated_at: '2026-12-23T09:00:00.000Z',
+    threshold_policy_code: 'policy_b_default',
+    threshold_policy_snapshot_json: null,
+    custom_stage_thresholds_json: null,
+    spec_json: null,
+    sketch_at: '2026-12-20T08:00:00.000Z',
+    cad_at: '2026-12-21T08:00:00.000Z',
+    production_at: '2026-12-22T08:00:00.000Z',
+    ready_at: null,
+    shipping_at: null,
+    delivered_at: null,
+    shipping_carrier: null,
+    tracking_number: null,
+    tracking_url: null,
+    ...overrides,
+  }
+}
+
+test('proxy guard strictly allowlists the 5 unified-orders routes and blocks traversal or arbitrary subpaths', () => {
+  const allowedCases: Array<{ segments: string[]; expectedPath: string }> = [
+    { segments: ['unified-orders'], expectedPath: '/admin/unified-orders' },
+    {
+      segments: ['unified-orders', VALID_ORD_ID],
+      expectedPath: `/admin/unified-orders/${VALID_ORD_ID}`,
+    },
+    {
+      segments: ['unified-orders', 'co_legacy_123'],
+      expectedPath: '/admin/unified-orders/co_legacy_123',
+    },
+    {
+      segments: ['unified-orders', VALID_ORD_ID, 'pricing'],
+      expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/pricing`,
+    },
+    {
+      segments: ['unified-orders', VALID_ORD_ID, 'milestones'],
+      expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/milestones`,
+    },
+  ]
+
+  for (const c of allowedCases) {
+    const res = validateAdminProxySegments(c.segments)
+    assert.equal(res.ok, true, `Expected ${JSON.stringify(c.segments)} to be allowed`)
+    if (res.ok) {
+      assert.equal(res.prefix, 'unified-orders')
+      assert.equal(res.adminPath, c.expectedPath)
+    }
+  }
+
+  const blockedCases: string[][] = [
+    ['unified-orders', '..'],
+    ['unified-orders', '%2e%2e'],
+    ['unified-orders', VALID_ORD_ID, '..'],
+    ['unified-orders', `${VALID_ORD_ID}?evil=1`],
+    ['unified-orders', `${VALID_ORD_ID}#frag`],
+    ['unified-orders', 'pricing'],
+    ['unified-orders', 'milestones'],
+    ['unified-orders', 'pricing', 'milestones'],
+    ['unified-orders', 'milestones', 'pricing'],
+    ['unified-orders', VALID_ORD_ID, 'delete'],
+    ['unified-orders', VALID_ORD_ID, 'payments'],
+    ['unified-orders', VALID_ORD_ID, 'pricing', 'extra'],
+    ['unified-orders', VALID_ORD_ID, 'milestones', 'extra'],
+    ['unified-orders', 'invalid space'],
+  ]
+
+  for (const segments of blockedCases) {
+    const res = validateAdminProxySegments(segments)
+    assert.equal(res.ok, false, `Expected ${JSON.stringify(segments)} to be rejected`)
+  }
+})
+
+test('proxy method guard enforces exact GET/POST/PATCH methods on unified-orders endpoints', () => {
+  // GET / POST /admin/unified-orders
+  assert.equal(validateAdminProxyMethod('unified-orders', '/admin/unified-orders', 'GET').ok, true)
+  assert.equal(validateAdminProxyMethod('unified-orders', '/admin/unified-orders', 'POST').ok, true)
+  for (const bad of ['PUT', 'PATCH', 'DELETE']) {
+    const res = validateAdminProxyMethod('unified-orders', '/admin/unified-orders', bad)
+    assert.equal(res.ok, false, `Expected ${bad} /admin/unified-orders to be blocked`)
+    if (!res.ok) {
+      assert.equal(res.status, 405)
+      assert.equal(res.allow, 'GET, POST')
+    }
+  }
+
+  // GET /admin/unified-orders/:id
+  const detailPath = `/admin/unified-orders/${VALID_ORD_ID}`
+  assert.equal(validateAdminProxyMethod('unified-orders', detailPath, 'GET').ok, true)
+  for (const bad of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    const res = validateAdminProxyMethod('unified-orders', detailPath, bad)
+    assert.equal(res.ok, false, `Expected ${bad} ${detailPath} to be blocked`)
+    if (!res.ok) {
+      assert.equal(res.status, 405)
+      assert.equal(res.allow, 'GET')
+    }
+  }
+
+  // PATCH /admin/unified-orders/:id/pricing and /milestones
+  const patchPaths = [
+    `/admin/unified-orders/${VALID_ORD_ID}/pricing`,
+    `/admin/unified-orders/${VALID_ORD_ID}/milestones`,
+  ]
+  for (const p of patchPaths) {
+    assert.equal(validateAdminProxyMethod('unified-orders', p, 'PATCH').ok, true)
+    for (const bad of ['GET', 'POST', 'PUT', 'DELETE']) {
+      const res = validateAdminProxyMethod('unified-orders', p, bad)
+      assert.equal(res.ok, false, `Expected ${bad} ${p} to be blocked`)
+      if (!res.ok) {
+        assert.equal(res.status, 405)
+        assert.equal(res.allow, 'PATCH')
+      }
+    }
+  }
+})
+
+test('unified orders permissions allow super_admin, orders, or custom-orders and reject invoices-only or disabled grants', () => {
+  const superAdmin = makeGrant({ super_admin: true, pages: [] })
+  const ordersGrant = makeGrant({ pages: ['orders'] })
+  const customOrdersGrant = makeGrant({ pages: ['custom-orders'] })
+  const invoicesOnly = makeGrant({ pages: ['invoices'] })
+  const customersOnly = makeGrant({ pages: ['customers', 'products'] })
+  const disabled = makeGrant({ enabled: false, super_admin: true, pages: ['orders'] })
+
+  assert.equal(canAccessUnifiedOrders(superAdmin), true)
+  assert.equal(resolveNavPermissions(superAdmin).canAccessUnifiedOrders, true)
+
+  assert.equal(canAccessUnifiedOrders(ordersGrant), true)
+  assert.equal(resolveNavPermissions(ordersGrant).canAccessUnifiedOrders, true)
+
+  assert.equal(canAccessUnifiedOrders(customOrdersGrant), true)
+  assert.equal(resolveNavPermissions(customOrdersGrant).canAccessUnifiedOrders, true)
+
+  assert.equal(canAccessUnifiedOrders(invoicesOnly), false)
+  assert.equal(resolveNavPermissions(invoicesOnly).canAccessUnifiedOrders, false)
+
+  assert.equal(canAccessUnifiedOrders(customersOnly), false)
+  assert.equal(canAccessUnifiedOrders(disabled), false)
+  assert.equal(canAccessUnifiedOrders(null), false)
+
+  const activeSession: StaffSession = {
+    authenticated: true,
+    pending_access: false,
+    grant: ordersGrant,
+    auth_provider: 'staff_iam',
+    iam_profile: null,
+    pages: [],
+  }
+  assert.equal(canAccessUnifiedOrders(activeSession), true)
+
+  const pendingSession: StaffSession = {
+    ...activeSession,
+    pending_access: true,
+  }
+  assert.equal(canAccessUnifiedOrders(pendingSession), false)
+})
+
+test('BIGINT decimal string USD formatting, parsing, and payment progress compute accurately without float rounding', () => {
+  assert.equal(formatBigIntUsd('10000'), '$100.00')
+  assert.equal(formatBigIntUsd('0'), '$0.00')
+  assert.equal(formatBigIntUsd('-250'), '-$2.50')
+  assert.equal(formatBigIntUsd(null, { unpricedLabel: '未定价' }), '未定价')
+  // Exceeds Number.MAX_SAFE_INTEGER (9007199254740991)
+  assert.equal(formatBigIntUsd('900719925474099300'), '$9,007,199,254,740,993.00')
+  assert.equal(centsToUsdInputString('900719925474099325'), '9007199254740993.25')
+  assert.equal(centsToUsdInputString(null), '')
+
+  const parsedLarge = parseUsdInputToCentsString('$9,007,199,254,740,993.25')
+  assert.deepEqual(parsedLarge, { ok: true, cents: '900719925474099325' })
+  assert.deepEqual(parseUsdInputToCentsString('1280.5'), { ok: true, cents: '128050' })
+  assert.deepEqual(parseUsdInputToCentsString('', { allowEmpty: true }), { ok: true, cents: null })
+  assert.equal(parseUsdInputToCentsString('-10').ok, false)
+  assert.equal(parseUsdInputToCentsString('12.345').ok, false)
+  assert.equal(parseUsdInputToCentsString('999999999999999999.99').ok, false)
+
+  // BigInt half-up ratio matches backend calculateProductPaidRatioBps
+  assert.equal(calculatePaidRatioBps('10000', '10000'), 10000)
+  assert.equal(calculatePaidRatioBps('10500', '10000'), 10500)
+  assert.equal(calculatePaidRatioBps('1', '20000'), 1)
+  assert.equal(calculatePaidRatioBps('1', '20001'), 0)
+  assert.equal(calculatePaidRatioBps('450000000000000', '9000000000000000001'), 0)
+  assert.equal(calculatePaidRatioBps('450000000000000', '9000000000000000000'), 1)
+  assert.equal(calculatePaidRatioBps('100', '0'), null)
+  assert.equal(calculatePaidRatioBps('100', null), null)
+
+  // $100 product + $5 shipping, paid $100 -> 100% of product, but shipping $5 shortfall blocks shipment
+  const shippingDueOrder = makeUnifiedOrder({
+    product_total_cents: '10000',
+    shipping_fee_cents: '500',
+    grand_total_cents: '10500',
+    total_paid_cents: '10000',
+    paid_ratio_bps: 10000,
+  })
+  const progDue = computeOrderPaymentProgress(shippingDueOrder, 'zh-CN')
+  assert.equal(progDue.paidPercentLabel, '100%')
+  assert.equal(progDue.barWidthPercent, 100)
+  assert.equal(progDue.isProductPaidFull, true)
+  assert.equal(progDue.isFullSettlementMet, false)
+  assert.equal(progDue.isProductPaidButShippingDue, true)
+  assert.equal(progDue.shippingShortfallCents, 500n)
+
+  // Settled in full ($105 paid)
+  const settledProg = computeOrderPaymentProgress(
+    makeUnifiedOrder({ total_paid_cents: '10500', paid_ratio_bps: 10500 }),
+    'zh-CN'
+  )
+  assert.equal(settledProg.paidPercentLabel, '105%')
+  assert.equal(settledProg.barWidthPercent, 100)
+  assert.equal(settledProg.isFullSettlementMet, true)
+  assert.equal(settledProg.isProductPaidButShippingDue, false)
+
+  // Unpriced order
+  const unpricedProg = computeOrderPaymentProgress(
+    makeUnifiedOrder({
+      product_total_cents: null,
+      grand_total_cents: null,
+      total_paid_cents: '5000',
+      paid_ratio_bps: null,
+    }),
+    'zh-CN'
+  )
+  assert.equal(unpricedProg.paidPercentLabel, '未定价')
+  assert.equal(unpricedProg.isFullSettlementMet, false)
+  assert.equal(unpricedProg.barWidthPercent, 0)
+})
+
+test('error code mapper produces clear Chinese operational prompts and flags conflicts & full-payment blocks', () => {
+  const codes = [
+    'ORDER_VERSION_CONFLICT',
+    'FULL_PAYMENT_REQUIRED',
+    'CUSTOMER_NOT_ACTIVE',
+    'CUSTOMER_NOT_FOUND',
+    'ORDER_NOT_FOUND',
+    'ORDER_ACCESS_DENIED',
+    'INVALID_ORDER_REQUEST',
+    'ORDER_MASTER_UNAVAILABLE',
+    'IAM_LOGIN_REQUIRED',
+  ]
+
+  for (const code of codes) {
+    const zh = getUnifiedOrderErrorMessage(code, 'zh-CN')
+    const en = getUnifiedOrderErrorMessage(code, 'en')
+    assert.ok(zh.length >= 8, `Expected non-empty Chinese message for ${code}`)
+    assert.ok(en.length >= 8, `Expected non-empty English message for ${code}`)
+    assert.equal(/[\u4e00-\u9fff]/.test(zh), true, `Expected Chinese text for ${code}`)
+  }
+
+  const versionErr = new AdminApiError(409, 'Conflict', 'ORDER_VERSION_CONFLICT')
+  const paymentErr = new AdminApiError(409, 'Conflict', 'FULL_PAYMENT_REQUIRED')
+  const notFoundErr = new AdminApiError(404, 'Not Found', 'CUSTOMER_NOT_FOUND')
+
+  assert.equal(isUnifiedOrderVersionConflict(versionErr), true)
+  assert.equal(isUnifiedOrderVersionConflict(paymentErr), false)
+  assert.equal(isFullPaymentRequiredError(paymentErr), true)
+  assert.equal(isFullPaymentRequiredError(versionErr), false)
+  assert.equal(
+    formatUnifiedOrderError(notFoundErr, 'zh-CN'),
+    getUnifiedOrderErrorMessage('CUSTOMER_NOT_FOUND', 'zh-CN')
+  )
+})
+
+test('payload builders and 4-stage media grouping validate inputs safely', () => {
+  const createPayload = buildCreateUnifiedOrderPayload({
+    customer_no: '  cus10001 ',
+    title: '  Custom Pendant  ',
+    fulfillment_mode: 'bespoke',
+    product_total_usd: '1,280.50',
+    shipping_fee_usd: '25',
+    threshold_policy_code: 'policy_b_default',
+  })
+  assert.deepEqual(createPayload, {
+    customer_no: 'CUS10001',
+    title: 'Custom Pendant',
+    fulfillment_mode: 'bespoke',
+    product_total_cents: '128050',
+    shipping_fee_cents: '2500',
+    threshold_policy_code: 'policy_b_default',
+  })
+  assert.throws(() =>
+    buildCreateUnifiedOrderPayload({
+      customer_no: 'INVALID',
+      title: 'Ring',
+      fulfillment_mode: 'standard',
+      product_total_usd: '100',
+      shipping_fee_usd: '0',
+    })
+  )
+
+  const pricingPayload = buildUpdatePricingPayload({
+    version: 3,
+    product_total_usd: '150.00',
+    shipping_fee_usd: '5.00',
+    current_product_total_cents: '10000',
+    current_shipping_fee_cents: '500',
+  })
+  assert.deepEqual(pricingPayload, {
+    version: 3,
+    product_total_cents: '15000',
+  })
+  assert.throws(() =>
+    buildUpdatePricingPayload({
+      version: 3,
+      product_total_usd: '100.00',
+      shipping_fee_usd: '5.00',
+      current_product_total_cents: '10000',
+      current_shipping_fee_cents: '500',
+    })
+  )
+
+  const baseOrder = makeUnifiedOrder({ version: 4 })
+  const msPayload = buildUpdateMilestonesPayload(baseOrder, {
+    current_stage: 'ready',
+    status: 'ready',
+    sketch_at: '',
+    cad_at: '',
+    production_at: '',
+    ready_at: '2026-12-23T12:30',
+    shipping_at: '',
+    delivered_at: '',
+    shipping_carrier: 'FedEx',
+    tracking_number: '778899',
+    tracking_url: 'https://www.fedex.com/track?id=778899',
+  })
+  assert.equal(msPayload.version, 4)
+  assert.equal(msPayload.current_stage, 'ready')
+  assert.equal(msPayload.status, 'ready')
+  assert.equal(msPayload.shipping_carrier, 'FedEx')
+  assert.equal(msPayload.tracking_number, '778899')
+  assert.equal(msPayload.tracking_url, 'https://www.fedex.com/track?id=778899')
+  assert.ok(typeof msPayload.ready_at === 'string' && msPayload.ready_at.endsWith('Z'))
+
+  // Reject non-https tracking URL
+  assert.throws(() =>
+    buildUpdateMilestonesPayload(baseOrder, {
+      current_stage: 'production',
+      status: 'active',
+      sketch_at: '',
+      cad_at: '',
+      production_at: '',
+      ready_at: '',
+      shipping_at: '',
+      delivered_at: '',
+      shipping_carrier: '',
+      tracking_number: '',
+      tracking_url: 'http://insecure.example.com/track',
+    })
+  )
+
+  const media: UnifiedOrderStageMedia[] = [
+    {
+      id: 'm1',
+      gallery_kind: 'sketch',
+      media_type: 'image',
+      media_role: 'orig',
+      media_url: 'https://img.3654u.top/1.jpg',
+      crop_index: null,
+      sort_order: 1,
+      captured_at: null,
+      snapshot_at: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 'm2',
+      gallery_kind: 'cad',
+      media_type: 'image',
+      media_role: 'crop',
+      media_url: 'https://img.3654u.top/2.jpg',
+      crop_index: 1,
+      sort_order: 2,
+      captured_at: null,
+      snapshot_at: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 'm3',
+      gallery_kind: 'wax',
+      media_type: 'image',
+      media_role: 'orig',
+      media_url: 'https://img.3654u.top/3.jpg',
+      crop_index: null,
+      sort_order: 3,
+      captured_at: null,
+      snapshot_at: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 'm4',
+      gallery_kind: 'casting',
+      media_type: 'video',
+      media_role: 'video',
+      media_url: 'https://img.3654u.top/4.mp4',
+      crop_index: null,
+      sort_order: 4,
+      captured_at: null,
+      snapshot_at: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 'm5',
+      gallery_kind: 'finished',
+      media_type: 'image',
+      media_role: 'orig',
+      media_url: 'https://img.3654u.top/5.jpg',
+      crop_index: null,
+      sort_order: 5,
+      captured_at: null,
+      snapshot_at: '2026-12-23T08:00:00.000Z',
+    },
+  ]
+  const groups = groupStageMediaByFourStages(media)
+  assert.equal(groups.length, 4)
+  assert.deepEqual(
+    groups.map(g => g.items.length),
+    [1, 1, 1, 2]
+  )
+
+  assert.equal(translateFulfillmentMode('bespoke', 'zh-CN'), '定制')
+  assert.equal(translateFulfillmentMode('standard', 'zh-CN'), '现货')
+  assert.equal(translateUnifiedOrderOrigin('legacy_flow', 'zh-CN'), '历史 Flow')
+  assert.equal(translateUnifiedOrderStatus('completed', 'zh-CN'), '已完成')
+  assert.equal(translateStudioStage('delivered', 'zh-CN'), '已签收')
+})
+
+test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon, and preserve existing menus', () => {
+  const uiFiles = [
+    'app/(console)/unified-orders/page.tsx',
+    'components/orders/unified-order-create-dialog.tsx',
+    'components/orders/unified-order-detail-sheet.tsx',
+    'components/layout/admin-shell.tsx',
+    'components/layout/command-search.tsx',
+  ]
+
+  for (const rel of uiFiles) {
+    const abs = path.join(ADMIN_SRC, rel)
+    assert.equal(existsSync(abs), true, `Expected ${rel} to exist`)
+    const src = readFileSync(abs, 'utf8')
+    assert.equal(
+      /backdrop-blur|backdrop-filter/i.test(src),
+      false,
+      `${rel} must not contain backdrop-blur or backdrop-filter`
+    )
+  }
+
+  for (const rel of uiFiles.slice(0, 3)) {
+    const src = readFileSync(path.join(ADMIN_SRC, rel), 'utf8')
+    assert.equal(
+      /HttpOnly|\bRedis\b|\bJWT\b|\bBFF\b|\bPostgreSQL\b|\bMedusa\b|\bBIGINT\b|\bCroper\b/i.test(
+        src
+      ),
+      false,
+      `${rel} must not expose low-level technical jargon in UI`
+    )
+  }
+
+  // Ensure legacy menus (/orders, /customers, /customer-profiles) remain preserved in admin-shell
+  const shellSrc = readFileSync(path.join(ADMIN_SRC, 'components/layout/admin-shell.tsx'), 'utf8')
+  assert.equal(shellSrc.includes("navigate('/orders')"), true)
+  assert.equal(shellSrc.includes("navigate('/customers')"), true)
+  assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)
+  assert.equal(shellSrc.includes("navigate('/unified-orders')"), true)
+})

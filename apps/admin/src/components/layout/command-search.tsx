@@ -9,6 +9,7 @@ import {
   CreditCard,
   FolderKanban,
   Headset,
+  Layers,
   LayoutDashboard,
   ReceiptText,
   Scale,
@@ -153,6 +154,14 @@ export function CommandSearch({
         icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
       })
     }
+    if (permissions.canAccessUnifiedOrders) {
+      items.push({
+        label: t('统一订单 (CD)', 'Unified Orders (CD)'),
+        keywords: 'unified orders cd product order bespoke standard 统一订单 产品订单 建单 里程碑',
+        href: '/unified-orders',
+        icon: <Layers className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
     if (permissions.canAccessPaymentBills) {
       items.push({
         label: t('支付账单', 'Payment Bills'),
@@ -240,6 +249,26 @@ export function CommandSearch({
         )}
       />
       <CommandList>
+        {query.trim().length >= 2 && permissions.canAccessUnifiedOrders && (
+          <CommandGroup heading={t('统一订单快捷检索 (CD)', 'Unified Orders Lookup (CD)')}>
+            <CommandItem
+              value={`search-unified-orders-${query}`}
+              onSelect={() => go(`/unified-orders?q=${encodeURIComponent(query.trim())}`)}
+              data-testid="command-search-unified-orders"
+            >
+              <Layers className="h-4 w-4 text-muted-foreground" />
+              <span>
+                {t(
+                  `在「统一订单 (CD)」中检索 "${query.trim()}"`,
+                  `Search "${query.trim()}" in Unified Orders (CD)`
+                )}
+              </span>
+            </CommandItem>
+          </CommandGroup>
+        )}
+
+        {query.trim().length >= 2 && permissions.canAccessUnifiedOrders && <CommandSeparator />}
+
         {query.trim().length >= 2 && permissions.canAccessCustomers && (
           <CommandGroup heading={t('客户主档快捷检索 (CUS)', 'Customer Master Lookup')}>
             <CommandItem

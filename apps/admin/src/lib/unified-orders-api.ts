@@ -1,0 +1,919 @@
+import {
+  studioStages,
+  unifiedFulfillmentModes,
+  unifiedOrderOrigins,
+  unifiedOrderStatuses,
+  type AdminUnifiedOrderCreateRequest,
+  type AdminUnifiedOrderDetailResponse,
+  type AdminUnifiedOrderListResponse,
+  type AdminUnifiedOrderMilestonesRequest,
+  type AdminUnifiedOrderPricingRequest,
+  type AdminUnifiedOrderQuery,
+  type AdminUnifiedOrderResponse,
+  type StudioStage,
+  type UnifiedFulfillmentMode,
+  type UnifiedOrder,
+  type UnifiedOrderOrigin,
+  type UnifiedOrderStageMedia,
+  type UnifiedOrderSummary,
+} from '@d4u/contracts'
+import { adminApi, AdminApiError } from './api-client'
+import type { AdminLocale } from './i18n'
+import { resolveNavPermissions, type StaffGrantOrSession } from './permissions'
+
+export {
+  studioStages,
+  unifiedFulfillmentModes,
+  unifiedOrderOrigins,
+  unifiedOrderStatuses,
+}
+
+export type {
+  AdminUnifiedOrderCreateRequest,
+  AdminUnifiedOrderDetailResponse,
+  AdminUnifiedOrderListResponse,
+  AdminUnifiedOrderMilestonesRequest,
+  AdminUnifiedOrderPricingRequest,
+  AdminUnifiedOrderQuery,
+  AdminUnifiedOrderResponse,
+  StudioStage,
+  UnifiedFulfillmentMode,
+  UnifiedOrder,
+  UnifiedOrderOrigin,
+  UnifiedOrderStageMedia,
+  UnifiedOrderSummary,
+}
+
+export type UnifiedOrderStatus = (typeof unifiedOrderStatuses)[number]
+
+export interface LocalizedErrorMessage {
+  zh: string
+  en: string
+}
+
+export const MAX_PG_BIGINT_CENTS = 9223372036854775807n
+const SIGNED_DECIMAL_RE = /^-?\d{1,19}$/
+const UNSIGNED_DECIMAL_RE = /^\d{1,19}$/
+const CUSTOMER_NO_RE = /^CUS\d+$/i
+const HTTPS_URL_RE = /^https:\/\//i
+
+export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage> = {
+  ORDER_VERSION_CONFLICT: {
+    zh: '订单已被他人更新，当前页面数据已过期，请刷新最新订单后重新提交。',
+    en: 'This order was updated elsewhere (version conflict). Refresh the latest order and retry.',
+  },
+  FULL_PAYMENT_REQUIRED: {
+    zh: '订单尚未结清全款（含产品总价与运费），无法推进发货、签收、完结或登记运单，请先确认收款结清。',
+    en: 'Full settlement (product total plus shipping) is required before shipping, delivery, completion, or tracking updates.',
+  },
+  CUSTOMER_NOT_ACTIVE: {
+    zh: '所选客户主档非活跃状态（不存在、待核或已合并），请选择活跃的 CUS 客户主档。',
+    en: 'Selected customer profile is not active. Please choose an active CUS profile.',
+  },
+  CUSTOMER_NOT_FOUND: {
+    zh: '未找到对应的客户主档，请核对 CUS 客户编号是否正确。',
+    en: 'Customer profile not found. Please verify the CUS customer number.',
+  },
+  ORDER_NOT_FOUND: {
+    zh: '未找到对应的统一订单，可能已不存在或编号有误。',
+    en: 'Unified order not found.',
+  },
+  ORDER_ACCESS_DENIED: {
+    zh: '当前账号无权访问统一订单模块，请联系超级管理员开通「订单」或「定制订单」权限。',
+    en: 'You do not have permission to access Unified Orders.',
+  },
+  INVALID_ORDER_REQUEST: {
+    zh: '提交的订单数据格式有误，请检查客户编号、金额、阶段时间与物流链接（需以 https:// 开头）后重试。',
+    en: 'Invalid order payload. Check customer number, amounts, timestamps, and HTTPS tracking URL.',
+  },
+  ORDER_MASTER_UNAVAILABLE: {
+    zh: '统一订单服务暂时不可用，请稍后重试。',
+    en: 'Unified order service is temporarily unavailable. Please try again later.',
+  },
+  IAM_LOGIN_REQUIRED: {
+    zh: '登录会话已失效，请重新登录后重试。',
+    en: 'Staff session expired. Please sign in again.',
+  },
+  UNAUTHORIZED: {
+    zh: '登录会话已失效，请重新登录后重试。',
+    en: 'Staff session expired. Please sign in again.',
+  },
+  NETWORK_ERROR: {
+    zh: '网络连接异常，请检查网络后重试。',
+    en: 'Network error. Please check your connection and try again.',
+  },
+}
+
+export function getUnifiedOrderErrorMessage(
+  code: string | undefined,
+  locale: AdminLocale = 'zh-CN',
+  fallback?: string
+): string {
+  if (code) {
+    const mapped = UNIFIED_ORDER_ERROR_MESSAGES[code]
+    if (mapped) {
+      return locale === 'en' ? mapped.en : mapped.zh
+    }
+  }
+  if (fallback && fallback.trim()) return fallback.trim()
+  return locale === 'en' ? 'Operation failed. Please try again.' : '操作失败，请稍后重试。'
+}
+
+export function formatUnifiedOrderError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN',
+  fallback?: string
+): string {
+  if (err instanceof AdminApiError) {
+    if (err.code && UNIFIED_ORDER_ERROR_MESSAGES[err.code]) {
+      return getUnifiedOrderErrorMessage(err.code, locale)
+    }
+    if (err.message) return err.message
+  }
+  if (err instanceof Error && err.message) {
+    return err.message
+  }
+  return getUnifiedOrderErrorMessage(undefined, locale, fallback)
+}
+
+export function isUnifiedOrderVersionConflict(err: unknown): boolean {
+  return err instanceof AdminApiError && err.code === 'ORDER_VERSION_CONFLICT'
+}
+
+export function isFullPaymentRequiredError(err: unknown): boolean {
+  return err instanceof AdminApiError && err.code === 'FULL_PAYMENT_REQUIRED'
+}
+
+export function canAccessUnifiedOrders(input: StaffGrantOrSession): boolean {
+  if (!input) return false
+  if ('grant' in input) {
+    if (input.authenticated !== true || input.pending_access === true) return false
+    return resolveNavPermissions(input.grant).canAccessUnifiedOrders
+  }
+  return resolveNavPermissions(input).canAccessUnifiedOrders
+}
+
+/**
+ * Safely parses a decimal integer string, safe integer number, or bigint into a BigInt.
+ * Rejects floating-point numbers, unsafe integers, and strings outside signed 64-bit bounds.
+ */
+export function parseCentsBigInt(
+  value: string | number | bigint | null | undefined
+): bigint | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'bigint') {
+    if (value > MAX_PG_BIGINT_CENTS || value < -MAX_PG_BIGINT_CENTS - 1n) return null
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) return null
+    return BigInt(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!SIGNED_DECIMAL_RE.test(trimmed)) return null
+    const parsed = BigInt(trimmed)
+    if (parsed > MAX_PG_BIGINT_CENTS || parsed < -MAX_PG_BIGINT_CENTS - 1n) return null
+    return parsed
+  }
+  return null
+}
+
+/**
+ * Formats a BIGINT-safe minor-unit integer string/bigint/number into a currency string
+ * without losing precision through floating-point arithmetic.
+ */
+export function formatBigIntUsd(
+  cents: string | number | bigint | null | undefined,
+  options?: {
+    currencyCode?: string | null
+    minorDigits?: number | null
+    unpricedLabel?: string
+    compactWhole?: boolean
+  }
+): string {
+  const unpricedLabel = options?.unpricedLabel ?? '—'
+  const parsed = parseCentsBigInt(cents)
+  if (parsed === null) return unpricedLabel
+
+  const digits =
+    typeof options?.minorDigits === 'number' &&
+    Number.isInteger(options.minorDigits) &&
+    options.minorDigits >= 0 &&
+    options.minorDigits <= 6
+      ? options.minorDigits
+      : 2
+
+  const code = (options?.currencyCode || 'usd').trim().toLowerCase()
+  const prefix = code === 'usd' ? '$' : `${code.toUpperCase()} `
+  const negative = parsed < 0n
+  const abs = negative ? -parsed : parsed
+
+  if (digits === 0) {
+    const grouped = abs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return `${negative ? '-' : ''}${prefix}${grouped}`
+  }
+
+  const scale = 10n ** BigInt(digits)
+  const whole = abs / scale
+  const frac = abs % scale
+  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  if (options?.compactWhole && frac === 0n) {
+    return `${negative ? '-' : ''}${prefix}${grouped}`
+  }
+  const fracStr = frac.toString().padStart(digits, '0')
+  return `${negative ? '-' : ''}${prefix}${grouped}.${fracStr}`
+}
+
+/**
+ * Converts a cents string/bigint/number into an exact decimal USD string for form inputs
+ * (e.g. "10500" -> "105.00", null -> "").
+ */
+export function centsToUsdInputString(
+  cents: string | number | bigint | null | undefined
+): string {
+  const parsed = parseCentsBigInt(cents)
+  if (parsed === null) return ''
+  const negative = parsed < 0n
+  const abs = negative ? -parsed : parsed
+  const whole = abs / 100n
+  const frac = (abs % 100n).toString().padStart(2, '0')
+  return `${negative ? '-' : ''}${whole.toString()}.${frac}`
+}
+
+export type ParseUsdInputResult =
+  | { ok: true; cents: string | null }
+  | { ok: false; message: string }
+
+/**
+ * Strictly parses a user-entered USD dollar string into a non-negative decimal integer
+ * cents string using pure BigInt string arithmetic (zero floating-point rounding).
+ */
+export function parseUsdInputToCentsString(
+  raw: string,
+  options?: { allowEmpty?: boolean; allowZero?: boolean; locale?: AdminLocale }
+): ParseUsdInputResult {
+  const locale = options?.locale ?? 'zh-CN'
+  const allowEmpty = options?.allowEmpty ?? false
+  const allowZero = options?.allowZero ?? true
+  const cleaned = raw.trim().replace(/^\$\s*/, '').trim()
+
+  if (!cleaned) {
+    if (allowEmpty) return { ok: true, cents: null }
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Please enter an amount in USD.' : '请输入美元金额。',
+    }
+  }
+
+  if (cleaned.startsWith('-')) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Amount cannot be negative.' : '金额不能为负数。',
+    }
+  }
+
+  const ungrouped = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const grouped = ungrouped
+    ? null
+    : /^([1-9]\d{0,2}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(cleaned)
+  const match = ungrouped ?? grouped
+  if (!match) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? 'Enter a valid USD amount with at most 2 decimal places (e.g. 1280.00).'
+          : '请输入有效的美元金额，最多保留两位小数（例如 1280.00）。',
+    }
+  }
+
+  const wholeDigits = match[1].replace(/,/g, '')
+  const fracDigits = (match[2] ?? '').padEnd(2, '0')
+  const combinedStr = `${wholeDigits}${fracDigits}`.replace(/^0+(?=\d)/, '')
+  if (!UNSIGNED_DECIMAL_RE.test(combinedStr)) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Amount exceeds maximum supported value.' : '金额超出支持上限。',
+    }
+  }
+  const centsBig = BigInt(combinedStr)
+  if (centsBig > MAX_PG_BIGINT_CENTS) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Amount exceeds maximum supported value.' : '金额超出支持上限。',
+    }
+  }
+  if (!allowZero && centsBig === 0n) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Amount must be greater than $0.00.' : '金额必须大于 $0.00。',
+    }
+  }
+  return { ok: true, cents: centsBig.toString() }
+}
+
+export function previewGrandTotalUsd(
+  productTotalUsd: string,
+  shippingFeeUsd: string,
+  locale: AdminLocale = 'zh-CN'
+): string | null {
+  const productParsed = parseUsdInputToCentsString(productTotalUsd, {
+    allowEmpty: true,
+    allowZero: true,
+    locale,
+  })
+  const shippingParsed = parseUsdInputToCentsString(shippingFeeUsd.trim() || '0', {
+    allowEmpty: false,
+    allowZero: true,
+    locale,
+  })
+  if (
+    !productParsed.ok ||
+    productParsed.cents === null ||
+    !shippingParsed.ok ||
+    shippingParsed.cents === null
+  ) {
+    return null
+  }
+  const grand = BigInt(productParsed.cents) + BigInt(shippingParsed.cents)
+  return formatBigIntUsd(grand, { currencyCode: 'usd', minorDigits: 2 })
+}
+
+/**
+ * Matches backend `calculateProductPaidRatioBps` using exact BigInt half-up rounding
+ * against `product_total_cents` only (never includes shipping in denominator).
+ */
+export function calculatePaidRatioBps(
+  totalPaidCents: string | number | bigint,
+  productTotalCents: string | number | bigint | null
+): number | null {
+  if (productTotalCents === null) return null
+  const product = parseCentsBigInt(productTotalCents)
+  const paid = parseCentsBigInt(totalPaidCents)
+  if (product === null || paid === null || product <= 0n || paid < 0n) return null
+  const ratio = (paid * 20000n + product) / (2n * product)
+  if (ratio > BigInt(Number.MAX_SAFE_INTEGER)) return null
+  return Number(ratio)
+}
+
+export function formatPaidRatioPercent(
+  paidRatioBps: number | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  if (paidRatioBps === null || paidRatioBps === undefined || !Number.isFinite(paidRatioBps)) {
+    return locale === 'en' ? 'Unpriced' : '未定价'
+  }
+  const pct = paidRatioBps / 100
+  if (Number.isInteger(pct)) return `${pct}%`
+  if (Math.abs(pct * 10 - Math.round(pct * 10)) < 1e-6) {
+    return `${pct.toFixed(1)}%`
+  }
+  return `${pct.toFixed(2)}%`
+}
+
+export interface OrderPaymentProgressSummary {
+  productTotalCents: bigint | null
+  shippingFeeCents: bigint
+  adjustmentCents: bigint
+  grandTotalCents: bigint | null
+  totalPaidCents: bigint
+  paidRatioBps: number | null
+  paidPercentLabel: string
+  barWidthPercent: number
+  remainingGrandCents: bigint | null
+  isProductPaidFull: boolean
+  isFullSettlementMet: boolean
+  isProductPaidButShippingDue: boolean
+  isOverpaid: boolean
+  shippingShortfallCents: bigint
+}
+
+export function computeOrderPaymentProgress(
+  order: Pick<
+    UnifiedOrderSummary,
+    | 'product_total_cents'
+    | 'shipping_fee_cents'
+    | 'adjustment_cents'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+    | 'paid_ratio_bps'
+  >,
+  locale: AdminLocale = 'zh-CN'
+): OrderPaymentProgressSummary {
+  const productTotalCents = parseCentsBigInt(order.product_total_cents)
+  const shippingFeeCents = parseCentsBigInt(order.shipping_fee_cents) ?? 0n
+  const adjustmentCents = parseCentsBigInt(order.adjustment_cents) ?? 0n
+  const grandTotalCents =
+    parseCentsBigInt(order.grand_total_cents) ??
+    (productTotalCents !== null ? productTotalCents + shippingFeeCents + adjustmentCents : null)
+  const totalPaidCents = parseCentsBigInt(order.total_paid_cents) ?? 0n
+
+  const paidRatioBps =
+    typeof order.paid_ratio_bps === 'number' && Number.isFinite(order.paid_ratio_bps)
+      ? order.paid_ratio_bps
+      : calculatePaidRatioBps(totalPaidCents, productTotalCents)
+
+  const paidPercentLabel = formatPaidRatioPercent(paidRatioBps, locale)
+  const barWidthPercent =
+    paidRatioBps === null ? 0 : Math.max(0, Math.min(100, Math.round(paidRatioBps / 100)))
+
+  const remainingGrandCents =
+    grandTotalCents === null
+      ? null
+      : grandTotalCents > totalPaidCents
+        ? grandTotalCents - totalPaidCents
+        : 0n
+
+  const isProductPaidFull =
+    productTotalCents !== null && productTotalCents > 0n && totalPaidCents >= productTotalCents
+  const isFullSettlementMet = grandTotalCents !== null && totalPaidCents >= grandTotalCents
+  const isProductPaidButShippingDue =
+    isProductPaidFull && grandTotalCents !== null && totalPaidCents < grandTotalCents
+  const isOverpaid = grandTotalCents !== null && totalPaidCents > grandTotalCents
+  const shippingShortfallCents =
+    isProductPaidButShippingDue && grandTotalCents !== null
+      ? grandTotalCents - totalPaidCents
+      : 0n
+
+  return {
+    productTotalCents,
+    shippingFeeCents,
+    adjustmentCents,
+    grandTotalCents,
+    totalPaidCents,
+    paidRatioBps,
+    paidPercentLabel,
+    barWidthPercent,
+    remainingGrandCents,
+    isProductPaidFull,
+    isFullSettlementMet,
+    isProductPaidButShippingDue,
+    isOverpaid,
+    shippingShortfallCents,
+  }
+}
+
+export interface ThresholdPolicyOption {
+  code: string
+  labelZh: string
+  labelEn: string
+}
+
+export const THRESHOLD_POLICY_OPTIONS: readonly ThresholdPolicyOption[] = [
+  {
+    code: '',
+    labelZh: '不绑定水位模板（自由实付进度）',
+    labelEn: 'None (Flexible payment pool)',
+  },
+  {
+    code: 'policy_b_default',
+    labelZh: '口径 B：定金叠加比例（默认）',
+    labelEn: 'Policy B: Deposit + Ratio (Default)',
+  },
+  {
+    code: 'policy_a_cumulative',
+    labelZh: '口径 A：累计占比（含首付保底）',
+    labelEn: 'Policy A: Cumulative Ratio',
+  },
+]
+
+export function translateUnifiedOrderOrigin(
+  origin: UnifiedOrderOrigin | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (origin) {
+    case 'website_admin':
+      return locale === 'en' ? 'Admin Created' : '运营台新建'
+    case 'website_checkout':
+      return locale === 'en' ? 'Website Checkout' : '官网下单'
+    case 'crm_api':
+      return locale === 'en' ? 'Advisor System' : '顾问系统创建'
+    case 'legacy_flow':
+      return locale === 'en' ? 'Legacy Flow' : '历史 Flow'
+    case 'legacy_custom':
+      return locale === 'en' ? 'Legacy Custom' : '旧定制单'
+    default:
+      return origin || '—'
+  }
+}
+
+export function translateFulfillmentMode(
+  mode: UnifiedFulfillmentMode | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (mode) {
+    case 'bespoke':
+      return locale === 'en' ? 'Bespoke' : '定制'
+    case 'standard':
+      return locale === 'en' ? 'Standard' : '现货'
+    default:
+      return mode || '—'
+  }
+}
+
+export function translateUnifiedOrderStatus(
+  status: string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (status) {
+    case 'draft':
+      return locale === 'en' ? 'Draft' : '草稿'
+    case 'active':
+      return locale === 'en' ? 'Active' : '进行中'
+    case 'ready':
+      return locale === 'en' ? 'Ready' : '成品待发'
+    case 'shipping':
+      return locale === 'en' ? 'Shipping' : '发货中'
+    case 'shipped':
+      return locale === 'en' ? 'Shipped' : '已发货'
+    case 'delivered':
+      return locale === 'en' ? 'Delivered' : '已签收'
+    case 'completed':
+      return locale === 'en' ? 'Completed' : '已完成'
+    case 'cancelled':
+      return locale === 'en' ? 'Cancelled' : '已取消'
+    default:
+      return status || '—'
+  }
+}
+
+export function translateStudioStage(
+  stage: StudioStage | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (stage) {
+    case 'sketch':
+      return locale === 'en' ? 'Sketch' : '平面草图'
+    case 'cad':
+      return locale === 'en' ? '3D CAD' : '3D 建模'
+    case 'production':
+      return locale === 'en' ? 'Production' : '生产制作'
+    case 'ready':
+      return locale === 'en' ? 'Ready' : '成品待发'
+    case 'shipping':
+      return locale === 'en' ? 'Shipping' : '物流发货'
+    case 'delivered':
+      return locale === 'en' ? 'Delivered' : '已签收'
+    default:
+      return locale === 'en' ? 'Not Started' : '待启动'
+  }
+}
+
+export type StageMediaGroupKey = 'sketch' | 'cad' | 'wax' | 'production'
+
+export interface StageMediaGroup {
+  key: StageMediaGroupKey
+  labelZh: string
+  labelEn: string
+  items: UnifiedOrderStageMedia[]
+}
+
+export function groupStageMediaByFourStages(
+  media: readonly UnifiedOrderStageMedia[]
+): StageMediaGroup[] {
+  const buckets: Record<StageMediaGroupKey, UnifiedOrderStageMedia[]> = {
+    sketch: [],
+    cad: [],
+    wax: [],
+    production: [],
+  }
+
+  for (const item of media) {
+    if (item.gallery_kind === 'sketch') {
+      buckets.sketch.push(item)
+    } else if (item.gallery_kind === 'cad') {
+      buckets.cad.push(item)
+    } else if (item.gallery_kind === 'wax') {
+      buckets.wax.push(item)
+    } else {
+      buckets.production.push(item)
+    }
+  }
+
+  return [
+    { key: 'sketch', labelZh: '阶段 1 · 平面草图', labelEn: 'Stage 1 · Sketch', items: buckets.sketch },
+    { key: 'cad', labelZh: '阶段 2 · 3D 建模', labelEn: 'Stage 2 · 3D CAD', items: buckets.cad },
+    { key: 'wax', labelZh: '阶段 3 · 蜡模确认', labelEn: 'Stage 3 · Wax Model', items: buckets.wax },
+    {
+      key: 'production',
+      labelZh: '阶段 4 · 铸造与成品',
+      labelEn: 'Stage 4 · Casting & Finished',
+      items: buckets.production,
+    },
+  ]
+}
+
+export function translateGalleryKind(kind: string, locale: AdminLocale = 'zh-CN'): string {
+  switch (kind) {
+    case 'sketch':
+      return locale === 'en' ? 'Sketch' : '平面图'
+    case 'cad':
+      return locale === 'en' ? '3D CAD' : '3D 模型'
+    case 'wax':
+      return locale === 'en' ? 'Wax' : '蜡模'
+    case 'casting':
+      return locale === 'en' ? 'Casting Video' : '起版/银版视频'
+    case 'polish':
+      return locale === 'en' ? 'Polish' : '抛光精修'
+    case 'finished':
+      return locale === 'en' ? 'Finished' : '成品实拍'
+    case 'additional':
+      return locale === 'en' ? 'Additional' : '补充素材'
+    default:
+      return kind
+  }
+}
+
+export function buildCreateUnifiedOrderPayload(input: {
+  customer_no: string
+  title: string
+  fulfillment_mode: UnifiedFulfillmentMode
+  product_total_usd: string
+  shipping_fee_usd: string
+  threshold_policy_code?: string
+  locale?: AdminLocale
+}): AdminUnifiedOrderCreateRequest {
+  const locale = input.locale ?? 'zh-CN'
+  const customer_no = input.customer_no.trim().toUpperCase()
+  if (!CUSTOMER_NO_RE.test(customer_no)) {
+    throw new Error(
+      locale === 'en'
+        ? 'Please select or enter a valid CUS customer number (e.g. CUS10001).'
+        : '请选择或输入有效的 CUS 客户编号（例如 CUS10001）。'
+    )
+  }
+
+  const title = input.title.trim()
+  if (!title || title.length > 256) {
+    throw new Error(
+      locale === 'en'
+        ? 'Product title is required (up to 256 characters).'
+        : '请填写产品标题（最多 256 个字符）。'
+    )
+  }
+
+  if (!unifiedFulfillmentModes.includes(input.fulfillment_mode)) {
+    throw new Error(locale === 'en' ? 'Invalid fulfillment mode.' : '请选择有效的履约模式。')
+  }
+
+  const productParsed = parseUsdInputToCentsString(input.product_total_usd, {
+    allowEmpty: true,
+    allowZero: true,
+    locale,
+  })
+  if (!productParsed.ok) {
+    throw new Error(
+      locale === 'en'
+        ? `Product total: ${productParsed.message}`
+        : `产品总价：${productParsed.message}`
+    )
+  }
+
+  const shippingParsed = parseUsdInputToCentsString(input.shipping_fee_usd.trim() || '0', {
+    allowEmpty: false,
+    allowZero: true,
+    locale,
+  })
+  if (!shippingParsed.ok || shippingParsed.cents === null) {
+    throw new Error(
+      locale === 'en'
+        ? `Shipping fee: ${!shippingParsed.ok ? shippingParsed.message : 'Required'}`
+        : `运费：${!shippingParsed.ok ? shippingParsed.message : '不能为空'}`
+    )
+  }
+
+  const payload: AdminUnifiedOrderCreateRequest = {
+    customer_no,
+    title,
+    fulfillment_mode: input.fulfillment_mode,
+    product_total_cents: productParsed.cents,
+    shipping_fee_cents: shippingParsed.cents,
+  }
+
+  const policyCode = input.threshold_policy_code?.trim()
+  if (policyCode) {
+    payload.threshold_policy_code = policyCode
+  }
+
+  return payload
+}
+
+export function buildUpdatePricingPayload(input: {
+  version: number
+  product_total_usd: string
+  shipping_fee_usd: string
+  current_product_total_cents: string | null
+  current_shipping_fee_cents: string
+  locale?: AdminLocale
+}): AdminUnifiedOrderPricingRequest {
+  const locale = input.locale ?? 'zh-CN'
+  if (!Number.isSafeInteger(input.version) || input.version < 1) {
+    throw new Error(
+      locale === 'en' ? 'Invalid order version. Refresh and retry.' : '订单版本号无效，请刷新后重试。'
+    )
+  }
+
+  const productParsed = parseUsdInputToCentsString(input.product_total_usd, {
+    allowEmpty: true,
+    allowZero: true,
+    locale,
+  })
+  if (!productParsed.ok) {
+    throw new Error(
+      locale === 'en'
+        ? `Product total: ${productParsed.message}`
+        : `产品总价：${productParsed.message}`
+    )
+  }
+
+  const shippingParsed = parseUsdInputToCentsString(input.shipping_fee_usd.trim() || '0', {
+    allowEmpty: false,
+    allowZero: true,
+    locale,
+  })
+  if (!shippingParsed.ok || shippingParsed.cents === null) {
+    throw new Error(
+      locale === 'en'
+        ? `Shipping fee: ${!shippingParsed.ok ? shippingParsed.message : 'Required'}`
+        : `运费：${!shippingParsed.ok ? shippingParsed.message : '不能为空'}`
+    )
+  }
+
+  const payload: AdminUnifiedOrderPricingRequest = {
+    version: input.version,
+  }
+  const normalizedCurrentProduct =
+    input.current_product_total_cents === null ? null : String(input.current_product_total_cents)
+  const normalizedCurrentShipping = String(input.current_shipping_fee_cents)
+
+  if (productParsed.cents !== normalizedCurrentProduct) {
+    payload.product_total_cents = productParsed.cents
+  }
+  if (shippingParsed.cents !== normalizedCurrentShipping) {
+    payload.shipping_fee_cents = shippingParsed.cents
+  }
+
+  if (payload.product_total_cents === undefined && payload.shipping_fee_cents === undefined) {
+    throw new Error(
+      locale === 'en'
+        ? 'No pricing changes detected.'
+        : '产品总价与运费均未发生变化，无需提交。'
+    )
+  }
+
+  return payload
+}
+
+export interface MilestoneFormValues {
+  current_stage: StudioStage | ''
+  status: UnifiedOrderStatus | ''
+  sketch_at: string
+  cad_at: string
+  production_at: string
+  ready_at: string
+  shipping_at: string
+  delivered_at: string
+  shipping_carrier: string
+  tracking_number: string
+  tracking_url: string
+}
+
+export function isoToDatetimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export function buildUpdateMilestonesPayload(
+  order: UnifiedOrder,
+  form: MilestoneFormValues,
+  locale: AdminLocale = 'zh-CN'
+): AdminUnifiedOrderMilestonesRequest {
+  if (!Number.isSafeInteger(order.version) || order.version < 1) {
+    throw new Error(
+      locale === 'en' ? 'Invalid order version. Refresh and retry.' : '订单版本号无效，请刷新后重试。'
+    )
+  }
+
+  const payload: AdminUnifiedOrderMilestonesRequest = {
+    version: order.version,
+  }
+  let changed = false
+
+  if (form.current_stage && form.current_stage !== (order.current_stage ?? '')) {
+    payload.current_stage = form.current_stage
+    changed = true
+  }
+
+  if (form.status && form.status !== order.status) {
+    payload.status = form.status
+    changed = true
+  }
+
+  const stageKeys = [
+    'sketch_at',
+    'cad_at',
+    'production_at',
+    'ready_at',
+    'shipping_at',
+    'delivered_at',
+  ] as const
+
+  for (const key of stageKeys) {
+    const nextRaw = form[key].trim()
+    const origLocal = isoToDatetimeLocalValue(order[key])
+    if (nextRaw && nextRaw !== origLocal) {
+      const parsedMs = Date.parse(nextRaw)
+      if (!Number.isFinite(parsedMs)) {
+        throw new Error(
+          locale === 'en' ? `Invalid timestamp for ${key}.` : '阶段时间格式无效，请重新选择。'
+        )
+      }
+      payload[key] = new Date(parsedMs).toISOString()
+      changed = true
+    }
+  }
+
+  const carrier = form.shipping_carrier.trim()
+  const origCarrier = (order.shipping_carrier ?? '').trim()
+  if (carrier !== origCarrier) {
+    if (carrier.length > 256) {
+      throw new Error(locale === 'en' ? 'Carrier name too long.' : '承运商名称过长。')
+    }
+    payload.shipping_carrier = carrier || null
+    changed = true
+  }
+
+  const trackingNo = form.tracking_number.trim()
+  const origTrackingNo = (order.tracking_number ?? '').trim()
+  if (trackingNo !== origTrackingNo) {
+    if (trackingNo.length > 256) {
+      throw new Error(locale === 'en' ? 'Tracking number too long.' : '运单号过长。')
+    }
+    payload.tracking_number = trackingNo || null
+    changed = true
+  }
+
+  const trackingUrl = form.tracking_url.trim()
+  const origTrackingUrl = (order.tracking_url ?? '').trim()
+  if (trackingUrl !== origTrackingUrl) {
+    if (trackingUrl) {
+      if (trackingUrl.length > 2048 || !HTTPS_URL_RE.test(trackingUrl)) {
+        throw new Error(
+          locale === 'en'
+            ? 'Tracking URL must start with https:// and be valid.'
+            : '物流查询链接必须以 https:// 开头。'
+        )
+      }
+      try {
+        new URL(trackingUrl)
+      } catch {
+        throw new Error(
+          locale === 'en' ? 'Tracking URL is not a valid URL.' : '物流查询链接格式无效。'
+        )
+      }
+      payload.tracking_url = trackingUrl
+    } else {
+      payload.tracking_url = null
+    }
+    changed = true
+  }
+
+  if (!changed) {
+    throw new Error(
+      locale === 'en' ? 'No milestone or logistics changes to save.' : '阶段进度与物流信息未发生变更。'
+    )
+  }
+
+  return payload
+}
+
+export const unifiedOrdersApi = {
+  list(
+    params: AdminUnifiedOrderQuery = {},
+    signal?: AbortSignal
+  ): Promise<AdminUnifiedOrderListResponse> {
+    return adminApi.listUnifiedOrders(params, signal)
+  },
+  getDetail(id: string, signal?: AbortSignal): Promise<AdminUnifiedOrderDetailResponse> {
+    return adminApi.getUnifiedOrderDetail(id, signal)
+  },
+  create(body: AdminUnifiedOrderCreateRequest): Promise<AdminUnifiedOrderResponse> {
+    return adminApi.createUnifiedOrder(body)
+  },
+  updatePricing(
+    id: string,
+    body: AdminUnifiedOrderPricingRequest
+  ): Promise<AdminUnifiedOrderResponse> {
+    return adminApi.updateUnifiedOrderPricing(id, body)
+  },
+  updateMilestones(
+    id: string,
+    body: AdminUnifiedOrderMilestonesRequest
+  ): Promise<AdminUnifiedOrderResponse> {
+    return adminApi.updateUnifiedOrderMilestones(id, body)
+  },
+}

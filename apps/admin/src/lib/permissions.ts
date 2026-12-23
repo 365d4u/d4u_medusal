@@ -7,6 +7,7 @@ export interface NavPermissions {
   hasActiveGrant: boolean
   isSuperAdmin: boolean
   canAccessOrders: boolean
+  canAccessUnifiedOrders: boolean
   canAccessNativeOrders: boolean
   canAccessCustomOrders: boolean
   canAccessShippingBills: boolean
@@ -97,6 +98,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       hasActiveGrant: false,
       isSuperAdmin: false,
       canAccessOrders: false,
+      canAccessUnifiedOrders: false,
       canAccessNativeOrders: false,
       canAccessCustomOrders: false,
       canAccessShippingBills: false,
@@ -140,6 +142,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const analytics = superAdmin || pages.has('tracking')
   const nativeOrders = superAdmin || pages.has('orders')
   const customOrders = superAdmin || pages.has('custom-orders')
+  const unifiedOrders = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const shippingBills = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const legacyWp = superAdmin || pages.has('orders')
   const legacyInvoices = superAdmin || pages.has('invoices')
@@ -158,6 +161,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     hasActiveGrant: true,
     isSuperAdmin: superAdmin,
     canAccessOrders: orders,
+    canAccessUnifiedOrders: unifiedOrders,
     canAccessNativeOrders: nativeOrders,
     canAccessCustomOrders: customOrders,
     canAccessShippingBills: shippingBills,

@@ -77,6 +77,8 @@ function resolveBreadcrumbs(
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
   if (pathname === '/payment-bills') return [{ label: t('支付账单', 'Payment Bills') }]
   if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
+  if (pathname === '/unified-orders')
+    return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('统一订单 (CD)', 'Unified Orders (CD)') }]
   if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
   if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
   if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
@@ -142,7 +144,7 @@ function AdminSidebarBody() {
     }
   }, [permissions.roleLabelKey, t])
 
-  const isOrdersSection = pathname.startsWith('/orders')
+  const isOrdersSection = pathname.startsWith('/orders') || pathname.startsWith('/unified-orders')
 
   return (
     <>
@@ -239,6 +241,23 @@ function AdminSidebarBody() {
                             )}
                           </button>
                         </li>
+                        {permissions.canAccessUnifiedOrders && (
+                          <li>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/unified-orders')}
+                              data-testid="nav-unified-orders"
+                              className={cn(
+                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
+                                pathname === '/unified-orders'
+                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
+                              )}
+                            >
+                              <span className="truncate">{t('统一订单 (CD)', 'Unified Orders (CD)')}</span>
+                            </button>
+                          </li>
+                        )}
                         {paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders && (
                           <li>
                             <button
