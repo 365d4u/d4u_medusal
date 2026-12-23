@@ -4,7 +4,6 @@ import { selfServeIssuer } from '../../modules/customization/crm'
 import { getProductSpecByProductId } from '../../modules/customization/product-specs'
 import { hasCardExpired } from '../../modules/customization/queries'
 import { guestDepositCardPrefix, conflict, CustomizationError, notFound, type CustomizationRuntime, type PaymentCard } from '../../modules/customization/store'
-import { AccountError } from '../../modules/customer-account/errors'
 import { assertCreateCustomOrderDraftRequest, assertSelfServeDepositRequest, ContractValidationError,
   SELF_SERVE_DEPOSIT_BRIEF_FIELDS, type SelfServeDepositResponse } from '../../shared/contracts'
 import { issueDepositCard } from './cards'
@@ -50,7 +49,7 @@ export async function issueSelfServeDeposit(rt: CustomizationRuntime,
   const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [cardId])
-    // Match the account module's email lock through resolution, quota check and commit.
+    // Match the account module's email lock through resolution and commit.
     if (guest) await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['d4u-account:email:' + guest.email])
     const [existing] = (await tx.query<PaymentCard>('SELECT * FROM d4u_custom_payment_card WHERE id=$1 FOR SHARE', [cardId])).rows
     let replay: SelfServeDepositResponse | undefined
@@ -72,10 +71,6 @@ export async function issueSelfServeDeposit(rt: CustomizationRuntime,
       if ('customer_id' in owner) return owner.customer_id
       // Replay must never create a customer, even if the original was deleted.
       if (existing) return existing.customer_id
-      const [limit] = (await tx.query(`SELECT count(*) AS drafts FROM d4u_custom_order
-        WHERE status='draft' AND deleted_at IS NULL AND source='storefront_self_serve'
-          AND spec_json->>'origin'='guest_self_serve' AND customer_email=$1`, [owner.email])).rows
-      if (Number(limit.drafts) >= 5) throw new AccountError(429, 'RATE_LIMITED', 3600)
       return (await rt.acl.resolveOrEnsureCustomer({ customer_email: owner.email })).id
     }
 
