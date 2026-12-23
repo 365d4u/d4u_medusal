@@ -13,6 +13,8 @@ export interface CardCoverVideoProps {
   order?: number
   hovered?: boolean
   className?: string
+  probeAspectRatio?: boolean
+  onNaturalDimensions?: (width: number, height: number, mediaUrl: string) => void
   onPlaybackStateChange?: (state: { isPlaying: boolean; failed: boolean }) => void
 }
 
@@ -46,12 +48,15 @@ interface NavigatorConnectionLike {
   saveData?: boolean
 }
 
+function isSaveDataEnabledLocally(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const conn = (navigator as Navigator & { connection?: NavigatorConnectionLike }).connection
+  return Boolean(conn?.saveData)
+}
+
 function isPlaybackRestrictedLocally(hovered: boolean): boolean {
   if (typeof document !== 'undefined' && document.hidden) return true
-  if (typeof navigator !== 'undefined') {
-    const conn = (navigator as Navigator & { connection?: NavigatorConnectionLike }).connection
-    if (conn?.saveData) return true
-  }
+  if (isSaveDataEnabledLocally()) return true
   if (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -85,6 +90,8 @@ export function CardCoverVideo({
   order = 0,
   hovered = false,
   className,
+  probeAspectRatio = false,
+  onNaturalDimensions,
   onPlaybackStateChange,
 }: CardCoverVideoProps) {
   const coordinator = useWaterfallVideoCoordinator()
@@ -97,6 +104,9 @@ export function CardCoverVideo({
   const videoElRef = useRef<HTMLVideoElement | null>(null)
   const hoveredRef = useRef(hovered)
   hoveredRef.current = hovered
+  const onNaturalDimensionsRef = useRef(onNaturalDimensions)
+  onNaturalDimensionsRef.current = onNaturalDimensions
+  const reportedAspectKeyRef = useRef<string | null>(null)
   const transientRetryCountRef = useRef<Record<string, number>>({})
 
   const [playbackState, setPlaybackState] = useState<{
@@ -120,10 +130,35 @@ export function CardCoverVideo({
   const shouldMount =
     !failed && playbackState.videoKey === activeVideoKey && playbackState.shouldMount
   const shouldPlay = shouldMount && playbackState.shouldPlay
+  const shouldPreloadMetadata =
+    probeAspectRatio && shouldMount && !isSaveDataEnabledLocally()
   const isFrameReady = shouldMount && readyVideoKey === activeVideoKey
   const isPlaying = shouldPlay && playingVideoKey === activeVideoKey
 
   const resolvedPosterUrl = posterUrl || PLACEHOLDER_JEWELRY_IMAGE
+
+  const reportNaturalDimensionsIfValid = useCallback(
+    (video: HTMLVideoElement | null) => {
+      if (!video || !onNaturalDimensionsRef.current) return
+      if (reportedAspectKeyRef.current === activeVideoKey) return
+      const width = video.videoWidth
+      const height = video.videoHeight
+      if (
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        Number.isInteger(width) &&
+        Number.isInteger(height) &&
+        width > 0 &&
+        height > 0
+      ) {
+        reportedAspectKeyRef.current = activeVideoKey
+        onNaturalDimensionsRef.current(width, height, coverVideoUrl)
+      }
+    },
+    [activeVideoKey, coverVideoUrl]
+  )
 
   const markFrameReadyIfDecoded = useCallback(
     (video: HTMLVideoElement | null) => {
@@ -288,10 +323,28 @@ export function CardCoverVideo({
     video.muted = true
     video.loop = true
     video.playsInline = true
+    video.preload = shouldPreloadMetadata ? 'metadata' : 'none'
 
     if (video.getAttribute('src') !== coverVideoUrl) {
       setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
       video.setAttribute('src', coverVideoUrl)
+      if (shouldPreloadMetadata && !shouldPlay) {
+        try {
+          video.load()
+        } catch {
+          // Ignore load errors on detached elements
+        }
+      }
+    } else if (shouldPreloadMetadata && !shouldPlay && video.readyState === 0) {
+      try {
+        video.load()
+      } catch {
+        // Ignore load errors on detached elements
+      }
+    }
+
+    if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
+      reportNaturalDimensionsIfValid(video)
     }
 
     if (shouldPlay) {
@@ -319,7 +372,15 @@ export function CardCoverVideo({
       }
       setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
     }
-  }, [shouldMount, shouldPlay, failed, coverVideoUrl, activeVideoKey])
+  }, [
+    shouldMount,
+    shouldPlay,
+    shouldPreloadMetadata,
+    failed,
+    coverVideoUrl,
+    activeVideoKey,
+    reportNaturalDimensionsIfValid,
+  ])
 
   const safeVideoClassName = (
     className ?? 'pointer-events-none block h-full w-full object-cover'
@@ -344,7 +405,7 @@ export function CardCoverVideo({
         muted
         loop
         playsInline
-        preload="none"
+        preload={shouldPreloadMetadata ? 'metadata' : 'none'}
         disablePictureInPicture
         disableRemotePlayback
         aria-hidden="true"
@@ -354,7 +415,11 @@ export function CardCoverVideo({
         data-cover-video-mounted={shouldMount ? 'true' : 'false'}
         data-cover-video-ready={isFrameReady ? 'true' : 'false'}
         data-cover-video-playing={isPlaying ? 'true' : 'false'}
+        onLoadedMetadata={(event) => {
+          reportNaturalDimensionsIfValid(event.currentTarget)
+        }}
         onLoadedData={(event) => {
+          reportNaturalDimensionsIfValid(event.currentTarget)
           markFrameReadyIfDecoded(event.currentTarget)
         }}
         onPlaying={(event) => {

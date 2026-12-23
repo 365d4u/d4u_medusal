@@ -3,10 +3,12 @@ import {
   type CardAspectRatioOption,
   type WaterfallAspectRatio,
   type WaterfallLayoutItem,
+  type WaterfallMeasuredRatioLookup,
 } from './waterfall-layout.ts'
 
 export const DEFAULT_VIRTUAL_OVERSCAN_ABOVE_PX = 700
 export const DEFAULT_VIRTUAL_OVERSCAN_BELOW_PX = 900
+export const DEFAULT_ASPECT_REFLOW_BATCH_MS = 48
 
 export interface VirtualMasonryMetrics {
   containerWidth: number
@@ -109,7 +111,8 @@ function placeItemsIntoLayout(
   colWidth: number,
   rects: VirtualMasonryRect[],
   columnBuckets: VirtualMasonryRect[][],
-  columnHeights: number[]
+  columnHeights: number[],
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
 ): void {
   const { gapPx, metaHeightPx } = metrics
 
@@ -121,7 +124,11 @@ function placeItemsIntoLayout(
     const column = findShortestColumnIndex(columnBuckets.length > 0 ? columnHeights : [0])
     const bucket = columnBuckets[column]
     const topPx = bucket.length === 0 ? 0 : columnHeights[column] + gapPx
-    const aspect = computeWaterfallAspectRatio(item, metrics.aspectOverride)
+    const aspect = computeWaterfallAspectRatio(
+      item,
+      metrics.aspectOverride,
+      measuredRatios
+    )
     const mediaHeightPx = Math.max(1, Math.round(colWidth / aspect.ratio))
     const heightPx = mediaHeightPx + metaHeightPx
     const bottomPx = topPx + heightPx
@@ -157,7 +164,8 @@ function placeItemsIntoLayout(
  */
 export function computeVirtualMasonryLayout(
   items: readonly WaterfallLayoutItem[],
-  rawMetrics: VirtualMasonryMetrics
+  rawMetrics: VirtualMasonryMetrics,
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
 ): VirtualMasonryLayout {
   const metrics = normalizeMetrics(rawMetrics)
   const totalGapWidth = metrics.gapPx * (metrics.colCount - 1)
@@ -177,7 +185,8 @@ export function computeVirtualMasonryLayout(
     colWidth,
     rects,
     columnBuckets,
-    columnHeights
+    columnHeights,
+    measuredRatios
   )
 
   const totalHeightPx =
@@ -200,11 +209,12 @@ export function computeVirtualMasonryLayout(
  */
 export function appendVirtualMasonryLayout(
   previous: VirtualMasonryLayout,
-  newItems: readonly WaterfallLayoutItem[]
+  newItems: readonly WaterfallLayoutItem[],
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
 ): VirtualMasonryLayout {
   if (newItems.length === 0) return previous
   if (previous.columnBuckets.length === 0) {
-    return computeVirtualMasonryLayout(newItems, previous.metrics)
+    return computeVirtualMasonryLayout(newItems, previous.metrics, measuredRatios)
   }
 
   const rects = previous.rects.slice()
@@ -218,7 +228,8 @@ export function appendVirtualMasonryLayout(
     previous.colWidth,
     rects,
     columnBuckets,
-    columnHeights
+    columnHeights,
+    measuredRatios
   )
 
   const totalHeightPx =
@@ -231,6 +242,289 @@ export function appendVirtualMasonryLayout(
     columnBuckets,
     columnHeights,
     totalHeightPx,
+  }
+}
+
+/**
+ * Incremental safe reflow when one or more cards resolve runtime aspect ratios:
+ * - Preserves exact rect coordinates & object identity for every item before the
+ *   earliest changed card (`0 .. firstChangedIndex - 1`).
+ * - Honors `previous.metrics` (`colCount`, `gapPx`, `metaHeightPx`, `aspectOverride`)
+ *   consistently with Item 548 presets, density, columns, and card styles.
+ * - Recomputes every column's `topPx`, `mediaHeightPx`, `heightPx`, `bottomPx`,
+ *   monotonic `columnBuckets`, and `totalHeightPx` from `firstChangedIndex` onward,
+ *   guaranteeing zero overlap and exact container height.
+ * - Returns the exact `previous` reference when no item changed geometry.
+ */
+export function reflowVirtualMasonryLayout(
+  previous: VirtualMasonryLayout,
+  items: readonly WaterfallLayoutItem[],
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
+): VirtualMasonryLayout {
+  if (previous.columnBuckets.length === 0) {
+    return computeVirtualMasonryLayout(items, previous.metrics, measuredRatios)
+  }
+
+  const sharedLength = Math.min(previous.rects.length, items.length)
+  let firstChangedIndex = -1
+
+  for (let i = 0; i < sharedLength; i += 1) {
+    const prevRect = previous.rects[i]
+    const item = items[i]
+    if (!item || prevRect.id !== item.id) {
+      firstChangedIndex = i
+      break
+    }
+    const nextAspect = computeWaterfallAspectRatio(
+      item,
+      previous.metrics.aspectOverride,
+      measuredRatios
+    )
+    const nextMediaHeightPx = Math.max(
+      1,
+      Math.round(previous.colWidth / nextAspect.ratio)
+    )
+    if (
+      nextMediaHeightPx !== prevRect.mediaHeightPx ||
+      Math.abs(nextAspect.ratio - prevRect.aspect.ratio) > 1e-4
+    ) {
+      firstChangedIndex = i
+      break
+    }
+  }
+
+  if (firstChangedIndex === -1) {
+    if (items.length === previous.rects.length) {
+      return previous
+    }
+    if (items.length > previous.rects.length) {
+      return appendVirtualMasonryLayout(
+        previous,
+        items.slice(previous.rects.length),
+        measuredRatios
+      )
+    }
+    firstChangedIndex = items.length
+  }
+
+  if (firstChangedIndex === 0) {
+    return computeVirtualMasonryLayout(items, previous.metrics, measuredRatios)
+  }
+
+  const rects = previous.rects.slice(0, firstChangedIndex)
+  const columnBuckets: VirtualMasonryRect[][] = Array.from(
+    { length: previous.metrics.colCount },
+    () => []
+  )
+  const columnHeights = new Array<number>(previous.metrics.colCount).fill(0)
+
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i]
+    columnBuckets[rect.column].push(rect)
+    columnHeights[rect.column] = rect.bottomPx
+  }
+
+  if (firstChangedIndex < items.length) {
+    placeItemsIntoLayout(
+      items.slice(firstChangedIndex),
+      firstChangedIndex,
+      previous.metrics,
+      previous.colWidth,
+      rects,
+      columnBuckets,
+      columnHeights,
+      measuredRatios
+    )
+  }
+
+  const totalHeightPx =
+    columnHeights.length > 0 ? Math.max(...columnHeights) : 0
+
+  return {
+    metrics: previous.metrics,
+    colWidth: previous.colWidth,
+    rects,
+    columnBuckets,
+    columnHeights,
+    totalHeightPx,
+  }
+}
+
+/**
+ * Computes scroll-Y anchor compensation when an aspect-ratio reflow changes the
+ * height of cards strictly above the current viewport (`prevRect.bottomPx < viewportTopPx`).
+ * - Returns `0` when at/above the grid top (`viewportTopPx <= 0`) or when no card
+ *   strictly above the viewport changed height.
+ * - Anchors on the topmost visible card intersecting the viewport so the user's
+ *   current reading position stays pinned without jumping.
+ */
+export function computeWaterfallScrollAnchorDelta(
+  previous: VirtualMasonryLayout,
+  next: VirtualMasonryLayout,
+  viewportTopPx: number,
+  viewportBottomPx: number
+): number {
+  if (
+    previous === next ||
+    !Number.isFinite(viewportTopPx) ||
+    !Number.isFinite(viewportBottomPx) ||
+    viewportTopPx <= 0
+  ) {
+    return 0
+  }
+
+  const nextRectById = new Map<string, VirtualMasonryRect>()
+  for (let i = 0; i < next.rects.length; i += 1) {
+    nextRectById.set(next.rects[i].id, next.rects[i])
+  }
+
+  let hasAboveViewportHeightChange = false
+  let aboveHeightDeltaSum = 0
+
+  for (let i = 0; i < previous.rects.length; i += 1) {
+    const prevRect = previous.rects[i]
+    if (prevRect.bottomPx >= viewportTopPx) continue
+    const nextRect = nextRectById.get(prevRect.id)
+    if (!nextRect) continue
+    const heightDelta = nextRect.heightPx - prevRect.heightPx
+    if (heightDelta !== 0) {
+      hasAboveViewportHeightChange = true
+      aboveHeightDeltaSum += heightDelta
+    }
+  }
+
+  if (!hasAboveViewportHeightChange) {
+    return 0
+  }
+
+  // Pick the topmost visible card in the viewport as the visual anchor
+  let anchorPrev: VirtualMasonryRect | null = null
+  let anchorNext: VirtualMasonryRect | null = null
+  let anchorSameColumn = false
+
+  for (let i = 0; i < previous.rects.length; i += 1) {
+    const prevRect = previous.rects[i]
+    if (prevRect.bottomPx < viewportTopPx || prevRect.topPx > viewportBottomPx) {
+      continue
+    }
+    const nextRect = nextRectById.get(prevRect.id)
+    if (!nextRect) continue
+    const sameCol = nextRect.column === prevRect.column
+
+    if (
+      !anchorPrev ||
+      prevRect.topPx < anchorPrev.topPx - 1e-6 ||
+      (Math.abs(prevRect.topPx - anchorPrev.topPx) <= 1e-6 &&
+        sameCol &&
+        !anchorSameColumn)
+    ) {
+      anchorPrev = prevRect
+      anchorNext = nextRect
+      anchorSameColumn = sameCol
+    }
+  }
+
+  const rawDelta =
+    anchorPrev && anchorNext
+      ? anchorNext.topPx - anchorPrev.topPx
+      : aboveHeightDeltaSum / Math.max(1, previous.metrics.colCount)
+
+  if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) < 1) {
+    return 0
+  }
+
+  return Math.round(rawDelta)
+}
+
+export interface WaterfallAspectBatcherOptions {
+  windowMs?: number
+  scheduleTimeout?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  cancelTimeout?: (handle: ReturnType<typeof setTimeout>) => void
+  scheduleFrame?: (callback: () => void) => number
+  cancelFrame?: (handle: number) => void
+}
+
+export interface WaterfallAspectBatcher {
+  enqueue: (aspectKey: string, ratio: number) => void
+  flushNow: () => void
+  cancel: () => void
+  readonly pendingCount: number
+}
+
+/**
+ * Coalesces rapid `loadedmetadata` / `onLoad` aspect-ratio notifications arriving
+ * within a short window (`windowMs`, default 48ms) + animation frame into a single
+ * layout reflow pass.
+ */
+export function createWaterfallAspectBatcher(
+  onFlush: (batch: ReadonlyMap<string, number>) => void,
+  options: WaterfallAspectBatcherOptions = {}
+): WaterfallAspectBatcher {
+  const windowMs = Math.max(0, options.windowMs ?? DEFAULT_ASPECT_REFLOW_BATCH_MS)
+  const scheduleTimeout =
+    options.scheduleTimeout ?? ((cb, ms) => setTimeout(cb, ms))
+  const cancelTimeout =
+    options.cancelTimeout ?? ((handle) => clearTimeout(handle))
+  const scheduleFrame =
+    options.scheduleFrame ??
+    (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? (cb) => window.requestAnimationFrame(cb)
+      : undefined)
+  const cancelFrame =
+    options.cancelFrame ??
+    (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function'
+      ? (handle) => window.cancelAnimationFrame(handle)
+      : undefined)
+
+  const pending = new Map<string, number>()
+  let timerHandle: ReturnType<typeof setTimeout> | null = null
+  let frameHandle: number | null = null
+
+  const clearScheduled = () => {
+    if (timerHandle !== null) {
+      cancelTimeout(timerHandle)
+      timerHandle = null
+    }
+    if (frameHandle !== null && cancelFrame) {
+      cancelFrame(frameHandle)
+      frameHandle = null
+    }
+  }
+
+  const flushNow = () => {
+    clearScheduled()
+    if (pending.size === 0) return
+    const snapshot = new Map(pending)
+    pending.clear()
+    onFlush(snapshot)
+  }
+
+  return {
+    get pendingCount() {
+      return pending.size
+    },
+    enqueue(aspectKey: string, ratio: number) {
+      if (!aspectKey || !Number.isFinite(ratio) || ratio <= 0) return
+      pending.set(aspectKey, ratio)
+      if (timerHandle !== null || frameHandle !== null) return
+
+      timerHandle = scheduleTimeout(() => {
+        timerHandle = null
+        if (scheduleFrame) {
+          frameHandle = scheduleFrame(() => {
+            frameHandle = null
+            flushNow()
+          })
+        } else {
+          flushNow()
+        }
+      }, windowMs)
+    },
+    flushNow,
+    cancel() {
+      clearScheduled()
+      pending.clear()
+    },
   }
 }
 

@@ -41,6 +41,12 @@ export interface WaterfallProductCardProps {
   aspect?: WaterfallAspectRatio
   mediaHeightPx?: number
   metaHeightPx?: number
+  needsAspectProbe?: boolean
+  onMediaAspectResolved?: (
+    productId: string,
+    mediaUrl: string,
+    ratio: number
+  ) => void
   cardStyle?: ProductCardStyleInput
   previewMode?: boolean
   hidePriceAndCta?: boolean
@@ -185,6 +191,12 @@ function formatCatalogMoney(amount: string, currencyCode: string): string {
   }
 }
 
+function isSaveDataEnabled(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+  return Boolean(conn?.saveData)
+}
+
 function releaseVideoElement(video: HTMLVideoElement | null): void {
   if (!video) return
   try {
@@ -218,6 +230,8 @@ export function WaterfallProductCard({
   aspect: providedAspect,
   mediaHeightPx,
   metaHeightPx,
+  needsAspectProbe = false,
+  onMediaAspectResolved,
   cardStyle,
   previewMode = false,
   hidePriceAndCta = false,
@@ -228,6 +242,9 @@ export function WaterfallProductCard({
   const posterImgRef = useRef<HTMLImageElement | null>(null)
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
+  const onMediaAspectResolvedRef = useRef(onMediaAspectResolved)
+  onMediaAspectResolvedRef.current = onMediaAspectResolved
+  const reportedAspectKeyRef = useRef<string | null>(null)
 
   const resolvedStyle = resolveProductCardStyle(cardStyle)
   const { visibility, media_behavior } = resolvedStyle
@@ -247,9 +264,46 @@ export function WaterfallProductCard({
       : null
   const hasLegacyVideo = Boolean(videoUrl)
   const hasVideo = hasCoverVideo || hasLegacyVideo
+  const hasAnyProductVideo = Boolean(rawCoverVideoUrl || product.video_url || product.video)
+  const allowNaturalAspectProbe =
+    resolvedStyle.aspect_ratio === 'natural' && needsAspectProbe && Boolean(onMediaAspectResolved)
+  const needsCoverAspectProbe = Boolean(hasCoverVideo && allowNaturalAspectProbe)
+  const needsLegacyVideoAspectProbe = Boolean(hasLegacyVideo && allowNaturalAspectProbe)
+  const needsImageAspectProbe = Boolean(
+    !hasVideo && !hasAnyProductVideo && allowNaturalAspectProbe
+  )
   const aspect =
     providedAspect ?? computeWaterfallAspectRatio(product, resolvedStyle.aspect_ratio)
   const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
+
+  const reportMediaDimensions = useCallback(
+    (mediaUrl: string, width: number, height: number) => {
+      const callback = onMediaAspectResolvedRef.current
+      if (!callback || !mediaUrl) return
+      if (
+        typeof width !== 'number' ||
+        typeof height !== 'number' ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return
+      }
+      const key = `${product.id}:${mediaUrl}`
+      if (reportedAspectKeyRef.current === key) return
+      reportedAspectKeyRef.current = key
+      callback(product.id, mediaUrl, width / height)
+    },
+    [product.id]
+  )
+
+  const handleCoverVideoNaturalDimensions = useCallback(
+    (width: number, height: number, mediaUrl: string) => {
+      reportMediaDimensions(mediaUrl, width, height)
+    },
+    [reportMediaDimensions]
+  )
   const [coverPlaybackState, setCoverPlaybackState] = useState<{
     isPlaying: boolean
     failed: boolean
@@ -350,8 +404,11 @@ export function WaterfallProductCard({
       img.getAttribute('src') === resolvedPosterSrc
     ) {
       setLoadedImageSrc(resolvedPosterSrc)
+      if (needsImageAspectProbe && img.naturalHeight > 0) {
+        reportMediaDimensions(resolvedPosterSrc, img.naturalWidth, img.naturalHeight)
+      }
     }
-  }, [resolvedPosterSrc])
+  }, [resolvedPosterSrc, needsImageAspectProbe, reportMediaDimensions])
 
   useIsomorphicLayoutEffect(() => {
     const hoverUrl =
@@ -434,10 +491,14 @@ export function WaterfallProductCard({
     }
   }, [shouldMountVideo, activeVideoKey])
 
-  // Drive playback only when promoted by the coordinator for this exact product
+  // Drive playback (and lightweight metadata probe when server dims are missing)
   useEffect(() => {
     const video = videoElRef.current
     if (!video || !shouldMountVideo || !videoUrl || !activeVideoKey) return
+
+    const shouldPreloadMetadata =
+      needsLegacyVideoAspectProbe && !isSaveDataEnabled()
+    video.preload = shouldPreloadMetadata ? 'metadata' : 'none'
 
     if (shouldPlayVideo) {
       video.muted = true
@@ -453,6 +514,25 @@ export function WaterfallProductCard({
         })
       }
     } else {
+      if (shouldPreloadMetadata) {
+        video.muted = true
+        video.playsInline = true
+        video.loop = true
+        if (video.getAttribute('src') !== videoUrl) {
+          video.setAttribute('src', videoUrl)
+          try {
+            video.load()
+          } catch {
+            // Ignore load errors on detached elements
+          }
+        } else if (video.readyState === 0) {
+          try {
+            video.load()
+          } catch {
+            // Ignore load errors on detached elements
+          }
+        }
+      }
       try {
         video.pause()
       } catch {
@@ -460,15 +540,35 @@ export function WaterfallProductCard({
       }
       setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
     }
-  }, [shouldMountVideo, shouldPlayVideo, videoUrl, activeVideoKey])
+
+    if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
+      reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
+    }
+  }, [
+    shouldMountVideo,
+    shouldPlayVideo,
+    needsLegacyVideoAspectProbe,
+    videoUrl,
+    activeVideoKey,
+    reportMediaDimensions,
+  ])
 
   const handlePosterLoad = useCallback(
     (event: SyntheticEvent<HTMLImageElement>) => {
-      if (event.currentTarget.getAttribute('src') === resolvedPosterSrc) {
+      const img = event.currentTarget
+      if (img.getAttribute('src') === resolvedPosterSrc) {
         setLoadedImageSrc(resolvedPosterSrc)
+        if (
+          needsImageAspectProbe &&
+          resolvedPosterSrc !== PLACEHOLDER_JEWELRY_IMAGE &&
+          img.naturalWidth > 0 &&
+          img.naturalHeight > 0
+        ) {
+          reportMediaDimensions(resolvedPosterSrc, img.naturalWidth, img.naturalHeight)
+        }
       }
     },
-    [resolvedPosterSrc]
+    [resolvedPosterSrc, needsImageAspectProbe, reportMediaDimensions]
   )
 
   const handlePosterError = useCallback((event: SyntheticEvent<HTMLImageElement>) => {
@@ -602,6 +702,7 @@ export function WaterfallProductCard({
         >
           <div
             style={mediaFrameStyle}
+            data-waterfall-aspect-ratio={String(Number(aspect.ratio.toFixed(4)))}
             className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
@@ -636,6 +737,7 @@ export function WaterfallProductCard({
         >
           <div
             style={mediaFrameStyle}
+            data-waterfall-aspect-ratio={String(Number(aspect.ratio.toFixed(4)))}
             className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
@@ -675,6 +777,8 @@ export function WaterfallProductCard({
                   alt={product.title}
                   order={index}
                   hovered={isCardHovered}
+                  probeAspectRatio={needsCoverAspectProbe}
+                  onNaturalDimensions={handleCoverVideoNaturalDimensions}
                   onPlaybackStateChange={handleCoverPlaybackStateChange}
                 />
               ) : (
@@ -731,6 +835,7 @@ export function WaterfallProductCard({
         <CardNavigationFeedback />
         <div
           style={mediaFrameStyle}
+          data-waterfall-aspect-ratio={String(Number(aspect.ratio.toFixed(4)))}
           className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
         >
           {pillLabel ? (
@@ -779,6 +884,8 @@ export function WaterfallProductCard({
                 alt={product.title}
                 order={index}
                 hovered={isCardHovered}
+                probeAspectRatio={needsCoverAspectProbe}
+                onNaturalDimensions={handleCoverVideoNaturalDimensions}
                 onPlaybackStateChange={handleCoverPlaybackStateChange}
               />
             ) : (
@@ -831,11 +938,17 @@ export function WaterfallProductCard({
                     muted
                     playsInline
                     loop
-                    preload="none"
+                    preload={needsLegacyVideoAspectProbe ? 'metadata' : 'none'}
                     disablePictureInPicture
                     disableRemotePlayback
                     aria-hidden="true"
                     tabIndex={-1}
+                    onLoadedMetadata={(event) => {
+                      const video = event.currentTarget
+                      if (video.videoWidth > 0 && video.videoHeight > 0) {
+                        reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
+                      }
+                    }}
                     onPlaying={() => {
                       setReadyVideoKey(activeVideoKey)
                       setPlayingVideoKey(activeVideoKey)
