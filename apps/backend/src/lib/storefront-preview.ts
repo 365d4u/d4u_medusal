@@ -1,3 +1,4 @@
+import { readStoreOrders, requireOrderMaster } from '../modules/customer-account/store-orders'
 import { customerOrderAccess, hasFormalDecision } from '../modules/customer-account/customer-root'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
@@ -35,7 +36,7 @@ import { previewCache, previewKey } from './storefront-preview-redis'
 
 const issuePath = '/admin/customer-tools/preview-codes'
 const internal = '/api/internal/storefront-preview'
-const readPath = /^\/(?:(?:order-center\/orders|custom-orders)(?:\/[A-Za-z0-9_-]{1,128})?|studio-orders(?:\/detail)?|chat-history(?:\/media)?)$/
+const readPath = /^\/(?:(?:order-center\/orders|custom-orders|unified-orders)(?:\/[A-Za-z0-9_-]{1,128})?|studio-orders(?:\/detail)?|chat-history(?:\/media)?)$/
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 
 interface PreviewGrant extends StorefrontPreviewPermissions {
@@ -69,6 +70,9 @@ function privateHeaders(res: Pick<MedusaResponse, 'setHeader'>) {
 }
 
 function failure(res: MedusaResponse, error: unknown) {
+  if (error instanceof AccountInputError) return res.status(400).json({ code:'INVALID_PREVIEW_REQUEST' })
+  if (error instanceof AccountError && ['ORDER_MASTER_DISABLED','ORDER_NOT_FOUND','ORDER_ACCESS_DENIED'].includes(error.code))
+    return res.status(error.status).json({ code:error.code })
   if (error instanceof PreviewError) return res.status(error.status).json({ code: error.code })
   if (error instanceof AccountError &&
       (error.code === 'STUDIO_ORDER_OWNER_CONFLICT' || error.code === 'STUDIO_ORDERS_UNAVAILABLE'))
@@ -350,10 +354,25 @@ export function previewChat(resource: 'history' | 'media') {
     req.query.earlier ? 'earlier' : req.query.thread ? 'thread' : 'list', () => handle(req,res))
 }
 
-export function previewOrders(resource: 'center' | 'custom' | 'studio', mode: 'list' | 'detail') {
+export function previewOrders(resource: 'center' | 'custom' | 'studio' | 'unified', mode: 'list' | 'detail') {
   return async (req: MedusaRequest, res: MedusaResponse) => {
     try {
       const { customerId, authorized_order_kinds: kinds, allowed_studio_orders } = await readPreviewSession(req)
+      if (resource==='unified') {
+        requireOrderMaster()
+        const modes:('standard'|'bespoke')[]=[]
+        if (kinds.includes('standard')) modes.push('standard')
+        if (allowed_studio_orders && kinds.includes('custom')) modes.push('bespoke')
+        if (!modes.length) forbidden()
+        const email=await previewMailbox(customerId,'STUDIO_ORDER_OWNER_CONFLICT',true)
+        const result=await accountDatabase(pool()).run(work=>readStoreOrders(work,customerId,email,
+          {preview:true,modes},{query:req.query,id:mode==='detail'?req.params.id:undefined}))
+        const current=await readPreviewSession(req)
+        if (current.customerId!==customerId || await previewMailbox(customerId,'STUDIO_ORDER_OWNER_CONFLICT',true)!==email) expired()
+        if (kinds.some(kind=>!current.authorized_order_kinds.includes(kind)) ||
+            (allowed_studio_orders && !current.allowed_studio_orders)) forbidden()
+        return res.json(result)
+      }
       if (resource === 'studio') {
         if (!allowed_studio_orders) forbidden()
         return res.json(await previewStudioOrders(req, customerId, mode, kinds))

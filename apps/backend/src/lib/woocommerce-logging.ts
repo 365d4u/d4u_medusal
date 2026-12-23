@@ -23,7 +23,7 @@ export function redactWooUrl(value:unknown){
   if (/\/(?:admin\/(?:staff-access|customer-tools|customer-profiles|unified-orders)|api\/internal\/storefront-preview)(?:[/?]|$)/i.test(value))
     return value.split(/[?#]/,1)[0]
   if (consentPath.test(value)) return value.split(/[?#]/, 1)[0]
-  if (/\/store\/account\/auth(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
+  if (/\/store\/account\/(?:auth|orders\/unified)(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
   if (/\/(?:auth\/staff\/iam|api\/staff\/feishu)(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
   if (/\/(?:wp-admin|wp-login\.php|xmlrpc\.php|wp-json\/wp\/v2\/users\/me)(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]
   const path = redactPaymentUrlSecrets(value)

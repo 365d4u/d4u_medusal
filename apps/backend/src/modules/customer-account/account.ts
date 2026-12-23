@@ -1,3 +1,4 @@
+import { readStoreOrders, requireOrderMaster, type StoreOrderRead } from './store-orders'
 import { ensureWebsiteCustomerProfile } from './customer-master'
 import { hasFormalDecision } from './customer-root'
 import { bestEffort, registration, type RegistrationMethod } from '../../lib/tracking/authoritative'
@@ -339,6 +340,14 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
       return page
+    },
+    async unifiedOrders(id:string,family:unknown,input:StoreOrderRead) {
+      requireOrderMaster()
+      const email=await verifiedMailbox(id,family,'STUDIO_EMAIL_VERIFICATION_REQUIRED')
+      const result=await db.run(work=>readStoreOrders(work,id,email,{preview:false},input))
+      // A merge, revocation or sign-out during the snapshot invalidates the response.
+      if (await verifiedMailbox(id,family,'STUDIO_EMAIL_VERIFICATION_REQUIRED')!==email) throw revoked()
+      return result
     },
     async studioOrders(id: string, family: unknown) {
       const mode = await db.run(work=>hasFormalDecision(work,id)) ? 'mirror' : productsMode()

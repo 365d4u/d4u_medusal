@@ -17,7 +17,8 @@ import { iamConfig } from '../src/modules/staff-iam/config'
 import { randomToken, seal } from '../src/modules/staff-iam/sessions'
 import { database,sha256 } from '../src/modules/payment-shared/security'
 
-export async function masterRouter(t:TestContext,base:string) {
+export async function masterRouter(t:TestContext,base:string,
+  accountDependencies?:import('../src/modules/customer-account/account').AccountDependencies) {
   const app = express(), server = app.listen(0,'127.0.0.1')
   await once(server,'listening')
   const saved = {...process.env}
@@ -61,6 +62,9 @@ export async function masterRouter(t:TestContext,base:string) {
       adminCors:origin,storeCors:origin,authCors:origin,
     }}},baseDir:process.cwd()}),
     logger:{debug:ignore,warn:ignore,error:ignore,info:ignore},
+    ...(accountDependencies && {accountDependencies,query:{async graph({entity,filters}:any) {
+      return {data:entity==='api_key' && filters.token==='pk_test'?[{token:'pk_test',sales_channels_link:[]}]:[]}
+    }}}),
     auth:{async listProviderIdentities(){return []}},
   }
   for (const [key,value] of Object.entries(services)) scope.register(key,asValue(value))
@@ -78,7 +82,7 @@ export async function masterRouter(t:TestContext,base:string) {
       [PREVIEW_HEADERS.internal]:secret},body:JSON.stringify({code})})
     assert.equal(exchange.status,200)
     const {preview_token,view_id} = await exchange.json()
-    return ()=>fetch(url+'/studio-orders',{headers:{[PREVIEW_HEADERS.internal]:secret,
+    return (path='/studio-orders')=>fetch(url+path,{headers:{[PREVIEW_HEADERS.internal]:secret,
       [PREVIEW_HEADERS.session]:preview_token,[PREVIEW_HEADERS.view]:view_id}})
   }
   const api = async (path:string,status:number,body?:unknown,login=true,method=body?'POST':'GET',headers:Record<string,string>={})=>{
