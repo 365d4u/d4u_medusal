@@ -13,6 +13,7 @@ import { getWaterfallFilterState } from '@/lib/waterfall-floating-filter'
 import {
   CATALOG_SORT_OPTIONS,
   CatalogFilterList,
+  type CatalogFilterConfig,
 } from './CatalogControlsClient'
 
 export interface WaterfallFloatingFilterClientProps {
@@ -20,6 +21,10 @@ export interface WaterfallFloatingFilterClientProps {
   params: ShopBrowseParams
   facets: ShopFacets
   activeCategoryHandle?: string | null
+  filterConfig?: CatalogFilterConfig
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  hideFloatingPill?: boolean
 }
 
 /**
@@ -35,11 +40,27 @@ export function WaterfallFloatingFilterClient({
   params,
   facets,
   activeCategoryHandle = null,
+  filterConfig,
+  open,
+  onOpenChange,
+  hideFloatingPill = false,
 }: WaterfallFloatingFilterClientProps) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const drawerOpen = open !== undefined ? open : internalOpen
+  const setDrawerOpen = onOpenChange ?? setInternalOpen
+
+  if (filterConfig && !filterConfig.enabled) {
+    return null
+  }
 
   const filterState = getWaterfallFilterState(basePath, params)
   const { activeCount, hasResettableQueryFilters } = filterState
+  const sortOptions = filterConfig?.allowed_sorts?.length
+    ? CATALOG_SORT_OPTIONS.filter((opt) => filterConfig.allowed_sorts.includes(opt.value))
+    : CATALOG_SORT_OPTIONS
+  const showFloatingPill =
+    !hideFloatingPill &&
+    (filterConfig ? filterConfig.entry_mode !== 'toolbar_button' : true)
 
   const closeDrawer = () => setDrawerOpen(false)
 
@@ -51,44 +72,46 @@ export function WaterfallFloatingFilterClient({
   return (
     <>
       {/* Fixed Bottom-Center Floating Filter Pill (above waterfall/video layers and mobile TabBar, below drawers) */}
-      <div
-        className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+24px)] z-[45] flex justify-center px-4"
-        style={{
-          transform: 'translateZ(0)',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          aria-label={buttonAriaLabel}
-          aria-expanded={drawerOpen}
-          aria-haspopup="dialog"
-          data-waterfall-floating-filter="true"
-          className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border border-[#2a2927] bg-[#111111] px-5 py-3 text-[13.5px] font-medium tracking-[0.01em] text-white shadow-[0_12px_32px_rgba(0,0,0,0.28),0_2px_6px_rgba(0,0,0,0.16)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#000000] hover:shadow-[0_16px_38px_rgba(0,0,0,0.34)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a96e] focus-visible:ring-offset-2 cursor-pointer"
+      {showFloatingPill ? (
+        <div
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+24px)] z-[45] flex justify-center px-4"
+          style={{
+            transform: 'translateZ(0)',
+          }}
         >
-          {/* Crisp 3-line filter glyph echoing the native 365D4U storefront */}
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            className="h-[18px] w-[18px] shrink-0"
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label={buttonAriaLabel}
+            aria-expanded={drawerOpen}
+            aria-haspopup="dialog"
+            data-waterfall-floating-filter="true"
+            className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border border-[#2a2927] bg-[#111111] px-5 py-3 text-[13.5px] font-medium tracking-[0.01em] text-white shadow-[0_12px_32px_rgba(0,0,0,0.28),0_2px_6px_rgba(0,0,0,0.16)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#000000] hover:shadow-[0_16px_38px_rgba(0,0,0,0.34)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a96e] focus-visible:ring-offset-2 cursor-pointer"
           >
-            <path d="M3 6h18M6 12h12M10 18h4" />
-          </svg>
-          <span>Filter &amp; Sort</span>
-          {activeCount > 0 ? (
-            <span
-              data-waterfall-filter-badge={activeCount}
-              className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-[#111111] tabular-nums"
+            {/* Crisp 3-line filter glyph echoing the native 365D4U storefront */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              className="h-[18px] w-[18px] shrink-0"
             >
-              {activeCount}
-            </span>
-          ) : null}
-        </button>
-      </div>
+              <path d="M3 6h18M6 12h12M10 18h4" />
+            </svg>
+            <span>Filter &amp; Sort</span>
+            {activeCount > 0 ? (
+              <span
+                data-waterfall-filter-badge={activeCount}
+                className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-semibold text-[#111111] tabular-nums"
+              >
+                {activeCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      ) : null}
 
       {/* Accessible Slide-Over Filter & Sort Drawer */}
       <Drawer
@@ -112,7 +135,7 @@ export function WaterfallFloatingFilterClient({
               role="list"
               className="grid grid-cols-1 gap-1.5 list-none m-0 p-0"
             >
-              {CATALOG_SORT_OPTIONS.map((opt) => {
+              {sortOptions.map((opt) => {
                 const isSelected = params.sort === opt.value
                 const href = buildCatalogHref(basePath, params, {
                   sort: opt.value,
@@ -159,6 +182,7 @@ export function WaterfallFloatingFilterClient({
             params={params}
             facets={facets}
             activeCategoryHandle={activeCategoryHandle}
+            filterConfig={filterConfig}
             onNavigate={closeDrawer}
           />
         </div>

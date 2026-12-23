@@ -25,6 +25,9 @@ import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
 import { retryOriginalImage, thumbnailSrcSet, WATERFALL_SIZES } from '@/lib/responsive-images'
 import {
   computeWaterfallAspectRatio,
+  resolveProductCardStyle,
+  type CardRadiusOption,
+  type ProductCardStyleInput,
   type WaterfallAspectRatio,
 } from '@/lib/waterfall-layout'
 import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
@@ -38,9 +41,24 @@ export interface WaterfallProductCardProps {
   aspect?: WaterfallAspectRatio
   mediaHeightPx?: number
   metaHeightPx?: number
+  cardStyle?: ProductCardStyleInput
   previewMode?: boolean
   hidePriceAndCta?: boolean
   onProductNavigate?: (product: CatalogProductCard) => void
+}
+
+const CARD_RADIUS_CLASSES: Record<CardRadiusOption, string> = {
+  none: 'rounded-none',
+  sm: 'rounded-[8px]',
+  md: 'rounded-[12px]',
+  lg: 'rounded-[16px]',
+}
+
+const CARD_RING_RADIUS_CLASSES: Record<CardRadiusOption, string> = {
+  none: 'before:rounded-none',
+  sm: 'before:rounded-[8px]',
+  md: 'before:rounded-[12px]',
+  lg: 'before:rounded-[16px]',
 }
 
 const useIsomorphicLayoutEffect =
@@ -93,12 +111,18 @@ function QuoteLink({
 function CustomCardPrice({
   display,
   title,
+  showPrice = true,
+  showDepositHint = true,
+  showQuoteCta = true,
   previewMode = false,
   productHref,
   onPreviewNavigate,
 }: {
   display: CustomProductPricingDisplay
   title: string
+  showPrice?: boolean
+  showDepositHint?: boolean
+  showQuoteCta?: boolean
   previewMode?: boolean
   productHref?: string
   onPreviewNavigate?: () => void
@@ -107,36 +131,40 @@ function CustomCardPrice({
   return (
     <div className="min-w-0 w-full tabular-nums" data-custom-pricing-kind={display.kind}>
       {quotePrimary ? (
-        <QuoteLink
-          title={title}
-          previewMode={previewMode}
-          productHref={productHref}
-          onPreviewNavigate={onPreviewNavigate}
-        />
-      ) : (
+        showQuoteCta ? (
+          <QuoteLink
+            title={title}
+            previewMode={previewMode}
+            productHref={productHref}
+            onPreviewNavigate={onPreviewNavigate}
+          />
+        ) : null
+      ) : showPrice ? (
         <span
           data-card-price-primary="true"
           className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
         >
           {display.primary_label}
         </span>
-      )}
+      ) : null}
       {!quotePrimary && !display.deposit_label ? (
-        <QuoteLink
-          title={title}
-          secondary
-          previewMode={previewMode}
-          productHref={productHref}
-          onPreviewNavigate={onPreviewNavigate}
-        />
-      ) : (
+        showQuoteCta ? (
+          <QuoteLink
+            title={title}
+            secondary
+            previewMode={previewMode}
+            productHref={productHref}
+            onPreviewNavigate={onPreviewNavigate}
+          />
+        ) : null
+      ) : showDepositHint ? (
         <span
           data-card-price-secondary="true"
           className="block mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
         >
           {display.kind === 'quote_only' ? 'Made to order' : display.card_secondary_label}
         </span>
-      )}
+      ) : null}
     </div>
   )
 }
@@ -190,6 +218,7 @@ export function WaterfallProductCard({
   aspect: providedAspect,
   mediaHeightPx,
   metaHeightPx,
+  cardStyle,
   previewMode = false,
   hidePriceAndCta = false,
   onProductNavigate,
@@ -200,12 +229,26 @@ export function WaterfallProductCard({
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
 
-  const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const resolvedStyle = resolveProductCardStyle(cardStyle)
+  const { visibility, media_behavior } = resolvedStyle
+  const isHairline = resolvedStyle.surface === 'hairline'
+  const radiusClass = CARD_RADIUS_CLASSES[resolvedStyle.radius]
+  const ringRadiusClass = CARD_RING_RADIUS_CLASSES[resolvedStyle.radius]
+  const titleClampClass = resolvedStyle.title_lines === 2 ? 'line-clamp-2' : 'line-clamp-1'
+  const allowVideoPlayback = media_behavior.cover_video_mode !== 'poster_only'
+  const coverVideoHoverOnly = media_behavior.cover_video_mode === 'hover_only'
+
+  const rawCoverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const coverVideoUrl = allowVideoPlayback ? rawCoverVideoUrl : null
   const hasCoverVideo = Boolean(coverVideoUrl)
-  const videoUrl = hasCoverVideo ? null : (product.video_url ?? product.video ?? null)
+  const videoUrl =
+    allowVideoPlayback && !hasCoverVideo
+      ? (product.video_url ?? product.video ?? null)
+      : null
   const hasLegacyVideo = Boolean(videoUrl)
   const hasVideo = hasCoverVideo || hasLegacyVideo
-  const aspect = providedAspect ?? computeWaterfallAspectRatio(product)
+  const aspect =
+    providedAspect ?? computeWaterfallAspectRatio(product, resolvedStyle.aspect_ratio)
   const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
   const [coverPlaybackState, setCoverPlaybackState] = useState<{
     isPlaying: boolean
@@ -435,14 +478,16 @@ export function WaterfallProductCard({
     }
   }, [posterSrc, resolvedPosterSrc])
 
-  const pillLabel =
-    product.sale?.label ||
-    product.badge ||
-    (product.isReadyToShip ? 'Ready to Ship' : null) ||
-    product.primaryTag?.name ||
-    null
+  const pillLabel = visibility.show_badges
+    ? product.sale?.label ||
+      product.badge ||
+      (product.isReadyToShip ? 'Ready to Ship' : null) ||
+      product.primaryTag?.name ||
+      null
+    : null
 
   const hoverImageUrl =
+    media_behavior.hover_secondary_image &&
     !hasVideo &&
     product.image &&
     product.hoverImage &&
@@ -487,13 +532,17 @@ export function WaterfallProductCard({
       ? formatCatalogMoney(product.price, product.currencyCode)
       : null
   const formattedCompareAt =
-    !isQuoteOnly && product.compareAtPrice !== null
+    visibility.show_compare_at && !isQuoteOnly && product.compareAtPrice !== null
       ? formatCatalogMoney(product.compareAtPrice, product.currencyCode)
       : null
   const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
   const favoritesCount = normalizeFavoritesCount(product.favoritesCount)
-  const hasRating = product.ratingAvg !== null && product.reviewCount > 0
-  const hasFavorites = favoritesCount > 0
+  const hasRating =
+    visibility.show_rating && product.ratingAvg !== null && product.reviewCount > 0
+  const hasFavorites = visibility.show_favorites && favoritesCount > 0
+  const showPriceBlock = visibility.show_price || visibility.show_quote_cta
+  const showFooter = hidePriceAndCta || visibility.show_title || showPriceBlock
+  const mountCoverVideoNow = hasCoverVideo && coverVideoUrl && (!coverVideoHoverOnly || isCardHovered)
 
   const mediaFrameStyle =
     mediaHeightPx !== undefined
@@ -540,7 +589,9 @@ export function WaterfallProductCard({
           onFocusPrefetch()
         }
       }}
-      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100"
+      className={`group relative block w-full bg-white ${radiusClass} overflow-hidden text-inherit transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 ${
+        isHairline ? 'border border-[#E5E2DC] hover:border-[#C9C4BA]' : ''
+      }`}
     >
       {/* Stretch the product link behind the footer, keeping the quote link independent. */}
       {hidePriceAndCta ? (
@@ -551,7 +602,7 @@ export function WaterfallProductCard({
         >
           <div
             style={mediaFrameStyle}
-            className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+            className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
               <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
@@ -581,11 +632,11 @@ export function WaterfallProductCard({
           aria-label={product.title}
           data-preview-full-nav="true"
           onClick={handlePreviewNavigate}
-          className="block before:absolute before:inset-0 before:rounded-[12px] focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]"
+          className={`block before:absolute before:inset-0 ${ringRadiusClass} focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]`}
         >
           <div
             style={mediaFrameStyle}
-            className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+            className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
               <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
@@ -616,7 +667,7 @@ export function WaterfallProductCard({
             ) : null}
 
             <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-              {hasCoverVideo && coverVideoUrl ? (
+              {mountCoverVideoNow ? (
                 <CardCoverVideo
                   productId={product.id}
                   coverVideoUrl={coverVideoUrl}
@@ -675,12 +726,12 @@ export function WaterfallProductCard({
         href={product.href}
         prefetch={false}
         aria-label={product.title}
-        className="block before:absolute before:inset-0 before:rounded-[12px] focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]"
+        className={`block before:absolute before:inset-0 ${ringRadiusClass} focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]`}
       >
         <CardNavigationFeedback />
         <div
           style={mediaFrameStyle}
-          className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+          className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
         >
           {pillLabel ? (
             <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
@@ -720,7 +771,7 @@ export function WaterfallProductCard({
           ) : null}
 
           <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-            {hasCoverVideo && coverVideoUrl ? (
+            {mountCoverVideoNow ? (
               <CardCoverVideo
                 productId={product.id}
                 coverVideoUrl={coverVideoUrl}
@@ -815,13 +866,20 @@ export function WaterfallProductCard({
       )}
 
       {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}
+      {showFooter ? (
       <div
         style={metaHeightPx !== undefined ? { height: `${metaHeightPx}px` } : undefined}
-        className={`overflow-hidden box-border px-[2px] ${
-          customPricingDisplay || hasFavorites
+        className={`overflow-hidden box-border ${
+          isHairline ? 'px-3 pt-2.5 pb-3' : 'px-[2px]'
+        } ${
+          !isHairline && (customPricingDisplay || hasFavorites)
             ? 'pt-[6px] pb-[2px] sm:pt-[8px] sm:pb-[4px]'
-            : 'pt-[8px] pb-[4px]'
-        } ${metaHeightPx === undefined ? 'h-[74px] sm:h-[78px]' : ''}`}
+            : !isHairline
+              ? 'pt-[8px] pb-[4px]'
+              : ''
+        } ${
+          metaHeightPx === undefined && !cardStyle ? 'h-[74px] sm:h-[78px]' : ''
+        }`}
       >
         {hidePriceAndCta ? (
           <>
@@ -835,10 +893,41 @@ export function WaterfallProductCard({
               商品信息更新中
             </div>
           </>
+        ) : !showPriceBlock ? (
+          visibility.show_title ? (
+            <div className="flex items-center justify-between gap-1.5">
+              <h3
+                className={`m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.28] ${titleClampClass} transition-colors duration-200 group-hover:text-[#000000]`}
+              >
+                {product.title}
+              </h3>
+              {hasRating || hasFavorites ? (
+                <div className="inline-flex items-center gap-1.5 shrink-0">
+                  {hasRating && product.ratingAvg !== null ? (
+                    <span className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] text-[#555555] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]">
+                      <span>{product.ratingAvg.toFixed(1)}</span>
+                    </span>
+                  ) : null}
+                  {hasFavorites ? (
+                    <span
+                      data-card-favorites="true"
+                      data-testid="card-favorites-count"
+                      aria-label={formatFavoritesAriaLabel(favoritesCount)}
+                      className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] font-medium text-[#666666] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+                    >
+                      <Heart aria-hidden="true" className="w-[11px] h-[11px] text-[#737373] shrink-0" strokeWidth={1.65} />
+                      <span>{formatFavoritesCount(favoritesCount)}</span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null
         ) : customPricingDisplay ? (
           <>
+            {visibility.show_title ? (
             <div className="mb-[2px] sm:mb-[3px] flex items-center justify-between gap-1.5">
-              <h3 className="m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] line-clamp-1 transition-colors duration-200 group-hover:text-[#000000]">
+              <h3 className={`m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] ${titleClampClass} transition-colors duration-200 group-hover:text-[#000000]`}>
                 {product.title}
               </h3>
               {hasRating || hasFavorites ? (
@@ -877,10 +966,14 @@ export function WaterfallProductCard({
                 </div>
               ) : null}
             </div>
+            ) : null}
 
             <CustomCardPrice
               display={customPricingDisplay}
               title={product.title}
+              showPrice={visibility.show_price}
+              showDepositHint={visibility.show_deposit_hint}
+              showQuoteCta={visibility.show_quote_cta}
               previewMode={previewMode}
               productHref={product.href}
               onPreviewNavigate={handlePreviewNavigate}
@@ -888,8 +981,9 @@ export function WaterfallProductCard({
           </>
         ) : hasFavorites ? (
           <>
+            {visibility.show_title ? (
             <div className="mb-[2px] sm:mb-[3px] flex items-center justify-between gap-1.5">
-              <h3 className="m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] line-clamp-1 transition-colors duration-200 group-hover:text-[#000000]">
+              <h3 className={`m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] ${titleClampClass} transition-colors duration-200 group-hover:text-[#000000]`}>
                 {product.title}
               </h3>
               <div className="inline-flex items-center gap-1.5 shrink-0">
@@ -924,9 +1018,10 @@ export function WaterfallProductCard({
                 </span>
               </div>
             </div>
+            ) : null}
 
             <div className="min-w-0 w-full">
-              {formattedPrice !== null ? (
+              {visibility.show_price && formattedPrice !== null ? (
                 <div
                   data-card-standard-price-row="true"
                   className="flex flex-wrap items-baseline gap-x-[6px] gap-y-[1px] text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] tabular-nums"
@@ -951,27 +1046,31 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <QuoteLink
-                  title={product.title}
-                  previewMode={previewMode}
-                  productHref={product.href}
-                  onPreviewNavigate={handlePreviewNavigate}
-                />
-              ) : (
+                visibility.show_quote_cta ? (
+                  <QuoteLink
+                    title={product.title}
+                    previewMode={previewMode}
+                    productHref={product.href}
+                    onPreviewNavigate={handlePreviewNavigate}
+                  />
+                ) : null
+              ) : visibility.show_price ? (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable
                 </div>
-              )}
+              ) : null}
             </div>
           </>
         ) : (
           <>
-            <h3 className="m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] line-clamp-2 transition-colors duration-200 group-hover:text-[#000000]">
+            {visibility.show_title ? (
+            <h3 className={`m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] ${resolvedStyle.title_lines === 1 && cardStyle ? 'line-clamp-1' : 'line-clamp-2'} transition-colors duration-200 group-hover:text-[#000000]`}>
               {product.title}
             </h3>
+            ) : null}
 
             <div className="flex items-baseline justify-between gap-2">
-              {formattedPrice !== null ? (
+              {visibility.show_price && formattedPrice !== null ? (
                 <div className="flex flex-wrap items-baseline gap-x-[6px] gap-y-0.5 text-[13px] sm:text-[13.5px] leading-[1.35] tabular-nums">
                   <span
                     className={
@@ -989,17 +1088,19 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <QuoteLink
-                  title={product.title}
-                  previewMode={previewMode}
-                  productHref={product.href}
-                  onPreviewNavigate={handlePreviewNavigate}
-                />
-              ) : (
+                visibility.show_quote_cta ? (
+                  <QuoteLink
+                    title={product.title}
+                    previewMode={previewMode}
+                    productHref={product.href}
+                    onPreviewNavigate={handlePreviewNavigate}
+                  />
+                ) : null
+              ) : visibility.show_price ? (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable
                 </div>
-              )}
+              ) : null}
 
               {hasRating && product.ratingAvg !== null ? (
                 <span
@@ -1021,6 +1122,7 @@ export function WaterfallProductCard({
           </>
         )}
       </div>
+      ) : null}
     </div>
   )
 }

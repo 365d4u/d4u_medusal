@@ -1,5 +1,6 @@
 import {
   computeWaterfallAspectRatio,
+  type CardAspectRatioOption,
   type WaterfallAspectRatio,
   type WaterfallLayoutItem,
 } from './waterfall-layout.ts'
@@ -12,6 +13,7 @@ export interface VirtualMasonryMetrics {
   colCount: number
   gapPx: number
   metaHeightPx: number
+  aspectOverride?: CardAspectRatioOption
 }
 
 export interface VirtualMasonryRect {
@@ -78,7 +80,13 @@ function normalizeMetrics(metrics: VirtualMasonryMetrics): VirtualMasonryMetrics
       ? metrics.metaHeightPx
       : 0
 
-  return { containerWidth, colCount, gapPx, metaHeightPx }
+  return {
+    containerWidth,
+    colCount,
+    gapPx,
+    metaHeightPx,
+    ...(metrics.aspectOverride ? { aspectOverride: metrics.aspectOverride } : {}),
+  }
 }
 
 function findShortestColumnIndex(columnHeights: readonly number[]): number {
@@ -113,7 +121,7 @@ function placeItemsIntoLayout(
     const column = findShortestColumnIndex(columnBuckets.length > 0 ? columnHeights : [0])
     const bucket = columnBuckets[column]
     const topPx = bucket.length === 0 ? 0 : columnHeights[column] + gapPx
-    const aspect = computeWaterfallAspectRatio(item)
+    const aspect = computeWaterfallAspectRatio(item, metrics.aspectOverride)
     const mediaHeightPx = Math.max(1, Math.round(colWidth / aspect.ratio))
     const heightPx = mediaHeightPx + metaHeightPx
     const bottomPx = topPx + heightPx

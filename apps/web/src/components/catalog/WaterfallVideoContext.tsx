@@ -51,6 +51,7 @@ export interface WaterfallVideoCoordinator {
     listener: CardStateListener
   ) => () => void
   setCardHovered: (id: string, hovered: boolean) => void
+  setHeroVideoActive?: (id: string, active: boolean) => void
 }
 
 const PROMOTE_DEBOUNCE_MS = 100
@@ -79,17 +80,41 @@ function readSaveData(): boolean {
   return Boolean(conn?.saveData)
 }
 
-export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
+export interface WaterfallVideoProviderProps {
+  children: ReactNode
+  /** Optional hard upper bound for active videos (used by StorefrontMediaPlaybackProvider: desktop <= 2, mobile <= 1). */
+  concurrencyCap?: { mobile: number; desktop: number }
+}
+
+function resolveCapForViewport(
+  viewportWidth: number,
+  concurrencyCap?: { mobile: number; desktop: number }
+): number {
+  if (concurrencyCap) {
+    return !Number.isFinite(viewportWidth) || viewportWidth < 768
+      ? Math.max(0, concurrencyCap.mobile)
+      : Math.max(0, concurrencyCap.desktop)
+  }
+  return getMaxConcurrentVideos(viewportWidth)
+}
+
+export function WaterfallVideoProvider({
+  children,
+  concurrencyCap,
+}: WaterfallVideoProviderProps) {
   const coordinatorRef = useRef<WaterfallVideoCoordinator | null>(null)
+  const capRef = useRef(concurrencyCap)
+  capRef.current = concurrencyCap
 
   const stateRef = useRef({
     recordsById: new Map<string, RegisteredCard>(),
     elementToId: new Map<Element, string>(),
     activeIds: new Set<string>(),
+    activeHeroVideoIds: new Set<string>(),
     mountObserver: null as IntersectionObserver | null,
     playObserver: null as IntersectionObserver | null,
     promoteTimer: null as ReturnType<typeof setTimeout> | null,
-    maxConcurrent: 4,
+    maxConcurrent: concurrencyCap ? concurrencyCap.desktop : 4,
     pageHidden: false,
     reducedMotion: false,
     saveData: false,
@@ -148,9 +173,13 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
         hovered: record.hovered,
       })
     }
+    const effectiveMaxConcurrent = Math.max(
+      0,
+      st.maxConcurrent - st.activeHeroVideoIds.size
+    )
     return new Set(
       selectActiveVideoIds(candidates, {
-        maxConcurrent: st.maxConcurrent,
+        maxConcurrent: effectiveMaxConcurrent,
         pageHidden: st.pageHidden,
         reducedMotion: st.reducedMotion,
         saveData: st.saveData,
@@ -284,12 +313,24 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
         record.hovered = hovered
         scheduleRecompute({ immediatePromote: hovered })
       },
+
+      setHeroVideoActive(id, active) {
+        const st = stateRef.current
+        const had = st.activeHeroVideoIds.has(id)
+        if (active && !had) {
+          st.activeHeroVideoIds.add(id)
+          scheduleRecompute({ immediatePromote: true })
+        } else if (!active && had) {
+          st.activeHeroVideoIds.delete(id)
+          scheduleRecompute()
+        }
+      },
     }
   }
 
   useEffect(() => {
     const st = stateRef.current
-    st.maxConcurrent = getMaxConcurrentVideos(readViewportWidth())
+    st.maxConcurrent = resolveCapForViewport(readViewportWidth(), capRef.current)
     st.pageHidden = typeof document !== 'undefined' ? document.hidden : false
     st.reducedMotion = readReducedMotion()
     st.saveData = readSaveData()
@@ -380,7 +421,7 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
     }
 
     const handleBreakpointChange = () => {
-      const nextCap = getMaxConcurrentVideos(readViewportWidth())
+      const nextCap = resolveCapForViewport(readViewportWidth(), capRef.current)
       if (st.maxConcurrent !== nextCap) {
         st.maxConcurrent = nextCap
         scheduleRecompute()

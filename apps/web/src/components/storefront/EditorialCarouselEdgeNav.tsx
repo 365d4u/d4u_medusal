@@ -3,7 +3,7 @@
 import type { MouseEvent } from 'react'
 
 export interface EditorialCarouselEdgeNavProps {
-  sectionKey: 'fresh-drops' | 'whats-hot' | 'collections' | 'customer-says'
+  sectionKey: 'fresh-drops' | 'whats-hot' | 'collections' | 'customer-says' | `category-${string}`
   onPrev: () => void
   onNext: () => void
   canPrev: boolean

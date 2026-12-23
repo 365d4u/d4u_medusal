@@ -39,9 +39,9 @@ const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f-\x9f]/g
 const UNICODE_DASH_PATTERN = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
 const UNICODE_SPACE_PATTERN = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g
 const PRIVATE_PAGE_PATTERN =
-  /\/(?:pay|payit|account|preview\/landing|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+  /\/(?:pay|payit|account|preview\/landing|preview\/category|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 const SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN =
-  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/?(?:pay|payit|account|preview\/landing|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
+  /(?:^|[\s?&=#]|https?:\/\/[^/\s]+)\/?(?:pay|payit|account|preview\/landing|preview\/category|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$|[?#])/i
 const SENSITIVE_EMBEDDED_KV_PATTERN =
   /(?:^|[?&#\s/])(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge|next|redirect|returnTo)\s*[:=]/i
 const SENSITIVE_EMAIL_PATTERN = /[^\s@]+@[^\s@]+\.[^\s@]{2,}/

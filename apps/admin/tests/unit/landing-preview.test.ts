@@ -52,6 +52,7 @@ describe('Landing V1 M3 (Admin): New permission labels & protected preview hando
     assert.deepEqual(policies, [
       ['/:path*', 'no-referrer'],
       ['/preview/landing/:id', 'strict-origin'],
+      ['/preview/category/:id', 'strict-origin'],
     ])
     const page = readFileSync(path.join(ADMIN_ROOT, 'src/app/preview/landing/[id]/page.tsx'), 'utf8')
     assert.match(page, /referrer:\s*'strict-origin'/)

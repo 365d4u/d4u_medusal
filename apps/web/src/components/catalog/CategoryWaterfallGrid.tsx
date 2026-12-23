@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -17,15 +18,22 @@ import {
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
   computeWaterfallAspectRatio,
-  getWaterfallColumnCount,
+  computeWaterfallMetaHeightPx,
+  DEFAULT_COLLECTION_COLUMNS,
+  getCollectionColumnCount,
+  getWaterfallDensityGapPx,
+  resolveProductCardStyle,
+  type CollectionColumns,
+  type CollectionDensity,
+  type CollectionLayoutMode,
+  type CollectionPaginationMode,
+  type ProductCardStyleInput,
 } from '@/lib/waterfall-layout'
 import {
   appendVirtualMasonryLayout,
   computeVirtualMasonryLayout,
   DEFAULT_VIRTUAL_OVERSCAN_ABOVE_PX,
   DEFAULT_VIRTUAL_OVERSCAN_BELOW_PX,
-  getWaterfallGapPx,
-  getWaterfallMetaHeightPx,
   queryVisibleVirtualIndices,
   reconcileRecycledSlots,
   type RecycledSlot,
@@ -33,7 +41,10 @@ import {
   type VirtualMasonryRect,
 } from '@/lib/waterfall-virtualizer'
 import { WaterfallProductCard } from './WaterfallProductCard'
-import { WaterfallVideoProvider } from './WaterfallVideoContext'
+import {
+  useWaterfallVideoCoordinator,
+  WaterfallVideoProvider,
+} from './WaterfallVideoContext'
 
 export interface CategoryWaterfallGridProps {
   categoryId?: string | null
@@ -43,6 +54,12 @@ export interface CategoryWaterfallGridProps {
   initialPage: number
   pageSize: number
   totalCount: number
+  layoutMode?: CollectionLayoutMode
+  columns?: Partial<CollectionColumns>
+  density?: CollectionDensity
+  paginationMode?: CollectionPaginationMode
+  cardStyle?: ProductCardStyleInput
+  excludedProductIds?: readonly string[]
   previewMode?: boolean
   hidePriceAndCta?: boolean
   onProductNavigate?: (product: CatalogProductCard) => void
@@ -61,25 +78,50 @@ const useIsomorphicLayoutEffect =
 
 const SENTINEL_PREFETCH_MARGIN_PX = 900
 
+const MOBILE_COL_CLASSES: Record<1 | 2, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-2',
+}
+const TABLET_COL_CLASSES: Record<2 | 3, string> = {
+  2: 'md:grid-cols-2',
+  3: 'md:grid-cols-3',
+}
+const DESKTOP_COL_CLASSES: Record<3 | 4 | 5, string> = {
+  3: 'lg:grid-cols-3',
+  4: 'lg:grid-cols-4',
+  5: 'lg:grid-cols-5',
+}
+const DENSITY_GAP_CLASSES: Record<CollectionDensity, string> = {
+  compact: 'gap-2.5 sm:gap-3 lg:gap-3.5',
+  balanced: 'gap-3.5 sm:gap-4 lg:gap-5',
+  airy: 'gap-4 sm:gap-5 lg:gap-6',
+}
+
 function detectClientViewportWidth(): number {
   if (typeof window === 'undefined') return 1280
   return window.innerWidth || 1280
 }
 
-function detectClientColumnCount(): 2 | 3 | 4 {
-  if (typeof window === 'undefined') return 4
+function detectClientColumnCount(
+  columns: Partial<CollectionColumns> = DEFAULT_COLLECTION_COLUMNS
+): 1 | 2 | 3 | 4 | 5 {
+  const mobile = columns.mobile ?? DEFAULT_COLLECTION_COLUMNS.mobile
+  const tablet = columns.tablet ?? DEFAULT_COLLECTION_COLUMNS.tablet
+  const desktop = columns.desktop ?? DEFAULT_COLLECTION_COLUMNS.desktop
+  if (typeof window === 'undefined') return desktop
   if (typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(min-width: 1024px)').matches) return 4
-    if (window.matchMedia('(min-width: 768px)').matches) return 3
-    return 2
+    if (window.matchMedia('(min-width: 1024px)').matches) return desktop
+    if (window.matchMedia('(min-width: 768px)').matches) return tablet
+    return mobile
   }
-  return getWaterfallColumnCount(detectClientViewportWidth())
+  return getCollectionColumnCount(detectClientViewportWidth(), columns)
 }
 
 interface RecycledWaterfallSlotProps {
   slotId: number
   item: CatalogProductCard | null
   rect: VirtualMasonryRect | null
+  cardStyle?: ProductCardStyleInput
   previewMode?: boolean
   hidePriceAndCta?: boolean
   onProductNavigate?: (product: CatalogProductCard) => void
@@ -96,6 +138,7 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
   slotId,
   item,
   rect,
+  cardStyle,
   previewMode = false,
   hidePriceAndCta = false,
   onProductNavigate,
@@ -146,6 +189,7 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
         aspect={rect.aspect}
         mediaHeightPx={rect.mediaHeightPx}
         metaHeightPx={rect.metaHeightPx}
+        cardStyle={cardStyle}
         previewMode={previewMode}
         hidePriceAndCta={hidePriceAndCta}
         onProductNavigate={onProductNavigate}
@@ -174,6 +218,12 @@ export function CategoryWaterfallGrid({
   initialPage,
   pageSize,
   totalCount: initialTotalCount,
+  layoutMode = 'waterfall',
+  columns = DEFAULT_COLLECTION_COLUMNS,
+  density = 'balanced',
+  paginationMode = 'infinite_scroll',
+  cardStyle,
+  excludedProductIds,
   previewMode = false,
   hidePriceAndCta = false,
   onProductNavigate,
@@ -181,16 +231,43 @@ export function CategoryWaterfallGrid({
   fetchPage,
   syncKey,
 }: CategoryWaterfallGridProps) {
+  const parentCoordinator = useWaterfallVideoCoordinator()
+  const cardStyleKey = JSON.stringify(cardStyle ?? null)
+  const resolvedCardStyle = useMemo(
+    () => resolveProductCardStyle(cardStyle),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cardStyleKey]
+  )
+  const colMobile = columns.mobile ?? DEFAULT_COLLECTION_COLUMNS.mobile
+  const colTablet = columns.tablet ?? DEFAULT_COLLECTION_COLUMNS.tablet
+  const colDesktop = columns.desktop ?? DEFAULT_COLLECTION_COLUMNS.desktop
+  const resolvedColumns = useMemo<CollectionColumns>(
+    () => ({
+      mobile: colMobile,
+      tablet: colTablet,
+      desktop: colDesktop,
+    }),
+    [colMobile, colTablet, colDesktop]
+  )
+  const excludedKey = JSON.stringify(excludedProductIds ?? [])
+  const filteredInitialProducts = useMemo(() => {
+    const excludedSet = new Set(excludedProductIds ?? [])
+    return excludedSet.size > 0
+      ? initialProducts.filter((p) => !excludedSet.has(p.id))
+      : initialProducts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialProducts, excludedKey])
   const initialOffset = (Math.max(1, initialPage) - 1) * pageSize
   const normalizedCategoryId = categoryId?.trim() || ''
-  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}|${syncKey ?? ''}`
+  const styleSignature = `${layoutMode}|${colMobile}:${colTablet}:${colDesktop}|${density}|${cardStyleKey}|${excludedKey}`
+  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}|${syncKey ?? ''}|${styleSignature}`
 
-  const [products, setProducts] = useState<CatalogProductCard[]>(initialProducts)
+  const [products, setProducts] = useState<CatalogProductCard[]>(filteredInitialProducts)
   const [totalCount, setTotalCount] = useState<number>(initialTotalCount)
   const [loadedEndOffset, setLoadedEndOffset] = useState<number>(
     initialOffset + initialProducts.length
   )
-  const [columnCount, setColumnCount] = useState<2 | 3 | 4>(4)
+  const [columnCount, setColumnCount] = useState<1 | 2 | 3 | 4 | 5>(resolvedColumns.desktop)
   const [layout, setLayout] = useState<VirtualMasonryLayout | null>(null)
   const [slots, setSlots] = useState<RecycledSlot[]>([])
   const [loadingMore, setLoadingMore] = useState(false)
@@ -252,6 +329,11 @@ export function CategoryWaterfallGrid({
 
   const recomputeLayoutFromMeasure = useCallback(
     (items: readonly CatalogProductCard[], forceRecompute = false) => {
+      if (layoutMode === 'grid') {
+        layoutRef.current = null
+        setLayout(null)
+        return
+      }
       const measureEl = measureRef.current
       if (!measureEl || typeof window === 'undefined') return
 
@@ -259,9 +341,12 @@ export function CategoryWaterfallGrid({
       if (measuredWidth <= 0) return
 
       const viewportWidth = detectClientViewportWidth()
-      const nextCols = detectClientColumnCount()
-      const nextGapPx = getWaterfallGapPx(viewportWidth)
-      const nextMetaHeightPx = getWaterfallMetaHeightPx(viewportWidth)
+      const nextCols = detectClientColumnCount(resolvedColumns)
+      const nextGapPx = getWaterfallDensityGapPx(density, viewportWidth)
+      const nextMetaHeightPx = computeWaterfallMetaHeightPx(
+        resolvedCardStyle,
+        viewportWidth
+      )
 
       const prevLayout = layoutRef.current
       if (
@@ -271,7 +356,8 @@ export function CategoryWaterfallGrid({
         Math.abs(prevLayout.metrics.containerWidth - measuredWidth) < 1 &&
         prevLayout.metrics.colCount === nextCols &&
         prevLayout.metrics.gapPx === nextGapPx &&
-        prevLayout.metrics.metaHeightPx === nextMetaHeightPx
+        prevLayout.metrics.metaHeightPx === nextMetaHeightPx &&
+        prevLayout.metrics.aspectOverride === resolvedCardStyle.aspect_ratio
       ) {
         syncVisibleSlotsForLayout(prevLayout)
         return
@@ -282,6 +368,7 @@ export function CategoryWaterfallGrid({
         colCount: nextCols,
         gapPx: nextGapPx,
         metaHeightPx: nextMetaHeightPx,
+        aspectOverride: resolvedCardStyle.aspect_ratio,
       })
 
       layoutRef.current = nextLayout
@@ -289,7 +376,13 @@ export function CategoryWaterfallGrid({
       setLayout(nextLayout)
       syncVisibleSlotsForLayout(nextLayout)
     },
-    [syncVisibleSlotsForLayout]
+    [
+      layoutMode,
+      resolvedColumns,
+      density,
+      resolvedCardStyle,
+      syncVisibleSlotsForLayout,
+    ]
   )
 
   // Cleanly abort and reset state if category/sort/filter props change without remount
@@ -302,20 +395,20 @@ export function CategoryWaterfallGrid({
     loadingRef.current = false
 
     const resetOffset = initialOffset + initialProducts.length
-    productsRef.current = initialProducts
+    productsRef.current = filteredInitialProducts
     totalCountRef.current = initialTotalCount
     loadedEndOffsetRef.current = resetOffset
     loadErrorRef.current = null
     slotsRef.current = []
 
-    setProducts(initialProducts)
+    setProducts(filteredInitialProducts)
     setTotalCount(initialTotalCount)
     setLoadedEndOffset(resetOffset)
     setLoadingMore(false)
     setLoadError(null)
     setSlots([])
 
-    recomputeLayoutFromMeasure(initialProducts, true)
+    recomputeLayoutFromMeasure(filteredInitialProducts, true)
   }, [
     queryKey,
     initialOffset,
@@ -455,7 +548,10 @@ export function CategoryWaterfallGrid({
         setTotalCount(nextTotal)
 
         const existingIds = new Set(productsRef.current.map((p) => p.id))
-        const uniqueIncoming = incoming.filter((item) => !existingIds.has(item.id))
+        const excludeSet = new Set(excludedProductIds ?? [])
+        const uniqueIncoming = incoming.filter(
+          (item) => !existingIds.has(item.id) && !excludeSet.has(item.id)
+        )
 
         if (uniqueIncoming.length > 0) {
           const nextProducts = [...productsRef.current, ...uniqueIncoming]
@@ -532,8 +628,9 @@ export function CategoryWaterfallGrid({
     syncVisibleSlotsForLayout,
   ])
 
-  // Bottom IntersectionObserver sentinel with 900px prefetch buffer
+  // Bottom IntersectionObserver sentinel with 900px prefetch buffer (disabled in load_more_button mode)
   useEffect(() => {
+    if (paginationMode === 'load_more_button') return
     const sentinelEl = sentinelRef.current
     if (!sentinelEl || !hasMore || loadError !== null) return
     if (typeof IntersectionObserver === 'undefined') return
@@ -581,12 +678,14 @@ export function CategoryWaterfallGrid({
       ? `Showing ${initialOffset + 1}–${shownCount.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')}`
       : `Showing ${products.length.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')}`
 
-  const isVirtualized = layout !== null
+  const isVirtualized = layoutMode === 'waterfall' && layout !== null
+  const staticGridClass = `grid ${MOBILE_COL_CLASSES[resolvedColumns.mobile]} ${TABLET_COL_CLASSES[resolvedColumns.tablet]} ${DESKTOP_COL_CLASSES[resolvedColumns.desktop]} ${DENSITY_GAP_CLASSES[density]} items-start`
 
-  return (
-    <WaterfallVideoProvider>
+  const gridContent = (
       <div
         data-waterfall-grid="true"
+        data-layout-mode={layoutMode}
+        data-card-preset={resolvedCardStyle.preset}
         data-waterfall-hydrated={isVirtualized ? 'true' : 'false'}
         data-waterfall-virtualized={isVirtualized ? 'true' : 'false'}
         data-waterfall-columns={columnCount}
@@ -595,14 +694,15 @@ export function CategoryWaterfallGrid({
         {/* Persistent measurement wrapper for ResizeObserver */}
         <div ref={measureRef} className="relative w-full">
           {!isVirtualized ? (
-            /* Zero-jump semantic SSR grid: SEO-indexable links & identical Row 1 geometry */
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4 lg:gap-5 items-start">
+            /* Zero-jump semantic SSR grid (and native grid mode): SEO-indexable links & identical Row 1 geometry */
+            <div className={staticGridClass}>
               {products.map((product, index) => (
                 <div key={product.id} className="min-w-0">
                   <WaterfallProductCard
                     product={product}
                     index={index}
-                    aspect={computeWaterfallAspectRatio(product)}
+                    aspect={computeWaterfallAspectRatio(product, resolvedCardStyle.aspect_ratio)}
+                    cardStyle={resolvedCardStyle}
                     previewMode={previewMode}
                     hidePriceAndCta={hidePriceAndCta}
                     onProductNavigate={onProductNavigate}
@@ -636,6 +736,7 @@ export function CategoryWaterfallGrid({
                     slotId={slot.slotId}
                     item={item}
                     rect={rect}
+                    cardStyle={resolvedCardStyle}
                     previewMode={previewMode}
                     hidePriceAndCta={hidePriceAndCta}
                     onProductNavigate={onProductNavigate}
@@ -654,7 +755,7 @@ export function CategoryWaterfallGrid({
           className="h-px w-full pointer-events-none"
         />
 
-        {/* Seamless infinite-scroll status, error retry, completion footer & progressive SEO link */}
+        {/* Seamless infinite-scroll status, load-more button, error retry, completion footer & progressive SEO link */}
         <div className="mt-10 pt-6 border-t border-[#ececec] flex flex-col items-center gap-3 text-center">
           {loadError ? (
             <div role="alert" className="flex flex-col items-center gap-2.5">
@@ -675,7 +776,7 @@ export function CategoryWaterfallGrid({
               </p>
             </div>
           ) : hasMore ? (
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-2.5">
               {loadingMore ? (
                 <div
                   role="status"
@@ -691,6 +792,23 @@ export function CategoryWaterfallGrid({
                     Loading more pieces… · {shownRangeText}
                   </span>
                 </div>
+              ) : paginationMode === 'load_more_button' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void fetchNextPage()}
+                    data-waterfall-load-more="true"
+                    className="inline-flex items-center justify-center rounded-full border border-[#111111] bg-white px-6 py-2.5 text-[13px] font-medium text-[#111111] hover:bg-[#111111] hover:text-white transition-colors cursor-pointer"
+                  >
+                    Load more pieces
+                  </button>
+                  <p
+                    data-waterfall-progress="true"
+                    className="m-0 text-[12.5px] text-[#737373] tabular-nums"
+                  >
+                    {shownRangeText}
+                  </p>
+                </>
               ) : (
                 <p
                   data-waterfall-progress="true"
@@ -742,6 +860,11 @@ export function CategoryWaterfallGrid({
           ) : null}
         </div>
       </div>
-    </WaterfallVideoProvider>
+  )
+
+  return parentCoordinator ? (
+    gridContent
+  ) : (
+    <WaterfallVideoProvider>{gridContent}</WaterfallVideoProvider>
   )
 }

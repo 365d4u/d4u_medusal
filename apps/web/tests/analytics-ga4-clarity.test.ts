@@ -2164,6 +2164,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       rules.flatMap(r => r.headers.filter(h => h.key.toLowerCase() === 'content-security-policy')
         .map(h => [r.source, h.value])),
       [['/preview/landing', landingCsp], ['/preview/landing/:path*', landingCsp],
+        ['/preview/category', landingCsp], ['/preview/category/:path*', landingCsp],
         ['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp],
         ['/account/preview-orders/:view/api/chat-history/media', "default-src 'none'; media-src 'self'; sandbox"]]
     )

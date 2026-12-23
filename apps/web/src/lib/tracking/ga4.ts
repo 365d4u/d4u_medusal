@@ -102,7 +102,7 @@ const ACCOUNT_CUSTOM_ORDER_DETAIL_PATTERN = /^\/account\/custom-orders\/.+/i
 const ACCOUNT_ORDER_DETAIL_PATTERN = /^\/account\/orders\/.+/i
 const SHARE_COLLECTION_PATH_PATTERN = /^\/share-collection(?:\/.*)?$/i
 const PRIVATE_ROUTE_PREFIX_PATTERN =
-  /^\/(?:pay|payit|account|preview\/landing|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+  /^\/(?:pay|payit|account|preview\/landing|preview\/category|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
 
 const ALLOWED_GA4_EVENTS = new Set<DispatchedWebEvent['event_name']>([

@@ -77,6 +77,7 @@ export interface CategoryNode {
   id: string
   handle: string
   name: string
+  description?: string | null
   parentId: string | null
   pathSegments: string[]
   href: string
@@ -497,6 +498,7 @@ async function fetchStoreJsonDetailed(
   path: string,
   options: StorefrontFetchOptions & {
     revalidate?: number
+    tags?: string[]
     noStore?: boolean
     redirect?: RequestRedirect
     maxResponseBytes?: number
@@ -524,7 +526,7 @@ async function fetchStoreJsonDetailed(
   if (typeof timer.unref === 'function') timer.unref()
 
   try {
-    const init: RequestInit & { next?: { revalidate: number } } = {
+    const init: RequestInit & { next?: { revalidate?: number; tags?: string[] } } = {
       method: 'GET',
       headers: {
         'x-publishable-api-key': config.publishableKey,
@@ -535,8 +537,11 @@ async function fetchStoreJsonDetailed(
     if (options.redirect) init.redirect = options.redirect
     if (options.noStore) {
       init.cache = 'no-store'
-    } else if (typeof options.revalidate === 'number') {
-      init.next = { revalidate: options.revalidate }
+    } else if (typeof options.revalidate === 'number' || options.tags?.length) {
+      init.next = {
+        ...(typeof options.revalidate === 'number' ? { revalidate: options.revalidate } : {}),
+        ...(options.tags?.length ? { tags: options.tags } : {}),
+      }
     }
     const response = await fetchImpl(`${config.backendUrl}${path}`, init)
     const parsed = await readBoundedJson(response, maxBytes, {
@@ -588,6 +593,7 @@ async function fetchStoreJson(
   path: string,
   options: StorefrontFetchOptions & {
     revalidate?: number
+    tags?: string[]
     noStore?: boolean
     maxResponseBytes?: number
   } = {}
@@ -744,6 +750,7 @@ export function buildCategoryIndex(
     id: string
     handle: string
     name: string
+    description: string | null
     parentId: string | null
     rank: number
   }
@@ -761,6 +768,7 @@ export function buildCategoryIndex(
       id,
       handle,
       name,
+      description: asCleanText(rec.description, 320),
       parentId:
         typeof rec.parent_category_id === 'string' && rec.parent_category_id.trim()
           ? rec.parent_category_id.trim()
@@ -779,7 +787,14 @@ export function buildCategoryIndex(
         const name = asCleanText(rec.name, 100)
         if (!handle || !name || handle === 'uncategorized' || handle === 'default') return
         const id = rec.id !== undefined ? `legacy_${String(rec.id)}` : `legacy_${handle}`
-        rawList.push({ id, handle, name, parentId, rank: index })
+        rawList.push({
+          id,
+          handle,
+          name,
+          description: asCleanText(rec.description, 320),
+          parentId,
+          rank: index,
+        })
         if (Array.isArray(rec.children)) {
           flattenLegacy(rec.children, id)
         }
@@ -818,6 +833,7 @@ export function buildCategoryIndex(
       id: raw.id,
       handle: raw.handle,
       name: raw.name,
+      description: raw.description,
       parentId: raw.parentId,
       pathSegments,
       href: `/product-category/${pathSegments.map(encodeURIComponent).join('/')}`,
@@ -864,8 +880,8 @@ export async function fetchCategoryIndex(
     const limit = 100
     for (let page = 0; page < 5; page += 1) {
       const raw = await fetchStoreJson(
-        `/store/product-categories?limit=${limit}&offset=${offset}&fields=id,name,handle,parent_category_id,rank`,
-        { ...options, revalidate: 300 }
+        `/store/product-categories?limit=${limit}&offset=${offset}&fields=id,name,handle,description,parent_category_id,rank`,
+        { ...options, revalidate: 300, tags: ['category-index'] }
       )
       const rec = asRecord(raw)
       const batch = Array.isArray(rec?.product_categories)
@@ -883,7 +899,7 @@ export async function fetchCategoryIndex(
     fetchAllNative(),
     fetchStoreJson(
       '/store/legacy?action=category_tree_all&only_with_products=1&hide_empty=false&orderby=name&order=ASC',
-      { ...options, revalidate: 300 }
+      { ...options, revalidate: 300, tags: ['category-index'] }
     ),
   ])
 

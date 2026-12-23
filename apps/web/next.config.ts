@@ -319,6 +319,14 @@ const nextConfig: NextConfig = {
         headers: landingPreviewHeaders,
       },
       {
+        source: '/preview/category',
+        headers: landingPreviewHeaders,
+      },
+      {
+        source: '/preview/category/:path*',
+        headers: landingPreviewHeaders,
+      },
+      {
         source: '/account/preview-orders',
         headers: storefrontPreviewHeaders,
       },

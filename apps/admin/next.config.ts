@@ -28,6 +28,10 @@ const nextConfig: NextConfig = {
         source: '/preview/landing/:id',
         headers: [{ key: 'Referrer-Policy', value: 'strict-origin' }],
       },
+      {
+        source: '/preview/category/:id',
+        headers: [{ key: 'Referrer-Policy', value: 'strict-origin' }],
+      },
     ]
   },
 }
