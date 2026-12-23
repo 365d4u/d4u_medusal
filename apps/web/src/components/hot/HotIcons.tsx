@@ -2,32 +2,6 @@ import type { SVGProps } from 'react'
 
 type IconProps = SVGProps<SVGSVGElement>
 
-export function HotInstagramIcon(props: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>
-      <defs>
-        <linearGradient id="hc-hot-grad" x1="0.07" y1="0.96" x2="0.9" y2="0.06">
-          <stop stopColor="#ffbc35" />
-          <stop offset="0.32" stopColor="#ff542c" />
-          <stop offset="0.6" stopColor="#e31372" />
-          <stop offset="1" stopColor="#8b31d9" />
-        </linearGradient>
-      </defs>
-      <g
-        fill="none"
-        stroke="url(#hc-hot-grad)"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="6.1" />
-        <circle cx="12" cy="12" r="4.65" />
-        <circle cx="18" cy="6" r="0.3" stroke="#d5249b" />
-      </g>
-    </svg>
-  )
-}
-
 export function HotHeartIcon({
   filled = false,
   className = '',

@@ -198,8 +198,9 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
       )
     }
 
-    // UI components must not leak technical R2/CDN jargon
+    // UI components must not leak technical R2/CDN jargon or render Instagram icon next to Hot heading
     for (const uiRel of [
+      'src/components/hot/HotIcons.tsx',
       'src/components/hot/HotStoryPlayer.tsx',
       'src/components/hot/HighCustomHotStoriesRail.tsx',
       'src/components/hot/HighCustomProductCard.tsx',
@@ -207,6 +208,7 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     ]) {
       const src = readFileSync(path.join(WEB_ROOT, uiRel), 'utf8')
       assert.equal(/\bR2\b|\bCDN\b/.test(src), false, `${uiRel} must not expose R2/CDN copy`)
+      assert.equal(/HotInstagramIcon|hc-hot-grad/.test(src), false, `${uiRel} must not include removed Instagram icon`)
     }
   })
 })

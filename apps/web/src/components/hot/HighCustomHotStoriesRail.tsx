@@ -11,7 +11,6 @@ import { HOT_STORIES, HOT_VIDEOS_BY_ID } from '@/content/pages/hot'
 import {
   HotChevronLeftIcon,
   HotChevronRightIcon,
-  HotInstagramIcon,
   HotPlayIcon,
 } from './HotIcons'
 import { HotStoryPlayer } from './HotStoryPlayer'
@@ -145,8 +144,7 @@ export function HighCustomHotStoriesRail() {
       data-testid="high-custom-hot-section"
     >
       <div className="hc-section-line">
-        <h1 id="hc-hot-title" className="hc-heading hc-heading-hot">
-          <HotInstagramIcon className="hc-icon-svg" />
+        <h1 id="hc-hot-title" className="hc-heading">
           Hot
         </h1>
         <div className="hc-controls">
