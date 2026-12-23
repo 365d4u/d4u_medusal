@@ -527,7 +527,7 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     assert.equal(shouldSetSmsSeedForRequest(samplePath, 'GET'), false)
     assert.equal(isSensitivePrivacyRoute(samplePath), true)
     assert.equal(isPrivateTrackingPage(samplePath), true)
-    assert.equal(shouldShowFloatingContact(samplePath), false)
+    assert.equal(shouldShowFloatingContact(samplePath), true)
     assert.equal(shouldShowMobileBottomTabBar(samplePath), false)
 
     const trackedEvents: DispatchedWebEvent[] = []
@@ -847,7 +847,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     page = null
   })
 
-  it('renders multi-order tab-paginated track page (1 active piece at a time), tab & pager switching, media zoom/video, Contact Us sheet (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {
+  it('renders multi-order tab-paginated track page with collapsed history galleries, vertical stacked actions, site-wide FloatingContactWidget (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {
     const response = await page!.goto(`/track/${MULTI_TOKEN}`, { waitUntil: 'networkidle' })
     assert.ok(response)
     assert.equal(response.status(), 200)
@@ -893,6 +893,19 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       )
     )
 
+    // Verify action buttons are stacked vertically on mobile (390x844)
+    const mobileActionBox = await page!.getByTestId('track-item-action-opi_sketch_free').boundingBox()
+    const mobileContactBox = await page!.getByTestId('track-item-contact-opi_sketch_free').boundingBox()
+    assert.ok(mobileActionBox && mobileContactBox)
+    assert.ok(
+      mobileContactBox.y >= mobileActionBox.y + mobileActionBox.height - 1,
+      'mobile buttons must be stacked vertically'
+    )
+    assert.ok(
+      Math.abs(mobileContactBox.width - mobileActionBox.width) <= 2,
+      'mobile primary and secondary buttons must share full width'
+    )
+
     // Switch to Tab 2 -> renders ONLY piece 2
     await page!.getByTestId('track-piece-tab-opi_cad_300').click()
     const cadCard = page!.getByTestId('track-item-card-opi_cad_300')
@@ -910,7 +923,19 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       )
     )
 
-    // Image zoom dialog on piece 2
+    // Studio Previews default: ONLY Latest Update ('cad') expanded; earlier stage ('sketch') collapsed
+    assert.equal(
+      await cadCard.getByTestId('track-gallery-focus').getAttribute('data-expanded'),
+      'true'
+    )
+    await cadCard.getByTestId('track-gallery-body-cad').waitFor({ state: 'visible' })
+    assert.equal(
+      await cadCard.getByTestId('track-gallery-sketch').getAttribute('data-expanded'),
+      'false'
+    )
+    assert.equal(await cadCard.getByTestId('track-gallery-body-sketch').count(), 0)
+
+    // Image zoom dialog on default-expanded Latest Update ('cad')
     await cadCard.getByRole('button', { name: 'Open 3D Design · 1' }).click()
     const imgDialog = page!.getByRole('dialog')
     await imgDialog.waitFor({ state: 'visible' })
@@ -921,14 +946,37 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await imgDialog.getByRole('button', { name: 'Close preview' }).click()
     await imgDialog.waitFor({ state: 'hidden' })
 
-    // Contact Us dialog on active piece 2: smooth in-page sheet, order_no prefilled, zero token leak, zero Crisp
+    // Expanding collapsed historical stage ('sketch') reveals its media and supports image zoom
+    await cadCard.getByTestId('track-gallery-toggle-sketch').click()
+    assert.equal(
+      await cadCard.getByTestId('track-gallery-sketch').getAttribute('data-expanded'),
+      'true'
+    )
+    await cadCard.getByTestId('track-gallery-body-sketch').waitFor({ state: 'visible' })
+    await cadCard.getByRole('button', { name: 'Open 2D Design · 1' }).click()
+    await imgDialog.waitFor({ state: 'visible' })
+    assert.equal(
+      await imgDialog.locator('img').getAttribute('src'),
+      'https://img.3654u.top/track/sketch-2.jpg'
+    )
+    await imgDialog.getByRole('button', { name: 'Close preview' }).click()
+    await imgDialog.waitFor({ state: 'hidden' })
+
+    // Request Revisions / Contact Us opens site-wide FloatingContactWidget panel (0 token leak, 0 Crisp)
     await page!.getByTestId('track-item-contact-opi_cad_300').click()
-    const contactDialog = page!.getByTestId('track-contact-dialog')
-    await contactDialog.waitFor({ state: 'visible' })
-    assert.equal(await contactDialog.getByTestId('track-contact-order-no').innerText(), 'CD260401002')
-    await contactDialog.getByTestId('track-contact-copy-order').waitFor({ state: 'visible' })
-    assert.equal(await contactDialog.getByTestId('track-contact-channel-live-chat').count(), 0)
-    const contactAudit = await contactDialog.evaluate((el, tok) => {
+    const floatingWidget = page!.getByTestId('floating-contact-widget')
+    await floatingWidget.waitFor({ state: 'visible' })
+    assert.equal(await floatingWidget.getAttribute('data-open'), 'true')
+    const contactPanel = page!.getByTestId('floating-contact-panel')
+    await contactPanel.waitFor({ state: 'visible' })
+    assert.ok(
+      (await contactPanel.getByTestId('floating-contact-reference-order').innerText()).includes(
+        'CD260401002'
+      )
+    )
+    await contactPanel.getByTestId('floating-contact-copy-order').waitFor({ state: 'visible' })
+    assert.equal(await contactPanel.getByTestId('floating-contact-channel-live-chat').count(), 0)
+    const contactAudit = await contactPanel.evaluate((el, tok) => {
       const links = Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href') || '')
       return {
         linkCount: links.length,
@@ -939,18 +987,27 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     }, MULTI_TOKEN)
     assert.ok(contactAudit.linkCount >= 2, 'must expose direct contact channels and /contact')
     assert.equal(contactAudit.hasTokenInHref, false, 'must never leak token into external links')
-    assert.equal(contactAudit.hasTokenInHtml, false, 'must never leak token into contact dialog DOM')
+    assert.equal(contactAudit.hasTokenInHtml, false, 'must never leak token into widget DOM')
     assert.equal(contactAudit.hasContactFallback, true)
-    await contactDialog.getByRole('button', { name: 'Close contact options' }).click()
-    await contactDialog.waitFor({ state: 'hidden' })
+    await page!.keyboard.press('Escape')
+    await contactPanel.waitFor({ state: 'hidden' })
 
-    // Next Piece button -> switches cleanly to piece 3 & opens Casting video modal
+    // Next Piece button -> switches cleanly to piece 3; defaults ONLY 'casting' expanded, 'wax' collapsed
     await page!.getByTestId('track-next-piece-btn').click()
     const castCard = page!.getByTestId('track-item-card-opi_cast_300')
     await castCard.waitFor({ state: 'visible' })
     assert.equal(await page!.getByTestId('track-item-card-opi_cad_300').count(), 0)
     assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '3 / 3')
     assert.equal(await page!.getByTestId('track-next-piece-btn').isDisabled(), true)
+    assert.equal(
+      await castCard.getByTestId('track-gallery-focus').getAttribute('data-expanded'),
+      'true'
+    )
+    assert.equal(
+      await castCard.getByTestId('track-gallery-wax').getAttribute('data-expanded'),
+      'false'
+    )
+    assert.equal(await castCard.getByTestId('track-gallery-body-wax').count(), 0)
 
     await castCard.getByRole('button', { name: 'Open Silver Mold & Casting · 1' }).click()
     await imgDialog.waitFor({ state: 'visible' })
@@ -974,9 +1031,11 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await page!.getByTestId('track-item-card-opi_cad_300').waitFor({ state: 'visible' })
     assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '2 / 3')
 
-    // Zero backdrop-filter & zero overflow on 390x844 and 1280x800
+    // Zero backdrop-filter & zero overflow on 390x844
     const mobileAudit = await page!.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('main, main *'))
+      const all = Array.from(
+        document.querySelectorAll('main, main *, [data-testid="floating-contact-widget"], [data-testid="floating-contact-widget"] *')
+      )
       const hasBlur = all.some((el) => {
         const s = getComputedStyle(el)
         const bf = s.backdropFilter || 'none'
@@ -993,7 +1052,19 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(mobileAudit.overflowX, false, 'mobile 390x844 must have zero overflow')
     assert.equal(mobileAudit.hasBlur, false, 'mobile 390x844 must have zero backdrop-filter')
 
+    // Desktop 1280x800: verify stacked buttons & zero horizontal overflow
     await page!.setViewportSize({ width: 1280, height: 800 })
+    const desktopActionBox = await page!.getByTestId('track-item-action-opi_cad_300').boundingBox()
+    const desktopContactBox = await page!.getByTestId('track-item-contact-opi_cad_300').boundingBox()
+    assert.ok(desktopActionBox && desktopContactBox)
+    assert.ok(
+      desktopContactBox.y >= desktopActionBox.y + desktopActionBox.height - 1,
+      'desktop 1280x800 buttons must be stacked vertically'
+    )
+    assert.ok(
+      Math.abs(desktopContactBox.width - desktopActionBox.width) <= 2,
+      'desktop 1280x800 primary and secondary buttons must share full width'
+    )
     const desktopOverflow = await page!.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth
     )

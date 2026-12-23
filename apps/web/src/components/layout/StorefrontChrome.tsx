@@ -56,10 +56,14 @@ export function StorefrontChrome({
           </div>
         </>
       )}
-      {!checkout && !authForm && !trackRoute && (
+      {!checkout && !authForm && (
         <FloatingContactWidget>
-          <StatementVideo />
-          <DailyShipmentsToast />
+          {!trackRoute ? (
+            <>
+              <StatementVideo />
+              <DailyShipmentsToast />
+            </>
+          ) : null}
         </FloatingContactWidget>
       )}
       {!standalone && <SiteFooter />}

@@ -126,7 +126,6 @@ export const FLOATING_CONTACT_SILENT_PREFIXES = [
   '/payit',
   '/account',
   '/cart',
-  '/track',
   '/tracking',
   '/_not-found',
 ] as const

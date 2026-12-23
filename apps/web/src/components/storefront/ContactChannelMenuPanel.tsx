@@ -6,12 +6,13 @@ import {
   useId,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type MouseEventHandler,
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight, Mail } from 'lucide-react'
+import { Check, ChevronRight, Copy, Mail } from "lucide-react"
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
@@ -121,6 +122,7 @@ export interface ContactChannelMenuPanelProps {
   panelRef?: Ref<HTMLDivElement>
   bodyRef?: Ref<HTMLDivElement>
   heading?: string
+  referenceOrderNo?: string | null
   trackingPlacement: string
   productHandle?: string
   pageType: string
@@ -152,6 +154,7 @@ export function ContactChannelMenuPanel({
   panelRef,
   bodyRef,
   heading = 'How would you like to reach us?',
+  referenceOrderNo,
   trackingPlacement,
   productHandle,
   pageType,
@@ -171,6 +174,32 @@ export function ContactChannelMenuPanel({
   const contactChannels = useContactChannels()
   const localPanelRef = useRef<HTMLDivElement | null>(null)
   const initialFocusAppliedRef = useRef(false)
+  const [copiedOrderNo, setCopiedOrderNo] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    setCopiedOrderNo(false)
+  }, [referenceOrderNo])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopyReferenceOrder = useCallback(async () => {
+    if (!referenceOrderNo) return
+    try {
+      await navigator.clipboard.writeText(referenceOrderNo)
+      setCopiedOrderNo(true)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopiedOrderNo(false), 2000)
+    } catch {
+      // Fallback: order number stays selectable in the panel.
+    }
+  }, [referenceOrderNo])
 
   const quickEntries = useMemo<QuickPanelEntry[]>(() => {
     const out: QuickPanelEntry[] = []
@@ -285,6 +314,42 @@ export function ContactChannelMenuPanel({
           {heading}
         </h2>
       </div>
+
+      {referenceOrderNo ? (
+        <div
+          data-testid={`${testIdPrefix}-reference-order`}
+          className="shrink-0 border-y border-[#EFECE6] bg-[#F7F6F3] px-5 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="m-0 text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#696969]">
+                Reference Order No.
+              </p>
+              <p className="m-0 mt-0.5 truncate font-mono text-[13px] font-semibold text-[#111111] tabular-nums">
+                {referenceOrderNo}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyReferenceOrder()}
+              data-testid={`${testIdPrefix}-copy-order`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#111111] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#111111] hover:text-white cursor-pointer"
+            >
+              {copiedOrderNo ? (
+                <>
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                  Copy
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Scrollable Body (Ordered Enabled Channels + More Contact Options + Minimal Opt-in Link) */}
       <div

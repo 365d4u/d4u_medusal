@@ -1,26 +1,25 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Copy,
+  ChevronUp,
   Mail,
   MessageSquare,
   RefreshCw,
   Sparkles,
-  X,
 } from 'lucide-react'
 import { studioStages } from '@d4u/contracts/studio-order'
 import { StudioMediaPreview } from '@/components/account/StudioOrderMedia'
-import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   ORDER_TRACK_SIGN_IN_HREF,
   ORDER_TRACK_STAGE_LABELS,
@@ -32,16 +31,12 @@ import {
   sanitizeTrackPaymentUrl,
   type ActiveOrderProgressTrackData,
   type OrderProgressTrackItem,
+  type OrderTrackGalleryKind,
 } from '@/lib/order-progress-track'
 
 export interface OrderTrackViewProps {
   trackKey: string
   data: ActiveOrderProgressTrackData
-}
-
-interface ContactTarget {
-  orderNo: string
-  productTitle: string
 }
 
 type BannerState =
@@ -111,13 +106,13 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   const [selectedItemId, setSelectedItemId] = useState<string>(
     () => data.items[0]?.item_id ?? ''
   )
+  const [expandedGalleriesByItem, setExpandedGalleriesByItem] = useState<
+    Record<string, Partial<Record<OrderTrackGalleryKind, boolean>>>
+  >({})
   const [busyScope, setBusyScope] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [banner, setBanner] = useState<BannerState>(null)
-  const [contactTarget, setContactTarget] = useState<ContactTarget | null>(null)
-  const [copiedOrderNo, setCopiedOrderNo] = useState(false)
   const navigatedToPayRef = useRef(false)
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tablistRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -155,9 +150,6 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     return () => {
       window.removeEventListener('pageshow', handlePageShow)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current)
-      }
     }
   }, [router])
 
@@ -193,6 +185,19 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
       }
     },
     [trackData.items]
+  )
+
+  const toggleGalleryGroup = useCallback(
+    (itemId: string, kind: OrderTrackGalleryKind, currentlyExpanded: boolean) => {
+      setExpandedGalleriesByItem((prev) => ({
+        ...prev,
+        [itemId]: {
+          ...prev[itemId],
+          [kind]: !currentlyExpanded,
+        },
+      }))
+    },
+    []
   )
 
   const handleRefreshStatus = useCallback(() => {
@@ -386,25 +391,27 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     [busyScope, navigateToPayment, router, trackKey]
   )
 
-  const handleCopyOrderNo = useCallback(async (orderNo: string) => {
-    if (!orderNo) return
-    try {
-      await navigator.clipboard.writeText(orderNo)
-      setCopiedOrderNo(true)
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = setTimeout(() => setCopiedOrderNo(false), 2200)
-    } catch {
-      // Fallback: keep order number selectable in the dialog.
-    }
-  }, [])
-
-  const openContactDialog = useCallback((item: OrderProgressTrackItem) => {
-    setCopiedOrderNo(false)
-    setContactTarget({
-      orderNo: item.order_no,
-      productTitle: item.product_title,
-    })
-  }, [])
+  const handleOpenContactWidget = useCallback(
+    (
+      event: MouseEvent<HTMLElement>,
+      orderNo: string,
+      source: string
+    ) => {
+      const opened = openFloatingContactWidget({
+        source,
+        orderNo: orderNo || undefined,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        returnFocusEl: event.currentTarget,
+      })
+      if (opened) {
+        event.preventDefault()
+      } else if (event.currentTarget.tagName === 'BUTTON') {
+        router.push('/contact')
+      }
+    },
+    [router]
+  )
 
   const approveAllLabel = useMemo(() => {
     if (summary.remaining_amount_cents > 0) {
@@ -848,7 +855,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
             </ol>
           </section>
 
-          {/* 3. Studio stage media galleries */}
+          {/* 3. Studio stage media galleries (default: only latest update expanded, earlier stages collapsed) */}
           <section
             data-testid="track-studio-galleries"
             aria-label={`Studio Previews for ${activeItem.order_no || activeItem.product_title}`}
@@ -875,141 +882,191 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                 </p>
               </div>
             ) : (
-              <div className="mt-4 space-y-4">
-                {orderedGalleries.map((group) => (
-                  <div
-                    key={group.kind}
-                    data-testid={
-                      group.isLatestUpdate
-                        ? 'track-gallery-focus'
-                        : `track-gallery-${group.kind}`
-                    }
-                    data-gallery-kind={group.kind}
-                    className={
-                      group.isLatestUpdate
-                        ? 'rounded-xl border border-[#D8C7A6] bg-[#FAF7F0] p-4'
-                        : 'rounded-xl border border-[#E5E2DC] bg-white p-4'
-                    }
-                  >
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-semibold text-[#0B0B0B]">
-                          {group.label}
-                        </h4>
-                        {group.isLatestUpdate ? (
-                          <span
-                            data-testid="track-latest-update-badge"
-                            className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
-                          >
-                            <Sparkles size={11} aria-hidden />
-                            Latest Update
-                          </span>
-                        ) : null}
-                      </div>
-                      <span className="text-xs text-[#696969] tabular-nums">
-                        {group.media.length === 1
-                          ? '1 item'
-                          : `${group.media.length} items`}
-                      </span>
-                    </div>
+              <div className="mt-4 space-y-3">
+                {orderedGalleries.map((group, groupIndex) => {
+                  const explicitState =
+                    expandedGalleriesByItem[activeItem.item_id]?.[group.kind]
+                  const isExpanded =
+                    explicitState !== undefined ? explicitState : groupIndex === 0
+                  const itemCountText =
+                    group.media.length === 1
+                      ? '1 item'
+                      : `${group.media.length} items`
+                  const contentId = `track-gallery-content-${activeItem.item_id}-${group.kind}`
 
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                      {group.media.map((mediaItem, index) => (
-                        <StudioMediaPreview
-                          key={mediaItem.url}
-                          item={mediaItem}
-                          label={`${group.label} · ${index + 1}`}
-                          videoLabel="Play video"
-                          triggerClassName="relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#111111] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
-                        />
-                      ))}
+                  return (
+                    <div
+                      key={group.kind}
+                      data-testid={
+                        group.isLatestUpdate
+                          ? 'track-gallery-focus'
+                          : `track-gallery-${group.kind}`
+                      }
+                      data-gallery-kind={group.kind}
+                      data-expanded={isExpanded ? 'true' : 'false'}
+                      className={
+                        group.isLatestUpdate
+                          ? 'overflow-hidden rounded-xl border border-[#D8C7A6] bg-[#FAF7F0]'
+                          : 'overflow-hidden rounded-xl border border-[#E5E2DC] bg-white'
+                      }
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={contentId}
+                        data-testid={`track-gallery-toggle-${group.kind}`}
+                        onClick={() =>
+                          toggleGalleryGroup(
+                            activeItem.item_id,
+                            group.kind,
+                            isExpanded
+                          )
+                        }
+                        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.02] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0B0B0B] cursor-pointer"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-[#0B0B0B]">
+                            {group.label}
+                          </span>
+                          {group.isLatestUpdate ? (
+                            <span
+                              data-testid="track-latest-update-badge"
+                              className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
+                            >
+                              <Sparkles size={11} aria-hidden />
+                              Latest Update
+                            </span>
+                          ) : null}
+                          <span className="text-xs text-[#696969] tabular-nums">
+                            · {itemCountText}
+                          </span>
+                        </div>
+
+                        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#595959]">
+                          <span>{isExpanded ? 'Hide' : 'View'}</span>
+                          {isExpanded ? (
+                            <ChevronUp size={15} aria-hidden />
+                          ) : (
+                            <ChevronDown size={15} aria-hidden />
+                          )}
+                        </span>
+                      </button>
+
+                      {isExpanded ? (
+                        <div
+                          id={contentId}
+                          data-testid={`track-gallery-body-${group.kind}`}
+                          className="border-t border-[#E5E2DC]/80 px-4 pb-4 pt-3"
+                        >
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                            {group.media.map((mediaItem, index) => (
+                              <StudioMediaPreview
+                                key={mediaItem.url}
+                                item={mediaItem}
+                                label={`${group.label} · ${index + 1}`}
+                                videoLabel="Play video"
+                                triggerClassName="relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#111111] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </section>
 
-          {/* 4. Per-piece confirmation / payment + revision contact actions */}
-          <div className="border-t border-[#E5E2DC] pt-4 sm:pt-5">
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-              <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-                {activeItem.status === 'pending' ? (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    disabled={anyBusy}
-                    onClick={() =>
-                      void submitConfirmation('single', activeItem.item_id)
-                    }
-                    data-testid={`track-item-action-${activeItem.item_id}`}
-                    className="w-full sm:w-auto tabular-nums"
-                  >
-                    {isItemBusy
-                      ? 'Confirming...'
-                      : activeItem.next_amount_cents > 0
-                        ? `Approve & Pay ${formatTrackUsd(activeItem.next_amount_cents)}`
-                        : 'Approve Design'}
-                  </Button>
-                ) : activeItem.status === 'confirmed_unpaid' ? (
-                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5">
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="lg"
-                      disabled={anyBusy}
-                      onClick={() => {
-                        if (activeItem.payment_url) {
-                          navigateToPayment(activeItem.payment_url)
-                        } else {
-                          void submitConfirmation('single', activeItem.item_id)
-                        }
-                      }}
-                      data-testid={`track-item-action-${activeItem.item_id}`}
-                      className="w-full sm:w-auto tabular-nums"
-                    >
-                      {isItemBusy
-                        ? 'Opening Payment...'
-                        : `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`}
-                    </Button>
-                    {continueInfo.combinedCount > 1 ? (
-                      <span className="text-xs text-[#595959] tabular-nums">
-                        Combined checkout ({continueInfo.combinedCount} pieces)
-                      </span>
-                    ) : null}
-                  </div>
-                ) : activeItem.status === 'confirmed_no_payment' ? (
-                  <span
-                    data-testid={`track-item-status-${activeItem.item_id}`}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
-                  >
-                    <Check size={16} strokeWidth={2.5} aria-hidden />
-                    Approved ✓
-                  </span>
-                ) : (
-                  <span
-                    data-testid={`track-item-status-${activeItem.item_id}`}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
-                  >
-                    <Check size={16} strokeWidth={2.5} aria-hidden />
-                    Approved &amp; Paid ✓
-                  </span>
-                )}
-              </div>
-
+          {/* 4. Per-piece stacked actions (unified vertical stack across mobile & desktop) */}
+          <div
+            data-testid={`track-item-actions-${activeItem.item_id}`}
+            className="flex flex-col gap-2.5 border-t border-[#E5E2DC] pt-4 sm:pt-5"
+          >
+            {activeItem.status === 'pending' ? (
               <Button
                 type="button"
-                variant="secondary"
-                size="md"
-                onClick={() => openContactDialog(activeItem)}
-                data-testid={`track-item-contact-${activeItem.item_id}`}
-                className="w-full sm:w-auto"
+                variant="primary"
+                size="lg"
+                fullWidth
+                disabled={anyBusy}
+                onClick={() =>
+                  void submitConfirmation('single', activeItem.item_id)
+                }
+                data-testid={`track-item-action-${activeItem.item_id}`}
+                className="tabular-nums"
               >
-                <MessageSquare size={15} aria-hidden />
-                Request Revisions / Contact Us
+                {isItemBusy
+                  ? 'Confirming...'
+                  : activeItem.next_amount_cents > 0
+                    ? `Approve & Pay ${formatTrackUsd(activeItem.next_amount_cents)}`
+                    : 'Approve Design'}
               </Button>
-            </div>
+            ) : activeItem.status === 'confirmed_unpaid' ? (
+              <div className="flex flex-col gap-1.5">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  disabled={anyBusy}
+                  onClick={() => {
+                    if (activeItem.payment_url) {
+                      navigateToPayment(activeItem.payment_url)
+                    } else {
+                      void submitConfirmation('single', activeItem.item_id)
+                    }
+                  }}
+                  data-testid={`track-item-action-${activeItem.item_id}`}
+                  className="tabular-nums"
+                >
+                  {isItemBusy
+                    ? 'Opening Payment...'
+                    : `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`}
+                </Button>
+                {continueInfo.combinedCount > 1 ? (
+                  <p className="text-center text-xs text-[#595959] tabular-nums">
+                    Combined checkout ({continueInfo.combinedCount} pieces)
+                  </p>
+                ) : null}
+              </div>
+            ) : activeItem.status === 'confirmed_no_payment' ? (
+              <span
+                data-testid={`track-item-status-${activeItem.item_id}`}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+              >
+                <Check size={16} strokeWidth={2.5} aria-hidden />
+                Approved ✓
+              </span>
+            ) : (
+              <span
+                data-testid={`track-item-status-${activeItem.item_id}`}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+              >
+                <Check size={16} strokeWidth={2.5} aria-hidden />
+                Approved &amp; Paid ✓
+              </span>
+            )}
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              data-floating-contact-external-trigger="true"
+              onClick={(event) =>
+                handleOpenContactWidget(
+                  event,
+                  activeItem.order_no,
+                  'order_progress_track'
+                )
+              }
+              data-testid={`track-item-contact-${activeItem.item_id}`}
+              className="border-[#E5E2DC] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] hover:bg-[#F7F6F3]"
+            >
+              <MessageSquare size={15} aria-hidden />
+              Request Revisions / Contact Us
+            </Button>
           </div>
 
           {/* 5. Lightweight Previous / Next Piece pagination footer (multi-piece only) */}
@@ -1094,6 +1151,15 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               <Link
                 href="/contact"
                 prefetch={false}
+                data-floating-contact-external-trigger="true"
+                data-testid="track-contact-support-link"
+                onClick={(event) =>
+                  handleOpenContactWidget(
+                    event,
+                    activeItem.order_no,
+                    'order_progress_track_support'
+                  )
+                }
                 className="inline-flex items-center gap-1.5 font-medium text-[#0B0B0B] underline underline-offset-4 hover:text-[#404040]"
               >
                 <MessageSquare size={15} aria-hidden />
@@ -1133,90 +1199,6 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
           </div>
         </div>
       ) : null}
-
-      {/* In-page concierge contact dialog reusing ContactChannelMenuPanel */}
-      <Dialog.Root
-        open={contactTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setContactTarget(null)
-            setCopiedOrderNo(false)
-          }
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[200] bg-black/60" />
-          <Dialog.Content
-            aria-describedby={undefined}
-            data-testid="track-contact-dialog"
-            className="fixed left-1/2 top-1/2 z-[201] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[20px] border border-[#E5E2DC] bg-white text-[#0B0B0B] shadow-[0_16px_48px_rgba(0,0,0,0.18)] outline-none"
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-[#EFECE6] bg-white px-5 pt-4 pb-3">
-              <div className="min-w-0">
-                <Dialog.Title className="text-base font-semibold text-[#0B0B0B]">
-                  Request Revisions or Ask Us
-                </Dialog.Title>
-                <p className="mt-0.5 text-xs text-[#595959]">
-                  Share your order number so our concierge can locate your piece right away.
-                </p>
-              </div>
-              <Dialog.Close
-                aria-label="Close contact options"
-                className="rounded-full p-1.5 text-[#595959] transition-colors hover:bg-[#F7F6F3] hover:text-[#0B0B0B] cursor-pointer"
-              >
-                <X size={18} aria-hidden />
-              </Dialog.Close>
-            </div>
-
-            {contactTarget?.orderNo ? (
-              <div className="border-b border-[#EFECE6] bg-[#F7F6F3] px-5 py-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#696969]">
-                      Reference Order No.
-                    </p>
-                    <p
-                      data-testid="track-contact-order-no"
-                      className="mt-0.5 font-mono text-sm font-semibold text-[#0B0B0B] tabular-nums"
-                    >
-                      {contactTarget.orderNo}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyOrderNo(contactTarget.orderNo)}
-                    data-testid="track-contact-copy-order"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#0B0B0B] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0B0B0B] transition-colors hover:bg-[#0B0B0B] hover:text-white cursor-pointer"
-                  >
-                    {copiedOrderNo ? (
-                      <>
-                        <Check size={13} aria-hidden />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={13} aria-hidden />
-                        Copy Order No.
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            <ContactChannelMenuPanel
-              id="track-contact-channel-panel"
-              heading="Choose how to reach our concierge"
-              trackingPlacement="contact_page"
-              pageType="track"
-              testIdPrefix="track-contact"
-              onChannelSelect={() => setContactTarget(null)}
-              onNavigateLinkClick={() => setContactTarget(null)}
-              className="rounded-none border-0 shadow-none max-h-[65dvh]"
-            />
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
     </main>
   )
 }
