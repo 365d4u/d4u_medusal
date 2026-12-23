@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -92,8 +93,28 @@ function ChatMediaItem({
   const [failed, setFailed] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [nearView, setNearView] = useState(false)
+  const photo = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const { readOnlyPreview, onChatMediaError } = useOrderReadContext()
+  useEffect(() => {
+    const node = photo.current
+    if (!node || nearView) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setNearView(true)
+      return
+    }
+    // Each private image requires a separate authenticated round trip. Don't
+    // let a multi-photo message occupy every connection before it is in view.
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(item => item.isIntersecting)) {
+        setNearView(true)
+        observer.disconnect()
+      }
+    }, { root: node.closest('[role="region"]'), rootMargin: '160px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [nearView, mediaUrl])
   const handleError = () => {
     setFailed(true)
     if (readOnlyPreview) onChatMediaError?.(file.key)
@@ -141,6 +162,7 @@ function ChatMediaItem({
   return (
     <>
       <button
+        ref={photo}
         type="button"
         aria-label="View photo"
         data-testid="chat-media-photo-btn"
@@ -149,18 +171,21 @@ function ChatMediaItem({
       >
         {/* Private media must go through the authenticated route without the public image cache. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          decoding="async"
-          src={mediaUrl}
-          alt="Chat photo"
-          loading="lazy"
-          width={224}
-          height={168}
-          referrerPolicy="no-referrer"
-          data-testid="chat-media-photo"
-          className="block w-56 max-w-full aspect-[4/3] object-contain"
-          onError={handleError}
-        />
+        {nearView ? (
+          <img
+            decoding="async"
+            src={mediaUrl}
+            alt="Chat photo"
+            loading="lazy"
+            fetchPriority="low"
+            width={224}
+            height={168}
+            referrerPolicy="no-referrer"
+            data-testid="chat-media-photo"
+            className="block w-56 max-w-full aspect-[4/3] object-contain"
+            onError={handleError}
+          />
+        ) : <span className="block w-56 max-w-full aspect-[4/3]" aria-hidden />}
       </button>
       <dialog
         ref={dialog}
@@ -196,7 +221,7 @@ function ChatMediaItem({
   )
 }
 
-function Message({
+const Message = memo(function Message({
   message,
   threadKey,
   isPreview,
@@ -263,6 +288,23 @@ function Message({
       </div>
     </div>
   )
+})
+
+const pageSize = 30
+const windowSize = pageSize * 3
+type Anchor = { node: HTMLElement; top: number }
+
+// Keep a bubble in place when older rows are prepended or the opposite edge is trimmed.
+function visibleAnchor(box: HTMLDivElement | null): Anchor | null {
+  if (!box) return null
+  const bounds = box.getBoundingClientRect()
+  for (const node of box.querySelectorAll<HTMLElement>('[data-chat-row] > [data-side]')) {
+    const rect = node.getBoundingClientRect()
+    if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+      return { node, top: rect.top - bounds.top }
+    }
+  }
+  return null
 }
 
 function MobileChatContactModal({
@@ -347,6 +389,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   const onPreviewAuthError = readCtx.onPreviewAuthError
 
   const [data, setData] = useState<ChatHistory | null>(null)
+  const [windowStart, setWindowStart] = useState(0)
   const [busy, setBusy] = useState(true)
   const [retry, setRetry] = useState(0)
   const [error, setError] = useState('')
@@ -358,7 +401,9 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   const requestSeq = useRef(0)
   const selectedRef = useRef<string | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  const previousPosition = useRef<number | null>(null)
+  const anchor = useRef<Anchor | null>(null)
+  const lastScrollTop = useRef(0)
+  const checkScroll = useRef<() => void>(() => {})
 
   selectedRef.current = data?.selected ?? null
 
@@ -394,6 +439,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   }, [isPreview])
 
   const load = useCallback(async (thread: string | null = null, earlier: string | null = null) => {
+    if (earlier && current.current) return
     current.current?.abort()
     const request = new AbortController()
     current.current = request
@@ -401,6 +447,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
 
     // Clear old thread messages/media immediately when switching threads so stale data never lingers.
     if (earlier === null && thread !== null && thread !== selectedRef.current) {
+      setWindowStart(0)
       setData(old =>
         old && old.threads.some(t => t.key === thread)
           ? { ...old, selected: thread, messages: [], earlier: null }
@@ -427,8 +474,15 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
         previewFetchImpl
       )
       if (request.signal.aborted || seq !== requestSeq.current) return
+      const previous = earlier && page.selected === thread ? visibleAnchor(transcript.current) : null
+      anchor.current = previous
+      // If the reader reversed direction during the request, keep the visible
+      // bubble in the window even when the oldest page arrives late.
       const box = transcript.current
-      previousPosition.current = earlier && box ? box.scrollHeight - box.scrollTop : null
+      const rows = previous && box ? box.querySelectorAll<HTMLElement>('[data-chat-row]') : null
+      const keepTail = rows && rows.length === windowSize &&
+        Number(rows[0].dataset.chatRow) - Number(previous?.node.parentElement?.dataset.chatRow) >= windowSize / 2
+      setWindowStart(keepTail ? page.messages.length : 0)
       setData(old =>
         earlier && old && old.selected === page.selected && page.selected === thread
           ? { ...page, messages: [...page.messages, ...old.messages] }
@@ -481,6 +535,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
         )
       }
     } finally {
+      if (current.current === request) current.current = null
       if (!request.signal.aborted && seq === requestSeq.current) setBusy(false)
     }
   }, [isPreview, onPreviewAuthError, previewFetchImpl, redirectToLogin])
@@ -496,8 +551,22 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   }, [customer.id, load])
   useLayoutEffect(() => {
     const box = transcript.current
-    if (box && data) box.scrollTop = box.scrollHeight - (previousPosition.current ?? 0)
-  }, [data])
+    const previous = anchor.current
+    anchor.current = null
+    if (!box || !data) return
+    if (previous && box.contains(previous.node)) {
+      box.scrollTop += previous.node.getBoundingClientRect().top - box.getBoundingClientRect().top - previous.top
+    } else {
+      box.scrollTop = box.scrollHeight
+    }
+    lastScrollTop.current = box.scrollTop
+    // Browsers can coalesce fast scrolls to the same edge into one event. Check
+    // once against the restored position, including during keyboard scrolling.
+    if (previous) {
+      const frame = window.requestAnimationFrame(() => checkScroll.current())
+      return () => window.cancelAnimationFrame(frame)
+    }
+  }, [data, windowStart])
 
   const selected = data?.threads.find((t) => t.key === data.selected)
   const threads = data?.threads.filter((t) => t.channel === selected?.channel) ?? []
@@ -513,11 +582,49 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
     return map
   }, [data])
 
-  const messages = data && selected && data.messages.map((m, i) => {
+  const hasEarlier = windowStart > 0 || !!data?.earlier
+  const lastStart = Math.max(0, (data?.messages.length ?? 0) - windowSize)
+  const hasNewer = windowStart < lastStart
+  function movePage(older: boolean) {
+    if (!data || !selected || busy || current.current || anchor.current) return
+    if (older && windowStart === 0) {
+      if (data.earlier) void load(selected.key, data.earlier)
+      return
+    }
+    const next = older ? Math.max(0, windowStart - pageSize) : Math.min(lastStart, windowStart + pageSize)
+    if (next === windowStart) return
+    anchor.current = visibleAnchor(transcript.current)
+    setWindowStart(next)
+  }
+  function onTranscriptScroll() {
+    const box = transcript.current
+    if (!box) return
+    const delta = box.scrollTop - lastScrollTop.current
+    lastScrollTop.current = box.scrollTop
+    // Do not page on initial layout, on a failed request, or in a hidden view.
+    if (error || !box.clientHeight || box.scrollHeight <= box.clientHeight) return
+    if (delta < 0 && box.scrollTop <= Math.max(240, box.clientHeight) && hasEarlier) movePage(true)
+    if (delta > 0 && box.scrollHeight - box.clientHeight - box.scrollTop <= 240 && hasNewer) movePage(false)
+  }
+  useLayoutEffect(() => { checkScroll.current = onTranscriptScroll })
+  const newerButton = hasNewer && (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => movePage(false)}
+      className="mx-auto flex items-center gap-1 py-2 text-xs font-medium underline underline-offset-4 cursor-pointer"
+    >
+      Newer messages
+    </button>
+  )
+  const messages = data && selected && data.messages.slice(windowStart, windowStart + windowSize).map((m, i) => {
+    const index = windowStart + i
+    // Count from the newest end so prepending never remounts an existing photo or video.
+    const position = data.messages.length - index
     const day = date.format(new Date(m.at))
     return (
-      <div key={`${selected.key}-${m.at}-${i}`}>
-        {(!i || date.format(new Date(data.messages[i - 1].at)) !== day) && (
+      <div key={`${selected.key}-${m.at}-${position}`} data-chat-row={position}>
+        {(!i || date.format(new Date(data.messages[index - 1].at)) !== day) && (
           <>
             {!isPreview && (
               <div className="mb-3.5 max-md:[@media(max-height:480px)]:mb-2 flex justify-center md:hidden">
@@ -626,21 +733,23 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
               </div>
               <div
                 ref={transcript}
+                style={{overflowAnchor:'none'}}
+                onScroll={onTranscriptScroll}
                 tabIndex={0}
                 role="region"
                 aria-label="Messages"
                 data-testid="chat-transcript"
                 className="h-[min(58dvh,560px)] min-h-64 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6"
               >
-                {data.earlier && (
+                {hasEarlier && (
                   <button
                     type="button"
                     disabled={busy}
                     data-testid="chat-earlier-btn"
-                    onClick={() => void load(selected.key, data.earlier)}
+                    onClick={() => movePage(true)}
                     className="mx-auto flex items-center gap-1 py-2 text-xs font-medium underline underline-offset-4 cursor-pointer"
                   >
-                    <ArrowUp size={13} aria-hidden />Earlier messages
+                    <ArrowUp size={13} aria-hidden />{busy ? 'Loading…' : 'Earlier messages'}
                   </button>
                 )}
                 {busy && data.messages.length === 0 ? (
@@ -650,6 +759,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                 ) : (
                   messages
                 )}
+                {newerButton}
               </div>
             </div>
           </>
@@ -876,28 +986,31 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
             {/* Maximized Scrollable Message Stream: Adapts to portrait (390x844) & short landscape (667x375) cleanly above 5-tab bar */}
             <div
               ref={transcript}
+              style={{overflowAnchor:'none'}}
+              onScroll={onTranscriptScroll}
               tabIndex={0}
               role="region"
               aria-label="Messages"
               data-testid="chat-history-transcript"
               className="max-md:h-[max(148px,calc(100dvh-var(--d4u-header-height,57px)-138px))] max-md:[@media(max-height:480px)]:h-[max(96px,calc(100dvh-var(--d4u-header-height,57px)-192px-env(safe-area-inset-bottom,0px)))] max-md:min-h-0 max-md:bg-white max-md:px-4 max-md:pt-4 max-md:pb-[calc(104px+env(safe-area-inset-bottom,0px))] max-md:[@media(max-height:480px)]:pt-2.5 max-md:[@media(max-height:480px)]:pb-3 max-md:[@media(max-height:480px)]:space-y-2.5 md:h-[min(58dvh,560px)] md:min-h-64 md:p-6 space-y-4 overflow-y-auto overscroll-contain"
             >
-              {data.earlier && (
+              {hasEarlier && (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void load(selected.key, data.earlier)}
+                  onClick={() => movePage(true)}
                   className="mx-auto flex items-center gap-1 max-md:gap-1.5 max-md:rounded-full max-md:border max-md:border-[#E5E2DC] max-md:bg-[#F7F6F3] max-md:px-3.5 max-md:py-1.5 max-md:text-[#0B0B0B] max-md:hover:bg-[#EFECE6] md:py-2 md:underline md:underline-offset-4 text-xs font-medium cursor-pointer"
                 >
                   <ArrowUp size={13} aria-hidden />
-                  Earlier messages
+                  {busy ? 'Loading…' : 'Earlier messages'}
                 </button>
               )}
 
               {messages}
+              {newerButton}
 
               {/* End-of-archive indicator cleanly visible above mobile 5-tab bar (hidden on short landscape to protect last-bubble visibility) */}
-              <div
+              <div hidden={hasNewer}
                 data-testid="mobile-chat-end-note"
                 className="pt-2 text-center md:hidden max-md:[@media(max-height:480px)]:hidden"
               >

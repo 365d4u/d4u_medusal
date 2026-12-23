@@ -9,11 +9,33 @@ import { chatDbPhase, chatStep, traceChat } from '../src/adapters/chat-diagnosti
 import { chatMedia, chatHistory, parseChatQuery } from '../src/adapters/chat-history'
 import { flowCrmId, type ChatSources } from '../src/adapters/chat-sources'
 import { accountService } from '../src/modules/customer-account/account'
+import { open, seal } from '../src/modules/customer-account/cipher'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
 
 const user = {id:'local-user',email:'user@example.test',family:'local-session',secret:'local-only'}
 const empty = {threads:[],selected:null,earlier:null,messages:[]}
+
+test('slow successful pages report stage durations without identity or message data', async t => {
+  const events:string[] = []
+  let now = 1
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(console,'warn',(line:string)=>events.push(line))
+  await traceChat({'x-chat-request-id':'0123456789abcdef'},'list',async()=>{
+    chatStep('verify_account')
+    now+=100
+    chatStep('flow_lookup')
+    now+=440
+    chatStep('messages')
+    now+=600
+    return {email:user.email,secret:user.secret}
+  })
+  assert.equal(events.length,1)
+  assert.doesNotMatch(events[0],/example|local-only/)
+  const row=JSON.parse(events[0])
+  assert.equal(row.event,'chat_page_timing')
+  assert.deepEqual(row.steps_ms,{input:0,verify_account:100,flow_lookup:440,messages:600})
+})
 
 test('concurrent chat failures preserve stage, attempt and duration without leaking source data', async t => {
   const lines: string[] = []
@@ -28,7 +50,7 @@ test('concurrent chat failures preserve stage, attempt and duration without leak
   }
   await Promise.all([
     assert.rejects(traceChat({'x-chat-request-id':id,'x-chat-attempt':'2'},'thread',
-      () => chatHistory(user,{},source)),{status:503, code:'CHAT_UNAVAILABLE'}),
+      () => chatHistory(user,{thread:'x'.repeat(43)},source)),{status:503, code:'CHAT_UNAVAILABLE'}),
     assert.rejects(traceChat({'x-chat-request-id':user.email,'x-chat-attempt':'99'},'list',
       () => chatHistory(user,{}, {...source,crmId:async () => {
         throw Object.assign(new Error('private '+user.secret),{name:'TimeoutError'})
@@ -130,6 +152,12 @@ test('chat history scopes every page to a verified email, its CRM customer and t
   const second = await chatHistory(user,parseChatQuery({thread,earlier}),source)
   assert.deepEqual(second.messages.map(row=>row.text),['first','visible-1','visible-2','visible-3'])
   assert.equal(second.earlier,null)
+  const context = 'chat-earlier-v1:'+thread
+  const {at,id} = open<{at:string;id:string}>(user.secret,context,earlier)
+  const legacy = seal(user.secret,context,{at,id})
+  assert.deepEqual((await chatHistory(user,{thread,earlier:legacy},source)).messages,second.messages)
+  const otherTarget = seal(user.secret,context,{at,id,target:'68002'})
+  await assert.rejects(chatHistory(user,{thread,earlier:otherTarget},source),{code:'INVALID_INPUT'})
   const other = first.threads[1].key
   assert.equal((await chatHistory(user,{thread:other},source)).messages[0].text,'second channel')
   await assert.rejects(chatHistory(user,{thread:other,earlier},source),{code:'INVALID_INPUT'})

@@ -5,6 +5,7 @@ import { createHmac } from 'node:crypto'
 import { AccountError } from '../modules/customer-account/errors'
 import { open, seal } from '../modules/customer-account/cipher'
 import { configuredChatSources, type ChatAccount, type ChatSources } from './chat-sources'
+import type { Row } from '../modules/customization/store'
 import type { ChatHistoryPage } from '../shared/contracts/customer-tools'
 
 export type ChatQuery = { thread?: string; earlier?: string }
@@ -105,20 +106,50 @@ export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSource
   }
 }
 
-type Cursor = { at: string; id: string }
+type Cursor = { at: string; id: string; target?: string }
+
+// Preserve microseconds and use the replica's (channel_conversation_id,timeline_at,id) index.
+// Only server-owned placeholders are interpolated. Values always travel as SQL parameters.
+function messagePage(match:string, params:unknown[], cursor?:Cursor) {
+  const before = cursor
+    ? `AND (m.timeline_at,m.id)<($${params.push(cursor.at)}::timestamptz,$${params.push(cursor.id)}::bigint)`
+    : ''
+  return `SELECT m.id::text AS id,m.timeline_at::text AS at,m.direction,m.text_body,m.kind,
+    m.attachment_count,m.attachments,${mediaLimit(match)}
+    FROM public.messages m WHERE m.channel_conversation_id=c.id AND ${visible(match)} ${before}
+    ORDER BY m.timeline_at DESC,m.id DESC LIMIT ${pageSize+1}`
+}
+
 async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): Promise<ChatHistoryPage> {
   const owner = await resolveOwner(source,user.email)
   if (!owner) return empty()
-  const args = [source.workspace,owner.crm_id,channels]
-  const archive = await archiveFor(user,source,owner.crm_id)
-  const directory = archiveCondition(archive,4)
-  chatStep('threads')
+  let cursor: Cursor | undefined
+  if (query.earlier && query.thread) {
+    chatStep('cursor')
+    try { cursor = open<Cursor>(user.secret,'chat-earlier-v1:'+query.thread,query.earlier) }
+    catch { /* Check live thread ownership before returning an invalid-cursor error. */ }
+  }
+  const grant = archiveCondition(await archiveFor(user,source,owner.crm_id),4)
+  const args = [source.workspace,owner.crm_id,channels,...grant.params]
+  const params:unknown[] = [...args]
+  // On initial load and on every new cursor, return the directory and just one
+  // bounded page in a single read-only statement and snapshot. The encrypted
+  // target is only a hint. Recompute the user-bound thread key before returning it.
+  const target = !query.thread ? 'c.rank=1'
+    : cursor?.target ? `c.id=$${params.push(cursor.target)}::bigint` : null
+  const payload = target
+    ? `CASE WHEN ${target} THEN (SELECT json_agg(p) FROM (${messagePage(grant.match,params,cursor)}) p) END`
+    : 'NULL'
+  chatStep(target ? 'messages' : 'threads')
   const list = await source.crm.query(`SELECT c.id::text AS id,c.channel,c.channel_account_id::text AS account,
-    recent.timeline_at AS last_at ${ownership}
-    JOIN LATERAL (SELECT m.timeline_at FROM public.messages m
-      WHERE m.channel_conversation_id=c.id AND ${visible(directory.match)}
-      ORDER BY m.timeline_at DESC,m.id DESC LIMIT 1) recent ON true
-    WHERE ${scope} ORDER BY recent.timeline_at DESC,c.id DESC`,[...args,...directory.params])
+    c.last_at,${payload} AS payload FROM (
+      SELECT c.id,c.channel,c.channel_account_id,c.workspace_id,c.customer_id,recent.timeline_at AS last_at,
+        row_number() OVER (ORDER BY recent.timeline_at DESC,c.id DESC) AS rank ${ownership}
+      JOIN LATERAL (SELECT m.timeline_at FROM public.messages m
+        WHERE m.channel_conversation_id=c.id AND ${visible(grant.match)}
+        ORDER BY m.timeline_at DESC,m.id DESC LIMIT 1) recent ON true
+      WHERE ${scope}
+    ) c ORDER BY c.rank`,params)
   chatStep('select_thread')
   const threads = list.rows.map(row => {
     const key = threadKey(user,source.workspace,owner,row)
@@ -132,27 +163,24 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): P
   if (index < 0) throw new AccountError(404,'CHAT_UNAVAILABLE')
   const selected = threads[index].key
   const context = 'chat-earlier-v1:' + selected
-  let cursor: Cursor | undefined
-  if (query.earlier) {
-    chatStep('cursor')
-    try { cursor = open<Cursor>(user.secret,context,query.earlier) }
-    catch { throw invalid() }
+  const row = list.rows[index]
+  if (query.earlier && (!cursor || (cursor.target && cursor.target !== row.id))) throw invalid()
+  let rows:Row[] = row.payload ?? []
+  if (!target) {
+    // Explicit thread switches and pre-upgrade cursors need the directory first.
+    // Recheck all ownership columns in the second snapshot.
+    chatStep('messages')
+    const values:unknown[] = [...args,row.id,row.account,row.channel]
+    const first = args.length+1
+    rows = (await source.crm.query(`SELECT p.* ${ownership}
+      CROSS JOIN LATERAL (${messagePage(grant.match,values,cursor)}) p
+      WHERE ${scope} AND c.id=$${first} AND c.channel_account_id=$${first+1} AND c.channel=$${first+2}`,values)).rows
   }
-  // Keep the exact PostgreSQL timestamp for pagination, even inside one millisecond.
-  chatStep('messages')
-  const grant = archiveCondition(archive,10)
-  const result = await source.crm.query(`SELECT m.id::text AS id,m.timeline_at::text AS at,
-    m.direction,m.text_body,m.kind,m.attachment_count,m.attachments,${mediaLimit(grant.match)} ${ownership}
-    JOIN public.messages m ON m.channel_conversation_id=c.id
-    WHERE ${scope} AND c.id=$4 AND c.channel_account_id=$8 AND c.channel=$9 AND ${visible(grant.match)}
-      AND ($5::timestamptz IS NULL OR (m.timeline_at,m.id)<($5::timestamptz,$6::bigint))
-    ORDER BY m.timeline_at DESC,m.id DESC LIMIT $7`,
-    [...args,list.rows[index].id,cursor?.at ?? null,cursor?.id ?? null,pageSize+1,list.rows[index].account,list.rows[index].channel,...grant.params])
   chatStep('format_messages')
-  const page = result.rows.slice(0,pageSize)
+  const page = rows.slice(0,pageSize)
   if (!page.length) return empty()
   const end = page[page.length-1]
-  const earlier = result.rows.length > pageSize ? seal(user.secret,context,{ at:end.at,id:end.id }) : null
+  const earlier = rows.length > pageSize ? seal(user.secret,context,{ at:end.at,id:end.id,target:row.id }) : null
   const messages: ChatHistoryPage['messages'] = page.reverse().map(m => ({
     media: chatFiles(m.attachments,m.media_limit).map((file,slot) => ({
       type: file.type,

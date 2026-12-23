@@ -2,6 +2,7 @@ import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '
 import type { RequestHandler } from 'express'
 import { createHmac } from 'node:crypto'
 import { chatHistory, chatMedia, parseChatMediaKey, parseChatQuery } from '../adapters/chat-history'
+import { chatStep, traceChat } from '../adapters/chat-diagnostics'
 import { streamChatMedia } from '../adapters/chat-media'
 import { parseChatMediaRange } from '../shared/contracts/chat-media-range'
 import { flowStudioOrderDetail, flowStudioOrders } from '../adapters/flow-studio-orders'
@@ -285,8 +286,9 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
 }
 
 export function previewChat(resource: 'history' | 'media') {
-  return async (req: MedusaRequest, res: MedusaResponse) => {
+  const handle = async (req: MedusaRequest, res: MedusaResponse) => {
     try {
+      chatStep('verify_account')
       const { customerId, viewId, allowed_chat_history } = await readPreviewSession(req)
       if (!allowed_chat_history) forbidden()
       const query = resource === 'media' ? parseChatMediaKey(req.query) : parseChatQuery(req.query)
@@ -303,13 +305,14 @@ export function previewChat(resource: 'history' | 'media') {
 
       // Separate preview tickets from real account sessions and from every other view.
       const account = {
-        id: customerId, email, family: 'storefront-preview:' + viewId,
+        id: customerId, email, family: 'storefront-preview:' + viewId, audience: 'staff-preview' as const,
         secret: createHmac('sha256', iamConfig().key).update('d4u/storefront-preview/chat/v1:' + viewId).digest('base64url'),
       }
       async function recheck() {
         const current = await readPreviewSession(req)
         if (!current.allowed_chat_history) forbidden()
-        if (current.customerId !== customerId || await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT') !== email) expired()
+        if (current.viewId !== viewId || current.customerId !== customerId ||
+            await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT') !== email) expired()
       }
       if (typeof query === 'string') {
         const file = await chatMedia(account, query)
@@ -317,6 +320,7 @@ export function previewChat(resource: 'history' | 'media') {
         return await streamChatMedia(file, req.headers.range, res, fetch, recheck)
       }
       const page: PreviewChatHistoryResponse = await chatHistory(account, query)
+      chatStep('recheck_account')
       await recheck()
       return res.json(page)
     } catch (error) {
@@ -330,6 +334,9 @@ export function previewChat(resource: 'history' | 'media') {
       return failure(res, error)
     }
   }
+  if (resource === 'media') return handle
+  return (req:MedusaRequest,res:MedusaResponse) => traceChat(req.headers,
+    req.query.earlier ? 'earlier' : req.query.thread ? 'thread' : 'list', () => handle(req,res))
 }
 
 export function previewOrders(resource: 'center' | 'custom' | 'studio', mode: 'list' | 'detail') {

@@ -1045,7 +1045,8 @@ function sanitizePreviewChatHistoryPayload(
           : null
     const media: Array<{ type: 'image' | 'video'; key: string }> = []
     if (Array.isArray(m.media)) {
-      for (const rawFile of m.media.slice(0, 20)) {
+      // The backend reviews each attachment and permits one archived reply with 30 files.
+      for (const rawFile of m.media.slice(0, 30)) {
         if (!rawFile || typeof rawFile !== 'object' || Array.isArray(rawFile)) {
           continue
         }
