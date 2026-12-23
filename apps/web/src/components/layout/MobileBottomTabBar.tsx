@@ -11,6 +11,7 @@ import {
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
+  ChevronRight,
   House,
   MessageCircle,
   Package,
@@ -645,26 +646,71 @@ export function MobileBottomTabBar() {
           className="relative mx-auto grid h-[56px] w-full max-w-[420px] grid-cols-5 items-center rounded-full border border-[#E5E2DC] bg-white px-1.5 shadow-[0_8px_22px_rgba(11,11,11,0.10)]"
         >
           {ordersTooltipPhase !== 'hidden' ? (
-            <button
-              type="button"
-              role="status"
-              aria-label="Find your order"
-              data-testid="mobile-tab-orders-tooltip"
+            <div
+              data-testid="mobile-tab-orders-tooltip-container"
               data-phase={ordersTooltipPhase}
-              onClick={handleOrdersTooltipClick}
-              className={`absolute bottom-[calc(100%+14px)] left-[calc(6px+(100%-12px)*0.7)] -translate-x-1/2 z-[1] inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-3 py-1.5 text-[11px] font-medium leading-none tracking-[0.01em] whitespace-nowrap text-white shadow-[0_6px_16px_rgba(11,11,11,0.22)] transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2 cursor-pointer ${
+              className={`pointer-events-none absolute inset-x-0 bottom-[calc(100%+16px)] z-[1] transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
                 ordersTooltipPhase === 'visible'
-                  ? 'opacity-100 translate-y-0 pointer-events-auto'
-                  : 'opacity-0 translate-y-1 pointer-events-none'
+                  ? 'opacity-100 translate-y-0'
+                  : 'opacity-0 translate-y-1.5'
               }`}
             >
-              <span>Find your order</span>
+              <button
+                type="button"
+                role="status"
+                aria-label="Find My Order — Track orders, CAD & shipping"
+                data-testid="mobile-tab-orders-tooltip"
+                data-phase={ordersTooltipPhase}
+                onClick={handleOrdersTooltipClick}
+                className={`relative ml-auto flex w-[244px] max-w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-[#2C2720] bg-[#0B0B0B] px-3 py-2.5 text-left text-white shadow-[0_12px_32px_rgba(0,0,0,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A059] focus-visible:ring-offset-2 cursor-pointer ${
+                  ordersTooltipPhase === 'visible'
+                    ? 'pointer-events-auto'
+                    : 'pointer-events-none'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  data-testid="mobile-tab-orders-tooltip-badge"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#C5A059]/45 bg-[#191714] text-[#C5A059]"
+                >
+                  <Package className="h-[15px] w-[15px]" strokeWidth={1.9} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[12px] font-semibold leading-tight tracking-[0.01em] text-white">
+                    Find My Order
+                  </span>
+                  <span className="mt-0.5 block truncate text-[10.5px] leading-snug text-[#B8B3AA]">
+                    Track orders, CAD &amp; shipping
+                  </span>
+                </span>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 text-[#C5A059]"
+                  strokeWidth={2}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#1F1C17]"
+                >
+                  <span
+                    data-testid="mobile-tab-orders-tooltip-progress"
+                    style={{
+                      transitionProperty: 'transform',
+                      transitionDuration: `${MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS}ms`,
+                      transitionTimingFunction: 'linear',
+                      transform:
+                        ordersTooltipPhase === 'visible' ? 'scaleX(0)' : 'scaleX(1)',
+                    }}
+                    className="block h-full w-full origin-left bg-[#C5A059] motion-reduce:transition-none motion-reduce:!transform-none"
+                  />
+                </span>
+              </button>
               <span
                 aria-hidden="true"
                 data-testid="mobile-tab-orders-tooltip-arrow"
-                className="pointer-events-none absolute -bottom-[4px] left-1/2 h-[8px] w-[8px] -translate-x-1/2 rotate-45 bg-[#0B0B0B]"
+                className="pointer-events-none absolute -bottom-[5px] left-[calc(6px+(100%-12px)*0.7)] h-[10px] w-[10px] -translate-x-1/2 rotate-45 border-r border-b border-[#2C2720] bg-[#0B0B0B]"
               />
-            </button>
+            </div>
           ) : null}
           {/* Left 1: Home */}
           <Link

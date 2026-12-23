@@ -26,7 +26,7 @@ describe('Item 578 Unit: Mobile Tab Bar Orders "Find your order" Tooltip Helpers
   it('enforces exact timing, scroll threshold, and storage constants', () => {
     assert.equal(MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY, 'd4u_orders_tab_tooltip_seen')
     assert.equal(MOBILE_TABBAR_ORDERS_TOOLTIP_DELAY_MS, 800)
-    assert.equal(MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS, 4000)
+    assert.equal(MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS, 5000)
     assert.equal(MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX, 40)
   })
 
@@ -105,14 +105,16 @@ describe('Item 578 Unit: Mobile Tab Bar Orders "Find your order" Tooltip Helpers
     assert.equal(hasPreviewOrdersTooltipParam(null), false)
   })
 
-  it('enforces zero backdrop-blur/filter in MobileBottomTabBar.tsx', () => {
+  it('enforces zero backdrop-blur/filter and obsidian luxury callout copy in MobileBottomTabBar.tsx', () => {
     const src = readFileSync(
       path.join(SRC_ROOT, 'components/layout/MobileBottomTabBar.tsx'),
       'utf8'
     )
     assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false)
-    assert.ok(src.includes('Find your order'))
+    assert.ok(src.includes('Find My Order'))
+    assert.ok(src.includes('Track orders, CAD &amp; shipping'))
     assert.ok(src.includes('mobile-tab-orders-tooltip'))
+    assert.ok(src.includes('mobile-tab-orders-tooltip-progress'))
   })
 })
 
@@ -198,7 +200,7 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
     return { context, page }
   }
 
-  it('appears after 800ms delay anchored above Orders, auto-hides after 4000ms, and enforces sessionStorage once-per-session cap (with ?preview_orders_tip=1 override)', async () => {
+  it('appears after 800ms delay as an Obsidian Luxury Callout anchored above Orders, auto-hides after 5000ms, and enforces sessionStorage once-per-session cap (with ?preview_orders_tip=1 override)', async () => {
     const { context, page } = await newMobilePage()
     try {
       await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' })
@@ -210,48 +212,68 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
       // Appears after ~800ms
       const tooltip = page.getByTestId('mobile-tab-orders-tooltip')
       await tooltip.waitFor({ state: 'visible', timeout: 2500 })
-      assert.equal((await tooltip.textContent())?.trim(), 'Find your order')
+      const text = (await tooltip.innerText()).trim()
+      assert.match(text, /Find My Order/)
+      assert.match(text, /Track orders, CAD & shipping/)
 
-      // Visual & alignment assertions: solid #0B0B0B, white text, zero blur, centered above Orders tab
+      // Visual & alignment assertions: solid #0B0B0B, warm border #2C2720, zero blur, safe right margin, arrow centered above Orders tab
       const geometry = await page.evaluate(() => {
         const tip = document.querySelector('[data-testid="mobile-tab-orders-tooltip"]')!
+        const arrow = document.querySelector('[data-testid="mobile-tab-orders-tooltip-arrow"]')!
+        const progress = document.querySelector('[data-testid="mobile-tab-orders-tooltip-progress"]')!
         const ordersTab = document.querySelector('[data-testid="mobile-tab-orders"]')!
         const dock = document.querySelector('[data-testid="mobile-bottom-tabbar-dock"]')!
         const tipRect = tip.getBoundingClientRect()
+        const arrowRect = arrow.getBoundingClientRect()
         const ordersRect = ordersTab.getBoundingClientRect()
         const dockRect = dock.getBoundingClientRect()
         const style = getComputedStyle(tip)
+        const progressStyle = getComputedStyle(progress)
         return {
           bg: style.backgroundColor,
+          borderColor: style.borderTopColor,
           color: style.color,
           backdropFilter: style.backdropFilter || 'none',
-          centerDelta: Math.abs(
-            tipRect.left + tipRect.width / 2 - (ordersRect.left + ordersRect.width / 2)
+          width: Math.round(tipRect.width),
+          rightMargin: Math.round(window.innerWidth - tipRect.right),
+          arrowCenterDelta: Math.abs(
+            arrowRect.left + arrowRect.width / 2 - (ordersRect.left + ordersRect.width / 2)
           ),
           gapAboveDock: dockRect.top - tipRect.bottom,
+          progressBg: progressStyle.backgroundColor,
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           seenFlag: window.sessionStorage.getItem('d4u_orders_tab_tooltip_seen'),
         }
       })
       assert.equal(geometry.bg, 'rgb(11, 11, 11)')
+      assert.equal(geometry.borderColor, 'rgb(44, 39, 32)')
       assert.equal(geometry.color, 'rgb(255, 255, 255)')
       assert.equal(geometry.backdropFilter, 'none')
+      assert.equal(geometry.progressBg, 'rgb(197, 160, 89)')
       assert.ok(
-        geometry.centerDelta <= 4,
-        `Tooltip center must align with Orders tab center (delta=${geometry.centerDelta}px)`
+        geometry.width >= 236 && geometry.width <= 252,
+        `Callout card width must be 236–252px (got ${geometry.width}px)`
       )
       assert.ok(
-        geometry.gapAboveDock >= 8 && geometry.gapAboveDock <= 18,
+        geometry.rightMargin >= 11 && geometry.rightMargin <= 14,
+        `Callout card right margin must stay ~12px from viewport right edge (got ${geometry.rightMargin}px)`
+      )
+      assert.ok(
+        geometry.arrowCenterDelta <= 4,
+        `Tooltip arrow center must align with Orders tab center (delta=${geometry.arrowCenterDelta}px)`
+      )
+      assert.ok(
+        geometry.gapAboveDock >= 10 && geometry.gapAboveDock <= 20,
         `Tooltip must sit cleanly above dock (gap=${geometry.gapAboveDock}px)`
       )
       assert.ok(geometry.overflowX <= 1)
       assert.equal(geometry.seenFlag, '1')
 
-      // Auto-hides after 4000ms + exit transition and unmounts completely from DOM
+      // Auto-hides after 5000ms + exit transition and unmounts completely from DOM
       await page.waitForFunction(
         () => !document.querySelector('[data-testid="mobile-tab-orders-tooltip"]'),
         undefined,
-        { timeout: 6000 }
+        { timeout: 7000 }
       )
       assert.equal(await tooltip.count(), 0)
 
@@ -263,7 +285,7 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
       // ?preview_orders_tip=1 allows local demo re-triggering
       await page.goto(`${origin}/?preview_orders_tip=1`, { waitUntil: 'domcontentloaded' })
       await tooltip.waitFor({ state: 'visible', timeout: 2500 })
-      assert.equal((await tooltip.textContent())?.trim(), 'Find your order')
+      assert.match((await tooltip.innerText()).trim(), /Find My Order/)
     } finally {
       await context.close()
     }
