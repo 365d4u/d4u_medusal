@@ -165,6 +165,7 @@ jobs:
 
       - name: Verify per-service ancestry, production files, targets and remote HEAD
         env:
+          MEDUSA_APPLIED_MIGRATIONS_SHA256: ${{ vars.MEDUSA_APPLIED_MIGRATIONS_SHA256 }}
           GH_TOKEN: ${{ github.token }}
           BIZ_PLAN: ${{ inputs.biz_plan }}
           BASE_RELEASE: ${{ steps.preflight.outputs.active }}
@@ -358,6 +359,7 @@ jobs:
       - name: Stage, assemble, activate and collect old releases
         if: inputs.targets != 'verify'
         env:
+          MEDUSA_APPLIED_MIGRATIONS_SHA256: ${{ vars.MEDUSA_APPLIED_MIGRATIONS_SHA256 }}
           BIZ_PLAN: ${{ inputs.biz_plan }}
           BASE_RELEASE: ${{ steps.preflight.outputs.active }}
           GH_TOKEN: ${{ github.token }}

@@ -36,6 +36,26 @@ class Guard(unittest.TestCase):
                 self.targets(self.commits, HEAD)
             self.assertEqual(self.targets(self.commits, HEAD, verify_only=True), "verify")
 
+    def test_only_exact_previously_applied_migrations_may_ship(self):
+        path = "apps/backend/src/modules/example/migrations/Migration20261223050600.ts"
+        self.change["apps/backend"] = path
+
+        def git(*args):
+            if args[0] == "diff":
+                return self.change.get(args[7], "")
+            return "f"*40 if args[0] == "rev-parse" else ""
+
+        self.git.side_effect = git
+        with patch.dict(os.environ, MEDUSA_APPLIED_MIGRATIONS_SHA256="6c12289966458a3f09486c10fe928de6d85ab473d4b89a408cbfd20ba8a85412"):
+            self.assertEqual(self.targets(self.commits, HEAD), "backend")
+            self.change["apps/backend"] = path.replace("50600", "50601")
+            with self.assertRaises(SystemExit):
+                self.targets(self.commits, HEAD)
+            self.change["apps/backend"] = path
+            self.git.side_effect = lambda *args: "exists" if args[0] == "ls-tree" else git(*args)
+            with self.assertRaises(SystemExit):
+                self.targets(self.commits, HEAD)
+
     def test_rejects_moved_main_or_dirty_checkout(self):
         check = guard["check_main"]
         tip = f"ref: refs/heads/main\tHEAD\n{HEAD}\tHEAD\n{HEAD}\trefs/heads/main"

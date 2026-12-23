@@ -1,5 +1,6 @@
 """Check a single Biz-authorized Medusa production run at each release boundary."""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,21 @@ def check_main(commit):
             "Remote HEAD or main changed. Merge, test and review a new plan.")
 
 
+def check_migrations(files, base, commit):
+    blobs = {}
+    for name in files.split("\0"):
+        if "/migrations/" not in name.lower() and not name.lower().endswith(".sql"):
+            continue
+        require(re.fullmatch(r"apps/backend/src/modules/[\w-]+/migrations/Migration\d{14}\.ts", name)
+                and not git("ls-tree", base, "--", name), "Only new Medusa migrations can have receipts")
+        # Resolving the exact Git object also rejects missing or deleted paths.
+        blobs[name] = git("rev-parse", "--verify", commit + ":" + name)
+    if blobs:
+        encoded = json.dumps(blobs, sort_keys=True, separators=(",", ":")).encode()
+        require(hashlib.sha256(encoded).hexdigest() == os.environ.get("MEDUSA_APPLIED_MIGRATIONS_SHA256"),
+                "Verify the production migration receipt separately before deployment")
+
+
 def required_targets(commits, commit, verify_only=False):
     require(set(commits) == set(APPS), "Incomplete production inventory")
     targets = []
@@ -50,8 +66,7 @@ def required_targets(commits, commit, verify_only=False):
         if not files or verify_only:
             continue
         require(app != "storefront", "Compatibility service changes require separate review")
-        require(not any("/migrations/" in name.lower() or name.lower().endswith(".sql")
-                        for name in files.split("\0")), "Review migrations separately")
+        check_migrations(files, base, commit)
         targets.append(app)
     return ",".join(targets) or "verify"
 
