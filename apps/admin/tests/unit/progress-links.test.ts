@@ -68,6 +68,8 @@ test('custom-orders IAM permission gates progress-links access', () => {
     enabled: true,
     super_admin: false,
     pages: ['custom-orders'],
+    create_invoices: false,
+    manage_payment_limit: false,
     custom_order_role: 'staff',
   })
   assert.equal(withCustomOrders.canAccessCustomOrders, true)
@@ -76,6 +78,8 @@ test('custom-orders IAM permission gates progress-links access', () => {
     enabled: true,
     super_admin: false,
     pages: ['products'],
+    create_invoices: false,
+    manage_payment_limit: false,
     custom_order_role: 'staff',
   })
   assert.equal(withoutCustomOrders.canAccessCustomOrders, false)
