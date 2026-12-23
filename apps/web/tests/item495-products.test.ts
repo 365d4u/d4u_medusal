@@ -49,6 +49,8 @@ test('Read-only native cards have no detail navigation, account fetch or private
   assert.doesNotMatch(card,/href=|<Link|fetch|router\.|custom-orders/)
   assert.match(products,/key=\{order.detail_key \?\? order.order_no\}/)
   assert.match(products,/buildDetailHref\(order.detail_key \?\? order.order_no\)/)
+  assert.match(products,/<h1[^>]*>\s*Product Orders\s*<\/h1>/)
+  assert.match(component('StudioOrderDetailClient'),/Product Orders/)
   const forbidden = new RegExp(['backdrop'+'-(blur|filter)','[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'].join('|'),'i')
   for (const source of [products,component('StudioOrderDetailClient'),component('PreviewOrdersViewClient')])
     assert.doesNotMatch(source,forbidden)

@@ -79,7 +79,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     )
     assert.deepEqual(
       MOBILE_TABBAR_ITEMS.map((item) => item.label),
-      ['Home', 'Bag', 'Message', 'Products', 'Me']
+      ['Home', 'Bag', 'Message', 'Orders', 'Me']
     )
     assert.equal(MOBILE_TABBAR_HOME_HREF, '/')
     assert.equal(MOBILE_TABBAR_BAG_HREF, '/cart')
@@ -889,7 +889,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(
       (await page.getByTestId('mobile-tab-orders').textContent())?.trim(),
-      'Products'
+      'Orders'
     )
     assert.equal(
       await page.getByTestId('mobile-tab-me').getAttribute('href'),
@@ -1410,6 +1410,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         hasReviewOrders: /Review Orders/i.test(visibleText),
         hasChatHistory: /Chat History/i.test(visibleText),
         hasProducts: /\bProducts\b/i.test(visibleText),
+        hasProductOrders: /\bProduct Orders\b/i.test(visibleText),
         signOutBottom: Math.round(signOutBtn.getBoundingClientRect().bottom),
         tabBarTop: Math.round(bar.getBoundingClientRect().top),
         blurCount: blurs.length,
@@ -1427,6 +1428,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(mobileMeMetrics.hasReviewOrders, false)
     assert.equal(mobileMeMetrics.hasChatHistory, false)
     assert.equal(mobileMeMetrics.hasProducts, false)
+    assert.equal(mobileMeMetrics.hasProductOrders, false)
     assert.equal(mobileMeMetrics.blurCount, 0)
     assert.ok(
       mobileMeMetrics.signOutBottom <= mobileMeMetrics.tabBarTop,
@@ -1470,7 +1472,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       false,
       'Mobile /account/products must hide redundant Personal Center top chrome'
     )
-    await page.getByRole('heading', { name: 'Products' }).waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: 'Product Orders' }).waitFor({ state: 'visible' })
     await page.getByTestId('mobile-products-subtitle').waitFor({ state: 'visible' })
     await page.getByTestId('mobile-products-refresh-button').waitFor({ state: 'visible' })
     await page.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
@@ -1572,7 +1574,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       .evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText.trim()))
     assert.deepEqual(desktopSidebarLabels, [
       'Overview',
-      'Products',
+      'Product Orders',
       'Chat History',
       'Saved Items',
       'Address Book',
@@ -1590,7 +1592,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       await desktopPage.setViewportSize({ width, height: 900 })
       await desktopPage.goto('/account/products', { waitUntil: 'networkidle' })
       const prodH1Size = await desktopPage
-        .getByRole('heading', { name: 'Products' })
+        .getByRole('heading', { name: 'Product Orders' })
         .evaluate((el) => getComputedStyle(el).fontSize)
       assert.equal(prodH1Size, '36px', `Products H1 at ${width}px must match baseline 36px`)
 
@@ -2210,7 +2212,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       )
     assert.deepEqual(previewNavLabels, [
       'Overview',
-      'Products',
+      'Product Orders',
       'Chat History',
       'Saved Items',
       'Address Book',

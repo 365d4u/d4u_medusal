@@ -1227,7 +1227,7 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
       const nav = width === 1440
         ? page.getByRole('navigation', { name: 'Account navigation' })
         : page.getByTestId('mobile-bottom-tabbar')
-      await nav.getByRole('link', { name: 'Products' }).waitFor()
+      await nav.getByRole('link', { name: width === 1440 ? 'Product Orders' : 'Orders' }).waitFor()
       assert.equal(await page.getByRole('link', { name: /^My (Custom )?Orders$/ }).count(), 0)
     }
     await selector.selectOption(threads[1].key)

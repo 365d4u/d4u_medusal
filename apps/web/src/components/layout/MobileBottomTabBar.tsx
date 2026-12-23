@@ -85,7 +85,7 @@ function smoothScrollToTop(): void {
  *   content bleed-through, framing a centered floating white capsule island
  *   (`rounded-full bg-white border border-[#E5E2DC] shadow-[0_8px_22px_rgba(11,11,11,0.10)]`).
  * - Strictly opaque solid surfaces with zero glassmorphism.
- * - 5 symmetric items: Home · Bag · [Message] · Products · Me.
+ * - 5 symmetric items: Home · Bag · [Message] · Orders · Me.
  * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
  *   ring + 1.5px champagne-gold ring (`#C5A059`), gold indicator dot, and distinct
  *   current-page state (`aria-current="page"` + active halo/indicator) on `/account/chat-history`.
@@ -614,7 +614,7 @@ export function MobileBottomTabBar() {
             ) : null}
           </button>
 
-          {/* Right 1: Products */}
+          {/* Right 1: Orders */}
           <Link
             href={MOBILE_TABBAR_ORDERS_HREF}
             prefetch={false}
@@ -642,7 +642,7 @@ export function MobileBottomTabBar() {
                   : 'font-medium'
               }`}
             >
-              Products
+              Orders
             </span>
           </Link>
 

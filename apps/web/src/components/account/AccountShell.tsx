@@ -78,7 +78,7 @@ const NAV_ITEMS: ReadonlyArray<{
   },
   {
     key: 'products',
-    label: 'Products',
+    label: 'Product Orders',
     href: '/account/products',
     icon: <Package size={16} strokeWidth={1.75} aria-hidden />,
   },

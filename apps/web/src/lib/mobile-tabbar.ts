@@ -51,7 +51,7 @@ export const MOBILE_TABBAR_ITEMS: readonly MobileTabBarItemDefinition[] = [
   },
   {
     id: 'orders',
-    label: 'Products',
+    label: 'Orders',
     href: MOBILE_TABBAR_ORDERS_HREF,
     kind: 'link',
   },

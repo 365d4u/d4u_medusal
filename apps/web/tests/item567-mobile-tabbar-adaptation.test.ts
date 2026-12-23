@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   MOBILE_TABBAR_HIDDEN_PREFIXES,
+  MOBILE_TABBAR_ITEMS,
   getActiveMobileTabId,
   resolveMobileBottomTabBarVisibility,
   shouldHideFloatingContactOnMobile,
@@ -266,5 +267,38 @@ describe('Item 567: Sitewide Non-Payment Mobile Bottom Tab Bar Adaptation', () =
       )
       assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false)
     }
+  })
+
+  it('aligns mobile Tab Bar 4th tab copy to Orders and Personal Center widescreen navigation to Product Orders', () => {
+    const ordersTab = MOBILE_TABBAR_ITEMS.find((item) => item.id === 'orders')
+    assert.equal(ordersTab?.label, 'Orders')
+    assert.equal(ordersTab?.href, '/account/products')
+
+    const tabBarSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/layout/MobileBottomTabBar.tsx'),
+      'utf8'
+    )
+    assert.match(
+      tabBarSrc,
+      /data-testid="mobile-tab-orders"[\s\S]*?>\s*Orders\s*<\/span>/
+    )
+
+    const accountShellSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/account/AccountShell.tsx'),
+      'utf8'
+    )
+    assert.match(
+      accountShellSrc,
+      /key:\s*'products',\s*label:\s*'Product Orders',\s*href:\s*'\/account\/products'/
+    )
+
+    const overviewSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/account/AccountOverviewClient.tsx'),
+      'utf8'
+    )
+    assert.match(
+      overviewSrc,
+      /title:\s*'Product Orders',\s*href:\s*'\/account\/products'/
+    )
   })
 })

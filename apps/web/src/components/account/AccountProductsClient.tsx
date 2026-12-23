@@ -54,7 +54,7 @@ function StudioOrderList({
 }) {
   const [visible, setVisible] = useState(PAGE_SIZE)
   return (
-    <section aria-label="Products" className="space-y-4">
+    <section aria-label="Product Orders" className="space-y-4">
       <div
         className={
           isPreview
@@ -251,7 +251,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
       <div className="space-y-5">
         <div className="flex items-center justify-between gap-3">
           <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">
-            Products
+            Product Orders
           </h1>
           <Button
             variant="secondary"
@@ -318,7 +318,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
       <div className="flex items-center justify-between gap-3 max-md:border-b max-md:border-[#E5E2DC] max-md:bg-white max-md:px-4 max-md:py-3">
         <div className="min-w-0">
           <h1 className="m-0 max-md:text-[18px] max-md:font-bold max-md:leading-tight max-md:tracking-[-0.02em] max-md:text-[#0B0B0B] md:font-serif-luxury md:text-4xl md:font-semibold md:text-[#0D0D0D]">
-            Products
+            Product Orders
           </h1>
           <p
             data-testid="mobile-products-subtitle"

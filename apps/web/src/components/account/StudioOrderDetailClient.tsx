@@ -197,7 +197,7 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
             ? 'Multiple Flow customer profiles matched this email address. Please confirm ownership in Flow before sharing.'
             : 'Please contact us to confirm which orders belong to your account.'
         )
-      } else if (status === 404) setError('This product is unavailable in your account. Check Products or contact us.')
+      } else if (status === 404) setError('This product is unavailable in your account. Check Product Orders or contact us.')
       else setError('We couldn’t load this order. Select Refresh to try again.')
     })
     return () => controller.abort()
@@ -216,7 +216,7 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
           data-testid="studio-detail-back-products"
           className="flex items-center gap-2 text-sm font-medium hover:underline"
         >
-          <ArrowLeft size={16} aria-hidden />Products
+          <ArrowLeft size={16} aria-hidden />Product Orders
         </Link>
         <Button size="sm" variant="secondary" disabled={loading} onClick={() => {
           setOrder(null)
