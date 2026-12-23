@@ -7,6 +7,7 @@ import {
 import { bad, managementDb } from '../store-management'
 import { allowedSalesChannels, catalogRegion } from '../storefront-catalog-reads'
 import { productQuoteContexts } from '../storefront-categories'
+import { pagination, type Query } from './content'
 import { quoteOnlyProduct, standardVariant } from '../storefront-pricing'
 
 export function origins() {
@@ -57,6 +58,7 @@ export interface CatalogProduct {
   title: string
   status: string
   thumbnail?: string | null
+  categories?: { id: string; handle: string; name: string }[]
   images: { id: string; url: string }[]
   metadata?: Record<string, any> | null
   options: { id: string; title: string; is_exclusive: boolean; values: { value: string }[] }[]
@@ -67,10 +69,10 @@ export interface CatalogProduct {
   }[]
 }
 
-export async function loadProducts(scope: MedusaContainer, filters: { handle: string[] } | { id: string[] }) {
+export async function loadProducts(scope: MedusaContainer, filters: { handle: string[] } | { id: string[] }, detail = false) {
   const { data } = await scope.resolve(ContainerRegistrationKeys.QUERY).graph({
     entity: 'product', filters,
-    fields: ['id','handle','title','status','metadata','thumbnail','images.id','images.url',
+    fields: [...(detail ? ['categories.id','categories.name','categories.handle'] : []), 'id','handle','title','status','metadata','thumbnail','images.id','images.url',
       'options.id','options.title','options.is_exclusive','options.values.value',
       'variants.id','variants.sku','variants.title','variants.metadata','variants.price_set.id',
       'variants.options.value','variants.options.option_id',
@@ -84,6 +86,7 @@ export const customization = (scope: MedusaContainer) => scope.resolve<Customiza
 export interface Snapshot {
   product: CatalogProduct
   spec?: CustomProductPricingSpec
+  variantPrices: (number | null)[]
   item: CatalogCliStatusItem
 }
 
@@ -108,7 +111,7 @@ export async function snapshots(scope: MedusaContainer, products: CatalogProduct
     const amounts = variants.filter(v => standardVariant(v, context))
       .map(v => usd.get(v.price_set?.id ?? '') ?? 0).filter(n => Number.isFinite(n) && n > 0)
     return {
-      product, spec,
+      product, spec, variantPrices: variants.map(v => usd.get(v.price_set?.id ?? '') ?? null),
       item: {
         product_id: id, title, handle, status, mode: quote ? 'custom_quote' : 'standard',
         price_usd: !quote && amounts.length ? Math.min(...amounts) : null,
@@ -120,4 +123,46 @@ export async function snapshots(scope: MedusaContainer, products: CatalogProduct
       },
     }
   })
+}
+
+export async function productDetail(scope: MedusaContainer, lookup: unknown) {
+  if (typeof lookup !== 'string' || !lookup.trim()) throw bad('Expected product ID or handle')
+  const byId = await loadProducts(scope, { id: [lookup] }, true)
+  const products = byId.length ? byId : await loadProducts(scope, { handle: [lookup] }, true)
+  const result = (await snapshots(scope, products))[0]
+  if (!result) return null
+  const { product, item, variantPrices } = result
+  const metadata = product.metadata
+  const videos = [
+    { slot: 'cover', url: metadata?.catalog_cover_video },
+    { slot: 'detail', url: metadata?.legacy?.video || metadata?.video },
+  ].filter(v => typeof v.url === 'string' && v.url)
+  return {
+    ...item, id: product.id, thumbnail: product.thumbnail, videos,
+    images: product.images.map(({ id, url }) => ({ id, url })),
+    categories: product.categories?.map(({ id, name, handle }) => ({ id, name, handle })) ?? [],
+    variants: product.variants.map(({ id, title, sku }, i) => ({ id, title, sku, price_usd: variantPrices[i] })),
+  }
+}
+
+export async function productList(query: Query) {
+  const { limit, offset } = pagination(query, 20)
+  const { q = '', category = '', status = 'all' } = query
+  if (typeof q !== 'string' || typeof category !== 'string' || typeof status !== 'string' ||
+      !['all','draft','proposed','published','rejected'].includes(status)) throw bad('Invalid product filters')
+  const { rows } = await managementDb().query(`
+    WITH matches AS (
+      SELECT p.id,p.title,p.handle,p.status,p.created_at FROM product p
+      WHERE p.deleted_at IS NULL AND ($1 = 'all' OR p.status::text = $1)
+        AND ($2 = '' OR strpos(lower(concat_ws(' ',p.id,p.title,p.handle)),lower($2)) > 0)
+        AND ($3 = '' OR EXISTS (
+          SELECT 1 FROM product_category_product pc JOIN product_category c ON c.id=pc.product_category_id
+          WHERE pc.product_id=p.id AND c.deleted_at IS NULL AND (c.handle=$3 OR c.id=$3)))
+    ), page AS (
+      SELECT * FROM matches ORDER BY created_at DESC,id LIMIT $4 OFFSET $5
+    )
+    SELECT (SELECT count(*)::int FROM matches) AS count,
+      (SELECT json_agg(page ORDER BY created_at DESC,id) FROM page) AS products`,
+    [status, q, category, limit, offset])
+  return { products: rows[0].products ?? [], count: rows[0].count, limit, offset }
 }

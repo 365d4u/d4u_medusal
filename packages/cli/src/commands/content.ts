@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import {
-  contentId, reviewSourcePlatform, reviewStatuses, validateDailyManifest, validateReviewManifest,
+  contentId, reviewSourcePlatform, validateDailyManifest, validateReviewManifest,
   type ContentDomain, type DailySummary, type ReviewSummary, type ReviewStatus,
 } from '../../../contracts/src/content-cli'
 import { api, asJson, output, readJson, saveJson, type Api } from '../runtime'
@@ -20,10 +20,6 @@ interface Flags extends MediaFlags {
   concurrency?: string
   yes?: boolean
   from?: string
-  q?: string
-  limit?: string
-  offset?: string
-  status?: string
 }
 type Item = ReviewSummary | DailySummary
 const key = (domain: ContentDomain) => domain === 'reviews' ? 'reviews' : 'items'
@@ -153,20 +149,6 @@ async function review(domain: ContentDomain, client: Api, command: string, ids: 
 }
 
 export async function content(domain: ContentDomain, [command, ...args]: string[], flags: Flags) {
-  if (command === 'list') {
-    if (args.length) throw new Error('Unexpected list arguments')
-    const statuses: readonly string[] = domain === 'reviews' ? reviewStatuses : ['all','draft','published']
-    const params = new URLSearchParams()
-    if (flags.status !== undefined && !statuses.includes(flags.status)) throw new Error('Invalid --status')
-    for (const name of ['status','q','limit','offset'] as const) {
-      const value = flags[name]
-      if (value !== undefined) params.set(name, value)
-    }
-    if (flags.limit !== undefined && (!/^\d+$/.test(flags.limit) || +flags.limit < 1 || +flags.limit > 100))
-      throw new Error('Choose --limit from 1 to 100')
-    if (flags.offset !== undefined && !/^\d+$/.test(flags.offset)) throw new Error('Invalid --offset')
-    return output(await api().request(domain + '/list' + (params.size ? '?' + params : '')))
-  }
   if (command !== 'push' && command !== 'validate') {
     const client = api()
     return review(domain, client, command, targets(domain, client, args, flags.from), flags.yes)

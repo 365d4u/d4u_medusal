@@ -247,7 +247,7 @@ test('426, error codes and server minimum headers override the cache, including 
     state.upgrade = { action, status, body }
     const result = await run(action === 'whoami' ? ['whoami'] : push, { env, code: 42 })
     assert.equal(result.code, 'CLI_UPGRADE_REQUIRED')
-    assert.equal(result.current_version, '0.5.0')
+    assert.equal(result.current_version, '0.5.1')
     assert.equal(result.min_version, '0.5.0')
     assert.equal(result.latest_version, '0.6.0')
     assert.equal(result.upgrade_command, 'd4u upgrade')

@@ -45,6 +45,7 @@ const routes = new Map<string, CliDomain | 'staff'>([
   ['GET /admin/catalog-cli/taxonomy', 'catalog'],
   ['POST /admin/catalog-cli/media/prepare', 'catalog'],
   ['POST /admin/catalog-cli/media/complete', 'catalog'],
+  ['GET /admin/catalog-cli/products/list', 'catalog'],
   ['GET /admin/catalog-cli/products/status', 'catalog'],
   ['POST /admin/catalog-cli/products/upsert', 'catalog'],
   ['POST /admin/catalog-cli/products/publish', 'catalog'],

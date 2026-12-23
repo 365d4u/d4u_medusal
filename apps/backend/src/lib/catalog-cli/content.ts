@@ -53,16 +53,22 @@ export function queryIds(query: Query) {
   return contentIds(typeof query.ids === 'string' ? query.ids.split(',') : [])
 }
 
-export function list<T extends { status: string }>(items: T[], query: Query, statuses: readonly string[],
-  search: (item: T) => unknown[]) {
-  const { status = 'all', q = '' } = query
+export function pagination(query: Query, defaultLimit = 25) {
   for (const value of [query.limit, query.offset]) {
     if (value !== undefined && (typeof value !== 'string' || !/^\d+$/.test(value))) throw bad('Invalid pagination')
   }
-  const limit = Number(query.limit ?? 25), offset = Number(query.offset ?? 0)
-  if (typeof q !== 'string' || typeof status !== 'string' || (status !== 'all' && !statuses.includes(status)) ||
-      !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
-    throw bad('Invalid list filters (limit 1–100)')
+  const limit = Number(query.limit ?? defaultLimit), offset = Number(query.offset ?? 0)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
+    throw bad('Invalid pagination (limit 1–100)')
+  return { limit, offset }
+}
+
+export function list<T extends { status: string }>(items: T[], query: Query, statuses: readonly string[],
+  search: (item: T) => unknown[]) {
+  const { status = 'all', q = '' } = query
+  const { limit, offset } = pagination(query)
+  if (typeof q !== 'string' || typeof status !== 'string' || (status !== 'all' && !statuses.includes(status)))
+    throw bad('Invalid list filters')
   const filtered = items.filter(row => (status === 'all' || row.status === status ||
     (status === 'draft' && row.status === 'draft_changes')) &&
     (!q || search(row).join(' ').toLowerCase().includes(q.toLowerCase())))

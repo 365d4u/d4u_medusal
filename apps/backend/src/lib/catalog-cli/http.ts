@@ -4,7 +4,7 @@ import { ContractValidationError, validateCatalogCliHandle, type CliDomain, type
 import { directImageUpload } from '../r2-media-upload'
 import { handleR2VideoUpload } from '../r2-video-upload'
 import { cliActor } from './auth'
-import { loadProducts, origins, snapshots, taxonomy } from './reads'
+import { loadProducts, productDetail, productList, origins, snapshots, taxonomy } from './reads'
 import { publish, upsert } from './products'
 import { reviews } from './reviews'
 import { daily } from './daily'
@@ -40,7 +40,7 @@ export function contentRoute(domain: ContentDomain, action: ContentAction) {
   }
 }
 
-export function catalogRoute(action: 'whoami' | 'taxonomy' | 'prepare' | 'complete' | 'upsert' | 'status' | 'publish') {
+export function catalogRoute(action: 'list' | 'whoami' | 'taxonomy' | 'prepare' | 'complete' | 'upsert' | 'status' | 'publish') {
   return async (req: MedusaRequest, res: MedusaResponse) => {
     const actor = cliActor(req)
     if (!actor) return res.status(401).json({ message: 'Catalog authentication required' })
@@ -58,7 +58,13 @@ export function catalogRoute(action: 'whoami' | 'taxonomy' | 'prepare' | 'comple
           return res.json(await upsert(scope, actor, body))
         case 'publish':
           return res.json(await publish(scope, actor, body))
+        case 'list':
+          return res.json(await productList(req.query))
         case 'status': {
+          if (req.query.lookup !== undefined) {
+            const product = await productDetail(scope, req.query.lookup)
+            return product ? res.json({ product }) : res.status(404).json({ message: 'Product not found' })
+          }
           if (typeof req.query.handles !== 'string') return res.status(400).json({ message: 'Specify handles' })
           const handle = req.query.handles.split(',').map(validateCatalogCliHandle)
           const items = await snapshots(scope, await loadProducts(scope, { handle }))

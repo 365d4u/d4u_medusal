@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util'
 import { asJson, configure, logout, output, showConfig } from './runtime'
 import { login, whoami } from './commands/iam'
+import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
 import { compress } from './commands/compress'
 import { catalog } from './commands/catalog'
@@ -20,6 +21,10 @@ const usage = [
   'd4u whoami',
   'd4u media compress <inputs...> --profile catalog|reviews|daily [--slot cover|detail] [--out <dir>] [--recursive] [--force] [--dry-run]',
   'd4u media compress --manifest <product.json|review.json|daily.json> [--profile <name>] [--out <dir>] [--force] [--dry-run]',
+  'd4u product list [--q <text> | --search <text>] [--category <id-or-handle>] [--status <status>] [--limit <n>] [--offset <n>]',
+  'd4u product get <id-or-handle> (alias: d4u catalog get/list)',
+  'd4u category list [--q <text>] [--parent <id-or-handle>] [--tree] [--limit <n>] [--offset <n>]',
+  'd4u category get <id-or-handle>',
   'd4u catalog taxonomy',
   'd4u catalog validate <path> [--offline]',
   'd4u catalog push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 4]',
@@ -27,13 +32,15 @@ const usage = [
   'd4u catalog publish [handles...] [--from <file>] [--yes]',
   'd4u reviews validate <path> [--offline] [--source-platform <platform>]',
   'd4u reviews push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 1..32] [--source-platform <platform>]',
-  'd4u reviews list [--status pending|approved|spam|trash] [--q <text>] [--limit <n>] [--offset <n>]',
+  'd4u review get <id> (aliases: d4u reviews get/list, d4u customer-say get/list)',
+  'd4u review list [--rating <1..5>] [--status pending|approved|spam|trash] [--q <text>] [--limit <n>] [--offset <n>]',
   'd4u reviews status [ids...] [--from <file>]',
   'd4u reviews approve [ids...] [--from <file>] [--yes]',
   'd4u reviews hide [ids...] [--from <file>] [--yes]',
   'd4u reviews trash [ids...] [--from <file>] [--yes]',
   'd4u daily validate <path> [--offline]',
   'd4u daily push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 1..32]',
+  'd4u daily get <id>',
   'd4u daily list [--status all|draft|published] [--q <text>] [--limit <n>] [--offset <n>]',
   'd4u daily status [ids...] [--from <file>]',
   'd4u daily publish [ids...] [--from <file>] [--yes]',
@@ -50,6 +57,8 @@ async function main() {
       version: { type: 'boolean', short: 'v' }, target: { type: 'string' },
       check: { type: 'boolean' }, force: { type: 'boolean' },
       url: { type: 'string' }, 'no-open': { type: 'boolean' }, offline: { type: 'boolean' },
+      search: { type: 'string' }, category: { type: 'string' }, parent: { type: 'string' },
+      tree: { type: 'boolean' }, rating: { type: 'string' },
       status: { type: 'string' }, q: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' },
       profile: { type: 'string' }, slot: { type: 'string' }, out: { type: 'string' },
       recursive: { type: 'boolean' }, manifest: { type: 'string' },
@@ -72,12 +81,15 @@ async function main() {
     const source = domain === 'reviews' ? ['source-platform'] : []
     allowed[domain + ' validate'] = ['offline', ...source]
     allowed[domain + ' push'] = [...pushFlags, ...source]
-    allowed[domain + ' list'] = ['status', 'q', 'limit', 'offset']
     allowed[domain + ' status'] = ['from']
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['catalog', 'reviews', 'daily']
+  const domains = Object.keys(readFilters)
+  for (const domain of domains) {
+    allowed[domain + ' list'] = ['q', 'limit', 'offset', ...readFilters[domain]]
+    allowed[domain + ' get'] = []
+  }
   const key = ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
   for (const flag of Object.keys(values)) {
@@ -91,6 +103,8 @@ async function main() {
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
   if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
+  if (domains.includes(command) && ['list', 'get'].includes(args[0]))
+    return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
   if (command === 'skill') return skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)

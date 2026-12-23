@@ -31,6 +31,7 @@ import { POST as prepare } from '../src/api/admin/catalog-cli/media/prepare/rout
 import { POST as complete } from '../src/api/admin/catalog-cli/media/complete/route'
 import { POST as upsert } from '../src/api/admin/catalog-cli/products/upsert/route'
 import { POST as publish } from '../src/api/admin/catalog-cli/products/publish/route'
+import { GET as productsList } from '../src/api/admin/catalog-cli/products/list/route'
 import { GET as status } from '../src/api/admin/catalog-cli/products/status/route'
 
 import { POST as reviewsMediaPrepare } from '../src/api/admin/catalog-cli/reviews/media/prepare/route'
@@ -52,7 +53,7 @@ import { contentRecord } from '../src/lib/store-management'
 const example = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../packages/cli/examples', name, 'product.json'), 'utf8'))
 const ring = example('standard-ring'), pendant = example('custom-pendant')
 const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': complete,
-  'products/upsert': upsert, 'products/publish': publish, 'products/status': status,
+  'products/upsert': upsert, 'products/publish': publish, 'products/status': status, 'products/list': productsList,
   'reviews/media/prepare': reviewsMediaPrepare,
   'reviews/media/complete': reviewsMediaComplete,
   'reviews/list': reviewsList,
@@ -143,7 +144,7 @@ function response() {
 
 async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.3.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
-    method: ['whoami','taxonomy','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
+    method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
       name === 'Authorization' && token ? 'Bearer ' + token : undefined }
   const res = response()
@@ -506,6 +507,15 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal((await push({ ...change, status: 'draft' })).data.status, 'draft')
   const summary = (await call('products/status', { handles: p.handle + ',absent' }, scope)).data
   assert.deepEqual(summary.missing, ['absent'])
+  for (const lookup of [p.id, p.handle]) {
+    const detail = (await call('products/status', { lookup }, scope)).data.product
+    assert.equal(detail.id, p.id)
+    assert.equal(detail.price_usd, 245)
+    assert.equal(detail.variants.length, p.variants.length)
+    assert.ok(detail.variants.some((v: any) => v.price_usd === 245))
+    assert.ok(!JSON.stringify(detail).includes('cli_audit'))
+  }
+  assert.equal((await call('products/status', { lookup: 'absent' }, scope)).code, 404)
   assert.equal(summary.products[0].price_usd, 245)
   assert.equal(summary.products[0].status, 'draft')
   assert.equal(p.metadata.cli_audit.actor_id, 'alice')
@@ -669,6 +679,15 @@ test('store reviews stay pending until confirmed, preserve identity, dates, medi
   assert.deepEqual(await contentRecord(key), { review_id: first.id, email: input.reviewer_email })
   assert.equal((await storefront('reviews')).total, 0)
   const list = (await call('reviews/list', { status: 'pending', q: 'Example' })).data
+  assert.equal((await call('products/list')).code, 403)
+  assert.equal((await call('reviews/list', { rating: '4' })).data.count, 1)
+  assert.equal((await call('reviews/list', { rating: '5' })).data.count, 0)
+  assert.equal((await call('reviews/list', { rating: '6' })).code, 400)
+  const detail = (await call('reviews/status', { ids: first.id, detail: '1' })).data.reviews[0]
+  assert.equal(detail.content, input.content)
+  assert.equal(detail.media[0].url, mediaUrl)
+  assert.equal(detail.pinned, null)
+  assert.ok(!JSON.stringify(detail).includes(input.reviewer_email))
   assert.equal(list.reviews[0].has_video, true)
   assert.equal(list.reviews[0].source_platform, 'instagram')
   const status = (await call('reviews/status', { ids: first.id + ',missing' })).data
@@ -740,6 +759,11 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await upsert({ ...input, product_code: 'site-header' })).data.status, 'draft_changes')
   assert.deepEqual(await storefront(key), live)
   const status = (await call('daily/status', { ids: 'cli:job-1,recABC,absent' })).data
+  const details = (await call('daily/status', { ids: 'job-1,recABC,job-2', detail: '1' })).data.items
+  assert.equal(details[0].title, 'site-header')
+  assert.deepEqual(details[0].media, [{ type: 'video', url: mediaUrl }])
+  assert.deepEqual(details[2].media, details[0].media)
+  assert.ok(!JSON.stringify(details).includes('legacy@example.org'))
   assert.equal(status.items[0].anchor_id, 'A-B-7')
   assert.equal(status.items[1].status, 'published')
   assert.deepEqual(status.missing, ['absent'])
@@ -757,4 +781,27 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await contentRecord(key)).data.data.items.length, 1)
   assert.ok((await contentRecord(drafts)).items.every((r: any) => r.status === 'draft'))
   assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'=$1", [drafts])).rows.length, 6)
+})
+
+test('product list filters before pagination, orders ties, and keeps the total on empty pages', async t => {
+  setup(t)
+  await pg.exec(`
+    CREATE TABLE product(id text, handle text, title text, status text, created_at timestamp DEFAULT now(), deleted_at timestamp);
+    CREATE TABLE product_category(id text, handle text, deleted_at timestamp);
+    CREATE TABLE product_category_product(product_id text, product_category_id text);
+    INSERT INTO product(id,handle,title,status) VALUES
+      ('b','rose','Rose ring','draft'), ('a','blue','Blue ring','draft'), ('c','other','Other','published');
+    INSERT INTO product_category VALUES ('cat1','rings',null);
+    INSERT INTO product_category_product VALUES ('a','cat1'),('b','cat1');
+  `)
+  for (const category of ['cat1', 'rings']) {
+    const filters = { category, q: 'RING', status: 'draft', limit: '1' }
+    const page = (await call('products/list', filters)).data
+    assert.equal(page.count, 2)
+    assert.equal(page.products[0].id, 'a')
+    assert.deepEqual((await call('products/list', { ...filters, offset: '2' })).data,
+      { products: [], count: 2, limit: 1, offset: 2 })
+  }
+  assert.equal((await call('products/list', { limit: '101' })).code, 400)
+  assert.equal((await call('products/list', { status: 'unknown' })).code, 400)
 })
