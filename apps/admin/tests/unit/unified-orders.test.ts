@@ -12,7 +12,10 @@ import {
 } from '../../src/lib/bff/proxy-guard.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import {
+  buildAdvanceStagePayload,
+  buildCancelOrderPayload,
   buildCreateUnifiedOrderPayload,
+  buildLogisticsUpdatePayload,
   buildUpdateMilestonesPayload,
   buildUpdatePricingPayload,
   calculatePaidRatioBps,
@@ -20,10 +23,12 @@ import {
   centsToUsdInputString,
   computeBespokeStageReferences,
   computeOrderPaymentProgress,
+  deriveStatusForStage,
   formatBespokeProgressHeadline,
   formatBigIntUsd,
   formatUnifiedOrderError,
   getEditableStatusesForOrder,
+  getNextMilestoneAction,
   getUnifiedOrderErrorMessage,
   getVisibleMilestonesForOrder,
   groupStageMediaByFourStages,
@@ -799,4 +804,160 @@ test('table primitive and order/customer list first columns keep consistent px-4
     cusPageSrc.includes('font-mono text-xs font-semibold tabular-nums text-foreground'),
     true
   )
+})
+
+test('streamlined 1-click stage advance, logistics payload, cancel payload, and removal of manual datetime/status selects', () => {
+  const fixedNow = new Date('2026-12-23T13:30:00.000Z')
+
+  // Automatic stage -> status mapping
+  assert.equal(deriveStatusForStage('sketch'), 'active')
+  assert.equal(deriveStatusForStage('cad'), 'active')
+  assert.equal(deriveStatusForStage('production'), 'active')
+  assert.equal(deriveStatusForStage('ready'), 'ready')
+  assert.equal(deriveStatusForStage('shipping'), 'shipped')
+  assert.equal(deriveStatusForStage('delivered'), 'delivered')
+
+  // Bespoke smart next-action progression
+  const bespokeSteps: Array<[UnifiedOrder['current_stage'], string, 'direct' | 'open_logistics']> = [
+    [null, '开始平面设计', 'direct'],
+    ['sketch', '进入 3D 设计', 'direct'],
+    ['cad', '进入生产制作', 'direct'],
+    ['production', '标记成品待发', 'direct'],
+    ['ready', '填写物流并交付', 'open_logistics'],
+    ['shipping', '标记已签收', 'direct'],
+  ]
+  for (const [stage, expectedLabel, expectedKind] of bespokeSteps) {
+    const action = getNextMilestoneAction(
+      makeUnifiedOrder({ fulfillment_mode: 'bespoke', current_stage: stage, status: 'active' })
+    )
+    assert.ok(action, `Expected action for bespoke stage ${String(stage)}`)
+    assert.equal(action.labelZh, expectedLabel)
+    assert.equal(action.kind, expectedKind)
+  }
+  assert.equal(
+    getNextMilestoneAction(
+      makeUnifiedOrder({ fulfillment_mode: 'bespoke', current_stage: 'delivered', status: 'delivered' })
+    ),
+    null
+  )
+  assert.equal(
+    getNextMilestoneAction(
+      makeUnifiedOrder({ fulfillment_mode: 'bespoke', current_stage: 'cad', status: 'cancelled' })
+    ),
+    null
+  )
+
+  // Standard smart next-action progression
+  const stdUnshipped = getNextMilestoneAction(
+    makeUnifiedOrder({ fulfillment_mode: 'standard', current_stage: null, status: 'active' })
+  )
+  assert.ok(stdUnshipped)
+  assert.equal(stdUnshipped.targetStage, 'shipping')
+  assert.equal(stdUnshipped.kind, 'open_logistics')
+  assert.equal(stdUnshipped.labelZh, '填写物流并交付')
+
+  const stdShipped = getNextMilestoneAction(
+    makeUnifiedOrder({ fulfillment_mode: 'standard', current_stage: 'shipping', status: 'shipped' })
+  )
+  assert.ok(stdShipped)
+  assert.equal(stdShipped.targetStage, 'delivered')
+  assert.equal(stdShipped.kind, 'direct')
+  assert.equal(stdShipped.labelZh, '标记已签收')
+
+  assert.equal(
+    getNextMilestoneAction(
+      makeUnifiedOrder({ fulfillment_mode: 'standard', current_stage: 'delivered', status: 'delivered' })
+    ),
+    null
+  )
+
+  // Auto-timestamp & auto-status payload for 1-click stage advance
+  const bespokeOrder = makeUnifiedOrder({ version: 5, fulfillment_mode: 'bespoke', current_stage: 'sketch' })
+  assert.deepEqual(buildAdvanceStagePayload(bespokeOrder, 'cad', fixedNow), {
+    version: 5,
+    current_stage: 'cad',
+    status: 'active',
+    cad_at: '2026-12-23T13:30:00.000Z',
+  })
+  assert.deepEqual(buildAdvanceStagePayload(bespokeOrder, 'ready', fixedNow), {
+    version: 5,
+    current_stage: 'ready',
+    status: 'ready',
+    ready_at: '2026-12-23T13:30:00.000Z',
+  })
+
+  // Standard order rejects bespoke stages
+  const stdOrder = makeUnifiedOrder({ version: 3, fulfillment_mode: 'standard', current_stage: null })
+  assert.throws(() => buildAdvanceStagePayload(stdOrder, 'sketch', fixedNow))
+  assert.deepEqual(buildAdvanceStagePayload(stdOrder, 'delivered', fixedNow), {
+    version: 3,
+    current_stage: 'delivered',
+    status: 'delivered',
+    delivered_at: '2026-12-23T13:30:00.000Z',
+  })
+
+  // Lightweight logistics payload: deliver mode + edit-only mode + https validation
+  assert.deepEqual(
+    buildLogisticsUpdatePayload(
+      stdOrder,
+      {
+        shipping_carrier: 'FedEx',
+        tracking_number: 'FX-888',
+        tracking_url: 'https://www.fedex.com/track?id=FX-888',
+        markAsShipped: true,
+      },
+      fixedNow
+    ),
+    {
+      version: 3,
+      current_stage: 'shipping',
+      status: 'shipped',
+      shipping_at: '2026-12-23T13:30:00.000Z',
+      shipping_carrier: 'FedEx',
+      tracking_number: 'FX-888',
+      tracking_url: 'https://www.fedex.com/track?id=FX-888',
+    }
+  )
+  assert.deepEqual(
+    buildLogisticsUpdatePayload(
+      stdOrder,
+      {
+        shipping_carrier: 'UPS',
+        tracking_number: '',
+        tracking_url: '',
+        markAsShipped: false,
+      },
+      fixedNow
+    ),
+    {
+      version: 3,
+      shipping_carrier: 'UPS',
+    }
+  )
+  assert.throws(() =>
+    buildLogisticsUpdatePayload(stdOrder, {
+      shipping_carrier: '',
+      tracking_number: '',
+      tracking_url: 'http://insecure.example.com',
+      markAsShipped: false,
+    })
+  )
+
+  // Cancel payload
+  assert.deepEqual(buildCancelOrderPayload(stdOrder), {
+    version: 3,
+    status: 'cancelled',
+  })
+
+  // Static check: manual datetime-local inputs & 8-status dropdown are completely gone from detail sheet
+  const detailSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.equal(/type="datetime-local"/.test(detailSrc), false)
+  assert.equal(/edit-milestones-status-select|edit-milestones-stage-select/.test(detailSrc), false)
+  assert.equal(detailSrc.includes('smart-advance-stage-btn'), true)
+  assert.equal(detailSrc.includes('detail-logistics-card'), true)
+  assert.equal(detailSrc.includes('edit-logistics-form'), true)
+  assert.equal(detailSrc.includes('trigger-cancel-order-btn'), true)
 })

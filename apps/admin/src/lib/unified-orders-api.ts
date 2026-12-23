@@ -1211,6 +1211,246 @@ export function buildUpdateMilestonesPayload(
   return payload
 }
 
+export function deriveStatusForStage(stage: StudioStage): UnifiedOrderStatus {
+  switch (stage) {
+    case 'sketch':
+    case 'cad':
+    case 'production':
+      return 'active'
+    case 'ready':
+      return 'ready'
+    case 'shipping':
+      return 'shipped'
+    case 'delivered':
+      return 'delivered'
+  }
+}
+
+export interface NextMilestoneAction {
+  targetStage: StudioStage
+  kind: 'direct' | 'open_logistics'
+  labelZh: string
+  labelEn: string
+}
+
+/**
+ * Computes the single primary 1-click progression action for an order.
+ * Returns null when the order is cancelled, delivered, or completed.
+ */
+export function getNextMilestoneAction(
+  order: Pick<UnifiedOrderSummary, 'fulfillment_mode' | 'current_stage' | 'status'>
+): NextMilestoneAction | null {
+  if (
+    order.status === 'cancelled' ||
+    order.status === 'delivered' ||
+    order.status === 'completed' ||
+    order.current_stage === 'delivered'
+  ) {
+    return null
+  }
+
+  if (order.fulfillment_mode === 'standard') {
+    if (
+      order.current_stage === 'shipping' ||
+      order.status === 'shipping' ||
+      order.status === 'shipped'
+    ) {
+      return {
+        targetStage: 'delivered',
+        kind: 'direct',
+        labelZh: '标记已签收',
+        labelEn: 'Mark Delivered',
+      }
+    }
+    return {
+      targetStage: 'shipping',
+      kind: 'open_logistics',
+      labelZh: '填写物流并交付',
+      labelEn: 'Ship & Deliver',
+    }
+  }
+
+  // Bespoke 6-step progression
+  switch (order.current_stage) {
+    case null:
+      return {
+        targetStage: 'sketch',
+        kind: 'direct',
+        labelZh: '开始平面设计',
+        labelEn: 'Start 2D Design',
+      }
+    case 'sketch':
+      return {
+        targetStage: 'cad',
+        kind: 'direct',
+        labelZh: '进入 3D 设计',
+        labelEn: 'Move to 3D Design',
+      }
+    case 'cad':
+      return {
+        targetStage: 'production',
+        kind: 'direct',
+        labelZh: '进入生产制作',
+        labelEn: 'Start Production',
+      }
+    case 'production':
+      return {
+        targetStage: 'ready',
+        kind: 'direct',
+        labelZh: '标记成品待发',
+        labelEn: 'Mark Ready',
+      }
+    case 'ready':
+      return {
+        targetStage: 'shipping',
+        kind: 'open_logistics',
+        labelZh: '填写物流并交付',
+        labelEn: 'Ship & Deliver',
+      }
+    case 'shipping':
+      return {
+        targetStage: 'delivered',
+        kind: 'direct',
+        labelZh: '标记已签收',
+        labelEn: 'Mark Delivered',
+      }
+    default:
+      return null
+  }
+}
+
+export function buildAdvanceStagePayload(
+  order: Pick<UnifiedOrderSummary, 'version' | 'fulfillment_mode'>,
+  targetStage: StudioStage,
+  now: Date = new Date(),
+  locale: AdminLocale = 'zh-CN'
+): AdminUnifiedOrderMilestonesRequest {
+  if (!Number.isSafeInteger(order.version) || order.version < 1) {
+    throw new Error(
+      locale === 'en' ? 'Invalid order version. Refresh and retry.' : '订单版本号无效，请刷新后重试。'
+    )
+  }
+  const allowed = getVisibleMilestonesForOrder(order.fulfillment_mode)
+  if (!allowed.includes(targetStage)) {
+    throw new Error(
+      locale === 'en'
+        ? 'This stage is not applicable to the current order type.'
+        : '当前订单类型不支持切换至该阶段。'
+    )
+  }
+
+  const tsKey = `${targetStage}_at` as const
+  return {
+    version: order.version,
+    current_stage: targetStage,
+    status: deriveStatusForStage(targetStage),
+    [tsKey]: now.toISOString(),
+  }
+}
+
+export interface LogisticsFormInput {
+  shipping_carrier: string
+  tracking_number: string
+  tracking_url: string
+  markAsShipped?: boolean
+}
+
+export function buildLogisticsUpdatePayload(
+  order: Pick<
+    UnifiedOrder,
+    'version' | 'shipping_carrier' | 'tracking_number' | 'tracking_url'
+  >,
+  input: LogisticsFormInput,
+  now: Date = new Date(),
+  locale: AdminLocale = 'zh-CN'
+): AdminUnifiedOrderMilestonesRequest {
+  if (!Number.isSafeInteger(order.version) || order.version < 1) {
+    throw new Error(
+      locale === 'en' ? 'Invalid order version. Refresh and retry.' : '订单版本号无效，请刷新后重试。'
+    )
+  }
+
+  const payload: AdminUnifiedOrderMilestonesRequest = {
+    version: order.version,
+  }
+  let changed = false
+
+  if (input.markAsShipped) {
+    payload.current_stage = 'shipping'
+    payload.status = 'shipped'
+    payload.shipping_at = now.toISOString()
+    changed = true
+  }
+
+  const carrier = input.shipping_carrier.trim()
+  const origCarrier = (order.shipping_carrier ?? '').trim()
+  if (carrier !== origCarrier) {
+    if (carrier.length > 256) {
+      throw new Error(locale === 'en' ? 'Carrier name too long.' : '承运商名称过长。')
+    }
+    payload.shipping_carrier = carrier || null
+    changed = true
+  }
+
+  const trackingNo = input.tracking_number.trim()
+  const origTrackingNo = (order.tracking_number ?? '').trim()
+  if (trackingNo !== origTrackingNo) {
+    if (trackingNo.length > 256) {
+      throw new Error(locale === 'en' ? 'Tracking number too long.' : '运单号过长。')
+    }
+    payload.tracking_number = trackingNo || null
+    changed = true
+  }
+
+  const trackingUrl = input.tracking_url.trim()
+  const origTrackingUrl = (order.tracking_url ?? '').trim()
+  if (trackingUrl !== origTrackingUrl) {
+    if (trackingUrl) {
+      if (trackingUrl.length > 2048 || !HTTPS_URL_RE.test(trackingUrl)) {
+        throw new Error(
+          locale === 'en'
+            ? 'Tracking URL must start with https:// and be valid.'
+            : '物流查询链接必须以 https:// 开头。'
+        )
+      }
+      try {
+        new URL(trackingUrl)
+      } catch {
+        throw new Error(
+          locale === 'en' ? 'Tracking URL is not a valid URL.' : '物流查询链接格式无效。'
+        )
+      }
+      payload.tracking_url = trackingUrl
+    } else {
+      payload.tracking_url = null
+    }
+    changed = true
+  }
+
+  if (!changed) {
+    throw new Error(
+      locale === 'en' ? 'No logistics changes to save.' : '物流信息未发生变更。'
+    )
+  }
+
+  return payload
+}
+
+export function buildCancelOrderPayload(
+  order: Pick<UnifiedOrderSummary, 'version'>,
+  locale: AdminLocale = 'zh-CN'
+): AdminUnifiedOrderMilestonesRequest {
+  if (!Number.isSafeInteger(order.version) || order.version < 1) {
+    throw new Error(
+      locale === 'en' ? 'Invalid order version. Refresh and retry.' : '订单版本号无效，请刷新后重试。'
+    )
+  }
+  return {
+    version: order.version,
+    status: 'cancelled',
+  }
+}
+
 export const unifiedOrdersApi = {
   list(
     params: AdminUnifiedOrderQuery = {},
