@@ -54,19 +54,17 @@ export function buildPreviewChatMediaUrl(
  */
 export function toSafePreviewMediaUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
   if (
-    !trimmed ||
-    trimmed.startsWith('//') ||
-    !/^https:\/\/[^/\\\s]/i.test(trimmed) ||
-    /[\s\\\x00-\x1f\x7f]/.test(trimmed)
+    raw.length > 2048 ||
+    !/^https:\/\/[a-z0-9.-]+\//i.test(raw) ||
+    /[\s\\?#\x00-\x1f\x7f-\x9f]/.test(raw)
   ) {
     return null
   }
 
   let parsed: URL
   try {
-    parsed = new URL(trimmed)
+    parsed = new URL(raw)
   } catch {
     return null
   }
@@ -78,8 +76,7 @@ export function toSafePreviewMediaUrl(raw: unknown): string | null {
   if (parsed.search !== '') return null
   if (!parsed.pathname || parsed.pathname === '/') return null
 
-  parsed.hash = ''
-  return parsed.href
+  return parsed.href.length <= 2048 ? parsed.href : null
 }
 
 export function isValidPreviewHandshakeNonce(value: unknown): value is string {

@@ -146,6 +146,10 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
       'https://img.365d4u.cn/flow/ring.jpg'
     )
     for (const badPreviewMedia of [
+      'https://img.3654u.top/casting.mp4#private',
+      'https://img.3654u.top/casting.mp4?',
+      'https://img.3654u.top/casting.mp4 ',
+      'https://img.3654u.top/' + 'x'.repeat(2048) + '.jpg',
       'https://img.365d4u.cn/flow/ring.jpg?token=secret',
       'http://img.365d4u.cn/flow/ring.jpg',
       'https://img.365d4u.cn:8443/flow/ring.jpg',
@@ -940,8 +944,17 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
                     media: [
                       { type: 'image', url: 'https://img.365d4u.cn/flow/cad-1.webp' },
                       { type: 'video', url: 'https://img.365d4u.cn/flow/cad-spin.mp4' },
+                      { type: 'image', url: 'https://img.3654u.top/whole.jpg', source_report_id: 'internal' },
+                      { type: 'image', url: 'https://img.3654u.top/crop.webp' },
                       { type: 'image', url: 'https://img.365d4u.cn/flow/cad-2.jpg?sig=bad' },
                       { type: 'image', url: 'https://tracker.evil.example/open.gif' },
+                    ],
+                  },
+                  {
+                    kind: 'casting',
+                    media: [
+                      { type: 'video', url: 'https://img.3654u.top/silver.mp4', media_role: 'internal' },
+                      { type: 'other', url: 'https://img.3654u.top/unexpected.mp4' },
                     ],
                   },
                   {
@@ -966,12 +979,17 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
       }
     }
     assert.equal(detailBody.order.preview_url, 'https://img.365d4u.cn/flow/ring.jpg')
-    assert.equal(detailBody.order.galleries.length, 1)
+    assert.equal(detailBody.order.galleries.length, 2)
     assert.equal(detailBody.order.galleries[0]?.kind, 'cad')
     assert.deepEqual(
       detailBody.order.galleries[0]?.media.map((m) => m.url),
-      ['https://img.365d4u.cn/flow/cad-1.webp', 'https://img.365d4u.cn/flow/cad-spin.mp4']
+      ['https://img.365d4u.cn/flow/cad-1.webp', 'https://img.365d4u.cn/flow/cad-spin.mp4',
+        'https://img.3654u.top/whole.jpg', 'https://img.3654u.top/crop.webp']
     )
+    assert.deepEqual(detailBody.order.galleries[1], {
+      kind: 'casting', media: [{ type: 'video', url: 'https://img.3654u.top/silver.mp4' }],
+    })
+    assert.doesNotMatch(JSON.stringify(detailBody.order.galleries), /source_report_id|media_role/)
 
     // Preserves 503 STUDIO_ORDERS_UNAVAILABLE and missing_customer_email empty reason
     const unavailableRes = await handlePreviewResourceRead(

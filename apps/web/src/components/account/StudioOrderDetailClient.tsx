@@ -15,7 +15,7 @@ import { useOrderReadContext } from './OrderReadContext'
 import { StudioGalleries, StudioMediaPreview } from './StudioOrderMedia'
 
 const stages: Record<StudioStage, string> = {
-  sketch: 'Sketch', cad: '3D design', production: 'Production',
+  sketch: '2D Design', cad: '3D Design', production: 'Production',
   ready: 'Ready to ship', shipping: 'Shipping', delivered: 'Delivered',
 }
 
@@ -151,7 +151,7 @@ function sanitizeStudioDetailForPreview(order: StudioOrderDetail): StudioOrderDe
         media: group.media
           .map(item => {
             const safeUrl = toSafePreviewMediaUrl(item.url)
-            return safeUrl ? { ...item, url: safeUrl } : null
+            return safeUrl ? { type: item.type, url: safeUrl } : null
           })
           .filter((item): item is NonNullable<typeof item> => item !== null),
       }))

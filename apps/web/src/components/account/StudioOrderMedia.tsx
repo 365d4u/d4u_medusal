@@ -3,11 +3,11 @@ import { Expand, Play, X } from 'lucide-react'
 import type { StudioMedia, StudioOrderDetail } from '@d4u/contracts/studio-order'
 
 const labels = {
-  sketch: 'Design sketches', cad: '3D designs', wax: 'Wax model', casting: 'Casting',
+  sketch: '2D Design', cad: '3D Design', wax: 'Wax Mold', casting: 'Silver Mold & Casting',
   polish: 'Polishing', finished: 'Finished piece', additional: 'More photos and videos',
 }
 
-// Flow serves private order media from a different host than the public catalog.
+// Both account and read-only preview load the approved media URL directly.
 export function StudioMediaPreview({ item, label }: { item: StudioMedia; label: string }) {
   return (
     <Dialog.Root>

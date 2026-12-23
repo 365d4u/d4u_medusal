@@ -63,6 +63,7 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: '/internal/croper/stage-media/sync', method: 'POST', bodyParser: { sizeLimit:'512kb' } },
   { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },

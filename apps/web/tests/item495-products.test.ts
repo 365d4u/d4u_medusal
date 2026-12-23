@@ -54,3 +54,18 @@ test('Read-only native cards have no detail navigation, account fetch or private
     assert.doesNotMatch(source,forbidden)
   assert.ok(STUDIO_PRODUCTS_TIMEOUT_MS >= 12000)
 })
+
+test('Account and preview keep direct stage media in the shared zoom and playback dialog', async () => {
+  const galleries = [
+    { kind: 'cad', media: [{ type: 'image', url: 'https://img.3654u.top/model.webp' }] },
+    { kind: 'casting', media: [{ type: 'video', url: 'https://img.3654u.top/casting.mp4' }] },
+  ]
+  const read = async () => Response.json({ order: { ...piece, galleries } })
+  for (const fetchImpl of [read, createPreviewScopedFetch('V'.repeat(43),read)]) {
+    assert.deepEqual((await fetchStudioOrder(key,undefined,fetchImpl)).galleries,galleries)
+  }
+  const media = readFileSync(new URL('../src/components/account/StudioOrderMedia.tsx',import.meta.url),'utf8')
+  for (const label of ['2D Design','3D Design','Wax Mold','Silver Mold & Casting']) assert.ok(media.includes(label))
+  assert.match(media,/<Dialog\.Content[\s\S]*<video [^>]*src=\{item.url\} controls playsInline preload="(?:metadata|none)"/)
+  assert.match(media,/<Dialog\.Content[\s\S]*<img [^>]*object-contain[^>]*src=\{item.url\}/)
+})

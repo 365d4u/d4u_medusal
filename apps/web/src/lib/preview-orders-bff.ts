@@ -410,11 +410,11 @@ export function sanitizePreviewPayloadMedia(
         }
         const mediaObj = rawMedia as Record<string, unknown>
         const safeUrl = toSafePreviewMediaUrl(mediaObj.url)
-        if (!safeUrl) continue
-        safeMedia.push({ ...mediaObj, url: safeUrl })
+        if (!safeUrl || (mediaObj.type !== 'image' && mediaObj.type !== 'video')) continue
+        safeMedia.push({ type: mediaObj.type, url: safeUrl })
       }
       if (safeMedia.length > 0) {
-        out.push({ ...groupObj, media: safeMedia })
+        out.push({ kind: groupObj.kind, media: safeMedia })
       }
     }
     return out

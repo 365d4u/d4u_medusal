@@ -3,7 +3,7 @@ import { paidProductOrdersQuery } from '../../adapters/order-center-query'
 import type { Connection } from '../customization/store'
 import { studioDetailKey, type NativeProductOrder, type OrderKind, type StudioOrder, type StudioOrderDetail } from '../../shared/contracts'
 import type { AccountWork } from './database'
-import { storedFlowDetail } from './flow-order-staging-projection'
+import { storedFlowDetail, type StageMediaRow } from './flow-order-staging-projection'
 import { mailboxWhitespace } from './flow-customer-candidates'
 
 type SummaryRow = Omit<StudioOrder, 'paid_cents' | 'total_cents'> & {
@@ -28,7 +28,8 @@ function amount(raw: string | null) {
 }
 
 function summary(row: SummaryRow): StudioOrder {
-  return { detail_key: row.id, order_no: row.order_no, title: row.title, status: row.status,
+  return { detail_key: row.id, order_no: row.order_no, title: row.title,
+    status: /\p{Script=Han}/u.test(row.status) ? '' : row.status,
     preview_url: row.preview_url, total_cents: amount(row.total_cents), paid_cents: amount(row.paid_cents) }
 }
 
@@ -39,13 +40,24 @@ export async function mirrorRows(db: Connection, customerId: string, email: stri
 export async function mirrorDetail(db: Connection, customerId: string, email: string | null, key: string):
   Promise<StudioOrderDetail | null> {
   const column = studioDetailKey.test(key) ? 'id' : 'order_no'
-  const { rows: [row] } = await db.query<SummaryRow & {detail_json: Partial<StudioOrderDetail>}>(
-    `SELECT ${columns},detail_json ${visible} AND ${column}=$4 ORDER BY id LIMIT 1`,
+  const { rows: [row] } = await db.query<SummaryRow & {detail_json: Partial<StudioOrderDetail>, product:string}>(
+    `SELECT ${columns},detail_json,upper(btrim(flow_product_no)) AS product
+      ${visible} AND ${column}=$4 ORDER BY id LIMIT 1`,
     [customerId, email, mailboxWhitespace, key])
   if (!row) return null
+  // A pending upload may predate the order. Never expose it to two pieces whose
+  // normalized product numbers collide. Already linked media stays on its piece.
+  const { rows: media } = await db.query<StageMediaRow>(
+    `SELECT gallery_kind,media_url FROM public.d4u_flow_order_stage_media
+      WHERE flow_product_no=$1 AND is_visible=true
+        AND (staging_id=$2 OR (staging_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM public.d4u_flow_order_staging WHERE upper(btrim(flow_product_no))=$1 AND id<>$2
+        )))
+      ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,length(source_report_id),source_report_id,id`,
+    [row.product,row.id])
   const order = summary(row)
   const { total_cents, paid_cents } = order
-  return { ...order, ...storedFlowDetail(row.detail_json),
+  return { ...order, ...storedFlowDetail(row.detail_json, media),
     balance_cents: total_cents !== null && total_cents > 0 && paid_cents !== null
       ? Math.max(0, total_cents - paid_cents) : null,
   }

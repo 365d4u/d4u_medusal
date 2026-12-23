@@ -1,5 +1,5 @@
 import { orderKey } from '../../adapters/flow-studio-orders'
-import { studioOrderNumber, studioStages, type StudioStage, type StudioOrderDetail } from '../../shared/contracts/studio-order'
+import { studioOrderNumber, studioStages, type StudioMedia, type StudioStage, type StudioOrderDetail } from '../../shared/contracts/studio-order'
 
 // Only the exporter's explicit storefront projection is accepted. Never spread a source row into JSONB.
 export type FlowProduct = {
@@ -66,24 +66,28 @@ export const galleryKinds = {
   polish:'polish_mold', finished:'finished_image', additional:'extra_shot',
 } as const
 
+export function studioMedia(raw: unknown): StudioMedia | null {
+  if (typeof raw !== 'string' || raw.length > 2048 ||
+      !/^https:\/\/img\.(365d4u\.cn|3654u\.top)\/[^\\\s?#\x00-\x1f\x7f-\x9f]+$/.test(raw) ||
+      !URL.canParse(raw)) return null
+  const url = new URL(raw)
+  if (url.href.length > 2048) return null
+  if (/\.(mp4|mov|webm|m4v)$/i.test(url.pathname)) return { type:'video', url:url.href }
+  if (/\.(png|jpe?g|webp|gif|avif)$/i.test(url.pathname)) return { type:'image', url:url.href }
+  return null
+}
+
 function media(values: unknown, flags: Set<string>) {
   const items: StudioOrderDetail['galleries'][number]['media'] = []
   const seen = new Set<string>()
   for (const item of Array.isArray(values) ? values : []) {
-    const raw = typeof item === 'string' ? item : item?.url
-    if (typeof raw !== 'string' || raw.length > 2048 ||
-        !/^https:\/\/img\.365d4u\.cn\/[^\\\s?#\x00-\x1f]+$/i.test(raw) || !URL.canParse(raw)) {
+    const safe = studioMedia(typeof item === 'string' ? item : item?.url)
+    if (!safe) {
       flags.add('invalid_media_url')
       continue
     }
-    const url = new URL(raw)
-    const video = /\.(mp4|mov|webm|m4v)$/i.test(url.pathname)
-    if (url.href.length > 2048 || (!video && !/\.(png|jpe?g|webp|gif|avif)$/i.test(url.pathname))) {
-      flags.add('invalid_media_url')
-      continue
-    }
-    if (!seen.has(url.href)) items.push({type:video ? 'video' : 'image', url:url.href})
-    seen.add(url.href)
+    if (!seen.has(safe.url)) items.push(safe)
+    seen.add(safe.url)
   }
   return items
 }
@@ -104,7 +108,7 @@ export function snapshotMedia(row: FlowProduct) {
     detail_json:{...row.detail_json,galleries}}
 }
 
-function details(row: FlowProduct, status: string, flags: Set<string>) {
+function details(row: FlowProduct, status: string, flags: Set<string>, galleryLimit = 24) {
   const extra = row.detail_json
   const stage_updates: StudioOrderDetail['stage_updates'] = {}
   for (const key of studioStages) {
@@ -114,7 +118,7 @@ function details(row: FlowProduct, status: string, flags: Set<string>) {
   const galleries: StudioOrderDetail['galleries'] = []
   for (const kind of Object.keys(galleryKinds) as (keyof typeof galleryKinds)[]) {
     const items = media(extra?.galleries?.[galleryKinds[kind]], flags)
-    if (items.length) galleries.push({kind,media:items.slice(0,24)})
+    if (items.length) galleries.push({kind,media:items.slice(0,galleryLimit)})
   }
   const payments: StudioOrderDetail['payments'] = []
   for (const entry of Array.isArray(extra?.payments) ? extra.payments : []) {
@@ -133,16 +137,22 @@ function details(row: FlowProduct, status: string, flags: Set<string>) {
 
 // Apply the same nested allowlists when reading a stored detail. Only the
 // outer JSON keys are constrained by PostgreSQL. Payments are already cents.
-export function storedFlowDetail(input: Partial<StudioOrderDetail>) {
+export type StageMediaRow = { gallery_kind: keyof typeof galleryKinds, media_url: string }
+
+export function storedFlowDetail(input: Partial<StudioOrderDetail>, stageMedia: StageMediaRow[] = []) {
   const galleries: Record<string, string[]> = {}
   for (const group of Array.isArray(input.galleries) ? input.galleries : []) {
     if (group && Object.prototype.hasOwnProperty.call(galleryKinds, group.kind) && Array.isArray(group.media)) {
-      galleries[galleryKinds[group.kind]] = group.media.map(item => item?.url)
+      const key = galleryKinds[group.kind]
+      for (const item of group.media) (galleries[key] ??= []).push(item?.url)
     }
+  }
+  for (const {gallery_kind,media_url} of stageMedia) {
+    (galleries[galleryKinds[gallery_kind]] ??= []).push(media_url)
   }
   const projected = details({ product_no: '', detail_json: {
     galleries, stage_updates: input.stage_updates, shipment: input.shipment ?? undefined,
-  } }, '', new Set())
+  } }, '', new Set(), 48)
   projected.current_stage = input.current_stage && studioStages.includes(input.current_stage) ? input.current_stage : null
   for (const payment of Array.isArray(input.payments) ? input.payments : []) {
     const paid_at = date(payment?.paid_at)

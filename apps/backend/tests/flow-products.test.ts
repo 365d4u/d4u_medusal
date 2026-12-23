@@ -13,6 +13,7 @@ import { productsMode, refreshEnabled, refreshInterval, studioTimeout } from '..
 import { mirrorDetail, mirrorListSql, mirrorProducts, mirrorRows } from '../src/modules/customer-account/flow-products-read'
 import { refreshQueue } from '../src/modules/customer-account/flow-products-refresh'
 import { claimFlowProducts, refreshFlowProducts } from '../src/modules/customer-account/flow-products-write'
+import { stageGalleries, stageMediaFixture } from './stage-media-fixture'
 
 const email = 'buyer@example.test'
 const id = 'cus_buyer'
@@ -167,8 +168,12 @@ if (process.env.FLOW_PRODUCTS_TEST_PG_DIR) test('PG17 Products modes, bindings, 
   assert.notEqual(one.detail_key,two.detail_key)
   assert.equal(one.order_no,two.order_no)
   assert.equal((await service.studioOrder(id,'family','CD1')).order.detail_key,one.detail_key)
+  const mediaClient = await pool.connect()
+  try { await stageMediaFixture(mediaClient,'CD1') } finally { mediaClient.release() }
   for (const piece of first.orders) {
     const {order} = await service.studioOrder(id,'family',piece.detail_key!)
+    assert.deepEqual(order.galleries,piece.status === 'Completed'
+      ? [{kind:'sketch',media:[{type:'image',url:'https://img.365d4u.cn/a.jpg'}]},...stageGalleries] : [])
     assert.equal(order.status,piece.status)
     assert.equal(order.balance_cents,piece.status === 'Completed' ? 8000 : null)
     assert.equal(await mirrorDetail(pool,'other','multi@example.test',piece.detail_key!),null)
@@ -189,7 +194,8 @@ if (process.env.FLOW_PRODUCTS_TEST_PG_DIR) test('PG17 Products modes, bindings, 
   const changed = await mirrorDetail(pool,id,email,first.orders.find(o=>o.status==='Completed')!.detail_key!)
   assert.equal(changed?.status,'Delivered')
   assert.equal(changed?.balance_cents,0)
-  assert.equal(changed?.galleries.length,2)
+  assert.equal(changed?.galleries.length,3)
+  assert.deepEqual(changed?.galleries[2],stageGalleries[1])
   assert.equal(changed?.shipment?.carrier,'DHL')
   assert.equal(changed?.shipment?.tracking_number,'ABC')
   assert.equal((await mirrorRows(pool,id,email)).length,3)
