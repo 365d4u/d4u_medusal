@@ -84,6 +84,8 @@ export interface WaterfallVideoProviderProps {
   children: ReactNode
   /** Optional hard upper bound for active videos (used by StorefrontMediaPlaybackProvider: desktop <= 2, mobile <= 1). */
   concurrencyCap?: { mobile: number; desktop: number }
+  /** Temporarily pause all background waterfall videos (e.g. while a fullscreen Story player is open). */
+  suspended?: boolean
 }
 
 function resolveCapForViewport(
@@ -101,6 +103,7 @@ function resolveCapForViewport(
 export function WaterfallVideoProvider({
   children,
   concurrencyCap,
+  suspended = false,
 }: WaterfallVideoProviderProps) {
   const coordinatorRef = useRef<WaterfallVideoCoordinator | null>(null)
   const capRef = useRef(concurrencyCap)
@@ -118,6 +121,7 @@ export function WaterfallVideoProvider({
     pageHidden: false,
     reducedMotion: false,
     saveData: false,
+    suspended: Boolean(suspended),
   })
 
   const notifyCardIfChanged = (record: RegisteredCard) => {
@@ -161,6 +165,9 @@ export function WaterfallVideoProvider({
 
   const computeDesiredActiveSet = (): Set<string> => {
     const st = stateRef.current
+    if (st.suspended) {
+      return new Set()
+    }
     const candidates: VideoCandidate[] = []
     for (const record of st.recordsById.values()) {
       if (!record.mounted) continue
@@ -474,6 +481,20 @@ export function WaterfallVideoProvider({
       st.activeIds.clear()
     }
   }, [])
+
+  // Suspend or resume all background waterfall videos cleanly when a fullscreen overlay (e.g. Story player) toggles
+  useEffect(() => {
+    const st = stateRef.current
+    st.suspended = Boolean(suspended)
+    if (st.suspended) {
+      clearPromoteTimer()
+      applyActiveSet(new Set(), true)
+    } else if (!st.pageHidden && !st.saveData) {
+      refreshMountedGeometry()
+      scheduleRecompute({ immediatePromote: true })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suspended])
 
   return (
     <WaterfallVideoContext.Provider value={coordinatorRef.current}>

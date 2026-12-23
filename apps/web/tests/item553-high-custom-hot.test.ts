@@ -250,6 +250,7 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     }
 
     // Story player bottom CTA must be a Contact us button opening shared ContactChannelMenuPanel upward
+    // with Design concept label, ref-driven progress (no 60fps setProgress state), and stall recovery
     const playerSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/hot/HotStoryPlayer.tsx'),
       'utf8'
@@ -257,9 +258,23 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     assert.match(playerSrc, /ContactChannelMenuPanel/)
     assert.match(playerSrc, /data-testid="hot-story-contact-trigger"/)
     assert.match(playerSrc, /<span>Contact us<\/span>/)
+    assert.match(playerSrc, /<span className="hc-story-label">Design concept<\/span>/)
+    assert.equal(playerSrc.includes('365D4U Studio'), false)
+    assert.match(playerSrc, /--hc-progress/)
+    assert.equal(playerSrc.includes('setProgress('), false)
+    assert.match(playerSrc, /NotAllowedError/)
+    assert.match(playerSrc, /onWaiting/)
+    assert.match(playerSrc, /onStalled/)
     assert.match(playerSrc, /placement="top"/)
     assert.match(playerSrc, /notifyContactMenuOpened/)
     assert.equal(playerSrc.includes('resolveStorySlideCta'), false)
+
+    // Opening fullscreen Story player must suspend background For You waterfall videos
+    const catalogViewSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/HighCustomHotCatalogView.tsx'),
+      'utf8'
+    )
+    assert.match(catalogViewSrc, /<WaterfallVideoProvider suspended=\{storyOpen\}>/)
 
     // HighCustomProductCard must reuse shared custom_pricing deposit display & Request a quote pill
     const cardSrc = readFileSync(

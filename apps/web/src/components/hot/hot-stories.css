@@ -272,9 +272,13 @@
 
 .hc-bars > i > span {
   display: block;
+  width: 100%;
   height: 100%;
   background: #ffffff;
   border-radius: inherit;
+  transform-origin: left center;
+  transform: scaleX(var(--hc-progress, 0));
+  will-change: transform;
 }
 
 .hc-story .hc-bars > i {
@@ -595,6 +599,30 @@
 .hc-motion-video {
   z-index: 1;
   transition: opacity 0.16s ease-out;
+}
+
+.hc-buffering-indicator {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+@keyframes hc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hc-buffering-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.28);
+  border-top-color: #ffffff;
+  animation: hc-spin 0.75s linear infinite;
 }
 
 .hc-stage::after {

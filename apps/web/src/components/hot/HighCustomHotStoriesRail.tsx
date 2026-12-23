@@ -15,7 +15,13 @@ import {
 } from './HotIcons'
 import { HotStoryPlayer } from './HotStoryPlayer'
 
-export function HighCustomHotStoriesRail() {
+export interface HighCustomHotStoriesRailProps {
+  onStoryOpenChange?: (open: boolean) => void
+}
+
+export function HighCustomHotStoriesRail({
+  onStoryOpenChange,
+}: HighCustomHotStoriesRailProps = {}) {
   const [seenStories, setSeenStories] = useState<ReadonlySet<string>>(
     () => new Set()
   )
@@ -26,6 +32,14 @@ export function HighCustomHotStoriesRail() {
   const [canScrollBack, setCanScrollBack] = useState(false)
   const [canScrollForward, setCanScrollForward] = useState(true)
   const [isDraggingTrack, setIsDraggingTrack] = useState(false)
+
+  useEffect(() => {
+    onStoryOpenChange?.(activeStory !== null)
+  }, [activeStory, onStoryOpenChange])
+
+  useEffect(() => {
+    return () => onStoryOpenChange?.(false)
+  }, [onStoryOpenChange])
 
   const trackRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<{ x: number; left: number } | null>(null)
@@ -204,7 +218,7 @@ export function HighCustomHotStoriesRail() {
               <span className="hc-bars" aria-hidden="true">
                 {story.slides.map((slideId, idx) => (
                   <i key={`${story.id}-${slideId}-${idx}`}>
-                    <span style={{ width: idx === 0 ? '100%' : '0%' }} />
+                    <span style={{ transform: `scaleX(${idx === 0 ? 1 : 0})` }} />
                   </i>
                 ))}
               </span>

@@ -91,6 +91,7 @@ export function HighCustomHotCatalogView({
   const [switchingCategory, setSwitchingCategory] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [storyOpen, setStoryOpen] = useState(false)
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false)
   const [portalReady, setPortalReady] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(1280)
@@ -434,7 +435,7 @@ export function HighCustomHotCatalogView({
       ) : null}
 
       <div className="hc-wrap">
-        <HighCustomHotStoriesRail />
+        <HighCustomHotStoriesRail onStoryOpenChange={setStoryOpen} />
 
         <section
           id="recommend"
@@ -532,7 +533,7 @@ export function HighCustomHotCatalogView({
             </div>
           ) : null}
 
-          <WaterfallVideoProvider>
+          <WaterfallVideoProvider suspended={storyOpen}>
             {products.length > 0 ? (
               <div
                 ref={feedRef}
