@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import {
   computeOrderPaymentProgress,
+  formatBespokeProgressHeadline,
   formatBigIntUsd,
   formatUnifiedOrderError,
   shouldShowPaymentProgressBar,
@@ -595,8 +596,21 @@ function UnifiedOrdersPageContent() {
                                 })}
                               </span>
                             </span>
-                            <span className="font-semibold text-foreground">
-                              {progress.paidPercentLabel}
+                            <span
+                              className={
+                                progress.isFullSettlementMet
+                                  ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                  : 'font-semibold text-foreground'
+                              }
+                            >
+                              {progress.grandTotalCents !== null &&
+                              progress.totalPaidCents === progress.grandTotalCents
+                                ? t('已结清', 'Settled')
+                                : formatBespokeProgressHeadline(progress, {
+                                    currencyCode: order.currency_code,
+                                    minorDigits: order.minor_digits,
+                                    locale,
+                                  })}
                             </span>
                           </div>
 

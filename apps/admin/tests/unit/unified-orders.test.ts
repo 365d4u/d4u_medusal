@@ -18,7 +18,9 @@ import {
   calculatePaidRatioBps,
   canAccessUnifiedOrders,
   centsToUsdInputString,
+  computeBespokeStageReferences,
   computeOrderPaymentProgress,
+  formatBespokeProgressHeadline,
   formatBigIntUsd,
   formatUnifiedOrderError,
   getEditableStatusesForOrder,
@@ -635,7 +637,124 @@ test('standard orders suppress progress bar, bespoke 4 stages, and stage media w
   assert.equal(detailSrc.includes('shouldShowStageMediaSection(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('getVisibleMilestonesForOrder(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('detail-standard-payment-status'), true)
+  assert.equal(detailSrc.includes('detail-bespoke-stage-thresholds'), true)
+  assert.equal(detailSrc.includes('computeBespokeStageReferences(detail, locale)'), true)
   assert.equal(detailSrc.includes('{showStageMedia ? ('), true)
+})
+
+test('bespoke Policy B reference thresholds compute exact BigInt stage targets, shortfalls, and full-settlement copy', () => {
+  // 1) $1,200 product, $0 shipping, $420 paid (35%) -> $100 / $340 / $700 / $1,200
+  const o1200 = makeUnifiedOrder({
+    product_total_cents: '120000',
+    shipping_fee_cents: '0',
+    grand_total_cents: '120000',
+    total_paid_cents: '42000',
+    paid_ratio_bps: 3500,
+    threshold_policy_code: null,
+  })
+  const r1200 = computeBespokeStageReferences(o1200, 'zh-CN')
+  assert.ok(r1200)
+  assert.equal(r1200.headlineLabel, '35%')
+  assert.equal(r1200.barFillPercent, 35)
+  assert.deepEqual(
+    r1200.stages.map(s => [s.labelZh, s.thresholdCents, s.isMet, s.shortfallCents]),
+    [
+      ['平面草图', 10000n, true, 0n],
+      ['3D 建模', 34000n, true, 0n],
+      ['生产制作', 70000n, false, 28000n],
+      ['正式发货', 120000n, false, 78000n],
+    ]
+  )
+  assert.equal(r1200.ticks.length, 3)
+
+  // 2) $2,800 product + $50 shipping = $2,850, $1,000 paid -> $100 / $660 / $1,500 / $2,850
+  const o2800 = makeUnifiedOrder({
+    product_total_cents: '280000',
+    shipping_fee_cents: '5000',
+    grand_total_cents: '285000',
+    total_paid_cents: '100000',
+    paid_ratio_bps: null,
+  })
+  const r2800 = computeBespokeStageReferences(o2800, 'zh-CN')
+  assert.ok(r2800)
+  assert.deepEqual(
+    r2800.stages.map(s => [s.thresholdCents, s.isMet, s.shortfallCents]),
+    [
+      [10000n, true, 0n],
+      [66000n, true, 0n],
+      [150000n, false, 50000n],
+      [285000n, false, 185000n],
+    ]
+  )
+  assert.equal(r2800.stages[3].ratioLabel, '100% 含运费')
+
+  // 3) $950 product + $30 shipping = $980, $980 paid -> "已结清（100% 含运费）" (NOT "103%")
+  const o950Settled = makeUnifiedOrder({
+    order_no: 'CD2612230003',
+    product_total_cents: '95000',
+    shipping_fee_cents: '3000',
+    grand_total_cents: '98000',
+    total_paid_cents: '98000',
+    paid_ratio_bps: 10316,
+  })
+  const r950 = computeBespokeStageReferences(o950Settled, 'zh-CN')
+  assert.ok(r950)
+  assert.equal(r950.headlineLabel, '已结清（100% 含运费）')
+  assert.equal(r950.barFillPercent, 100)
+  assert.deepEqual(
+    r950.stages.map(s => [s.thresholdCents, s.isMet, s.shortfallCents]),
+    [
+      [10000n, true, 0n],
+      [29000n, true, 0n],
+      [57500n, true, 0n],
+      [98000n, true, 0n],
+    ]
+  )
+
+  // True overpayment ($1,000 paid on $980 grand total)
+  const o950Over = makeUnifiedOrder({
+    ...o950Settled,
+    total_paid_cents: '100000',
+  })
+  const r950Over = computeBespokeStageReferences(o950Over, 'zh-CN')
+  assert.ok(r950Over)
+  assert.equal(r950Over.headlineLabel, '已结清（超付 $20）')
+
+  // 4) Product total < $100 ($80 product + $20 shipping) -> stages 1..3 capped at $80, ticks deduplicated
+  const oSmall = makeUnifiedOrder({
+    product_total_cents: '8000',
+    shipping_fee_cents: '2000',
+    grand_total_cents: '10000',
+    total_paid_cents: '8000',
+    paid_ratio_bps: 10000,
+  })
+  const rSmall = computeBespokeStageReferences(oSmall, 'zh-CN')
+  assert.ok(rSmall)
+  assert.deepEqual(
+    rSmall.stages.map(s => [s.thresholdCents, s.isMet, s.shortfallCents]),
+    [
+      [8000n, true, 0n],
+      [8000n, true, 0n],
+      [8000n, true, 0n],
+      [10000n, false, 2000n],
+    ]
+  )
+  assert.equal(rSmall.ticks.length, 1)
+  assert.equal(rSmall.ticks[0].barPositionPercent, 80)
+
+  // 5) Unpriced (null) or zero product total -> returns null cleanly, headline "待登记产品总价"
+  for (const nullPrice of [null, '0']) {
+    const unpriced = makeUnifiedOrder({
+      product_total_cents: nullPrice,
+      shipping_fee_cents: '0',
+      grand_total_cents: nullPrice,
+      total_paid_cents: '0',
+      paid_ratio_bps: null,
+    })
+    assert.equal(computeBespokeStageReferences(unpriced, 'zh-CN'), null)
+    const prog = computeOrderPaymentProgress(unpriced, 'zh-CN')
+    assert.equal(formatBespokeProgressHeadline(prog, { locale: 'zh-CN' }), '待登记产品总价')
+  }
 })
 
 test('table primitive and order/customer list first columns keep consistent px-4 text-left alignment', () => {

@@ -22,6 +22,7 @@ import {
   buildUpdateMilestonesPayload,
   buildUpdatePricingPayload,
   centsToUsdInputString,
+  computeBespokeStageReferences,
   computeOrderPaymentProgress,
   formatBigIntUsd,
   formatUnifiedOrderError,
@@ -325,6 +326,14 @@ export function UnifiedOrderDetailSheet({
 
   const progress = React.useMemo(
     () => (detail ? computeOrderPaymentProgress(detail, locale) : null),
+    [detail, locale]
+  )
+
+  const bespokeStageRefs = React.useMemo(
+    () =>
+      detail && shouldShowPaymentProgressBar(detail.fulfillment_mode)
+        ? computeBespokeStageReferences(detail, locale)
+        : null,
     [detail, locale]
   )
 
@@ -669,63 +678,128 @@ export function UnifiedOrderDetailSheet({
                     </div>
 
                     {showProgressBar ? (
-                      <div className="space-y-2" data-testid="detail-bespoke-progress-block">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-foreground">
-                            {t('实付进度', 'Paid Ratio')}
-                          </span>
-                          <span
-                            className="font-semibold text-foreground tabular-nums"
-                            data-testid="detail-paid-percent"
-                          >
-                            {progress.paidPercentLabel}
-                          </span>
-                        </div>
-                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted">
-                          <div
-                            className={
-                              progress.isFullSettlementMet
-                                ? 'h-full rounded-full bg-emerald-700 transition-all'
-                                : 'h-full rounded-full bg-[#0B0B0B] transition-all dark:bg-primary'
-                            }
-                            style={{ width: `${progress.barWidthPercent}%` }}
-                          />
-                        </div>
+                      <div className="space-y-3" data-testid="detail-bespoke-progress-block">
+                        {bespokeStageRefs ? (
+                          <>
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-medium text-foreground">
+                                  {t('实付进度', 'Payment Progress')}
+                                </span>
+                                <span
+                                  className={
+                                    progress.isFullSettlementMet
+                                      ? 'font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums'
+                                      : 'font-semibold text-foreground tabular-nums'
+                                  }
+                                  data-testid="detail-paid-percent"
+                                >
+                                  {bespokeStageRefs.headlineLabel}
+                                </span>
+                              </div>
 
-                        {progress.isProductPaidButShippingDue ? (
-                          <Alert variant="warning" data-testid="detail-shipping-shortfall-alert">
-                            <AlertTriangle className="h-4 w-4" />
-                            <AlertDescription className="text-xs font-medium tabular-nums">
-                              {t(
-                                `产品款已结清，待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}，发货需结清全款`,
-                                `Product total settled. Shipping balance due: ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}. Full payment is required before shipment.`
-                              )}
-                            </AlertDescription>
-                          </Alert>
-                        ) : progress.grandTotalCents === null ? (
-                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
-                            {t(
-                              '当前尚未设置产品总价，需确认定价并结清全款后才可发货。',
-                              'Product total is unpriced. Set pricing and settle in full before shipment.'
-                            )}
+                              {/* Progress Bar with Stage Reference Tick Marks */}
+                              <div
+                                className="relative h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted"
+                                data-testid="detail-bespoke-progress-bar"
+                              >
+                                <div
+                                  className={
+                                    progress.isFullSettlementMet
+                                      ? 'h-full rounded-full bg-emerald-700 transition-all'
+                                      : 'h-full rounded-full bg-[#0B0B0B] transition-all dark:bg-primary'
+                                  }
+                                  style={{ width: `${bespokeStageRefs.barFillPercent}%` }}
+                                />
+                                {bespokeStageRefs.ticks.map(tick => (
+                                  <span
+                                    key={tick.key}
+                                    data-testid={`bespoke-tick-${tick.key}`}
+                                    title={tick.stages
+                                      .map(
+                                        s =>
+                                          `${locale === 'en' ? s.labelEn : s.labelZh} ${formatBigIntUsd(s.thresholdCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits, compactWhole: true })}`
+                                      )
+                                      .join(' / ')}
+                                    style={{ left: `${tick.barPositionPercent}%` }}
+                                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-white dark:bg-background"
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Compact 4-Stage Reference Threshold Grid */}
+                            <div
+                              className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                              data-testid="detail-bespoke-stage-thresholds"
+                            >
+                              {bespokeStageRefs.stages.map(stage => (
+                                <div
+                                  key={stage.stageNo}
+                                  data-testid={`bespoke-threshold-stage-${stage.stageNo}`}
+                                  className={
+                                    stage.isMet
+                                      ? 'rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 dark:border-emerald-900/50 dark:bg-emerald-950/30'
+                                      : 'rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-2 dark:border-border dark:bg-muted/40'
+                                  }
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                                    <span className="font-medium text-foreground truncate">
+                                      {locale === 'en' ? stage.labelEn : stage.labelZh}
+                                    </span>
+                                    <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                                      {stage.ratioLabel}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-xs font-semibold text-foreground tabular-nums">
+                                    {formatBigIntUsd(stage.thresholdCents, {
+                                      currencyCode: detail.currency_code,
+                                      minorDigits: detail.minor_digits,
+                                      compactWhole: true,
+                                    })}
+                                  </div>
+                                  <div className="mt-1">
+                                    {stage.isMet ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                        {t('已达标', 'Met')}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300 tabular-nums">
+                                        {t('差 ', 'Due ')}
+                                        {formatBigIntUsd(stage.shortfallCents, {
+                                          currencyCode: detail.currency_code,
+                                          minorDigits: detail.minor_digits,
+                                          compactWhole: true,
+                                        })}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {progress.isProductPaidButShippingDue ? (
+                              <Alert variant="warning" data-testid="detail-shipping-shortfall-alert">
+                                <AlertTriangle className="h-4 w-4" />
+                                <AlertDescription className="text-xs font-medium tabular-nums">
+                                  {t(
+                                    `产品款已结清，待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}，发货需结清全款`,
+                                    `Product total settled. Shipping due: ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}.`
+                                  )}
+                                </AlertDescription>
+                              </Alert>
+                            ) : null}
+                          </>
+                        ) : (
+                          <div
+                            className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+                            data-testid="detail-bespoke-unpriced-notice"
+                          >
+                            <span>{t('实付进度', 'Payment Progress')}</span>
+                            <span className="font-medium">{t('待登记产品总价', 'Pending product total')}</span>
                           </div>
-                        ) : progress.isFullSettlementMet ? (
-                          <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              {progress.isOverpaid
-                                ? t('已结清全款（含超付余额），满足发货条件。', 'Settled in full (overpaid). Cleared for shipment.')
-                                : t('产品款与运费均已全额结清，满足发货条件。', 'Product and shipping settled in full. Cleared for shipment.')}
-                            </span>
-                          </div>
-                        ) : progress.remainingGrandCents !== null && progress.remainingGrandCents > 0n ? (
-                          <div className="text-xs text-muted-foreground tabular-nums">
-                            {t(
-                              `距结清全款尚差 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}（含运费），发货需结清全款。`,
-                              `Remaining to full settlement: ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })} (incl. shipping).`
-                            )}
-                          </div>
-                        ) : null}
+                        )}
                       </div>
                     ) : (
                       <div

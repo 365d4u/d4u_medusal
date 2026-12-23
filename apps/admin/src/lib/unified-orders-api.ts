@@ -431,7 +431,276 @@ export interface OrderPaymentProgressSummary {
   isFullSettlementMet: boolean
   isProductPaidButShippingDue: boolean
   isOverpaid: boolean
+  overpaidCents: bigint
   shippingShortfallCents: bigint
+}
+
+export const DEFAULT_BESPOKE_DEPOSIT_CENTS = 10_000n
+export const DEFAULT_BESPOKE_STAGE2_RATIO_BPS = 2_000n
+export const DEFAULT_BESPOKE_STAGE3_RATIO_BPS = 5_000n
+
+function minBigInt(a: bigint, b: bigint): bigint {
+  return a < b ? a : b
+}
+
+function maxBigInt(a: bigint, b: bigint): bigint {
+  return a > b ? a : b
+}
+
+function roundRatioCentsBigInt(baseCents: bigint, ratioBps: bigint): bigint {
+  return (baseCents * ratioBps + 5_000n) / 10_000n
+}
+
+export type BespokeThresholdStageNo = 1 | 2 | 3 | 4
+
+export interface BespokeStageReferenceItem {
+  stageNo: BespokeThresholdStageNo
+  key: 'sketch' | 'cad' | 'production' | 'shipping'
+  labelZh: string
+  labelEn: string
+  thresholdCents: bigint
+  /** Percentage relative to product_total_cents (stages 1–3) or null for stage 4 when shipping > 0. */
+  productRatioBps: number | null
+  ratioLabel: string
+  /** 0..100 position along the progress bar (scaled against grand_total_cents). */
+  barPositionPercent: number
+  isMet: boolean
+  shortfallCents: bigint
+}
+
+export interface BespokeStageReferenceTick {
+  key: string
+  barPositionPercent: number
+  stages: BespokeStageReferenceItem[]
+}
+
+export interface BespokeStageReferencesSummary {
+  policyMode: 'deposit_plus_ratio' | 'cumulative_ratio'
+  productTotalCents: bigint
+  shippingFeeCents: bigint
+  grandTotalCents: bigint
+  totalPaidCents: bigint
+  /** 0..100 visual bar fill scaled against grandTotalCents so ticks and fill share one axis. */
+  barFillPercent: number
+  headlineLabel: string
+  stages: readonly [
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+  ]
+  /** Deduplicated vertical tick markers for non-shipping stages strictly inside (0, 100). */
+  ticks: BespokeStageReferenceTick[]
+}
+
+function computeBarPercentBigInt(numerator: bigint, denominator: bigint): number {
+  if (denominator <= 0n || numerator <= 0n) return 0
+  if (numerator >= denominator) return 100
+  const bps = (numerator * 10_000n + denominator / 2n) / denominator
+  const pct = Number(bps) / 100
+  return Math.max(0, Math.min(100, pct))
+}
+
+function formatCompactRatioPercent(bps: number | null): string {
+  if (bps === null || !Number.isFinite(bps)) return '100%'
+  const pct = bps / 100
+  if (Number.isInteger(pct)) return `${pct}%`
+  return `${pct.toFixed(1)}%`
+}
+
+/**
+ * Formats the primary bespoke payment progress headline:
+ * - Unpriced / <= 0 product total: "待登记产品总价"
+ * - Exact full settlement (paid === grandTotal): "已结清（100% 含运费）" or "已结清（100%）"
+ * - True overpayment (paid > grandTotal): "已结清（超付 $X）"
+ * - Partial payment: exact product-total percentage (e.g. "35%")
+ */
+export function formatBespokeProgressHeadline(
+  progress: OrderPaymentProgressSummary,
+  options?: { currencyCode?: string | null; minorDigits?: number | null; locale?: AdminLocale }
+): string {
+  const locale = options?.locale ?? 'zh-CN'
+  if (progress.productTotalCents === null || progress.productTotalCents <= 0n) {
+    return locale === 'en' ? 'Pending product total' : '待登记产品总价'
+  }
+  if (progress.grandTotalCents !== null) {
+    if (progress.totalPaidCents === progress.grandTotalCents) {
+      if (progress.shippingFeeCents > 0n) {
+        return locale === 'en' ? 'Settled (100% incl. shipping)' : '已结清（100% 含运费）'
+      }
+      return locale === 'en' ? 'Settled (100%)' : '已结清（100%）'
+    }
+    if (progress.isOverpaid) {
+      const overText = formatBigIntUsd(progress.overpaidCents, {
+        currencyCode: options?.currencyCode ?? 'usd',
+        minorDigits: options?.minorDigits ?? 2,
+        compactWhole: true,
+      })
+      return locale === 'en' ? `Overpaid (+${overText})` : `已结清（超付 ${overText}）`
+    }
+  }
+  return progress.paidPercentLabel
+}
+
+/**
+ * Computes the 4 bespoke stage release reference thresholds matching `packages/customization-core`
+ * Policy B (`deposit_plus_ratio`, default) using pure BigInt integer-cent arithmetic:
+ * - Stage 1 (平面草图): min(product_total, $100)
+ * - Stage 2 (3D 建模): min(product_total, $100 + round(product_total * 20%))
+ * - Stage 3 (生产制作): min(product_total, $100 + round(product_total * 50%))
+ * - Stage 4 (正式发货): grand_total = product_total + shipping_fee (+ adjustment) (100% incl. shipping)
+ *
+ * Returns null when product_total_cents is null or <= 0 so callers can degrade cleanly.
+ */
+export function computeBespokeStageReferences(
+  order: Pick<
+    UnifiedOrderSummary,
+    | 'currency_code'
+    | 'minor_digits'
+    | 'product_total_cents'
+    | 'shipping_fee_cents'
+    | 'adjustment_cents'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+    | 'paid_ratio_bps'
+  > & {
+    threshold_policy_code?: string | null
+    threshold_policy_snapshot_json?: unknown
+  },
+  locale: AdminLocale = 'zh-CN'
+): BespokeStageReferencesSummary | null {
+  const progress = computeOrderPaymentProgress(order, locale)
+  if (progress.productTotalCents === null || progress.productTotalCents <= 0n) {
+    return null
+  }
+
+  const productTotal = progress.productTotalCents
+  const shippingFee = progress.shippingFeeCents
+  const grandTotal =
+    progress.grandTotalCents !== null && progress.grandTotalCents > 0n
+      ? progress.grandTotalCents
+      : productTotal + shippingFee + progress.adjustmentCents
+  const totalPaid = progress.totalPaidCents
+
+  const snapshot =
+    order.threshold_policy_snapshot_json &&
+    typeof order.threshold_policy_snapshot_json === 'object' &&
+    !Array.isArray(order.threshold_policy_snapshot_json)
+      ? (order.threshold_policy_snapshot_json as Record<string, unknown>)
+      : null
+
+  const policyMode: 'deposit_plus_ratio' | 'cumulative_ratio' =
+    snapshot?.mode === 'cumulative_ratio' || order.threshold_policy_code === 'policy_a_cumulative'
+      ? 'cumulative_ratio'
+      : 'deposit_plus_ratio'
+
+  const snapshotDeposit =
+    snapshot && typeof snapshot.fixed_deposit_cents === 'number' && Number.isSafeInteger(snapshot.fixed_deposit_cents) && snapshot.fixed_deposit_cents >= 0
+      ? BigInt(snapshot.fixed_deposit_cents)
+      : DEFAULT_BESPOKE_DEPOSIT_CENTS
+  const snapshotS2Bps =
+    snapshot && typeof snapshot.stage_2_ratio_bps === 'number' && Number.isSafeInteger(snapshot.stage_2_ratio_bps) && snapshot.stage_2_ratio_bps >= 0 && snapshot.stage_2_ratio_bps <= 10_000
+      ? BigInt(snapshot.stage_2_ratio_bps)
+      : DEFAULT_BESPOKE_STAGE2_RATIO_BPS
+  const snapshotS3Bps =
+    snapshot && typeof snapshot.stage_3_ratio_bps === 'number' && Number.isSafeInteger(snapshot.stage_3_ratio_bps) && snapshot.stage_3_ratio_bps >= 0 && snapshot.stage_3_ratio_bps <= 10_000
+      ? BigInt(snapshot.stage_3_ratio_bps)
+      : DEFAULT_BESPOKE_STAGE3_RATIO_BPS
+
+  const ratio2 = roundRatioCentsBigInt(productTotal, snapshotS2Bps)
+  const ratio3 = roundRatioCentsBigInt(productTotal, snapshotS3Bps)
+
+  const s1 = minBigInt(productTotal, snapshotDeposit)
+  const s2 =
+    policyMode === 'cumulative_ratio'
+      ? minBigInt(productTotal, maxBigInt(s1, ratio2))
+      : minBigInt(productTotal, snapshotDeposit + ratio2)
+  const s3 =
+    policyMode === 'cumulative_ratio'
+      ? minBigInt(productTotal, maxBigInt(s2, ratio3))
+      : minBigInt(productTotal, snapshotDeposit + ratio3)
+  const s4 = grandTotal
+
+  const makeStage = (
+    stageNo: BespokeThresholdStageNo,
+    key: BespokeStageReferenceItem['key'],
+    labelZh: string,
+    labelEn: string,
+    thresholdCents: bigint,
+    isFinalStage: boolean
+  ): BespokeStageReferenceItem => {
+    const productRatioBps = isFinalStage ? null : calculatePaidRatioBps(thresholdCents, productTotal)
+    const ratioLabel = isFinalStage
+      ? shippingFee > 0n
+        ? locale === 'en'
+          ? '100% + Ship'
+          : '100% 含运费'
+        : '100%'
+      : formatCompactRatioPercent(productRatioBps)
+    const isMet = totalPaid >= thresholdCents
+    const shortfallCents = isMet ? 0n : thresholdCents - totalPaid
+    const barPositionPercent = computeBarPercentBigInt(thresholdCents, grandTotal)
+
+    return {
+      stageNo,
+      key,
+      labelZh,
+      labelEn,
+      thresholdCents,
+      productRatioBps,
+      ratioLabel,
+      barPositionPercent,
+      isMet,
+      shortfallCents,
+    }
+  }
+
+  const stages: readonly [
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+    BespokeStageReferenceItem,
+  ] = [
+    makeStage(1, 'sketch', '平面草图', 'Sketch', s1, false),
+    makeStage(2, 'cad', '3D 建模', '3D CAD', s2, false),
+    makeStage(3, 'production', '生产制作', 'Production', s3, false),
+    makeStage(4, 'shipping', '正式发货', 'Shipment', s4, true),
+  ]
+
+  // Deduplicate overlapping tick marks (e.g., when product_total <= $100 caps stages 1..3 identically)
+  const ticks: BespokeStageReferenceTick[] = []
+  for (const stage of stages.slice(0, 3)) {
+    const clampedPos = Math.max(2, Math.min(98, stage.barPositionPercent))
+    if (stage.barPositionPercent <= 0 || stage.barPositionPercent >= 100) {
+      continue
+    }
+    const existing = ticks.find(t => Math.abs(t.barPositionPercent - clampedPos) < 1.5)
+    if (existing) {
+      existing.stages.push(stage)
+    } else {
+      ticks.push({
+        key: stage.key,
+        barPositionPercent: clampedPos,
+        stages: [stage],
+      })
+    }
+  }
+
+  return {
+    policyMode,
+    productTotalCents: productTotal,
+    shippingFeeCents: shippingFee,
+    grandTotalCents: grandTotal,
+    totalPaidCents: totalPaid,
+    barFillPercent: computeBarPercentBigInt(totalPaid, grandTotal),
+    headlineLabel: formatBespokeProgressHeadline(progress, {
+      currencyCode: order.currency_code,
+      minorDigits: order.minor_digits,
+      locale,
+    }),
+    stages,
+    ticks,
+  }
 }
 
 export function computeOrderPaymentProgress(
@@ -476,6 +745,8 @@ export function computeOrderPaymentProgress(
   const isProductPaidButShippingDue =
     isProductPaidFull && grandTotalCents !== null && totalPaidCents < grandTotalCents
   const isOverpaid = grandTotalCents !== null && totalPaidCents > grandTotalCents
+  const overpaidCents =
+    isOverpaid && grandTotalCents !== null ? totalPaidCents - grandTotalCents : 0n
   const shippingShortfallCents =
     isProductPaidButShippingDue && grandTotalCents !== null
       ? grandTotalCents - totalPaidCents
@@ -495,6 +766,7 @@ export function computeOrderPaymentProgress(
     isFullSettlementMet,
     isProductPaidButShippingDue,
     isOverpaid,
+    overpaidCents,
     shippingShortfallCents,
   }
 }
