@@ -27,7 +27,7 @@ import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './CheckoutLayout'
-import { CheckoutField, CheckoutAddress, CheckoutPerks, CheckoutReviews } from './CheckoutForm'
+import { CheckoutField, CheckoutAddress, CheckoutReviews } from './CheckoutForm'
 import {
   CheckoutFieldErrorText,
   CheckoutValidationSummaryBanner,
@@ -2267,7 +2267,6 @@ export function CheckoutPageClient() {
         <div className={checkoutUI.columns}>
           {/* Left Column: 1. Contact & Account, 2. Address, 3. Delivery, 4. Payment */}
           <div className="min-w-0 space-y-7">
-            <CheckoutPerks />
             {canPayPal && (
               <div>
                 <fieldset className="border border-[#ccc] px-5 pb-5 min-w-0">

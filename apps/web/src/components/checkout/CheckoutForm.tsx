@@ -1,6 +1,5 @@
-import Image from 'next/image'
 import Link from 'next/link'
-import { AlertCircle, Award, ChevronDown, Package, ShieldCheck } from 'lucide-react'
+import { AlertCircle, ChevronDown, ShieldCheck } from 'lucide-react'
 import { useState, type InputHTMLAttributes } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
 import {
@@ -12,39 +11,19 @@ import { checkoutUI } from './CheckoutLayout'
 import { CheckoutFieldErrorText } from './CheckoutValidationUI'
 import { states } from '@/lib/us-states'
 
-export function CheckoutPerks() {
-  return (
-    <div className="flex items-center justify-between gap-1">
-      {([[Package, 'Free', 'shipping'], [ShieldCheck, '14-day', 'returns'], [Award, '1.5-year', 'warranty']] as const).map(([Icon, title, line]) => (
-        <div key={String(title)} className="flex items-center gap-1 rounded-md bg-[#f6f6f6] py-2 px-1.5 sm:px-2 xl:px-3 min-w-0">
-          <Icon strokeWidth={1.6} className="size-4 sm:size-5 xl:size-6" aria-hidden />
-          <span className="text-[9px] sm:text-[10px] xl:text-[11px] font-bold uppercase leading-[1.12]">{String(title)}<br />{String(line)}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export function CheckoutReviews() {
   return (
-    <div className="mt-10 space-y-6">
-      <CheckoutPerks />
-      {['Trinae', 'Quis'].map((name,i) => (
-        <Image key={name} src={`/brand/checkout/p${i+1}.png`} width={751} height={506} unoptimized
-          alt={`Trustpilot review by ${name}`} className="w-full h-auto" />
-      ))}
-      <details open className="group bg-[#f8f9fa] border border-[#e9ecef] rounded-xl text-[13px] text-[#374151]">
-        <summary className="flex gap-3 items-center cursor-pointer p-3 text-sm font-semibold text-[#111]">
-          <ShieldCheck className="size-8 p-1.5 rounded-full bg-[#e8f5e8] text-[#28a745]" />
-          365d4u Guarantee
-          <ChevronDown className="ml-auto size-5 group-open:rotate-180" />
-        </summary>
-        <p className="m-0 p-4 border-t border-[#e9ecef] leading-relaxed">
-          We stand behind the quality of our jewelry. For details about repairs, replacements and our 1.5-year limited warranty, see our{' '}
-          <Link href="/refund_returns" className="underline" target="_blank">Refund &amp; Warranty policy</Link>.
-        </p>
-      </details>
-    </div>
+    <details open className="mt-6 group bg-[#f8f9fa] border border-[#e9ecef] rounded-xl text-[13px] text-[#374151]">
+      <summary className="flex gap-3 items-center cursor-pointer p-3 text-sm font-semibold text-[#111]">
+        <ShieldCheck className="size-8 p-1.5 rounded-full bg-[#e8f5e8] text-[#28a745]" />
+        365d4u Guarantee
+        <ChevronDown className="ml-auto size-5 group-open:rotate-180" />
+      </summary>
+      <p className="m-0 p-4 border-t border-[#e9ecef] leading-relaxed">
+        We stand behind the quality of our jewelry. For details about repairs, replacements and our 1.5-year limited warranty, see our{' '}
+        <Link href="/refund_returns" className="underline" target="_blank">Refund &amp; Warranty policy</Link>.
+      </p>
+    </details>
   )
 }
 
