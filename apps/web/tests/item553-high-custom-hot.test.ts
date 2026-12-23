@@ -117,6 +117,57 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     assert.equal(resolveHighCustomCardSubtitle(makeMockProduct({ requiresQuote: true })), 'Custom Quote')
     assert.equal(
       resolveHighCustomCardSubtitle(
+        makeMockProduct({
+          requiresQuote: true,
+          customPricing: {
+            pricing_mode: 'custom_quote',
+            currency_code: 'usd',
+            deposit_cents: 10000,
+            estimated_total_min_cents: null,
+            estimated_total_max_cents: null,
+            estimated_price_note: null,
+            self_serve_deposit_enabled: true,
+          },
+        })
+      ),
+      'Start with $100 deposit'
+    )
+    assert.equal(
+      resolveHighCustomCardSubtitle(
+        makeMockProduct({
+          requiresQuote: true,
+          customPricing: {
+            pricing_mode: 'custom_quote',
+            currency_code: 'usd',
+            deposit_cents: 5000,
+            estimated_total_min_cents: 120000,
+            estimated_total_max_cents: 180000,
+            estimated_price_note: null,
+            self_serve_deposit_enabled: true,
+          },
+        })
+      ),
+      'Est. $1,200 – $1,800 · $50 deposit to start'
+    )
+    assert.equal(
+      resolveHighCustomCardSubtitle(
+        makeMockProduct({
+          requiresQuote: true,
+          customPricing: {
+            pricing_mode: 'custom_quote',
+            currency_code: 'usd',
+            deposit_cents: null,
+            estimated_total_min_cents: null,
+            estimated_total_max_cents: null,
+            estimated_price_note: null,
+            self_serve_deposit_enabled: false,
+          },
+        })
+      ),
+      'Custom Quote · Made to order'
+    )
+    assert.equal(
+      resolveHighCustomCardSubtitle(
         makeMockProduct({ requiresQuote: false, price: '490', hasFromPrefix: true })
       ),
       'From $490'
@@ -197,6 +248,28 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
         `${rel} must never mention AI concept imagery`
       )
     }
+
+    // Story player bottom CTA must be a Contact us button opening shared ContactChannelMenuPanel upward
+    const playerSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/HotStoryPlayer.tsx'),
+      'utf8'
+    )
+    assert.match(playerSrc, /ContactChannelMenuPanel/)
+    assert.match(playerSrc, /data-testid="hot-story-contact-trigger"/)
+    assert.match(playerSrc, /<span>Contact us<\/span>/)
+    assert.match(playerSrc, /placement="top"/)
+    assert.match(playerSrc, /notifyContactMenuOpened/)
+    assert.equal(playerSrc.includes('resolveStorySlideCta'), false)
+
+    // HighCustomProductCard must reuse shared custom_pricing deposit display & Request a quote pill
+    const cardSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/HighCustomProductCard.tsx'),
+      'utf8'
+    )
+    assert.match(cardSrc, /resolveCustomProductPricingDisplay/)
+    assert.match(cardSrc, /data-custom-pricing-kind=/)
+    assert.match(cardSrc, /card_secondary_label/)
+    assert.match(cardSrc, /openFloatingContactWidget/)
 
     // UI components must not leak technical R2/CDN jargon or render Instagram icon next to Hot heading
     for (const uiRel of [

@@ -666,6 +666,38 @@
   bottom: 5%;
   left: 14px;
   right: 14px;
+  z-index: 6;
+}
+
+.hc-story-contact-dismiss {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: transparent;
+}
+
+.hc-story-contact-anchor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.hc-story-contact-popover {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(320px, 100%);
+  z-index: 7;
+  text-align: left;
+}
+
+.hc-story-contact-panel {
+  width: 100%;
+  max-height: min(440px, calc(100dvh - 180px));
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.28);
 }
 
 .hc-story-label {
@@ -680,6 +712,8 @@
 .hc-story-cta {
   background: #ffffff;
   color: #111111;
+  gap: 8px;
+  padding: 0 22px;
 }
 
 .hc-story-cta:hover {

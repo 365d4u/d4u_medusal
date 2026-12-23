@@ -3,23 +3,28 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type TouchEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import Link from 'next/link'
-import {
-  resolveStorySlideCta,
-  type HotStoryCollection,
-  type HotStoryVideoItem,
+import { ChevronUp } from 'lucide-react'
+import type {
+  HotStoryCollection,
+  HotStoryVideoItem,
 } from '@/content/pages/hot'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
+import {
+  notifyContactMenuOpened,
+  subscribeContactMenuOpened,
+} from '@/lib/floating-contact-bus'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
+import { trackOpenContactWidget } from '@/lib/tracking'
 import {
   HotChevronLeftIcon,
   HotChevronRightIcon,
   HotCloseIcon,
-  HotOutIcon,
   HotPauseIcon,
   HotPlayIcon,
   HotVolumeMutedIcon,
@@ -36,6 +41,7 @@ export interface HotStoryPlayerProps {
 }
 
 const FALLBACK_SLIDE_DURATION_MS = 4700
+const STORY_CONTACT_MENU_OWNER = 'hot_story_contact' as const
 
 export function HotStoryPlayer({
   stories,
@@ -48,9 +54,11 @@ export function HotStoryPlayer({
   const story = stories[storyIndex] ?? null
   const currentId = story?.slides[slideIndex] ?? null
   const currentItem = currentId ? byId[currentId] ?? null : null
+  const contactMenuId = useId()
 
   const [mounted, setMounted] = useState(false)
   const [paused, setPaused] = useState(false)
+  const [contactMenuOpen, setContactMenuOpen] = useState(false)
   const [muted, setMuted] = useState(true)
   const [progress, setProgress] = useState(0)
   const [videoReady, setVideoReady] = useState(false)
@@ -58,17 +66,31 @@ export function HotStoryPlayer({
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
-  const pausedRef = useRef(false)
+  const effectivePausedRef = useRef(false)
+  const contactMenuOpenRef = useRef(false)
   const videoFailedRef = useRef(false)
   const elapsedRef = useRef(0)
   const lastFrameRef = useRef(0)
   const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const contactTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const contactAnchorRef = useRef<HTMLDivElement | null>(null)
 
-  pausedRef.current = paused
+  const effectivePaused = paused || contactMenuOpen
+  effectivePausedRef.current = effectivePaused
+  contactMenuOpenRef.current = contactMenuOpen
   videoFailedRef.current = videoFailed
 
   useEffect(() => {
     setMounted(true)
+  }, [])
+
+  const closeContactMenu = useCallback((restoreFocus = false) => {
+    setContactMenuOpen(false)
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        contactTriggerRef.current?.focus({ preventScroll: true })
+      })
+    }
   }, [])
 
   const advance = useCallback(
@@ -77,6 +99,7 @@ export function HotStoryPlayer({
         onClose()
         return
       }
+      setContactMenuOpen(false)
       const nextSlide = slideIndex + direction
       if (nextSlide >= story.slides.length) {
         if (storyIndex + 1 >= stories.length) {
@@ -111,8 +134,27 @@ export function HotStoryPlayer({
     setMuted((prev) => !prev)
   }, [])
 
+  const handleToggleContactMenu = useCallback(() => {
+    setContactMenuOpen((prev) => {
+      const next = !prev
+      if (next) {
+        notifyContactMenuOpened(STORY_CONTACT_MENU_OWNER)
+        trackOpenContactWidget('widget_open')
+      }
+      return next
+    })
+  }, [])
+
+  // Keep mutually exclusive with other storefront contact menus
+  useEffect(() => {
+    return subscribeContactMenuOpened(STORY_CONTACT_MENU_OWNER, () => {
+      setContactMenuOpen(false)
+    })
+  }, [])
+
   useEffect(() => {
     setPaused(false)
+    setContactMenuOpen(false)
     setProgress(0)
     setVideoReady(false)
     setVideoFailed(false)
@@ -139,26 +181,26 @@ export function HotStoryPlayer({
   useEffect(() => {
     const el = videoRef.current
     if (!el || videoFailed) return
-    if (paused) {
+    if (effectivePaused) {
       el.pause()
       return
     }
     const playPromise = el.play()
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
-        if (!pausedRef.current && videoRef.current === el) {
+        if (!effectivePausedRef.current && videoRef.current === el) {
           setPaused(true)
         }
       })
     }
-  }, [paused, storyIndex, slideIndex, videoFailed, mounted])
+  }, [effectivePaused, storyIndex, slideIndex, videoFailed, mounted])
 
   useEffect(() => {
     let rafId = 0
     lastFrameRef.current = performance.now()
 
     const tick = (now: number) => {
-      if (!pausedRef.current) {
+      if (!effectivePausedRef.current) {
         const el = videoRef.current
         if (el && !videoFailedRef.current) {
           const fraction =
@@ -204,8 +246,17 @@ export function HotStoryPlayer({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
-      } else if (event.key === 'ArrowRight') {
+        if (contactMenuOpenRef.current) {
+          closeContactMenu(true)
+        } else {
+          onClose()
+        }
+        return
+      }
+      if (contactMenuOpenRef.current) {
+        return
+      }
+      if (event.key === 'ArrowRight') {
         event.preventDefault()
         advance(1)
       } else if (event.key === 'ArrowLeft') {
@@ -218,7 +269,7 @@ export function HotStoryPlayer({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [advance, onClose, togglePause])
+  }, [advance, closeContactMenu, onClose, togglePause])
 
   useEffect(() => {
     if (!story || typeof Image === 'undefined') return
@@ -242,12 +293,17 @@ export function HotStoryPlayer({
   }, [byId, slideIndex, stories, story, storyIndex])
 
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    if (contactMenuOpenRef.current) return
     const t = event.touches[0]
     if (!t) return
     touchStartRef.current = { x: t.clientX, y: t.clientY }
   }
 
   const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+    if (contactMenuOpenRef.current) {
+      touchStartRef.current = null
+      return
+    }
     const start = touchStartRef.current
     touchStartRef.current = null
     const t = event.changedTouches[0]
@@ -270,8 +326,6 @@ export function HotStoryPlayer({
     return null
   }
 
-  const cta = resolveStorySlideCta(story)
-
   return createPortal(
     <div
       className="hc-overlay-root hc-player"
@@ -281,7 +335,11 @@ export function HotStoryPlayer({
       data-testid="hot-story-player"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
-          onClose()
+          if (contactMenuOpen) {
+            closeContactMenu(true)
+          } else {
+            onClose()
+          }
         }
       }}
     >
@@ -360,11 +418,18 @@ export function HotStoryPlayer({
             <button
               type="button"
               className="hc-icon"
-              aria-label={paused ? 'Play' : 'Pause'}
+              aria-label={effectivePaused ? 'Play' : 'Pause'}
               data-testid="hot-story-pause-toggle"
-              onClick={togglePause}
+              onClick={() => {
+                if (contactMenuOpen) {
+                  closeContactMenu(false)
+                  setPaused(false)
+                } else {
+                  togglePause()
+                }
+              }}
             >
-              {paused ? (
+              {effectivePaused ? (
                 <HotPlayIcon className="hc-icon-svg" />
               ) : (
                 <HotPauseIcon className="hc-icon-svg" />
@@ -376,7 +441,10 @@ export function HotStoryPlayer({
               className="hc-icon"
               aria-label="Close story"
               data-testid="hot-story-close"
-              onClick={onClose}
+              onClick={() => {
+                setContactMenuOpen(false)
+                onClose()
+              }}
             >
               <HotCloseIcon className="hc-icon-svg" />
             </button>
@@ -387,28 +455,85 @@ export function HotStoryPlayer({
           type="button"
           className="hc-tap hc-tap-prev"
           aria-label="Previous slide"
-          onClick={() => advance(-1)}
+          onClick={() => {
+            if (contactMenuOpen) closeContactMenu(true)
+            else advance(-1)
+          }}
         />
         <button
           type="button"
           className="hc-tap hc-tap-next"
           aria-label="Next slide"
-          onClick={() => advance(1)}
+          onClick={() => {
+            if (contactMenuOpen) closeContactMenu(true)
+            else advance(1)
+          }}
         />
 
-        <div className="hc-player-bottom">
+        {contactMenuOpen ? (
+          <div
+            className="hc-story-contact-dismiss"
+            aria-hidden="true"
+            onClick={(event) => {
+              event.stopPropagation()
+              closeContactMenu(true)
+            }}
+          />
+        ) : null}
+
+        <div
+          ref={contactAnchorRef}
+          className="hc-player-bottom"
+          onClick={(event) => event.stopPropagation()}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+        >
           <span className="hc-story-label">
             365D4U Studio &nbsp;·&nbsp; {currentItem.durationText}
           </span>
-          <Link
-            href={cta.href}
-            prefetch={false}
-            className="hc-cta hc-story-cta"
-            onClick={onClose}
-          >
-            {cta.label}
-            <HotOutIcon className="hc-icon-svg" />
-          </Link>
+
+          <div className="hc-story-contact-anchor">
+            {contactMenuOpen ? (
+              <div className="hc-story-contact-popover">
+                <ContactChannelMenuPanel
+                  id={contactMenuId}
+                  pageType="high_custom_story_player"
+                  trackingPlacement="high_custom_story_player"
+                  testIdPrefix="story-contact"
+                  placement="top"
+                  onChannelSelect={() => closeContactMenu(false)}
+                  onMoreOptionsClick={() =>
+                    trackOpenContactWidget('more_options')
+                  }
+                  onNavigateLinkClick={() => {
+                    setContactMenuOpen(false)
+                    onClose()
+                  }}
+                  className="hc-story-contact-panel"
+                />
+              </div>
+            ) : null}
+
+            <button
+              ref={contactTriggerRef}
+              type="button"
+              className="hc-cta hc-story-cta"
+              aria-expanded={contactMenuOpen}
+              aria-haspopup="dialog"
+              aria-controls={contactMenuOpen ? contactMenuId : undefined}
+              data-testid="hot-story-contact-trigger"
+              onClick={handleToggleContactMenu}
+            >
+              <span>Contact us</span>
+              <ChevronUp
+                aria-hidden="true"
+                className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                  contactMenuOpen ? 'rotate-180' : 'rotate-0'
+                }`}
+                strokeWidth={2.2}
+              />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -416,9 +541,10 @@ export function HotStoryPlayer({
         type="button"
         className="hc-player-arrow hc-circle hc-pa-prev"
         aria-label="Previous story"
-        onClick={() =>
+        onClick={() => {
+          setContactMenuOpen(false)
           onSelect((storyIndex - 1 + stories.length) % stories.length, 0)
-        }
+        }}
       >
         <HotChevronLeftIcon className="hc-icon-svg" />
       </button>
@@ -427,6 +553,7 @@ export function HotStoryPlayer({
         className="hc-player-arrow hc-circle hc-pa-next"
         aria-label="Next story"
         onClick={() => {
+          setContactMenuOpen(false)
           if (storyIndex + 1 >= stories.length) onClose()
           else onSelect(storyIndex + 1, 0)
         }}

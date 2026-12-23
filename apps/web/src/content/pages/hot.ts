@@ -955,9 +955,14 @@ export function resolveHighCustomCardSubtitle(product: CatalogProductCard): stri
   const customDisplay = resolveCustomProductPricingDisplay(product.customPricing)
   if (customDisplay) {
     if (customDisplay.kind === 'range' || customDisplay.kind === 'single') {
-      return customDisplay.primary_label
+      return customDisplay.deposit_label
+        ? `${customDisplay.primary_label} · ${customDisplay.card_secondary_label}`
+        : customDisplay.primary_label
     }
-    return 'Custom Quote'
+    if (customDisplay.kind === 'deposit_only') {
+      return customDisplay.card_secondary_label
+    }
+    return 'Custom Quote · Made to order'
   }
   if (product.requiresQuote) {
     return 'Custom Quote'
