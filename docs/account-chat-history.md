@@ -24,6 +24,16 @@ Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`�
 - 只读访问 crm_db 的 public.customers、public.channel_accounts、public.channel_conversations 和 public.messages。排除已合并、已删除、测试、内部事件、客户不可见记录以及未确认发送的客服消息。页面展示对客消息正文。带可用原件的图片支持放大，视频支持播放和拖动进度。缺少原件的附件保留类型提示。语音暂无播放器。备份库存在同步延迟。
 - 接口路径为 GET /account/api/chat-history 和 GET /store/account/chat-history。可选参数 thread 和 earlier 绑定当前登录会话。每页按 timeline_at、id 倒序定位 31 行，展示 30 条，第 31 行用于判断是否还有上一页。响应禁止缓存，浏览器不保存历史副本到本地存储。
 
+## 单客户历史回复试点
+
+默认规则保持不变。为一批已导入但没有原始发送回执的客服回复，后端支持独立的展示授权。该权限只用于客户本人的已验证登录会话。员工预览、其他客户、其他渠道账号和新消息不继承权限。浏览器不能传入授权、客户编号或文件路径。无需修改 CRM 消息、伪造回执、重复同步或增加数据库写权限。
+
+本批 911 条客服回复已获得对客展示许可。官网只对已核实的唯一 Medusa 账号和规范化邮箱组合启用试点。后端以账号和邮箱的联合摘要检查登录身份，同时要求现有 Flow 查询唯一匹配指定的 CRM 客户，再重新核对工作区、渠道和会话。更换邮箱、更换账号、映射冲突及客户合并不能沿用旧授权。无需把账号或邮箱发给浏览器作为查询参数。
+
+后端首次读取这批消息时，通过现有只读连接从 crm_db 计算按消息 ID 排序的摘要清单。每条摘要包含客户、渠道、会话、消息 ID、发送方向、时间、类型、正文和附件。只有数量和整份清单的 SHA-256 都与已核实的导入快照一致，才在进程内保存 ID 和逐条摘要。Git 和运行配置不保存消息清单、原始客户邮箱或附件地址。重建失败时不启用额外授权，保留常规查询并允许下次重试。日志中的 `archive_check` 和 `archive_mismatch` 用于排查快照变化。
+
+列表、分页与附件票据都在实时查询中核验归属和逐条摘要。隐藏、删除、测试、失败和系统消息仍被过滤。唯一包含 30 个附件的已批准消息可读取全部 30 个，其他消息仍限 20 个。试点期间发生改动时，该条失去额外授权。进程重启后若快照无法重建，整批额外权限会暂停，需复核变化。关闭试点可移除生产数据源的 `loadArchive` 配置，经主分支与 Actions 发布后端。已查看或下载的内容无法收回。增加客户前，应建立可独立审批和撤销的批次管理流程。
+
 ## 图片和视频
 
 - 只识别备份库 attachments 内由同步程序给出的 originalUrl，校验站点、路径、扩展名与响应媒体类型。不会请求客户输入的任意地址，也不跟随重定向。
@@ -60,6 +70,6 @@ Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`�
 
 ## 本地检查
 
-在 apps/backend 下运行 `node --require ts-node/register --test tests/account-chat-history.test.ts tests/studio-orders.test.ts`。测试使用本地模拟数据，无需连接真实客户库。
+在 apps/backend 下运行 `node --require ts-node/register --test tests/account-chat-history.test.ts tests/chat-archive.test.ts tests/storefront-preview.test.ts tests/studio-orders.test.ts`。测试使用本地模拟数据，无需连接真实客户库。
 
 在 apps/web 下运行 `node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/chat-retry.test.ts tests/item181-stage04a-web.test.ts`。浏览器测试会在隔离目录构建，模拟临时失败、断线恢复、翻页、鉴权失败和移动端导航。

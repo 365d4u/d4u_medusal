@@ -1,37 +1,24 @@
 # 正式服务器部署
 
-## 日常发布默认使用 Medusa 增量更新
+## 生产发布统一使用 GitHub Actions
 
-“网站部署”默认指 [www.365d4u.com](https://www.365d4u.com) 和 [管理后台](https://madmin.365d4u.com/app/login)。正式机为 `165.154.134.51:2204`。先核对 `/var/www/d4u_medusa` 实际指向的 `/data/d4u_medusal/releases/` 版本。WooCommerce 已退役，仅供历史查询。保留历史订单和支付兼容入口。常规更新不发布 WordPress、不重导历史数据、不改域名、环境文件或 Redis。
+[官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。旧版 Biz 发布命令、本地上传、手工覆盖活动目录均已退出日常发布流程。
 
-日常更新统一走 Biz 的 `d4u_medusa_prod`。在仓库根目录运行 `biz start` 和 `biz context`，确认权限和上下文。Windows 有多个同名命令时，优先使用官方安装的 `biz.cmd`。核对远程默认分支为 `main`，本地工作区干净，已测试并推送的提交与远程一致，且包含当前线上提交。
+### 核对主分支与线上版本
 
-### 所有电脑统一执行的生产发布规则
+1. 在本项目的 `main` 上工作。执行 `git fetch origin --prune`、`git status --short --branch --untracked-files=all` 和 `git log --left-right --oneline origin/main...HEAD`。检查已暂存、未暂存、未跟踪内容。逐处保留并整合协作者的修改，遇到冲突核实双方意图，禁止强推或清除他人工作。
+2. 在最近的 Actions 记录中核对实际运行状态。展开部署作业的 `Stage, assemble, activate and collect old releases`，检查 `ACTIVATE_OK`、`ACTIVE`、`SVC_` 和 `GC_PROTECTED` 中的进程目录。按实际执行到的步骤核实失败的任务，烟测失败时可能已经切换。逐服务核实对应的提交、版本号、差异、依赖和回滚版本。未选中的服务可能继续使用旧版本目录。发现活动版本变化、未整合的线上改动、并发部署或数据库迁移时先查清并处理。
+3. 将本次变更完整合入并在 `main` 上测试。推送前再次获取远端更新，必要时整合并重测。正常执行 `git push origin main`，运行 `git ls-remote --symref origin HEAD refs/heads/main`，确认默认分支为 `main`、远程 HEAD、远程 main 和本地 `git rev-parse HEAD` 完全一致。工作区须干净。推送失败、版本不确定或存在未合入内容时停止发布。
 
-1. 修改前确认当前分支是 `main`。执行 `git status --short --branch`、`git fetch origin --prune` 和 `git log --left-right --oneline origin/main...HEAD`。核对已暂存、未暂存、未跟踪文件和其他人的提交。保留无关工作，禁止用强制重置、清理工作区或整批选取冲突一侧来覆盖修改。
-2. 将本次要发布的改动全部提交并合入 `main`。远端前进时先整合，逐处对照双方代码解决冲突，复核合并差异和删除项。无法判断业务意图时保留双方内容并暂停发布。对合并结果运行受影响的测试。
-3. 按分支保护规则正常执行 `git push origin main`，再用 `git ls-remote --symref origin HEAD refs/heads/main` 核对远端默认分支和提交。远端 HEAD、远端 main 与本地 `git rev-parse HEAD` 必须完全一致。推送失败、离线、存在未合并内容或无法核验时禁止发布。不得强推、使用缓存代替回读或直接上传工作区文件。
-4. 仅从该干净提交预检、构建和发布。远端或线上版本在过程中发生变化时，重新整合、测试、推送、核验并生成计划。记录分支、提交、推送核验、验收结果和可回滚版本。
+### 选择服务、发布与验收
 
-| 操作 | Biz 命令 | 仓库入口 |
-|---|---|---|
-| 查看线上版本、服务和磁盘 | `biz project deploy d4u_medusa_prod --status` | `python scripts/deploy-production.py status` |
-| 生成只读计划 | `biz project deploy d4u_medusa_prod --check` | `python scripts/deploy-production.py plan --verbose` 或无参数 |
-| 发布已审核的计划 | `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>` | `python scripts/deploy-production.py publish --plan <plan_sha256>` |
+- 从 `main` 手动执行工作流。`expected_sha` 使用核实过的完整 40 位提交号。`targets` 只选本次变更涉及的服务，可选 `backend`、`web`、`admin` 及工作流列出的组合。默认排空连接 15 秒，保留 3 个版本，继续保护所有被运行进程及链接引用的目录。
+- 工作流串行发布，预检依赖锁及活动目录。上传和切换前都要匹配预检时的活动版本及本次 `main` 提交号。切换后核对活动目录，完成回收和公网烟测。发生漂移时先重新核对 Git 和生产状态，整合、重测并重新选择提交，禁止改走其他上传渠道。
+- 记录工作流链接、提交、发布前后版本、服务状态、回滚版本和受保护目录。验收首页、结账、后台、后端健康及本次业务功能。需要回退时先检查数据库兼容性，在主分支提交并验证针对本次改动的回退，再通过同一 Actions 工作流发布受影响的服务。保留业务新增数据和此前可恢复的版本。
 
-检查 `active`、`base`、`commit`、变更、删除、依赖和重启范围。发现漂移、并发发布或迁移先停止并单独核实。发布前确认变更均已授权。沿用单命令 `publish` 时脚本重新预检并绑定该次计划。提供已审核的哈希时，计划发生变化会停止。无运行差异时返回 `NO_RUNTIME_CHANGES`，无需重启。中断后先用 `biz project deploy d4u_medusa_prod --status --receipt <发布ID>` 核对进度。
+### 旧版清单告警
 
-发布后再次检查活动版本和增量计划。确认四个服务健康，验收首页、结账、后台登录、支付方式和本次改动。前台按[当前活动端口](../deploy/web-bluegreen.md)检查，可能为 3001 或 3011。保留回滚版本及记录。分步暂存、切换、回退和数据库迁移遵循各自的专项流程，日常发布失败时不会改用 SSH 或全量上传。
-
-### 排查 MEDUSA_UNVERIFIED
-
-先区分当前目录和回执。回执查询会验证该次发布工具的版本。旧回执失败时先单独运行 `--status`，不要重发。
-
-- 标准 Biz 版本名形如 `YYYYMMDDhhmmss-九位提交号-五位随机值`。Biz 校验活动目录与该版本的 `.d4u-managed.json`。发现不一致时独立核实版本切换、文件和回滚记录。
-- 旧流程创建的 `YYYYMMDD-提交号` 目录可能继承旧清单。Biz 每次按中央 `/opt/bizcli/medusa-baseline.json` 中的目录名、完整提交号、文件清单摘要核验实际文件。单改网站目录内的清单无法恢复该校验。
-- 如确需接管旧目录，由中央管理员在 Biz 源码仓库设置 `PYTHONPATH=src`，执行 `python scripts/medusa_baseline.py <干净的官网仓库路径> <实际活动目录名>` 从 Git 生成基线。确认提交属于远程 main，独立核对全部线上运行文件及共享包。发现差异或版本移动时停止，不得从现场文件直接生成可信基线。核实一致后备份原中央基线，加锁复核并原子安装新基线，属主 `root:bizcli`，权限 `0640`。无需重启。再次运行 `--status`、`--check`，核对无漂移。
-
-后续使用标准 Biz 增量发布，新版本自动生成独立清单。不要复制活动目录后自行切换链接，这会导致旧式目录需要重新核验。
+Actions 的活动目录形如 `YYYYMMDD-提交号-r运行号`。旧工具依据另一套 `.d4u-managed.json` 可能返回 `MEDUSA_UNVERIFIED`。核对 Actions 的完整提交、目标服务、实际活动目录和进程路径，依据每个服务最近一次成功切换的运行记录解释版本差异。禁止把旧清单改写成当前目录来消除告警。出现真实漂移时保留现场并先整合差异。
 
 ## 2026-12-20 正式域名切换
 

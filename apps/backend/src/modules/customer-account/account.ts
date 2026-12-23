@@ -311,7 +311,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       chatStep('verify_account')
       if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
       const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
-      const media = await chatMedia({ id, email, family, secret }, key)
+      const media = await chatMedia({ id, email, family, secret, audience:'customer' }, key)
       chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
       return media
@@ -320,7 +320,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       chatStep('verify_account')
       if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
       const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
-      const page = await readChats({ id, email, family, secret }, query)
+      const page = await readChats({ id, email, family, secret, audience:'customer' }, query)
       // Do not return a result after a sign-out or a change to the verified mailbox.
       chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()

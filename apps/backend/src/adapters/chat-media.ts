@@ -12,10 +12,10 @@ const origin = 'https://img.3654u.top/'
 
 // Only use originalUrl published by the CRM mirror. No fallback to externalUrl,
 // caller-supplied destinations, redirects, previews or arbitrary file types.
-export function chatFiles(attachments: unknown): ChatFile[] {
+export function chatFiles(attachments: unknown, limit:20 | 30 = 20): ChatFile[] {
   if (!Array.isArray(attachments)) return []
   const files: ChatFile[] = []
-  for (const item of attachments.slice(0,20)) {
+  for (const item of attachments.slice(0,limit)) {
     const type = item?.type
     const url = item?.originalUrl
     if ((type !== 'image' && type !== 'video') || typeof url !== 'string' || !url.startsWith(origin) || url.length>3100) continue

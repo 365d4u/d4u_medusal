@@ -4,7 +4,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { AccountError } from '../modules/customer-account/errors'
 
 type Step = 'input' | 'verify_account' | 'configuration' | 'flow_lookup' | 'flow_response'
-  | 'threads' | 'select_thread' | 'cursor' | 'messages' | 'format_messages' | 'recheck_account'
+  | 'archive_check' | 'threads' | 'select_thread' | 'cursor' | 'messages' | 'format_messages' | 'recheck_account'
   | 'media_ticket' | 'media_lookup' | 'media_origin' | 'media_stream'
 type Phase = 'connect' | 'begin' | 'query' | 'rollback'
 type Trace = {
@@ -58,7 +58,7 @@ export function chatPoolError(phase: 'idle' | 'rollback', error: unknown) {
 }
 
 // Never serialize errors, request URLs, message data, account identifiers or SQL.
-export function chatFailure(error: unknown, reason?: 'invalid_id' | 'configuration' | 'invalid_media' | 'origin_status', status?: number) {
+export function chatFailure(error: unknown, reason?: 'invalid_id' | 'configuration' | 'invalid_media' | 'archive_mismatch' | 'origin_status', status?: number) {
   const trace = traces.getStore()
   if (!trace || trace.logged) return
   trace.logged = true

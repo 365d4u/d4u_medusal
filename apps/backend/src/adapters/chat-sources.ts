@@ -2,12 +2,14 @@ import { Pool } from 'pg'
 import { AccountError } from '../modules/customer-account/errors'
 import type { Connection } from '../modules/customization/store'
 import { chatDbPhase, chatFailure, chatPoolError, chatStep } from './chat-diagnostics'
+import { loadChatArchive } from './chat-archive'
 
-export type ChatAccount = { id: string; email: string; family: string; secret: string }
+export type ChatAccount = { id: string; email: string; family: string; secret: string; audience?: 'customer' }
 export type ChatSources = {
   crmId: (email: string) => Promise<string | null>
   crm: Connection
   workspace: string
+  loadArchive?: typeof loadChatArchive
 }
 
 const pools = new Map<string,Pool>()
@@ -104,5 +106,6 @@ export function configuredChatSources(): ChatSources {
     workspace,
     crmId: flowCrmId,
     crm: readSource(),
+    loadArchive: loadChatArchive,
   }
 }

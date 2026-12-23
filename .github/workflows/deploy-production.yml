@@ -123,10 +123,18 @@ jobs:
           printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/known_hosts"
           chmod 600 "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
           unset PROD_SSH_KEY PROD_SSH_KNOWN_HOSTS
-          metrics=$(ssh -i "$RUNNER_TEMP/deploy_key" -p "${PROD_SSH_PORT:?}" \
+          deployment_info() {
+            ssh -i "$RUNNER_TEMP/deploy_key" -p "${PROD_SSH_PORT:?}" \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
-            "${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}" sudo /usr/local/sbin/d4u-actions-deploy preflight)
+            "${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}" sudo /usr/local/sbin/d4u-actions-deploy "$1"
+          }
+          metrics=$(deployment_info preflight)
+          active=$(deployment_info status | sed -n 's|^ACTIVE=/data/d4u_medusal/releases/||p')
+          [[ "$active" =~ ^[0-9]{8}-[0-9a-f]{7,12}-r[0-9]+$ ]] ||
+            { echo "::error::Cannot identify the active Actions release"; exit 1; }
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+          echo "Previous active release: $active" >> "$GITHUB_STEP_SUMMARY"
 
           echo '#### Preflight' >> "$GITHUB_STEP_SUMMARY"
           awk -F= 'NF == 2 && $1 ~ /^(DISK_(FREE|AVAIL|AVAILABLE)_(MB|GB|BYTES)|FREE_DISK_MB|MEM_AVAILABLE_MB|RELEASE_COUNT|STAGE_COUNT)$/ &&
@@ -328,6 +336,8 @@ jobs:
 
       - name: Stage, assemble, activate and collect old releases
         env:
+          BASE_RELEASE: ${{ steps.preflight.outputs.active }}
+          GH_TOKEN: ${{ github.token }}
           PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
           PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
           PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
@@ -346,10 +356,24 @@ jobs:
           remote="${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}"
           stage="/data/d4u_medusal/actions-stage/${STAGE_ID}"
           run_remote() { ssh "${options[@]}" -p "${PROD_SSH_PORT:?}" "$remote" "$@"; }
+          check_active() {
+            local active
+            active=$(run_remote sudo /usr/local/sbin/d4u-actions-deploy status | sed -n 's|^ACTIVE=/data/d4u_medusal/releases/||p')
+            [[ "$active" == "${1:?}" ]] || { echo "::error::Unexpected active production release"; exit 1; }
+          }
+          check_baseline() {
+            check_active "$BASE_RELEASE"
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$GITHUB_SHA" ]] ||
+              { echo "::error::Main changed after checkout"; exit 1; }
+          }
+          check_baseline
           run_remote mkdir -m 700 "$stage"
           scp "${options[@]}" -P "$PROD_SSH_PORT" "$RUNNER_TEMP"/bundles/*.tar.gz "$remote:$stage/"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy assemble --release "$RELEASE_NAME" --targets "$TARGETS" --stage-id "$STAGE_ID"
+          check_baseline
           run_remote sudo /usr/local/sbin/d4u-actions-deploy activate --release "$RELEASE_NAME" --targets "$TARGETS" --drain-seconds "$DRAIN_SECONDS"
+          check_active "$RELEASE_NAME"
+          echo "Verified active release: $RELEASE_NAME ($TARGETS) at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy status
 

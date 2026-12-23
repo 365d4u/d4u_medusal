@@ -167,6 +167,7 @@ test('chat reads require a verified account and are discarded after logout', asy
   person.has_account = true
   const seen: string[] = []
   const service = accountService({...f.deps,readChats:async actor=>{
+    assert.equal(actor.audience,'customer')
     seen.push(actor.email)
     return empty
   }})
