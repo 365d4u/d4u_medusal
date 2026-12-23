@@ -14,6 +14,7 @@ import { formatDateTime } from '@/lib/format'
 import {
   formatPaidRatioLabel,
   formatUnifiedOrderStatusBadge,
+  resolveUnifiedOrderCoverUrl,
   sanitizeUnifiedOrderForPreview,
   summarizeUnifiedOrderPayments,
   UNIFIED_STAGE_LABELS,
@@ -216,6 +217,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
           ? page.orders.map((o) => ({
               ...o,
               preview_url: toSafePreviewMediaUrl(o.preview_url),
+              product_thumbnail: toSafePreviewMediaUrl(o.product_thumbnail),
             }))
           : page.orders
         setUnifiedPageData({ ...page, orders: sanitizedOrders })
@@ -655,6 +657,8 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                 isBespoke && order.paid_ratio_bps !== null
                   ? Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
                   : 0
+              const coverUrl = resolveUnifiedOrderCoverUrl(order)
+              const itemCount = Array.isArray(order.line_items) ? order.line_items.length : 0
 
               return (
                 <div
@@ -666,10 +670,10 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                   <div className="p-5 space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="flex items-start gap-3.5 min-w-0">
-                        {order.preview_url ? (
+                        {coverUrl ? (
                           /* eslint-disable-next-line @next/next/no-img-element */
                           <img
-                            src={order.preview_url}
+                            src={coverUrl}
                             alt=""
                             loading="lazy"
                             decoding="async"
@@ -694,6 +698,11 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                             {stageLabel ? (
                               <span className="text-xs font-medium text-[#595959]">
                                 {stageLabel}
+                              </span>
+                            ) : null}
+                            {itemCount > 1 ? (
+                              <span className="text-xs text-[#6E6A63] tabular-nums">
+                                · {itemCount} items
                               </span>
                             ) : null}
                           </div>

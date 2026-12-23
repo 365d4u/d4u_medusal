@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -62,6 +63,10 @@ import {
   triggerPdfDownload,
   truncateId,
 } from '@/lib/payment-bills-helpers'
+import {
+  translateManualRefundChannel,
+  unifiedOrdersApi,
+} from '@/lib/unified-orders-api'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -237,6 +242,11 @@ export function PaymentBillDetailSheet({
   // Audit history pagination & expand/collapse
   const [loadingMoreAudit, setLoadingMoreAudit] = React.useState(false)
   const [expandedAuditIds, setExpandedAuditIds] = React.useState<Set<string>>(() => new Set())
+  const [resolvedTargetOrder, setResolvedTargetOrder] = React.useState<{
+    id: string
+    order_no: string
+    title?: string
+  } | null>(null)
 
   // P1-1: Strict per-open-instance token & active target tracking
   const mountedRef = React.useRef(true)
@@ -495,7 +505,50 @@ export function PaymentBillDetailSheet({
   const isPathA = matchedDetail?.source === 'medusa_invoice'
   const isPathB = matchedDetail?.source === 'woo_legacy'
   const isPathC = matchedDetail?.source === 'self_serve_deposit'
+  const isPathD = matchedDetail?.source === 'standard_checkout'
   const actionsLockedByStale = staleAfterWrite
+
+  const targetOrderId = matchedDetail?.target_order_id ?? null
+  const linkedTargetOrder = React.useMemo(() => {
+    if (!targetOrderId || !matchedDetail?.payment_links) return null
+    const match = matchedDetail.payment_links.find(
+      link => link.order_id === targetOrderId && Boolean(link.order_no)
+    )
+    return match ? { id: targetOrderId, order_no: match.order_no! } : null
+  }, [targetOrderId, matchedDetail?.payment_links])
+
+  React.useEffect(() => {
+    if (!targetOrderId) {
+      setResolvedTargetOrder(null)
+      return
+    }
+    if (linkedTargetOrder) {
+      setResolvedTargetOrder(linkedTargetOrder)
+      return
+    }
+    if (!permissions.canAccessUnifiedOrders) {
+      setResolvedTargetOrder(null)
+      return
+    }
+    const controller = new AbortController()
+    void unifiedOrdersApi
+      .getDetail(targetOrderId, controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted && res?.order?.order_no) {
+          setResolvedTargetOrder({
+            id: res.order.id,
+            order_no: res.order.order_no,
+            title: res.order.title,
+          })
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setResolvedTargetOrder(null)
+        }
+      })
+    return () => controller.abort()
+  }, [targetOrderId, linkedTargetOrder, permissions.canAccessUnifiedOrders])
 
   const handleExportPdf = async () => {
     if (
@@ -1004,10 +1057,12 @@ export function PaymentBillDetailSheet({
                 className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Badge variant="outline" className="text-[10px]">
-                    {r.status}
+                  <Badge variant={r.status === 'manual' ? 'secondary' : 'outline'} className="text-[10px]">
+                    {r.status === 'manual' ? t('人工登记退款', 'Manual Refund') : r.status}
                   </Badge>
-                  <span className="font-mono truncate">{r.provider_refund_id || r.id}</span>
+                  {r.provider_refund_id && (
+                    <span className="font-mono truncate">{r.provider_refund_id}</span>
+                  )}
                   {r.note && <span className="truncate">· {r.note}</span>}
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
@@ -1053,16 +1108,24 @@ export function PaymentBillDetailSheet({
                   >
                     {translateBillSource('self_serve_deposit', locale)}
                   </Badge>
+                ) : matchedDetail && isPathD ? (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] border-[#0B0B0B]/25 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                    data-testid="detail-standard-checkout-badge"
+                  >
+                    {translateBillSource('standard_checkout', locale)}
+                  </Badge>
                 ) : matchedDetail ? (
                   <Badge variant="muted" className="text-[11px]">
                     {translateBillOrigin(matchedDetail.origin, locale)}
                   </Badge>
                 ) : null}
-                {isPathC && (
+                {(isPathC || isPathD) && (
                   <Badge
                     variant="muted"
                     className="text-[11px]"
-                    data-testid="detail-self-serve-readonly-badge"
+                    data-testid={isPathD ? 'detail-standard-checkout-readonly-badge' : 'detail-self-serve-readonly-badge'}
                   >
                     {t('只读详情', 'Read-Only')}
                   </Badge>
@@ -1588,6 +1651,78 @@ export function PaymentBillDetailSheet({
                           </span>
                         </div>
                       )}
+                      {matchedDetail.customer_no && (
+                        <div data-testid="detail-customer-no">
+                          <span className="text-muted-foreground">{t('客户编号', 'Customer No')}: </span>
+                          {permissions.canAccessCustomers ? (
+                            <Link
+                              href={`/customer-profiles?cus=${encodeURIComponent(matchedDetail.customer_no)}`}
+                              className="font-mono font-semibold text-foreground hover:underline"
+                            >
+                              {matchedDetail.customer_no}
+                            </Link>
+                          ) : (
+                            <span className="font-mono font-semibold text-foreground">
+                              {matchedDetail.customer_no}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {matchedDetail.target_order_id && (
+                        <div data-testid="detail-target-order">
+                          <span className="text-muted-foreground">{t('指定目标订单', 'Target Order')}: </span>
+                          {resolvedTargetOrder ? (
+                            <Link
+                              href={`/unified-orders?openId=${encodeURIComponent(resolvedTargetOrder.id)}`}
+                              className="inline-flex items-center gap-1 font-mono font-semibold text-foreground hover:underline"
+                              data-testid="detail-target-order-link"
+                            >
+                              {resolvedTargetOrder.order_no}
+                              <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                            </Link>
+                          ) : (
+                            <span className="font-medium text-foreground">
+                              {t('已指定目标产品订单', 'Target product order assigned')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {isPathD && (
+                        <div>
+                          <span className="text-muted-foreground">{t('支付方式', 'Payment Method')}: </span>
+                          <span className="font-medium text-foreground">
+                            {getBillPaymentMethodLabel(matchedDetail, locale)}
+                          </span>
+                        </div>
+                      )}
+                      {isPathD && (matchedDetail.transaction_id || matchedDetail.paypal_order_id) && (
+                        <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0">
+                          <span className="text-muted-foreground shrink-0">
+                            {t('网关交易号', 'Transaction ID')}:
+                          </span>
+                          <span className="font-mono text-foreground truncate">
+                            {matchedDetail.transaction_id || matchedDetail.paypal_order_id}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                            onClick={() =>
+                              void copyText(
+                                'standard-checkout-tx',
+                                (matchedDetail.transaction_id || matchedDetail.paypal_order_id)!,
+                                t('交易号已复制', 'Transaction ID copied')
+                              )
+                            }
+                            aria-label={t('复制交易号', 'Copy transaction ID')}
+                          >
+                            {copiedKey === 'standard-checkout-tx' ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                      )}
                       {matchedDetail.medusa_order_id && (
                         <div className="truncate">
                           <span className="text-muted-foreground">{t('关联订单号', 'Order ID')}: </span>
@@ -1711,10 +1846,10 @@ export function PaymentBillDetailSheet({
                     )}
                   </div>
 
-                  {/* Linked Orders & Claim Allocation Panel */}
+                  {/* Linked Orders & Claim Allocation Panel (read-only for standard_checkout) */}
                   <PaymentBillClaimPanel
                     bill={matchedDetail}
-                    disabled={actionsLockedByStale || anyWriteInFlight}
+                    disabled={isPathD || actionsLockedByStale || anyWriteInFlight}
                     onClaimed={() => {
                       if (billRef) {
                         void loadDetail(billRef, { expectedToken: sessionTokenRef.current })
@@ -1964,10 +2099,10 @@ export function PaymentBillDetailSheet({
                     </div>
                   )}
 
-                  {/* Path A: Payments, Captures, Refunds, Attempts, Notifications & Audit History */}
-                  {isPathA && (
+                  {/* Path A & Path D (Standard Checkout): Payments, Captures, Refunds & Attempts */}
+                  {(isPathA || isPathD) && (
                     <>
-                      {matchedDetail.receipt_events.length > 0 && (
+                      {isPathA && matchedDetail.receipt_events.length > 0 && (
                         <section className="space-y-2.5" data-testid="detail-payment-callbacks">
                           <h3 className="text-xs font-semibold text-foreground">
                             {t('支付时间线（北京时间）', 'Payment timeline (UTC+8)')}
@@ -2005,26 +2140,66 @@ export function PaymentBillDetailSheet({
                         )}
 
                         {unlinkedRefunds.length > 0 && (
-                          <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-1.5">
+                          <div
+                            className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-2"
+                            data-testid="detail-manual-refunds-block"
+                          >
                             <div className="text-xs font-semibold text-foreground">
-                              {t('退款记录', 'Refunds')}
+                              {t(
+                                `退款与人工退款明细 (${unlinkedRefunds.length})`,
+                                `Refunds & Manual Refunds (${unlinkedRefunds.length})`
+                              )}
                             </div>
-                            {unlinkedRefunds.map(r => (
-                              <div
-                                key={r.id}
-                                className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <Badge variant="outline" className="text-[10px]">
-                                    {r.status}
-                                  </Badge>
-                                  <span className="font-mono">{r.provider_refund_id || r.id}</span>
+                            {unlinkedRefunds.map(r => {
+                              const matchedLink = (matchedDetail.payment_links || []).find(
+                                l => l.id === r.id
+                              )
+                              const manualMeta = matchedLink?.manual_refund
+                              return (
+                                <div
+                                  key={r.id}
+                                  className="flex flex-wrap items-start justify-between gap-2 text-xs tabular-nums border-t border-[#E5E2DC]/60 pt-2 first:border-t-0 first:pt-0 dark:border-border"
+                                >
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge
+                                        variant={r.status === 'manual' ? 'secondary' : 'outline'}
+                                        className="text-[10px]"
+                                      >
+                                        {r.status === 'manual'
+                                          ? t('人工登记退款', 'Manual Refund')
+                                          : r.status}
+                                      </Badge>
+                                      {manualMeta?.refund_channel && (
+                                        <span className="text-[11px] font-medium text-foreground">
+                                          {translateManualRefundChannel(manualMeta.refund_channel, locale)}
+                                        </span>
+                                      )}
+                                      {r.provider_refund_id && (
+                                        <span className="font-mono text-[11px] text-muted-foreground">
+                                          {r.provider_refund_id}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {r.note && (
+                                      <div className="text-[11px] text-muted-foreground break-words">
+                                        {r.note}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="text-right shrink-0 space-y-0.5">
+                                    <div className="font-semibold text-red-600 dark:text-red-400">
+                                      -{formatMoney(r.amount_cents, matchedDetail.currency_code)}
+                                    </div>
+                                    {r.created_at && (
+                                      <div className="text-[10px] text-muted-foreground">
+                                        {formatShanghaiDateTime(r.created_at, locale)}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                                <span className="font-semibold text-red-600 dark:text-red-400">
-                                  -{formatMoney(r.amount_cents, matchedDetail.currency_code)}
-                                </span>
-                              </div>
-                            ))}
+                              )
+                            })}
                           </div>
                         )}
 
@@ -2047,6 +2222,12 @@ export function PaymentBillDetailSheet({
                           </div>
                         </div>
                       )}
+                    </>
+                  )}
+
+                  {/* Path A Only: Notifications & Audit History */}
+                  {isPathA && (
+                    <>
 
                       {matchedDetail.notifications.length > 0 && (
                         <div className="space-y-2">

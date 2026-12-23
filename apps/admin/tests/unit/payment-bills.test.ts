@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
+import {
+  validateAdminProxyMethod,
+  validateAdminProxySegments,
+} from '../../src/lib/bff/proxy-guard.ts'
 import { buildLoginRedirectTarget, sanitizeReturnTo } from '../../src/lib/bff/cookies.ts'
 import { isPaymentCardsWorkbenchEnabled } from '../../src/lib/feature-flags.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
@@ -22,6 +28,7 @@ import {
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
+  getLinkedOrderRefsFromBill,
   getSafeReferenceImageUrl,
   isBillPdfExportable,
   isInvoiceStatusChangeConflict,
@@ -49,11 +56,15 @@ import {
 } from '../../src/lib/order-badge-helpers.ts'
 import { AdminApiError } from '../../src/lib/api-client.ts'
 import { formatPhase4OrderError } from '../../src/lib/phase4-orders-api.ts'
+import { validateManualInvoiceDraft } from '../../src/lib/shipping-bills-helpers.ts'
 import {
   PAYMENT_BILL_PDF_LIMIT,
   SELF_SERVE_PDF_ERROR,
   type PaymentBillRef,
 } from '@d4u/contracts'
+
+const PAYMENT_BILLS_TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
+const PAYMENT_BILLS_ADMIN_SRC = path.resolve(PAYMENT_BILLS_TEST_DIR, '../../src')
 
 test('BFF proxy guard allows payment-bills and keeps invoices allowlisted while blocking traversal', () => {
   const listRes = validateAdminProxySegments(['payment-bills'])
@@ -327,7 +338,7 @@ test('P1-5, P2-2, P1-2, Wave 2 helpers: source authorization intersection, custo
       canAccessNativeOrders: false,
       canAccessCustomOrders: false,
     }),
-    ['medusa_invoice', 'woo_legacy', 'self_serve_deposit']
+    ['medusa_invoice', 'woo_legacy', 'self_serve_deposit', 'standard_checkout']
   )
   assert.deepEqual(
     getAuthorizedBillSources({
@@ -345,7 +356,7 @@ test('P1-5, P2-2, P1-2, Wave 2 helpers: source authorization intersection, custo
       canAccessNativeOrders: true,
       canAccessCustomOrders: false,
     }),
-    ['woo_legacy']
+    ['woo_legacy', 'standard_checkout']
   )
   assert.deepEqual(
     getAuthorizedBillSources({
@@ -862,4 +873,143 @@ test('Item 353: translateBillGateway maps all Medusa, Oceanpayment, and legacy W
   assert.equal(translateBillGateway('   ', 'en'), '—')
   assert.equal(translateBillGateway('unknown_future_psp', 'zh-CN'), '其他付款方式')
   assert.equal(translateBillGateway('unknown_future_psp', 'en'), 'Other Payment Method')
+})
+
+test('Item 523 Phase 5B: standard_checkout bills, BFF route allowlist, optional target_order_id, and linked CD orders', () => {
+  // BFF proxy-guard allows GET /payment-bills/standard_checkout/:ref
+  const segRes = validateAdminProxySegments(['payment-bills', 'standard_checkout', '1042'])
+  assert.equal(segRes.ok, true)
+  if (segRes.ok) {
+    assert.equal(segRes.prefix, 'payment-bills')
+    assert.equal(segRes.adminPath, '/admin/payment-bills/standard_checkout/1042')
+    assert.equal(validateAdminProxyMethod(segRes.prefix, segRes.adminPath, 'GET').ok, true)
+  }
+
+  // Formatting, translation & query param helpers for standard_checkout
+  assert.equal(formatBillNumber('standard_checkout', '1042'), '#1042')
+  assert.equal(translateBillSource('standard_checkout', 'zh-CN'), '标品结账')
+  assert.equal(translateBillSource('standard_checkout', 'en'), 'Standard Checkout')
+  assert.equal(translateBillOrigin('standard_checkout', 'zh-CN'), '标品结账')
+  assert.equal(encodeBillQueryParam('standard_checkout', '1042'), 'standard_checkout:1042')
+  assert.deepEqual(parseBillQueryParam('standard_checkout:1042'), {
+    source: 'standard_checkout',
+    ref: '1042',
+  })
+  assert.equal(
+    parseBillSourceQueryParam('standard_checkout', ['woo_legacy', 'standard_checkout']),
+    'standard_checkout'
+  )
+  assert.equal(
+    parseBillSourceQueryParam('standard_checkout', ['medusa_invoice']),
+    'all'
+  )
+
+  // Linked CD order extraction dedupes multiple links on the same order
+  const linked = getLinkedOrderRefsFromBill({
+    payment_links: [
+      {
+        id: 'lnk_1',
+        gateway_family: 'paypal',
+        entry_kind: 'capture',
+        target_kind: 'order',
+        order_id: 'ORD_1',
+        order_no: 'CD26DEC0001',
+        invoice_ref: null,
+        delta_cents: '50000',
+        currency_code: 'usd',
+        occurred_at: '2026-12-24T00:00:00.000Z',
+      },
+      {
+        id: 'lnk_2',
+        gateway_family: 'paypal',
+        entry_kind: 'refund',
+        target_kind: 'order',
+        order_id: 'ORD_1',
+        order_no: 'CD26DEC0001',
+        invoice_ref: null,
+        delta_cents: '-10000',
+        currency_code: 'usd',
+        occurred_at: '2026-12-24T01:00:00.000Z',
+      },
+      {
+        id: 'lnk_3',
+        gateway_family: 'paypal',
+        entry_kind: 'capture',
+        target_kind: 'unallocated',
+        order_id: null,
+        order_no: null,
+        invoice_ref: null,
+        delta_cents: '2000',
+        currency_code: 'usd',
+        occurred_at: '2026-12-24T00:00:00.000Z',
+      },
+    ],
+  })
+  assert.deepEqual(linked, [{ order_id: 'ORD_1', order_no: 'CD26DEC0001' }])
+
+  // CreatePaymentBill draft validation: optional target_order_id prefill vs cleared/empty
+  const withTarget = validateManualInvoiceDraft(
+    {
+      items: [{ title: '18K Ring Balance', unit_price: '250.00', quantity: '1', thumbnail: '' }],
+      email: 'client@example.com',
+      note: 'Balance',
+      target_order_id: 'ORD_TARGET_01',
+    },
+    'zh-CN'
+  )
+  assert.equal(withTarget.ok, true)
+  if (withTarget.ok) {
+    assert.equal(withTarget.payload.target_order_id, 'ORD_TARGET_01')
+  }
+
+  const clearedTarget = validateManualInvoiceDraft(
+    {
+      items: [{ title: '18K Ring Balance', unit_price: '250.00', quantity: '1', thumbnail: '' }],
+      email: '',
+      note: '',
+      target_order_id: null,
+    },
+    'zh-CN'
+  )
+  assert.equal(clearedTarget.ok, true)
+  if (clearedTarget.ok) {
+    assert.equal('target_order_id' in clearedTarget.payload, false)
+  }
+
+  // Static checks on payment-bills UI components
+  const billsPageSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'app/(console)/payment-bills/page.tsx'),
+    'utf8'
+  )
+  const billDetailSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'components/payment-bills/payment-bill-detail-sheet.tsx'),
+    'utf8'
+  )
+  const createBillSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'components/payment-bills/create-payment-bill-sheet.tsx'),
+    'utf8'
+  )
+  const claimPanelSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'components/payment-bills/payment-bill-claim-panel.tsx'),
+    'utf8'
+  )
+
+  assert.equal(billsPageSrc.includes('bill-standard-checkout-badge-'), true)
+  assert.equal(billsPageSrc.includes('bill-linked-orders-'), true)
+  assert.equal(billDetailSrc.includes('detail-standard-checkout-badge'), true)
+  assert.equal(billDetailSrc.includes('detail-target-order'), true)
+  assert.equal(billDetailSrc.includes('detail-manual-refunds-block'), true)
+  assert.equal(createBillSrc.includes('create-bill-target-order-section'), true)
+  assert.equal(createBillSrc.includes('create-bill-clear-target-order'), true)
+  assert.equal(claimPanelSrc.includes('bill-ownerless-claim-badge'), true)
+  assert.equal(claimPanelSrc.includes('bill-claim-customer-mismatch-warning'), true)
+
+  for (const [name, src] of [
+    ['payment-bills/page.tsx', billsPageSrc],
+    ['payment-bill-detail-sheet.tsx', billDetailSrc],
+    ['create-payment-bill-sheet.tsx', createBillSrc],
+    ['payment-bill-claim-panel.tsx', claimPanelSrc],
+  ] as const) {
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false, `${name} must not use backdrop-blur`)
+  }
 })

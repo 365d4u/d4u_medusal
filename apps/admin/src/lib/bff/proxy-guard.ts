@@ -196,6 +196,7 @@ export function validateAdminProxySegments(
   if (prefix === 'unified-orders') {
     const len = normalized.length
     const isListOrCreate = len === 1
+    const isProductSearch = len === 2 && normalized[1] === 'products'
     const isPaymentLinkClaim =
       len === 3 && normalized[1] === 'payment-links' && normalized[2] === 'claim'
     const isValidOrderId =
@@ -203,18 +204,29 @@ export function validateAdminProxySegments(
       normalized[1] !== 'pricing' &&
       normalized[1] !== 'milestones' &&
       normalized[1] !== 'payment-links' &&
+      normalized[1] !== 'products' &&
+      normalized[1] !== 'manual-refunds' &&
       UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
     const isDetail = len === 2 && isValidOrderId
     const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
     const isMilestones = len === 3 && isValidOrderId && normalized[2] === 'milestones'
+    const isManualRefunds = len === 3 && isValidOrderId && normalized[2] === 'manual-refunds'
 
-    if (!isListOrCreate && !isDetail && !isPricing && !isMilestones && !isPaymentLinkClaim) {
+    if (
+      !isListOrCreate &&
+      !isProductSearch &&
+      !isDetail &&
+      !isPricing &&
+      !isMilestones &&
+      !isManualRefunds &&
+      !isPaymentLinkClaim
+    ) {
       return {
         ok: false,
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message:
-          'Only GET/POST unified-orders, GET unified-orders/:id, PATCH unified-orders/:id/pricing, PATCH unified-orders/:id/milestones, and POST unified-orders/payment-links/claim are allowlisted.',
+          'Only GET/POST unified-orders, GET unified-orders/products, GET unified-orders/:id, PATCH unified-orders/:id/pricing, PATCH unified-orders/:id/milestones, POST unified-orders/:id/manual-refunds, and POST unified-orders/payment-links/claim are allowlisted.',
       }
     }
   }
@@ -312,19 +324,31 @@ export function validateAdminProxyMethod(
   if (prefix === 'unified-orders') {
     const rest = adminPath.slice('/admin/unified-orders'.length)
     const isListOrCreate = rest === ''
+    const isProductSearch = rest === '/products'
     const isPaymentLinkClaim = rest === '/payment-links/claim'
     const isDetail =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
       rest !== '/pricing' &&
       rest !== '/milestones' &&
-      rest !== '/payment-links'
+      rest !== '/payment-links' &&
+      rest !== '/products' &&
+      rest !== '/manual-refunds'
     const isPatchAction =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
       !rest.startsWith('/pricing/') &&
       !rest.startsWith('/milestones/') &&
-      !rest.startsWith('/payment-links/')
+      !rest.startsWith('/payment-links/') &&
+      !rest.startsWith('/products/') &&
+      !rest.startsWith('/manual-refunds/')
+    const isManualRefunds =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/manual-refunds$/.test(rest) &&
+      !rest.startsWith('/pricing/') &&
+      !rest.startsWith('/milestones/') &&
+      !rest.startsWith('/payment-links/') &&
+      !rest.startsWith('/products/') &&
+      !rest.startsWith('/manual-refunds/')
 
-    if (isPaymentLinkClaim) {
+    if (isPaymentLinkClaim || isManualRefunds) {
       if (method !== 'POST') {
         return {
           ok: false,
@@ -332,6 +356,18 @@ export function validateAdminProxyMethod(
           code: 'METHOD_NOT_ALLOWED',
           allow: 'POST',
           message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (isProductSearch) {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
         }
       }
       return { ok: true }

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { CheckCircle2, CreditCard, Package, Truck, Wallet } from 'lucide-react'
+import { ArrowUpRight, CheckCircle2, CreditCard, Package, Truck, Wallet } from 'lucide-react'
 import type { StoreUnifiedOrderDetail } from '@/lib/account-api'
 import {
   formatBigIntMinorMoney,
@@ -47,10 +47,10 @@ export function UnifiedOrderDetailView({
       {!compact ? (
         <div className="space-y-5 rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6">
           <header className="flex items-start gap-4">
-            {order.preview_url ? (
+            {display.coverUrl ? (
               <StudioMediaPreview
                 label={order.title || order.order_no}
-                item={{ type: 'image', url: order.preview_url }}
+                item={{ type: 'image', url: display.coverUrl }}
               />
             ) : null}
             <div className="min-w-0 flex-1 space-y-2">
@@ -72,6 +72,21 @@ export function UnifiedOrderDetailView({
                 </span>
                 {order.legacy_order_no && order.legacy_order_no !== order.order_no ? (
                   <span className="tabular-nums">Ref {order.legacy_order_no}</span>
+                ) : null}
+                {display.productPublicUrl ? (
+                  <Link
+                    href={display.productPublicUrl}
+                    prefetch={readOnlyPreview ? false : undefined}
+                    data-testid="unified-order-product-link"
+                    className="inline-flex items-center gap-1 font-medium text-[#0B0B0B] underline underline-offset-4 hover:opacity-75"
+                  >
+                    <span>{order.product_title || 'View Product'}</span>
+                    <ArrowUpRight size={13} aria-hidden />
+                  </Link>
+                ) : order.product_title && !display.isGenericCustomProduct ? (
+                  <span data-testid="unified-order-product-text" className="text-[#595959]">
+                    {order.product_title}
+                  </span>
                 ) : null}
               </div>
             </div>
@@ -282,27 +297,55 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Order Items (when present) */}
-      {order.items.length > 0 ? (
+      {/* Order Items / Line Items (when present) */}
+      {display.displayItems.length > 0 ? (
         <section
           data-testid="unified-order-items"
           className="rounded-2xl border border-[#E5E2DC] bg-white p-5 space-y-3"
         >
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
-            <Package size={16} aria-hidden />
-            Items
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+              <Package size={16} aria-hidden />
+              Items
+            </h2>
+            {compact && display.productPublicUrl ? (
+              <Link
+                href={display.productPublicUrl}
+                prefetch={readOnlyPreview ? false : undefined}
+                data-testid="unified-order-product-link"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#0B0B0B] underline underline-offset-4 hover:opacity-75"
+              >
+                <span>View Product</span>
+                <ArrowUpRight size={13} aria-hidden />
+              </Link>
+            ) : null}
+          </div>
           <ul className="divide-y divide-[#EFECE6] text-sm">
-            {order.items.map((item, idx) => (
+            {display.displayItems.map((item, idx) => (
               <li
                 key={`${item.sku ?? item.title}-${idx}`}
-                className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
+                className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
               >
-                <div className="min-w-0">
-                  <p className="font-medium text-[#0B0B0B] break-words">{item.title}</p>
-                  {item.sku ? (
-                    <p className="text-xs text-[#737373] tabular-nums">{item.sku}</p>
+                <div className="flex items-center gap-3 min-w-0">
+                  {item.thumbnail ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={item.thumbnail}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="h-11 w-11 shrink-0 rounded-lg border border-[#EFECE6] object-cover bg-[#F7F6F3]"
+                    />
                   ) : null}
+                  <div className="min-w-0">
+                    <p className="font-medium text-[#0B0B0B] break-words">
+                      {item.isGenericCustomProduct ? 'Custom Jewelry' : item.title}
+                    </p>
+                    {item.sku && !item.isGenericCustomProduct ? (
+                      <p className="text-xs text-[#737373] tabular-nums">{item.sku}</p>
+                    ) : null}
+                  </div>
                 </div>
                 <span className="shrink-0 text-xs font-medium text-[#595959] tabular-nums">
                   Qty {item.quantity}
@@ -357,6 +400,17 @@ export function UnifiedOrderDetailView({
                 {display.paymentSummary.netPaidText}
               </dd>
             </div>
+            {display.refundedTotalText ? (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Refunded</dt>
+                <dd
+                  data-testid="unified-detail-refunded"
+                  className="font-semibold text-[#B91C1C] tabular-nums"
+                >
+                  -{display.refundedTotalText}
+                </dd>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-2">
               <dt className="text-[#595959]">Remaining Balance</dt>
               <dd

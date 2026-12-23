@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, Loader2, Search, UserCheck, X } from 'lucide-react'
+import { AlertTriangle, Check, Image as ImageIcon, Loader2, Package, RotateCcw, Search, UserCheck, X } from 'lucide-react'
 import {
   customerProfilesApi,
   formatCustomerProfileError,
@@ -14,6 +14,7 @@ import {
   previewGrandTotalUsd,
   THRESHOLD_POLICY_OPTIONS,
   unifiedOrdersApi,
+  type AdminOrderProductOption,
   type UnifiedFulfillmentMode,
   type UnifiedOrder,
 } from '@/lib/unified-orders-api'
@@ -47,7 +48,9 @@ interface UnifiedOrderCreateDialogProps {
 }
 
 const CUSTOMER_SEARCH_DEBOUNCE_MS = 260
+const PRODUCT_SEARCH_DEBOUNCE_MS = 260
 const NO_POLICY_VALUE = '__none__'
+const DEFAULT_VARIANT_VALUE = '__default__'
 
 export function UnifiedOrderCreateDialog({
   open,
@@ -72,10 +75,20 @@ export function UnifiedOrderCreateDialog({
   const [shippingFeeUsd, setShippingFeeUsd] = React.useState('0.00')
   const [thresholdPolicyCode, setThresholdPolicyCode] = React.useState<string>(NO_POLICY_VALUE)
 
+  // Product Binding State
+  const [selectedProduct, setSelectedProduct] = React.useState<AdminOrderProductOption | null>(null)
+  const [selectedVariantId, setSelectedVariantId] = React.useState<string>(DEFAULT_VARIANT_VALUE)
+  const [bespokeProductSearchOpen, setBespokeProductSearchOpen] = React.useState(false)
+  const [productQuery, setProductQuery] = React.useState('')
+  const [productResults, setProductResults] = React.useState<AdminOrderProductOption[]>([])
+  const [searchingProducts, setSearchingProducts] = React.useState(false)
+  const [productSearchError, setProductSearchError] = React.useState<string | null>(null)
+
   const [submitting, setSubmitting] = React.useState(false)
   const [submitError, setSubmitError] = React.useState<string | null>(null)
 
   const searchAbortRef = React.useRef<AbortController | null>(null)
+  const productSearchAbortRef = React.useRef<AbortController | null>(null)
 
   const resetForm = React.useCallback(() => {
     setCustomerQuery('')
@@ -89,6 +102,13 @@ export function UnifiedOrderCreateDialog({
     setProductTotalUsd('')
     setShippingFeeUsd('0.00')
     setThresholdPolicyCode(NO_POLICY_VALUE)
+    setSelectedProduct(null)
+    setSelectedVariantId(DEFAULT_VARIANT_VALUE)
+    setBespokeProductSearchOpen(false)
+    setProductQuery('')
+    setProductResults([])
+    setSearchingProducts(false)
+    setProductSearchError(null)
     setSubmitting(false)
     setSubmitError(null)
   }, [])
@@ -96,10 +116,55 @@ export function UnifiedOrderCreateDialog({
   React.useEffect(() => {
     if (!open) {
       searchAbortRef.current?.abort()
+      productSearchAbortRef.current?.abort()
       return
     }
     resetForm()
   }, [open, resetForm])
+
+  const shouldSearchProducts =
+    open &&
+    !selectedProduct &&
+    (fulfillmentMode === 'standard' || bespokeProductSearchOpen)
+
+  React.useEffect(() => {
+    if (!shouldSearchProducts) {
+      productSearchAbortRef.current?.abort()
+      return
+    }
+    const trimmed = productQuery.trim()
+    const controller = new AbortController()
+    productSearchAbortRef.current?.abort()
+    productSearchAbortRef.current = controller
+
+    const timer = window.setTimeout(async () => {
+      setSearchingProducts(true)
+      setProductSearchError(null)
+      try {
+        const res = await unifiedOrdersApi.searchProducts(
+          { q: trimmed || undefined, limit: 20 },
+          controller.signal
+        )
+        if (!controller.signal.aborted) {
+          setProductResults(res.products || [])
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setProductResults([])
+          setProductSearchError(formatUnifiedOrderError(err, locale))
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearchingProducts(false)
+        }
+      }
+    }, trimmed ? PRODUCT_SEARCH_DEBOUNCE_MS : 0)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [shouldSearchProducts, productQuery, locale])
 
   React.useEffect(() => {
     if (!open || !permissions.canAccessCustomers || selectedCustomer) return
@@ -151,6 +216,22 @@ export function UnifiedOrderCreateDialog({
     [productTotalUsd, shippingFeeUsd, locale]
   )
 
+  const isStandardMissingProduct = fulfillmentMode === 'standard' && !selectedProduct
+
+  const handleSelectProduct = (product: AdminOrderProductOption) => {
+    setSelectedProduct(product)
+    setBespokeProductSearchOpen(false)
+    setSubmitError(null)
+    if (product.variants.length === 1) {
+      setSelectedVariantId(product.variants[0].id)
+    } else {
+      setSelectedVariantId(DEFAULT_VARIANT_VALUE)
+    }
+    if (!title.trim()) {
+      setTitle(product.product_title)
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setSubmitError(null)
@@ -163,6 +244,11 @@ export function UnifiedOrderCreateDialog({
         fulfillment_mode: fulfillmentMode,
         product_total_usd: productTotalUsd,
         shipping_fee_usd: shippingFeeUsd,
+        product_id: selectedProduct?.product_id ?? null,
+        variant_id:
+          selectedProduct && selectedVariantId !== DEFAULT_VARIANT_VALUE
+            ? selectedVariantId
+            : null,
         threshold_policy_code:
           thresholdPolicyCode === NO_POLICY_VALUE ? undefined : thresholdPolicyCode,
         locale,
@@ -190,7 +276,7 @@ export function UnifiedOrderCreateDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="sm:max-w-xl bg-background border-[#E5E2DC] dark:border-border"
+        className="sm:max-w-xl max-h-[90vh] overflow-y-auto bg-background border-[#E5E2DC] dark:border-border"
         data-testid="unified-order-create-dialog"
       >
         <DialogHeader>
@@ -375,7 +461,13 @@ export function UnifiedOrderCreateDialog({
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setFulfillmentMode(opt.value)}
+                    onClick={() => {
+                      setFulfillmentMode(opt.value)
+                      setSubmitError(null)
+                      if (opt.value === 'bespoke') {
+                        setBespokeProductSearchOpen(false)
+                      }
+                    }}
                     data-testid={`create-order-mode-${opt.value}`}
                     className={
                       active
@@ -389,6 +481,248 @@ export function UnifiedOrderCreateDialog({
                 )
               })}
             </div>
+          </div>
+
+          {/* Product Binding Section */}
+          <div className="space-y-2" data-testid="create-order-product-section">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="unified-order-product-search">
+                {t('挂靠商品', 'Linked Product')}
+                {fulfillmentMode === 'standard' ? (
+                  <span className="ml-1 text-red-600">*</span>
+                ) : (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    ({t('默认通用定制商品', 'defaults to generic custom product')})
+                  </span>
+                )}
+              </Label>
+              {fulfillmentMode === 'bespoke' && selectedProduct ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    setSelectedProduct(null)
+                    setSelectedVariantId(DEFAULT_VARIANT_VALUE)
+                    setBespokeProductSearchOpen(false)
+                  }}
+                  data-testid="create-order-restore-generic-product-btn"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t('恢复默认通用商品', 'Restore Default')}
+                </Button>
+              ) : null}
+            </div>
+
+            {selectedProduct ? (
+              <div
+                className="space-y-2.5 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 dark:border-border dark:bg-muted/40"
+                data-testid="create-order-selected-product-card"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedProduct.product_thumbnail ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={selectedProduct.product_thumbnail}
+                        alt={selectedProduct.product_title}
+                        className="h-10 w-10 shrink-0 rounded-md border border-[#E5E2DC] object-cover bg-white dark:border-border"
+                      />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[#E5E2DC] bg-white text-muted-foreground dark:border-border dark:bg-background">
+                        <Package className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-foreground">
+                        {selectedProduct.product_title}
+                      </div>
+                      <div className="truncate text-[11px] text-muted-foreground">
+                        {selectedProduct.variants.length > 0
+                          ? t(
+                              `${selectedProduct.variants.length} 个规格`,
+                              `${selectedProduct.variants.length} variant(s)`
+                            )
+                          : t('已上架商品', 'Published product')}
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs bg-background shrink-0"
+                    onClick={() => {
+                      setSelectedProduct(null)
+                      setSelectedVariantId(DEFAULT_VARIANT_VALUE)
+                      if (fulfillmentMode === 'bespoke') {
+                        setBespokeProductSearchOpen(true)
+                      }
+                    }}
+                    data-testid="create-order-change-product-btn"
+                  >
+                    {t('更换', 'Change')}
+                  </Button>
+                </div>
+
+                {selectedProduct.variants.length > 1 ? (
+                  <div className="space-y-1">
+                    <Label className="text-[11px] text-muted-foreground">
+                      {t('选择规格（可选）', 'Variant (Optional)')}
+                    </Label>
+                    <Select value={selectedVariantId} onValueChange={setSelectedVariantId}>
+                      <SelectTrigger
+                        className="h-8 bg-background text-xs"
+                        data-testid="create-order-variant-select"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={DEFAULT_VARIANT_VALUE}>
+                          {t('不指定具体规格', 'No specific variant')}
+                        </SelectItem>
+                        {selectedProduct.variants.map(v => (
+                          <SelectItem key={v.id} value={v.id}>
+                            {v.sku ? `${v.title} (${v.sku})` : v.title}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
+              </div>
+            ) : fulfillmentMode === 'bespoke' && !bespokeProductSearchOpen ? (
+              <div
+                className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2.5 dark:border-border dark:bg-muted/40"
+                data-testid="create-order-generic-product-default"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="muted" className="text-[11px] font-medium">
+                      {t('通用定制商品（未上架）', 'Generic Custom Product (Unlisted)')}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t(
+                      '定制订单默认自动挂靠此商品，也可按需搜索替换为已上架商品。',
+                      'Bespoke orders automatically use this default unless replaced with a catalog product.'
+                    )}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs bg-background shrink-0"
+                  onClick={() => setBespokeProductSearchOpen(true)}
+                  data-testid="create-order-replace-generic-product-btn"
+                >
+                  <Search className="h-3 w-3" />
+                  {t('替换商品', 'Replace')}
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      id="unified-order-product-search"
+                      value={productQuery}
+                      onChange={e => setProductQuery(e.target.value)}
+                      placeholder={t(
+                        '搜索已上架商品名称 / 货号 SKU',
+                        'Search published products by title or SKU'
+                      )}
+                      className="pl-8"
+                      data-testid="create-order-product-search-input"
+                    />
+                  </div>
+                  {fulfillmentMode === 'bespoke' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-9 px-2.5 text-xs"
+                      onClick={() => setBespokeProductSearchOpen(false)}
+                    >
+                      {t('用默认', 'Use Default')}
+                    </Button>
+                  ) : null}
+                </div>
+
+                {productSearchError ? (
+                  <p className="text-xs text-red-600">{productSearchError}</p>
+                ) : (
+                  <div className="max-h-40 overflow-y-auto rounded-lg border border-[#E5E2DC] bg-card divide-y divide-border dark:border-border">
+                    {searchingProducts ? (
+                      <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {t('搜索商品中...', 'Searching products...')}
+                      </div>
+                    ) : productResults.length === 0 ? (
+                      <div className="px-3 py-2.5 text-xs text-muted-foreground">
+                        {t('未找到匹配的已上架商品', 'No matching published products')}
+                      </div>
+                    ) : (
+                      productResults.map(prod => (
+                        <button
+                          key={prod.product_id}
+                          type="button"
+                          onClick={() => handleSelectProduct(prod)}
+                          data-testid={`pick-product-${prod.product_id}`}
+                          className="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[#F7F6F3] dark:hover:bg-muted/50 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {prod.product_thumbnail ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={prod.product_thumbnail}
+                                alt={prod.product_title}
+                                className="h-8 w-8 shrink-0 rounded border border-[#E5E2DC] object-cover bg-[#F7F6F3] dark:border-border"
+                              />
+                            ) : (
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground dark:border-border dark:bg-muted">
+                                <ImageIcon className="h-3.5 w-3.5" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-foreground">
+                                {prod.product_title}
+                              </div>
+                              {prod.variants.length > 0 && prod.variants[0].sku ? (
+                                <div className="truncate font-mono text-[10px] text-muted-foreground">
+                                  SKU: {prod.variants[0].sku}
+                                  {prod.variants.length > 1
+                                    ? ` · +${prod.variants.length - 1}`
+                                    : ''}
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+                          <Badge variant="outline" className="text-[10px] shrink-0">
+                            {t('选择', 'Select')}
+                          </Badge>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {isStandardMissingProduct ? (
+                  <p
+                    className="text-[11px] font-medium text-amber-800 dark:text-amber-300"
+                    data-testid="create-order-standard-product-required-hint"
+                  >
+                    {t(
+                      '标品订单必须选择已上架商品后方可提交创建。',
+                      'Please select a published product before creating a standard order.'
+                    )}
+                  </p>
+                ) : null}
+              </div>
+            )}
           </div>
 
           {/* Pricing Inputs */}
@@ -484,7 +818,12 @@ export function UnifiedOrderCreateDialog({
             </Button>
             <Button
               type="submit"
-              disabled={submitting || !effectiveCustomerNo || !title.trim()}
+              disabled={
+                submitting ||
+                !effectiveCustomerNo ||
+                !title.trim() ||
+                isStandardMissingProduct
+              }
               className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
               data-testid="create-order-submit-btn"
             >

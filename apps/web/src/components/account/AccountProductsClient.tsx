@@ -16,6 +16,7 @@ import {
 import {
   formatPaidRatioLabel,
   formatUnifiedOrderStatusBadge,
+  resolveUnifiedOrderCoverUrl,
   summarizeUnifiedOrderPayments,
   UNIFIED_STAGE_LABELS,
 } from '@/lib/store-unified-orders-ui'
@@ -192,6 +193,8 @@ function UnifiedProductList({
             isBespoke && order.paid_ratio_bps !== null
               ? Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
               : 0
+          const coverUrl = resolveUnifiedOrderCoverUrl(order)
+          const itemCount = Array.isArray(order.line_items) ? order.line_items.length : 0
 
           return (
             <Link
@@ -214,6 +217,11 @@ function UnifiedProductList({
                   <Badge variant={isBespoke ? 'dark' : 'neutral'}>
                     {isBespoke ? 'Custom' : 'Standard'}
                   </Badge>
+                  {itemCount > 1 ? (
+                    <span className="text-[11px] font-medium text-[#6E6A63] tabular-nums">
+                      {itemCount} items
+                    </span>
+                  ) : null}
                 </div>
                 <Badge variant={statusBadge.variant}>
                   {stageLabel ?? statusBadge.label}
@@ -221,11 +229,11 @@ function UnifiedProductList({
               </div>
 
               <div className="flex items-center gap-4">
-                {order.preview_url ? (
+                {coverUrl ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img
                     decoding="async"
-                    src={order.preview_url}
+                    src={coverUrl}
                     alt=""
                     loading="lazy"
                     referrerPolicy="no-referrer"
@@ -370,6 +378,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           ? page.orders.map((order) => ({
               ...order,
               preview_url: toSafePreviewMediaUrl(order.preview_url),
+              product_thumbnail: toSafePreviewMediaUrl(order.product_thumbnail),
             }))
           : page.orders
         setUnifiedOrders(sanitized)

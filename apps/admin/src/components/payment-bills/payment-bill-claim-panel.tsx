@@ -25,6 +25,7 @@ import {
   parseUsdInputToCentsString,
   resolveStableClaimIdempotencyKey,
   translateFulfillmentMode,
+  translateManualRefundChannel,
   translatePaymentLinkEntryKind,
   unifiedOrdersApi,
   validateAndBuildClaimPayload,
@@ -161,6 +162,22 @@ export function PaymentBillClaimPanel({
     [selectedRows]
   )
 
+  const selectedCustomerNos = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const row of selectedRows) {
+      const no = row.order.customer_no?.trim().toUpperCase()
+      if (no) set.add(no)
+    }
+    return Array.from(set)
+  }, [selectedRows])
+
+  const hasMultiCustomerWarning =
+    selectedCustomerNos.length > 1 ||
+    (Boolean(bill.customer_no) &&
+      selectedCustomerNos.some(
+        no => no !== bill.customer_no!.trim().toUpperCase()
+      ))
+
   const validation = React.useMemo(
     () =>
       validateAndBuildClaimPayload({
@@ -291,6 +308,11 @@ export function PaymentBillClaimPanel({
               {t('已全额分摊', 'Fully Allocated')}
             </Badge>
           ) : null}
+          {!bill.customer_no && claimableCents > 0n && canClaim ? (
+            <Badge variant="muted" className="text-[11px]" data-testid="bill-ownerless-claim-badge">
+              {t('待归属客户', 'Unassigned Customer')}
+            </Badge>
+          ) : null}
         </div>
 
         {canClaim ? (
@@ -357,13 +379,27 @@ export function PaymentBillClaimPanel({
                         <ExternalLink className="h-3 w-3 text-muted-foreground" />
                       </Link>
                     </TableCell>
-                    <TableCell className="px-3 py-2 whitespace-nowrap">
-                      <Badge
-                        variant={link.entry_kind === 'refund' ? 'destructive' : 'muted'}
-                        className="text-[10px] px-1.5 py-0"
-                      >
-                        {translatePaymentLinkEntryKind(link.entry_kind, locale)}
-                      </Badge>
+                    <TableCell className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          variant={link.entry_kind === 'refund' ? 'destructive' : 'muted'}
+                          className="text-[10px] px-1.5 py-0"
+                        >
+                          {link.manual_refund
+                            ? t('人工退款', 'Manual Refund')
+                            : translatePaymentLinkEntryKind(link.entry_kind, locale)}
+                        </Badge>
+                        {link.manual_refund?.refund_channel && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {translateManualRefundChannel(link.manual_refund.refund_channel, locale)}
+                          </span>
+                        )}
+                      </div>
+                      {link.manual_refund?.reason && (
+                        <div className="mt-0.5 text-[11px] text-muted-foreground truncate max-w-[180px]" title={link.manual_refund.reason}>
+                          {link.manual_refund.reason}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="px-3 py-2 text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                       {formatDateTime(link.occurred_at, locale)}
@@ -392,6 +428,26 @@ export function PaymentBillClaimPanel({
           className="rounded-lg border border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted/40 p-3.5 space-y-3"
           data-testid="bill-claim-form"
         >
+          {/* Same-Customer Allocation Hint */}
+          <div className="rounded-md border border-[#E5E2DC] bg-background px-2.5 py-2 text-[11px] text-muted-foreground dark:border-border">
+            {t(
+              '支持按 CD 单号或客户号直接搜索并拆分分配到 1 笔或多笔订单；同一笔账单关联的目标订单需属于同一客户，且分配金额合计不可超过可认领余额。',
+              'Search by CD order # or customer # to allocate across one or more orders. All target orders on this bill must belong to the same customer, and total allocation cannot exceed the unallocated balance.'
+            )}
+          </div>
+
+          {hasMultiCustomerWarning ? (
+            <Alert variant="warning" data-testid="bill-claim-customer-mismatch-warning">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="text-xs">
+                {t(
+                  '提醒：所选订单包含不同客户编号，提交时系统将校验是否归属同一客户，不同客户将无法共用同一笔账单。',
+                  'Notice: Selected orders show different customer numbers. Orders on the same bill must belong to the same customer.'
+                )}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {/* Search & Pick Orders */}
           <div className="space-y-1.5">
             <Label htmlFor="bill-claim-order-search" className="text-xs">
@@ -403,7 +459,7 @@ export function PaymentBillClaimPanel({
                 id="bill-claim-order-search"
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
-                placeholder={t('搜索订单编号 / 客户编号 / 邮箱', 'Search order no / customer / email')}
+                placeholder={t('搜索 CD 单号 / 客户号 / 邮箱', 'Search CD order no / customer no / email')}
                 className="h-8 bg-background pl-8 text-xs"
                 data-testid="bill-claim-search-input"
               />
@@ -442,6 +498,11 @@ export function PaymentBillClaimPanel({
                           <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                             {translateFulfillmentMode(order.fulfillment_mode, locale)}
                           </Badge>
+                          {order.customer_no && (
+                            <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                              {order.customer_no}
+                            </span>
+                          )}
                           <span className="truncate text-muted-foreground">{order.title}</span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0 tabular-nums">
@@ -481,6 +542,11 @@ export function PaymentBillClaimPanel({
                         <span className="font-mono font-semibold tabular-nums text-foreground">
                           {row.order.order_no}
                         </span>
+                        {row.order.customer_no && (
+                          <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                            {row.order.customer_no}
+                          </span>
+                        )}
                         <span className="truncate text-muted-foreground">{row.order.title}</span>
                       </div>
                       <div className="text-[11px] text-muted-foreground tabular-nums">

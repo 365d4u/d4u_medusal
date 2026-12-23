@@ -9,6 +9,7 @@ export interface NavPermissions {
   canAccessOrders: boolean
   canAccessUnifiedOrders: boolean
   canClaimPaymentLinks: boolean
+  canRecordManualRefund: boolean
   canAccessNativeOrders: boolean
   canAccessCustomOrders: boolean
   canAccessShippingBills: boolean
@@ -101,6 +102,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessOrders: false,
       canAccessUnifiedOrders: false,
       canClaimPaymentLinks: false,
+      canRecordManualRefund: false,
       canAccessNativeOrders: false,
       canAccessCustomOrders: false,
       canAccessShippingBills: false,
@@ -147,6 +149,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const unifiedOrders = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const claimPaymentLinks =
     superAdmin || (finance && pages.has('invoices') && (pages.has('orders') || pages.has('custom-orders')))
+  const recordManualRefund =
+    superAdmin || (finance && (pages.has('orders') || pages.has('custom-orders')))
   const shippingBills = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const legacyWp = superAdmin || pages.has('orders')
   const legacyInvoices = superAdmin || pages.has('invoices')
@@ -167,6 +171,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessOrders: orders,
     canAccessUnifiedOrders: unifiedOrders,
     canClaimPaymentLinks: claimPaymentLinks,
+    canRecordManualRefund: recordManualRefund,
     canAccessNativeOrders: nativeOrders,
     canAccessCustomOrders: customOrders,
     canAccessShippingBills: shippingBills,

@@ -754,6 +754,7 @@ export interface LegacyInvoiceRecord {
   contact_version?: number
   payment_path?: string
   payment_url?: string
+  target_order_id?: string | null
   created_by?: string
   creator_name?: string
   no_ocean_limit?: boolean

@@ -2,11 +2,13 @@ import {
   computeUnifiedOrderStageThresholds,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
+  manualRefundChannels,
   mapStudioStageToThresholdStageNo,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
   unifiedOrderStatuses,
+  type AdminOrderProductSearchResponse,
   type AdminUnifiedOrderCreateRequest,
   type AdminUnifiedOrderDetailResponse,
   type AdminUnifiedOrderListResponse,
@@ -14,7 +16,11 @@ import {
   type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery,
   type AdminUnifiedOrderResponse,
+  type ManualRefundRequest,
+  type ManualRefundResponse,
+  type OrderLineItem,
   type OrderPaymentLink,
+  type OrderProduct,
   type PaymentLinkClaimRequest,
   type PaymentLinkClaimResponse,
   type StudioStage,
@@ -34,6 +40,7 @@ export {
   computeUnifiedOrderStageThresholds,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
+  manualRefundChannels,
   mapStudioStageToThresholdStageNo,
   studioStages,
   unifiedFulfillmentModes,
@@ -42,6 +49,7 @@ export {
 }
 
 export type {
+  AdminOrderProductSearchResponse,
   AdminUnifiedOrderCreateRequest,
   AdminUnifiedOrderDetailResponse,
   AdminUnifiedOrderListResponse,
@@ -49,7 +57,11 @@ export type {
   AdminUnifiedOrderPricingRequest,
   AdminUnifiedOrderQuery,
   AdminUnifiedOrderResponse,
+  ManualRefundRequest,
+  ManualRefundResponse,
+  OrderLineItem,
   OrderPaymentLink,
+  OrderProduct,
   PaymentLinkClaimRequest,
   PaymentLinkClaimResponse,
   StudioStage,
@@ -61,6 +73,9 @@ export type {
   UnifiedOrderStageThresholdPlan,
   UnifiedOrderSummary,
 }
+
+export type ManualRefundChannel = (typeof manualRefundChannels)[number]
+export type AdminOrderProductOption = AdminOrderProductSearchResponse['products'][number]
 
 export type UnifiedOrderStatus = (typeof unifiedOrderStatuses)[number]
 
@@ -166,8 +181,8 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
     en: 'Payment link claims are not enabled in this environment.',
   },
   IDEMPOTENCY_CONFLICT: {
-    zh: '本次认领请求编号已被用于其他参数，请刷新后重新提交。',
-    en: 'This claim request key was used with different parameters. Refresh and try again.',
+    zh: '本次请求编号已被用于其他参数，请刷新页面后重新提交。',
+    en: 'This request key was already used with different parameters. Refresh and try again.',
   },
   ALLOCATION_CONFLICT: {
     zh: '该笔收款分摊已被他人更新，请刷新账单与订单后重试。',
@@ -176,6 +191,30 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
   PAYMENT_REVIEW_REQUIRED: {
     zh: '该笔收款需要人工复核，暂不可自动分摊。',
     en: 'This payment requires manual review before claiming.',
+  },
+  PRODUCT_REQUIRED: {
+    zh: '标品订单必须选择已上架商品，请先搜索并选定商品。',
+    en: 'Standard orders require a published product. Please select a product first.',
+  },
+  INVALID_PRODUCT: {
+    zh: '所选商品或规格不可用（可能已下架或删除），请重新选择已上架商品。',
+    en: 'Selected product or variant is unavailable. Please choose a published product.',
+  },
+  GENERIC_CUSTOM_PRODUCT_REQUIRED: {
+    zh: '通用定制商品尚未初始化，请联系管理员处理后再试。',
+    en: 'Generic custom product is not initialized. Please contact an administrator.',
+  },
+  REFUND_EXCEEDS_NET_PAID: {
+    zh: '登记退款金额超过该订单当前净实付余额，请刷新订单核对后重试。',
+    en: 'Refund amount exceeds the order current net paid balance. Refresh and check the balance.',
+  },
+  REFUND_EXCEEDS_SOURCE: {
+    zh: '登记退款金额超过所选入账流水的剩余可退余额，请核对或改选自动分摊。',
+    en: 'Refund amount exceeds the remaining refundable balance of the selected payment.',
+  },
+  REFUND_BALANCE_CONFLICT: {
+    zh: '订单收款或退款余额已被他人更新，请刷新最新订单后再登记退款。',
+    en: 'Order payment balance changed elsewhere. Refresh the order and retry.',
   },
   IAM_LOGIN_REQUIRED: {
     zh: '登录会话已失效，请重新登录后重试。',
@@ -247,6 +286,15 @@ export function canClaimPaymentLinks(input: StaffGrantOrSession): boolean {
     return resolveNavPermissions(input.grant).canClaimPaymentLinks
   }
   return resolveNavPermissions(input).canClaimPaymentLinks
+}
+
+export function canRecordManualRefund(input: StaffGrantOrSession): boolean {
+  if (!input) return false
+  if ('grant' in input) {
+    if (input.authenticated !== true || input.pending_access === true) return false
+    return resolveNavPermissions(input.grant).canRecordManualRefund
+  }
+  return resolveNavPermissions(input).canRecordManualRefund
 }
 
 /**
@@ -1046,6 +1094,8 @@ export function buildCreateUnifiedOrderPayload(input: {
   fulfillment_mode: UnifiedFulfillmentMode
   product_total_usd: string
   shipping_fee_usd: string
+  product_id?: string | null
+  variant_id?: string | null
   threshold_policy_code?: string
   locale?: AdminLocale
 }): AdminUnifiedOrderCreateRequest {
@@ -1070,6 +1120,25 @@ export function buildCreateUnifiedOrderPayload(input: {
 
   if (!unifiedFulfillmentModes.includes(input.fulfillment_mode)) {
     throw new Error(locale === 'en' ? 'Invalid fulfillment mode.' : '请选择有效的履约模式。')
+  }
+
+  const productId = (input.product_id ?? '').trim()
+  const variantId = (input.variant_id ?? '').trim()
+
+  if (input.fulfillment_mode === 'standard' && !productId) {
+    throw new Error(
+      locale === 'en'
+        ? 'Standard orders require selecting a published product.'
+        : '标品订单必须选择已上架商品。'
+    )
+  }
+
+  if (variantId && !productId) {
+    throw new Error(
+      locale === 'en'
+        ? 'Select a product before choosing a variant.'
+        : '请先选择商品后再选择规格。'
+    )
   }
 
   const productParsed = parseUsdInputToCentsString(input.product_total_usd, {
@@ -1104,6 +1173,13 @@ export function buildCreateUnifiedOrderPayload(input: {
     fulfillment_mode: input.fulfillment_mode,
     product_total_cents: productParsed.cents,
     shipping_fee_cents: shippingParsed.cents,
+  }
+
+  if (productId) {
+    payload.product_id = productId
+    if (variantId) {
+      payload.variant_id = variantId
+    }
   }
 
   const policyCode = input.threshold_policy_code?.trim()
@@ -1880,6 +1956,197 @@ export function buildUnifiedOrdersClearCustomerUrl(
   return qs ? `/unified-orders?${qs}` : '/unified-orders'
 }
 
+export function translateManualRefundChannel(
+  channel: ManualRefundChannel | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (channel) {
+    case 'paypal_manual':
+      return locale === 'en' ? 'PayPal Offline' : 'PayPal 线下'
+    case 'oceanpayment_manual':
+      return locale === 'en' ? 'Oceanpayment Offline' : 'Oceanpayment 线下'
+    case 'bank_transfer':
+      return locale === 'en' ? 'Bank Transfer' : '银行转账'
+    case 'other':
+      return locale === 'en' ? 'Other' : '其他'
+    default:
+      return channel || '—'
+  }
+}
+
+export function getManualRefundableSourceLinks(
+  links: readonly OrderPaymentLink[] | undefined | null
+): OrderPaymentLink[] {
+  return (links || []).filter(link => {
+    const delta = parseCentsBigInt(link.delta_cents)
+    return delta !== null && delta > 0n
+  })
+}
+
+export interface StableManualRefundKeyState {
+  fingerprint: string
+  key: string
+}
+
+const MANUAL_REFUND_KEY_RE = /^[a-zA-Z0-9_.:-]{1,128}$/
+
+export function createManualRefundIdempotencyKey(): string {
+  return `mref_${createClaimIdempotencyKey()}`
+}
+
+export function resolveStableManualRefundIdempotencyKey(
+  previous: StableManualRefundKeyState | null,
+  payloadWithoutKey: Omit<ManualRefundRequest, 'idempotency_key'>,
+  keyGenerator: () => string = createManualRefundIdempotencyKey
+): StableManualRefundKeyState {
+  const fingerprint = JSON.stringify(payloadWithoutKey)
+  if (previous && previous.fingerprint === fingerprint && MANUAL_REFUND_KEY_RE.test(previous.key)) {
+    return previous
+  }
+  return {
+    fingerprint,
+    key: keyGenerator(),
+  }
+}
+
+export type ValidateManualRefundResult =
+  | {
+      ok: true
+      payloadWithoutKey: Omit<ManualRefundRequest, 'idempotency_key'>
+      amountCentsBigInt: bigint
+    }
+  | {
+      ok: false
+      message: string
+    }
+
+export function validateAndBuildManualRefundPayload(input: {
+  amountUsd: string
+  netPaidCents: string | bigint
+  refundChannel: ManualRefundChannel
+  reason: string
+  externalRefundRef?: string
+  sourcePaymentLinkId?: string | null
+  sourceLinkDeltaCents?: string | bigint | null
+  locale?: AdminLocale
+}): ValidateManualRefundResult {
+  const locale = input.locale ?? 'zh-CN'
+  const netPaid = parseCentsBigInt(input.netPaidCents) ?? 0n
+  if (netPaid <= 0n) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? 'This order has no net paid balance available to refund.'
+          : '当前订单净实付为 $0.00，无可登记退款余额。',
+    }
+  }
+
+  const parsedAmount = parseUsdInputToCentsString(input.amountUsd, {
+    allowEmpty: false,
+    allowZero: false,
+    locale,
+  })
+  if (!parsedAmount.ok || parsedAmount.cents === null) {
+    return {
+      ok: false,
+      message: !parsedAmount.ok
+        ? parsedAmount.message
+        : locale === 'en'
+          ? 'Enter a refund amount greater than $0.00.'
+          : '请输入大于 $0.00 的退款金额。',
+    }
+  }
+
+  const amountBig = BigInt(parsedAmount.cents)
+  if (amountBig > netPaid) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? `Refund amount (${formatBigIntUsd(amountBig)}) cannot exceed current net paid (${formatBigIntUsd(netPaid)}).`
+          : `退款金额（${formatBigIntUsd(amountBig)}）不能超过订单当前净实付（${formatBigIntUsd(netPaid)}）。`,
+    }
+  }
+
+  if (input.sourcePaymentLinkId && input.sourceLinkDeltaCents !== undefined && input.sourceLinkDeltaCents !== null) {
+    const sourceDelta = parseCentsBigInt(input.sourceLinkDeltaCents)
+    if (sourceDelta !== null && sourceDelta > 0n && amountBig > sourceDelta) {
+      return {
+        ok: false,
+        message:
+          locale === 'en'
+            ? `Refund amount (${formatBigIntUsd(amountBig)}) exceeds selected payment amount (${formatBigIntUsd(sourceDelta)}).`
+            : `退款金额（${formatBigIntUsd(amountBig)}）超过所选入账流水金额（${formatBigIntUsd(sourceDelta)}）。`,
+      }
+    }
+  }
+
+  if (!manualRefundChannels.includes(input.refundChannel)) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Select a valid refund channel.' : '请选择有效的退款渠道。',
+    }
+  }
+
+  const reason = input.reason.trim()
+  if (!reason) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Please enter a refund reason.' : '请填写退款原因。',
+    }
+  }
+  if (reason.length > 2000) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? 'Refund reason must be at most 2,000 characters.'
+          : '退款原因不能超过 2,000 个字符。',
+    }
+  }
+
+  const externalRef = (input.externalRefundRef ?? '').trim()
+  if (externalRef.length > 256) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? 'Merchant refund reference must be at most 256 characters.'
+          : '商户退款流水号不能超过 256 个字符。',
+    }
+  }
+
+  const sourceId = (input.sourcePaymentLinkId ?? '').trim()
+  const amountValue: number | string =
+    amountBig <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(amountBig) : amountBig.toString()
+
+  const payloadWithoutKey: Omit<ManualRefundRequest, 'idempotency_key'> = {
+    amount_cents: amountValue,
+    refund_channel: input.refundChannel,
+    reason,
+    ...(externalRef ? { external_refund_ref: externalRef } : {}),
+    ...(sourceId ? { source_payment_link_id: sourceId } : {}),
+  }
+
+  return {
+    ok: true,
+    payloadWithoutKey,
+    amountCentsBigInt: amountBig,
+  }
+}
+
+export function isManualRefundConflictError(err: unknown): boolean {
+  if (!(err instanceof AdminApiError)) return false
+  return (
+    err.status === 409 ||
+    err.code === 'REFUND_EXCEEDS_NET_PAID' ||
+    err.code === 'REFUND_EXCEEDS_SOURCE' ||
+    err.code === 'REFUND_BALANCE_CONFLICT' ||
+    err.code === 'IDEMPOTENCY_CONFLICT'
+  )
+}
+
 export const unifiedOrdersApi = {
   list(
     params: AdminUnifiedOrderQuery = {},
@@ -1910,5 +2177,17 @@ export const unifiedOrdersApi = {
     idempotencyKey: string
   ): Promise<PaymentLinkClaimResponse> {
     return adminApi.claimUnifiedOrderPaymentLinks(body, idempotencyKey)
+  },
+  searchProducts(
+    params: { q?: string; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<AdminOrderProductSearchResponse> {
+    return adminApi.searchUnifiedOrderProducts(params, signal)
+  },
+  recordManualRefund(
+    id: string,
+    body: ManualRefundRequest
+  ): Promise<ManualRefundResponse> {
+    return adminApi.recordUnifiedOrderManualRefund(id, body)
   },
 }

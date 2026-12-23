@@ -19,6 +19,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Truck,
   X,
@@ -46,6 +47,7 @@ import {
   summarizeOrderPaymentLinks,
   translateFulfillmentMode,
   translateGalleryKind,
+  translateManualRefundChannel,
   translatePaymentLinkEntryKind,
   translatePaymentLinkGateway,
   translateStudioStage,
@@ -90,6 +92,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CreatePaymentBillSheet } from '@/components/payment-bills/create-payment-bill-sheet'
+import { ManualRefundDialog } from '@/components/orders/manual-refund-dialog'
 import { AnchoredPopover } from '@/components/ui/anchored-popover'
 
 type UnifiedOrderDetail = UnifiedOrder & {
@@ -169,9 +172,10 @@ export function UnifiedOrderDetailSheet({
   const [milestonesVersionConflict, setMilestonesVersionConflict] = React.useState(false)
   const [milestonesPaymentBlocked, setMilestonesPaymentBlocked] = React.useState(false)
 
-  // Stage Media Lightbox State
+  // Stage Media Lightbox, Create Bill & Manual Refund State
   const [lightboxMedia, setLightboxMedia] = React.useState<UnifiedOrderStageMedia | null>(null)
   const [createBillOpen, setCreateBillOpen] = React.useState(false)
+  const [manualRefundOpen, setManualRefundOpen] = React.useState(false)
 
   const abortRef = React.useRef<AbortController | null>(null)
   const seqRef = React.useRef(0)
@@ -483,6 +487,12 @@ export function UnifiedOrderDetailSheet({
     () => summarizeOrderPaymentLinks(paymentLinks),
     [paymentLinks]
   )
+  const canRecordManualRefund =
+    permissions.canRecordManualRefund &&
+    Boolean(detail) &&
+    (parseCentsBigInt(detail?.total_paid_cents) ?? 0n) > 0n
+  const orderCoverUrl = detail?.preview_url || detail?.product_thumbnail || null
+  const orderLineItems = React.useMemo(() => detail?.line_items ?? [], [detail?.line_items])
   const hasLogistics = Boolean(
     detail?.shipping_carrier || detail?.tracking_number || detail?.tracking_url
   )
@@ -592,9 +602,10 @@ export function UnifiedOrderDetailSheet({
                     data-testid="detail-overview-section"
                   >
                     <div className="flex items-start gap-3">
-                      {detail.preview_url ? (
+                      {orderCoverUrl ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
                         <img
-                          src={detail.preview_url}
+                          src={orderCoverUrl}
                           alt={detail.title}
                           className="h-14 w-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover bg-[#F7F6F3] dark:border-border"
                         />
@@ -613,6 +624,15 @@ export function UnifiedOrderDetailSheet({
                               {t('测试单', 'Test')}
                             </Badge>
                           ) : null}
+                          {detail.is_generic_custom_product ? (
+                            <Badge
+                              variant="muted"
+                              className="text-[10px] font-normal"
+                              data-testid="detail-generic-custom-product-badge"
+                            >
+                              {t('通用定制商品（未上架）', 'Generic Custom Product (Unlisted)')}
+                            </Badge>
+                          ) : null}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span>
@@ -621,12 +641,79 @@ export function UnifiedOrderDetailSheet({
                               {translateFulfillmentMode(detail.fulfillment_mode, locale)}
                             </span>
                           </span>
+                          {detail.product_title &&
+                          !detail.is_generic_custom_product &&
+                          detail.product_title !== detail.title ? (
+                            <span className="truncate">
+                              {t('挂靠商品：', 'Product: ')}
+                              <span className="font-medium text-foreground">
+                                {detail.product_title}
+                              </span>
+                            </span>
+                          ) : null}
                           <span className="font-mono tabular-nums">
                             v{detail.version}
                           </span>
                         </div>
                       </div>
                     </div>
+
+                    {orderLineItems.length > 0 ? (
+                      <div
+                        className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3]/70 p-3 space-y-2 dark:border-border dark:bg-muted/30"
+                        data-testid="detail-product-line-items"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                          <span>{t('挂靠商品明细', 'Linked Product Items')}</span>
+                          <span className="tabular-nums">
+                            {t(`共 ${orderLineItems.length} 项`, `${orderLineItems.length} item(s)`)}
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {orderLineItems.map((item, idx) => (
+                            <div
+                              key={`${item.product_id}-${item.variant_id ?? idx}`}
+                              className="flex items-center justify-between gap-2.5 rounded-md border border-[#E5E2DC]/80 bg-background px-2.5 py-1.5 text-xs dark:border-border"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {item.product_thumbnail ? (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={item.product_thumbnail}
+                                    alt={item.product_title}
+                                    className="h-8 w-8 shrink-0 rounded border border-[#E5E2DC] object-cover bg-[#F7F6F3] dark:border-border"
+                                  />
+                                ) : (
+                                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground dark:border-border dark:bg-muted">
+                                    <ImageIcon className="h-3.5 w-3.5" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-medium text-foreground">
+                                      {item.product_title}
+                                    </span>
+                                    {item.is_generic_custom_product ? (
+                                      <Badge variant="muted" className="text-[10px] px-1.5 py-0 font-normal">
+                                        {t('通用定制商品（未上架）', 'Generic Custom (Unlisted)')}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  {item.sku ? (
+                                    <div className="font-mono text-[10px] text-muted-foreground">
+                                      SKU: {item.sku}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                                ×{item.quantity}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
 
                     <Separator />
 
@@ -1064,7 +1151,7 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* 2.5 收款与退款明细（只读）+ 发起收款（绝不提供任何后台退款执行按钮） */}
+                  {/* 2.5 收款与退款明细 + 发起收款 + 登记线下人工退款（绝不触发外部自动退款） */}
                   <section
                     className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-3 dark:border-border"
                     data-testid="detail-payment-links-section"
@@ -1078,18 +1165,32 @@ export function UnifiedOrderDetailSheet({
                           {paymentLinks.length}
                         </Badge>
                       </div>
-                      {permissions.canCreateManualInvoices && !isCancelled ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setCreateBillOpen(true)}
-                          data-testid="order-initiate-payment-btn"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          {t('发起收款', 'Request Payment')}
-                        </Button>
-                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canRecordManualRefund ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setManualRefundOpen(true)}
+                            data-testid="order-record-manual-refund-btn"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {t('登记人工退款', 'Record Manual Refund')}
+                          </Button>
+                        ) : null}
+                        {permissions.canCreateManualInvoices && !isCancelled ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setCreateBillOpen(true)}
+                            data-testid="order-initiate-payment-btn"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {t('发起收款', 'Request Payment')}
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
 
                     {paymentLinks.length === 0 ? (
@@ -1159,15 +1260,34 @@ export function UnifiedOrderDetailSheet({
                                       {formatDateTime(link.occurred_at, locale)}
                                     </TableCell>
                                     <TableCell className="px-3 py-2 text-xs text-foreground whitespace-nowrap">
-                                      {translatePaymentLinkGateway(link.gateway_family, locale)}
+                                      <div>
+                                        {link.manual_refund
+                                          ? translateManualRefundChannel(link.manual_refund.refund_channel, locale)
+                                          : translatePaymentLinkGateway(link.gateway_family, locale)}
+                                      </div>
+                                      {link.manual_refund?.external_refund_ref ? (
+                                        <div className="font-mono text-[10px] text-muted-foreground truncate max-w-[140px]">
+                                          {link.manual_refund.external_refund_ref}
+                                        </div>
+                                      ) : null}
                                     </TableCell>
-                                    <TableCell className="px-3 py-2 whitespace-nowrap">
+                                    <TableCell className="px-3 py-2">
                                       <Badge
                                         variant={link.entry_kind === 'refund' ? 'destructive' : 'muted'}
                                         className="text-[10px] px-1.5 py-0"
                                       >
-                                        {translatePaymentLinkEntryKind(link.entry_kind, locale)}
+                                        {link.manual_refund
+                                          ? t('人工登记退款', 'Manual Refund')
+                                          : translatePaymentLinkEntryKind(link.entry_kind, locale)}
                                       </Badge>
+                                      {link.manual_refund?.reason ? (
+                                        <div
+                                          className="mt-0.5 text-[11px] text-muted-foreground truncate max-w-[160px]"
+                                          title={link.manual_refund.reason}
+                                        >
+                                          {link.manual_refund.reason}
+                                        </div>
+                                      ) : null}
                                     </TableCell>
                                     <TableCell
                                       className={`px-3 py-2 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
@@ -1919,7 +2039,7 @@ export function UnifiedOrderDetailSheet({
         </SheetContent>
       </Sheet>
 
-      {/* Create Fixed-Amount Payment Bill Sheet (Prefilled from Current Order) */}
+      {/* Create Fixed-Amount Payment Bill Sheet (Prefilled from Current Order with target_order_id) */}
       {detail && permissions.canCreateManualInvoices ? (
         <CreatePaymentBillSheet
           key={`order-bill-${detail.id}`}
@@ -1932,6 +2052,12 @@ export function UnifiedOrderDetailSheet({
               : ''
           }
           initialNote={t(`订单号 ${detail.order_no}`, `Order ${detail.order_no}`)}
+          initialTargetOrder={{
+            id: detail.id,
+            order_no: detail.order_no,
+            title: detail.title,
+            customer_no: detail.customer_no,
+          }}
           onCreated={() => {
             void loadDetail()
           }}
@@ -1939,6 +2065,23 @@ export function UnifiedOrderDetailSheet({
             setCreateBillOpen(false)
             onOpenChange(false)
             router.push(`/payment-bills?bill=${encodeURIComponent(`medusa_invoice:${displayId}`)}`)
+          }}
+        />
+      ) : null}
+
+      {/* Manual Offline Refund Ledger Dialog */}
+      {detail && canRecordManualRefund ? (
+        <ManualRefundDialog
+          open={manualRefundOpen}
+          onOpenChange={setManualRefundOpen}
+          order={detail}
+          paymentLinks={paymentLinks}
+          onRecorded={res => {
+            onOrderChanged(res.order)
+            void loadDetail()
+          }}
+          onRefreshOrder={() => {
+            void loadDetail()
           }}
         />
       ) : null}

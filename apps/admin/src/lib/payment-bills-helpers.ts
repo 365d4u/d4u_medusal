@@ -20,7 +20,7 @@ import type { OrderCenterDetail } from './admin-types'
 export type StatusPillTone = 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'
 
 export function formatBillNumber(source: PaymentBillSource, value: string | number): string {
-  if (source === 'woo_legacy') return `#${value}`
+  if (source === 'woo_legacy' || source === 'standard_checkout') return `#${value}`
   const match = /^(?:INV-)?(\d+)$/.exec(String(value))
   return match ? `INV-${match[1]}` : '—'
 }
@@ -79,6 +79,9 @@ export function translateBillSource(
   if (source === 'self_serve_deposit') {
     return locale === 'en' ? 'Self-Serve Deposit' : '高定自助定金'
   }
+  if (source === 'standard_checkout') {
+    return locale === 'en' ? 'Standard Checkout' : '标品结账'
+  }
   return locale === 'en' ? 'Other Bill' : '其他账单'
 }
 
@@ -93,6 +96,7 @@ export function translateBillOrigin(
     woo_legacy: '历史账单',
     woo_mobile: '历史移动端',
     self_serve_deposit: '高定自助定金',
+    standard_checkout: '标品结账',
   }
   const en: Record<string, string> = {
     manual: 'Manual',
@@ -101,6 +105,7 @@ export function translateBillOrigin(
     woo_legacy: 'Legacy Bill',
     woo_mobile: 'Legacy Mobile',
     self_serve_deposit: 'Self-Serve Deposit',
+    standard_checkout: 'Standard Checkout',
   }
   return (locale === 'en' ? en[origin] : zh[origin]) ?? (locale === 'en' ? 'Other' : '其他')
 }
@@ -925,9 +930,9 @@ export function triggerPdfDownload(blob: Blob, filename = '365d4u-payment-bills.
 /**
  * Resolves the payment bill sources authorized for a staff member's page grants,
  * strictly aligned with backend `staff-access.ts` & `payment-bills-query.ts`:
- * - `super_admin` -> `medusa_invoice`, `woo_legacy`, `self_serve_deposit`
+ * - `super_admin` -> `medusa_invoice`, `woo_legacy`, `self_serve_deposit`, `standard_checkout`
  * - `invoices` page -> `medusa_invoice`, `self_serve_deposit`
- * - `orders` page -> `woo_legacy`
+ * - `orders` page -> `woo_legacy`, `standard_checkout`
  * - `custom-orders` page -> `self_serve_deposit`
  */
 export function getAuthorizedBillSources(perms: {
@@ -936,14 +941,44 @@ export function getAuthorizedBillSources(perms: {
   canAccessNativeOrders: boolean
   canAccessCustomOrders?: boolean
 }): PaymentBillSource[] {
-  if (perms.isSuperAdmin) return ['medusa_invoice', 'woo_legacy', 'self_serve_deposit']
+  if (perms.isSuperAdmin) {
+    return ['medusa_invoice', 'woo_legacy', 'self_serve_deposit', 'standard_checkout']
+  }
   const sources: PaymentBillSource[] = []
   if (perms.canAccessManualInvoices) sources.push('medusa_invoice')
-  if (perms.canAccessNativeOrders) sources.push('woo_legacy')
+  if (perms.canAccessNativeOrders) {
+    sources.push('woo_legacy')
+    sources.push('standard_checkout')
+  }
   if (perms.canAccessManualInvoices || perms.canAccessCustomOrders) {
     sources.push('self_serve_deposit')
   }
   return sources
+}
+
+export interface LinkedBillOrderRef {
+  order_id: string
+  order_no: string
+}
+
+/**
+ * Extracts unique linked product orders (`target_kind === 'order'`) from a payment bill's links.
+ */
+export function getLinkedOrderRefsFromBill(
+  bill: Pick<PaymentBillListItem, 'payment_links'>
+): LinkedBillOrderRef[] {
+  const seen = new Set<string>()
+  const result: LinkedBillOrderRef[] = []
+  for (const link of bill.payment_links || []) {
+    if (link.target_kind !== 'order' || !link.order_id) continue
+    if (seen.has(link.order_id)) continue
+    seen.add(link.order_id)
+    result.push({
+      order_id: link.order_id,
+      order_no: link.order_no || link.order_id,
+    })
+  }
+  return result
 }
 
 /**

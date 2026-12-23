@@ -10,6 +10,28 @@ import {
 import { isSafeStorePaymentPath } from './account-api.ts'
 import { toSafePreviewMediaUrl } from './preview-orders-path.ts'
 
+const SAFE_STORE_PRODUCT_URL_RE = /^\/product\/[A-Za-z0-9._~%-]+$/
+
+/**
+ * Strictly validates and returns the backend-provided `product_public_url`.
+ * NEVER synthesizes a URL from `product_handle` so unpublished/generic custom
+ * products can never produce 404 dead links.
+ */
+export function getSafeStoreProductPublicUrl(
+  order: Pick<StoreUnifiedOrderSummary, 'product_public_url' | 'is_generic_custom_product'>
+): string | null {
+  if (order.is_generic_custom_product === true) return null
+  if (typeof order.product_public_url !== 'string') return null
+  const trimmed = order.product_public_url.trim()
+  return SAFE_STORE_PRODUCT_URL_RE.test(trimmed) ? trimmed : null
+}
+
+export function resolveUnifiedOrderCoverUrl(
+  order: Pick<StoreUnifiedOrderSummary, 'preview_url' | 'product_thumbnail'>
+): string | null {
+  return order.preview_url || order.product_thumbnail || null
+}
+
 const SIGNED_DECIMAL_RE = /^-?\d{1,19}$/
 const MAX_PG_BIGINT = 9223372036854775807n
 
@@ -145,6 +167,7 @@ export function summarizeUnifiedOrderPayments(
     | 'grand_total_cents'
     | 'total_paid_cents'
     | 'balance_cents'
+    | 'payment_status'
   >
 ): UnifiedOrderPaymentSummary {
   const productTotal = parseMinorCentsBigInt(order.product_total_cents)
@@ -154,7 +177,10 @@ export function summarizeUnifiedOrderPayments(
   const balance = parseMinorCentsBigInt(order.balance_cents)
 
   const isUnpriced = grandTotal === null
-  const isSettled = !isUnpriced && balance !== null && balance <= 0n
+  const isSettled =
+    !isUnpriced &&
+    (order.payment_status === 'paid_in_full' ||
+      (order.payment_status === undefined && balance !== null && balance <= 0n))
   const hasShippingFee = shippingFee > 0n
   const hasShippingBalanceOnly =
     !isUnpriced &&
@@ -166,9 +192,9 @@ export function summarizeUnifiedOrderPayments(
 
   const paymentStateLabel = isUnpriced
     ? 'Quote in Review'
-    : isSettled
+    : order.payment_status === 'paid_in_full' || isSettled
       ? 'Paid in Full'
-      : netPaid > 0n
+      : order.payment_status === 'partially_paid' || (order.payment_status === undefined && netPaid > 0n)
         ? 'Partially Paid'
         : 'Unpaid'
   const paymentStateVariant: 'success' | 'warning' | 'neutral' = isUnpriced
@@ -229,8 +255,22 @@ export interface UnifiedOrderStageMediaGroup {
   media: StudioMedia[]
 }
 
+export interface UnifiedOrderDisplayLineItem {
+  title: string
+  sku: string | null
+  quantity: string
+  thumbnail: string | null
+  isGenericCustomProduct: boolean
+}
+
 export interface UnifiedOrderDetailDisplay {
   fulfillmentMode: 'standard' | 'bespoke'
+  coverUrl: string | null
+  /** Strictly backend-provided safe `/product/...` path or null (never synthesized from handle). */
+  productPublicUrl: string | null
+  isGenericCustomProduct: boolean
+  displayItems: UnifiedOrderDisplayLineItem[]
+  refundedTotalText: string | null
   showBespokeProgress: boolean
   showThresholds: boolean
   showMilestones: boolean
@@ -251,10 +291,21 @@ export function sanitizeUnifiedOrderForPreview(
   order: StoreUnifiedOrderDetail
 ): StoreUnifiedOrderDetail {
   const previewUrl = toSafePreviewMediaUrl(order.preview_url)
+  const productThumbnail = toSafePreviewMediaUrl(order.product_thumbnail)
+  const productPublicUrl = getSafeStoreProductPublicUrl(order)
+  const lineItems = Array.isArray(order.line_items)
+    ? order.line_items.map((item) => ({
+        ...item,
+        product_thumbnail: toSafePreviewMediaUrl(item.product_thumbnail),
+      }))
+    : order.line_items
   if (order.fulfillment_mode === 'standard') {
     return {
       ...order,
       preview_url: previewUrl,
+      product_thumbnail: productThumbnail,
+      product_public_url: productPublicUrl,
+      line_items: lineItems,
       pending_payments: [],
     }
   }
@@ -271,9 +322,46 @@ export function sanitizeUnifiedOrderForPreview(
   return {
     ...order,
     preview_url: previewUrl,
+    product_thumbnail: productThumbnail,
+    product_public_url: productPublicUrl,
+    line_items: lineItems,
     pending_payments: [],
     stage_media: stageMedia,
   }
+}
+
+function buildDisplayLineItems(
+  order: StoreUnifiedOrderDetail
+): UnifiedOrderDisplayLineItem[] {
+  if (Array.isArray(order.line_items) && order.line_items.length > 0) {
+    return order.line_items.map((item) => ({
+      title: item.product_title,
+      sku: item.sku ?? null,
+      quantity: item.quantity,
+      thumbnail: item.product_thumbnail ?? null,
+      isGenericCustomProduct: item.is_generic_custom_product === true,
+    }))
+  }
+  return (order.items || []).map((item) => ({
+    title: item.title,
+    sku: item.sku ?? null,
+    quantity: item.quantity,
+    thumbnail: null,
+    isGenericCustomProduct: false,
+  }))
+}
+
+function computeRefundedTotalText(
+  order: Pick<StoreUnifiedOrderDetail, 'payments' | 'currency_code' | 'minor_digits'>
+): string | null {
+  let refunded = 0n
+  for (const entry of order.payments || []) {
+    if (entry.kind !== 'refunded') continue
+    const amt = parseMinorCentsBigInt(entry.amount_cents)
+    if (amt !== null && amt > 0n) refunded += amt
+  }
+  if (refunded <= 0n) return null
+  return formatBigIntMinorMoney(refunded, order.currency_code, order.minor_digits)
 }
 
 export function projectUnifiedOrderDisplay(
@@ -287,10 +375,20 @@ export function projectUnifiedOrderDisplay(
   const pendingPayments = options.readOnlyPreview
     ? []
     : order.pending_payments.filter((item) => isSafeStorePaymentPath(item.payment_path))
+  const coverUrl = resolveUnifiedOrderCoverUrl(order)
+  const productPublicUrl = getSafeStoreProductPublicUrl(order)
+  const isGenericCustomProduct = order.is_generic_custom_product === true
+  const displayItems = buildDisplayLineItems(order)
+  const refundedTotalText = computeRefundedTotalText(order)
 
   if (order.fulfillment_mode === 'standard') {
     return {
       fulfillmentMode: 'standard',
+      coverUrl,
+      productPublicUrl,
+      isGenericCustomProduct,
+      displayItems,
+      refundedTotalText,
       showBespokeProgress: false,
       showThresholds: false,
       showMilestones: false,
@@ -402,6 +500,11 @@ export function projectUnifiedOrderDisplay(
 
   return {
     fulfillmentMode: 'bespoke',
+    coverUrl,
+    productPublicUrl,
+    isGenericCustomProduct,
+    displayItems,
+    refundedTotalText,
     showBespokeProgress: true,
     showThresholds: thresholds.length > 0,
     showMilestones: true,

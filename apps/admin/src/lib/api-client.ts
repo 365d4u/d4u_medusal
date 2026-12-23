@@ -8,6 +8,7 @@ import {
   type AdminCustomerProfileDetailResponse,
   type AdminCustomerProfileListResponse,
   type AdminCustomerProfileQuery,
+  type AdminOrderProductSearchResponse,
   type AdminUnifiedOrderCreateRequest,
   type AdminUnifiedOrderDetailResponse,
   type AdminUnifiedOrderListResponse,
@@ -18,6 +19,8 @@ import {
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
+  type ManualRefundRequest,
+  type ManualRefundResponse,
   type OrderPaymentLink,
   type PaymentBillAddress,
   type PaymentBillDetail,
@@ -185,6 +188,18 @@ const CODE_MESSAGES: Record<string, string> = {
     '该笔收款的分摊记录存在并发冲突，请刷新后核对 / Payment allocation conflict; please refresh.',
   PAYMENT_REVIEW_REQUIRED:
     '该笔收款需人工复核后方可操作 / Payment requires review before claiming.',
+  PRODUCT_REQUIRED:
+    '标品订单必须选择已上架商品 / A published product is required for standard orders.',
+  INVALID_PRODUCT:
+    '所选商品或规格不可用，请重新选择 / Selected product or variant is unavailable.',
+  GENERIC_CUSTOM_PRODUCT_REQUIRED:
+    '通用定制商品暂未初始化，请联系管理员 / Generic custom product is not initialized.',
+  REFUND_EXCEEDS_NET_PAID:
+    '登记退款金额超过订单当前净实付余额 / Refund amount exceeds current net paid balance.',
+  REFUND_EXCEEDS_SOURCE:
+    '登记退款金额超过所选入账流水的剩余可退余额 / Refund amount exceeds remaining balance of the selected payment.',
+  REFUND_BALANCE_CONFLICT:
+    '订单收款余额发生变动，请刷新最新订单后重试 / Payment balance changed; please refresh and retry.',
   IAM_LOGIN_REQUIRED:
     '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
@@ -694,6 +709,7 @@ export const adminApi = {
       email?: string
       note?: string
       currency_code?: 'usd'
+      target_order_id?: string | null
     },
     idempotencyKey: string
   ): Promise<{ invoice: LegacyInvoiceRecord }> {
@@ -987,6 +1003,30 @@ export const adminApi = {
       headers: { 'Idempotency-Key': idempotencyKey },
       body: body as unknown as Record<string, unknown>,
     })
+  },
+  searchUnifiedOrderProducts(
+    params: { q?: string; limit?: number } = {},
+    signal?: AbortSignal
+  ): Promise<AdminOrderProductSearchResponse> {
+    return requestJson<AdminOrderProductSearchResponse>(
+      `/api/admin/unified-orders/products${qs({
+        q: params.q,
+        limit: params.limit,
+      })}`,
+      { signal }
+    )
+  },
+  recordUnifiedOrderManualRefund(
+    id: string,
+    body: ManualRefundRequest
+  ): Promise<ManualRefundResponse> {
+    return requestJson<ManualRefundResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/manual-refunds`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
   },
   listCustomers(
     params: { q?: string; limit?: number; offset?: number; fields?: string } = {},

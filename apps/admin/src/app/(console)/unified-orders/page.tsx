@@ -234,6 +234,14 @@ function UnifiedOrdersPageContent() {
               grand_total_cents: updated.grand_total_cents,
               total_paid_cents: updated.total_paid_cents,
               paid_ratio_bps: updated.paid_ratio_bps,
+              payment_status: updated.payment_status,
+              product_id: updated.product_id,
+              variant_id: updated.variant_id,
+              product_title: updated.product_title,
+              product_handle: updated.product_handle,
+              product_thumbnail: updated.product_thumbnail,
+              is_generic_custom_product: updated.is_generic_custom_product,
+              line_items: updated.line_items,
               current_stage: updated.current_stage,
               version: updated.version,
               updated_at: updated.updated_at,
@@ -586,11 +594,12 @@ function UnifiedOrdersPageContent() {
                       </div>
                     </TableCell>
 
-                    <TableCell className="max-w-[280px]">
+                    <TableCell className="max-w-[300px]">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {order.preview_url ? (
+                        {order.preview_url || order.product_thumbnail ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
                           <img
-                            src={order.preview_url}
+                            src={(order.preview_url || order.product_thumbnail)!}
                             alt={order.title}
                             className="h-10 w-10 shrink-0 rounded-md border border-[#E5E2DC] object-cover bg-[#F7F6F3] dark:border-border"
                           />
@@ -599,9 +608,33 @@ function UnifiedOrdersPageContent() {
                             <ImageIcon className="h-4 w-4" />
                           </div>
                         )}
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <div className="truncate font-medium text-foreground text-xs">
                             {order.title}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {order.is_generic_custom_product ? (
+                              <Badge
+                                variant="muted"
+                                className="px-1.5 py-0 text-[10px] font-normal"
+                                data-testid={`order-generic-product-badge-${order.order_no}`}
+                              >
+                                {t('通用定制商品（未上架）', 'Generic Custom (Unlisted)')}
+                              </Badge>
+                            ) : order.product_title && order.product_title !== order.title ? (
+                              <span className="truncate text-[11px] text-muted-foreground max-w-[180px]">
+                                {order.product_title}
+                              </span>
+                            ) : null}
+                            {order.line_items && order.line_items.length > 1 ? (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[10px] font-normal tabular-nums"
+                                data-testid={`order-line-items-count-${order.order_no}`}
+                              >
+                                {t(`共 ${order.line_items.length} 件`, `${order.line_items.length} items`)}
+                              </Badge>
+                            ) : null}
                           </div>
                         </div>
                       </div>

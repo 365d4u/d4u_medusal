@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import {
@@ -38,6 +39,7 @@ import {
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
+  getLinkedOrderRefsFromBill,
   isBillPdfExportable,
   parseBillQueryParam,
   parseBillSourceQueryParam,
@@ -1053,8 +1055,8 @@ function PaymentBillsContent() {
                   value={searchInput}
                   onChange={e => setSearchInput(e.target.value)}
                   placeholder={t(
-                    '单号 / 邮箱 / 客户 / 参考款 / 手机号 / 流水号...',
-                    'Bill #, email, customer, product, phone, tx ID...'
+                    '单号 / CD 订单号 / 客户号 / 邮箱 / 交易号...',
+                    'Bill #, CD order #, customer #, email, tx ID...'
                   )}
                   className="pl-8 pr-8 h-9 text-xs bg-background"
                   data-testid="bills-search-input"
@@ -1406,11 +1408,13 @@ function PaymentBillsContent() {
                 <TableBody>
                   {items.map(row => {
                     const isSelfServe = row.source === 'self_serve_deposit'
+                    const isStandardCheckout = row.source === 'standard_checkout'
                     const exportable = isBillPdfExportable(row)
                     const selected = exportable && selectedMap.has(row.bill_key)
                     const txId = row.transaction_id || row.paypal_order_id
                     const primaryEmail = row.payer_email || row.recipient_email
                     const displayLabel = formatBillNumber(row.source, row.display_number)
+                    const linkedOrders = getLinkedOrderRefsFromBill(row)
                     return (
                       <TableRow
                         key={row.bill_key}
@@ -1446,7 +1450,7 @@ function PaymentBillsContent() {
                             />
                           )}
                         </TableCell>
-                        <TableCell className="px-2.5 max-w-[220px]">
+                        <TableCell className="px-2.5 max-w-[240px]">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-semibold text-foreground tabular-nums">
                               {displayLabel}
@@ -1459,6 +1463,14 @@ function PaymentBillsContent() {
                               >
                                 {translateBillSource('self_serve_deposit', locale)}
                               </Badge>
+                            ) : isStandardCheckout ? (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[10px] font-medium shrink-0 border-[#0B0B0B]/25 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                                data-testid={`bill-standard-checkout-badge-${row.bill_key}`}
+                              >
+                                {translateBillSource('standard_checkout', locale)}
+                              </Badge>
                             ) : (
                               <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal shrink-0">
                                 {translateBillOrigin(row.origin, locale)}
@@ -1468,6 +1480,28 @@ function PaymentBillsContent() {
                           <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {row.title || '—'}
                           </div>
+                          {linkedOrders.length > 0 && (
+                            <div
+                              className="mt-1 flex flex-wrap items-center gap-1"
+                              onClick={e => e.stopPropagation()}
+                              data-testid={`bill-linked-orders-${row.bill_key}`}
+                            >
+                              {linkedOrders.slice(0, 2).map(ord => (
+                                <Link
+                                  key={ord.order_id}
+                                  href={`/unified-orders?openId=${encodeURIComponent(ord.order_id)}`}
+                                  className="inline-flex items-center rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0 font-mono text-[10px] font-medium text-foreground hover:border-[#0B0B0B] dark:border-border dark:bg-muted"
+                                >
+                                  {ord.order_no}
+                                </Link>
+                              ))}
+                              {linkedOrders.length > 2 && (
+                                <span className="text-[10px] text-muted-foreground tabular-nums">
+                                  +{linkedOrders.length - 2}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="px-2.5 whitespace-nowrap">
                           <div className="text-xs font-medium text-foreground tabular-nums">
@@ -1520,13 +1554,36 @@ function PaymentBillsContent() {
                             <div className="text-[11px] text-muted-foreground">—</div>
                           )}
                         </TableCell>
-                        <TableCell className="px-2.5 max-w-[165px]">
+                        <TableCell className="px-2.5 max-w-[175px]">
                           <div className="text-xs text-foreground truncate">
                             {primaryEmail || '—'}
                           </div>
-                          {row.customer_name && (
-                            <div className="text-[11px] text-muted-foreground truncate mt-0.5">
-                              {row.customer_name}
+                          {(row.customer_no || row.customer_name) && (
+                            <div
+                              className="flex items-center gap-1.5 text-[11px] text-muted-foreground truncate mt-0.5"
+                              onClick={e => e.stopPropagation()}
+                            >
+                              {row.customer_no && (
+                                permissions.canAccessCustomers ? (
+                                  <Link
+                                    href={`/customer-profiles?cus=${encodeURIComponent(row.customer_no)}`}
+                                    className="font-mono font-medium text-foreground hover:underline shrink-0"
+                                    data-testid={`bill-cus-${row.bill_key}`}
+                                  >
+                                    {row.customer_no}
+                                  </Link>
+                                ) : (
+                                  <span
+                                    className="font-mono font-medium text-foreground shrink-0"
+                                    data-testid={`bill-cus-${row.bill_key}`}
+                                  >
+                                    {row.customer_no}
+                                  </span>
+                                )
+                              )}
+                              {row.customer_name && (
+                                <span className="truncate">{row.customer_name}</span>
+                              )}
                             </div>
                           )}
                         </TableCell>
@@ -1592,10 +1649,12 @@ function PaymentBillsContent() {
             <div className="md:hidden divide-y divide-[#E5E2DC] dark:divide-border">
               {items.map(row => {
                 const isSelfServe = row.source === 'self_serve_deposit'
+                const isStandardCheckout = row.source === 'standard_checkout'
                 const exportable = isBillPdfExportable(row)
                 const selected = exportable && selectedMap.has(row.bill_key)
                 const primaryEmail = row.payer_email || row.recipient_email
                 const displayLabel = formatBillNumber(row.source, row.display_number)
+                const linkedOrders = getLinkedOrderRefsFromBill(row)
                 return (
                   <div
                     key={row.bill_key}
@@ -1635,6 +1694,13 @@ function PaymentBillsContent() {
                               >
                                 {translateBillSource('self_serve_deposit', locale)}
                               </Badge>
+                            ) : isStandardCheckout ? (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[10px] font-medium border-[#0B0B0B]/25 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                              >
+                                {translateBillSource('standard_checkout', locale)}
+                              </Badge>
                             ) : (
                               <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
                                 {translateBillOrigin(row.origin, locale)}
@@ -1644,6 +1710,22 @@ function PaymentBillsContent() {
                           <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {row.title || '—'}
                           </div>
+                          {linkedOrders.length > 0 && (
+                            <div
+                              className="mt-1 flex flex-wrap items-center gap-1"
+                              onClick={e => e.stopPropagation()}
+                            >
+                              {linkedOrders.slice(0, 2).map(ord => (
+                                <Link
+                                  key={ord.order_id}
+                                  href={`/unified-orders?openId=${encodeURIComponent(ord.order_id)}`}
+                                  className="inline-flex items-center rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0 font-mono text-[10px] font-medium text-foreground"
+                                >
+                                  {ord.order_no}
+                                </Link>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="text-right tabular-nums shrink-0">
@@ -1674,7 +1756,10 @@ function PaymentBillsContent() {
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="truncate">{primaryEmail || row.customer_name || '—'}</span>
+                      <span className="truncate">
+                        {row.customer_no ? `${row.customer_no} · ` : ''}
+                        {primaryEmail || row.customer_name || '—'}
+                      </span>
                       <span className="shrink-0">{getBillPaymentMethodLabel(row, locale)}</span>
                     </div>
                   </div>

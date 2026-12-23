@@ -24,6 +24,7 @@ import {
   calculatePaidRatioBps,
   canAccessUnifiedOrders,
   canClaimPaymentLinks,
+  canRecordManualRefund,
   centsToUsdInputString,
   computeBespokeStageReferences,
   computeDefaultClaimAmountCents,
@@ -33,25 +34,30 @@ import {
   formatBigIntUsd,
   formatUnifiedOrderError,
   getEditableStatusesForOrder,
+  getManualRefundableSourceLinks,
   getNextMilestoneAction,
   getUnifiedOrderErrorMessage,
   getVisibleMilestonesForOrder,
   groupStageMediaByFourStages,
   isBespokeOrder,
   isFullPaymentRequiredError,
+  isManualRefundConflictError,
   isStandardOrder,
   isUnifiedOrderVersionConflict,
   parseUnifiedOrdersCustomerFilter,
   parseUsdInputToCentsString,
   resolveStableClaimIdempotencyKey,
+  resolveStableManualRefundIdempotencyKey,
   shouldShowPaymentProgressBar,
   shouldShowStageMediaSection,
   summarizeOrderPaymentLinks,
   translateFulfillmentMode,
+  translateManualRefundChannel,
   translateStudioStage,
   translateUnifiedOrderOrigin,
   translateUnifiedOrderStatus,
   validateAndBuildClaimPayload,
+  validateAndBuildManualRefundPayload,
   type OrderPaymentLink,
   type UnifiedOrder,
   type UnifiedOrderStageMedia,
@@ -1314,4 +1320,326 @@ test('customer-profiles order count button links to /unified-orders with custome
   assert.equal(ordersPageSrc.includes('unified-orders-customer-filter-pill'), true)
   assert.equal(ordersPageSrc.includes('unified-orders-customer-filter-clear'), true)
   assert.equal(ordersPageSrc.includes('buildUnifiedOrdersClearCustomerUrl'), true)
+})
+
+test('Item 523 Phase 5B: proxy-guard allowlists products search & manual-refunds with strict HTTP methods', () => {
+  // GET /admin/unified-orders/products
+  const prodSeg = validateAdminProxySegments(['unified-orders', 'products'])
+  assert.equal(prodSeg.ok, true)
+  if (prodSeg.ok) {
+    assert.equal(prodSeg.adminPath, '/admin/unified-orders/products')
+    assert.equal(validateAdminProxyMethod('unified-orders', prodSeg.adminPath, 'GET').ok, true)
+    for (const bad of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+      const m = validateAdminProxyMethod('unified-orders', prodSeg.adminPath, bad)
+      assert.equal(m.ok, false, `Expected ${bad} /admin/unified-orders/products to be rejected`)
+      if (!m.ok) {
+        assert.equal(m.status, 405)
+        assert.equal(m.allow, 'GET')
+      }
+    }
+  }
+
+  // POST /admin/unified-orders/:id/manual-refunds
+  const refundSeg = validateAdminProxySegments(['unified-orders', VALID_ORD_ID, 'manual-refunds'])
+  assert.equal(refundSeg.ok, true)
+  if (refundSeg.ok) {
+    assert.equal(refundSeg.adminPath, `/admin/unified-orders/${VALID_ORD_ID}/manual-refunds`)
+    assert.equal(validateAdminProxyMethod('unified-orders', refundSeg.adminPath, 'POST').ok, true)
+    for (const bad of ['GET', 'PATCH', 'PUT', 'DELETE']) {
+      const m = validateAdminProxyMethod('unified-orders', refundSeg.adminPath, bad)
+      assert.equal(m.ok, false, `Expected ${bad} ${refundSeg.adminPath} to be rejected`)
+      if (!m.ok) {
+        assert.equal(m.status, 405)
+        assert.equal(m.allow, 'POST')
+      }
+    }
+  }
+
+  // Blocked reserved / malformed subpaths
+  for (const blocked of [
+    ['unified-orders', 'manual-refunds'],
+    ['unified-orders', 'products', 'pricing'],
+    ['unified-orders', 'products', 'manual-refunds'],
+    ['unified-orders', VALID_ORD_ID, 'manual-refunds', 'extra'],
+  ]) {
+    assert.equal(
+      validateAdminProxySegments(blocked).ok,
+      false,
+      `Expected ${JSON.stringify(blocked)} to be rejected`
+    )
+  }
+})
+
+test('Item 523 Phase 5B: manual refund permissions, payload validation, stable key, 409 mapping, and offline-only UI', () => {
+  // IAM permissions: super_admin, or (finance|admin role) + (orders|custom-orders) page
+  assert.equal(canRecordManualRefund(makeGrant({ super_admin: true })), true)
+  assert.equal(
+    canRecordManualRefund(makeGrant({ custom_order_role: 'finance', pages: ['orders'] })),
+    true
+  )
+  assert.equal(
+    canRecordManualRefund(makeGrant({ custom_order_role: 'admin', pages: ['custom-orders'] })),
+    true
+  )
+  assert.equal(
+    canRecordManualRefund(makeGrant({ custom_order_role: 'staff', pages: ['orders'] })),
+    false
+  )
+  assert.equal(
+    canRecordManualRefund(makeGrant({ custom_order_role: 'finance', pages: ['invoices'] })),
+    false
+  )
+  assert.equal(
+    canRecordManualRefund(makeGrant({ enabled: false, super_admin: true })),
+    false
+  )
+
+  // Channel translations
+  assert.equal(translateManualRefundChannel('paypal_manual', 'zh-CN'), 'PayPal 线下')
+  assert.equal(translateManualRefundChannel('oceanpayment_manual', 'zh-CN'), 'Oceanpayment 线下')
+  assert.equal(translateManualRefundChannel('bank_transfer', 'zh-CN'), '银行转账')
+  assert.equal(translateManualRefundChannel('other', 'zh-CN'), '其他')
+
+  // Refundable positive links filter
+  const links: OrderPaymentLink[] = [
+    {
+      id: 'lnk_pos_1',
+      gateway_family: 'paypal',
+      entry_kind: 'capture',
+      target_kind: 'order',
+      order_id: VALID_ORD_ID,
+      order_no: 'CD26DEC0001',
+      invoice_ref: '200100',
+      delta_cents: '10000',
+      currency_code: 'usd',
+      occurred_at: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 'lnk_neg_1',
+      gateway_family: 'paypal',
+      entry_kind: 'refund',
+      target_kind: 'order',
+      order_id: VALID_ORD_ID,
+      order_no: 'CD26DEC0001',
+      invoice_ref: '200100',
+      delta_cents: '-2000',
+      currency_code: 'usd',
+      occurred_at: '2026-12-23T09:00:00.000Z',
+    },
+  ]
+  assert.deepEqual(
+    getManualRefundableSourceLinks(links).map(l => l.id),
+    ['lnk_pos_1']
+  )
+
+  // Rejects <= 0, > netPaid, missing reason, and > selected source
+  assert.equal(
+    validateAndBuildManualRefundPayload({
+      amountUsd: '0',
+      netPaidCents: '8000',
+      refundChannel: 'paypal_manual',
+      reason: 'Customer cancelled item',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateAndBuildManualRefundPayload({
+      amountUsd: '80.01',
+      netPaidCents: '8000',
+      refundChannel: 'paypal_manual',
+      reason: 'Too much',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateAndBuildManualRefundPayload({
+      amountUsd: '50.00',
+      netPaidCents: '8000',
+      refundChannel: 'paypal_manual',
+      reason: '   ',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateAndBuildManualRefundPayload({
+      amountUsd: '60.00',
+      netPaidCents: '10000',
+      refundChannel: 'bank_transfer',
+      reason: 'Partial refund',
+      sourcePaymentLinkId: 'lnk_pos_1',
+      sourceLinkDeltaCents: '5000',
+    }).ok,
+    false
+  )
+
+  // Valid manual refund converts to positive safe integer amount_cents
+  const valid = validateAndBuildManualRefundPayload({
+    amountUsd: '35.50',
+    netPaidCents: '8000',
+    refundChannel: 'oceanpayment_manual',
+    reason: 'Finance refunded via Oceanpayment portal',
+    externalRefundRef: 'OP-REF-991',
+    sourcePaymentLinkId: 'lnk_pos_1',
+    sourceLinkDeltaCents: '10000',
+  })
+  assert.equal(valid.ok, true)
+  if (valid.ok) {
+    assert.equal(valid.payloadWithoutKey.amount_cents, 3550)
+    assert.equal(typeof valid.payloadWithoutKey.amount_cents, 'number')
+    assert.equal(valid.payloadWithoutKey.refund_channel, 'oceanpayment_manual')
+    assert.equal(valid.payloadWithoutKey.external_refund_ref, 'OP-REF-991')
+    assert.equal(valid.payloadWithoutKey.source_payment_link_id, 'lnk_pos_1')
+
+    // Stable key reused on identical retry, rotated on change
+    let counter = 0
+    const gen = () => `mref_test_${++counter}`
+    const k1 = resolveStableManualRefundIdempotencyKey(null, valid.payloadWithoutKey, gen)
+    const k2 = resolveStableManualRefundIdempotencyKey(k1, valid.payloadWithoutKey, gen)
+    assert.equal(k1.key, k2.key)
+    const k3 = resolveStableManualRefundIdempotencyKey(
+      k2,
+      { ...valid.payloadWithoutKey, amount_cents: 4000 },
+      gen
+    )
+    assert.notEqual(k3.key, k2.key)
+  }
+
+  // 409 error codes map to friendly Chinese copy
+  const conflictErr = new AdminApiError(409, 'conflict', 'REFUND_EXCEEDS_NET_PAID')
+  assert.equal(isManualRefundConflictError(conflictErr), true)
+  assert.match(formatUnifiedOrderError(conflictErr, 'zh-CN'), /超过该订单当前净实付余额/)
+  assert.match(getUnifiedOrderErrorMessage('REFUND_EXCEEDS_SOURCE', 'zh-CN'), /剩余可退余额/)
+  assert.match(getUnifiedOrderErrorMessage('REFUND_BALANCE_CONFLICT', 'zh-CN'), /刷新最新订单/)
+
+  // Static checks on ManualRefundDialog: offline-only notice, zero backdrop-blur, zero auto-refund jargon
+  const refundDialogSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/manual-refund-dialog.tsx'),
+    'utf8'
+  )
+  assert.equal(/backdrop-blur|backdrop-filter/i.test(refundDialogSrc), false)
+  assert.equal(refundDialogSrc.includes('manual-refund-offline-notice'), true)
+  assert.equal(
+    refundDialogSrc.includes('仅登记财务在商户后台完成的线下退款，系统不会向支付平台发起自动退款'),
+    true
+  )
+  assert.equal(/发起退款|执行退款|申请退款/.test(refundDialogSrc), false)
+})
+
+test('Item 523 Phase 5B: mandatory product binding on create order and ownerless bill multi-order claim', () => {
+  // Standard order MUST select a product_id
+  assert.throws(
+    () =>
+      buildCreateUnifiedOrderPayload({
+        customer_no: 'CUS10001',
+        title: '18K Cuban Chain',
+        fulfillment_mode: 'standard',
+        product_total_usd: '500.00',
+        shipping_fee_usd: '20.00',
+      }),
+    /标品订单必须选择已上架商品/
+  )
+
+  // Standard order with product_id + variant_id succeeds
+  const stdPayload = buildCreateUnifiedOrderPayload({
+    customer_no: 'CUS10001',
+    title: '18K Cuban Chain',
+    fulfillment_mode: 'standard',
+    product_total_usd: '500.00',
+    shipping_fee_usd: '20.00',
+    product_id: 'prod_cuban_18k',
+    variant_id: 'var_cuban_20in',
+  })
+  assert.equal(stdPayload.product_id, 'prod_cuban_18k')
+  assert.equal(stdPayload.variant_id, 'var_cuban_20in')
+
+  // Bespoke order without product_id defaults to generic custom product (omits product_id)
+  const bespokeDefault = buildCreateUnifiedOrderPayload({
+    customer_no: 'CUS10001',
+    title: 'Bespoke Dragon Pendant',
+    fulfillment_mode: 'bespoke',
+    product_total_usd: '1200.00',
+    shipping_fee_usd: '0',
+  })
+  assert.equal('product_id' in bespokeDefault, false)
+
+  // Bespoke order can also explicitly specify a catalog product
+  const bespokeConcrete = buildCreateUnifiedOrderPayload({
+    customer_no: 'CUS10001',
+    title: 'Custom Cuban Variant',
+    fulfillment_mode: 'bespoke',
+    product_total_usd: '1200.00',
+    shipping_fee_usd: '0',
+    product_id: 'prod_cuban_18k',
+  })
+  assert.equal(bespokeConcrete.product_id, 'prod_cuban_18k')
+
+  // Ownerless manual invoice (claimable_cents = $200) can be split across 2 orders
+  const ordA = makeUnifiedOrder({
+    id: 'ORD_A',
+    order_no: 'CD26DEC0010',
+    origin: 'legacy_custom',
+    grand_total_cents: '15000',
+    total_paid_cents: '0',
+    version: 1,
+  })
+  const ordB = makeUnifiedOrder({
+    id: 'ORD_B',
+    order_no: 'CD26DEC0011',
+    origin: 'website_checkout',
+    fulfillment_mode: 'standard',
+    grand_total_cents: '10000',
+    total_paid_cents: '0',
+    version: 2,
+  })
+  const splitClaim = validateAndBuildClaimPayload({
+    source: 'medusa_invoice',
+    ref: '200999',
+    claimableCents: 20000n,
+    rows: [
+      { order: ordA, amountUsd: '120.00' },
+      { order: ordB, amountUsd: '80.00' },
+    ],
+    reason: 'Ownerless bill split across two CD orders',
+  })
+  assert.equal(splitClaim.ok, true)
+  if (splitClaim.ok) {
+    assert.equal(splitClaim.totalClaimCents, 20000n)
+    assert.equal(splitClaim.remainingAfterClaimCents, 0n)
+    assert.equal(splitClaim.payload.items.length, 2)
+  }
+
+  // Exceeding claimable_cents is blocked in real time
+  const overClaim = validateAndBuildClaimPayload({
+    source: 'medusa_invoice',
+    ref: '200999',
+    claimableCents: 20000n,
+    rows: [
+      { order: ordA, amountUsd: '150.00' },
+      { order: ordB, amountUsd: '60.00' },
+    ],
+  })
+  assert.equal(overClaim.ok, false)
+
+  // Static checks on product selector and generic badge
+  const createDialogSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-create-dialog.tsx'),
+    'utf8'
+  )
+  const detailSheetSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  const listPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/unified-orders/page.tsx'),
+    'utf8'
+  )
+  assert.equal(createDialogSrc.includes('create-order-product-section'), true)
+  assert.equal(createDialogSrc.includes('create-order-generic-product-default'), true)
+  assert.equal(createDialogSrc.includes('create-order-standard-product-required-hint'), true)
+  assert.equal(detailSheetSrc.includes('detail-generic-custom-product-badge'), true)
+  assert.equal(detailSheetSrc.includes('detail-product-line-items'), true)
+  assert.equal(detailSheetSrc.includes('order-record-manual-refund-btn'), true)
+  assert.equal(detailSheetSrc.includes('initialTargetOrder='), true)
+  assert.equal(listPageSrc.includes('order-generic-product-badge-'), true)
+  assert.equal(/backdrop-blur|backdrop-filter/i.test(createDialogSrc), false)
 })

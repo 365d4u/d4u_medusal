@@ -291,12 +291,19 @@ export function validateManualInvoiceDraft(
     items: ManualInvoiceDraftItem[]
     email: string
     note: string
+    target_order_id?: string | null
   },
   locale: AdminLocale = 'zh-CN'
 ):
   | {
       ok: true
-      payload: { items: ManualInvoiceItem[]; email?: string; note?: string; currency_code: 'usd' }
+      payload: {
+        items: ManualInvoiceItem[]
+        email?: string
+        note?: string
+        currency_code: 'usd'
+        target_order_id?: string | null
+      }
       totalCents: number
     }
   | { ok: false; error: string } {
@@ -381,6 +388,8 @@ export function validateManualInvoiceDraft(
     }
   }
 
+  const targetOrderId = typeof draft.target_order_id === 'string' ? draft.target_order_id.trim() : ''
+
   return {
     ok: true,
     totalCents,
@@ -389,6 +398,7 @@ export function validateManualInvoiceDraft(
       ...(email ? { email } : {}),
       ...(note ? { note } : {}),
       currency_code: 'usd',
+      ...(targetOrderId ? { target_order_id: targetOrderId } : {}),
     },
   }
 }

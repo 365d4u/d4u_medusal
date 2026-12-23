@@ -460,6 +460,31 @@ export function sanitizePreviewPayloadMedia(
     if ('preview_url' in obj) {
       next.preview_url = toSafePreviewMediaUrl(obj.preview_url)
     }
+    if ('product_thumbnail' in obj) {
+      next.product_thumbnail = toSafePreviewMediaUrl(obj.product_thumbnail)
+    }
+    if ('product_public_url' in obj) {
+      const rawPublicUrl =
+        typeof obj.product_public_url === 'string' ? obj.product_public_url.trim() : ''
+      next.product_public_url =
+        obj.is_generic_custom_product !== true &&
+        /^\/product\/[A-Za-z0-9._~%-]+$/.test(rawPublicUrl)
+          ? rawPublicUrl
+          : null
+    }
+    if (Array.isArray(obj.line_items)) {
+      next.line_items = obj.line_items.map((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+        const itemObj = item as Record<string, unknown>
+        if ('product_thumbnail' in itemObj) {
+          return {
+            ...itemObj,
+            product_thumbnail: toSafePreviewMediaUrl(itemObj.product_thumbnail),
+          }
+        }
+        return item
+      })
+    }
     if ('galleries' in obj) {
       next.galleries = sanitizeStudioGalleries(obj.galleries)
     }

@@ -762,7 +762,9 @@ function createPaymentBillsMockMedusa() {
         }
       }
 
-      const visibleSources: Array<'medusa_invoice' | 'woo_legacy' | 'self_serve_deposit'> =
+      const visibleSources: Array<
+        'medusa_invoice' | 'woo_legacy' | 'self_serve_deposit' | 'standard_checkout'
+      > =
         state.actorRole === 'invoices_only'
           ? ['medusa_invoice']
           : state.actorRole === 'orders_only'
@@ -838,6 +840,7 @@ function createPaymentBillsMockMedusa() {
             medusa_invoice: medusaToday,
             woo_legacy: wooToday,
             self_serve_deposit: { count: 0, gross_cents: 0 },
+            standard_checkout: { count: 0, gross_cents: 0 },
           },
           filtered_count: filtered.length,
           filtered_paid_count: paidItems.length,

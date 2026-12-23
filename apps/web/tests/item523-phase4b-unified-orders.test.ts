@@ -26,7 +26,10 @@ import { StoreApiError } from '../src/lib/store-api.ts'
 import {
   aggregateUnifiedOrderCurrencies,
   formatBigIntMinorMoney,
+  getSafeStoreProductPublicUrl,
   projectUnifiedOrderDisplay,
+  resolveUnifiedOrderCoverUrl,
+  sanitizeUnifiedOrderForPreview,
   summarizeUnifiedOrderPayments,
 } from '../src/lib/store-unified-orders-ui.ts'
 import {
@@ -476,6 +479,160 @@ test('Phase 4B UI components enforce zero backdrop-blur, zero technical jargon, 
       src.includes('isOrderMasterDisabledError'),
       true,
       `${rel} must gate legacy fallback strictly on isOrderMasterDisabledError`
+    )
+  }
+})
+
+test('Item 523 Phase 5B: product_public_url anti-404 guard, multi-item line_items, and manual-refund net paid display', () => {
+  // 1) Generic / unpublished custom product MUST NEVER produce a product link even if product_handle is present
+  assert.equal(
+    getSafeStoreProductPublicUrl({
+      product_public_url: null,
+      is_generic_custom_product: true,
+    }),
+    null
+  )
+  assert.equal(
+    getSafeStoreProductPublicUrl({
+      product_public_url: '/product/d4u-custom-jewelry-generic',
+      is_generic_custom_product: true,
+    }),
+    null
+  )
+  // Reject non-/product/ or external URLs
+  assert.equal(
+    getSafeStoreProductPublicUrl({
+      product_public_url: 'https://evil.example/product/x',
+      is_generic_custom_product: false,
+    }),
+    null
+  )
+  // Accept valid published product_public_url verbatim
+  assert.equal(
+    getSafeStoreProductPublicUrl({
+      product_public_url: '/product/cuban-link-18k',
+      is_generic_custom_product: false,
+    }),
+    '/product/cuban-link-18k'
+  )
+
+  // 2) Bespoke generic custom order after manual refund ($1200 total, $420 paid - $120 manual refund = $300 net)
+  const genericRefundedBespoke = makeBespokeDetail({
+    product_id: 'prod_generic_custom',
+    product_title: 'Custom Jewelry',
+    product_handle: 'd4u-custom-jewelry-generic',
+    product_public_url: null,
+    is_generic_custom_product: true,
+    total_paid_cents: '30000',
+    balance_cents: '93000',
+    paid_ratio_bps: 2500,
+    payment_status: 'partially_paid',
+    payments: [
+      { kind: 'paid', amount_cents: '42000', occurred_at: '2026-12-20T10:05:00.000Z' },
+      { kind: 'refunded', amount_cents: '12000', occurred_at: '2026-12-24T01:00:00.000Z' },
+    ],
+  })
+  const bespokeView = projectUnifiedOrderDisplay(genericRefundedBespoke, { readOnlyPreview: false })
+  assert.equal(bespokeView.productPublicUrl, null)
+  assert.equal(bespokeView.isGenericCustomProduct, true)
+  assert.equal(bespokeView.paymentSummary.netPaidText, '$300.00')
+  assert.equal(bespokeView.paymentSummary.balanceText, '$930.00')
+  assert.equal(bespokeView.paymentSummary.paymentStateLabel, 'Partially Paid')
+  assert.equal(bespokeView.refundedTotalText, '$120.00')
+  assert.equal(bespokeView.paidProgressHeadline, '25%')
+  assert.equal(bespokeView.payments.length, 2)
+
+  // 3) Standard multi-item order with published product_public_url and product_thumbnail fallback
+  const multiItemStd = makeStandardDetail({
+    preview_url: null,
+    product_id: 'prod_cuban',
+    product_title: 'Cuban Link Bracelet 18K',
+    product_thumbnail: 'https://img.3654u.top/cuban-thumb.jpg',
+    product_public_url: '/product/cuban-link-bracelet-18k',
+    is_generic_custom_product: false,
+    payment_status: 'paid_in_full',
+    line_items: [
+      {
+        product_id: 'prod_cuban',
+        variant_id: 'var_1',
+        product_title: 'Cuban Link Bracelet 18K',
+        product_handle: 'cuban-link-bracelet-18k',
+        product_thumbnail: 'https://img.3654u.top/cuban-thumb.jpg',
+        is_generic_custom_product: false,
+        sku: 'CLB-18K-8IN',
+        quantity: '1',
+      },
+      {
+        product_id: 'prod_pendant',
+        variant_id: 'var_2',
+        product_title: 'Emerald Cross Pendant',
+        product_handle: null,
+        product_thumbnail: 'https://img.3654u.top/pendant-thumb.jpg',
+        is_generic_custom_product: false,
+        sku: 'ECP-18K',
+        quantity: '2',
+      },
+    ],
+  })
+  assert.equal(resolveUnifiedOrderCoverUrl(multiItemStd), 'https://img.3654u.top/cuban-thumb.jpg')
+  const stdView = projectUnifiedOrderDisplay(multiItemStd, { readOnlyPreview: false })
+  assert.equal(stdView.productPublicUrl, '/product/cuban-link-bracelet-18k')
+  assert.equal(stdView.displayItems.length, 2)
+  assert.equal(stdView.displayItems[0].title, 'Cuban Link Bracelet 18K')
+  assert.equal(stdView.displayItems[1].quantity, '2')
+
+  // 4) Preview sanitization strips untrusted product_thumbnail and unsafe product_public_url
+  const sanitized = sanitizeUnifiedOrderForPreview({
+    ...multiItemStd,
+    product_thumbnail: 'https://evil.example/pixel.png',
+    product_public_url: 'https://evil.example/phish',
+    line_items: [
+      {
+        ...multiItemStd.line_items![0],
+        product_thumbnail: 'https://evil.example/pixel.png',
+      },
+    ],
+  })
+  assert.equal(sanitized.product_thumbnail, null)
+  assert.equal(sanitized.product_public_url, null)
+  assert.equal(sanitized.line_items?.[0].product_thumbnail, null)
+
+  const sanitizedBff = sanitizePreviewPayloadMedia({
+    order: {
+      preview_url: 'https://img.3654u.top/ok.jpg',
+      product_thumbnail: 'https://evil.example/bad.jpg',
+      product_public_url: '/product/d4u-custom-jewelry-generic',
+      is_generic_custom_product: true,
+      line_items: [
+        { product_thumbnail: 'https://evil.example/bad2.jpg' },
+        { product_thumbnail: 'https://img.3654u.top/ok2.jpg' },
+      ],
+    },
+  }) as {
+    order: {
+      product_thumbnail: string | null
+      product_public_url: string | null
+      line_items: Array<{ product_thumbnail: string | null }>
+    }
+  }
+  assert.equal(sanitizedBff.order.product_thumbnail, null)
+  assert.equal(sanitizedBff.order.product_public_url, null)
+  assert.equal(sanitizedBff.order.line_items[0].product_thumbnail, null)
+  assert.equal(sanitizedBff.order.line_items[1].product_thumbnail, 'https://img.3654u.top/ok2.jpg')
+
+  // 5) Static guard: NO account component may ever synthesize `/product/${...product_handle}`
+  for (const rel of [
+    'components/account/UnifiedOrderDetailView.tsx',
+    'components/account/AccountProductsClient.tsx',
+    'components/account/AccountStandardOrdersClient.tsx',
+    'components/account/AccountOverviewClient.tsx',
+    'lib/store-unified-orders-ui.ts',
+  ]) {
+    const src = readFileSync(path.join(WEB_SRC, rel), 'utf8')
+    assert.equal(
+      /\/product\/.*\$\{.*product_handle|product_handle.*\/product\//i.test(src),
+      false,
+      `${rel} must NEVER construct a storefront URL from product_handle`
     )
   }
 })

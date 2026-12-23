@@ -8,10 +8,14 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Link2,
+  Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
+  X,
 } from 'lucide-react'
 import type { PaymentBillDetail } from '@d4u/contracts'
 import { adminApi } from '@/lib/api-client'
@@ -30,8 +34,16 @@ import {
   formatBillNumber,
   translateBillStatus,
 } from '@/lib/payment-bills-helpers'
+import {
+  formatUnifiedOrderError,
+  translateFulfillmentMode,
+  unifiedOrdersApi,
+  type UnifiedOrderSummary,
+} from '@/lib/unified-orders-api'
 import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -66,6 +78,13 @@ function makeEmptyExtraItem(): ManualInvoiceDraftItem {
   }
 }
 
+export interface CreatePaymentBillTargetOrder {
+  id: string
+  order_no: string
+  title?: string
+  customer_no?: string | null
+}
+
 interface PendingCreateIntent {
   fingerprint: string
   key: string
@@ -74,6 +93,7 @@ interface PendingCreateIntent {
   multiLineMode: boolean
   email: string
   note: string
+  targetOrder: CreatePaymentBillTargetOrder | null
   lastError: string
 }
 
@@ -83,6 +103,7 @@ interface ReceiptState {
   fallbackCurrency: string
   fallbackStatus: string
   fallbackEmail: string | null
+  fallbackTargetOrder: CreatePaymentBillTargetOrder | null
   detailLoading: boolean
   detailError: string | null
   authoritativeDetail: PaymentBillDetail | null
@@ -97,7 +118,10 @@ export interface CreatePaymentBillSheetProps {
   initialAmountUsd?: string
   initialEmail?: string
   initialNote?: string
+  initialTargetOrder?: CreatePaymentBillTargetOrder | null
 }
+
+const TARGET_ORDER_SEARCH_DEBOUNCE_MS = 260
 
 export function CreatePaymentBillSheet({
   open,
@@ -108,8 +132,10 @@ export function CreatePaymentBillSheet({
   initialAmountUsd,
   initialEmail,
   initialNote,
+  initialTargetOrder = null,
 }: CreatePaymentBillSheetProps) {
   const { locale, t } = useAdminI18n()
+  const { permissions } = useStaffSession()
 
   const [items, setItems] = React.useState<ManualInvoiceDraftItem[]>([
     makeDefaultItem(initialTitle, initialAmountUsd),
@@ -117,6 +143,13 @@ export function CreatePaymentBillSheet({
   const [multiLineMode, setMultiLineMode] = React.useState(false)
   const [email, setEmail] = React.useState(initialEmail ?? '')
   const [note, setNote] = React.useState(initialNote ?? '')
+  const [selectedTargetOrder, setSelectedTargetOrder] =
+    React.useState<CreatePaymentBillTargetOrder | null>(initialTargetOrder)
+  const [targetOrderQuery, setTargetOrderQuery] = React.useState('')
+  const [targetOrderResults, setTargetOrderResults] = React.useState<UnifiedOrderSummary[]>([])
+  const [searchingTargetOrders, setSearchingTargetOrders] = React.useState(false)
+  const [targetOrderSearchError, setTargetOrderSearchError] = React.useState<string | null>(null)
+  const [targetOrderPickerOpen, setTargetOrderPickerOpen] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [pendingRecovery, setPendingRecovery] = React.useState<PendingCreateIntent | null>(null)
@@ -132,17 +165,39 @@ export function CreatePaymentBillSheet({
   const idempRef = React.useRef<{ fingerprint: string; key: string } | null>(null)
   const pendingIntentRef = React.useRef<PendingCreateIntent | null>(null)
   const detailAbortRef = React.useRef<AbortController | null>(null)
+  const targetOrderAbortRef = React.useRef<AbortController | null>(null)
+
+  const initialTargetOrderId = initialTargetOrder?.id ?? null
+  const initialTargetOrderNo = initialTargetOrder?.order_no ?? null
+  const initialTargetOrderTitle = initialTargetOrder?.title
+  const initialTargetOrderCustomerNo = initialTargetOrder?.customer_no ?? null
 
   const resetToFreshForm = React.useCallback(
     (clearPendingIntent: boolean) => {
       detailAbortRef.current?.abort()
       detailAbortRef.current = null
+      targetOrderAbortRef.current?.abort()
+      targetOrderAbortRef.current = null
       formGenRef.current += 1
       activeIntentKeyRef.current = null
       setItems([makeDefaultItem(initialTitle, initialAmountUsd)])
       setMultiLineMode(false)
       setEmail(initialEmail ?? '')
       setNote(initialNote ?? '')
+      setSelectedTargetOrder(
+        initialTargetOrderId && initialTargetOrderNo
+          ? {
+              id: initialTargetOrderId,
+              order_no: initialTargetOrderNo,
+              title: initialTargetOrderTitle,
+              customer_no: initialTargetOrderCustomerNo,
+            }
+          : null
+      )
+      setTargetOrderQuery('')
+      setTargetOrderResults([])
+      setTargetOrderSearchError(null)
+      setTargetOrderPickerOpen(false)
       setError(null)
       setReceipt(null)
       setCopied(false)
@@ -152,7 +207,16 @@ export function CreatePaymentBillSheet({
         pendingIntentRef.current = null
       }
     },
-    [initialTitle, initialAmountUsd, initialEmail, initialNote]
+    [
+      initialTitle,
+      initialAmountUsd,
+      initialEmail,
+      initialNote,
+      initialTargetOrderId,
+      initialTargetOrderNo,
+      initialTargetOrderTitle,
+      initialTargetOrderCustomerNo,
+    ]
   )
 
   // Handle open/close transitions without losing unconfirmed pending intents or leaking late receipts
@@ -165,6 +229,8 @@ export function CreatePaymentBillSheet({
       // Closing the sheet: abort any receipt detail fetch & detach active form intent so late completions cannot hijack a different draft
       detailAbortRef.current?.abort()
       detailAbortRef.current = null
+      targetOrderAbortRef.current?.abort()
+      targetOrderAbortRef.current = null
       formGenRef.current += 1
       activeIntentKeyRef.current = null
       setReceipt(null)
@@ -175,6 +241,11 @@ export function CreatePaymentBillSheet({
         setMultiLineMode(false)
         setEmail('')
         setNote('')
+        setSelectedTargetOrder(null)
+        setTargetOrderQuery('')
+        setTargetOrderResults([])
+        setTargetOrderSearchError(null)
+        setTargetOrderPickerOpen(false)
         setError(null)
         setPendingRecovery(null)
       }
@@ -191,6 +262,8 @@ export function CreatePaymentBillSheet({
         setMultiLineMode(pending.multiLineMode)
         setEmail(pending.email)
         setNote(pending.note)
+        setSelectedTargetOrder(pending.targetOrder)
+        setTargetOrderPickerOpen(false)
         setError(pending.lastError || null)
         setPendingRecovery(pending)
         setReceipt(null)
@@ -206,9 +279,65 @@ export function CreatePaymentBillSheet({
     return () => {
       mountedRef.current = false
       detailAbortRef.current?.abort()
+      targetOrderAbortRef.current?.abort()
       formGenRef.current += 1
     }
   }, [])
+
+  React.useEffect(() => {
+    if (
+      !open ||
+      !targetOrderPickerOpen ||
+      !permissions.canAccessUnifiedOrders ||
+      Boolean(receipt)
+    ) {
+      targetOrderAbortRef.current?.abort()
+      return
+    }
+    const trimmed = targetOrderQuery.trim()
+    const controller = new AbortController()
+    targetOrderAbortRef.current?.abort()
+    targetOrderAbortRef.current = controller
+
+    const timer = window.setTimeout(async () => {
+      setSearchingTargetOrders(true)
+      setTargetOrderSearchError(null)
+      try {
+        const res = await unifiedOrdersApi.list(
+          {
+            q: trimmed || undefined,
+            limit: 8,
+            offset: 0,
+          },
+          controller.signal
+        )
+        if (!controller.signal.aborted) {
+          setTargetOrderResults(
+            (res.orders || []).filter(o => o.status !== 'cancelled' && !o.is_test)
+          )
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setTargetOrderResults([])
+          setTargetOrderSearchError(formatUnifiedOrderError(err, locale))
+        }
+      } finally {
+        if (!controller.signal.aborted) setSearchingTargetOrders(false)
+      }
+    }, trimmed ? TARGET_ORDER_SEARCH_DEBOUNCE_MS : 0)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [
+    open,
+    targetOrderPickerOpen,
+    permissions.canAccessUnifiedOrders,
+    receipt,
+    targetOrderQuery,
+    locale,
+  ])
 
   const loadAuthoritativeReceiptDetail = React.useCallback(
     async (displayId: string, expectedGen: number) => {
@@ -323,7 +452,10 @@ export function CreatePaymentBillSheet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (submitting) return
-    const check = validateManualInvoiceDraft({ items, email, note }, locale)
+    const check = validateManualInvoiceDraft(
+      { items, email, note, target_order_id: selectedTargetOrder?.id ?? null },
+      locale
+    )
     if (!check.ok) {
       setError(check.error)
       return
@@ -338,6 +470,7 @@ export function CreatePaymentBillSheet({
       idempRef.current = { fingerprint, key: idempotencyKey }
     }
 
+    const targetOrderSnapshot = selectedTargetOrder ? { ...selectedTargetOrder } : null
     const draftSnapshot: Omit<PendingCreateIntent, 'status' | 'lastError'> = {
       fingerprint,
       key: idempotencyKey,
@@ -345,6 +478,7 @@ export function CreatePaymentBillSheet({
       multiLineMode,
       email,
       note,
+      targetOrder: targetOrderSnapshot,
     }
 
     // Bind current form to this exact submission intent BEFORE awaiting network
@@ -395,6 +529,7 @@ export function CreatePaymentBillSheet({
         fallbackCurrency: invoice.currency_code || 'usd',
         fallbackStatus: invoice.status || 'unpaid',
         fallbackEmail: invoice.invoice_email || null,
+        fallbackTargetOrder: targetOrderSnapshot,
         detailLoading: true,
         detailError: null,
         authoritativeDetail: null,
@@ -509,6 +644,19 @@ export function CreatePaymentBillSheet({
                       `收件邮箱：${receiptEmail}（实际投递状态请查看账单详情中的邮件通知记录）`,
                       `Recipient email: ${receiptEmail} (check Email Notifications in bill details for delivery status)`
                     )}
+                  </div>
+                )}
+
+                {receipt.fallbackTargetOrder && (
+                  <div
+                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                    data-testid="created-bill-target-order-info"
+                  >
+                    <Link2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t('指定入账订单：', 'Target product order: ')}</span>
+                    <span className="font-mono font-semibold text-foreground">
+                      {receipt.fallbackTargetOrder.order_no}
+                    </span>
                   </div>
                 )}
 
@@ -822,6 +970,184 @@ export function CreatePaymentBillSheet({
                 )}
 
                 <Separator />
+
+                {/* Optional Target Product Order Selector */}
+                {permissions.canAccessUnifiedOrders || selectedTargetOrder ? (
+                  <div className="space-y-2" data-testid="create-bill-target-order-section">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="create-bill-target-order-search">
+                        {t('关联产品订单', 'Link Product Order')}{' '}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({t('可选', 'optional')})
+                        </span>
+                      </Label>
+                      {selectedTargetOrder ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                          disabled={submitting}
+                          onClick={() => {
+                            setSelectedTargetOrder(null)
+                            setTargetOrderPickerOpen(false)
+                            setError(null)
+                          }}
+                          data-testid="create-bill-clear-target-order"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>{t('一键清空', 'Clear')}</span>
+                        </Button>
+                      ) : permissions.canAccessUnifiedOrders && !targetOrderPickerOpen ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          disabled={submitting}
+                          onClick={() => setTargetOrderPickerOpen(true)}
+                          data-testid="create-bill-open-target-order-picker"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          <span>{t('选择产品订单', 'Select Order')}</span>
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    {selectedTargetOrder ? (
+                      <div
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2.5 dark:border-border dark:bg-muted/40"
+                        data-testid="create-bill-selected-target-order"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-[#0B0B0B] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white dark:bg-primary dark:text-primary-foreground">
+                              {selectedTargetOrder.order_no}
+                            </span>
+                            {selectedTargetOrder.customer_no && (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                {selectedTargetOrder.customer_no}
+                              </span>
+                            )}
+                          </div>
+                          {selectedTargetOrder.title && (
+                            <div className="truncate text-xs text-foreground">
+                              {selectedTargetOrder.title}
+                            </div>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs bg-background shrink-0"
+                          disabled={submitting}
+                          onClick={() => {
+                            setSelectedTargetOrder(null)
+                            setTargetOrderPickerOpen(true)
+                          }}
+                          data-testid="create-bill-change-target-order"
+                        >
+                          {t('更换', 'Change')}
+                        </Button>
+                      </div>
+                    ) : targetOrderPickerOpen && permissions.canAccessUnifiedOrders ? (
+                      <div className="space-y-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3]/60 p-2.5 dark:border-border dark:bg-muted/30">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                          <Input
+                            id="create-bill-target-order-search"
+                            value={targetOrderQuery}
+                            onChange={e => setTargetOrderQuery(e.target.value)}
+                            placeholder={t(
+                              '按 CD 单号 / 客户号 / 标题搜索',
+                              'Search by CD order #, customer #, or title'
+                            )}
+                            className="h-8 bg-background pl-8 pr-8 text-xs"
+                            disabled={submitting}
+                            data-testid="create-bill-target-order-search"
+                          />
+                          {targetOrderQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setTargetOrderQuery('')}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                              aria-label={t('清空', 'Clear')}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {targetOrderSearchError ? (
+                          <div className="text-xs text-red-600">{targetOrderSearchError}</div>
+                        ) : (
+                          <div className="max-h-36 overflow-y-auto rounded-md border border-[#E5E2DC] bg-background divide-y divide-border dark:border-border">
+                            {searchingTargetOrders ? (
+                              <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                <span>{t('检索订单中...', 'Searching orders...')}</span>
+                              </div>
+                            ) : targetOrderResults.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-muted-foreground">
+                                {t('未找到可选产品订单', 'No eligible orders found')}
+                              </div>
+                            ) : (
+                              targetOrderResults.map(order => (
+                                <button
+                                  key={order.id}
+                                  type="button"
+                                  disabled={submitting}
+                                  onClick={() => {
+                                    setSelectedTargetOrder({
+                                      id: order.id,
+                                      order_no: order.order_no,
+                                      title: order.title,
+                                      customer_no: order.customer_no,
+                                    })
+                                    setTargetOrderPickerOpen(false)
+                                    setError(null)
+                                  }}
+                                  data-testid={`create-bill-pick-order-${order.order_no}`}
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-[#F7F6F3] dark:hover:bg-muted/50 cursor-pointer"
+                                >
+                                  <div className="min-w-0 flex items-center gap-1.5">
+                                    <span className="font-mono font-semibold text-foreground shrink-0">
+                                      {order.order_no}
+                                    </span>
+                                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 shrink-0">
+                                      {translateFulfillmentMode(order.fulfillment_mode, locale)}
+                                    </Badge>
+                                    <span className="truncate text-muted-foreground">
+                                      {order.title}
+                                    </span>
+                                  </div>
+                                  {order.customer_no && (
+                                    <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                                      {order.customer_no}
+                                    </span>
+                                  )}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    <p className="text-[11px] text-muted-foreground">
+                      {selectedTargetOrder
+                        ? t(
+                            '付款成功后将自动入账到该产品订单；也可点击「一键清空」改为不指定订单，收款后事后分配。',
+                            'Payment will be automatically allocated to this order once paid, or clear to allocate later.'
+                          )
+                        : t(
+                            '不指定订单时，客户付款后可在账单详情中事后分配至 1 笔或多笔产品订单。',
+                            'Leave unassigned to allocate this payment to one or more orders after payment.'
+                          )}
+                    </p>
+                  </div>
+                ) : null}
 
                 <div className="space-y-1.5">
                   <Label htmlFor="bill-email">
