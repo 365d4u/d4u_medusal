@@ -7,6 +7,7 @@ import { database } from '../src/modules/payment-shared/security'
 import { accountDatabase } from '../src/modules/customer-account/database'
 import { mergeCustomerProfiles } from '../src/modules/customer-account/customer-master'
 import { Migration20261223052301 } from '../src/modules/customer-account/migrations/Migration20261223052301'
+import { Migration20261223052302 } from '../src/modules/customer-account/migrations/Migration20261223052302'
 import { allocateNextOrderNo, calculateProductPaidRatioBps as ratio, createUnifiedOrder,
   getUnifiedOrderDetail, listUnifiedOrders, updateUnifiedOrderMilestones, updateUnifiedOrderPricing } from '../src/modules/customer-account/order-master'
 import { backfillOrderMaster } from '../src/scripts/backfill-order-master'
@@ -27,13 +28,15 @@ test('integer progress uses product only, including half points and overpayment'
 })
 
 test('additive DDL only, exact IAM resource grants and redacted search',async()=>{
-  const migration = new Migration20261223052301(null!,null!)
-  await migration.up()
-  for (const sql of migration.getQueries())
-    assert.match(String(sql),/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (?:public\.d4u_order|idx_d4u_order)/)
-  const down = new Migration20261223052301(null!,null!)
-  await down.down()
-  assert.deepEqual(down.getQueries(),[])
+  for (const Migration of [Migration20261223052301,Migration20261223052302]) {
+    const migration = new Migration(null!,null!)
+    await migration.up()
+    for (const sql of migration.getQueries())
+      assert.match(String(sql),/^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (?:public\.d4u_order|idx_d4u_order)/)
+    const down = new Migration(null!,null!)
+    await down.down()
+    assert.deepEqual(down.getQueries(),[])
+  }
   const grant = {enabled:true,super_admin:false,pages:['custom-orders'],create_invoices:false,manage_payment_limit:false}
   assert.ok(allowsStaffRequest(grant,'PATCH',base+'/id/pricing'))
   assert.ok(allowsStaffRequest({...grant,super_admin:true,pages:[]},'GET',base))
@@ -61,23 +64,48 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     (SELECT count(*)::int FROM d4u_order) AS orders,
     (SELECT count(*)::int FROM d4u_order_source) AS sources,
     (SELECT count(*)::int FROM d4u_order_stage_media) AS media,
-    (SELECT sum(last_seq)::int FROM d4u_order_daily_seq) AS seq,
+    (SELECT sum(last_seq)::text FROM d4u_order_monthly_seq) AS seq,
     (SELECT count(*)::int FROM d4u_customer_auth_mail_outbox) AS mail,
     (SELECT count(*)::int FROM d4u_custom_outbox_event) AS events,
     (SELECT count(*)::int FROM d4u_tracking_outbox_event) AS tracking`)).rows[0]
   const fs = 'FS_'+'A'.repeat(32),orderId = 'ORD_'+fs.slice(3)
-  const no = 'CD2612240002'
   const issue = (at:string)=>db.run(work=>work.transaction(tx=>allocateNextOrderNo(tx,new Date(at))))
-  await t.test('48 concurrent numbers, 5 digits, Beijing midnight, unmigrated collision',async()=>{
-    const at = '2026-12-23T15:59:59Z'
+  const sequences = async ()=>(await pg.query(`SELECT order_month,last_seq::text,updated_at,xmin::text AS revision
+    FROM public.d4u_order_monthly_seq ORDER BY order_month`)).rows
+
+  await t.test('all 12 Beijing months roll at 16:00 UTC and continue through UTC midnight',async()=>{
+    const names = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')
+    for (const [index,name] of names.entries()) {
+      const start = Date.UTC(2025,index,1)
+      const end = Date.UTC(2025,index+1,1)
+      const prefix = 'CD25'+name
+      assert.equal(await issue(new Date(start-8*3600000).toISOString()),prefix+'0001')
+      assert.equal(await issue(new Date(start-1).toISOString()),prefix+'0002')
+      assert.equal(await issue(new Date(start).toISOString()),prefix+'0003')
+      assert.equal(await issue(new Date(end-8*3600000-1).toISOString()),prefix+'0004')
+    }
+    assert.equal(await issue('2025-12-31T16:00:00Z'),'CD26JAN0001')
+  })
+
+  const at = '2026-12-23T15:59:59Z'
+  await t.test('48 concurrent allocations serialize on the same Beijing month',async()=>{
     const numbers = await Promise.all(Array.from({length:48},()=>issue(at)))
-    assert.deepEqual(numbers.sort(),Array.from({length:48},(_,i)=>'CD261223'+String(i+1).padStart(4,'0')))
-    await pg.query(`UPDATE d4u_order_daily_seq SET last_seq=9999 WHERE order_date='261223';
-      INSERT INTO d4u_flow_order_staging(id,source_key,order_no,flow_product_no,status,audit_bucket)
-        VALUES ('FS_'||repeat('B',32),'collision',' cd2612240002 ','CD2612240002','old','B1_NO_EMAIL')`)
-    assert.equal(await issue(at),'CD26122310000')
-    assert.equal(await issue('2026-12-23T16:00:00Z'),'CD2612240001')
-    assert.equal(await issue('2026-12-23T16:00:00Z'),'CD2612240003')
+    assert.deepEqual(numbers.sort(),Array.from({length:48},(_,i)=>'CD26DEC'+String(i+1).padStart(4,'0')))
+  })
+
+  await t.test('first issue reserves soft-deleted numbers, aliases and exact bigint suffixes without legacy tables',async()=>{
+    await db.run(work=>work.transaction(async tx=>{
+      await tx.query('SAVEPOINT optional_modules')
+      await tx.query(`ALTER TABLE public.d4u_custom_order RENAME TO absent_custom;
+        ALTER TABLE public.d4u_flow_order_staging RENAME TO absent_flow;
+        INSERT INTO d4u_order(id,order_no,legacy_order_no,origin,title,deleted_at)
+          VALUES ('old1',' cd26jul0005 ','CD26JUL0079','legacy_flow','old',now()),
+            ('old2','CD26JUL9000-extra','CD26JUL9','legacy_flow','old',NULL),
+            ('old3','cd26oct9007199254740992',NULL,'legacy_flow','old',now())`)
+      assert.equal(await allocateNextOrderNo(tx,new Date('2026-07-01T00:00:00Z')),'CD26JUL0080')
+      assert.equal(await allocateNextOrderNo(tx,new Date('2026-10-01T00:00:00Z')),'CD26OCT9007199254740993')
+      await tx.query('ROLLBACK TO SAVEPOINT optional_modules')
+    }))
   })
 
   const input = {customer_no:'CUS1',title:'Private ring',fulfillment_mode:'standard' as const,
@@ -86,10 +114,18 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS1'),('CUS2'),('CUS3');
     INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id)
       VALUES ('CID_'||repeat('C',32),'CUS1','buyer@example.test','native')`)
+  // A late Flow snapshot raises an already initialized counter before CLI backfill.
+  await pg.query(`INSERT INTO d4u_flow_order_staging(id,source_key,order_no,flow_product_no,status,audit_bucket)
+    VALUES ('FS_'||repeat('B',32),'collision',' cd26dec0079 ','CD26DEC0005','old','B1_NO_EMAIL')`)
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(at)})
   const first = await db.run(work=>createUnifiedOrder(work,input))
+  t.mock.timers.reset()
   await t.test('CD creation and atomic lineage, active root following an actual merge',async()=>{
     assert.match(first.id,/^ORD_[A-F0-9]{32}$/)
-    assert.match(first.order_no,/^CD[0-9]{10,}$/)
+    assert.equal(first.order_no,'CD26DEC0080')
+    await pg.query("UPDATE d4u_order_monthly_seq SET last_seq=9999 WHERE order_month='26DEC'")
+    assert.equal(await issue('2026-12-31T15:59:59.999Z'),'CD26DEC10000')
+    assert.equal(await issue('2026-12-31T16:00:00Z'),'CD27JAN0001')
     assert.equal(first.grand_total_cents,'10500')
     assert.equal(first.paid_ratio_bps,0)
     assert.equal(await scalar("SELECT count(*)::int AS n FROM d4u_order_source WHERE source_system='website' AND source_key=order_id"),1)
@@ -107,6 +143,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
       ('FS_'||repeat('E',32),'test','TEST_WEB_TEST','TEST_WEB_TEST',NULL,'[Test] sample','old','C1_MULTI_CUS',NULL,NULL,'{}');
     INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,audit_bucket)
       SELECT 'FS_'||upper(md5(n::text)),'row'||n,'CO'||n,'CO'||n,'old','NO_CUSTOMER_NO' FROM generate_series(1,39971) n;
+    UPDATE d4u_flow_order_staging SET flow_product_no=' cd28jul0000079 ',order_no='CD28JUL5' WHERE source_key='row1';
+    UPDATE d4u_flow_order_staging SET order_no='CD28AUG42',flow_product_no='CD28BAD9999' WHERE source_key='row2';
     INSERT INTO d4u_custom_order(id,order_no,customer_id,customer_email,title,product_id,variant_id,sku,product_classification,
       product_total_cents,shipping_fee_cents,paid_total_cents,refunded_total_cents,threshold_policy_code,
       threshold_policy_snapshot_json,spec_json,staff_id,stage_started,current_stage)
@@ -120,19 +158,36 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
         CASE WHEN n<3 THEN 'PIECE1' ELSE 'CT-OLD' END,'report'||n,'cad','image',
         'https://img.3654u.top/ring.jpg',n,n<>2,now() FROM generate_series(1,3) n`)
 
+  await t.test('custom numbers are reserved before import, even after soft deletion',async()=>{
+    await db.run(work=>work.transaction(async tx=>{
+      await tx.query('SAVEPOINT historical_custom')
+      await tx.query("UPDATE d4u_custom_order SET order_no=' cd26sep10123 ',deleted_at=now() WHERE id='co_old'")
+      assert.equal(await allocateNextOrderNo(tx,new Date('2026-09-01T00:00:00Z')),'CD26SEP10124')
+      await tx.query('ROLLBACK TO SAVEPOINT historical_custom')
+    }))
+  })
+
   const cli = async (...args:string[])=>{
     const result = await promisify(execFile)(process.execPath,['-r','ts-node/register','src/scripts/backfill-order-master.ts',...args])
     assert.doesNotMatch(result.stdout+result.stderr,/example|buyer|secret|Private|CUS|CT-old|media_url|CO-old|ORD_|FS_|report1/)
     return JSON.parse(result.stdout)
   }
   await t.test('39,975 pieces, duplicate numbers, custom net receipts, dry run and byte-stable replay',async()=>{
+    await pg.query("INSERT INTO d4u_order_monthly_seq(order_month,last_seq) VALUES ('28AUG',3)")
     const before = await state()
+    const initialSeq = await sequences()
     assert.equal((await cli()).mode,'dry-run')
     assert.equal((await backfillOrderMaster(['--dry-run'])).flow.unmapped,39975)
     assert.deepEqual(await state(),before)
+    assert.deepEqual(await sequences(),initialSeq)
     const applied = await cli('--apply')
     assert.deepEqual([applied.flow.inserted,applied.custom.inserted,applied.media.inserted],[39975,1,3])
-    assert.deepEqual(await state(),{orders:39977,sources:39977,media:3,seq:before.seq,mail:0,events:0,tracking:0})
+    const calibrated = await sequences()
+    assert.deepEqual(calibrated.filter(r=>r.order_month.startsWith('28')).map(r=>[r.order_month,r.last_seq]),
+      [['28AUG','42'],['28JUL','79']])
+    assert.deepEqual(calibrated.filter(r=>!r.order_month.startsWith('28')),
+      initialSeq.filter(r=>r.order_month!=='28AUG'))
+    assert.deepEqual(await state(),{orders:39977,sources:39977,media:3,seq:String(BigInt(before.seq)+79n+42n-3n),mail:0,events:0,tracking:0})
     const changed = async ()=>scalar(`SELECT sum(n) AS n FROM (
       SELECT sum(xmin::text::bigint) n FROM d4u_order UNION ALL SELECT sum(xmin::text::bigint) FROM d4u_order_source
       UNION ALL SELECT sum(xmin::text::bigint) FROM d4u_order_stage_media) snapshots`)
@@ -140,9 +195,10 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     const replay = await cli('--apply')
     for (const key of ['flow','custom','media']) assert.deepEqual([replay[key].inserted,replay[key].updated],[0,0])
     assert.equal(await changed(),version)
+    assert.deepEqual(await sequences(),calibrated)
     assert.equal(await scalar("SELECT count(*)::int n FROM d4u_order WHERE is_test AND customer_no IS NULL"),1)
     assert.equal(await scalar("SELECT count(*)::int n FROM d4u_order WHERE origin='legacy_flow' AND order_no<>legacy_order_no"),0)
-    assert.equal(await scalar("SELECT order_no n FROM d4u_order WHERE upper(btrim(order_no))='"+no+"'"),' cd2612240002 ')
+    assert.equal(await scalar("SELECT order_no n FROM d4u_order WHERE upper(btrim(order_no))='CD26DEC0079'"),' cd26dec0079 ')
     const detail = await getUnifiedOrderDetail(pg,orderId)
     assert.deepEqual(detail.stage_media.map(m=>m.sort_order),[1])
     assert.equal(await scalar("SELECT order_no n FROM d4u_order_stage_media WHERE source_report_id='report1'"),'CT-old')
@@ -327,11 +383,16 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
   })
   await t.test('repeated up and empty down retain numbers, maps, orders and media',async()=>{
     const before = await state()
-    for (const method of ['up','down'] as const) {
-      const migration = new Migration20261223052301(null!,null!)
-      await migration[method]()
-      for (const sql of migration.getQueries()) await pg.query(String(sql))
+    const counters = await sequences()
+    for (const Migration of [Migration20261223052301,Migration20261223052302]) {
+      for (const method of ['up','up','down'] as const) {
+        const migration = new Migration(null!,null!)
+        await migration[method]()
+        for (const sql of migration.getQueries()) await pg.query(String(sql))
+      }
     }
+    assert.deepEqual(await sequences(),counters)
+    assert.equal(await scalar("SELECT to_regclass('public.d4u_order_daily_seq') IS NOT NULL AS n"),true)
     assert.deepEqual(await state(),before)
     assert.deepEqual([before.mail,before.events,before.tracking],[0,0,0])
   })

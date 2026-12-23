@@ -4,6 +4,7 @@ import { Client } from 'pg'
 import type { Connection } from '../modules/customization/store'
 import { resolveRootCustomer } from '../modules/customer-account/customer-root'
 import { backfillNativeOrders } from '../modules/customer-account/native-order-backfill'
+import { syncOrderMonthlySequences } from '../modules/customer-account/order-master'
 import { mirrorOrderMedia } from '../modules/customer-account/order-stage-media'
 import { studioStages } from '../shared/contracts/studio-order'
 
@@ -141,7 +142,8 @@ export async function backfillOrderMaster(args:string[]) {
     const result = {mode:apply?'apply':'dry-run',flow:await migrate(db,'flow',apply),
       custom:await migrate(db,'custom',apply),native:await backfillNativeOrders(db,apply),
       media:await migrate(db,'media',apply)}
-    if (!apply) await db.query('COMMIT')
+    if (apply) await syncOrderMonthlySequences(db)
+    else await db.query('COMMIT')
     return result
   } finally { await db.end() }
 }

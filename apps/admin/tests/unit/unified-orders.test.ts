@@ -62,7 +62,7 @@ function makeGrant(overrides: Partial<StaffGrant> = {}): StaffGrant {
 function makeUnifiedOrder(overrides: Partial<UnifiedOrder> = {}): UnifiedOrder {
   return {
     id: VALID_ORD_ID,
-    order_no: 'CD2612230001',
+    order_no: 'CD26DEC0001',
     legacy_order_no: null,
     customer_no: 'CUS10001',
     medusa_order_id: null,
@@ -690,7 +690,7 @@ test('bespoke Policy B reference thresholds compute exact BigInt stage targets, 
 
   // 3) $950 product + $30 shipping = $980, $980 paid -> "已结清（100% 含运费）" (NOT "103%")
   const o950Settled = makeUnifiedOrder({
-    order_no: 'CD2612230003',
+    order_no: 'CD26DEC0003',
     product_total_cents: '95000',
     shipping_fee_cents: '3000',
     grand_total_cents: '98000',

@@ -47,6 +47,7 @@ export interface AdminUnifiedOrderQuery {
 }
 export interface UnifiedOrderSummary {
   id: string
+  /** New CD numbers use the Beijing calendar month (e.g. CD26DEC0001). Imports retain their display numbers. */
   order_no: string
   legacy_order_no: string | null
   customer_no: string | null
