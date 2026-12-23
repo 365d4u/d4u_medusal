@@ -19,7 +19,6 @@ import { Card } from '@/components/ui/Card'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { trackViewCart } from '@/lib/tracking'
 import { useCart } from './CartProvider'
-import { FreeShippingProgress } from './FreeShippingProgress'
 
 export function CartPageClient() {
   const {
@@ -159,14 +158,8 @@ export function CartPageClient() {
         ) : null}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Left Column: Free Shipping Progress + Line Items */}
+          {/* Left Column: Line Items */}
           <div className="lg:col-span-8 space-y-5">
-            <FreeShippingProgress
-              preDiscountSubtotal={cart.pre_discount_subtotal}
-              freeIntlRemaining={cart.free_intl_shipping_remaining}
-              currencyCode={cart.currency_code}
-            />
-
             <Card padding="none" className="overflow-hidden">
               <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee]">
                 {cart.items.map((item) => {

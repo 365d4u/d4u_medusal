@@ -228,7 +228,7 @@ describe('cart minimal cleanup (CartDrawer & /cart)', () => {
     assert.doesNotMatch(html, /WP-193970/)
   })
 
-  it('CartPageClient hides internal SKU and redundant payment/warranty copy while keeping item details', () => {
+  it('CartPageClient hides FreeShippingProgress, internal SKU, and redundant payment/warranty copy while keeping item details', () => {
     const { CartPageClient } = transpileComponent<{ CartPageClient: React.FC }>(
       'src/components/cart/CartPageClient.tsx',
       makeCommonMocks()
@@ -240,6 +240,9 @@ describe('cart minimal cleanup (CartDrawer & /cart)', () => {
     assert.match(html, /14K White Gold \/ 20 in/)
     assert.match(html, /Proceed to Checkout/)
 
+    assert.doesNotMatch(html, /free-shipping-progress/)
+    assert.doesNotMatch(html, /Free International Standard Shipping Unlocked/i)
+    assert.doesNotMatch(html, /US orders always enjoy/i)
     assert.doesNotMatch(html, /SKU:/i)
     assert.doesNotMatch(html, /WP-193970/)
     assert.doesNotMatch(html, /Encrypted PayPal/i)
@@ -259,6 +262,8 @@ describe('cart minimal cleanup (CartDrawer & /cart)', () => {
     assert.equal(drawerSrc.includes('backdrop-blur'), false)
     assert.equal(drawerSrc.includes('backdrop-filter'), false)
 
+    assert.doesNotMatch(cartPageSrc, /FreeShippingProgress/)
+    assert.doesNotMatch(cartPageSrc, /Free International Standard Shipping Unlocked/i)
     assert.doesNotMatch(cartPageSrc, /SKU:/i)
     assert.doesNotMatch(cartPageSrc, /variant_sku/)
     assert.doesNotMatch(cartPageSrc, /Encrypted PayPal/)
