@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -16,6 +17,7 @@ import {
   Loader2,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Truck,
@@ -36,13 +38,18 @@ import {
   isFullPaymentRequiredError,
   isStandardOrder,
   isUnifiedOrderVersionConflict,
+  parseCentsBigInt,
   shouldShowPaymentProgressBar,
   shouldShowStageMediaSection,
+  summarizeOrderPaymentLinks,
   translateFulfillmentMode,
   translateGalleryKind,
+  translatePaymentLinkEntryKind,
+  translatePaymentLinkGateway,
   translateStudioStage,
   translateUnifiedOrderStatus,
   unifiedOrdersApi,
+  type OrderPaymentLink,
   type StudioStage,
   type UnifiedOrder,
   type UnifiedOrderStageMedia,
@@ -72,8 +79,20 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { CreatePaymentBillSheet } from '@/components/payment-bills/create-payment-bill-sheet'
 
-type UnifiedOrderDetail = UnifiedOrder & { stage_media: UnifiedOrderStageMedia[] }
+type UnifiedOrderDetail = UnifiedOrder & {
+  stage_media: UnifiedOrderStageMedia[]
+  payment_links?: OrderPaymentLink[]
+}
 
 interface UnifiedOrderDetailSheetProps {
   orderId: string | null
@@ -110,6 +129,7 @@ export function UnifiedOrderDetailSheet({
 }: UnifiedOrderDetailSheetProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
+  const router = useRouter()
 
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -139,6 +159,7 @@ export function UnifiedOrderDetailSheet({
 
   // Stage Media Lightbox State
   const [lightboxMedia, setLightboxMedia] = React.useState<UnifiedOrderStageMedia | null>(null)
+  const [createBillOpen, setCreateBillOpen] = React.useState(false)
 
   const abortRef = React.useRef<AbortController | null>(null)
   const seqRef = React.useRef(0)
@@ -227,6 +248,7 @@ export function UnifiedOrderDetailSheet({
       const merged: UnifiedOrderDetail = {
         ...res.order,
         stage_media: detail.stage_media,
+        payment_links: detail.payment_links,
       }
       setDetail(merged)
       syncFormsFromOrder(merged)
@@ -260,6 +282,7 @@ export function UnifiedOrderDetailSheet({
       const merged: UnifiedOrderDetail = {
         ...res.order,
         stage_media: detail.stage_media,
+        payment_links: detail.payment_links,
       }
       setDetail(merged)
       syncFormsFromOrder(merged)
@@ -383,6 +406,14 @@ export function UnifiedOrderDetailSheet({
   )
   const currentStageIndex =
     detail?.current_stage ? visibleMilestones.indexOf(detail.current_stage) : -1
+  const paymentLinks = React.useMemo(
+    () => detail?.payment_links ?? [],
+    [detail?.payment_links]
+  )
+  const paymentLinksSummary = React.useMemo(
+    () => summarizeOrderPaymentLinks(paymentLinks),
+    [paymentLinks]
+  )
   const hasLogistics = Boolean(
     detail?.shipping_carrier || detail?.tracking_number || detail?.tracking_url
   )
@@ -957,6 +988,144 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
+                  {/* 2.5 收款与退款明细（只读）+ 发起收款（绝不提供任何后台退款执行按钮） */}
+                  <section
+                    className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-3 dark:border-border"
+                    data-testid="detail-payment-links-section"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {t('收款与退款', 'Payments & Refunds')}
+                        </h3>
+                        <Badge variant="muted" className="tabular-nums">
+                          {paymentLinks.length}
+                        </Badge>
+                      </div>
+                      {permissions.canCreateManualInvoices && !isCancelled ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setCreateBillOpen(true)}
+                          data-testid="order-initiate-payment-btn"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          {t('发起收款', 'Request Payment')}
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    {paymentLinks.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-5 text-center text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
+                        {t('暂无收款记录', 'No payment records')}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs tabular-nums dark:border-border dark:bg-muted/40">
+                          <div>
+                            <span className="text-[11px] text-muted-foreground">{t('本单分摊', 'Allocated')}</span>
+                            <div className="font-semibold text-foreground">
+                              {formatBigIntUsd(paymentLinksSummary.grossCents, {
+                                currencyCode: detail.currency_code,
+                                minorDigits: detail.minor_digits,
+                              })}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="text-[11px] text-muted-foreground">{t('已退', 'Refunded')}</span>
+                            <div
+                              className={
+                                paymentLinksSummary.refundedCents > 0n
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : 'font-semibold text-foreground'
+                              }
+                            >
+                              {formatBigIntUsd(paymentLinksSummary.refundedCents, {
+                                currencyCode: detail.currency_code,
+                                minorDigits: detail.minor_digits,
+                              })}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="text-[11px] text-muted-foreground">{t('净额', 'Net')}</span>
+                            <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                              {formatBigIntUsd(paymentLinksSummary.netCents, {
+                                currencyCode: detail.currency_code,
+                                minorDigits: detail.minor_digits,
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="overflow-hidden rounded-lg border border-[#E5E2DC] dark:border-border">
+                          <Table>
+                            <TableHeader>
+                              <TableRow className="bg-[#F7F6F3]/80 dark:bg-muted/30">
+                                <TableHead className="px-3 h-9">{t('日期', 'Date')}</TableHead>
+                                <TableHead className="px-3 h-9">{t('渠道', 'Channel')}</TableHead>
+                                <TableHead className="px-3 h-9">{t('类型', 'Type')}</TableHead>
+                                <TableHead className="px-3 h-9 text-right">{t('本单金额', 'Amount')}</TableHead>
+                                <TableHead className="px-3 h-9 text-right">{t('关联账单', 'Bill')}</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {paymentLinks.map(link => {
+                                const delta = parseCentsBigInt(link.delta_cents) ?? 0n
+                                const isNeg = delta < 0n
+                                const absFormatted = formatBigIntUsd(isNeg ? -delta : delta, {
+                                  currencyCode: link.currency_code,
+                                  minorDigits: 2,
+                                })
+                                return (
+                                  <TableRow key={link.id} data-testid={`order-payment-link-${link.id}`}>
+                                    <TableCell className="px-3 py-2 text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                                      {formatDateTime(link.occurred_at, locale)}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-2 text-xs text-foreground whitespace-nowrap">
+                                      {translatePaymentLinkGateway(link.gateway_family, locale)}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-2 whitespace-nowrap">
+                                      <Badge
+                                        variant={link.entry_kind === 'refund' ? 'destructive' : 'muted'}
+                                        className="text-[10px] px-1.5 py-0"
+                                      >
+                                        {translatePaymentLinkEntryKind(link.entry_kind, locale)}
+                                      </Badge>
+                                    </TableCell>
+                                    <TableCell
+                                      className={`px-3 py-2 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
+                                        isNeg
+                                          ? 'text-red-600 dark:text-red-400'
+                                          : 'text-emerald-700 dark:text-emerald-400'
+                                      }`}
+                                    >
+                                      {isNeg ? `-${absFormatted}` : `+${absFormatted}`}
+                                    </TableCell>
+                                    <TableCell className="px-3 py-2 text-right whitespace-nowrap">
+                                      {link.invoice_ref ? (
+                                        <Link
+                                          href={`/payment-bills?bill=${encodeURIComponent(`medusa_invoice:${link.invoice_ref}`)}`}
+                                          data-testid={`order-payment-link-bill-${link.invoice_ref}`}
+                                          className="inline-flex items-center gap-1 font-mono text-xs font-medium text-foreground hover:underline underline-offset-2"
+                                        >
+                                          INV-{link.invoice_ref}
+                                          <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                                        </Link>
+                                      ) : (
+                                        <span className="text-xs text-muted-foreground">—</span>
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                )
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </>
+                    )}
+                  </section>
+
                   {/* 3. 一键推进履约进度 + 独立轻量物流卡片 */}
                   <section
                     className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
@@ -1452,6 +1621,30 @@ export function UnifiedOrderDetailSheet({
           </ScrollArea>
         </SheetContent>
       </Sheet>
+
+      {/* Create Fixed-Amount Payment Bill Sheet (Prefilled from Current Order) */}
+      {detail && permissions.canCreateManualInvoices ? (
+        <CreatePaymentBillSheet
+          key={`order-bill-${detail.id}`}
+          open={createBillOpen}
+          onOpenChange={setCreateBillOpen}
+          initialTitle={`${detail.order_no} ${detail.title}`.trim().slice(0, 120)}
+          initialAmountUsd={
+            progress && progress.remainingGrandCents !== null && progress.remainingGrandCents > 0n
+              ? centsToUsdInputString(progress.remainingGrandCents)
+              : ''
+          }
+          initialNote={t(`订单号 ${detail.order_no}`, `Order ${detail.order_no}`)}
+          onCreated={() => {
+            void loadDetail()
+          }}
+          onViewCreatedBill={displayId => {
+            setCreateBillOpen(false)
+            onOpenChange(false)
+            router.push(`/payment-bills?bill=${encodeURIComponent(`medusa_invoice:${displayId}`)}`)
+          }}
+        />
+      ) : null}
 
       {/* Solid Media Lightbox Dialog */}
       <Dialog open={Boolean(lightboxMedia)} onOpenChange={openState => !openState && setLightboxMedia(null)}>

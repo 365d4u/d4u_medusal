@@ -48,10 +48,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from '@/components/orders/order-visuals'
 
-function makeDefaultItem(): ManualInvoiceDraftItem {
+function makeDefaultItem(initialTitle?: string, initialAmountUsd?: string): ManualInvoiceDraftItem {
   return {
-    title: 'Custom Piece',
-    unit_price: '',
+    title: initialTitle?.trim() || 'Custom Piece',
+    unit_price: initialAmountUsd?.trim() || '',
     quantity: '1',
     thumbnail: '',
   }
@@ -93,6 +93,10 @@ export interface CreatePaymentBillSheetProps {
   onOpenChange: (open: boolean) => void
   onCreated: (invoice: LegacyInvoiceRecord) => void
   onViewCreatedBill: (displayId: string) => void
+  initialTitle?: string
+  initialAmountUsd?: string
+  initialEmail?: string
+  initialNote?: string
 }
 
 export function CreatePaymentBillSheet({
@@ -100,13 +104,19 @@ export function CreatePaymentBillSheet({
   onOpenChange,
   onCreated,
   onViewCreatedBill,
+  initialTitle,
+  initialAmountUsd,
+  initialEmail,
+  initialNote,
 }: CreatePaymentBillSheetProps) {
   const { locale, t } = useAdminI18n()
 
-  const [items, setItems] = React.useState<ManualInvoiceDraftItem[]>([makeDefaultItem()])
+  const [items, setItems] = React.useState<ManualInvoiceDraftItem[]>([
+    makeDefaultItem(initialTitle, initialAmountUsd),
+  ])
   const [multiLineMode, setMultiLineMode] = React.useState(false)
-  const [email, setEmail] = React.useState('')
-  const [note, setNote] = React.useState('')
+  const [email, setEmail] = React.useState(initialEmail ?? '')
+  const [note, setNote] = React.useState(initialNote ?? '')
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [pendingRecovery, setPendingRecovery] = React.useState<PendingCreateIntent | null>(null)
@@ -123,24 +133,27 @@ export function CreatePaymentBillSheet({
   const pendingIntentRef = React.useRef<PendingCreateIntent | null>(null)
   const detailAbortRef = React.useRef<AbortController | null>(null)
 
-  const resetToFreshForm = React.useCallback((clearPendingIntent: boolean) => {
-    detailAbortRef.current?.abort()
-    detailAbortRef.current = null
-    formGenRef.current += 1
-    activeIntentKeyRef.current = null
-    setItems([makeDefaultItem()])
-    setMultiLineMode(false)
-    setEmail('')
-    setNote('')
-    setError(null)
-    setReceipt(null)
-    setCopied(false)
-    setPendingRecovery(null)
-    if (clearPendingIntent) {
-      idempRef.current = null
-      pendingIntentRef.current = null
-    }
-  }, [])
+  const resetToFreshForm = React.useCallback(
+    (clearPendingIntent: boolean) => {
+      detailAbortRef.current?.abort()
+      detailAbortRef.current = null
+      formGenRef.current += 1
+      activeIntentKeyRef.current = null
+      setItems([makeDefaultItem(initialTitle, initialAmountUsd)])
+      setMultiLineMode(false)
+      setEmail(initialEmail ?? '')
+      setNote(initialNote ?? '')
+      setError(null)
+      setReceipt(null)
+      setCopied(false)
+      setPendingRecovery(null)
+      if (clearPendingIntent) {
+        idempRef.current = null
+        pendingIntentRef.current = null
+      }
+    },
+    [initialTitle, initialAmountUsd, initialEmail, initialNote]
+  )
 
   // Handle open/close transitions without losing unconfirmed pending intents or leaking late receipts
   const prevOpenRef = React.useRef(open)

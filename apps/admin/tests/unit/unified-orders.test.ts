@@ -20,8 +20,10 @@ import {
   buildUpdatePricingPayload,
   calculatePaidRatioBps,
   canAccessUnifiedOrders,
+  canClaimPaymentLinks,
   centsToUsdInputString,
   computeBespokeStageReferences,
+  computeDefaultClaimAmountCents,
   computeOrderPaymentProgress,
   deriveStatusForStage,
   formatBespokeProgressHeadline,
@@ -37,12 +39,16 @@ import {
   isStandardOrder,
   isUnifiedOrderVersionConflict,
   parseUsdInputToCentsString,
+  resolveStableClaimIdempotencyKey,
   shouldShowPaymentProgressBar,
   shouldShowStageMediaSection,
+  summarizeOrderPaymentLinks,
   translateFulfillmentMode,
   translateStudioStage,
   translateUnifiedOrderOrigin,
   translateUnifiedOrderStatus,
+  validateAndBuildClaimPayload,
+  type OrderPaymentLink,
   type UnifiedOrder,
   type UnifiedOrderStageMedia,
 } from '../../src/lib/unified-orders-api.ts'
@@ -125,6 +131,10 @@ test('proxy guard strictly allowlists the 5 unified-orders routes and blocks tra
       segments: ['unified-orders', VALID_ORD_ID, 'milestones'],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/milestones`,
     },
+    {
+      segments: ['unified-orders', 'payment-links', 'claim'],
+      expectedPath: '/admin/unified-orders/payment-links/claim',
+    },
   ]
 
   for (const c of allowedCases) {
@@ -144,6 +154,11 @@ test('proxy guard strictly allowlists the 5 unified-orders routes and blocks tra
     ['unified-orders', `${VALID_ORD_ID}#frag`],
     ['unified-orders', 'pricing'],
     ['unified-orders', 'milestones'],
+    ['unified-orders', 'payment-links'],
+    ['unified-orders', 'payment-links', '..'],
+    ['unified-orders', 'payment-links', 'other'],
+    ['unified-orders', 'payment-links', 'pricing'],
+    ['unified-orders', 'payment-links', 'claim', 'extra'],
     ['unified-orders', 'pricing', 'milestones'],
     ['unified-orders', 'milestones', 'pricing'],
     ['unified-orders', VALID_ORD_ID, 'delete'],
@@ -198,6 +213,18 @@ test('proxy method guard enforces exact GET/POST/PATCH methods on unified-orders
         assert.equal(res.status, 405)
         assert.equal(res.allow, 'PATCH')
       }
+    }
+  }
+
+  // POST only /admin/unified-orders/payment-links/claim
+  const claimPath = '/admin/unified-orders/payment-links/claim'
+  assert.equal(validateAdminProxyMethod('unified-orders', claimPath, 'POST').ok, true)
+  for (const bad of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+    const res = validateAdminProxyMethod('unified-orders', claimPath, bad)
+    assert.equal(res.ok, false, `Expected ${bad} ${claimPath} to be blocked`)
+    if (!res.ok) {
+      assert.equal(res.status, 405)
+      assert.equal(res.allow, 'POST')
     }
   }
 })
@@ -572,11 +599,17 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
   )
   assert.equal(/\(CUS\)|未填写姓名|已设主邮箱|官网建档|统一管理正式客户编号/.test(cusPageSrc), false)
 
-  // Ensure legacy menus (/orders, /customers, /customer-profiles) remain preserved in admin-shell
-  assert.equal(shellSrc.includes("navigate('/orders')"), true)
-  assert.equal(shellSrc.includes("navigate('/customers')"), true)
-  assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)
+  // Consolidated sidebar: single 订单 (/unified-orders), single 客户 (/customer-profiles), 交易与账单 (/payment-bills)
   assert.equal(shellSrc.includes("navigate('/unified-orders')"), true)
+  assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)
+  assert.equal(shellSrc.includes("navigate('/payment-bills')"), true)
+  assert.equal(shellSrc.includes("navigate('/orders')"), false)
+  assert.equal(shellSrc.includes("navigate('/customers')"), false)
+  assert.equal(shellSrc.includes('交易与账单'), true)
+
+  // Legacy deep-link route files must remain intact on disk to prevent 404s
+  assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/orders/page.tsx')), true)
+  assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/customers/page.tsx')), true)
 })
 
 test('standard orders suppress progress bar, bespoke 4 stages, and stage media while bespoke retains full studio workflow', () => {
@@ -960,4 +993,162 @@ test('streamlined 1-click stage advance, logistics payload, cancel payload, and 
   assert.equal(detailSrc.includes('detail-logistics-card'), true)
   assert.equal(detailSrc.includes('edit-logistics-form'), true)
   assert.equal(detailSrc.includes('trigger-cancel-order-btn'), true)
+})
+
+test('Phase 3C: claim permissions, allocation validation, idempotency reuse, payment link summary, and zero refund buttons', () => {
+  // Permission matrix for POST /admin/unified-orders/payment-links/claim
+  assert.equal(canClaimPaymentLinks(makeGrant({ super_admin: true })), true)
+  assert.equal(
+    canClaimPaymentLinks(
+      makeGrant({ custom_order_role: 'finance', pages: ['invoices', 'orders'] })
+    ),
+    true
+  )
+  assert.equal(
+    canClaimPaymentLinks(
+      makeGrant({ custom_order_role: 'admin', pages: ['invoices', 'custom-orders'] })
+    ),
+    true
+  )
+  assert.equal(
+    canClaimPaymentLinks(
+      makeGrant({ custom_order_role: 'staff', pages: ['invoices', 'orders'] })
+    ),
+    false
+  )
+  assert.equal(
+    canClaimPaymentLinks(makeGrant({ custom_order_role: 'finance', pages: ['orders'] })),
+    false
+  )
+  assert.equal(
+    canClaimPaymentLinks(makeGrant({ custom_order_role: 'finance', pages: ['invoices'] })),
+    false
+  )
+  assert.equal(canClaimPaymentLinks(makeGrant({ enabled: false, super_admin: true })), false)
+
+  // Default allocation for single order = min(claimable_cents, order unpaid balance)
+  const ordA = makeUnifiedOrder({
+    id: 'ORD_A',
+    order_no: 'CD26DEC0001',
+    version: 2,
+    product_total_cents: '100000',
+    shipping_fee_cents: '0',
+    grand_total_cents: '100000',
+    total_paid_cents: '30000',
+  })
+  const ordB = makeUnifiedOrder({
+    id: 'ORD_B',
+    order_no: 'CD26DEC0002',
+    version: 3,
+    product_total_cents: '50000',
+    shipping_fee_cents: '0',
+    grand_total_cents: '50000',
+    total_paid_cents: '0',
+  })
+  assert.equal(computeDefaultClaimAmountCents(90000n, ordA), 70000n)
+  assert.equal(computeDefaultClaimAmountCents(40000n, ordA), 40000n)
+
+  // Multi-order split validation
+  const okSplit = validateAndBuildClaimPayload({
+    source: 'medusa_invoice',
+    ref: '1024',
+    claimableCents: 100000n,
+    rows: [
+      { order: ordA, amountUsd: '600.00' },
+      { order: ordB, amountUsd: '400.00' },
+    ],
+    reason: '',
+    locale: 'zh-CN',
+  })
+  assert.equal(okSplit.ok, true)
+  if (okSplit.ok) {
+    assert.equal(okSplit.totalClaimCents, 100000n)
+    assert.equal(okSplit.remainingAfterClaimCents, 0n)
+    assert.equal(okSplit.payload.reason, '运营台账单关联认领')
+    assert.deepEqual(okSplit.payload.items, [
+      { order_id: 'ORD_A', version: 2, amount_cents: '60000' },
+      { order_id: 'ORD_B', version: 3, amount_cents: '40000' },
+    ])
+
+    // Stable Idempotency-Key reuse on retry, new key on change
+    const firstKey = resolveStableClaimIdempotencyKey(null, okSplit.payload)
+    const retryKey = resolveStableClaimIdempotencyKey(firstKey, { ...okSplit.payload })
+    assert.equal(retryKey.key, firstKey.key)
+    const changedKey = resolveStableClaimIdempotencyKey(firstKey, {
+      ...okSplit.payload,
+      reason: 'Updated reason',
+    })
+    assert.notEqual(changedKey.key, firstKey.key)
+  }
+
+  // Exceeds claimable balance
+  const overClaimable = validateAndBuildClaimPayload({
+    source: 'medusa_invoice',
+    ref: '1024',
+    claimableCents: 50000n,
+    rows: [
+      { order: ordA, amountUsd: '400.00' },
+      { order: ordB, amountUsd: '200.00' },
+    ],
+  })
+  assert.equal(overClaimable.ok, false)
+
+  // Exceeds single order unpaid balance ($700)
+  const overOrderUnpaid = validateAndBuildClaimPayload({
+    source: 'medusa_invoice',
+    ref: '1024',
+    claimableCents: 100000n,
+    rows: [{ order: ordA, amountUsd: '800.00' }],
+  })
+  assert.equal(overOrderUnpaid.ok, false)
+
+  // Payment link summary totals
+  const sampleLinks: OrderPaymentLink[] = [
+    {
+      id: 'pl_1',
+      gateway_family: 'ocean',
+      entry_kind: 'claim',
+      target_kind: 'order',
+      order_id: 'ORD_A',
+      order_no: 'CD26DEC0001',
+      invoice_ref: '1024',
+      delta_cents: '50000',
+      currency_code: 'usd',
+      occurred_at: '2026-12-23T10:00:00.000Z',
+    },
+    {
+      id: 'pl_2',
+      gateway_family: 'ocean',
+      entry_kind: 'refund',
+      target_kind: 'order',
+      order_id: 'ORD_A',
+      order_no: 'CD26DEC0001',
+      invoice_ref: '1024',
+      delta_cents: '-10000',
+      currency_code: 'usd',
+      occurred_at: '2026-12-23T11:00:00.000Z',
+    },
+  ]
+  assert.deepEqual(summarizeOrderPaymentLinks(sampleLinks), {
+    grossCents: 50000n,
+    refundedCents: 10000n,
+    netCents: 40000n,
+  })
+
+  // Financial redline & zero backdrop-blur check across order & payment-bill detail components
+  const financialFiles = [
+    'components/orders/unified-order-detail-sheet.tsx',
+    'components/payment-bills/payment-bill-claim-panel.tsx',
+    'components/payment-bills/payment-bill-detail-sheet.tsx',
+    'components/payment-bills/create-payment-bill-sheet.tsx',
+  ]
+  for (const rel of financialFiles) {
+    const src = readFileSync(path.join(ADMIN_SRC, rel), 'utf8')
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false, `${rel} must not use backdrop-blur`)
+    assert.equal(
+      /发起退款|执行退款|标记退款成功|申请退款/.test(src),
+      false,
+      `${rel} must never expose backend refund execution buttons`
+    )
+  }
 })

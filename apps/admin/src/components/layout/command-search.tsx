@@ -4,16 +4,10 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
-  Archive,
-  Contact,
-  CreditCard,
-  FolderKanban,
   Headset,
-  Layers,
   LayoutDashboard,
   ReceiptText,
   Scale,
-  Search,
   ShoppingBag,
   Users,
 } from 'lucide-react'
@@ -146,69 +140,29 @@ export function CommandSearch({
         icon: <LayoutDashboard className="h-4 w-4 text-muted-foreground" />,
       },
     ]
-    if (permissions.canAccessOrders) {
-      items.push({
-        label: t('全部订单', 'All Orders'),
-        keywords: 'orders all 全部订单 订单',
-        href: '/orders',
-        icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
-      })
-    }
     if (permissions.canAccessUnifiedOrders) {
       items.push({
-        label: t('订单（新）', 'Orders (New)'),
-        keywords: 'orders new product bespoke standard 订单 新订单 定制 标品 建单',
+        label: t('订单', 'Orders'),
+        keywords: 'orders product bespoke standard 订单 定制 标品 建单',
         href: '/unified-orders',
-        icon: <Layers className="h-4 w-4 text-muted-foreground" />,
+        icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (permissions.canAccessPaymentBills) {
       items.push({
-        label: t('支付账单', 'Payment Bills'),
-        keywords: 'payment bills invoices 支付账单 账单 收款',
+        label: t('交易与账单', 'Transactions & Bills'),
+        keywords: 'payment bills transactions invoices 交易 账单 支付账单 收款 认领',
         href: '/payment-bills',
         icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders) {
-      items.push(
-        {
-          label: t('定制履约看板', 'Custom Order Kanban'),
-          keywords: 'custom kanban 定制 履约 看板',
-          href: '/orders/custom',
-          icon: <FolderKanban className="h-4 w-4 text-muted-foreground" />,
-        },
-        {
-          label: t('收款卡片 & 建草稿', 'Payment Cards & Drafts'),
-          keywords: 'payment cards draft 收款 卡片 草稿',
-          href: '/orders/payment-cards',
-          icon: <CreditCard className="h-4 w-4 text-muted-foreground" />,
-        }
-      )
-    }
-    if (permissions.canAccessLegacyOrders) {
-      items.push({
-        label: t('历史归档（只读）', 'Legacy Archive (Read-Only)'),
-        keywords: 'legacy archive wp invoice 历史 归档 老账单',
-        href: '/orders/legacy',
-        icon: <Archive className="h-4 w-4 text-muted-foreground" />,
-      })
-    }
     if (permissions.canAccessCustomers) {
-      items.push(
-        {
-          label: t('客户', 'Customers'),
-          keywords: 'customers 客户 档案 预览',
-          href: '/customers',
-          icon: <Users className="h-4 w-4 text-muted-foreground" />,
-        },
-        {
-          label: t('客户档案', 'Customer Profiles'),
-          keywords: 'customer profiles crm merge 客户档案 客户编号 合并 邮箱',
-          href: '/customer-profiles',
-          icon: <Contact className="h-4 w-4 text-muted-foreground" />,
-        }
-      )
+      items.push({
+        label: t('客户', 'Customers'),
+        keywords: 'customers profiles crm merge 客户 客户档案 客户编号 合并 邮箱',
+        href: '/customer-profiles',
+        icon: <Users className="h-4 w-4 text-muted-foreground" />,
+      })
     }
     if (permissions.canAccessFinance) {
       items.push({
@@ -256,11 +210,11 @@ export function CommandSearch({
               onSelect={() => go(`/unified-orders?q=${encodeURIComponent(query.trim())}`)}
               data-testid="command-search-unified-orders"
             >
-              <Layers className="h-4 w-4 text-muted-foreground" />
+              <ShoppingBag className="h-4 w-4 text-muted-foreground" />
               <span>
                 {t(
-                  `在「订单（新）」中检索 "${query.trim()}"`,
-                  `Search "${query.trim()}" in Orders (New)`
+                  `在「订单」中检索 "${query.trim()}"`,
+                  `Search "${query.trim()}" in Orders`
                 )}
               </span>
             </CommandItem>
@@ -270,7 +224,7 @@ export function CommandSearch({
         {query.trim().length >= 2 && permissions.canAccessUnifiedOrders && <CommandSeparator />}
 
         {query.trim().length >= 2 && permissions.canAccessCustomers && (
-          <CommandGroup heading={t('客户档案检索', 'Customer Profile Lookup')}>
+          <CommandGroup heading={t('客户检索', 'Customer Lookup')}>
             <CommandItem
               value={`search-customer-profiles-${query}`}
               onSelect={() => {
@@ -283,16 +237,16 @@ export function CommandSearch({
               }}
               data-testid="command-search-customer-profiles"
             >
-              <Contact className="h-4 w-4 text-muted-foreground" />
+              <Users className="h-4 w-4 text-muted-foreground" />
               <span>
                 {/^CUS\d+$/i.test(query.trim())
                   ? t(
-                      `打开客户档案 ${query.trim().toUpperCase()}`,
-                      `Open Customer Profile ${query.trim().toUpperCase()}`
+                      `打开客户 ${query.trim().toUpperCase()}`,
+                      `Open Customer ${query.trim().toUpperCase()}`
                     )
                   : t(
-                      `在「客户档案」中检索 "${query.trim()}"`,
-                      `Search "${query.trim()}" in Customer Profiles`
+                      `在「客户」中检索 "${query.trim()}"`,
+                      `Search "${query.trim()}" in Customers`
                     )}
               </span>
             </CommandItem>
@@ -302,17 +256,7 @@ export function CommandSearch({
         {query.trim().length >= 2 && permissions.canAccessCustomers && <CommandSeparator />}
 
         {query.trim().length >= 2 && (
-          <CommandGroup heading={t('订单精确检索（单号 / ID / 别名）', 'Exact Order Lookup')}>
-            <CommandItem
-              value={`search-orders-${query}`}
-              onSelect={() => go(`/orders?q=${encodeURIComponent(query.trim())}`)}
-            >
-              <Search className="h-4 w-4 text-muted-foreground" />
-              <span>
-                {t(`在「全部订单」中检索 "${query.trim()}"`, `Query "${query.trim()}" in All Orders`)}
-              </span>
-            </CommandItem>
-
+          <CommandGroup heading={t('精确单号直达', 'Exact Order Match')}>
             {searching && (
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {t('正在精确检索订单...', 'Looking up order...')}

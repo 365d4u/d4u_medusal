@@ -196,22 +196,25 @@ export function validateAdminProxySegments(
   if (prefix === 'unified-orders') {
     const len = normalized.length
     const isListOrCreate = len === 1
+    const isPaymentLinkClaim =
+      len === 3 && normalized[1] === 'payment-links' && normalized[2] === 'claim'
     const isValidOrderId =
       len >= 2 &&
       normalized[1] !== 'pricing' &&
       normalized[1] !== 'milestones' &&
+      normalized[1] !== 'payment-links' &&
       UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
     const isDetail = len === 2 && isValidOrderId
     const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
     const isMilestones = len === 3 && isValidOrderId && normalized[2] === 'milestones'
 
-    if (!isListOrCreate && !isDetail && !isPricing && !isMilestones) {
+    if (!isListOrCreate && !isDetail && !isPricing && !isMilestones && !isPaymentLinkClaim) {
       return {
         ok: false,
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message:
-          'Only GET/POST unified-orders, GET unified-orders/:id, PATCH unified-orders/:id/pricing, and PATCH unified-orders/:id/milestones are allowlisted.',
+          'Only GET/POST unified-orders, GET unified-orders/:id, PATCH unified-orders/:id/pricing, PATCH unified-orders/:id/milestones, and POST unified-orders/payment-links/claim are allowlisted.',
       }
     }
   }
@@ -309,15 +312,30 @@ export function validateAdminProxyMethod(
   if (prefix === 'unified-orders') {
     const rest = adminPath.slice('/admin/unified-orders'.length)
     const isListOrCreate = rest === ''
+    const isPaymentLinkClaim = rest === '/payment-links/claim'
     const isDetail =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
       rest !== '/pricing' &&
-      rest !== '/milestones'
+      rest !== '/milestones' &&
+      rest !== '/payment-links'
     const isPatchAction =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
       !rest.startsWith('/pricing/') &&
-      !rest.startsWith('/milestones/')
+      !rest.startsWith('/milestones/') &&
+      !rest.startsWith('/payment-links/')
 
+    if (isPaymentLinkClaim) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
     if (isListOrCreate) {
       if (method !== 'GET' && method !== 'POST') {
         return {

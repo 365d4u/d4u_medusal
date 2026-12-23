@@ -6,10 +6,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import {
   BarChart3,
   Box,
-  ChevronDown,
-  ChevronRight,
   ChevronsUpDown,
-  Contact,
   Headset,
   LayoutGrid,
   LogOut,
@@ -54,7 +51,6 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { getSafeAvatarUrl } from '@/lib/bff/cookies'
 import { stripBasePath } from '@/lib/base-path'
 import {
@@ -75,18 +71,16 @@ function resolveBreadcrumbs(
   t: (zh: string, en: string) => string
 ): Array<{ label: string; href?: string }> {
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
-  if (pathname === '/payment-bills') return [{ label: t('支付账单', 'Payment Bills') }]
-  if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
-  if (pathname === '/unified-orders')
-    return [{ label: t('订单', 'Orders') }]
-  if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
-  if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
-  if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
-  if (pathname.startsWith('/orders/')) return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('订单详情', 'Order Detail') }]
+  if (pathname === '/payment-bills') return [{ label: t('交易与账单', 'Transactions & Bills') }]
+  if (pathname === '/unified-orders') return [{ label: t('订单', 'Orders') }]
+  if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('历史订单视图', 'Legacy Orders') }]
+  if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
+  if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
+  if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
+  if (pathname.startsWith('/orders/')) return [{ label: t('订单', 'Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
-  if (pathname === '/customers') return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
-  if (pathname === '/customer-profiles')
-    return [{ label: t('日常运营', 'Operations') }, { label: t('客户档案', 'Customer Profiles') }]
+  if (pathname === '/customers' || pathname === '/customer-profiles')
+    return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
   if (pathname === '/reviews') return [{ label: t('日常运营', 'Operations') }, { label: t('评价与问答', 'Reviews & Q&A') }]
   if (pathname === '/marketing/promotions') return [{ label: t('日常运营', 'Operations') }, { label: t('促销与特价', 'Promotions & Pricing') }]
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
@@ -104,9 +98,7 @@ function AdminSidebarBody() {
   const { open, openMobile, setOpenMobile } = useSidebar()
   const isExpanded = open || openMobile
   const { t } = useAdminI18n()
-  const { session, permissions, paymentCardsWorkbenchEnabled, logout, sidebarCounts } =
-    useStaffSession()
-  const [ordersOpen, setOrdersOpen] = React.useState(true)
+  const { session, permissions, logout, sidebarCounts } = useStaffSession()
 
   const navigate = (href: string) => {
     setOpenMobile(false)
@@ -183,172 +175,17 @@ function AdminSidebarBody() {
               </SidebarMenuButton>
             </SidebarMenuItem>
 
-            {permissions.canAccessOrders && (
+            {permissions.canAccessUnifiedOrders && (
               <SidebarMenuItem>
-                {open ? (
-                  <Collapsible open={ordersOpen} onOpenChange={setOrdersOpen}>
-                    <CollapsibleTrigger asChild>
-                      <button
-                        type="button"
-                        data-testid="nav-orders-group"
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer',
-                          isOrdersSection
-                            ? 'text-foreground'
-                            : 'text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                        )}
-                      >
-                        <ShoppingBag className="h-4 w-4 shrink-0" />
-                        <span className="flex-1 truncate text-left">{t('订单', 'Orders')}</span>
-                        {typeof sidebarCounts.allOrders === 'number' && (
-                          <span className="rounded-full bg-zinc-200/80 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 tabular-nums">
-                            {sidebarCounts.allOrders}
-                          </span>
-                        )}
-                        {ordersOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                        )}
-                      </button>
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <ul className="ml-4 mt-1 space-y-0.5 border-l border-sidebar-border pl-2.5">
-                        <li>
-                          <button
-                            type="button"
-                            onClick={() => navigate('/orders')}
-                            data-testid="nav-orders-all"
-                            className={cn(
-                              'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                              pathname === '/orders'
-                                ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                            )}
-                          >
-                            <span className="truncate">{t('全部订单', 'All Orders')}</span>
-                            {typeof sidebarCounts.allOrders === 'number' && (
-                              <span
-                                className={cn(
-                                  'text-[11px] tabular-nums',
-                                  pathname === '/orders'
-                                    ? 'text-sidebar-primary-foreground/75'
-                                    : 'text-muted-foreground'
-                                )}
-                              >
-                                {sidebarCounts.allOrders}
-                              </span>
-                            )}
-                          </button>
-                        </li>
-                        {permissions.canAccessUnifiedOrders && (
-                          <li>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/unified-orders')}
-                              data-testid="nav-unified-orders"
-                              className={cn(
-                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                pathname === '/unified-orders'
-                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                              )}
-                            >
-                              <span className="truncate">{t('订单（新）', 'Orders (New)')}</span>
-                            </button>
-                          </li>
-                        )}
-                        {paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders && (
-                          <li>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/orders/custom')}
-                              data-testid="nav-orders-custom"
-                              className={cn(
-                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                pathname === '/orders/custom'
-                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                              )}
-                            >
-                              <span className="truncate">{t('定制履约看板', 'Custom Kanban')}</span>
-                              {typeof sidebarCounts.customOrders === 'number' && (
-                                <span
-                                  className={cn(
-                                    'text-[11px] tabular-nums',
-                                    pathname === '/orders/custom'
-                                      ? 'text-sidebar-primary-foreground/75'
-                                      : 'text-muted-foreground'
-                                  )}
-                                >
-                                  {sidebarCounts.customOrders}
-                                </span>
-                              )}
-                            </button>
-                          </li>
-                        )}
-                        {paymentCardsWorkbenchEnabled && permissions.canAccessPaymentWorkbench && (
-                          <li>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/orders/payment-cards')}
-                              data-testid="nav-orders-payment-cards"
-                              className={cn(
-                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                pathname === '/orders/payment-cards'
-                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                              )}
-                            >
-                              <span className="truncate">
-                                {t('收款与账单', 'Payment & Billing')}
-                              </span>
-                              {typeof sidebarCounts.openCards === 'number' && (
-                                <span
-                                  className={cn(
-                                    'text-[11px] tabular-nums',
-                                    pathname === '/orders/payment-cards'
-                                      ? 'text-sidebar-primary-foreground/75'
-                                      : 'text-muted-foreground'
-                                  )}
-                                >
-                                  {sidebarCounts.openCards}
-                                </span>
-                              )}
-                            </button>
-                          </li>
-                        )}
-                        {permissions.canAccessLegacyOrders && (
-                          <li>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/orders/legacy')}
-                              data-testid="nav-orders-legacy"
-                              className={cn(
-                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                pathname === '/orders/legacy'
-                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                              )}
-                            >
-                              <span className="truncate">
-                                {t('历史归档（只读）', 'Legacy (Read-Only)')}
-                              </span>
-                            </button>
-                          </li>
-                        )}
-                      </ul>
-                    </CollapsibleContent>
-                  </Collapsible>
-                ) : (
-                  <SidebarMenuButton
-                    active={isOrdersSection}
-                    tooltip={t('订单', 'Orders')}
-                    onClick={() => navigate('/orders')}
-                  >
-                    <ShoppingBag className="h-4 w-4 shrink-0" />
-                  </SidebarMenuButton>
-                )}
+                <SidebarMenuButton
+                  active={isOrdersSection}
+                  tooltip={t('订单', 'Orders')}
+                  onClick={() => navigate('/unified-orders')}
+                  data-testid="nav-unified-orders"
+                >
+                  <ShoppingBag className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('订单', 'Orders')}</span>}
+                </SidebarMenuButton>
               </SidebarMenuItem>
             )}
 
@@ -356,12 +193,12 @@ function AdminSidebarBody() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   active={pathname === '/payment-bills'}
-                  tooltip={t('支付账单', 'Payment Bills')}
+                  tooltip={t('交易与账单', 'Transactions & Bills')}
                   onClick={() => navigate('/payment-bills')}
                   data-testid="nav-payment-bills"
                 >
                   <ReceiptText className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('支付账单', 'Payment Bills')}</span>}
+                  {open && <span className="truncate">{t('交易与账单', 'Transactions & Bills')}</span>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}
@@ -380,33 +217,17 @@ function AdminSidebarBody() {
             )}
 
             {permissions.canAccessCustomers && (
-              <>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/customers'}
-                    tooltip={t('客户', 'Customers')}
-                    onClick={() => navigate('/customers')}
-                  >
-                    <Users className="h-4 w-4 shrink-0" />
-                    {open && <span className="truncate">{t('客户', 'Customers')}</span>}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/customer-profiles'}
-                    tooltip={t('客户档案', 'Customer Profiles')}
-                    onClick={() => navigate('/customer-profiles')}
-                    data-testid="nav-customer-profiles"
-                  >
-                    <Contact className="h-4 w-4 shrink-0" />
-                    {open && (
-                      <span className="truncate">
-                        {t('客户档案', 'Customer Profiles')}
-                      </span>
-                    )}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  active={pathname === '/customer-profiles' || pathname === '/customers'}
+                  tooltip={t('客户', 'Customers')}
+                  onClick={() => navigate('/customer-profiles')}
+                  data-testid="nav-customer-profiles"
+                >
+                  <Users className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('客户', 'Customers')}</span>}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             )}
 
             {permissions.canAccessReviews && (

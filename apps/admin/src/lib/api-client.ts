@@ -18,12 +18,15 @@ import {
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
+  type OrderPaymentLink,
   type PaymentBillAddress,
   type PaymentBillDetail,
   type PaymentBillRef,
   type PaymentBillSource,
   type PaymentBillsListResponse,
   type PaymentBillsQuery,
+  type PaymentLinkClaimRequest,
+  type PaymentLinkClaimResponse,
 } from '@d4u/contracts'
 
 export type {
@@ -171,6 +174,16 @@ const CODE_MESSAGES: Record<string, string> = {
     '订单请求参数无效，请核对客户号、金额、时间与物流信息后重试 / Invalid order request parameters.',
   ORDER_MASTER_UNAVAILABLE:
     '订单服务暂时不可用，请稍后重试 / Order service is temporarily unavailable.',
+  CLAIM_UNAVAILABLE:
+    '当前账单或所选订单暂不可关联认领（请核实订单客户归属、未付余额与账单风险状态）/ Payment claim is unavailable for this bill or order.',
+  CLAIMS_DISABLED:
+    '当前环境暂未开启账单认领功能 / Payment claim is disabled in this environment.',
+  IDEMPOTENCY_CONFLICT:
+    '重复的认领请求编号对应了不同参数，请刷新后重试 / Idempotency key conflict; please refresh and retry.',
+  ALLOCATION_CONFLICT:
+    '该笔收款的分摊记录存在并发冲突，请刷新后核对 / Payment allocation conflict; please refresh.',
+  PAYMENT_REVIEW_REQUIRED:
+    '该笔收款需人工复核后方可操作 / Payment requires review before claiming.',
   IAM_LOGIN_REQUIRED:
     '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
@@ -962,6 +975,16 @@ export const adminApi = {
         body: body as unknown as Record<string, unknown>,
       }
     )
+  },
+  claimUnifiedOrderPaymentLinks(
+    body: PaymentLinkClaimRequest,
+    idempotencyKey: string
+  ): Promise<PaymentLinkClaimResponse> {
+    return requestJson<PaymentLinkClaimResponse>('/api/admin/unified-orders/payment-links/claim', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: body as unknown as Record<string, unknown>,
+    })
   },
   listCustomers(
     params: { q?: string; limit?: number; offset?: number; fields?: string } = {},

@@ -95,6 +95,7 @@ import {
   OrderShippingAddressCard,
   SubmittedPaymentContactBlock,
 } from './payment-contact-cards'
+import { PaymentBillClaimPanel } from './payment-bill-claim-panel'
 
 export interface PaymentBillDetailSheetProps {
   billRef: PaymentBillRef | null
@@ -1431,6 +1432,18 @@ export function PaymentBillDetailSheet({
                         variant="deposit_card"
                         testIdSuffix="self-serve-deposit"
                       />
+
+                      {/* Linked Order Allocations (read-only for self_serve_deposit) */}
+                      <PaymentBillClaimPanel
+                        bill={matchedDetail}
+                        disabled
+                        onClaimed={onMutated}
+                        onRefreshBill={() => {
+                          if (billRef) {
+                            void loadDetail(billRef, { expectedToken: sessionTokenRef.current })
+                          }
+                        }}
+                      />
                     </div>
                   )
                 })()
@@ -1697,6 +1710,23 @@ export function PaymentBillDetailSheet({
                       </Button>
                     )}
                   </div>
+
+                  {/* Linked Orders & Claim Allocation Panel */}
+                  <PaymentBillClaimPanel
+                    bill={matchedDetail}
+                    disabled={actionsLockedByStale || anyWriteInFlight}
+                    onClaimed={() => {
+                      if (billRef) {
+                        void loadDetail(billRef, { expectedToken: sessionTokenRef.current })
+                      }
+                      onMutated()
+                    }}
+                    onRefreshBill={() => {
+                      if (billRef) {
+                        void loadDetail(billRef, { expectedToken: sessionTokenRef.current })
+                      }
+                    }}
+                  />
 
                   {/* Single-Bill Oceanpayment Limit Switch (Path A + capability + fresh state) */}
                   {isPathA && !actionsLockedByStale && matchedDetail.capabilities.can_manage_payment_limit && (

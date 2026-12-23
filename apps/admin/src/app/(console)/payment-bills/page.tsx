@@ -842,7 +842,7 @@ function PaymentBillsContent() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('支付账单', 'Payment Bills')}
+            {t('交易与账单', 'Transactions & Bills')}
           </h1>
           {effectiveSources.length === 1 && (
             <Badge variant="muted" className="text-[11px]" data-testid="visible-source-scope-badge">

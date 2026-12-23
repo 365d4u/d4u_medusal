@@ -10,6 +10,9 @@ import {
   type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery,
   type AdminUnifiedOrderResponse,
+  type OrderPaymentLink,
+  type PaymentLinkClaimRequest,
+  type PaymentLinkClaimResponse,
   type StudioStage,
   type UnifiedFulfillmentMode,
   type UnifiedOrder,
@@ -36,6 +39,9 @@ export type {
   AdminUnifiedOrderPricingRequest,
   AdminUnifiedOrderQuery,
   AdminUnifiedOrderResponse,
+  OrderPaymentLink,
+  PaymentLinkClaimRequest,
+  PaymentLinkClaimResponse,
   StudioStage,
   UnifiedFulfillmentMode,
   UnifiedOrder,
@@ -135,6 +141,26 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
     zh: '订单服务暂时不可用，请稍后重试。',
     en: 'Order service is temporarily unavailable. Please try again later.',
   },
+  CLAIM_UNAVAILABLE: {
+    zh: '当前账单或所选订单不满足关联条件（请确认同一客户、订单状态有效且认领金额未超过订单未付余额与可认领余额）。',
+    en: 'This bill or selected order cannot be claimed (verify same customer, active status, and remaining balances).',
+  },
+  CLAIMS_DISABLED: {
+    zh: '当前环境未开启账单认领功能，请联系管理员。',
+    en: 'Payment link claims are not enabled in this environment.',
+  },
+  IDEMPOTENCY_CONFLICT: {
+    zh: '本次认领请求编号已被用于其他参数，请刷新后重新提交。',
+    en: 'This claim request key was used with different parameters. Refresh and try again.',
+  },
+  ALLOCATION_CONFLICT: {
+    zh: '该笔收款分摊已被他人更新，请刷新账单与订单后重试。',
+    en: 'Payment allocation changed elsewhere. Refresh bill and orders and retry.',
+  },
+  PAYMENT_REVIEW_REQUIRED: {
+    zh: '该笔收款需要人工复核，暂不可自动分摊。',
+    en: 'This payment requires manual review before claiming.',
+  },
   IAM_LOGIN_REQUIRED: {
     zh: '登录会话已失效，请重新登录后重试。',
     en: 'Staff session expired. Please sign in again.',
@@ -196,6 +222,15 @@ export function canAccessUnifiedOrders(input: StaffGrantOrSession): boolean {
     return resolveNavPermissions(input.grant).canAccessUnifiedOrders
   }
   return resolveNavPermissions(input).canAccessUnifiedOrders
+}
+
+export function canClaimPaymentLinks(input: StaffGrantOrSession): boolean {
+  if (!input) return false
+  if ('grant' in input) {
+    if (input.authenticated !== true || input.pending_access === true) return false
+    return resolveNavPermissions(input.grant).canClaimPaymentLinks
+  }
+  return resolveNavPermissions(input).canClaimPaymentLinks
 }
 
 /**
@@ -1451,6 +1486,294 @@ export function buildCancelOrderPayload(
   }
 }
 
+export function translatePaymentLinkGateway(
+  family: OrderPaymentLink['gateway_family'] | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (family) {
+    case 'ocean':
+      return locale === 'en' ? 'Card / Ocean' : '银行卡 / Ocean'
+    case 'paypal':
+      return 'PayPal'
+    case 'offline':
+      return locale === 'en' ? 'Offline' : '线下转账'
+    default:
+      return family || '—'
+  }
+}
+
+export function translatePaymentLinkEntryKind(
+  kind: OrderPaymentLink['entry_kind'] | string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (kind) {
+    case 'capture':
+      return locale === 'en' ? 'Captured' : '实收'
+    case 'claim':
+      return locale === 'en' ? 'Allocated' : '认领分摊'
+    case 'refund':
+      return locale === 'en' ? 'Refund' : '退款'
+    default:
+      return kind || '—'
+  }
+}
+
+export interface OrderPaymentLinksSummary {
+  grossCents: bigint
+  refundedCents: bigint
+  netCents: bigint
+}
+
+export function summarizeOrderPaymentLinks(
+  links: readonly OrderPaymentLink[] | undefined | null
+): OrderPaymentLinksSummary {
+  let grossCents = 0n
+  let refundedCents = 0n
+  let netCents = 0n
+  for (const link of links || []) {
+    const delta = parseCentsBigInt(link.delta_cents) ?? 0n
+    netCents += delta
+    if (delta >= 0n) {
+      grossCents += delta
+    } else {
+      refundedCents += -delta
+    }
+  }
+  return { grossCents, refundedCents, netCents }
+}
+
+export function computeOrderUnpaidBalanceCents(
+  order: Pick<
+    UnifiedOrderSummary,
+    'product_total_cents' | 'shipping_fee_cents' | 'adjustment_cents' | 'grand_total_cents' | 'total_paid_cents'
+  >
+): bigint | null {
+  const grand =
+    parseCentsBigInt(order.grand_total_cents) ??
+    (() => {
+      const prod = parseCentsBigInt(order.product_total_cents)
+      if (prod === null) return null
+      const ship = parseCentsBigInt(order.shipping_fee_cents) ?? 0n
+      const adj = parseCentsBigInt(order.adjustment_cents) ?? 0n
+      return prod + ship + adj
+    })()
+  if (grand === null) return null
+  const paid = parseCentsBigInt(order.total_paid_cents) ?? 0n
+  return grand > paid ? grand - paid : 0n
+}
+
+/**
+ * Default allocation amount when selecting a single order: min(claimable_cents, order unpaid balance).
+ */
+export function computeDefaultClaimAmountCents(
+  claimableCents: bigint,
+  order: Pick<
+    UnifiedOrderSummary,
+    'product_total_cents' | 'shipping_fee_cents' | 'adjustment_cents' | 'grand_total_cents' | 'total_paid_cents'
+  >
+): bigint {
+  if (claimableCents <= 0n) return 0n
+  const unpaid = computeOrderUnpaidBalanceCents(order)
+  if (unpaid === null) return claimableCents
+  if (unpaid <= 0n) return 0n
+  return unpaid < claimableCents ? unpaid : claimableCents
+}
+
+export interface ClaimDraftRow {
+  order: Pick<
+    UnifiedOrderSummary,
+    | 'id'
+    | 'order_no'
+    | 'version'
+    | 'product_total_cents'
+    | 'shipping_fee_cents'
+    | 'adjustment_cents'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+  >
+  amountUsd: string
+}
+
+export type ValidateClaimDraftResult =
+  | {
+      ok: true
+      payload: PaymentLinkClaimRequest
+      totalClaimCents: bigint
+      remainingAfterClaimCents: bigint
+    }
+  | {
+      ok: false
+      message: string
+      totalClaimCents: bigint
+    }
+
+const DEFAULT_CLAIM_REASON_ZH = '运营台账单关联认领'
+const DEFAULT_CLAIM_REASON_EN = 'Admin bill-to-order allocation'
+const INVOICE_REF_RE = /^[1-9]\d{0,15}$/
+
+export function validateAndBuildClaimPayload(input: {
+  source: 'medusa_invoice'
+  ref: string
+  claimableCents: bigint
+  rows: readonly ClaimDraftRow[]
+  reason?: string
+  locale?: AdminLocale
+}): ValidateClaimDraftResult {
+  const locale = input.locale ?? 'zh-CN'
+  const ref = input.ref.trim()
+  if (!INVOICE_REF_RE.test(ref)) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Invalid bill reference.' : '账单编号无效。',
+      totalClaimCents: 0n,
+    }
+  }
+  if (input.claimableCents <= 0n) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'No claimable balance remaining.' : '当前账单已无可认领余额。',
+      totalClaimCents: 0n,
+    }
+  }
+  if (input.rows.length === 0) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Select at least one order.' : '请至少选择 1 笔订单。',
+      totalClaimCents: 0n,
+    }
+  }
+  if (input.rows.length > 100) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'At most 100 orders can be claimed at once.' : '单次最多关联 100 笔订单。',
+      totalClaimCents: 0n,
+    }
+  }
+
+  const seen = new Set<string>()
+  const items: PaymentLinkClaimRequest['items'] = []
+  let totalClaimCents = 0n
+
+  for (const row of input.rows) {
+    if (seen.has(row.order.id)) {
+      return {
+        ok: false,
+        message: locale === 'en' ? 'Duplicate order selected.' : `存在重复选择的订单 ${row.order.order_no}。`,
+        totalClaimCents,
+      }
+    }
+    seen.add(row.order.id)
+
+    const parsed = parseUsdInputToCentsString(row.amountUsd, {
+      allowEmpty: false,
+      allowZero: false,
+      locale,
+    })
+    if (!parsed.ok || parsed.cents === null) {
+      return {
+        ok: false,
+        message:
+          locale === 'en'
+            ? `Order ${row.order.order_no}: ${!parsed.ok ? parsed.message : 'Enter an amount > $0.00.'}`
+            : `订单 ${row.order.order_no}：${!parsed.ok ? parsed.message : '请填写大于 $0.00 的金额。'}`,
+        totalClaimCents,
+      }
+    }
+
+    const amountCents = BigInt(parsed.cents)
+    const unpaid = computeOrderUnpaidBalanceCents(row.order)
+    if (unpaid !== null && amountCents > unpaid) {
+      return {
+        ok: false,
+        message:
+          locale === 'en'
+            ? `Order ${row.order.order_no} allocation exceeds its unpaid balance (${formatBigIntUsd(unpaid)}).`
+            : `订单 ${row.order.order_no} 分摊金额超过该单未付余额（${formatBigIntUsd(unpaid)}）。`,
+        totalClaimCents: totalClaimCents + amountCents,
+      }
+    }
+
+    totalClaimCents += amountCents
+    items.push({
+      order_id: row.order.id,
+      version: row.order.version,
+      amount_cents: parsed.cents,
+    })
+  }
+
+  if (totalClaimCents > input.claimableCents) {
+    return {
+      ok: false,
+      message:
+        locale === 'en'
+          ? `Total allocation (${formatBigIntUsd(totalClaimCents)}) exceeds claimable balance (${formatBigIntUsd(input.claimableCents)}).`
+          : `本次分摊合计（${formatBigIntUsd(totalClaimCents)}）超出可认领余额（${formatBigIntUsd(input.claimableCents)}）。`,
+      totalClaimCents,
+    }
+  }
+
+  const trimmedReason = (input.reason ?? '').trim()
+  if (trimmedReason.length > 256) {
+    return {
+      ok: false,
+      message: locale === 'en' ? 'Note must be at most 256 characters.' : '备注不能超过 256 个字符。',
+      totalClaimCents,
+    }
+  }
+
+  const reason = trimmedReason || (locale === 'en' ? DEFAULT_CLAIM_REASON_EN : DEFAULT_CLAIM_REASON_ZH)
+
+  return {
+    ok: true,
+    payload: {
+      source: input.source,
+      ref,
+      items,
+      reason,
+    },
+    totalClaimCents,
+    remainingAfterClaimCents: input.claimableCents - totalClaimCents,
+  }
+}
+
+export interface StableClaimIdempotencyState {
+  fingerprint: string
+  key: string
+}
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export function createClaimIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+export function resolveStableClaimIdempotencyKey(
+  previous: StableClaimIdempotencyState | null,
+  payload: PaymentLinkClaimRequest,
+  uuidGenerator: () => string = createClaimIdempotencyKey
+): StableClaimIdempotencyState {
+  const fingerprint = JSON.stringify(payload)
+  if (previous && previous.fingerprint === fingerprint && UUID_V4_RE.test(previous.key)) {
+    return previous
+  }
+  return {
+    fingerprint,
+    key: uuidGenerator(),
+  }
+}
+
 export const unifiedOrdersApi = {
   list(
     params: AdminUnifiedOrderQuery = {},
@@ -1475,5 +1798,11 @@ export const unifiedOrdersApi = {
     body: AdminUnifiedOrderMilestonesRequest
   ): Promise<AdminUnifiedOrderResponse> {
     return adminApi.updateUnifiedOrderMilestones(id, body)
+  },
+  claimPaymentLinks(
+    body: PaymentLinkClaimRequest,
+    idempotencyKey: string
+  ): Promise<PaymentLinkClaimResponse> {
+    return adminApi.claimUnifiedOrderPaymentLinks(body, idempotencyKey)
   },
 }
