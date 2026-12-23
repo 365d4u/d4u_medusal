@@ -81,9 +81,9 @@ export async function masterRouter(t:TestContext,base:string) {
     return ()=>fetch(url+'/studio-orders',{headers:{[PREVIEW_HEADERS.internal]:secret,
       [PREVIEW_HEADERS.session]:preview_token,[PREVIEW_HEADERS.view]:view_id}})
   }
-  const api = async (path:string,status:number,body?:unknown,login=true,method=body?'POST':'GET')=>{
+  const api = async (path:string,status:number,body?:unknown,login=true,method=body?'POST':'GET',headers:Record<string,string>={})=>{
     const response = await fetch(origin+base+path,{method,
-      headers:{origin,'content-type':'application/json',cookie:login?'d4u_staff_iam_sid='+sid:''},
+      headers:{...headers,origin,'content-type':'application/json',cookie:login?'d4u_staff_iam_sid='+sid:''},
       body:body?JSON.stringify(body):undefined})
     const text = await response.text()
     assert.equal(response.status,status,path+' '+text.slice(0,100))

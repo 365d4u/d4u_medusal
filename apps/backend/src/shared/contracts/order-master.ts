@@ -96,5 +96,27 @@ export interface AdminUnifiedOrderListResponse {
 }
 export interface AdminUnifiedOrderResponse { order: UnifiedOrder }
 export interface AdminUnifiedOrderDetailResponse {
-  order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[] }
+  order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[], payment_links?: OrderPaymentLink[] }
 }
+
+/** Redacted allocation. Provider credentials, evidence and payer data stay private. */
+export interface OrderPaymentLink {
+  id: string
+  gateway_family: 'ocean' | 'paypal' | 'offline'
+  entry_kind: 'capture' | 'refund' | 'claim'
+  target_kind: 'order' | 'shipping_fee_bill' | 'unallocated'
+  order_id: string | null
+  order_no: string | null
+  invoice_ref: string | null
+  delta_cents: string
+  currency_code: 'usd'
+  occurred_at: string
+}
+
+export interface PaymentLinkClaimRequest {
+  source: 'medusa_invoice'
+  ref: string
+  items: { order_id: string, version: number, amount_cents: string }[]
+  reason: string
+}
+export interface PaymentLinkClaimResponse { claimed_cents: string }

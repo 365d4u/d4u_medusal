@@ -94,7 +94,10 @@ function bind(row: Candidate, matches: Map<string,AccountMatch>) {
   const linked = audit_bucket === 'A1_LINKED'
   const hold = audit_bucket.startsWith('C') || audit_bucket === 'BAD_ORDER_NO'
   return {
-    ...product, flow_cus_id:cus, flow_email_normalized:flags.has('multi_email_in_field') ? null : normalized,
+    // Staging permits only five top-level fields. Public readers whitelist the six dates.
+    ...product, detail_json:{...product.detail_json,stage_updates:{
+      ...product.detail_json.stage_updates,classification:product.classification
+    }}, flow_cus_id:cus, flow_email_normalized:flags.has('multi_email_in_field') ? null : normalized,
     linked_customer_id:linked ? match!.id : null, link_source:linked ? 'auto_email' : hold ? 'hold' : 'unlinked',
     audit_bucket, issue_flags:[...issues].sort(),
   }
@@ -132,6 +135,12 @@ async function writeBatch(db: Connection, batch: ReturnType<typeof bind>[]) {
   try {
     await lockFlowDirectory(db)
     const { rows } = await db.query<{id:string}>(upsert,[JSON.stringify(records)])
+    await db.query(`UPDATE d4u_flow_order_staging s SET detail_json=jsonb_set(s.detail_json,'{stage_updates}',
+        coalesce(s.detail_json->'stage_updates','{}')||jsonb_build_object('classification',p.classification))
+      FROM jsonb_to_recordset($1::jsonb) p(source_key text,classification jsonb,source_updated_at timestamptz)
+      WHERE s.source_key=p.source_key AND s.link_source IN ('admin_manual','auto_order_no')
+        AND (s.source_updated_at IS NULL OR s.source_updated_at<=p.source_updated_at)
+        AND s.detail_json#>'{stage_updates,classification}' IS DISTINCT FROM p.classification`,[JSON.stringify(records)])
     await db.query('COMMIT')
     const inserted = rows.filter(r => proposed.has(r.id)).length
     return { inserted, updated:rows.length - inserted, skipped:batch.length - rows.length }

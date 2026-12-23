@@ -7,6 +7,7 @@ import { studioStages, unifiedOrderStatuses, type AdminUnifiedOrderCreateRequest
   type AdminUnifiedOrderMilestonesRequest, type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery, type AdminUnifiedOrderListResponse, type UnifiedOrder,
   type UnifiedOrderSummary } from '../../shared/contracts'
+import { assertPaymentCurrent, paymentLinks } from './order-payment-links'
 import { visibleOrderMedia } from './order-stage-media'
 
 type Cents = bigint | string | number
@@ -169,6 +170,7 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
       ['shipping','shipped','delivered','completed'].includes(input.status??'')
     if (shipping && (order.grand_total_cents===null || BigInt(order.total_paid_cents)<BigInt(order.grand_total_cents)))
       throw new AccountError(409,'FULL_PAYMENT_REQUIRED')
+    if (shipping) await assertPaymentCurrent(db,order.id,order.total_paid_cents)
     const set = keys.map((key,i)=>key+'=$'+(i+2))
     const {rows:[updated]} = await db.query<UnifiedOrder>('UPDATE public.d4u_order SET '+set.join(',')+
       ',version=version+1,updated_at=now() WHERE id=$1 RETURNING '+detail,[order.id,...keys.map(k=>input[k])])
@@ -204,5 +206,5 @@ export async function listUnifiedOrders(db:Connection,input:AdminUnifiedOrderQue
 
 export async function getUnifiedOrderDetail(db:Connection,id:string) {
   const order = await read(db,id)
-  return {...order,stage_media:await visibleOrderMedia(db,id)}
+  return {...order,stage_media:await visibleOrderMedia(db,id),payment_links:await paymentLinks(db,{order:id})}
 }

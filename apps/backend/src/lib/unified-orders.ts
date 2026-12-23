@@ -4,6 +4,8 @@ import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
   updateUnifiedOrderMilestones, updateUnifiedOrderPricing } from '../modules/customer-account/order-master'
+import { billAccess, selectedBills } from './payment-bills-query'
+import { projectPaidOrder } from '../modules/customer-account/paid-order-projection'
 import { staffIam } from '../modules/staff-iam/http'
 import { pool } from '../modules/staff-iam/store'
 import { studioStages, unifiedFulfillmentModes, unifiedOrderOrigins, unifiedOrderStatuses } from '../shared/contracts'
@@ -34,7 +36,12 @@ const milestones = z.object({
   tracking_url:z.string().max(2048).url().regex(/^https:\/\//i).nullish(),
 }).strict()
 
-export function unifiedOrders(action:'list'|'detail'|'create'|'pricing'|'milestones') {
+const claimRequest = z.object({
+  source:z.literal('medusa_invoice'), ref:z.string().regex(/^[1-9]\d{0,15}$/), reason:field,
+  items:z.array(z.object({order_id:field,version,amount_cents:z.string().regex(/^[1-9]\d{0,18}$/)}).strict()).min(1).max(100)
+}).strict()
+
+export function unifiedOrders(action:'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
     try {
@@ -42,6 +49,18 @@ export function unifiedOrders(action:'list'|'detail'|'create'|'pricing'|'milesto
       if (!iam || iam.context!==req.auth_context) throw new AccountError(401,'IAM_LOGIN_REQUIRED')
       if (!allowsStaffRequest(req.staff_grant??null,req.method,req.originalUrl))
         throw new AccountError(403,'ORDER_ACCESS_DENIED')
+      if (action==='claim') {
+        if (process.env.PAID_ORDER_PROJECTION_ENABLED!=='true') throw new AccountError(503,'CLAIMS_DISABLED')
+        z.object({}).strict().parse(req.query)
+        const input=claimRequest.parse(req.body)
+        const key=field.parse(req.headers['idempotency-key'])
+        const [bill]=await selectedBills(await billAccess(req),[{source:input.source,ref:input.ref}])
+        if (bill.risk!=='clear' || !['paid','partially_refunded'].includes(bill.status))
+          throw new AccountError(409,'CLAIM_UNAVAILABLE')
+        return res.status(200).json(await projectPaidOrder('invoice',input.ref,{
+          claim:{...input,key,actor:iam.context.actor_id}
+        }))
+      }
       const result = await accountDatabase(pool()).run(async work=>{
         if (action!=='list') z.object({}).strict().parse(req.query)
         if (action==='create') return {order:await createUnifiedOrder(work,create.parse(req.body))}

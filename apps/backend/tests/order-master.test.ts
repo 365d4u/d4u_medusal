@@ -143,6 +143,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
       ('FS_'||repeat('E',32),'test','TEST_WEB_TEST','TEST_WEB_TEST',NULL,'[Test] sample','old','C1_MULTI_CUS',NULL,NULL,'{}');
     INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,audit_bucket)
       SELECT 'FS_'||upper(md5(n::text)),'row'||n,'CO'||n,'CO'||n,'old','NO_CUSTOMER_NO' FROM generate_series(1,39971) n;
+    UPDATE d4u_flow_order_staging SET detail_json=jsonb_set(detail_json,'{stage_updates}',
+      coalesce(detail_json->'stage_updates','{}')||'{"classification":{"pending":false,"fulfillment_mode":"bespoke"}}'::jsonb);
     UPDATE d4u_flow_order_staging SET flow_product_no=' cd28jul0000079 ',order_no='CD28JUL5' WHERE source_key='row1';
     UPDATE d4u_flow_order_staging SET order_no='CD28AUG42',flow_product_no='CD28BAD9999' WHERE source_key='row2';
     INSERT INTO d4u_custom_order(id,order_no,customer_id,customer_email,title,product_id,variant_id,sku,product_classification,
@@ -362,7 +364,9 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
       [first.order_no])
     assert.equal((await api('/'+first.id,200)).order.stage_media.length,0)
     await pg.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,audit_bucket)
-      VALUES ('FS_'||repeat('F',32),'pending','PENDING','CT-old','old','NO_CUSTOMER_NO')`)
+      VALUES ('FS_'||repeat('F',32),'pending','PENDING','CT-old','old','NO_CUSTOMER_NO');
+      UPDATE d4u_flow_order_staging SET detail_json='{"stage_updates":{"classification":{"fulfillment_mode":"bespoke","pending":false}}}'
+      WHERE source_key='pending'`)
     await post({items:[{...item,source_report_id:'pending',product_no:'PENDING'}]})
     const owner = () => scalar("SELECT order_id n FROM d4u_order_stage_media WHERE source_report_id='pending'")
     assert.equal(await owner(),null)

@@ -2,7 +2,7 @@ import { depositBillNumber, depositFields } from './deposit-bill'
 import type { Row } from '../modules/customization/store'
 import type { PaymentBillAddress, PaymentBillDetail, PaymentBillListItem } from '../shared/contracts'
 import type { StaffGrant } from './staff-access'
-import { invoiceSharePath } from './invoices'
+import { invoicePayPath } from './invoices'
 import { validInvoiceEmail } from './invoice-note'
 
 export const text = (v: unknown) => typeof v==='string' || typeof v==='number' ? String(v).trim() || null : null
@@ -54,9 +54,10 @@ export function billSnapshot(row: Row) {
 
 export function paymentUrl(row: Row) {
   if (row.source!=='medusa_invoice' || row.risk!=='clear' || !['unpaid','failed'].includes(row.status) ||
-      row.info?.authorized || !/^[a-f0-9]{64}$/.test(row.payload?.token) ||
+      row.info?.authorized || !/^[1-9]\d*$/.test(String(row.payload?.display_id)) ||
+      !Number.isSafeInteger(Number(row.payload.display_id)) || !/^[a-f0-9]{64}$/.test(row.payload?.token) ||
       !/^https:\/\/[a-z0-9.-]+\/?$/i.test(process.env.STOREFRONT_URL ?? '')) return null
-  return process.env.STOREFRONT_URL!.replace(/\/$/,'')+invoiceSharePath(row.payload)
+  return process.env.STOREFRONT_URL!.replace(/\/$/,'')+invoicePayPath(row.payload)
 }
 
 export function billItem(row: Row, grant: StaffGrant): PaymentBillListItem {

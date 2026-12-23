@@ -1,3 +1,6 @@
+import { allocations, nativeFacts, paymentLinks } from '../modules/customer-account/order-payment-links'
+import { resolveRootCustomer } from '../modules/customer-account/customer-root'
+import { financeGrant } from './staff-access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { currentShippingAddress, submittedCardContact } from '../modules/customization/card-contact'
 import type { Row } from '../modules/customization/store'
@@ -63,6 +66,27 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     legacy_receipt_review:item.risk_reasons.includes('LEGACY_RECEIPT_REVIEW'),audit_history:[],audit_next_cursor:null,
   }
   const db = database(process.env.DATABASE_URL!)
+  const orders=access.grant.super_admin || access.grant.pages.some(p=>p==='orders'||p==='custom-orders')
+  if (orders && item.source!=='woo_legacy') {
+    detail.payment_links=await paymentLinks(db,item.source==='medusa_invoice'?{invoice:row.medusa_id}:{custom:row.ref})
+    const available=detail.payment_links.filter(l=>l.target_kind==='unallocated').reduce((n,l)=>n+BigInt(l.delta_cents),0n)
+    detail.claimable_cents='0'
+    if (process.env.PAID_ORDER_PROJECTION_ENABLED==='true' && item.source==='medusa_invoice' && available>0n &&
+        financeGrant(access.grant) && row.risk==='clear' && row.payload?.owner_id &&
+        await resolveRootCustomer(db,{medusa_customer_id:row.payload.owner_id})) {
+      try {
+        const facts=await nativeFacts(db,row.medusa_id)
+        if (facts.length===1 && facts[0].kind==='invoice') {
+          const ledger=await allocations(db,facts[0])
+          await ledger.verify()
+          if (facts[0].refunds.every(r=>ledger.existing('refund:'+r.id).length))
+            detail.claimable_cents=String(ledger.balance('unallocated'))
+        }
+      } catch {
+        // Keep the posted audit trail visible even while a source needs review.
+      }
+    }
+  }
   if (item.source==='self_serve_deposit') {
     // selectedBills has already authorized this exact deposit via billAccess.
     detail.shipping_address = await currentShippingAddress(db,row.ref)

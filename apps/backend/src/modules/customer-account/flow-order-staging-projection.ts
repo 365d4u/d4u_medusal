@@ -3,6 +3,9 @@ import { studioOrderNumber, studioStages, type StudioMedia, type StudioStage, ty
 
 // Only the exporter's explicit storefront projection is accepted. Never spread a source row into JSONB.
 export type FlowProduct = {
+  is_website_order_raw?: string|null
+  custom_type?: string|null
+  compat?: {custom_type?:string|null}
   product_no: string
   customer_no?: string | null
   email?: string | null
@@ -192,6 +195,22 @@ export function projectFlowProduct(row: FlowProduct) {
     source_key:'flow:new_products:' + source, flow_product_no:source,
     order_no:validNumber ? number : source.trim(), title:title || 'Custom jewelry',
     status, preview_url:cover?.url ?? null, total_cents:total !== null && total >= 0 ? total : null,
-    paid_cents:paid, source_updated_at, detail_json:details(row,status,flags), flags,
+    classification:flowClassification(row), paid_cents:paid, source_updated_at, detail_json:details(row,status,flags), flags,
   }
+}
+
+export function flowClassification(row:FlowProduct) {
+  function mode(value:string) {
+    if (['库存品','模版标品','模板标品'].includes(value)) return 'standard'
+    if (['定制品','高定品','半定品'].includes(value)) return 'bespoke'
+    return null
+  }
+  const custom_type=row.custom_type?.trim()??''
+  const compat=row.compat?.custom_type?.trim()??''
+  const site=row.is_website_order_raw?.trim()
+  const selected=mode(custom_type||compat)
+  const conflict=!!(custom_type && compat && mode(custom_type)!==mode(compat))
+  return {custom_type,compat:{custom_type:compat},is_website_order_raw:row.is_website_order_raw??null,
+    channel:site==='是'?'website':site==='否'?'non_website':'unknown',
+    fulfillment_mode:conflict?null:selected,pending:conflict||!selected}
 }

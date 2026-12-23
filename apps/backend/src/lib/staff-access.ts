@@ -120,6 +120,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
     if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
+    if (path==="/payment-links/claim") return method==="POST" && financeGrant(grant) && (grant.super_admin || grant.pages.includes("invoices"))
     return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
       (method==='POST' && path==='') ||
       (method==='PATCH' && /^\/[^/]+\/(?:pricing|milestones)$/.test(path))

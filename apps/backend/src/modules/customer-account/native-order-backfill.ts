@@ -16,7 +16,7 @@ const page = `SELECT o.id,src.order_id IS NOT NULL AS mapped,existing.id AS exis
     AND identity.status='active'
   LEFT JOIN public.d4u_order_source src ON src.source_system='medusa_native' AND src.source_key=o.id
   LEFT JOIN public.d4u_order existing ON existing.medusa_order_id=o.id
-  WHERE ($1::text IS NULL OR o.id>$1) AND o.deleted_at IS NULL AND NOT o.is_draft_order
+  WHERE ($1::text IS NULL OR o.id>$1) AND ($2::timestamptz IS NULL OR o.created_at<$2) AND o.deleted_at IS NULL AND NOT o.is_draft_order
     AND o.status IS DISTINCT FROM 'draft' AND ${ordinaryOrderSql}
     AND NOT EXISTS (SELECT 1 FROM public.d4u_custom_order archived
       WHERE archived.medusa_order_id=o.id AND archived.deleted_at IS NOT NULL)
@@ -27,7 +27,7 @@ const page = `SELECT o.id,src.order_id IS NOT NULL AS mapped,existing.id AS exis
 
 // Summary amounts are major units. Never pass JSON numbers through JS floats.
 // Medusa serializes the original decimal under raw_<field>.value when present.
-function total(key:string) {
+export function total(key:string) {
   return decimal(`coalesce(s.totals #>> '{raw_${key},value}',s.totals->>'${key}')`)
 }
 function minor(field:string) {
@@ -37,7 +37,7 @@ function minor(field:string) {
 
 // Medusa normally stores freight on versioned shipping methods, outside the
 // summary. Adjustments are pre-tax and each tax rate is a percentage.
-const shipping = `SELECT sum(
+export const shipping = `SELECT sum(
     CASE WHEN m.is_tax_inclusive THEN m.amount ELSE m.amount * tax.factor END
       - discount.amount * tax.factor) AS fee
   FROM public.order_shipping sh
@@ -114,7 +114,7 @@ export async function backfillNativeOrders(db:Connection,apply:boolean) {
   for (;;) {
     if (apply) await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
     try {
-      const batch:Candidate[] = (await db.query<Candidate>(page,[cursor])).rows
+      const batch:Candidate[] = (await db.query<Candidate>(page,[cursor,process.env.PAID_ORDER_CUTOVER_AT])).rows
       const roots = new Map<string,string|null>()
       const owners:Record<string,string|null> = Object.create(null)
       const ids:string[] = []

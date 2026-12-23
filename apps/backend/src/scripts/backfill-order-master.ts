@@ -29,7 +29,9 @@ const times = studioStages.map(stage=>{
 // Batched equivalent of Phase 1's customer-number lookup. Hold, CRM mismatch,
 // missing roots and cyclic/overlong chains leave the historical piece unowned.
 const flow = `WITH RECURSIVE batch AS MATERIALIZED (
-    SELECT f.* FROM public.d4u_flow_order_staging f WHERE id=ANY($1) FOR SHARE
+    SELECT f.*,f.detail_json#>'{stage_updates,classification}' classification
+    FROM public.d4u_flow_order_staging f WHERE id=ANY($1)
+      AND f.detail_json#>>'{stage_updates,classification,fulfillment_mode}' IN ('standard','bespoke') FOR SHARE
   ), lineage AS (
     SELECT f.id,p.customer_no,p.status,p.merged_into_customer_no,p.crm_id,1 AS depth FROM batch f
     JOIN public.d4u_customer_profile p ON p.customer_no=upper(btrim(f.flow_cus_id))
@@ -44,14 +46,14 @@ const flow = `WITH RECURSIVE batch AS MATERIALIZED (
       title,status,preview_url,product_total_cents,grand_total_cents,total_paid_cents,current_stage,
       sketch_at,cad_at,production_at,ready_at,shipping_at,delivered_at,shipping_carrier,tracking_number,
       is_test,spec_json,detail_json,created_at,updated_at)
-    SELECT 'ORD_'||substr(f.id,4),f.order_no,f.order_no,l.customer_no,'legacy_flow','bespoke',
+    SELECT 'ORD_'||substr(f.id,4),f.order_no,f.order_no,l.customer_no,'legacy_flow',f.classification->>'fulfillment_mode',
       f.title,f.status,f.preview_url,f.total_cents,f.total_cents,greatest(f.paid_cents,0),
       CASE WHEN f.detail_json->>'current_stage'=ANY($2) THEN f.detail_json->>'current_stage' END,
       `+times.join(',')+`,f.detail_json #>> '{shipment,carrier}',f.detail_json #>> '{shipment,tracking_number}',
       starts_with(f.flow_product_no,'TEST_WEB_') AND starts_with(f.title,'[Test]'),
       CASE WHEN f.paid_cents IS NULL OR f.paid_cents<0
         THEN jsonb_build_object('legacy_paid_cents',f.paid_cents::text) END,
-      f.detail_json,f.created_at,f.updated_at
+      (f.detail_json#-'{stage_updates,classification}')||jsonb_build_object('classification',f.classification,'payment_basis','snapshot'),f.created_at,f.updated_at
     FROM batch f LEFT JOIN lineage l ON l.id=f.id AND l.status='active'
       AND (f.crm_id IS NULL OR f.crm_id=l.crm_id)
     RETURNING id
@@ -93,7 +95,7 @@ async function custom(db:Connection,ids:string[]) {
     RETURNING order_id`,[ids,JSON.stringify(owners)])
 }
 
-async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean) {
+async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean,repair=false) {
   const [table,system] = sources[kind]
   const stats = {scanned:0,unmapped:0,inserted:0,updated:0}
   const match = kind==='media'
@@ -102,7 +104,9 @@ async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean) {
   let cursor:string|null = null
   for (;;) {
     const batch:Mapping[] = (await db.query<Mapping>('SELECT b.id,EXISTS ('+match+
-      ') AS mapped FROM public.'+table+' b WHERE ($1::text IS NULL OR b.id>$1) ORDER BY b.id LIMIT 500',[cursor])).rows
+      ') AS mapped FROM public.'+table+' b WHERE ($1::text IS NULL OR b.id>$1)'+
+      (kind==='custom'?' AND ($2::timestamptz IS NULL OR b.created_at<$2)':'')+' ORDER BY b.id LIMIT 500',
+      kind==='custom'?[cursor,process.env.PAID_ORDER_CUTOVER_AT]:[cursor])).rows
     if (!batch.length) return stats
     cursor = batch[batch.length-1].id
     stats.scanned += batch.length
@@ -110,9 +114,20 @@ async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean) {
     // Orders are insert-only. Revisit media to resolve pending keys without
     // overwriting newer snapshots, hidden reports or manual order revisions.
     const ids = batch.filter(b=>kind==='media'||!b.mapped).map(b=>b.id)
-    if (!apply || !ids.length) continue
+    if (!apply || (!ids.length && !repair)) continue
     await db.query('BEGIN')
     try {
+      if (kind==='flow' && repair) {
+        const fixed=await db.query(`WITH candidates AS MATERIALIZED (
+          SELECT o.id,o.version,f.detail_json#>'{stage_updates,classification}' c
+          FROM d4u_flow_order_staging f JOIN d4u_order_source s ON s.source_system='flow_staging' AND s.source_key=f.id
+          JOIN d4u_order o ON o.id=s.order_id WHERE f.id=ANY($1) AND o.origin='legacy_flow' AND o.deleted_at IS NULL)
+          UPDATE d4u_order o SET detail_json=coalesce(o.detail_json,'{}')||jsonb_build_object('classification',a.c),
+            fulfillment_mode=coalesce(a.c->>'fulfillment_mode',o.fulfillment_mode),version=o.version+1,updated_at=now()
+          FROM candidates a WHERE o.id=a.id AND o.version=a.version AND a.c IS NOT NULL
+            AND o.detail_json->'classification' IS DISTINCT FROM a.c RETURNING o.id`,[batch.map(b=>b.id)])
+        stats.updated+=fixed.rows.length
+      }
       if (kind==='media') {
         const changes = await mirrorOrderMedia(db,ids)
         stats.inserted += changes.inserted
@@ -130,7 +145,7 @@ async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean) {
 }
 
 export async function backfillOrderMaster(args:string[]) {
-  const {values} = parseArgs({args,options:{apply:{type:'boolean'},'dry-run':{type:'boolean'}}})
+  const {values} = parseArgs({args,options:{'repair-classification':{type:'boolean'},apply:{type:'boolean'},'dry-run':{type:'boolean'}}})
   if (!process.env.DATABASE_URL || (values.apply && values['dry-run'])) throw new Error('Invalid arguments')
   const apply = !!values.apply
   const db = new Client({connectionString:process.env.DATABASE_URL})
@@ -139,7 +154,7 @@ export async function backfillOrderMaster(args:string[]) {
     await db.query("SET TIME ZONE 'Asia/Shanghai'")
     if (apply) await db.query("SELECT pg_advisory_lock(hashtextextended('d4u:order-backfill',0))")
     else await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    const result = {mode:apply?'apply':'dry-run',flow:await migrate(db,'flow',apply),
+    const result = {mode:apply?'apply':'dry-run',flow:await migrate(db,'flow',apply,values['repair-classification']),
       custom:await migrate(db,'custom',apply),native:await backfillNativeOrders(db,apply),
       media:await migrate(db,'media',apply)}
     if (apply) await syncOrderMonthlySequences(db)

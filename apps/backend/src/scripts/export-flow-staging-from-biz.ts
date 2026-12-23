@@ -53,6 +53,9 @@ export function flowPageSql(offset: number) {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid page')
   return `SELECT k.total,k.watermark,
     jsonb_build_object(
+      'is_website_order_raw',coalesce(to_jsonb(p)->>'is_website_order_raw',k.website),
+      'custom_type',coalesce(to_jsonb(p)->>'custom_type',k.custom_type),
+      'compat',jsonb_build_object('custom_type',coalesce(to_jsonb(p)#>>'{compat,custom_type}',k.compat_type)),
       'product_no',p.product_no,'product_name',p.product_name,'customer_no',p.customer_no,
       'email',c.email,'multi_cus_same_email',conflicts.customer_no IS NOT NULL,
       'status',${label},'product_stage',s.phase,
@@ -87,6 +90,8 @@ export function flowPageSql(offset: number) {
     ) AS product
   FROM (
     SELECT product_no,updated_at,count(*) OVER()::int AS total,
+      to_jsonb(new_products)->>'is_website_order_raw' AS website,to_jsonb(new_products)->>'custom_type' AS custom_type,
+      to_jsonb(new_products)#>>'{compat,custom_type}' AS compat_type,
       concat(max(updated_at) OVER(),'/',(SELECT max(updated_at) FROM public.new_customers)) AS watermark
     FROM public.new_products ORDER BY product_no COLLATE "C" LIMIT ${limit} OFFSET ${offset}
   ) k
