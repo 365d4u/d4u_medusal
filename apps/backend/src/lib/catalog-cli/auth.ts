@@ -11,7 +11,7 @@ const actors = new WeakMap<object, CliStaffUser>()
 export const cliActor = (req: object) => actors.get(req)
 const unauthorized = (res: MedusaResponse) => res.status(401).json({ message: '会话无效，请运行 d4u login 重新登录' })
 
-export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Cache-Control', 'private, no-store')
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
@@ -21,14 +21,20 @@ export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaRespons
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)
   res.setHeader('X-D4U-CLI-Latest-Version', latestVersion)
-  if (compareSemver(current, minVersion) < 0) {
-    return res.status(426).json({
+  if (!current || current.length > 32 || compareSemver(current, minVersion) < 0) {
+    res.status(426).json({
       code: 'CLI_UPGRADE_REQUIRED',
       message: '当前 d4u CLI 版本过低（需 >= ' + minVersion + '），请先运行 d4u upgrade 升级后再继续操作。',
       current_version: current ?? null, min_version: minVersion, latest_version: latestVersion,
       upgrade_command: 'd4u upgrade',
     })
+    return false
   }
+  return true
+}
+
+export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+  if (!acceptsCliVersion(req,res)) return
   if (!iamEnabled()) return unauthorized(res)
   try {
     const identity = await cliIdentity(iamConfig(), cliAuthorization(req))

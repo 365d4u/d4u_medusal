@@ -67,6 +67,9 @@ export function showConfig() {
 }
 
 const loginHint = '请运行 d4u login 登录 365D IAM'
+let command: string
+// bin.ts calls this only after an exact match against the command registry.
+export function setCommand(key: string) { command = key }
 const authPath = '/auth/staff/iam/cli/'
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly details: Record<string, unknown> = {}) { super(message) }
@@ -76,7 +79,7 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(url + path, {
     method: data === undefined ? 'GET' : 'POST',
-    headers: { ...cliHeaders, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
+    headers: { ...cliHeaders, 'X-D4U-CLI-Command': command, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
     redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })

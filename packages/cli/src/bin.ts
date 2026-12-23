@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
-import { asJson, configure, logout, output, showConfig } from './runtime'
+import { setCommand, asJson, configure, logout, output, showConfig } from './runtime'
 import { login, whoami } from './commands/iam'
 import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
@@ -116,6 +116,7 @@ async function main() {
   const key = ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
   landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
+  setCommand(key)
   for (const flag of Object.keys(values)) {
     if (flag !== 'json' && !allowed[key].includes(flag)) throw new Error('Unsupported flag for ' + key + ': --' + flag)
   }

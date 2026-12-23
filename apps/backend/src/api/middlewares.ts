@@ -1,3 +1,4 @@
+import { staffAudit } from '../lib/staff-audit'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
@@ -71,7 +72,7 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
-  { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/', middlewares: [staffAudit, crmIntegrationAccess] },
   { matcher: '/store/guest-deposits', method: 'POST', bodyParser: false,
     middlewares: [privateStoreHeaders, express.json({ limit: '8kb', inflate: false })] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },

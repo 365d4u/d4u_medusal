@@ -1,3 +1,4 @@
+import { noteAuditActor } from '../modules/staff-iam/audit-actor'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
 import { equal, sha256 } from '../modules/payment-shared/security'
@@ -75,13 +76,14 @@ export async function issueLanding(req: AuthenticatedMedusaRequest, res: MedusaR
   } catch (e) { return landingFailure(res,e) }
 }
 
-async function verify(raw: string | null, id?: string) {
+async function verify(req:MedusaRequest, raw: string | null, id?: string) {
   if (!raw) expired()
   const ticket: Ticket = JSON.parse(raw)
   if (ticket?.scope !== 'landing' || !Number.isSafeInteger(ticket.expires) || ticket.expires<=Date.now() ||
       (id && ticket.draft_id!==id) || ![ticket.actor,ticket.open,ticket.local,ticket.iam,ticket.draft_id]
         .every(v => typeof v==='string' && !!v)) expired()
   if (!await previewSessionActive(iamConfig(),ticket.local,ticket.iam,ticket.actor,ticket.open)) expired()
+  noteAuditActor(req,{user_id:ticket.actor,open_id:ticket.open})
   if (!allowsStaffRequest(await currentStaffGrant(ticket.actor),'POST',handoff)) denied()
   return ticket
 }
@@ -90,7 +92,7 @@ export async function exchangeLanding(req: MedusaRequest, res: MedusaResponse) {
   try {
     const code = only(req,'code')
     if (!tokenPattern.test(code)) expired()
-    const ticket = await verify(await landingCache.consume(code))
+    const ticket = await verify(req,await landingCache.consume(code))
     const draft = active(await req.scope.resolve<LandingService>('landing').getDraftById(ticket.draft_id))
     const preview_token = randomToken()
     if (ticket.expires <= Date.now()) expired()
@@ -108,13 +110,13 @@ export async function readLanding(req: MedusaStoreRequest, res: MedusaResponse) 
     const service = req.scope.resolve<LandingService>('landing')
     // A revoked draft is gone even after all its device keys have been deleted.
     const draft = active(await service.getDraftById(id))
-    const ticket = await verify(await landingCache.read(token),id)
+    const ticket = await verify(req,await landingCache.read(token),id)
     const query = waterfallQuery(req.query)
     const selection = sha256(JSON.stringify(query))
     const { response,hit } = await landingSnapshot(req.scope,draft,query,false,req.publishable_key_context?.sales_channel_ids ?? [])
     const current = active(await service.getDraftById(id))
     // On cache misses the upstream read can outlive a permission or session.
-    if (!hit) await verify(await landingCache.read(token),id)
+    if (!hit) await verify(req,await landingCache.read(token),id)
     if (current.revision !== response.draft.revision || current.product_revision !== response.draft.product_revision)
       throw new LandingError(409,'SNAPSHOT_CHANGED')
     const unchanged = hit && ticket.selection === selection && req.get('if-none-match') === response.etag

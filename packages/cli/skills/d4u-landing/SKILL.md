@@ -7,7 +7,7 @@ description: 用 365D4U 官方 d4u CLI 查询官网配置与公开商品，为�
 
 V1 仅预览，不发布、不修改官网配置或商品状态。官网站点配置、公开商品目录与落地页草稿只通过 365D IAM 授权的 d4u 官方 API 读取。严禁抓取网页、直连数据库或切换未授权备用数据源。不得分享凭据。
 
-先用 `d4u --version` 确认版本至少 0.6.0，必要时用 `d4u upgrade`。通过 `d4u login` 登录并用 `d4u whoami --json` 查看 permissions。遇到 401 停止并提示重新登录。遇到 403 立即停手，按操作提示申请权限。
+先用 `d4u --version` 确认版本至少 0.7.0，必要时用 `d4u upgrade`。通过 `d4u login` 登录并用 `d4u whoami --json` 查看 permissions。遇到 401 停止并提示重新登录。遇到 403 立即停手，按操作提示申请权限。
 
 - 站点配置需要 store-settings 或 landing-edit。
 - 公开商品需要 catalog-read 或 products。

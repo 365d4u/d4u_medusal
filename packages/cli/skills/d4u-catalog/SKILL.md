@@ -35,7 +35,7 @@ d4u category get pcat_123
 - macOS / Linux 运行 `curl -fsS https://madmin.365d4u.com/cli/install.sh | sh`。
 - Windows PowerShell 5.1 / 7 运行 `irm https://madmin.365d4u.com/cli/install.ps1 | iex`。
 
-`d4u upgrade --check --json` 查询最低版本、最新版本和升级原因。本次最低版本为 `0.3.0`。仅有新版提示且 `force_upgrade` 为 false 时可继续。**遇到 `CLI_UPGRADE_REQUIRED`、退出码 42、HTTP 426 或 `force_upgrade` 为 true，立即停止商品操作，先提醒同事或执行 `d4u upgrade`，运行 `d4u --version` 确认达到最低版本后再继续。** 旧版没有升级命令时重跑安装脚本。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
+`d4u upgrade --check --json` 查询最低版本、最新版本和升级原因。本次最低版本为 `0.7.0`。仅有新版提示且 `force_upgrade` 为 false 时可继续。**遇到 `CLI_UPGRADE_REQUIRED`、退出码 42、HTTP 426 或 `force_upgrade` 为 true，立即停止商品操作，先提醒同事或执行 `d4u upgrade`，运行 `d4u --version` 确认达到最低版本后再继续。** 旧版没有升级命令时重跑安装脚本。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
 
 ## 登录与权限
 

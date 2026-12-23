@@ -20,7 +20,7 @@ function protectConsentRequest(event: unknown) {
 // token evaluation so auth failures and body-parser errors are covered as well.
 export function redactWooUrl(value:unknown){
   if(typeof value!=='string')return '-'
-  if (/\/(?:admin\/(?:staff-access|customer-tools|landing-preview|catalog-cli)|api\/internal\/storefront-preview|store\/internal\/landing-preview|preview\/landing)(?:[/?]|$)/i.test(value))
+  if (/\/(?:admin\/(?:staff-access|staff\/audit-logs|customer-tools|landing-preview|catalog-cli)|api\/internal\/storefront-preview|store\/internal\/landing-preview|preview\/landing)(?:[/?]|$)/i.test(value))
     return value.split(/[?#]/,1)[0]
   if (consentPath.test(value)) return value.split(/[?#]/, 1)[0]
   if (/\/store\/account\/auth(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]

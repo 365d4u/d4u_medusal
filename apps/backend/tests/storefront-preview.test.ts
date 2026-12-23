@@ -30,6 +30,7 @@ import { landingCache } from '../src/lib/landing-preview-redis'
 import { LANDING_PREVIEW_HEADERS } from '../src/shared/contracts'
 import { cliBearer } from '../src/modules/staff-iam/cli'
 import { previewCache, previewKey } from '../src/lib/storefront-preview-redis'
+import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { PREVIEW_HEADERS, type StorefrontPreviewExchangeResponse } from '../src/shared/contracts'
 import { fixture } from './customization-fixture'
@@ -83,6 +84,7 @@ async function isolatedCache(t: TestContext) {
 }
 
 test('storefront preview through the Medusa file router with verified human IAM and PostgreSQL',async t => {
+  const auditCapture = t.mock.method(auditQueue,'add',(_row:Parameters<typeof auditQueue.add>[0])=>{})
   const previous = {...process.env}
   t.after(() => { process.env = previous })
   const { pg,rt,draft,pay } = await fixture()
@@ -312,6 +314,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     await restore()
     const auth = headers(view)
     assert.equal((await expect(center,200,auth)).count,1)
+    assert.equal(auditCapture.mock.calls.at(-1)?.arguments[0].actor_id,'staff-1')
     await expect(center+'/order_'+piece.id,404,auth)
     await expect(center+'?order_kind=custom',403,auth)
     await expect(custom,403,auth)
@@ -939,7 +942,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
       })
       t.mock.method(landingCache,'revoke',async ()=>{ store.clear() })
     }
-    const cli = { authorization:'Bearer '+cliBearer(config,sid),'x-d4u-cli-version':'0.3.0' }
+    const cli = { authorization:'Bearer '+cliBearer(config,sid),'x-d4u-cli-version':'0.7.0' }
     const path='/admin/catalog-cli/landing/'
     const internalRoot='/store/internal/landing-preview/'
     const auth = { 'x-publishable-api-key':'pk_test',[LANDING_PREVIEW_HEADERS.internal]:secret }
