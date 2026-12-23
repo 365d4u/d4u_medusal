@@ -117,6 +117,13 @@ export function previewPermissions(grant: StaffGrant | null, issued?: Storefront
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
+    if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
+    const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
+    return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
+      (method==='POST' && path==='') ||
+      (method==='PATCH' && /^\/[^/]+\/(?:pricing|milestones)$/.test(path))
+  }
   if (/^\/admin\/customer-profiles(?:\/|$)/.test(resource)) {
     if (!hasCustomerAccess(grant)) return false
     const path = resource.slice('/admin/customer-profiles'.length).replace(/\/$/,'')

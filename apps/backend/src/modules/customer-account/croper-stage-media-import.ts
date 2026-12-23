@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { z } from '@medusajs/framework/zod'
 import type { Connection } from '../customization/store'
+import { dualWriteMedia } from './order-stage-media'
 import { studioMedia } from './flow-order-staging-projection'
 
 const reportId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
@@ -60,7 +61,7 @@ const upsert = `INSERT INTO public.d4u_flow_order_stage_media AS m
     media_type=excluded.media_type,media_role=excluded.media_role,media_url=excluded.media_url,
     crop_index=excluded.crop_index,sort_order=excluded.sort_order,captured_at=excluded.captured_at,
     snapshot_at=excluded.snapshot_at,is_visible=true,updated_at=now()
-  WHERE (m.snapshot_at < excluded.snapshot_at OR (m.is_visible AND m.snapshot_at = excluded.snapshot_at)) AND
+  WHERE m.is_visible AND m.snapshot_at <= excluded.snapshot_at AND
     (m.staging_id,m.flow_product_no,m.gallery_kind,m.media_type,m.media_role,m.media_url,
       m.crop_index,m.sort_order,m.captured_at,m.snapshot_at,m.is_visible)
     IS DISTINCT FROM
@@ -95,8 +96,8 @@ async function hideMedia(db: Connection, hides: Hide[]) {
       AND (h.product IS NULL OR m.flow_product_no=h.product)
       AND (h.kinds IS NULL OR m.gallery_kind=ANY(h.kinds))
       AND (h.ids IS NULL OR m.source_report_id=ANY(h.ids))
-    RETURNING 1`,[JSON.stringify(selectors)])
-  return rows.length
+    RETURNING m.id`,[JSON.stringify(selectors)])
+  return rows.map(row=>row.id)
 }
 
 async function writeBatch(db: Connection, batch: RecordToWrite[], hides: Hide[] = []) {
@@ -105,7 +106,13 @@ async function writeBatch(db: Connection, batch: RecordToWrite[], hides: Hide[] 
   await db.query('BEGIN')
   try {
     const { rows } = records.length ? await db.query<{id:string}>(upsert,[JSON.stringify(records)]) : {rows:[]}
-    const hidden = hides.length ? await hideMedia(db,hides) : 0
+    const hiddenIds = hides.length ? await hideMedia(db,hides) : []
+    // Include unchanged replays to attach pending reports after an order import.
+    const reports = records.map(r=>r.source_report_id)
+    const persisted = reports.length ? (await db.query(`SELECT id FROM public.d4u_flow_order_stage_media
+      WHERE source_system='croper' AND source_report_id=ANY($1)`,[reports])).rows : []
+    await dualWriteMedia(db,[...hiddenIds,...persisted.map(row=>row.id)])
+    const hidden = hiddenIds.length
     await db.query('COMMIT')
     const inserted = rows.filter(row => proposed.has(row.id)).length
     return { inserted, updated:rows.length-inserted, unchanged:batch.length-rows.length, hidden }
@@ -176,11 +183,19 @@ export async function importCroperMedia(db: Connection, input: AsyncIterable<unk
   if (hideMissing) {
     summary.hide_skipped = !summary.matched_rows || snapshots.size !== 1 || !!(summary.rejected_row || summary.rejected_url)
     if (apply && !summary.hide_skipped) {
-      const { rows } = await db.query(`UPDATE public.d4u_flow_order_stage_media
-        SET is_visible=false,snapshot_at=$1,updated_at=now()
-        WHERE source_system='croper' AND is_visible AND snapshot_at <= $1
-          AND NOT (source_report_id = ANY($2::text[])) RETURNING 1`, [[...snapshots][0],[...reports]])
-      summary.hidden = rows.length
+      await db.query('BEGIN')
+      try {
+        const { rows } = await db.query(`UPDATE public.d4u_flow_order_stage_media
+          SET is_visible=false,snapshot_at=$1,updated_at=now()
+          WHERE source_system='croper' AND is_visible AND snapshot_at <= $1
+            AND NOT (source_report_id = ANY($2::text[])) RETURNING id`, [[...snapshots][0],[...reports]])
+        await dualWriteMedia(db,rows.map(row=>row.id))
+        await db.query('COMMIT')
+        summary.hidden = rows.length
+      } catch (error) {
+        await db.query('ROLLBACK')
+        throw error
+      }
     }
   }
   return summary

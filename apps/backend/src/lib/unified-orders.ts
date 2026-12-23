@@ -1,0 +1,65 @@
+import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { z } from '@medusajs/framework/zod'
+import { accountDatabase } from '../modules/customer-account/database'
+import { AccountError } from '../modules/customer-account/errors'
+import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
+  updateUnifiedOrderMilestones, updateUnifiedOrderPricing } from '../modules/customer-account/order-master'
+import { staffIam } from '../modules/staff-iam/http'
+import { pool } from '../modules/staff-iam/store'
+import { studioStages, unifiedFulfillmentModes, unifiedOrderOrigins, unifiedOrderStatuses } from '../shared/contracts'
+import { allowsStaffRequest, type StaffGrant } from './staff-access'
+
+const field = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/)
+const customer = field.regex(/^CUS\d+$/i)
+const mode = z.enum(unifiedFulfillmentModes)
+const cents = z.union([z.number().int().nonnegative().safe(),z.string().regex(/^\d{1,19}$/)])
+const version = z.number().int().positive().max(2147483647)
+const timestamp = z.string().datetime({offset:true}).refine(value=>Number.isFinite(Date.parse(value))).optional()
+const page = z.string().regex(/^\d+$/).transform(Number)
+const search = z.object({
+  q:field.optional(),order_no:field.optional(),legacy_order_no:field.optional(),
+  customer_no:customer.optional(),email:field.email().optional(),status:field.optional(),
+  origin:z.enum(unifiedOrderOrigins).optional(),fulfillment_mode:mode.optional(),
+  limit:page.pipe(z.number().min(1).max(100)).optional(),
+  offset:page.pipe(z.number().max(2147483647)).optional(),
+}).strict()
+
+const pricing = z.object({product_total_cents:cents.nullable(),shipping_fee_cents:cents}).strict()
+const create = pricing.extend({customer_no:customer,title:field,fulfillment_mode:mode,threshold_policy_code:field.optional()})
+const revise = pricing.partial().extend({version})
+const milestones = z.object({
+  version,current_stage:z.enum(studioStages).optional(),status:z.enum(unifiedOrderStatuses).optional(),
+  sketch_at:timestamp,cad_at:timestamp,production_at:timestamp,ready_at:timestamp,shipping_at:timestamp,delivered_at:timestamp,
+  shipping_carrier:field.nullish(),tracking_number:field.nullish(),
+  tracking_url:z.string().max(2048).url().regex(/^https:\/\//i).nullish(),
+}).strict()
+
+export function unifiedOrders(action:'list'|'detail'|'create'|'pricing'|'milestones') {
+  return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
+    res.setHeader('Cache-Control','private, no-store')
+    try {
+      const iam = staffIam(req)
+      if (!iam || iam.context!==req.auth_context) throw new AccountError(401,'IAM_LOGIN_REQUIRED')
+      if (!allowsStaffRequest(req.staff_grant??null,req.method,req.originalUrl))
+        throw new AccountError(403,'ORDER_ACCESS_DENIED')
+      const result = await accountDatabase(pool()).run(async work=>{
+        if (action!=='list') z.object({}).strict().parse(req.query)
+        if (action==='create') return {order:await createUnifiedOrder(work,create.parse(req.body))}
+        if (action==='pricing') return {order:await updateUnifiedOrderPricing(work,{
+          ...revise.parse(req.body),id:field.parse(req.params.id),actor_id:iam.context.actor_id})}
+        if (action==='milestones') return {order:await updateUnifiedOrderMilestones(work,{
+          ...milestones.parse(req.body),id:field.parse(req.params.id)})}
+        return work.transaction(async db=>{
+          await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+          if (action==='list') return listUnifiedOrders(db,search.parse(req.query))
+          return {order:await getUnifiedOrderDetail(db,field.parse(req.params.id))}
+        })
+      })
+      return res.status(action==='create'?201:200).json(result)
+    } catch (error) {
+      if (error instanceof AccountError) return res.status(error.status).json({code:error.code})
+      if (error instanceof z.ZodError) return res.status(400).json({code:'INVALID_ORDER_REQUEST'})
+      return res.status(503).json({code:'ORDER_MASTER_UNAVAILABLE'})
+    }
+  }
+}
