@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
 import { projectFlowProduct, type FlowProduct } from '../src/modules/customer-account/flow-order-staging-projection'
@@ -91,6 +92,9 @@ test('migration is additive and repeatable, full import resolves every bucket an
       await db.query(String(q))
     }
   }
+  const directory = new Migration20261223051700(null!,null!)
+  await directory.up()
+  for (const sql of directory.getQueries()) await db.query(String(sql))
   const rollback = new Migration20261223010000(null!,null!)
   await rollback.down()
   assert.deepEqual(rollback.getQueries(),[])
@@ -145,6 +149,9 @@ test('global collision detection spans two 500-row batches, including changes to
   const m = new Migration20261223010000(null!,null!)
   await m.up()
   for (const sql of m.getQueries()) await db.query(String(sql))
+  const directory = new Migration20261223051700(null!,null!)
+  await directory.up()
+  for (const sql of directory.getQueries()) await db.query(String(sql))
   const rows = Array.from({length:501},(_,i) => example('CD'+i,'CUS'+i,null))
   rows[0].email = rows[500].email = 'split@example.test'
   rows[1].email = 'mixed@example.test'

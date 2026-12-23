@@ -14,6 +14,8 @@ import { asValue } from '@medusajs/framework/awilix'
 import { configManager } from '@medusajs/framework/config'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { register } from '../instrumentation'
+import { mirrorProducts } from '../src/modules/customer-account/flow-products-read'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { Migration20261223050600 } from '../src/modules/customer-account/migrations/Migration20261223050600'
 import { stageGalleries, stageMediaFixture } from './stage-media-fixture'
@@ -511,7 +513,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     const auth = headers(await exchange((await issue()).code))
     const start = flow.mock.callCount()
     await pg.exec('ALTER TABLE order_line_item ADD title text, ADD deleted_at timestamptz')
-    for (const Migration of [Migration20261223010000,Migration20261223050600]) {
+    for (const Migration of [Migration20261223010000,Migration20261223050600,Migration20261223051700]) {
       const migration = new Migration(null!,null!)
       await migration.up()
       for (const sql of migration.getQueries()) await pg.query(String(sql))
@@ -542,6 +544,28 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.doesNotMatch(JSON.stringify(detail),/croper|source_report_id|FSM_|hidden\.jpg/)
     assert.equal((await expect(studioDetail+'AD1',200,auth)).order.detail_key,key)
     await expect(studioDetail+'FS_'+'C'.repeat(32),404,auth)
+    await t.test('a second registered mailbox previews the same bridge-only pieces and galleries read-only',async () => {
+      await pg.exec(`INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('CUS1','101');
+        UPDATE d4u_flow_order_staging SET crm_id='101' WHERE flow_cus_id='CUS1';
+        INSERT INTO d4u_flow_customer_email(id,flow_cus_id,crm_id,email_normalized)
+        VALUES ('FCE_'||repeat('A',32),'CUS1','101','a@example.test'),
+               ('FCE_'||repeat('B',32),'CUS1','101','second@example.test');
+        UPDATE customer SET email='second@example.test' WHERE id='cus_a'`)
+      const state = async () => (await pg.query('SELECT id,linked_customer_id,updated_at FROM d4u_flow_customer_email ORDER BY id')).rows
+      const original = await state()
+      const page = await expect(studio,200,auth)
+      assert.deepEqual(page.orders,(await mirrorProducts(pg,'cus_a','second@example.test',[])).orders)
+      assert.equal(page.orders.length,2)
+      assert.deepEqual((await expect(studioDetail+key,200,auth)).order.galleries,stageGalleries)
+      await expect(studioDetail+'AD3',404,auth)
+      assert.deepEqual(await snapshot(),before)
+      assert.deepEqual(await state(),original)
+      await pg.exec("UPDATE d4u_flow_customer_email SET email_status='revoked' WHERE email_normalized='second@example.test'")
+      assert.equal((await expect(studio,200,auth)).orders.length,0)
+      await expect(studioDetail+key,404,auth)
+      await pg.exec("UPDATE customer SET email='a@example.test' WHERE id='cus_a'")
+      assert.deepEqual((await expect(studio,200,auth)).orders,page.orders)
+    })
     await t.test('machine sync authenticates, links early uploads by product number and scopes hides',async () => {
       const path = '/internal/croper/stage-media/sync'
       const token = randomToken()

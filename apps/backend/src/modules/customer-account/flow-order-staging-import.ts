@@ -103,13 +103,14 @@ function bind(row: Candidate, matches: Map<string,AccountMatch>) {
 export const newStagingId = () => 'FS_' + randomBytes(16).toString('hex').toUpperCase()
 export const insertStagingRows = `INSERT INTO public.d4u_flow_order_staging AS existing
   (id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,linked_customer_id,link_source,
-   audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at)
+   audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at,crm_id)
   SELECT id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,linked_customer_id,link_source,
-   audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at
-  FROM jsonb_populate_recordset(NULL::public.d4u_flow_order_staging,$1::jsonb)
+   audit_bucket,issue_flags,order_no,title,status,preview_url,total_cents,paid_cents,detail_json,source_updated_at,
+   (SELECT c.crm_id FROM public.d4u_flow_customer_staging c WHERE c.flow_cus_id=upper(btrim(p.flow_cus_id)))
+  FROM jsonb_populate_recordset(NULL::public.d4u_flow_order_staging,$1::jsonb) p
   `
 const upsert = insertStagingRows + `ON CONFLICT (source_key) DO UPDATE SET
-    flow_cus_id=excluded.flow_cus_id,flow_email_normalized=excluded.flow_email_normalized,
+    flow_cus_id=excluded.flow_cus_id,crm_id=excluded.crm_id,flow_email_normalized=excluded.flow_email_normalized,
     linked_customer_id=excluded.linked_customer_id,link_source=excluded.link_source,
     audit_bucket=excluded.audit_bucket,issue_flags=excluded.issue_flags,
     order_no=excluded.order_no,title=excluded.title,status=excluded.status,preview_url=excluded.preview_url,
@@ -119,12 +120,17 @@ const upsert = insertStagingRows + `ON CONFLICT (source_key) DO UPDATE SET
     AND (existing.source_updated_at IS NULL OR existing.source_updated_at <= excluded.source_updated_at)
   RETURNING id`
 
+// Read the directory only after any ongoing CRM transfer has committed.
+export const lockFlowDirectory = (db:Connection) =>
+  db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('d4u-flow:customer-mirror',0))")
+
 // Use a single pinned client. A fresh random proposed id can only be returned by an insert.
 async function writeBatch(db: Connection, batch: ReturnType<typeof bind>[]) {
   const records = batch.map(row => ({...row,id:newStagingId()}))
   const proposed = new Set(records.map(r => r.id))
   await db.query('BEGIN')
   try {
+    await lockFlowDirectory(db)
     const { rows } = await db.query<{id:string}>(upsert,[JSON.stringify(records)])
     await db.query('COMMIT')
     const inserted = rows.filter(r => proposed.has(r.id)).length

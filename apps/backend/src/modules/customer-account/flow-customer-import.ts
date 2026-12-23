@@ -36,9 +36,7 @@ function eligible(s: Staged, c: Candidate) {
     s.flow_email_normalized === c.email_normalized && !s.issue_flags.includes('bad_email')
 }
 
-async function planBatch(db: Connection, batch: Candidate[], apply:boolean) {
-  const emails = batch.map(c => c.email_normalized)
-  const ids = batch.map(c => c.flow_cus_id)
+export async function lockAccountOwners(db:Connection, emails:string[], ids:string[], apply:boolean) {
   // READ COMMITTED needs a separate statement *after* acquiring these locks to see
   // a racing OTP claim or guest deposit. Use the same lock key and a fixed order.
   if (apply) await db.query(`SELECT pg_advisory_xact_lock(hashtextextended(key,0))
@@ -58,6 +56,13 @@ async function planBatch(db: Connection, batch: Candidate[], apply:boolean) {
     WHERE p.deleted_at IS NULL AND p.provider='customer-emailpass' AND lower(btrim(p.entity_id,$1))=ANY($2::text[])
     UNION ALL SELECT email_normalized,customer_id FROM public.d4u_customer_auth_identity
     WHERE deleted_at IS NULL AND email_normalized=ANY($2::text[])`,[mailboxWhitespace,emails])
+  return { owners, identities }
+}
+
+async function planBatch(db: Connection, batch: Candidate[], apply:boolean) {
+  const emails = batch.map(c => c.email_normalized)
+  const ids = batch.map(c => c.flow_cus_id)
+  const { owners, identities } = await lockAccountOwners(db,emails,ids,apply)
 
   const { rows:staged } = await db.query<Staged>(`
     SELECT id,flow_cus_id,flow_email_normalized,linked_customer_id,audit_bucket,link_source,issue_flags,
@@ -96,17 +101,22 @@ async function planBatch(db: Connection, batch: Candidate[], apply:boolean) {
   return {create, links, reused, skipped_guest, skipped_no_target, blocked_conflict}
 }
 
-async function writeBatch(db:Connection, plan:Awaited<ReturnType<typeof planBatch>>, batchId:string) {
-  if (plan.create.length) {
+export async function insertSilentCustomers(db:Connection, create:{id:string,email:string,first_name:string|null,cus:string}[],
+  batchId:string, version:string) {
+  if (create.length) {
     const result = await db.query(`
       INSERT INTO public.customer (id,email,first_name,last_name,phone,has_account,metadata)
       SELECT id,email,first_name,NULL,NULL,true,
         jsonb_build_object('source','flow_import','flow_cus_id',cus,'imported_at',now(),
           'batch_id',$2::text,'rule_version',$3::text)
       FROM jsonb_to_recordset($1::jsonb) c(id text,email text,first_name text,cus text)
-      RETURNING id`,[JSON.stringify(plan.create),batchId,ruleVersion])
-    if (result.rows.length !== plan.create.length) throw new Error('Incomplete customer insert')
+      RETURNING id`,[JSON.stringify(create),batchId,version])
+    if (result.rows.length !== create.length) throw new Error('Incomplete customer insert')
   }
+}
+
+async function writeBatch(db:Connection, plan:Awaited<ReturnType<typeof planBatch>>, batchId:string) {
+  await insertSilentCustomers(db,plan.create,batchId,ruleVersion)
   if (plan.links.length) {
     const result = await db.query(`
       UPDATE public.d4u_flow_order_staging s SET

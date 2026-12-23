@@ -1,12 +1,12 @@
 // node .medusa/server/src/scripts/export-flow-customers-from-biz.js --output <new-private-file>
 // Export after refreshing the staging table. Keep the private file outside the checkout.
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { link, open, unlink } from 'node:fs/promises'
 import { parseArgs, promisify } from 'node:util'
 import { customerCandidates, type FlowProfile } from '../modules/customer-account/flow-customer-candidates'
 
-const pageSize = 500
+export const pageSize = 500
 type PageRow = FlowProfile & { total:number, watermark:string }
 const execute = promisify(execFile)
 
@@ -33,7 +33,7 @@ export function customerPageSql(offset: number) {
   ) page`
 }
 
-async function bizPage(sql:string,signal?:AbortSignal): Promise<PageRow[]> {
+export async function bizPage<Row = PageRow>(sql:string,signal?:AbortSignal): Promise<Row[]> {
   const { stdout } = await execute('biz',[
     'db','query','feishuorders','--project','flow_system','--max-rows',String(pageSize+1),'--sql',sql,
   ], {maxBuffer:16*1024*1024,timeout:120_000,signal})
@@ -43,13 +43,14 @@ async function bizPage(sql:string,signal?:AbortSignal): Promise<PageRow[]> {
   return result.data.rows
 }
 
-export async function exportFlowCustomers(output:string,read = bizPage,signal?:AbortSignal) {
-  const profiles: FlowProfile[] = []
-  const snapshot = new Date().toISOString()
+export async function readCustomerPages<Row extends {total:number, watermark:string}>(
+  sql:(offset:number) => string, read:(sql:string,signal?:AbortSignal) => Promise<Row[]>, signal?:AbortSignal
+) {
+  const profiles: Row[] = []
   let total = 0, watermark = ''
   do {
     signal?.throwIfAborted()
-    const rows = await read(customerPageSql(profiles.length),signal)
+    const rows = await read(sql(profiles.length),signal)
     signal?.throwIfAborted()
     if (!profiles.length) {
       total = rows[0]?.total
@@ -62,19 +63,32 @@ export async function exportFlowCustomers(output:string,read = bizPage,signal?:A
     profiles.push(...rows)
   } while (profiles.length < total)
 
-  const candidates = customerCandidates(profiles,snapshot)
-  if (!candidates.length) throw new Error('Empty candidate set')
+  return profiles
+}
+
+export async function publishSnapshot(output:string,rows:unknown[],signal?:AbortSignal) {
+  const data = rows.map(row => JSON.stringify(row)).join('\n')+'\n'
   const temp = output + '.' + randomUUID() + '.part'
   const file = await open(temp,'wx',0o600)
   try {
     await file.chmod(0o600)
-    await file.writeFile(candidates.map(row => JSON.stringify(row)).join('\n')+'\n',{ signal })
+    await file.writeFile(data,{ signal })
     await file.sync()
     signal?.throwIfAborted()
     await link(temp,output) // atomic, never follow or replace an existing output
   } finally {
     try { await file.close() } finally { await unlink(temp) }
   }
+  return createHash('sha256').update(data).digest('hex')
+}
+
+export async function exportFlowCustomers(output:string,read = bizPage<PageRow>,signal?:AbortSignal) {
+  const snapshot = new Date().toISOString()
+  const profiles = await readCustomerPages(customerPageSql,read,signal)
+  const total = profiles.length
+  const candidates = customerCandidates(profiles,snapshot)
+  if (!candidates.length) throw new Error('Empty candidate set')
+  await publishSnapshot(output,candidates,signal)
   const cleaned = candidates.filter(c => c.rule_source === 'B3_CLEAN').length
   return {profiles:total,exported:candidates.length,B2:candidates.length-cleaned,B3_CLEAN:cleaned}
 }

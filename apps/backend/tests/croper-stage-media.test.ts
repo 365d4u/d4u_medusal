@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { importCroperMedia, parseCroperMedia } from '../src/modules/customer-account/croper-stage-media-import'
 import { storedFlowDetail } from '../src/modules/customer-account/flow-order-staging-projection'
 import { mirrorDetail, mirrorListSql } from '../src/modules/customer-account/flow-products-read'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { Migration20261223050600 } from '../src/modules/customer-account/migrations/Migration20261223050600'
 
@@ -50,6 +51,9 @@ test('stage imports preserve IDs, ownership, round order and hidden state across
       await db.query(String(sql))
     }
   }
+  const directory = new Migration20261223051700(null!,null!)
+  await directory.up()
+  for (const sql of directory.getQueries()) await db.query(String(sql))
   const rollback = new Migration20261223050600(null!,null!)
   await rollback.down()
   assert.deepEqual(rollback.getQueries(),[])

@@ -13,13 +13,51 @@ type SummaryRow = Omit<StudioOrder, 'paid_cents' | 'total_cents'> & {
   paid_cents: string | null
 }
 
-// Both import paths, including B3_CLEAN, persist the verified normalized
-// mailbox. Manual and order-based links have independent ownership evidence.
-const visible = `FROM public.d4u_flow_order_staging
-  WHERE linked_customer_id=$1 AND link_source IN ('auto_email','auto_order_no','admin_manual')
-    AND (link_source <> 'auto_email' OR (flow_email_normalized=$2 AND $2=(
-      SELECT lower(btrim(email,$3)) FROM public.customer WHERE id=$1 AND deleted_at IS NULL
-    )))`
+// Use a separate index probe per grant type. UNION deduplicates staging IDs,
+// never display numbers (several pieces can have the same number).
+export const validFlowOrder = `s.audit_bucket <> 'BAD_ORDER_NO'
+  AND NOT (starts_with(s.flow_product_no,'TEST_WEB_') AND starts_with(s.title,'[Test]'))`
+
+// Manual and order-number claims have independent evidence. Explicit denials
+// supersede legacy email inference, including claims made before the mirror.
+export const directGrant = `(s.link_source IN ('admin_manual','auto_order_no') OR
+  (s.link_source='auto_email' AND NOT EXISTS (
+    SELECT 1 FROM public.d4u_flow_customer_email denied
+    WHERE denied.email_normalized=s.flow_email_normalized AND denied.email_status<>'active'
+      AND (denied.flow_cus_id=upper(btrim(s.flow_cus_id)) OR denied.email_status='conflict_multi_cus')
+  )))`
+
+// A manual row is never overwritten by sync. Fail closed if it now collides
+// with another identity or its CRM key has been reassigned.
+export const activeGrant = `e.email_status='active'
+  AND (e.crm_id IS NULL OR EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging owner
+    WHERE owner.flow_cus_id=e.flow_cus_id AND owner.crm_id=e.crm_id))
+  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email blocked
+    WHERE blocked.email_normalized=e.email_normalized AND blocked.email_status='conflict_multi_cus')
+  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email other
+    WHERE other.email_normalized=e.email_normalized AND other.email_status='active'
+      AND (other.crm_id IS DISTINCT FROM e.crm_id OR (e.crm_id IS NULL AND other.flow_cus_id<>e.flow_cus_id)))`
+
+const visible = `FROM public.d4u_flow_order_staging s
+  WHERE ${validFlowOrder} AND s.id=ANY(ARRAY(
+    WITH mailbox AS (
+      SELECT $2::text AS email WHERE $2=(
+        SELECT lower(btrim(email,$3)) FROM public.customer WHERE id=$1 AND deleted_at IS NULL
+      )
+    ), grants AS (
+      SELECT e.crm_id,e.flow_cus_id FROM public.d4u_flow_customer_email e
+      WHERE e.email_normalized=(SELECT email FROM mailbox) AND ${activeGrant}
+    )
+    SELECT s.id FROM public.d4u_flow_order_staging s
+      WHERE s.linked_customer_id=$1 AND ${directGrant}
+        AND (s.link_source<>'auto_email' OR s.flow_email_normalized=(SELECT email FROM mailbox))
+    UNION
+    SELECT id FROM public.d4u_flow_order_staging
+      WHERE crm_id IN (SELECT crm_id FROM grants WHERE crm_id IS NOT NULL)
+    UNION
+    SELECT id FROM public.d4u_flow_order_staging
+      WHERE flow_cus_id IN (SELECT flow_cus_id FROM grants WHERE crm_id IS NULL)
+  ))`
 const columns = 'id,order_no,title,status,preview_url,total_cents,paid_cents,native_order_id'
 export const mirrorListSql = `SELECT ${columns} ${visible} ORDER BY coalesce(source_updated_at,created_at) DESC,id`
 

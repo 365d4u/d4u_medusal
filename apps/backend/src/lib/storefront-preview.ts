@@ -10,7 +10,7 @@ import { accountOrderQuery } from '../adapters/order-center-query'
 import { AccountError } from '../modules/customer-account/errors'
 import { accountDatabase } from '../modules/customer-account/database'
 import { productsMode } from '../modules/customer-account/flow-products-config'
-import { flowMailbox } from '../modules/customer-account/flow-customer-candidates'
+import { mailboxWhitespace } from '../modules/customer-account/flow-customer-candidates'
 import { mirrorProducts, mirrorDetail, mirrorRows, shadowProducts } from '../modules/customer-account/flow-products-read'
 import { excludeLocalCustomOrders } from '../modules/customer-account/studio-orders'
 import { readOrderCenter } from '../modules/customization/order-center'
@@ -204,16 +204,18 @@ async function readPreviewSession(req: MedusaRequest) {
   return { customerId: session.customer_id, viewId: view, ...await revalidate(config, session) }
 }
 
-async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_CONFLICT' | 'CHAT_ACCOUNT_CONFLICT') {
+async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_CONFLICT' | 'CHAT_ACCOUNT_CONFLICT',
+  mirror = false) {
   // Read the target and check all live owners in one snapshot, both before and after remote reads.
   const { rows: [customer] } = await pool().query(`
-    SELECT c.email, lower(trim(c.email)) AS mailbox_key, EXISTS (
+    SELECT c.email, c.has_account, lower(btrim(c.email,$2)) AS mailbox_key, EXISTS (
       SELECT 1 FROM customer other
       WHERE other.deleted_at IS NULL AND other.id <> c.id
-        AND lower(trim(other.email)) = lower(trim(c.email))
+        AND lower(btrim(other.email,$2)) = lower(btrim(c.email,$2))
     ) AS shared_mailbox
-    FROM customer c WHERE c.id=$1 AND c.deleted_at IS NULL`, [customerId])
+    FROM customer c WHERE c.id=$1 AND c.deleted_at IS NULL`, [customerId,mirror ? mailboxWhitespace : ' '])
   if (!customer) throw new PreviewError(404, 'CUSTOMER_NOT_FOUND')
+  if (mirror && !customer.has_account) return null
   try {
     const normalized = accountEmail(customer.email)
     if (normalized.includes('/')) return null
@@ -225,13 +227,6 @@ async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_
     if (error instanceof AccountInputError) return null
     throw error
   }
-}
-
-async function mirrorMailbox(customerId: string) {
-  const { rows: [customer] } = await pool().query(
-    'SELECT email FROM public.customer WHERE id=$1 AND deleted_at IS NULL', [customerId])
-  if (!customer) throw new PreviewError(404, 'CUSTOMER_NOT_FOUND')
-  return flowMailbox(customer.email ?? '')
 }
 
 async function previewStudioOrders(req: MedusaRequest, customerId: string, mode: 'list' | 'detail',
@@ -246,14 +241,14 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
   if (source === 'mirror') {
     // Preview stays entirely on the read path. A shared mailbox cannot grant
     // access to a different customer, even when reading by an old order number.
-    const email = await mirrorMailbox(customerId)
+    const email = await previewMailbox(customerId, 'STUDIO_ORDER_OWNER_CONFLICT', true)
     const page = typeof number === 'string'
       ? null : await accountDatabase(pool()).run(db => mirrorProducts(db, customerId, email, kinds))
     const order = typeof number === 'string'
       ? await mirrorDetail(pool(), customerId, email, number) : null
     const current = await readPreviewSession(req)
     if (!current.allowed_studio_orders || kinds.some(kind => !current.authorized_order_kinds.includes(kind))) forbidden()
-    if (current.customerId !== customerId || await mirrorMailbox(customerId) !== email) expired()
+    if (current.customerId !== customerId || await previewMailbox(customerId, 'STUDIO_ORDER_OWNER_CONFLICT', true) !== email) expired()
     if (page) return page
     if (!order) throw new PreviewError(404, 'STUDIO_ORDER_NOT_FOUND')
     return { order }

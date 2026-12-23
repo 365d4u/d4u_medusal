@@ -13,6 +13,7 @@ import loadMedusa from '@medusajs/medusa/loaders/index'
 import { customerCandidates, inspectFlowEmail } from '../src/modules/customer-account/flow-customer-candidates'
 import { importFlowCustomers } from '../src/modules/customer-account/flow-customer-import'
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { customerPageSql, exportFlowCustomers } from '../src/scripts/export-flow-customers-from-biz'
 import { importCustomersFile } from '../src/scripts/import-flow-customers'
@@ -146,6 +147,9 @@ test('mirror binding is atomic, opt-in, replayable, and fails closed on conflict
   const m = new Migration20261223010000(null!,null!)
   await m.up()
   for (const q of m.getQueries()) await pg.query(String(q))
+  const directory = new Migration20261223051700(null!,null!)
+  await directory.up()
+  for (const sql of directory.getQueries()) await pg.query(String(sql))
   const rows = await seed(pg)
   const dry = await importFlowCustomers(pg,rows)
   assert.deepEqual([dry.planned_insert,dry.planned_link,dry.planned_b3_link,dry.skipped_guest,dry.reused],[53,55,3,1,1])

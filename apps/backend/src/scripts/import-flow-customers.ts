@@ -12,14 +12,14 @@ import { Client } from 'pg'
 import { importFlowCustomers } from '../modules/customer-account/flow-customer-import'
 import type { FlowCustomerCandidate } from '../modules/customer-account/flow-customer-candidates'
 
-async function readCandidates(path:string) {
+export async function readCandidates<T = FlowCustomerCandidate>(path:string) {
   const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
     if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > 32*1024*1024)
       throw new Error('Expected a private snapshot')
     const data = await file.readFile('utf8')
-    const rows: FlowCustomerCandidate[] = []
+    const rows: T[] = []
     for (const line of data.split('\n')) if (line.trim()) rows.push(JSON.parse(line))
     return rows
   } finally { await file.close() }

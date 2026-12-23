@@ -2,7 +2,7 @@ import { loadFlowProducts } from '../../adapters/flow-studio-orders'
 import type { Connection } from '../customization/store'
 import type { AccountDatabase, AccountWork } from './database'
 import { flowMailbox, mailboxWhitespace } from './flow-customer-candidates'
-import { insertStagingRows, isFlowTestProduct, newStagingId } from './flow-order-staging-import'
+import { insertStagingRows, isFlowTestProduct, lockFlowDirectory, newStagingId } from './flow-order-staging-import'
 import { galleryKinds, projectFlowProduct, type FlowProduct } from './flow-order-staging-projection'
 import { refreshEnabled } from './flow-products-config'
 
@@ -124,6 +124,7 @@ export async function refreshFlowProducts(db: AccountDatabase, id: string, email
   if (!records.length) return
   await db.run(work => work.transaction(async tx => {
     await tx.query("SET LOCAL lock_timeout = '1s'")
+    await lockFlowDirectory(tx)
     if (await uniqueOwner(tx, id, email, cus) && refreshEnabled())
       await tx.query(mergeSnapshot, [JSON.stringify(records), start])
   }))
