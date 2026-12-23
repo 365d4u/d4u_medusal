@@ -44,14 +44,14 @@ export class PayPalClient {
   constructor(private transport: typeof fetch = (url, init) => fetch(url, init), private oauthTimeoutMs = 20_000,
     private requestTimeoutMs = 30_000) {}
 
-  async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string) {
+  async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string, signal?: AbortSignal) {
     const base = options.environment === 'production' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
     const key = [base, options.client_id, options.config_revision ?? 'environment'].join(':')
     let token = this.tokens.get(key)
     if (!token || token.expires <= Date.now()) {
       const response = await this.transport(base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
-          'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: AbortSignal.timeout(this.oauthTimeoutMs) })
+          'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: signal ?? AbortSignal.timeout(this.oauthTimeoutMs) })
       if (!response.ok) throw new PayPalAuthenticationError(response.status)
       const result = await response.json()
       if (typeof result.access_token !== 'string' || !result.access_token) throw new PayPalAuthenticationError(response.status)
@@ -62,7 +62,7 @@ export class PayPalClient {
     const response = await this.transport(base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.requestTimeoutMs) })
+      body: body === undefined ? undefined : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
     if (!response.ok) {
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))

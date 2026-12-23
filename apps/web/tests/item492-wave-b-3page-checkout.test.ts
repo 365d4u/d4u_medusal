@@ -601,7 +601,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     assert.equal(ordersRes.status, 200, '/account/orders MUST remain 200')
   })
 
-  it('keeps a 409 with a missing ref on checkout and blocks a second charge until a verified closure', async () => {
+  it('keeps all methods usable after a missing-ref conflict and protects verified approvals', async () => {
     const p = page!
     await p.setViewportSize({ width: 375, height: 740 })
     await signInPage(p)
@@ -621,7 +621,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       if (path.endsWith('/cart') || path.endsWith('/cart/bind')) return route.fulfill({ json: { cart } })
       if (path.endsWith('/addresses')) return route.fulfill({ json: { addresses: [] } })
       if (path.endsWith('/payment-methods')) return route.fulfill({ json: {
-        methods: FULL_POLICY_METHODS, ocean_sandbox: false, ocean: { enabled: true, threshold: 1000 },
+        methods: FULL_POLICY_METHODS, applepay_enabled: true, applepay_hosted: false, ocean_sandbox: false, ocean: { enabled: true, threshold: 1000 },
       } })
       if (path.endsWith('/address')) return route.fulfill({ json: { cart,
         shipping_options: [{ id: 'std_free', name: 'Free shipping', amount: '0.00', is_free: true }],
@@ -631,33 +631,88 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       if (path.endsWith('/payment')) return route.fulfill({ status: 409, json: { code: 'CHECKOUT_ALREADY_IN_PROGRESS' } })
       if (path.endsWith('/status') && state !== 'missing') return route.fulfill({ json: {
         cart_id: cart.id, cart_revision: cart.cart_revision, attempt_ref: 'chk_original',
-        provider_id: 'pp_paypal_paypal', state, safe_to_retry: state === 'cancelled',
+        provider_id: 'pp_oceanpayment-klarna_oceanpayment', state, safe_to_retry: false, klarna_approved: true, amount: '99.00', currency_code: 'usd',
       } })
       return route.fulfill({ status: 404, json: { code: 'CHECKOUT_SESSION_MISSING' } })
     })
     await p.goto('/checkout', { waitUntil: 'networkidle' })
     await p.getByTestId('payment-method-pp_paypal_paypal').click()
+    const rejected = p.waitForResponse(r => r.url().endsWith('/checkout/payment') && r.status() === 409)
     await p.getByTestId('checkout-pay-button').click()
-    const panel = p.getByTestId('checkout-payment-recovery')
-    await panel.waitFor()
-    assert.equal(await p.locator('a[href="/checkout/return"]').count(), 0)
-    assert.ok(await p.locator('#express-paypal').isDisabled())
-    assert.equal(await p.getByTestId('checkout-pay-button').count(), 0)
-    await p.locator('#checkout-form').evaluate(el => {
-      const form = el as HTMLFormElement
-      form.requestSubmit()
-      form.requestSubmit()
-    })
-    const check = panel.getByRole('button', { name: 'Check payment status' })
-    state = 'expired'
-    await check.click()
-    await panel.getByText('Cancel unfinished payment').waitFor()
-    assert.equal(new URL(p.url()).pathname, '/checkout')
-    assert.ok(await p.locator('#express-paypal').isDisabled())
-    state = 'cancelled'
-    await check.click()
+    await rejected
     await p.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    assert.equal(await p.getByTestId('checkout-payment-recovery').count(), 0)
+    assert.equal(await p.locator('a[href="/checkout/return"]').count(), 0)
+    assert.equal(await p.locator('#express-paypal').isDisabled(), false)
+    for (const { id } of FULL_POLICY_METHODS)
+      assert.equal(await p.getByTestId('payment-method-' + id).isDisabled(), false)
+    await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
+    assert.equal(await p.getByTestId('checkout-pay-button').isDisabled(), false)
     assert.deepEqual(writes, ['prepare', 'payment'])
+    state = 'verifying'
+    await p.reload({ waitUntil: 'networkidle' })
+    assert.equal(await p.getByTestId('checkout-pay-button').count(), 0)
+    for (const { id } of FULL_POLICY_METHODS)
+      assert.equal(await p.getByTestId('payment-method-' + id).isDisabled(), true)
+    assert.deepEqual(writes, ['prepare', 'payment'])
+  })
+
+  it('uses the exact stateless return in a fresh browser, without a second payment or a cart mutation', async () => {
+    const p = page!
+    const rt = 'rt_' + 'a'.repeat(43)
+    const calls: unknown[] = []
+    let result: Record<string, unknown> = {}
+    await p.route('**/account/api/**', route => {
+      const req = route.request()
+      const path = new URL(req.url()).pathname
+      if (path.endsWith('/return-confirm')) {
+        assert.equal(req.method(), 'POST')
+        assert.equal(req.headers().cookie, undefined)
+        calls.push(req.postDataJSON())
+        return route.fulfill({ json: { amount: '99.00', currency_code: 'usd', safe_to_retry: false, ...result } })
+      }
+      if (path.endsWith('/receipt')) return route.fulfill({ json: { order: { attempt_ref: 'chk_other' } } })
+      return route.fulfill({ status: 404, json: { code: 'CHECKOUT_SESSION_MISSING' } })
+    })
+    result = { state: 'completed', order: { display_id: '8001', total: '99.00', currency_code: 'usd', status: 'pending' } }
+    await p.goto('/checkout/return?ref=chk_499&rt=' + rt + '&token=PP499&PayerID=BUYER')
+    await p.getByText('Order Confirmed', { exact: true }).waitFor()
+    assert.match(await p.getByTestId('checkout-return-confirmed').innerText(), /8001/)
+    assert.deepEqual(calls, [{ rt, provider_token: 'PP499' }])
+    for (const approved of [{ klarna_approved: true }, { afterpay_approved: true }, { state: 'captured_order_pending' }]) {
+      result = { state: 'verifying', ...approved }
+      await p.goto('/checkout/return?rt=' + rt)
+      await p.getByText('Payment Approved', { exact: true }).waitFor()
+      await p.getByText('No further payment is needed.', { exact: true }).waitFor()
+      assert.equal(await p.getByText('Return to Checkout', { exact: true }).count(), 0)
+    }
+    for (const [state, label] of [['cancelled','Payment Cancelled'], ['declined','Payment Declined'], ['expired','Checkout Session Expired']]) {
+      result = { state, safe_to_retry: true }
+      await p.goto('/checkout/return?ref=chk_499&rt=' + rt)
+      for (let i = 0; i < 3; i++) {
+        if (i) await p.reload()
+        await p.getByText(label, { exact: true }).waitFor()
+        await p.getByRole('link', { name: 'Return to Checkout' }).waitFor()
+        assert.equal(await p.getByTestId('checkout-return-missing').count(), 0)
+      }
+    }
+    result = { state: 'cancelled', safe_to_retry: true }
+    await p.goto('/checkout/return?rt=' + rt + '&cancelled=1&token=PP499')
+    await p.waitForURL('**/checkout?cancelled=1')
+    assert.deepEqual(calls.at(-1), { rt, cancelled: true })
+  })
+
+  it('passes explicit cancellation on a cross-browser payment card return', async () => {
+    const p = page!
+    const ref = 'rt_' + 'c'.repeat(43)
+    const requests: unknown[] = []
+    await p.route('**/store/payment-cards/returns/confirm', route => {
+      requests.push(route.request().postDataJSON())
+      return route.fulfill({ json: { status: 'cancelled', safe_to_retry: true } })
+    })
+    await p.goto('/pay/return?target=card&ref=' + ref + '&cancelled=1&token=PP499')
+    await p.getByText('Payment Was Cancelled', { exact: true }).waitFor()
+    assert.deepEqual(requests, [{ return_ref: ref, cancelled: true }])
   })
 
   it('offers a direct checkout exit and read-only checks for a bare return with no browser session', async () => {
@@ -787,8 +842,9 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
         })
       }
       if (reqPath === '/account/api/checkout/cancel') {
-        // Even if cancel returns 409 CANCELLATION_UNCONFIRMED, Wave B never deadlocks the 5 methods
-        return route.fulfill({ status: 409, json: { code: 'CANCELLATION_UNCONFIRMED' } })
+        activeKlarna = false
+        return route.fulfill({ json: { attempt_ref: 'chk_waveb_klarna', cart_id: cart.id,
+          provider_id: 'pp_oceanpayment-klarna_oceanpayment', state: 'cancelled', safe_to_retry: true } })
       }
       if (reqPath === '/account/api/checkout/address') {
         return route.fulfill({
@@ -835,6 +891,8 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       sessionCustomerEmail
     )
 
+    const dialogs: string[] = []
+    p.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss() })
     // Choose Klarna -> leave -> go Back unpaid -> zero deadlock banner, all 5 radios unlocked, 1-click switch to PayPal!
     await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
     await p.getByTestId('checkout-pay-button').click()
@@ -853,6 +911,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.getByTestId('payment-method-pp_paypal_paypal').click()
     await p.getByTestId('checkout-pay-button').click()
     await p.waitForURL('https://www.sandbox.paypal.com/checkoutnow?token=waveb-chk')
+    assert.deepEqual(dialogs, [])
     assert.deepEqual(paymentProviders, ['pp_oceanpayment-klarna_oceanpayment', 'pp_paypal_paypal'])
   })
 

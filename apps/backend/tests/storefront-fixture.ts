@@ -1,3 +1,4 @@
+import { Migration20261223110000 as ReturnTokens } from '../src/modules/storefront-checkout/migrations/Migration20261223110000'
 import { Migration20261215133000 as Favorites } from '../src/modules/legacy-content/migrations/Migration20261215133000'
 import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import { Migration20261213000000 as V11 } from '../src/modules/storefront-checkout/migrations/Migration20261213000000'
@@ -37,6 +38,7 @@ export async function checkoutFixture() {
   const pg = new PGlite()
   await migrateV9(pg,'up')
   await migrateCheckout(pg,'up')
+  await migrateCheckout(pg,'up',ReturnTokens)
   await pg.exec(`CREATE TABLE cart(id text PRIMARY KEY,sales_channel_id text,deleted_at timestamptz);
     CREATE TABLE product(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,status text DEFAULT 'published');
     CREATE TABLE product_variant(id text PRIMARY KEY,metadata jsonb,deleted_at timestamptz,product_id text DEFAULT 'prod',title text DEFAULT 'Full',sku text);

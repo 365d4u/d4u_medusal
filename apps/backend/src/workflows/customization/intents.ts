@@ -483,9 +483,12 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
   }
 }
 
-async function reserveCapture(rt: CustomizationRuntime, id: string) {
+async function reserveCapture(rt: CustomizationRuntime, id: string, approvedSession?: string) {
   await rt.transaction(async tx => {
     const i = await getIntent(tx, id, true)
+    if (approvedSession && (i.provider_session_id !== approvedSession || recovery(i).retired ||
+        (i.payment_card_id && await pendingIntent(tx,i.payment_card_id,i.selected_order_ids_json,i.id))))
+      conflict('Payment session has changed')
     if (recovery(i).close_requested || recovery(i).manual_review || i.status !== 'pending_gateway' || i.provider_payment_id || i.failure_code === 'TARGET_NOT_PAYABLE') conflict('Payment intent is not available for capture')
     try { await prepareAllocation(rt, tx, i) } catch (error) {
       if (error instanceof CustomizationError || error instanceof ContractValidationError) conflict('Payment target is no longer payable')
@@ -778,14 +781,18 @@ export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'payp
   if (!row || (kind === 'ocean') !== isOcean(row.payment_provider) || (kind === 'paypal' && !row.provider_session_id))
     throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway verification failed')
   // A repeated notification for an additional capture can arrive after its exception refund.
+  const approval = kind === 'paypal' && notification.body.event_type === 'CHECKOUT.ORDER.APPROVED'
   const reference = notification.body.resource?.id
-  if (kind === 'paypal' && row.provider_payment_id && typeof reference === 'string' && row.provider_payment_id !== reference) {
+  if (!approval && kind === 'paypal' && row.provider_payment_id && typeof reference === 'string' && row.provider_payment_id !== reference) {
     const known = await rt.reader.query('SELECT id FROM d4u_custom_payment_intent WHERE source_intent_no=$1 AND provider_payment_id=$2', [no, reference])
     if (known.rows.length) row.provider_payment_id = reference
   }
   let capture
   try {
-    capture = await observeCapture(rt, normalized(row), { notification })
+    capture = await observeCapture(rt, normalized(row), { notification,
+      // Called only after signature, order, merchant and amount verification. The lease
+      // rechecks the current intent and locks the payable card before the capture POST.
+      authorizeCapture: approval ? () => reserveCapture(rt,row.id,row.provider_session_id!) : undefined })
   } catch (error) {
     // Only verified, order-bound pending notices may fence cancellation.
     if (error instanceof CustomizationError && error.code === 'PAYMENT_PENDING' && row.payment_card_id)

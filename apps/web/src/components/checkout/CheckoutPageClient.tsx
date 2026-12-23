@@ -1,5 +1,7 @@
 'use client'
 
+import { embeddedCheckoutReturn } from '@/lib/checkout-return'
+
 import {
   useCallback,
   useEffect,
@@ -237,10 +239,6 @@ export function CheckoutPageClient() {
   const [paymentSubmitting, setPaymentSubmitting] = useState(false)
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const [pendingRecoveryHint, setPendingRecoveryHint] = useState(false)
-  // A conflict is evidence of a possible payment even when the browser has no ref yet.
-  // Keep it separate from a routine 404 when opening a fresh bag.
-  const [unverifiedCartId, setUnverifiedCartId] = useState<string | null>(null)
-  const unverifiedPayment = !!cart && unverifiedCartId === cart.id
   const [klarnaHandoff] = useState(createKlarnaHandoff)
   const queuedKlarnaReturn = useRef<KlarnaReturn | null>(null)
   const [cancelledKlarnaCart, setCancelledKlarnaCart] = useState<string | null>(null)
@@ -250,10 +248,14 @@ export function CheckoutPageClient() {
   const [checkingAttempt, setCheckingAttempt] = useState(false)
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const returningKlarna = pending?.state === 'returning' ? pending : null
-  const hardLockedPending = unverifiedPayment || Boolean(
-    pending && pending.state !== 'returning' && pending.state !== 'awaiting_provider'
+  const hardLockedPending = Boolean(
+    pending &&
+      (pending.klarna_approved ||
+        pending.afterpay_approved ||
+        pending.state === 'completed' ||
+        pending.state === 'captured_order_pending')
   )
-  const recovering = recoveryAction !== null || !!returningKlarna
+  const recovering = recoveryAction !== null
   const [activeAttempt, setActiveAttempt] =
     useState<PublicCheckoutAttemptView | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
@@ -385,7 +387,6 @@ export function CheckoutPageClient() {
     sentCardRef.current = null
     setPaymentError(null)
     setPendingRecoveryHint(false)
-    setUnverifiedCartId(null)
     recoveryRead.current++
     setCheckingAttempt(false)
     queuedKlarnaReturn.current = null
@@ -847,30 +848,19 @@ export function CheckoutPageClient() {
     } else if (attempt.state === 'captured_order_pending') {
       setPendingAttempt(attempt)
       router.replace('/checkout/return?ref=' + encodeURIComponent(attempt.attempt_ref))
-    } else if (attempt.safe_to_retry === true && ['declined', 'cancelled', 'expired'].includes(attempt.state)) {
-      sentCardRef.current = null
-      setUnverifiedCartId(null)
-      setPendingAttempt(null)
-      setActiveAttempt(null)
-      setPaymentError(null)
-    } else if (attempt.state !== 'awaiting_provider' || unverifiedPayment ||
-        attempt.provider_id === 'pp_oceanpayment_oceanpayment' ||
-        attempt.provider_id === 'pp_oceanpayment-applepay_oceanpayment') {
-      // An existing card/wallet action could already have reached the gateway.
-      // Only a verified closure can make a fresh submission safe.
-      if (attempt.state === 'awaiting_provider') setUnverifiedCartId(attempt.cart_id)
+    } else if (attempt.klarna_approved || attempt.afterpay_approved) {
       setActiveAttempt(null)
       setPendingAttempt(attempt)
       setPaymentError(null)
     } else {
-      // A hosted redirect can resume its original trade. The server verifies
-      // closure before allowing a switch to another provider.
-      sentCardRef.current = null
+      // Unpaid / abandoned / cancelled attempts never lock the payment methods or form.
+      // Switching methods or clicking Pay automatically cancels the unpaid attempt on the server.
+      if (attempt.safe_to_retry) sentCardRef.current = null
       setPendingAttempt(null)
       setActiveAttempt(null)
       setPaymentError(null)
     }
-  }, [cart?.id, router, unverifiedPayment])
+  }, [cart?.id, router])
 
   // Only entering checkout can claim the redirect. A visibility change or
   // status read while navigating OUT to Klarna must never cancel it.
@@ -974,27 +964,22 @@ export function CheckoutPageClient() {
   const pendingRef = pending?.attempt_ref
   useEffect(() => {
     if (typeof document === 'undefined' || !cart?.id || (!hasDelivery && !pendingRecoveryHint && !pendingRef) || paymentSubmitting ||
-        addressSaving || activeAttempt || recovering) return
+        addressSaving || activeAttempt || recovering || returningKlarna) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
-      // The same pageshow can fire this listener before the return lock renders.
+      // A pageshow can also be handling the Klarna return.
       if (queuedKlarnaReturn.current?.cart_id === cart.id) return
       const seq = ++recoveryRead.current
-      // A saved bag can already have a pending charge. Don't let Enter,
-      // Express or the sticky button cancel this read by starting a write.
-      if (!pendingRef) setCheckingAttempt(true)
+      // Preserve the initial approval check for a saved bag. Background recovery
+      // after a failed submission must never disable a new payment choice.
+      if (!pendingRef && !pendingRecoveryHint) setCheckingAttempt(true)
       try {
         const attempt = await fetchCheckoutStatus(pendingRef)
         if (attempt.cart_id !== cart.id) throw new Error('Checkout bag changed')
         if (!stopped && seq === recoveryRead.current) restoreAttempt(attempt)
-      } catch {
-        // A new bag normally has no attempt. Do not clear a known conflict on a 404.
-        if (!stopped && seq === recoveryRead.current && unverifiedPayment && !pendingRef) {
-          setPendingRecoveryHint(false)
-          setPaymentError('No matching payment could be verified in this browser. Check the original browser or contact support.')
-        }
-      } finally {
+      } catch { /* A new bag may have no bound attempt. */ }
+      finally {
         if (!stopped && seq === recoveryRead.current) setCheckingAttempt(false)
       }
       if (!stopped && pendingRef) timer = setTimeout(read, 12000)
@@ -1005,7 +990,7 @@ export function CheckoutPageClient() {
     if (pendingRef && !pendingRecoveryHint) timer = setTimeout(read, 12000)
     // Verified closure already cleared the binding. Don't block the restored
     // Pay buttons on an immediate, redundant status request.
-    else if (pendingRecoveryHint || (!unverifiedPayment && cancelledKlarnaCart !== cart.id)) void read()
+    else if (pendingRecoveryHint || cancelledKlarnaCart !== cart.id) void read()
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('pageshow', resume)
     return () => {
@@ -1015,7 +1000,7 @@ export function CheckoutPageClient() {
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('pageshow', resume)
     }
-  }, [cart?.id, hasDelivery, pendingRef, pendingRecoveryHint, addressSaving, activeAttempt, paymentSubmitting, recovering, restoreAttempt, cancelledKlarnaCart, unverifiedPayment])
+  }, [cart?.id, hasDelivery, pendingRef, pendingRecoveryHint, addressSaving, activeAttempt, paymentSubmitting, recovering, restoreAttempt, cancelledKlarnaCart, returningKlarna])
 
   useEffect(() => {
     if (typeof document !== 'undefined' && (paymentError || pendingRecoveryHint || activeAttempt || returningKlarna)) {
@@ -1064,11 +1049,8 @@ export function CheckoutPageClient() {
 
   const recover = async (action: 'resume' | 'check' | 'cancel', next?: StorefrontProviderId) => {
     const original = pending ?? activeAttempt
-    if (!cart || recovering || checkingAttempt || paymentSubmitting || sdkSubmitting) return
-    if (!original) {
-      if (action === 'check' && unverifiedPayment) setPendingRecoveryHint(true)
-      return
-    }
+    if (!cart || recovering || paymentSubmitting || sdkSubmitting) return
+    if (!original) return
     if (action === 'resume' && (processing || !formReady ||
         !enabledPaymentMethods.some(m => m.id === original.provider_id) ||
         !validation.validateOnSubmit().ok)) return
@@ -1108,7 +1090,6 @@ export function CheckoutPageClient() {
         if (action === 'cancel' && activeAttempt) {
           setActiveAttempt(null)
           setPendingAttempt(original)
-          setUnverifiedCartId(cart.id)
         }
         setPaymentError(describeCheckoutError(err))
       }
@@ -1421,7 +1402,6 @@ export function CheckoutPageClient() {
         'IDEMPOTENCY_CONFLICT', 'CHECKOUT_CAPABILITY_REQUIRED',
       ].includes(err.code)
       if (conflict || (submittedCartId && (!(err instanceof StoreApiError) || err.status >= 500))) {
-        setUnverifiedCartId(submittedCartId ?? cart.id)
         setPendingRecoveryHint(true)
       }
     } finally {
@@ -1434,17 +1414,13 @@ export function CheckoutPageClient() {
   const handleOceanError = useCallback(
     (msg: string, options?: { clearAttempt?: boolean }) => {
       setPaymentError(sanitizeCardFrameMessage(msg))
-      if (sentCardRef.current && cart?.id) {
-        setUnverifiedCartId(cart.id)
-        setActiveAttempt(null)
-        setPendingRecoveryHint(true)
-      } else if (options?.clearAttempt) {
+      if (sentCardRef.current || options?.clearAttempt) {
         setActiveAttempt(null)
         setPendingRecoveryHint(true)
       }
       scrollAndFocusField('checkout-secure-form')
     },
-    [cart?.id]
+    []
   )
 
   if (cartLoading && !cart) {
@@ -1830,37 +1806,6 @@ export function CheckoutPageClient() {
                   </Button>
                 </Alert>
               )}
-              {hardLockedPending && !pending?.klarna_approved && !pending?.afterpay_approved &&
-                pending?.state !== 'completed' && pending?.state !== 'captured_order_pending' && (
-                <Alert variant="warning" title="Check your payment" className="break-words">
-                  <div className="space-y-3" data-testid="checkout-payment-recovery">
-                    <p>
-                      We couldn’t confirm your payment yet. Please don’t pay again.
-                      Check the status here or look for a confirmation email.
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" size="sm" disabled={recovering || checkingAttempt}
-                        loading={checkingAttempt || recoveryAction === 'check'} onClick={() => void recover('check')}>
-                        Check payment status
-                      </Button>
-                      {pending && (pending.state === 'awaiting_provider' || pending.state === 'expired' ||
-                        (pending.state === 'verifying' && pending.failure_code === 'CART_CHANGED')) && (
-                        <Button type="button" size="sm" variant="secondary" disabled={recovering || checkingAttempt}
-                          loading={recoveryAction === 'cancel'} onClick={() => {
-                            if (window.confirm('Ask your payment provider to cancel this unfinished payment?')) void recover('cancel')
-                          }}>
-                          Cancel unfinished payment
-                        </Button>
-                      )}
-                    </div>
-                    <p>
-                      <Link className="underline" href="/account/orders">View orders</Link>
-                      {' or send your checkout email and payment time to '}
-                      <a className="underline" href={SITE_CONTACT_CONFIG.email.href}>{SITE_CONTACT_CONFIG.email.displayValue}</a>.
-                    </p>
-                  </div>
-                </Alert>
-              )}
               {paymentError ? (
                 <Alert variant="danger" title="Payment Notice">
                   <p className="m-0">{paymentError}</p>
@@ -1911,9 +1856,8 @@ export function CheckoutPageClient() {
                           data-testid={'payment-method-' + method.id}
                           disabled={disabled}
                           onClick={() => {
-                            if (activeAttempt) {
-                              if (activeAttempt.provider_id !== method.id) void recover('cancel', method.id)
-                              return
+                            if (activeAttempt && activeAttempt.provider_id !== method.id) {
+                              void cancelCheckoutPayment(activeAttempt.attempt_ref, activeAttempt.provider_id).catch(() => {})
                             }
                             setActiveAttempt(null)
                             setPendingAttempt(null)
@@ -1959,13 +1903,14 @@ export function CheckoutPageClient() {
                                     onProcessingChange={setSdkSubmitting}
                                     onDeclinedOrError={handleOceanError}
                                     onPaymentComplete={() => {
-                                      if (sentCardRef.current) window.location.assign('/checkout/return?ref=' + encodeURIComponent(sentCardRef.current))
+                                      if (sentCardRef.current) window.location.assign(embeddedCheckoutReturn(sentCardRef.current,
+                                        activeAttempt?.action?.kind === 'ocean_embedded' ? activeAttempt.action.fields.backUrl : undefined))
                                     }}
                                   />
                                 ) : (
                                   <p className="m-0">
                                     {hardLockedPending
-                                      ? 'Check your payment status above before entering your card again.'
+                                      ? 'Your payment has been approved. No further card entry is needed.'
                                       : 'Resolve the account notice above before entering your card.'}
                                   </p>
                                 )}

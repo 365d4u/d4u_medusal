@@ -1,3 +1,8 @@
+import { Modules } from '@medusajs/framework/utils'
+import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
+import { limitPaymentReturns } from '../src/lib/payment-return-limit'
+import { POST as postReturn } from '../src/api/store/checkout/attempts/return-confirm/route'
+import { Migration20261223110000 as ReturnMigration } from '../src/modules/storefront-checkout/migrations/Migration20261223110000'
 import { claimRecoveries } from '../src/modules/storefront-checkout/recovery'
 import recoverJob from '../src/jobs/storefront-checkout-recovery'
 import assert from 'node:assert/strict'
@@ -8,7 +13,7 @@ import { GET } from '../src/api/store/checkout/attempts/[ref]/route'
 import { POST as postCreate } from '../src/api/store/checkout/attempts/route'
 import expire from '../src/jobs/storefront-checkout-expiry'
 import PayPal from '../src/modules/paypal/service'
-import { database, saveStorefrontAction, seal } from '../src/modules/payment-shared/security'
+import { database, saveStorefrontAction, seal, storefrontReturnToken, sha256 } from '../src/modules/payment-shared/security'
 import { completeAttempt, createAttempt, readAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { lostSaleHold, saleHoldUsage } from '../src/modules/storefront-checkout/holds'
@@ -26,6 +31,7 @@ async function checkout(t: TestContext) {
   process.env.DATABASE_URL = url
   process.env.COOKIE_SECRET = secret
   process.env.PAYPAL_CLIENT_ID = randomUUID()
+  process.env.PAYPAL_WEBHOOK_ID = 'fixture-webhook'
   process.env.CUSTOM_STOREFRONT_URL = 'https://store.example.test'
   const sql = async (query: string,args?: any[]) => ({...await pg.query(query,args),command:query==='COMMIT' ? 'COMMIT' : undefined})
   for (const key of [url,new URL(url+'?application_name=d4u_storefront_locks').href]) {
@@ -37,7 +43,7 @@ async function checkout(t: TestContext) {
   const orders = new Map<string,any>()
   const provider = new PayPal({}, {database_url:url,session_secret:secret,storefront_url:'',runtime_config:true,
     client_id:'',client_secret:'',webhook_id:'',environment:'sandbox'})
-  const gateway = {status:'CREATED',captures:0,oauth:0,unknown:false}
+  const gateway = {status:'CREATED',captures:0,oauth:0,unknown:false,reads:0,verified:0,amount:'10.00',customId:'',currency:'USD'}
   t.mock.method(globalThis,'fetch',async (input: string, init: RequestInit)=>{
     const endpoint = new URL(input)
     assert.equal(endpoint.origin,'https://api-m.sandbox.paypal.com')
@@ -45,18 +51,26 @@ async function checkout(t: TestContext) {
       gateway.oauth++
       return Response.json({access_token:'fixture-token',expires_in:3600})
     }
+    if (endpoint.pathname==='/v1/notifications/verify-webhook-signature') {
+      const payload = JSON.parse(String(init.body))
+      assert.equal(payload.webhook_id,'fixture-webhook')
+      gateway.verified++
+      return Response.json({verification_status:payload.transmission_sig==='valid'?'SUCCESS':'FAILURE'})
+    }
+    if (init.method==='GET') gateway.reads++
     const [,id] = /^\/v2\/checkout\/orders\/(payses_[\w-]+)(?:\/capture)?$/.exec(endpoint.pathname)!
-    const amount = {value:'10.00',currency_code:'USD'}
+    const amount = {value:gateway.amount,currency_code:gateway.currency}
     if (init.method==='POST') {
       gateway.captures++
       if (gateway.unknown) throw Error('Interrupted capture response')
       gateway.status = 'COMPLETED'
     }
-    return Response.json({status:gateway.status,purchase_units:[{custom_id:id,amount,
+    return Response.json({id,status:gateway.status,purchase_units:[{custom_id:gateway.customId || id,amount,
       payments:{captures:gateway.status==='COMPLETED' ? [{id:'capture',status:'COMPLETED',amount}] : []}}]})
   })
   const workflow = {calls:0,interruptOnce:false}
   const scope:any = {resolve(key) {
+    if (key===Modules.PAYMENT) return {getWebhookActionAndData:({payload})=>provider.getWebhookActionAndData(payload)}
     if (key==='query') return {graph:async ({entity,filters})=>{
       if (entity==='cart') return {data:[carts[filters.id]]}
       if (entity==='variant') return {data:[{...carts.cart.items[0].variant,id:'var',product_id:'prod',product:{sales_channels:[{id:'channel'}]}}]}
@@ -411,4 +425,158 @@ test('expiry scans bounded batches and preserves native and provider-confirmed p
   await f.pg.query("UPDATE d4u_storefront_checkout_attempt SET state='captured_order_pending' WHERE cart_id='cart'")
   await expire(f.scope)
   assert.equal((await f.hold(a.attempt_ref)).status,'held')
+})
+
+
+test('Item 499 return migration replays safely, restricts duplicate non-null hashes and has no destructive down', async t=>{
+  const f=await checkout(t)
+  const migration=new ReturnMigration(null!,null!)
+  await migration.up()
+  assert.equal(migration.getQueries().length,2)
+  for (const statement of migration.getQueries()) await f.pg.exec(String(statement))
+  const rollback=new ReturnMigration(null!,null!)
+  await rollback.down()
+  assert.equal(rollback.getQueries().length,0)
+  const a=await f.start(paypal,'one')
+  const rt=storefrontReturnToken(a.attempt_ref,secret)
+  const {rows:[row]}=await f.pg.query<any>('SELECT * FROM d4u_storefront_checkout_attempt')
+  assert.equal(row.return_token_hash,sha256(rt))
+  assert.equal(JSON.stringify(row).includes(rt),false)
+  await assert.rejects(f.pg.query(`INSERT INTO d4u_storefront_checkout_attempt
+    (id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,cart_id,cart_revision,provider_id,
+    return_profile,amount_major,currency_code,state,expires_at,return_token_hash)
+    VALUES ('other','other','a','a','a','other','a','p','p','1.00','usd','expired',now(),$1)`,[row.return_token_hash]),{code:'23505'})
+})
+
+test('Item 499 no-cookie return requires the key and bound provider token, captures once and projects no identity',async t=>{
+  const f=await checkout(t), a=await f.start(paypal,'cross-app')
+  const rt=storefrontReturnToken(a.attempt_ref,secret), provider_token=f.carts.cart.payment_collection.payment_sessions[0].id
+  f.gateway.status='APPROVED'
+  await f.request(postReturn,{},'',{rt,provider_token},403)
+  await f.request(postReturn,{},'pk',{rt:rt+'a'},400)
+  await f.request(postReturn,{},'pk',{rt,cart_id:'cart'},400)
+  await f.request(postReturn,{},'pk',{rt:'rt_'+'b'.repeat(43)},404)
+  await f.request(postReturn,{},'pk',{rt,provider_token:'OTHER'},422)
+  await f.request(postReturn,{},'pk',{rt})
+  await f.request(postReturn,{},'pk',{rt,provider_token,cancelled:true})
+  assert.equal(f.gateway.captures,0)
+  for(let n=0;n<2;n++) assert.deepEqual(await f.request(postReturn,{},'pk',{rt,provider_token}),{
+    state:'completed',safe_to_retry:false,amount:'10.00',currency_code:'usd',
+    order:{display_id:'1',total:'10.00',currency_code:'usd',status:'pending'},
+  })
+  assert.equal(f.gateway.captures,1)
+  assert.equal(f.workflow.calls,1)
+})
+
+test('Item 499 return-confirm cancellation retires an unpaid session and survives refresh and late approval',async t=>{
+  const f=await checkout(t), a=await f.start(paypal,'cancel')
+  const rt=storefrontReturnToken(a.attempt_ref,secret)
+  const result=await f.request(postReturn,{},'pk',{rt,cancelled:true})
+  assert.deepEqual(result,{state:'cancelled',safe_to_retry:true,amount:'10.00',currency_code:'usd'})
+  f.gateway.status='APPROVED'
+  assert.deepEqual(await f.request(postReturn,{},'pk',{rt}),result)
+  assert.equal((await f.hold(a.attempt_ref)).status,'released')
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 499 return limit applies across IPs for a repeated token',()=>{
+  const rt='rt_'+'z'.repeat(43)
+  let allowed=0, code=0
+  const res:any={setHeader(){},status(value){code=value;return this},json(){}}
+  for (let i=0;i<=30;i++) limitPaymentReturns({ip:String(i),body:{rt}} as any,res,()=>{allowed++})
+  assert.equal(allowed,30)
+  assert.equal(code,429)
+})
+
+async function approvalFixture(t:TestContext) {
+  const f=await checkout(t), a=await f.start(paypal,'approve')
+  await f.pg.exec("ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 10, ADD COLUMN currency_code text DEFAULT 'usd'")
+  const id=f.carts.cart.payment_collection.payment_sessions[0].id
+  const event={event_type:'CHECKOUT.ORDER.APPROVED',resource:{id,purchase_units:[{custom_id:id,amount:{value:'10.00',currency_code:'USD'}}]}}
+  const send=async(sig='valid')=>{
+    const res:any={code:200,setHeader(){},status(code){this.code=code;return this},json(){},type(){return this},send(){}}
+    await approvedPayPalWebhook({scope:f.scope,headers:{'paypal-transmission-sig':sig,'paypal-transmission-id':'id',
+      'paypal-transmission-time':'time','paypal-auth-algo':'algo','paypal-cert-url':'test'}} as any,res,event)
+    return res.code
+  }
+  f.gateway.status='APPROVED'
+  return {...f,a,send}
+}
+
+test('Item 499 native approval verifies signature before live order, rejects drift and finishes the bound cart once',async t=>{
+  const f=await approvalFixture(t)
+  const reads=f.gateway.reads
+  assert.equal(await f.send(''),503)
+  assert.equal(await f.send('forged'),503)
+  assert.equal(f.gateway.reads,reads)
+  assert.equal(f.gateway.verified,1)
+  for(const [key,value] of [['amount','10.01'],['currency','EUR'],['customId','payses_other'],['status','CREATED']]){
+    const old=f.gateway[key]
+    f.gateway[key]=value
+    assert.equal(await f.send(),503)
+    f.gateway[key]=old
+  }
+  assert.equal(f.gateway.captures,0)
+  assert.equal(await f.send(),200)
+  assert.equal(await f.send(),200)
+  assert.equal(f.gateway.captures,1)
+  assert.equal(f.workflow.calls,1)
+  assert.equal((await f.request(GET,f.a)).state,'completed')
+})
+
+test('Item 499 approval cannot capture a changed cart, a superseded payment or an explicitly cancelled attempt',async t=>{
+  const f=await approvalFixture(t)
+  f.carts.cart.total=11
+  await f.send()
+  f.carts.cart.total=10
+  await f.pg.exec(`INSERT INTO d4u_storefront_checkout_attempt
+    (id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,cart_id,cart_revision,provider_id,
+    return_profile,amount_major,currency_code,state,expires_at,order_id)
+    VALUES ('other','other','a','a','a','cart','a','p','p','1.00','usd','completed',now(),'ord_other')`)
+  await f.send()
+  await f.pg.exec("DELETE FROM d4u_storefront_checkout_attempt WHERE id='other'; UPDATE d4u_storefront_checkout_attempt SET state='cancelled'")
+  await f.send()
+  assert.equal(f.gateway.captures,0)
+  assert.equal(f.workflow.calls,0)
+})
+
+test('Item 499 expiry verifies APPROVED while holding the cart lock and revalidates sale quota before capture',async t=>{
+  const f=await checkout(t), a=await f.start(paypal,'expiry')
+  await f.elapse(16)
+  f.gateway.status='APPROVED'
+  await expire(f.scope)
+  assert.equal(f.gateway.captures,1)
+  assert.equal((await f.hold(a.attempt_ref)).status,'converted')
+  assert.equal((await f.request(GET,a)).state,'completed')
+  await expire(f.scope)
+  assert.equal(f.gateway.captures,1)
+})
+
+
+test('Item 499 COMPLETED evidence recovers an interrupted order without another capture',async t=>{
+  const f=await approvalFixture(t)
+  f.gateway.status='COMPLETED'
+  f.workflow.interruptOnce=true
+  assert.equal(await f.send(),200)
+  const rt=storefrontReturnToken(f.a.attempt_ref,secret)
+  const pending=await f.request(postReturn,{},'pk',{rt})
+  assert.deepEqual(pending,{state:'captured_order_pending',amount:'10.00',currency_code:'usd',
+    safe_to_retry:false,retry_after_seconds:3})
+  assert.equal(await f.send(),200)
+  assert.equal((await f.request(postReturn,{},'pk',{rt})).state,'completed')
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 499 expiry releases unapproved PayPal and its stateless status remains safe on reload',async t=>{
+  const f=await checkout(t),a=await f.start(paypal,'expired')
+  const rt=storefrontReturnToken(a.attempt_ref,secret)
+  const reads=f.gateway.reads
+  f.gateway.status='PAYER_ACTION_REQUIRED'
+  await f.elapse(21) // Even a delayed expiry sweep must query the provider first.
+  await expire(f.scope)
+  assert.ok(f.gateway.reads>reads)
+  for(let n=0;n<2;n++) assert.deepEqual(await f.request(postReturn,{},'pk',{rt}),{
+    state:'expired',amount:'10.00',currency_code:'usd',safe_to_retry:true})
+  assert.equal(f.gateway.captures,0)
+  assert.equal((await f.hold(a.attempt_ref)).status,'expired')
 })

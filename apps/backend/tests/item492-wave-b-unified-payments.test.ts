@@ -1,5 +1,6 @@
+import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHmac } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
 import { Modules } from '@medusajs/framework/utils'
@@ -113,9 +114,20 @@ test('Item 492 Wave B: /pay/[token] resolves pi_5068e668 legacy expired signed_n
   assert.equal(switchedCard.payment_provider, 'ocean_card')
   assert.equal((await getIntent(pg, ppIntent.id)).status, 'cancelled')
 
+  const sendApproval = async (id: string, forge=false) => {
+    const body = { event_type:'CHECKOUT.ORDER.APPROVED', resource:psp.orders.get(id)! }
+    const headers = {'paypal-auth-algo':'SHA256withRSA','paypal-cert-url':'https://example.test/cert',
+      'paypal-transmission-id':'notice','paypal-transmission-time':'time',
+      'paypal-transmission-sig':forge ? 'bad' : createHmac('sha256','fixture-callback').update(JSON.stringify(body)).digest('hex')}
+    const res:any={code:200,status(code){this.code=code;return this},setHeader(){},json(){},type(){return this},send(){}}
+    await approvedPayPalWebhook({scope:{resolve:()=>rt},headers} as any,res,body)
+    return res.code
+  }
+
   // Even if PayPal order later turns APPROVED, capturing the cancelled intent NEVER calls PayPal /capture!
   psp.orders.get(ppIntent.session!.order_id)!.status = 'APPROVED'
   const opsBefore = psp.operations.length
+  await sendApproval(ppIntent.session!.order_id)
   await assert.rejects(
     capturePaymentIntent(rt, { actor, id: ppIntent.id, cardToken, body: {} }),
     { code: 'PAYMENT_FAILED' }
@@ -148,6 +160,15 @@ test('Item 492 Wave B: /pay/[token] resolves pi_5068e668 legacy expired signed_n
     }),
     { code: 'PAYMENT_PENDING' }
   )
+  const orderId = ppApproved.session!.order_id
+  assert.equal(await sendApproval(orderId,true),422)
+  assert.equal(psp.operations.filter(path=>path.endsWith('/capture')).length,0)
+  assert.equal(await sendApproval(orderId),200)
+  assert.equal(await sendApproval(orderId),200)
+  assert.equal(psp.operations.filter(path=>path.endsWith('/capture')).length,1)
+  const settled=await getIntent(pg,ppApproved.id)
+  assert.equal(settled.status,'settled')
+  assert.ok(settled.settlement_receipt_json)
 })
 
 test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and switching methods on unpaid invoices while fencing superseded PayPal capture', async (t: TestContext) => {
@@ -180,6 +201,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
   t.mock.method(pool, 'connect', async () => ({ query, release() {} }))
 
   await pg.exec(`
+    CREATE TABLE d4u_storefront_checkout_attempt(cart_id text,payment_session_id text,deleted_at timestamptz);
     CREATE TABLE "order"(id text, metadata jsonb, deleted_at timestamptz);
     INSERT INTO "order" VALUES ('ord_492', '{}', null);
     CREATE TABLE d4u_custom_order(medusa_order_id text);
@@ -254,6 +276,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
       return Response.json({ access_token: 'tok', expires_in: 3600 })
     }
     paypalCalls.push(`${init?.method ?? 'GET'} ${u}`)
+    if (u.endsWith('/verify-webhook-signature')) return Response.json({ verification_status:'SUCCESS' })
     return Response.json({
       id: 'PPORDER492A',
       status: paypalStatus,
@@ -268,6 +291,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
     })
   })
 
+  const authorized: string[] = []
   const createdSessions: any[] = []
   let seq = 2
   const scope = {
@@ -315,12 +339,37 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
             )
             return row
           },
-          authorizePaymentSession: async () => null,
+          getWebhookActionAndData: ({payload})=>provider.getWebhookActionAndData(payload),
+          retrievePaymentSession: async (id:string)=>(await pg.query('SELECT * FROM payment_session WHERE id=$1',[id])).rows[0],
+          authorizePaymentSession: async (id:string) => {authorized.push(id);return null},
         }
       }
       throw new Error('Unexpected resolve: ' + name)
     },
   }
+
+  const provider = new PayPalProvider({}, {
+    client_id: 'client-492',
+    client_secret: secret,
+    webhook_id: 'wh',
+    environment: 'sandbox',
+    storefront_url: 'https://www.365d4u.com',
+    session_secret: secret,
+    database_url: url,
+  })
+  const invoiceApproval = async ()=>{
+    const res:any={code:200,setHeader(){},status(code){this.code=code;return this},json(){},type(){return this},send(){}}
+    await approvedPayPalWebhook({scope,headers:{'paypal-auth-algo':'algo','paypal-cert-url':'test',
+      'paypal-transmission-id':'id','paypal-transmission-time':'time','paypal-transmission-sig':'signature'}} as any,res,
+      {event_type:'CHECKOUT.ORDER.APPROVED',resource:{id:binding1.order_id,purchase_units:[{
+        custom_id:binding1.session_id,amount:{value:'120.00',currency_code:'USD'}}]}})
+    assert.equal(res.code,200)
+  }
+  paypalStatus='APPROVED'
+  await invoiceApproval()
+  assert.deepEqual(authorized,[binding1.session_id])
+  authorized.length=0
+  paypalStatus='PAYER_ACTION_REQUIRED'
 
   // 1. Customer edits email & phone on an unpaid invoice with open PayPal session -> succeeds cleanly without deadlock!
   const updated = await beginInvoicePayment(
@@ -341,15 +390,8 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
 
   // 2. Old superseded PayPal session (version 0) is strictly fenced from calling PayPal /capture even if status becomes APPROVED!
   paypalStatus = 'APPROVED'
-  const provider = new PayPalProvider({}, {
-    client_id: 'client-492',
-    client_secret: secret,
-    webhook_id: 'wh',
-    environment: 'sandbox',
-    storefront_url: 'https://www.365d4u.com',
-    session_secret: secret,
-    database_url: url,
-  })
+  await invoiceApproval()
+  assert.deepEqual(authorized,[], 'stale approved order must not authorize the new session')
   const callsBeforeAuth = paypalCalls.length
   const authRes = await provider.authorizePayment({ data: existingSession.data } as any)
   assert.equal(authRes.status, 'error')
@@ -363,7 +405,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
   assert.equal(retRes.invoice.status, 'unpaid')
 })
 
-test('Item 492 Wave B: /checkout requires PayPal evidence before cancelling and fences further capture', async (t: TestContext) => {
+test('Item 492 Wave B: /checkout protects approved PayPal, retires unpaid attempts on lookup failure and fences further capture', async (t: TestContext) => {
   const pg = new PGlite()
   t.after(() => pg.close())
   const url = 'postgres://item492-checkout-waveb'
@@ -423,9 +465,9 @@ test('Item 492 Wave B: /checkout requires PayPal evidence before cancelling and 
     paypalEvidence: async () => 'pending',
   }
   const caller = { channels: ['ch_1'], ip: '127.0.0.1', capability: cap }
-  await assert.rejects(cancelCheckoutAttempt(work, { ...native, paypalEvidence: async () => 'unknown' }, ref, caller, secret),
+  await assert.rejects(cancelCheckoutAttempt(work, { ...native, paypalEvidence: async () => 'approved' }, ref, caller, secret),
     { code: 'CANCELLATION_UNCONFIRMED' })
-  const cancelled = await cancelCheckoutAttempt(work, native, ref, caller, secret)
+  const cancelled = await cancelCheckoutAttempt(work, { ...native, paypalEvidence: async () => 'unknown' }, ref, caller, secret)
   assert.equal(cancelled.state, 'cancelled')
   assert.equal(cancelled.safe_to_retry, true)
   assert.equal((await readAttempt(work, native, ref, caller, secret)).safe_to_retry, true)

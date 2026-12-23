@@ -34,6 +34,7 @@ import {
   handleCheckoutPaymentPost,
   handleCheckoutPreparePost,
   handleCheckoutReceiptGet,
+  handleCheckoutReturnConfirmPost,
   handleCheckoutShippingGet,
   handleCheckoutShippingPost,
   handleCheckoutStatusGet,
@@ -1400,4 +1401,48 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
       assert.equal(src.includes('<script'), false)
     }
   })
+})
+
+
+it('forwards only well-formed checkout callback parameters in a private 303', () => {
+  const rt = 'rt_' + 'x'.repeat(43)
+  const params = 'ref=chk_one&rt=' + rt + '&token=PP001&PayerID=PAYER&cancelled=1'
+  for (const method of ['GET','POST']) {
+    const res = handleCheckoutCallbackRedirect(new Request('https://store.test/checkout/callback?' + params +
+      '&email=private&next=https://evil.test&amount=1', { method }))
+    assert.equal(res.status,303)
+    assert.equal(res.headers.get('location'),'/checkout/return?' + params)
+    assert.match(res.headers.get('cache-control')!,/no-store/)
+    assert.equal(res.headers.get('referrer-policy'),'no-referrer')
+  }
+  const invalid = handleCheckoutCallbackRedirect(new Request('https://store.test/?rt=rt_short&token=a&token=b&PayerID=a%20b&cancelled=true'))
+  assert.equal(invalid.headers.get('location'),'/checkout/return')
+})
+
+it('proxies return confirmation without browser identity and projects only a public order summary', async () => {
+  const body = { rt:'rt_' + 'b'.repeat(43),provider_token:'ORDER499' }
+  const request = (payload:unknown, origin = TEST_ENV.APP_ORIGIN!) => new Request(TEST_ENV.APP_ORIGIN + '/account/api/checkout/return-confirm',{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'cart=secret',Authorization:'Bearer secret'},body:JSON.stringify(payload),
+  })
+  let calls = 0
+  const summary = {state:'completed',safe_to_retry:false,amount:'15.00',currency_code:'usd',
+    order:{display_id:'499',status:'pending',total:'15.00',currency_code:'usd'}}
+  const options = {env:TEST_ENV,fetchImpl:async (url:RequestInfo | URL,init?:RequestInit)=>{
+    calls++
+    assert.match(String(url),/\/store\/checkout\/attempts\/return-confirm$/)
+    const headers = new Headers(init?.headers)
+    assert.equal(init?.credentials,'omit')
+    assert.equal(headers.get('x-publishable-api-key'),TEST_ENV.MEDUSA_PUBLISHABLE_KEY)
+    for (const name of ['authorization','cookie','x-d4u-checkout-capability']) assert.equal(headers.has(name),false)
+    assert.deepEqual(JSON.parse(String(init?.body)),body)
+    return makeJsonResponse({...summary,cart_id:'hidden',capability_token:'secret',action:{},order:{...summary.order,id:'private',email:'private'}})
+  }}
+  const res = await handleCheckoutReturnConfirmPost(request(body),options)
+  assert.equal(res.status,200)
+  assert.equal(res.headers.get('cache-control'),'private, no-store')
+  assert.equal(res.headers.has('set-cookie'),false)
+  assert.deepEqual(await res.json(),summary)
+  for (const req of [request({rt:'rt_1'}),request({...body,cart_id:'cart'}),request(body,'https://evil.test')])
+    assert.ok((await handleCheckoutReturnConfirmPost(req,options)).status >= 400)
+  assert.equal(calls,1)
 })

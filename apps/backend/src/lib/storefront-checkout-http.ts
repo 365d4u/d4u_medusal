@@ -2,7 +2,7 @@ import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } f
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
 import { checkoutPurchases } from './tracking/native'
 import type { PurchaseSignal, StorefrontCheckoutAttemptView } from '../shared/contracts'
-import { byRef, createAttempt, completeAttempt, readAttempt, readPreparedAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
+import { byRef, confirmStorefrontReturn, createAttempt, completeAttempt, readAttempt, readPreparedAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
@@ -15,7 +15,7 @@ export function checkoutPurchaseSummary(purchases: PurchaseSignal[]) {
   return JSON.stringify(compact).length <= 1500 ? compact : []
 }
 
-export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'|'cancel') {
+export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'|'cancel'|'return') {
   return async (req: MedusaStoreRequest, res: MedusaResponse) => {
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Referrer-Policy','no-referrer')
@@ -36,6 +36,10 @@ export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'
         }
         return res.status(status).json(view)
       }
+      if (operation === 'return') {
+        if (!req.get('x-publishable-api-key')) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
+        return res.status(200).json(await confirmStorefrontReturn(db,native,req.body,channels,secret))
+      }
       if (operation === 'create') {
         const input = parseStorefrontCheckoutAttemptInput(req.body)
         const result = await withCartLock(input.cart_id,work=>createAttempt(work,native,input,req.get('idempotency-key') ?? '',caller,secret))
@@ -54,7 +58,7 @@ export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'
       return respond(await withCartLock(row.cart_id,work=>act(work,native,req.params.ref,caller,secret)))
     } catch (err) {
       if (err instanceof StorefrontInputError) return res.status(400).json({code:'INVALID_INPUT'})
-      if (err instanceof CheckoutError) return res.status(err.status).json({code:err.code,...(err.cart_revision && {cart_revision:err.cart_revision})})
+      if (err instanceof CheckoutError) return res.status(err.status).json({code:err.code,...(operation!=='return' && err.cart_revision && {cart_revision:err.cart_revision})})
       req.scope.resolve('logger').error('Storefront checkout unavailable')
       return res.status(503).json({code:'CHECKOUT_UNAVAILABLE'})
     }

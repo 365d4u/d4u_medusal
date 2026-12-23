@@ -461,12 +461,13 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
 // A recovery may only finish the specific installment that supplied the
 // stored success. Never fall back to another session (especially PayPal).
 export type InstallmentRecovery = {sessionId:string; transactionId:string}
-export async function completeInvoicePayment(scope:any,record:any,source:InstallmentRecovery|'payment_return'|'webhook'='webhook'){
+export async function completeInvoicePayment(scope:any,record:any,source:InstallmentRecovery|{paypalSession:string;orderId:string}|'payment_return'|'webhook'='webhook'){
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
-    const recovery=typeof source==='object'?source:undefined
+    const recovery=typeof source==='object' && 'transactionId' in source?source:undefined
+    const approval=typeof source==='object' && 'paypalSession' in source?source:undefined
     const original=record
     record=await invoiceRecord(String(record.display_id))
-    if(recovery && (record.order_id!==original.order_id || record.payment_collection_id!==original.payment_collection_id))
+    if((recovery || approval) && (record.order_id!==original.order_id || record.payment_collection_id!==original.payment_collection_id))
       throw invalid('Invoice changed before reconciliation.')
     let order=await invoiceOrder(scope,record)
     if(['canceled','cancelled'].includes(order.status))throw invalid('This invoice is canceled.')
@@ -484,6 +485,18 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
       [businessEnvironment(),record.order_id])
     const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
       :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
+    if(approval){
+      // Re-check inside the same lock as begin/switch. Never fall through to a newer candidate.
+      const [session]=candidates
+      if(view.status!=='unpaid' || candidates.length!==1 || session.id!==approval.paypalSession ||
+          session.provider_id!=='pp_paypal_paypal' || session.status!=='pending' || session.deleted_at ||
+          !currentInvoiceSession(record,session) || session.data?.binding?.session_id!==session.id ||
+          session.data.binding.order_id!==approval.orderId || session.data.binding.invoice_id!==String(record.display_id) ||
+          decimal(order.total)!==decimal(record.amount) || decimal(session.amount)!==decimal(record.amount) ||
+          order.currency_code!==record.currency_code || session.currency_code!==record.currency_code ||
+          order.payment_collections.some((c:any)=>c.payments?.length || Number(c.captured_amount)>0 || Number(c.refunded_amount)>0))
+        return {invoice:view}
+    }
     if(recovery){
       const [session]=confirmed
       const receipt=session && order.invoice_receipts[invoiceAttemptKey(session)]

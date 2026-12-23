@@ -1,3 +1,4 @@
+import { checkoutProviderToken, checkoutReturnToken } from './checkout-return.ts'
 import { purchaseSignals, type PurchaseSignal } from './tracking/types.ts'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { installmentIds, installmentMethod, installmentUrl } from './installments.ts'
@@ -983,6 +984,7 @@ export function readSignedReceiptCookie(
 type MedusaCallOptions = BffRuntimeOptions & {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   path: string
+  stateless?: boolean
   body?: unknown
   extraHeaders?: Record<string, string>
 } & (
@@ -1182,6 +1184,7 @@ async function callMedusaStore(
       `${backendUrl}${options.path}`,
       {
         method: options.method,
+        ...(options.stateless && { credentials: 'omit' as const, redirect: 'error' as const }),
         headers,
         ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
       },
@@ -3635,7 +3638,7 @@ export async function handleCheckoutPreparePost(
           canAutoCancel =
             sameAttempt &&
             existingView.safe_to_retry === false &&
-            ['awaiting_provider', 'expired'].includes(existingView.state) &&
+            ['awaiting_provider', 'expired', 'initiating', 'verifying'].includes(existingView.state) &&
             !existingView.klarna_approved &&
             !existingView.afterpay_approved
         } catch {
@@ -4310,6 +4313,68 @@ export async function handleCheckoutReceiptGet(
   return jsonBffResponse({ order: parsed.payload }, { status: 200 })
 }
 
+export type CheckoutReturnSummary = Pick<PublicCheckoutAttemptView,
+  'state' | 'amount' | 'currency_code' | 'safe_to_retry' | 'klarna_approved' | 'afterpay_approved' | 'retry_after_seconds'> & {
+  order?: Pick<CheckoutOrderSummary, 'display_id' | 'total' | 'currency_code' | 'status'>
+}
+
+// Rebuild the response here as well. Never proxy an upstream error, action or receipt cookie.
+function parseReturnSummary(body: Record<string, unknown>): CheckoutReturnSummary {
+  const state = parseNonEmptyString(body.state, 'state')
+  const currency = parseNonEmptyString(body.currency_code, 'currency_code', 3)
+  if (!VALID_CHECKOUT_STATES.has(state) || !/^[a-z]{3}$/i.test(currency) ||
+      typeof body.safe_to_retry !== 'boolean' ||
+      (body.safe_to_retry && !['cancelled', 'declined', 'expired'].includes(state))) {
+    throw new StorefrontContractError('Invalid checkout status')
+  }
+  const summary: CheckoutReturnSummary = {
+    state: state as CheckoutState, amount: parseMajorDecimal(body.amount, 'amount'), currency_code: currency,
+    safe_to_retry: body.safe_to_retry,
+    ...(body.klarna_approved === true && { klarna_approved: true }),
+    ...(body.afterpay_approved === true && { afterpay_approved: true }),
+    ...(typeof body.retry_after_seconds === 'number' && Number.isSafeInteger(body.retry_after_seconds) &&
+      { retry_after_seconds: body.retry_after_seconds }),
+  }
+  if (state === 'completed') {
+    const order = body.order as Record<string, unknown>
+    const display = parseNonEmptyString(order?.display_id, 'display_id')
+    const status = parseNonEmptyString(order?.status, 'status')
+    if (!/^\d+$/.test(display) || !/^[a-z_]{1,32}$/.test(status) || order.currency_code !== currency)
+      throw new StorefrontContractError('Invalid order')
+    summary.order = { display_id: display, total: parseMajorDecimal(order.total, 'total'), currency_code: currency, status }
+  }
+  return summary
+}
+
+export async function handleCheckoutReturnConfirmPost(request: Request, options: BffRuntimeOptions = {}) {
+  const secure = (response: Response) => {
+    response.headers.set('Cache-Control', 'private, no-store')
+    response.headers.set('Referrer-Policy', 'no-referrer')
+    return response
+  }
+  const csrfError = validateMutationRequest(request, { requireJson: true, env: options.env })
+  if (csrfError) return secure(csrfError)
+  const input = await readAllowedJsonBody(request, ['rt', 'provider_token', 'cancelled'])
+  if (!input.ok) return secure(input.response)
+  const { rt, provider_token, cancelled } = input.body
+  if (typeof rt !== 'string' || !checkoutReturnToken.test(rt) ||
+      (provider_token !== undefined && (typeof provider_token !== 'string' || !checkoutProviderToken.test(provider_token))) ||
+      (cancelled !== undefined && typeof cancelled !== 'boolean'))
+    return secure(jsonBffResponse({ code: 'INVALID_INPUT' }, { status: 400 }))
+  const result = await callMedusaStore(request, {
+    ...options, method: 'POST', path: '/store/checkout/attempts/return-confirm',
+    authMode: 'none', stateless: true, body: { rt, provider_token, cancelled },
+  })
+  if (!result.ok) return secure(jsonBffResponse({
+    code: result.status === 404 ? 'ATTEMPT_NOT_FOUND' : 'CONFIRMATION_UNAVAILABLE',
+  }, { status: result.status }))
+  try {
+    return secure(jsonBffResponse(parseReturnSummary(result.body)))
+  } catch {
+    return secure(jsonBffResponse({ code: 'INVALID_UPSTREAM_RESPONSE' }, { status: 502 }))
+  }
+}
+
 // --- 12. /checkout/callback 303 Redirect Builder ---
 
 /**
@@ -4320,11 +4385,15 @@ export async function handleCheckoutReceiptGet(
 export function buildCheckoutCallbackRedirectLocation(
   searchParams: URLSearchParams
 ): string {
-  const rawRef = searchParams.get('ref')?.trim() ?? ''
-  if (rawRef && CHECKOUT_REF_PATTERN.test(rawRef)) {
-    return `/checkout/return?ref=${encodeURIComponent(rawRef)}`
+  const out = new URLSearchParams()
+  for (const [key, pattern] of [
+    ['ref', CHECKOUT_REF_PATTERN], ['rt', checkoutReturnToken],
+    ['token', checkoutProviderToken], ['PayerID', checkoutProviderToken], ['cancelled', /^1$/],
+  ] as const) {
+    const values = searchParams.getAll(key)
+    if (values.length === 1 && pattern.test(values[0])) out.set(key, values[0])
   }
-  return '/checkout/return'
+  return '/checkout/return' + (out.size ? '?' + out.toString() : '')
 }
 
 export function handleCheckoutCallbackRedirect(request: Request): Response {

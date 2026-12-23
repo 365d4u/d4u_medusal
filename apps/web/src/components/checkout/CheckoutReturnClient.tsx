@@ -16,6 +16,8 @@ import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
 import {
   completeCheckoutAttempt,
+  confirmCheckoutReturn,
+  type CheckoutReturnSummary,
   describeCheckoutError,
   fetchCheckoutReceipt,
   fetchCheckoutStatus,
@@ -24,11 +26,17 @@ import {
   shouldAutoPollCheckoutReturnState,
   type PublicCheckoutAttemptView,
 } from '@/lib/cart-api'
+import { checkoutProviderToken, checkoutReturnToken } from '@/lib/checkout-return'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { StoreApiError } from '@/lib/store-api'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const MAX_AUTO_POLLS = 10
+type ReturnView = PublicCheckoutAttemptView | (CheckoutReturnSummary & {
+  attempt_ref?: never
+  failure_code?: never
+  provider_id?: never
+})
 
 function isMissingAttempt(err: unknown) {
   return err instanceof StoreApiError &&
@@ -49,7 +57,13 @@ export function CheckoutReturnClient() {
   const rawRefParam = searchParams.get('ref')?.trim() || null
   const validRefParam = isValidCheckoutReturnRef(rawRefParam) ? rawRefParam : null
 
-  const [attempt, setAttempt] = useState<PublicCheckoutAttemptView | null>(null)
+  const rawToken = searchParams.get('rt')
+  const rt = rawToken && checkoutReturnToken.test(rawToken) ? rawToken : null
+  const providerToken = searchParams.get('token')
+  const cancelled = searchParams.get('cancelled') === '1'
+  const stateless = useRef(false)
+
+  const [attempt, setAttempt] = useState<ReturnView | null>(null)
   const [busy, setBusy] = useState(true)
   const [missingSession, setMissingSession] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -87,7 +101,24 @@ export function CheckoutReturnClient() {
     setBusy(true)
     setErrorMessage(null)
     const ref = validRefParam ?? attempt?.attempt_ref
+    const readReturn = async (token: string) => {
+      stateless.current = true
+      const result = await confirmCheckoutReturn({
+        rt: token,
+        ...(cancelled ? { cancelled: true } : providerToken && checkoutProviderToken.test(providerToken)
+          ? { provider_token: providerToken } : {}),
+      })
+      setMissingSession(false)
+      setAttempt(result)
+      if (cancelled && result.state === 'cancelled' && result.safe_to_retry)
+        router.replace('/checkout?cancelled=1')
+    }
     try {
+      // A token-only URL must never inspect or clear another bag's cookie.
+      if (rt && (!ref || cancelled || stateless.current)) {
+        await readReturn(rt)
+        return
+      }
       if (complete && ref) {
         try {
           const result = await completeCheckoutAttempt(ref)
@@ -95,7 +126,7 @@ export function CheckoutReturnClient() {
           handleViewResult(result)
           return
         } catch (err) {
-          if (!isMissingAttempt(err)) throw err
+          if (rt || !isMissingAttempt(err)) throw err
           // A dropped create response may still have an authenticated prepare.
           // Retry only the read, always for this exact payment.
           autoCompletedCapturedRef.current = ref
@@ -112,6 +143,17 @@ export function CheckoutReturnClient() {
           router.replace('/checkout/success')
           return
         }
+        if (rt && !stateless.current) {
+          try {
+            await readReturn(rt)
+            return
+          } catch (fallbackError) {
+            if (!isMissingAttempt(fallbackError)) {
+              setErrorMessage(describeCheckoutError(fallbackError))
+              return
+            }
+          }
+        }
         if (attempt?.klarna_approved || attempt?.afterpay_approved || attempt?.state === 'captured_order_pending') {
           setErrorMessage('We could not refresh this payment. Please do not pay again.')
         } else {
@@ -125,7 +167,7 @@ export function CheckoutReturnClient() {
       inFlightRef.current = false
       setBusy(false)
     }
-  }, [attempt, clearPollTimer, handleViewResult, missingSession, router, validRefParam])
+  }, [attempt, clearPollTimer, handleViewResult, missingSession, router, validRefParam, rt, providerToken, cancelled])
 
   const runStatusCheck = useCallback(() => run(false), [run])
   const runComplete = useCallback(() => run(true), [run])
@@ -239,14 +281,29 @@ export function CheckoutReturnClient() {
     )
   }
 
-  if (attempt?.klarna_approved || attempt?.afterpay_approved) {
+  if (attempt?.state === 'completed' && attempt.order && !attempt.attempt_ref) {
     return (
       <PageContainer width="narrow">
-        <Card padding="lg" className="my-10 text-center space-y-4" data-testid={attempt.afterpay_approved ? 'checkout-afterpay-approved' : 'checkout-klarna-approved'}>
+        <Card padding="lg" className="my-10 text-center space-y-4" data-testid="checkout-return-confirmed">
+          <CheckCircle2 className="mx-auto size-10 text-emerald-700" aria-hidden="true" />
+          <h1 className="text-2xl font-bold">Order Confirmed</h1>
+          <p>Order #{attempt.order.display_id} · {formatMajorDecimalCurrency(attempt.order.total, attempt.order.currency_code)}</p>
+          <p>We’ll send your order confirmation by email.</p>
+        </Card>
+      </PageContainer>
+    )
+  }
+
+  if (attempt?.klarna_approved || attempt?.afterpay_approved ||
+      (attempt?.state === 'captured_order_pending' && !attempt.attempt_ref)) {
+    return (
+      <PageContainer width="narrow">
+        <Card padding="lg" className="my-10 text-center space-y-4" data-testid={attempt.afterpay_approved ? 'checkout-afterpay-approved' : attempt.klarna_approved ? 'checkout-klarna-approved' : 'checkout-return-captured-pending'}>
           <CheckCircle2 className="mx-auto size-10 text-emerald-700" aria-hidden="true" />
           <h1 className="text-2xl font-bold">Payment Approved</h1>
-          <p>{attempt.afterpay_approved ? 'Afterpay' : 'Klarna'} has approved your payment of {formatMajorDecimalCurrency(attempt.amount, attempt.currency_code)}.
-            No further payment is needed.</p>
+          <p>{attempt.afterpay_approved ? 'Afterpay · ' : attempt.klarna_approved ? 'Klarna · ' : ''}
+            {formatMajorDecimalCurrency(attempt.amount, attempt.currency_code)}</p>
+          <p>No further payment is needed.</p>
           <p className="text-sm">Your order confirmation will be available once the payment is complete.</p>
           {errorMessage && <p role="status">We couldn’t refresh your payment status. Please check again shortly.</p>}
           <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runStatusCheck()}>
@@ -272,7 +329,7 @@ export function CheckoutReturnClient() {
             </div>
             <div className="space-y-1.5">
               <h1 className="m-0 font-serif-luxury text-2xl font-semibold text-[#111111]">
-                Payment Received · Finalizing Order
+                Payment Approved
               </h1>
               <p className="m-0 text-sm text-[#595959] leading-relaxed">
                 Your payment of{' '}
@@ -282,8 +339,7 @@ export function CheckoutReturnClient() {
                     attempt.currency_code
                   )}
                 </strong>{' '}
-                has been confirmed. We are finishing your order record — please do
-                not submit a second payment.
+                has been confirmed. No further payment is needed.
               </p>
             </div>
           </div>
@@ -389,10 +445,10 @@ export function CheckoutReturnClient() {
           : 'Checkout Session Expired'
     const description =
       attempt.state === 'declined'
-        ? 'Your card or payment provider declined this transaction. No order was created — your bag is still saved so you can try another method.'
+        ? 'Your provider declined this payment. You were not charged. You can try another method.'
         : attempt.state === 'cancelled'
-          ? 'Payment was cancelled before capture. Your shopping bag is still saved below.'
-          : 'This checkout session timed out before confirmation. Please return to checkout to review your bag.'
+          ? 'Payment was cancelled. You were not charged.'
+          : 'This payment expired without a charge. You can return to checkout.'
 
     return (
       <PageContainer width="narrow">

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { saleCart,checkoutFixture } from './storefront-fixture'
-import { readAttempt,readPreparedAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
+import { confirmStorefrontReturn,readAttempt,readPreparedAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
 import { database,sha256,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
@@ -159,6 +159,16 @@ for (const method of ['Klarna','Afterpay'] as const) test('verified '+method+' a
   await pg.query("INSERT INTO d4u_content_record VALUES('receipt','ocean-receipt:payses_1',$1,null)",[receipt])
   let calls=0
   const native:any={cart:async()=>cart,order:async()=>undefined,finish:async()=>{calls++}}
+  const url='postgres://installment-'+method
+  process.env.DATABASE_URL=url
+  const rt='rt_'+randomBytes(32).toString('base64url')
+  await pg.query('UPDATE d4u_storefront_checkout_attempt SET return_token_hash=$1',[sha256(rt)])
+  const sql=async(q:string,args?:any[])=>({...await pg.query(q,args),command:q})
+  t.mock.method(database(new URL(url+'?application_name=d4u_storefront_locks').href),'connect',async()=>({query:sql,release(){}}))
+  const stateless=()=>confirmStorefrontReturn(work,native,{rt,cancelled:true},caller.channels,secret)
+  assert.deepEqual(await stateless(),{state:'verifying',safe_to_retry:false,currency_code:'usd',amount:'10.00',
+    [method==='Klarna'?'klarna_approved':'afterpay_approved']:true,retry_after_seconds:3})
+  await assert.rejects(cancelInstallmentAttempt(work,native,ref,caller,secret),{code:'CANCELLATION_UNCONFIRMED'})
   const approved=await completeAttempt(work,native,ref,caller,secret)
   assert.equal(approved.klarna_approved,method==='Klarna'?true:undefined)
   assert.equal(approved.afterpay_approved,method==='Afterpay'?true:undefined)
@@ -169,11 +179,12 @@ for (const method of ['Klarna','Afterpay'] as const) test('verified '+method+' a
   await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE id='receipt'",[{...receipt,payment_status:'0'}])
   const failure=await readAttempt(work,native,ref,caller,secret)
   assert.equal(failure.klarna_approved,undefined)
+  for (let n=0;n<2;n++) assert.deepEqual(await stateless(),{state:'declined',safe_to_retry:true,currency_code:'usd',amount:'10.00'})
   assert.equal(failure.afterpay_approved,undefined)
   assert.equal(failure.safe_to_retry,true)
 })
 
-test('expired installments require the original capability and a signed gateway closure before another provider can start',async t=>{
+test('expired installments require the original capability but retire even when remote close is unconfirmed',async t=>{
   const {pg,work}=await checkoutFixture()
   t.after(()=>pg.close())
   const previous=process.env
@@ -204,15 +215,14 @@ test('expired installments require the original capability and a signed gateway 
   const cancel=()=>cancelInstallmentAttempt(work,native,ref,caller,secret)
   await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal(calls,0)
-  await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
-  assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,false)
+  assert.equal((await cancel()).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
   assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
-  assert.equal(calls,2)
+  assert.equal(calls,1)
   await pg.query("INSERT INTO payment VALUES ('payses_1',now(),null,'{}')")
   assert.equal((await cancel()).state,'captured_order_pending')
-  assert.equal(calls,2)
+  assert.equal(calls,1)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{

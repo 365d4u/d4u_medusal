@@ -23,8 +23,8 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   private options: Options
   constructor(container: Record<string, unknown>, options: Options) { super(container, options); this.options = options }
   static validateOptions(options: Record<string, unknown>) { for (const key of [...(options.runtime_config ? [] : ["client_id","client_secret","webhook_id"]),"storefront_url","session_secret","database_url"]) if (!options[key]) throw new Error(`PayPal ${key} is required`) }
-  private request(route: string, method = 'GET', body?: unknown, requestId?: string, options = this.options): Promise<any> {
-    return paypalClient.request(options, route, method, body, requestId)
+  private request(route: string, method = 'GET', body?: unknown, requestId?: string, options = this.options, signal?: AbortSignal): Promise<any> {
+    return paypalClient.request(options, route, method, body, requestId, signal)
   }
   private binding(data: Record<string, unknown> = {}) {
     const binding = data.binding as Record<string,string>
@@ -52,12 +52,13 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     }
     return { id: order.id, status: PaymentSessionStatus.PENDING, data: { binding, seal: seal(binding, this.options.session_secret), approval_url } }
   }
-  private async order(data?: Record<string,unknown>) {
+  private async order(data?: Record<string,unknown>, evidence = false) {
     const binding = this.binding(data), options = await configuredPaymentOptions('paypal', this.options, data)
-    const order = await this.request("/v2/checkout/orders/" + encodeURIComponent(binding.order_id), 'GET', undefined, undefined, options)
+    const path = '/v2/checkout/orders/' + encodeURIComponent(binding.order_id)
+    const order = await this.request(path,'GET',undefined,undefined,options,evidence ? AbortSignal.timeout(7000) : undefined)
     const unit = order.purchase_units?.[0]
     if (binding.invoice_id && unit?.invoice_id && unit.invoice_id !== binding.invoice_id) throw new Error("PayPal invoice mismatch")
-    if ((order.id && order.id !== binding.order_id) || order.purchase_units?.length !== 1 || unit.custom_id !== binding.session_id || decimal(unit.amount.value) !== binding.amount || paymentCurrency(unit.amount.currency_code) !== binding.currency) throw new Error("PayPal order does not match the saved session")
+    if (((evidence || order.id) && order.id !== binding.order_id) || order.purchase_units?.length !== 1 || unit.custom_id !== binding.session_id || decimal(unit.amount.value) !== binding.amount || paymentCurrency(unit.amount.currency_code) !== binding.currency) throw new Error("PayPal order does not match the saved session")
     return { binding, order, options }
   }
   private async confirmedCaptures(order: any, binding: Record<string,string>) {
@@ -75,12 +76,12 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     return allocated
   }
   async checkoutEvidence(data: Record<string,unknown>, sessionId: string, source: 'checkout' | 'invoice' = 'checkout') {
-    const {binding,order} = await this.order(data)
+    const {binding,order} = await this.order(data,source==='checkout')
     if (binding.session_id !== sessionId) throw new Error('Payment session mismatch')
     const captures = order.purchase_units[0].payments?.captures ?? []
     if (captures.some(c=>c.status==='COMPLETED')) {
       const allocated = await this.confirmedCaptures(order,binding)
-      return allocated.length ? 'captured' as const : 'unknown' as const
+      return allocated.length ? 'captured' as const : source === 'checkout' ? 'processing' as const : 'unknown' as const
     }
     // A failed capture alone cannot release an approved or completed invoice.
     // Keep cart evidence and its cancellation policy unchanged.
@@ -89,6 +90,8 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     if (order.status === 'VOIDED') return 'cancelled' as const
     if (captures.length && captures.every(c=>c.status === 'DECLINED' || c.status === 'DENIED')) return 'declined' as const
     if (!captures.length && order.status === 'APPROVED') return 'approved' as const
+    if (order.status === 'COMPLETED' || order.status === 'APPROVED' || captures.some(c=>c.status==='PENDING'))
+      return 'processing' as const
     if (!captures.length && ['CREATED','SAVED','PAYER_ACTION_REQUIRED'].includes(order.status)) return 'pending' as const
     return 'unknown' as const
   }
@@ -119,25 +122,16 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
       if (binding.attempt_ref) await beginStorefrontCapture(this.options.database_url,binding.attempt_ref,binding.session_id)
       if (invoice) {
         // Fence superseded invoice PayPal orders so a stale return can NEVER capture after a switch/re-submit.
-        const version = Number(input.data?.invoice_payment_version ?? 0)
-        try {
-          const { rows } = await database(this.options.database_url).query(
-            `SELECT payload->>'payment_version' AS payment_version FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL`,
-            ['invoice:' + String(input.data!.invoice_number)]
-          )
-          if (rows.length && Number(rows[0].payment_version ?? 0) !== version) {
-            return { status: PaymentSessionStatus.ERROR, data: input.data }
-          }
-          const sessionRows = await database(this.options.database_url).query(
-            `SELECT status, deleted_at FROM payment_session WHERE id=$1`,
-            [binding.session_id]
-          )
-          if (sessionRows.rows.length && (sessionRows.rows[0].deleted_at || ['canceled', 'error'].includes(sessionRows.rows[0].status))) {
-            return { status: PaymentSessionStatus.ERROR, data: input.data }
-          }
-        } catch {
-          // Minimal unit fixtures without invoice tables continue cleanly.
-        }
+        const {rows} = await database(this.options.database_url).query(`SELECT 1
+          FROM payment_session s JOIN d4u_content_record i ON i.key='invoice:'||$2
+            AND i.payload->>'payment_collection_id'=s.payment_collection_id AND i.deleted_at IS NULL
+          WHERE s.id=$1 AND s.deleted_at IS NULL AND s.provider_id='pp_paypal_paypal'
+            AND s.status NOT IN ('canceled','error') AND s.data#>>'{binding,order_id}'=$3
+            AND coalesce(i.payload->>'payment_provider','pp_paypal_paypal')=s.provider_id
+            AND coalesce(i.payload->>'payment_version','0')=$4
+            AND coalesce(s.data->>'invoice_payment_version','0')=$4`,
+        [binding.session_id,String(input.data!.invoice_number),binding.order_id,String(input.data?.invoice_payment_version ?? 0)])
+        if (rows.length!==1) return {status:PaymentSessionStatus.ERROR,data:input.data}
       }
       try {
         order = await this.request(`/v2/checkout/orders/${encodeURIComponent(binding.order_id)}/capture`, 'POST', {}, binding.session_id+'-capture', options)
@@ -199,6 +193,31 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   async getWebhookActionAndData(payload: ProviderWebhookPayload["payload"]): Promise<WebhookActionResult> {
     const headers = payload.headers as Record<string,string>, event: any = payload.data
     const resource = event.resource
+    if (event.event_type === 'CHECKOUT.ORDER.APPROVED') {
+      const unit = resource?.purchase_units?.[0]
+      const required = ['paypal-auth-algo','paypal-cert-url','paypal-transmission-id','paypal-transmission-sig','paypal-transmission-time']
+      if (!required.every(key=>typeof headers[key]==='string' && headers[key].trim()) ||
+          resource?.purchase_units?.length !== 1 || typeof resource.id !== 'string')
+        throw new Error('Invalid PayPal approval')
+      const {rows} = await database(this.options.database_url).query(`SELECT id,amount,currency_code,data,status,deleted_at
+        FROM payment_session WHERE provider_id='pp_paypal_paypal' AND data#>>'{binding,order_id}'=$1
+        AND ($2::text IS NULL OR id=$2) LIMIT 2`,[resource.id,unit?.custom_id ?? null])
+      const session = rows.length === 1 ? rows[0] : undefined
+      const options = await configuredPaymentOptions('paypal',this.options,session?.data)
+      if (!options.webhook_id) throw new Error('PayPal webhook unavailable')
+      const verification = await this.request('/v1/notifications/verify-webhook-signature','POST',
+        webhookVerification(options.webhook_id,headers,event),undefined,options)
+      if (verification.verification_status !== 'SUCCESS') throw new Error('Invalid PayPal webhook signature')
+      if (!session || session.deleted_at || ['canceled','error'].includes(session.status)) return {action:'not_supported'}
+      const {order,binding} = await this.order(session.data)
+      if (order.id !== resource.id || !['APPROVED','COMPLETED'].includes(order.status) ||
+          binding.session_id !== session.id || binding.amount !== decimal(session.amount) ||
+          binding.currency !== paymentCurrency(session.currency_code) ||
+          binding.amount !== decimal(unit?.amount?.value) || binding.currency !== paymentCurrency(unit?.amount?.currency_code))
+        throw new Error('PayPal approval mismatch')
+      if (!binding.attempt_ref && !binding.invoice_id) return {action:'not_supported'}
+      return {action:'authorized',data:{session_id:session.id,amount:new BigNumber(binding.amount)}}
+    }
     const relatedOrder = resource?.supplementary_data?.related_ids?.order_id
     let sessionId = resource?.custom_id
     if (captureEvents.has(event.event_type) && !sessionId && typeof relatedOrder === 'string' && /^[A-Z0-9]{1,20}$/.test(relatedOrder)) {

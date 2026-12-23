@@ -1,3 +1,4 @@
+import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
 import { PolicyOperation } from '@medusajs/framework/utils'
@@ -77,6 +78,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/shipping-options', method:'GET', middlewares: [validateCartBearer,requireCartAccess('query')] },
   { matcher: '/store/shipping-options/:id/calculate', method:'POST', middlewares: [validateCartBearer,requireCartAccess('body')] },
   { matcher: '/store/payment-collections', method:'POST', middlewares: [validateCartBearer,requireCartAccess('body')] },
+  { matcher: '/store/checkout/attempts/return-confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: '/store/checkout/attempts', method: 'POST', middlewares: [validateCartBearer] },
   { matcher: /^\/store\/carts(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectCartMetadata] },
   { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail] },
@@ -195,6 +197,10 @@ export default defineMiddlewares({ routes: [
     middlewares: [limitSelfServeDeposits] },
   { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
+    if (event?.event_type === 'CHECKOUT.ORDER.APPROVED') {
+      await approvedPayPalWebhook(req,res,event)
+      return
+    }
     const no = event?.resource?.custom_id
     if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
     if (customIntentNumber(no)) {

@@ -5,7 +5,7 @@ import { checkoutFixture } from './storefront-fixture'
 import { invoicePayPath } from '../src/lib/invoices'
 import PayPal from '../src/modules/paypal/service'
 import Ocean, { OceanApplePayProvider } from '../src/modules/oceanpayment/service'
-import { database,seal,sha256 } from '../src/modules/payment-shared/security'
+import { database,seal,sha256,storefrontReturnToken } from '../src/modules/payment-shared/security'
 import { open } from '../src/modules/customer-account/cipher'
 import { completeAttempt,readAttempt } from '../src/modules/storefront-checkout/attempts'
 import expire from '../src/jobs/storefront-checkout-expiry'
@@ -28,7 +28,9 @@ test('the three native providers bind the new return profile to a saved session,
     const binding={attempt_ref:ref,payment_collection_id:'pc',provider_id}
     const profile={...binding,return_profile:'next_storefront',profile_proof:seal(binding,secret)}
     const input:any={amount:'10',currency_code:'usd',data:{session_id:id,billing_address:{first_name:'Test',last_name:'Buyer',phone:'123',address_1:'Street',country_code:'us'},ip_address:'127.0.0.1',email:'local@example.test'}}
-    const callback='http://localhost:3001/checkout/callback?target=storefront&ref='+ref
+    const rt=storefrontReturnToken(ref,secret)
+    await pg.query('UPDATE d4u_storefront_checkout_attempt SET return_token_hash=$1 WHERE id=$2',[sha256(rt),id])
+    const callback='http://localhost:3001/checkout/callback?target=storefront&ref='+ref+'&rt='+rt
     let paths:any,approvalUrl='https://www.sandbox.paypal.com/confirm'
     if(Provider===PayPal)t.mock.method(provider as any,'request',async(_route,_method,body)=>{
       paths=body.payment_source.paypal.experience_context
@@ -43,7 +45,8 @@ test('the three native providers bind the new return profile to a saved session,
     const invoiceUrl = options.storefront_url + invoicePath
     if (Provider === PayPal) assert.deepEqual([paths.return_url,paths.cancel_url],[invoiceUrl+'?payment_return=1',invoiceUrl])
     else assert.equal((invoice.data?.fields as any).backUrl,invoiceUrl)
-    await provider.initiatePayment({...input,data:{...input.data,...profile,origin:'https://foreign.test'}})
+    const initiated=await provider.initiatePayment({...input,data:{...input.data,...profile,origin:'https://foreign.test'}})
+    assert.equal(JSON.stringify(initiated).includes(rt),false)
     const saved=(await pg.query<any>('SELECT * FROM d4u_storefront_checkout_attempt WHERE id=$1',[id])).rows[0]
     const action=open<any>(secret,'storefront-action:'+ref,saved.action_ciphertext)
     if(Provider===PayPal) {

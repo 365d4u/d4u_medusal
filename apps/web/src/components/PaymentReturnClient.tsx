@@ -200,8 +200,8 @@ export function PaymentReturnClient() {
         isCardFlowRef.current = true
         const outcome = await runStatelessReturnCheck({
           returnRef: queryRef,
-          // Only the initial approval redirect may initiate capture. A cancel URL
-          // is a navigation hint, never permission to close a trade.
+          isExplicitlyCancelled,
+          // The server must verify an unpaid intent before retiring it.
           providerToken: initialReturn && !isExplicitlyCancelled ? queryProviderToken : null,
           payerId: initialReturn && !isExplicitlyCancelled ? queryPayerId : null,
         })

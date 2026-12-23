@@ -1,5 +1,7 @@
 'use client'
 
+import { embeddedCheckoutReturn } from '@/lib/checkout-return'
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { fitSecureCardFrame } from './secure-card-frame'
@@ -265,7 +267,7 @@ export function OceanEmbeddedPanel({
         return
       }
       window.location.assign(
-        `/checkout/return?ref=${encodeURIComponent(mountedAttemptRef)}`
+        embeddedCheckoutReturn(mountedAttemptRef, fieldsRef.current.backUrl)
       )
     }
 

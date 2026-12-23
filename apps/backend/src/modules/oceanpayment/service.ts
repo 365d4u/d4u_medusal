@@ -68,7 +68,9 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
       kind:hosted ? 'ocean_hosted' : 'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
     },binding)
-    return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method, ...(hosted && { mode: 'hosted' }) } }
+    // The encrypted action above is the only copy of the signed form needed for checkout.
+    const sessionFields = profile ? Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'backUrl')) : fields
+    return { id, status: PaymentSessionStatus.PENDING, data: { fields:sessionFields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method, ...(hosted && { mode: 'hosted' }) } }
   }
   protected binding(data: Record<string, unknown> = {}) {
     const binding = data.binding as Record<string, string>

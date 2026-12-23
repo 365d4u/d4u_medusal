@@ -47,14 +47,21 @@ export function paymentReturnUrl(base:string,path:unknown,fallback:string){
   const allowed=typeof path==='string'&&(/^\/payit\/\d+\/mo_[a-z0-9]{7}(\?payment_return=1)?$/.test(path)||/^\/checkout\/order-pay\/\d+\/\?pay_for_order=true&key=[a-f0-9]{64}(&payment_return=1)?$/.test(path))
   return base+(allowed?path:fallback)
 }
-export function storefrontReturnUrls(ref: string, configured = process.env.CUSTOM_STOREFRONT_URL) {
+// Derive an independent 256-bit bearer from the random 32-byte attempt ref.
+// This keeps raw return credentials out of Medusa workflow inputs and session data.
+export function storefrontReturnToken(ref: string, secret: string) {
+  return 'rt_' + createHmac('sha256',secret).update('storefront-return:v1:'+ref).digest('base64url')
+}
+export const storefrontTokenPattern = /^rt_[A-Za-z0-9_-]{43}$/
+export function storefrontReturnUrls(ref: string, configured = process.env.CUSTOM_STOREFRONT_URL, rt?: string) {
+  if (rt !== undefined && !storefrontTokenPattern.test(rt)) throw new Error('Invalid checkout return')
   if (!/^chk_[A-Za-z0-9_-]{24,80}$/.test(ref) || !configured) throw new Error('Invalid storefront checkout configuration')
   const origin = new URL(configured)
   const loopback = process.env.NODE_ENV !== 'production' && ['localhost','127.0.0.1','[::1]'].includes(origin.hostname)
   if ((origin.protocol !== 'https:' && !(origin.protocol === 'http:' && loopback)) ||
       origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash)
     throw new Error('Invalid storefront checkout origin')
-  return {success:origin.origin+'/checkout/callback?target=storefront&ref='+ref,cancel:origin.origin+'/checkout?cancelled=1'}
+  return {success:origin.origin+'/checkout/callback?target=storefront&ref='+ref+(rt ? '&rt='+rt : ''),cancel:origin.origin+'/checkout?cancelled=1'}
 }
 
 // Native Store payment-session creation also accepts data. Bind a new-site
@@ -62,7 +69,7 @@ export function storefrontReturnUrls(ref: string, configured = process.env.CUSTO
 export async function bindStorefrontProfile(url: string, secret: string, sessionId: string, data?: Record<string,unknown>) {
   if (data?.return_profile !== 'next_storefront') return null
   const ref = String(data.attempt_ref)
-  const urls = storefrontReturnUrls(ref)
+  const token = storefrontReturnToken(ref,secret)
   const binding = {attempt_ref:ref,payment_collection_id:data.payment_collection_id,provider_id:data.provider_id}
   if (!equal(sha256(String(data.profile_proof ?? '')),sha256(seal(binding,secret)))) throw new Error('Invalid storefront profile')
   const saved = await database(url).query(`UPDATE d4u_storefront_checkout_attempt a SET payment_session_id=s.id,updated_at=now()
@@ -71,9 +78,11 @@ export async function bindStorefrontProfile(url: string, secret: string, session
       AND (a.payment_session_id IS NULL OR a.payment_session_id=s.id) AND a.payment_collection_id=$3 AND a.provider_id=$4
       AND s.id=$2 AND s.deleted_at IS NULL AND s.provider_id=a.provider_id AND s.payment_collection_id=a.payment_collection_id
       AND c.cart_id=a.cart_id AND c.payment_collection_id=a.payment_collection_id AND c.deleted_at IS NULL
-    RETURNING a.id`,[ref,sessionId,binding.payment_collection_id,binding.provider_id])
+    RETURNING a.id,a.return_token_hash`,[ref,sessionId,binding.payment_collection_id,binding.provider_id])
   if (!saved.rows.length) throw new Error('Invalid storefront session')
-  return {ref,...urls}
+  const hash = saved.rows[0].return_token_hash
+  if (hash && !equal(sha256(token),hash)) throw new Error('Invalid checkout return')
+  return {ref,...storefrontReturnUrls(ref,undefined,hash ? token : undefined)}
 }
 
 export async function saveStorefrontAction(url: string, secret: string, ref: string, sessionId: string, action: CheckoutAction, binding?: Record<string,unknown>) {

@@ -8,7 +8,7 @@ export function redactPaymentUrlSecrets(text: string): string {
     .replace(/([?&])([^=?&#\s]+)=([^&#\s]*)/g, (whole, separator, key) => {
       let name: string
       try { name = decodeURIComponent(key).toLowerCase() } catch { return whole }
-      return ['ref','return_ref','provider_token','token','payerid','payer_id','access_token','card_token'].includes(name)
+      return ['ref','rt','return_ref','provider_token','token','payerid','payer_id','access_token','card_token'].includes(name)
         ? separator + key + '=[REDACTED]' : whole
     })
 }

@@ -43,7 +43,7 @@ export function checkStandardItem(item: any, currency: string) {
   return offer
 }
 
-export async function reserveSales(db: Connection, cart: any, attemptId: string, expires: Date, standard = true) {
+export async function reserveSales(db: Connection, cart: any, attemptId: string, expires: Date, standard = true, renew = false) {
   const lines = [...cart.items].sort((a,b)=>a.product_id.localeCompare(b.product_id) || a.variant_id.localeCompare(b.variant_id))
   // Re-read the mutable remaining quantity under the same row lock as catalog-paid.
   const limited = lines.filter(item=>{
@@ -79,7 +79,11 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
     // A receipt can outlive the price list that created this allocation.
     const holdExpiry = standard ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
     await db.query(`INSERT INTO d4u_catalog_sale_hold(id,product_id,variant_id,sale_version,cart_id,attempt_id,quantity,status,expires_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,'held',$8) ON CONFLICT(attempt_id,variant_id) DO NOTHING`,
+      VALUES($1,$2,$3,$4,$5,$6,$7,'held',$8) ON CONFLICT(attempt_id,variant_id)
+        ${renew ? `DO UPDATE SET status='held',expires_at=EXCLUDED.expires_at,updated_at=now()
+          WHERE d4u_catalog_sale_hold.status IN ('held','expired')
+          AND d4u_catalog_sale_hold.sale_version=EXCLUDED.sale_version
+          AND d4u_catalog_sale_hold.quantity=EXCLUDED.quantity` : 'DO NOTHING'}`,
       [randomUUID(),item.product_id,item.variant_id,offer.version,cart.id,attemptId,item.quantity,holdExpiry])
   }
 }

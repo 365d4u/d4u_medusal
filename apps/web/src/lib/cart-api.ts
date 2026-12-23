@@ -19,6 +19,7 @@ import type { CartBindResponse } from '../../../../packages/contracts/src/storef
 import type {
   CheckoutAction,
   CheckoutOrderSummary,
+  CheckoutReturnSummary,
   CheckoutState,
   OrderReceiptCookiePayload,
   PublicCheckoutAttemptView,
@@ -37,6 +38,7 @@ import type {
 export type {
   CheckoutAction,
   CheckoutOrderSummary,
+  CheckoutReturnSummary,
   CheckoutState,
   OrderReceiptCookiePayload,
   PublicCheckoutAttemptView,
@@ -231,6 +233,7 @@ async function cartBffRequest<T>(
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
     body?: Record<string, unknown>
     fetchImpl?: typeof fetch
+    credentials?: RequestCredentials
   } = {}
 ): Promise<T> {
   const { method = 'GET', body, fetchImpl = fetch } = options
@@ -243,7 +246,7 @@ async function cartBffRequest<T>(
   const response = await fetchImpl(path, {
     method,
     headers,
-    credentials: 'same-origin',
+    credentials: options.credentials ?? 'same-origin',
     cache: 'no-store',
     ...(hasJsonBody ? { body: JSON.stringify(body) } : {}),
   })
@@ -596,6 +599,15 @@ export async function completeCheckoutAttempt(
       fetchImpl,
     }
   )
+}
+
+export function confirmCheckoutReturn(
+  input: { rt: string; provider_token?: string; cancelled?: boolean },
+  fetchImpl?: typeof fetch
+) {
+  return cartBffRequest<CheckoutReturnSummary>('/account/api/checkout/return-confirm', {
+    method: 'POST', body: input, credentials: 'omit', fetchImpl,
+  })
 }
 
 export async function fetchCheckoutReceipt(

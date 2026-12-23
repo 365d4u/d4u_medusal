@@ -97,10 +97,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
   }
   async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: () => Promise<void>, returning = false, observe?: CaptureOptions['observe']) {
     const options = { ...c.paypal, config_revision: String(c.revision) }
+    const approval = notification?.body.event_type === 'CHECKOUT.ORDER.APPROVED'
     if (notification) {
       const { headers, body } = notification
       const required = ['paypal-auth-algo','paypal-cert-url','paypal-transmission-id','paypal-transmission-sig','paypal-transmission-time']
-      if (!required.every(k => typeof headers[k] === 'string' && headers[k].length)) invalid()
+      if (!c.paypal.webhook_id || !required.every(k => typeof headers[k] === 'string' && headers[k].length)) invalid()
       let v: Row
       try {
         v = await client.request(options, '/v1/notifications/verify-webhook-signature', 'POST', webhookVerification(c.paypal.webhook_id, headers, body))
@@ -108,8 +109,14 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (error instanceof PayPalRequestError && [400,422].includes(error.status)) invalid()
         throw error
       }
-      if (v.verification_status !== 'SUCCESS' || body.event_type !== 'PAYMENT.CAPTURE.COMPLETED' ||
-          body.resource?.custom_id !== i.intent_no || !amountMatches(body.resource?.amount?.value, body.resource?.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
+      if (v.verification_status !== 'SUCCESS') invalid()
+      if (approval) {
+        const unit = body.resource?.purchase_units?.[0]
+        if (body.resource?.id !== i.provider_session_id || body.resource?.purchase_units?.length !== 1 ||
+            (unit?.custom_id !== undefined && unit.custom_id !== i.intent_no) ||
+            !amountMatches(unit?.amount?.value,unit?.amount?.currency_code,i.amount_cents,i.currency_code)) invalid()
+      } else if (body.event_type !== 'PAYMENT.CAPTURE.COMPLETED' || body.resource?.custom_id !== i.intent_no ||
+          !amountMatches(body.resource?.amount?.value, body.resource?.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
     }
     const sessionId = externalId(i.provider_session_id)
     const route = '/v2/checkout/orders/' + encodeURIComponent(sessionId)
@@ -127,6 +134,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       return null
     }
     let unit = paypalOrderUnit(i, order)
+    if (approval && !['APPROVED','COMPLETED'].includes(order.status)) invalid()
+    if (approval && order.status === 'APPROVED' && (unit.payments?.captures?.length || unit.payments?.authorizations?.length)) pending()
     if (observe) {
       const payments = unit.payments
       const empty = (list: unknown) => list === undefined || (Array.isArray(list) && !list.length)
@@ -159,7 +168,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     }
     const captures = unit.payments?.captures
     if (!Array.isArray(captures)) invalid()
-    const matching = notification ? captures.filter(c => c.id === notification.body.resource.id) : captures
+    const matching = notification && !approval ? captures.filter(c => c.id === notification.body.resource.id) : captures
     if (matching.length !== 1) invalid()
     const capture = matching[0]
     const verifiedReplay = i.provider_payment_id === capture.id && ['REFUNDED','PARTIALLY_REFUNDED'].includes(capture.status)

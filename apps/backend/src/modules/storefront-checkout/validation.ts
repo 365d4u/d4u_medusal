@@ -3,7 +3,7 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import { MedusaError } from '@medusajs/framework/utils'
 import { checkoutNative, cartRevision } from './cart'
 import { database } from '../payment-shared/security'
-import { checkStandardItem } from './holds'
+import { checkStandardItem, verificationGraceMs } from './holds'
 import { catalogOffer } from '../../lib/storefront-pricing'
 import { CheckoutError } from './database'
 
@@ -23,7 +23,8 @@ export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
     const native = checkoutNative(scope)
     const current = await native.cart(cart.id)
     if (attempt.cart_revision !== cartRevision(current)) throw new MedusaError(MedusaError.Types.CONFLICT,'CART_CHANGED')
-    if (['expired','declined','cancelled'].includes(attempt.state) || (!paid && new Date(attempt.expires_at).getTime() <= Date.now()))
+    const grace = attempt.provider_id==='pp_paypal_paypal' && attempt.state==='verifying' ? verificationGraceMs : 0
+    if (['expired','declined','cancelled'].includes(attempt.state) || (!paid && new Date(attempt.expires_at).getTime()+grace <= Date.now()))
       throw new MedusaError(MedusaError.Types.CONFLICT,'SALE_EXPIRED')
     try {
       if (!paid) await native.validate(current)
