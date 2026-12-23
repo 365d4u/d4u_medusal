@@ -92,18 +92,21 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       MOBILE_TABBAR_GOOGLE_LOGIN_HREF,
       '/account/login?next=%2Faccount%2Fchat-history'
     )
-    assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/product'))
+    assert.equal(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/product' as never), false)
     assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/checkout'))
     assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/pay'))
     assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/payit'))
+    assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/preview'))
     assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/account/login'))
     assert.ok(MOBILE_TABBAR_HIDDEN_PREFIXES.includes('/account/preview-orders'))
   })
 
-  it('auto-hides on PDP, checkout/pay/payit, login, checkout-resume, preview-orders, tracking, and _not-found while showing on storefront & account pages', () => {
+  it('auto-hides on checkout/pay/payit, preview, login, checkout-resume, preview-orders, tracking, and _not-found while showing on storefront, PDP & account pages', () => {
     for (const shown of [
       '/',
       '/shop',
+      '/product/moissanite-cross',
+      '/PRODUCT/MOISSANITE-CROSS/',
       '/product-category/high-custom',
       '/product-category/ready-to-ship',
       '/ready-to-ship',
@@ -137,9 +140,6 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       '',
       null,
       undefined,
-      '/product',
-      '/product/moissanite-cross',
-      '/PRODUCT/MOISSANITE-CROSS/',
       '/checkout',
       '/checkout/',
       '/checkout/success',
@@ -150,6 +150,9 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       '/pay/tok_abc/thank-you',
       '/payit',
       '/payit/100/secret',
+      '/preview',
+      '/preview/landing/drf_123',
+      '/preview/category/cpd_123',
       '/account/login',
       '/account/login/',
       '/account/checkout-resume',
@@ -173,7 +176,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       false
     )
     assert.equal(
-      resolveMobileBottomTabBarVisibility('/_not-found', '/product/missing'),
+      resolveMobileBottomTabBarVisibility('/_not-found', '/preview/missing'),
       false
     )
     assert.equal(
@@ -210,13 +213,16 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
 
     // Declutter predicates
     assert.equal(shouldHideFloatingContactOnMobile('/'), true)
-    assert.equal(shouldHideFloatingContactOnMobile('/product/ring'), false)
+    assert.equal(shouldHideFloatingContactOnMobile('/product/ring'), true)
+    assert.equal(shouldHideFloatingContactOnMobile('/checkout'), false)
     assert.equal(shouldHideOrderHelpOnMobile('/'), true)
-    assert.equal(shouldHideOrderHelpOnMobile('/product/ring'), false)
+    assert.equal(shouldHideOrderHelpOnMobile('/product/ring'), true)
+    assert.equal(shouldHideOrderHelpOnMobile('/checkout'), false)
 
     assert.equal(shouldSimplifyMobileHeader('/', undefined, false), true)
     assert.equal(shouldSimplifyMobileHeader('/account/orders', undefined, true), false)
-    assert.equal(shouldSimplifyMobileHeader('/product/ring', undefined, false), false)
+    assert.equal(shouldSimplifyMobileHeader('/product/ring', undefined, false), true)
+    assert.equal(shouldSimplifyMobileHeader('/checkout', undefined, false), false)
     assert.equal(
       shouldSimplifyMobileHeader('/account/preview-orders/abc', undefined, false),
       false
@@ -1430,31 +1436,19 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(await page.locator('[data-statement-video="true"]').count(), 0)
     assert.equal(await page.getByTestId('order-help').count(), 0)
 
-    // 1b. Mobile subpage (/account/wishlist): keeps Personal Center chrome with ONLY personal tabs (hides Products & Chat History)
+    // 1b. Mobile subpage (/account/wishlist): hides redundant Personal Center top chrome on mobile (< 768px) since 5-tab bar owns navigation
     await Promise.all([
       page.waitForURL('**/account/wishlist'),
       page.getByTestId('mobile-me-link-wishlist').click(),
     ])
-    await page.getByTestId('account-mobile-chrome').waitFor({ state: 'visible' })
-    const subpageNavVisibility = await page.evaluate(() => {
-      const nav = document.querySelector('[data-testid="account-mobile-chrome"] nav')!
-      return Array.from(nav.querySelectorAll('a')).map((a) => ({
-        key: a.getAttribute('data-account-mobile-nav-key'),
-        visible: getComputedStyle(a).display !== 'none',
-        text: (a as HTMLElement).innerText.trim(),
-      }))
-    })
-    assert.deepEqual(
-      subpageNavVisibility.filter((i) => i.visible).map((i) => i.key),
-      ['overview', 'wishlist', 'addresses', 'profile']
+    assert.equal(
+      await page.getByTestId('account-mobile-chrome').isVisible(),
+      false,
+      'Mobile /account/wishlist must hide redundant Personal Center top chrome'
     )
     assert.equal(
-      subpageNavVisibility.find((i) => i.key === 'products')?.visible,
-      false
-    )
-    assert.equal(
-      subpageNavVisibility.find((i) => i.key === 'chat-history')?.visible,
-      false
+      await page.getByTestId('mobile-tab-me').getAttribute('data-active'),
+      'true'
     )
 
     // 1c. Mobile Tab 4 (Products -> /account/products): standalone clean viewport without redundant member card/tabs
@@ -1530,16 +1524,16 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     await page.getByTestId('mobile-tab-message-active-indicator').waitFor({ state: 'visible' })
 
-    // 2. Auto-hide routes on mobile: real /product/* renders Add to Bag CTA, keeps header icons + FloatingContactWidget, and omits TabBar
+    // 2. Mobile PDP (/product/*) renders Add to Bag CTA AND shows 5-tab bar while hiding duplicate header icons & floating contact trigger
     await page.goto('/product/test-diamond-chain', { waitUntil: 'networkidle' })
     await page.getByRole('heading', { name: '14K VVS Moissanite Cuban Chain' }).waitFor({ state: 'visible' })
     const addToBagBtn = page.getByRole('button', { name: /Add to Bag/i }).first()
     await addToBagBtn.waitFor({ state: 'visible' })
     assert.equal(await addToBagBtn.isEnabled(), true)
-    assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
-    await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
-    assert.equal(await page.getByTestId('header-account-link').isVisible(), true)
-    assert.equal(await page.getByTestId('header-cart-button').isVisible(), true)
+    await page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
+    assert.equal(await page.getByTestId('floating-contact-trigger').isVisible(), false)
+    assert.equal(await page.getByTestId('header-account-link').isVisible(), false)
+    assert.equal(await page.getByTestId('header-cart-button').isVisible(), false)
 
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)

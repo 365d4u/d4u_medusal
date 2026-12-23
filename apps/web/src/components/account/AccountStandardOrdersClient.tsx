@@ -918,8 +918,12 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
 
 export function AccountStandardOrdersClient() {
   return (
-    <AccountShell activeTab="orders">
-      {(ctx) => <UnifiedOrdersContent ctx={ctx} />}
+    <AccountShell activeTab="orders" hideMobileChrome>
+      {(ctx) => (
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <UnifiedOrdersContent ctx={ctx} />
+        </div>
+      )}
     </AccountShell>
   )
 }

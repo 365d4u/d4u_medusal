@@ -114,8 +114,10 @@ function getPositionClasses(
   mobileTabBarVisible: boolean
 ): string {
   if (layoutMode === 'pdp') {
-    // Sit cleanly above the PDP sticky bottom bar on both mobile (~65px) and desktop (~72px)
-    return 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px]'
+    // Sit cleanly above the mobile TabBar (88px) / PDP sticky bottom bar on mobile and desktop (~72px)
+    return mobileTabBarVisible
+      ? 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-[84px]'
+      : 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px]'
   }
   if (layoutMode === 'listing') {
     // On mobile listing routes, lift strictly above the centered Filter & Sort pill (which clears the 5-tab bar)
@@ -133,8 +135,10 @@ function getPanelMaxHeightClasses(
   mobileTabBarVisible: boolean
 ): string {
   if (layoutMode === 'pdp') {
-    // Reserves mobile bottom offset (78px) + trigger (48px) + gap (12px) + 12px top margin = 150px
-    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)]'
+    // Reserves mobile bottom offset + trigger + gap + top margin so panel stays inside viewport
+    return mobileTabBarVisible
+      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-156px)]'
+      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)]'
   }
   if (layoutMode === 'listing') {
     return mobileTabBarVisible
@@ -247,6 +251,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   // Order lookup is available even if the shop has disabled the contact menu.
   const dockMode = isHardIsolatedPath ? 'hidden' : routeLayoutMode
+  const mobileTabBarRoute = hasConcreteRouterPathname
+    ? normalizedRouterPathname
+    : pathname
+  const hideTriggerForMobileTabBar = shouldHideFloatingContactOnMobile(
+    mobileTabBarRoute,
+    browserPathname
+  )
+  const hideOrderHelpForMobileTabBar =
+    isMobileViewport &&
+    shouldHideOrderHelpOnMobile(mobileTabBarRoute, browserPathname)
   const updatesRef = useRef<HTMLDivElement>(null)
   const [updatesOverlap, setUpdatesOverlap] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
@@ -428,7 +442,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       const vw = window.innerWidth
       const vh = window.innerHeight
       const isMobile = vw < 768
-      const baseBottom = isMobile ? 78 : 84
+      const baseBottom = isMobile ? (hideTriggerForMobileTabBar ? 88 : 78) : 84
 
       const stickyBarEl = document.querySelector<HTMLElement>(
         '[data-pdp-sticky-bar="true"]'
@@ -439,9 +453,14 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       let nextHidden = false
 
       if (stickyBarEl && stickyVisible) {
-        const stickyHeight = stickyBarEl.getBoundingClientRect().height
-        if (Number.isFinite(stickyHeight) && stickyHeight > 0) {
-          nextBottom = Math.max(baseBottom, Math.ceil(stickyHeight) + 14)
+        const stickyRect = stickyBarEl.getBoundingClientRect()
+        const stickyTopFromBottom = vh - stickyRect.top
+        const stickyClearance =
+          Number.isFinite(stickyTopFromBottom) && stickyTopFromBottom > 0
+            ? stickyTopFromBottom
+            : stickyRect.height
+        if (Number.isFinite(stickyClearance) && stickyClearance > 0) {
+          nextBottom = Math.max(baseBottom, Math.ceil(stickyClearance) + 14)
         }
       }
 
@@ -487,13 +506,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           }
 
           if (overlapsProtected(nextBottom)) {
-            if (!overlapsProtected(14)) {
+            if (!hideTriggerForMobileTabBar && !overlapsProtected(14)) {
               nextBottom = 14
             } else {
-              // Both resting bottom positions (78px and 14px) intersect the CTA/wishlist row
-              // or estimate note text (e.g. 360x800 with 240-char note). Temporarily hide S2
-              // (`opacity-0 pointer-events-none`) instead of lifting it over copy; S2 reappears
-              // cleanly above the sticky bar as soon as the user scrolls past the protected zone.
+              // Resting bottom position intersects the CTA/wishlist row or estimate note text
+              // (or mobile TabBar occupies the lower band). Temporarily hide cleanly until
+              // the user scrolls past the protected zone.
               nextHidden = true
             }
           }
@@ -593,18 +611,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       resizeObserver?.disconnect()
       mutationObserver?.disconnect()
     }
-  }, [dockMode, pathname])
-
-  const mobileTabBarRoute = hasConcreteRouterPathname
-    ? normalizedRouterPathname
-    : pathname
-  const hideTriggerForMobileTabBar = shouldHideFloatingContactOnMobile(
-    mobileTabBarRoute,
-    browserPathname
-  )
-  const hideOrderHelpForMobileTabBar =
-    isMobileViewport &&
-    shouldHideOrderHelpOnMobile(mobileTabBarRoute, browserPathname)
+  }, [dockMode, hideTriggerForMobileTabBar, pathname])
 
   const showContact = layoutMode !== 'hidden'
   const showOrderHelp =

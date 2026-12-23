@@ -754,8 +754,12 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
 export function AccountAddressesClient() {
   return (
-    <AccountShell activeTab="addresses">
-      {(ctx) => <AddressesContent ctx={ctx} />}
+    <AccountShell activeTab="addresses" hideMobileChrome>
+      {(ctx) => (
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <AddressesContent ctx={ctx} />
+        </div>
+      )}
     </AccountShell>
   )
 }

@@ -102,7 +102,7 @@ export function CartPageClient() {
 
   if (!cart || cart.items.length === 0) {
     return (
-      <PageContainer width="narrow" className="pb-12 md:pb-12">
+      <PageContainer width="narrow" className="pb-[calc(108px+env(safe-area-inset-bottom,0px))] md:pb-12">
         <Card padding="lg" className="my-4 sm:my-8 text-center space-y-5">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#f5f5f5] text-[#111111]">
             <ShoppingBag className="h-7 w-7" strokeWidth={1.6} />
@@ -130,7 +130,7 @@ export function CartPageClient() {
   }
 
   return (
-    <PageContainer width="default" className="py-6 sm:py-12 pb-12 md:pb-12">
+    <PageContainer width="default" className="py-6 sm:py-12 pb-[calc(108px+env(safe-area-inset-bottom,0px))] md:pb-12">
       <div className="space-y-6 sm:space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3 border-b border-[#e5e5e5] pb-4 sm:pb-5">
           <div className="space-y-1">

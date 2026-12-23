@@ -148,7 +148,7 @@ export function CatalogBrowseView({
           dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
         />
       ) : null}
-      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-24 sm:pt-5 sm:pb-28">
+      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-[calc(112px+env(safe-area-inset-bottom,0px))] sm:pt-5 md:pb-28">
         {params.q ? (
           <CatalogSearchTracker
             query={params.q}

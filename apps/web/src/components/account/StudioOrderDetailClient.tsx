@@ -244,9 +244,11 @@ export function StudioOrderDetailClient({
     return <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={ctx.redirectToLogin} />
   }
   return (
-    <AccountShell activeTab="products">
+    <AccountShell activeTab="products" hideMobileChrome>
       {({ redirectToLogin }) => (
-        <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={redirectToLogin} />
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={redirectToLogin} />
+        </div>
       )}
     </AccountShell>
   )

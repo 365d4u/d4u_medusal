@@ -15,10 +15,10 @@ export const MOBILE_TABBAR_GOOGLE_LOGIN_HREF =
 export const MOBILE_TABBAR_ACCOUNT_ROUTE = '/account' as const
 
 export const MOBILE_TABBAR_HIDDEN_PREFIXES = [
-  '/product',
   '/checkout',
   '/pay',
   '/payit',
+  '/preview',
   '/account/login',
   '/account/checkout-resume',
   '/account/preview-orders',
@@ -83,10 +83,9 @@ function matchesRoutePrefix(normalizedPath: string, prefix: string): boolean {
 /**
  * Single-source pure predicate controlling where the mobile (< 768px) 5-tab bar appears.
  * Automatically hidden on:
- * - Product detail pages (`/product`, `/product/*`, while keeping `/product-category/*` visible)
  * - Checkout & payment routes (`/checkout*`, `/pay*`, `/payit*`, `/account/checkout-resume*`)
  * - Standalone login (`/account/login*`)
- * - Staff read-only storefront preview (`/account/preview-orders*`, preserving Item 445 isolation)
+ * - Staff & CMS preview routes (`/preview*`, `/account/preview-orders*`, preserving Item 445 isolation)
  * - Internal tracking & not-found fallback routes (`/tracking*`, `/_not-found`)
  */
 export function shouldShowMobileBottomTabBar(
@@ -103,7 +102,7 @@ export function shouldShowMobileBottomTabBar(
 /**
  * Dual-source client route visibility guard combining Next.js `usePathname()` and
  * `window.location.pathname`, ensuring static 404 fallbacks on hidden prefixes
- * (e.g. `/pay/invalid`, `/product/missing`, `/account/preview-orders/bad`) stay hidden.
+ * (e.g. `/pay/invalid`, `/preview/missing`, `/account/preview-orders/bad`) stay hidden.
  */
 export function resolveMobileBottomTabBarVisibility(
   routerPathname: string | null | undefined,

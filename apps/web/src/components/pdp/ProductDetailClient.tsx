@@ -342,14 +342,15 @@ export function ProductDetailClient({
     const stickyBarEl = document.querySelector<HTMLElement>(
       '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
     )
-    const measuredStickyTop = stickyBarEl
-      ? stickyBarEl.getBoundingClientRect().top
-      : window.innerHeight
+    const mobileTabBarEl = document.querySelector<HTMLElement>(
+      '[data-testid="mobile-bottom-tabbar"]'
+    )
+    const bottomCandidates = [stickyBarEl, mobileTabBarEl]
+      .map((el) => el?.getBoundingClientRect().top ?? window.innerHeight)
+      .filter((top) => Number.isFinite(top) && top > 0 && top < window.innerHeight)
     const effectiveViewportBottom =
-      Number.isFinite(measuredStickyTop) &&
-      measuredStickyTop > 0 &&
-      measuredStickyTop < window.innerHeight
-        ? measuredStickyTop
+      bottomCandidates.length > 0
+        ? Math.min(...bottomCandidates)
         : window.innerHeight
     const measuredPanelHeight = customQuotePanelRef.current
       ? Math.min(

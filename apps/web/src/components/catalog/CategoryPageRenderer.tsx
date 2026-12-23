@@ -178,7 +178,7 @@ export function CategoryPageRenderer({
           <h1 className="sr-only">{displayTitle}</h1>
         ) : null}
 
-        <div className="pt-3 pb-24 sm:pt-5 sm:pb-28 space-y-5 sm:space-y-6">
+        <div className="pt-3 pb-[calc(112px+env(safe-area-inset-bottom,0px))] sm:pt-5 md:pb-28 space-y-5 sm:space-y-6">
           {headerVisible ? (
             <header
               className={`mx-auto max-w-[1340px] px-4 sm:px-5 ${headerAlignClass}`}
