@@ -3,7 +3,11 @@
 import { memo, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { MessageCircle } from 'lucide-react'
+import { Heart, MessageCircle } from 'lucide-react'
+import {
+  computeOptimisticFavoritesCount,
+  resolveHighCustomCardSocialStats,
+} from '@/content/pages/hot'
 import {
   beginInFlightWishlistMutation,
   endInFlightWishlistMutation,
@@ -20,6 +24,11 @@ import {
   type CustomProductPricingDisplay,
 } from '@/lib/custom-product-pricing'
 import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
+import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+} from '@/lib/format'
 import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
 import {
   retryOriginalImage,
@@ -212,6 +221,9 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
   const [hovered, setHovered] = useState(false)
   const [failedImage, setFailedImage] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [favoritesCount, setFavoritesCount] = useState<number>(() =>
+    normalizeFavoritesCount(product.favoritesCount)
+  )
   const [busy, setBusy] = useState(false)
 
   const coverVideoUrl = toSafeCoverVideoUrl(
@@ -229,24 +241,28 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
       const snap = readWishlistProductState(product.id)
       if (snap.inFlight) {
         setSaved(snap.inFlight.pendingSaved)
+        setFavoritesCount(normalizeFavoritesCount(snap.inFlight.pendingCount))
       } else if (snap.confirmed) {
         setSaved(snap.confirmed.saved)
+        setFavoritesCount(normalizeFavoritesCount(snap.confirmed.favoritesCount))
+      } else {
+        setFavoritesCount(normalizeFavoritesCount(product.favoritesCount))
       }
     }
     sync()
     return subscribeWishlistProductState(product.id, sync)
-  }, [product.id])
+  }, [product.id, product.favoritesCount])
 
   const handleToggleWishlist = useCallback(async () => {
     if (busy) return
     const reqEpoch = getWishlistSessionEpoch()
-    const nextSaved = !saved
-    const nextCount = Math.max(
-      0,
-      (product.favoritesCount || 0) + (nextSaved ? 1 : -1)
-    )
+    const previousSaved = saved
+    const previousCount = favoritesCount
+    const nextSaved = !previousSaved
+    const nextCount = computeOptimisticFavoritesCount(previousCount, nextSaved)
     setBusy(true)
     setSaved(nextSaved)
+    setFavoritesCount(nextCount)
     beginInFlightWishlistMutation(product.id, {
       pendingSaved: nextSaved,
       pendingCount: nextCount,
@@ -260,21 +276,24 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
       if (!isWishlistSessionEpochCurrent(reqEpoch)) return
       const confirmedSaved =
         typeof res.saved === 'boolean' ? res.saved : nextSaved
+      const resolvedCount =
+        typeof res.favorites_count === 'number'
+          ? normalizeFavoritesCount(res.favorites_count)
+          : nextCount
       writeConfirmedWishlistState(
         product.id,
         {
           saved: confirmedSaved,
-          favoritesCount:
-            typeof res.favorites_count === 'number'
-              ? res.favorites_count
-              : nextCount,
+          favoritesCount: resolvedCount,
         },
         reqEpoch
       )
       setSaved(confirmedSaved)
+      setFavoritesCount(resolvedCount)
     } catch (error) {
       endInFlightWishlistMutation(product.id, reqEpoch)
-      setSaved(!nextSaved)
+      setSaved(previousSaved)
+      setFavoritesCount(previousCount)
       if (isUnauthorizedError(error)) {
         const returnTo = `${product.href}?wishlist=pending`
         savePendingWishlistIntent({
@@ -289,7 +308,17 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
     } finally {
       setBusy(false)
     }
-  }, [busy, product.favoritesCount, product.href, product.id, router, saved])
+  }, [busy, favoritesCount, product.href, product.id, router, saved])
+
+  const socialStats = resolveHighCustomCardSocialStats({
+    favoritesCount,
+    ratingAvg: product.ratingAvg,
+    reviewCount: product.reviewCount,
+  })
+  const hasSocialMeta =
+    socialStats.showRating ||
+    socialStats.showReviewCountOnly ||
+    socialStats.showFavorites
 
   return (
     <article
@@ -309,6 +338,7 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
         href={product.href}
         prefetch={false}
         className="hc-tile-main"
+        aria-label={product.title}
         onFocus={intentPrefetch.onFocusPrefetch}
       >
         <span
@@ -349,12 +379,86 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
             />
           )}
         </span>
-
-        <span className="hc-item-name">
-          <span className="hc-item-name-text">{product.title}</span>
-          <HotOutIcon className="hc-icon-svg" />
-        </span>
       </Link>
+
+      <div className="hc-item-name">
+        <Link
+          href={product.href}
+          prefetch={false}
+          className="hc-item-title-link"
+          onFocus={intentPrefetch.onFocusPrefetch}
+        >
+          <span className="hc-item-name-text">{product.title}</span>
+        </Link>
+
+        {hasSocialMeta ? (
+          <div className="hc-item-stats" data-testid="high-custom-card-stats">
+            {socialStats.showRating && socialStats.ratingAvg !== null ? (
+              <span
+                className="hc-stat-item hc-stat-rating"
+                data-card-rating="true"
+                data-testid="card-reviews-count"
+                aria-label={`Rated ${socialStats.ratingAvg.toFixed(1)} out of 5 from ${socialStats.reviewCount} reviews`}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  className="text-[#c89b3c]"
+                >
+                  <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                </svg>
+                <span>{socialStats.ratingAvg.toFixed(1)}</span>
+                <span className="text-[#8c8c8c]">
+                  ({socialStats.reviewCount})
+                </span>
+              </span>
+            ) : socialStats.showReviewCountOnly ? (
+              <span
+                className="hc-stat-item hc-stat-reviews"
+                data-card-reviews="true"
+                data-testid="card-reviews-count"
+                aria-label={
+                  socialStats.reviewCount === 1
+                    ? '1 review'
+                    : `${socialStats.reviewCount} reviews`
+                }
+              >
+                <MessageCircle
+                  aria-hidden="true"
+                  className="text-[#737373]"
+                  strokeWidth={1.65}
+                />
+                <span>{socialStats.reviewCount}</span>
+              </span>
+            ) : null}
+
+            {socialStats.showFavorites ? (
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={saved}
+                data-card-favorites="true"
+                data-testid="card-favorites-count"
+                aria-label={formatFavoritesAriaLabel(socialStats.favoritesCount)}
+                className="hc-stat-item hc-stat-fav"
+                onClick={handleToggleWishlist}
+              >
+                <Heart
+                  aria-hidden="true"
+                  className={
+                    saved ? 'fill-[#de284e] text-[#de284e]' : 'text-[#737373]'
+                  }
+                  strokeWidth={1.65}
+                />
+                <span>{formatFavoritesCount(socialStats.favoritesCount)}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <HotOutIcon className="hc-icon-svg hc-item-out-icon" />
+        )}
+      </div>
 
       <HighCustomCardPricing
         product={product}

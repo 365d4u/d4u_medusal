@@ -7,9 +7,11 @@ import {
   HOT_STORY_VIDEOS,
   HOT_VIDEOS,
   HOT_VIDEOS_BY_ID,
+  computeOptimisticFavoritesCount,
   distributeCatalogMasonryColumns,
   filterVisibleSubcategories,
   isHighCustomRootCategory,
+  resolveHighCustomCardSocialStats,
   resolveHighCustomCardSubtitle,
   resolveHotColumnCount,
 } from '../src/content/pages/hot.ts'
@@ -195,6 +197,72 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
     const buckets = distributeCatalogMasonryColumns(sampleProducts, 4, 280, false)
     assert.equal(buckets.length, 4)
     assert.equal(buckets.flat().length, 12)
+
+    // Social stats parity with WaterfallProductCard (favorites_count, rating_avg, review_count, zero-value hiding, ±1 wishlist)
+    assert.deepEqual(
+      resolveHighCustomCardSocialStats({
+        favoritesCount: 283,
+        ratingAvg: null,
+        reviewCount: 0,
+      }),
+      {
+        favoritesCount: 283,
+        showFavorites: true,
+        ratingAvg: null,
+        reviewCount: 0,
+        showRating: false,
+        showReviewCountOnly: false,
+      }
+    )
+    assert.deepEqual(
+      resolveHighCustomCardSocialStats({
+        favoritesCount: 114,
+        ratingAvg: 4.94,
+        reviewCount: 12,
+      }),
+      {
+        favoritesCount: 114,
+        showFavorites: true,
+        ratingAvg: 4.9,
+        reviewCount: 12,
+        showRating: true,
+        showReviewCountOnly: false,
+      }
+    )
+    assert.deepEqual(
+      resolveHighCustomCardSocialStats({
+        favoritesCount: 0,
+        ratingAvg: null,
+        reviewCount: 3,
+      }),
+      {
+        favoritesCount: 0,
+        showFavorites: false,
+        ratingAvg: null,
+        reviewCount: 3,
+        showRating: false,
+        showReviewCountOnly: true,
+      }
+    )
+    assert.deepEqual(
+      resolveHighCustomCardSocialStats({
+        favoritesCount: 0,
+        ratingAvg: null,
+        reviewCount: 0,
+      }),
+      {
+        favoritesCount: 0,
+        showFavorites: false,
+        ratingAvg: null,
+        reviewCount: 0,
+        showRating: false,
+        showReviewCountOnly: false,
+      }
+    )
+    assert.equal(computeOptimisticFavoritesCount(283, true), 284)
+    assert.equal(computeOptimisticFavoritesCount(284, false), 283)
+    assert.equal(computeOptimisticFavoritesCount(0, true), 1)
+    assert.equal(computeOptimisticFavoritesCount(0, false), 0)
   })
 
   it('renders flat 39-card rail without collection grouping, sequential single-video player, and preserves performance & UI redlines', () => {
@@ -301,7 +369,8 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
     )
     assert.match(catalogViewSrc, /<WaterfallVideoProvider suspended=\{storyOpen\}>/)
 
-    // HighCustomProductCard must reuse shared custom_pricing deposit display & Request a quote pill
+    // HighCustomProductCard must reuse shared custom_pricing deposit display, Request a quote pill,
+    // and WaterfallProductCard-aligned favorites & rating/review indicators with live ±1 wishlist sync
     const cardSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/hot/HighCustomProductCard.tsx'),
       'utf8'
@@ -310,6 +379,15 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
     assert.match(cardSrc, /data-custom-pricing-kind=/)
     assert.match(cardSrc, /card_secondary_label/)
     assert.match(cardSrc, /openFloatingContactWidget/)
+    assert.match(cardSrc, /resolveHighCustomCardSocialStats/)
+    assert.match(cardSrc, /computeOptimisticFavoritesCount/)
+    assert.match(cardSrc, /data-card-favorites="true"/)
+    assert.match(cardSrc, /data-testid="card-favorites-count"/)
+    assert.match(cardSrc, /data-testid="card-reviews-count"/)
+    assert.match(cardSrc, /formatFavoritesCount/)
+    assert.match(cardSrc, /formatFavoritesAriaLabel/)
+    assert.match(cardSrc, /setFavoritesCount\(resolvedCount\)/)
+    assert.match(cardSrc, /setFavoritesCount\(previousCount\)/)
 
     // UI components must not leak technical R2/CDN jargon or render Instagram icon next to Hot heading
     for (const uiRel of [

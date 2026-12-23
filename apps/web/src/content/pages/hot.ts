@@ -1,4 +1,5 @@
 import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
+import { normalizeFavoritesCount } from '@/lib/format'
 import type { CategoryNode } from '@/lib/catalog-api'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { computeWaterfallAspectRatio } from '@/lib/waterfall-layout'
@@ -954,4 +955,52 @@ export function resolveHighCustomCardSubtitle(product: CatalogProductCard): stri
     }
   }
   return 'Custom Quote'
+}
+
+export interface HighCustomCardSocialStats {
+  readonly favoritesCount: number
+  readonly showFavorites: boolean
+  readonly ratingAvg: number | null
+  readonly reviewCount: number
+  readonly showRating: boolean
+  readonly showReviewCountOnly: boolean
+}
+
+export function resolveHighCustomCardSocialStats(input: {
+  favoritesCount: unknown
+  ratingAvg: number | null | undefined
+  reviewCount: number | null | undefined
+}): HighCustomCardSocialStats {
+  const favoritesCount = normalizeFavoritesCount(input.favoritesCount)
+  const reviewCount =
+    typeof input.reviewCount === 'number' &&
+    Number.isFinite(input.reviewCount) &&
+    input.reviewCount > 0
+      ? Math.trunc(input.reviewCount)
+      : 0
+  const ratingAvg =
+    typeof input.ratingAvg === 'number' &&
+    Number.isFinite(input.ratingAvg) &&
+    input.ratingAvg >= 1 &&
+    input.ratingAvg <= 5
+      ? Math.round(input.ratingAvg * 10) / 10
+      : null
+  const showRating = ratingAvg !== null && reviewCount > 0
+  const showReviewCountOnly = !showRating && reviewCount > 0
+  return {
+    favoritesCount,
+    showFavorites: favoritesCount > 0,
+    ratingAvg,
+    reviewCount,
+    showRating,
+    showReviewCountOnly,
+  }
+}
+
+export function computeOptimisticFavoritesCount(
+  currentCount: unknown,
+  nextSaved: boolean
+): number {
+  const safeCurrent = normalizeFavoritesCount(currentCount)
+  return Math.max(0, safeCurrent + (nextSaved ? 1 : -1))
 }
