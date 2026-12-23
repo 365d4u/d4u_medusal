@@ -129,7 +129,13 @@ export function AccountLoginClient({
       ) : (
         <EmailFirstAuthCard
           variant="frameless"
-          subtitle="Access custom order milestones, saved pieces, and insured checkout."
+          subtitle="Track your orders, saved pieces, and checkout faster."
+          existingOrderHint={
+            <>
+              <strong className="font-semibold text-[#0D0D0D]">Already ordered with us?</strong>{' '}
+              Simply sign in with the email registered to your order—no password needed.
+            </>
+          }
           onAuthenticated={(customer) => void handleAuthenticated(customer)}
           notice={loginNotice?.message ?? null}
           noticeVariant={loginNotice?.variant ?? 'warning'}

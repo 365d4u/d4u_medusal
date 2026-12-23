@@ -8,6 +8,7 @@ import {
   useState,
   type ClipboardEvent,
   type FormEvent,
+  type ReactNode,
 } from 'react'
 import Link from 'next/link'
 import {
@@ -113,6 +114,11 @@ export interface EmailFirstAuthCardProps {
   onDismissNotice?: () => void
   title?: string
   subtitle?: string
+  /**
+   * Optional warm-stone callout rendered only on the initial `'email'` step
+   * (e.g. informing customers with existing orders to sign in passwordlessly).
+   */
+  existingOrderHint?: ReactNode
   compact?: boolean
   /**
    * Presentation variant:
@@ -259,6 +265,7 @@ export function EmailFirstAuthCard({
   onDismissNotice,
   title = 'Sign in or create an account',
   subtitle = 'Enter your email address to receive a one-time 6-digit verification code—no password required.',
+  existingOrderHint,
   compact = false,
   variant = 'card',
   googleClientId,
@@ -982,6 +989,15 @@ export function EmailFirstAuthCard({
       {/* STEP 1: Email-First Entry with direct fallback links to password or existing code */}
       {step === 'email' ? (
         <div className="space-y-5">
+          {existingOrderHint ? (
+            <div
+              data-testid="existing-order-hint"
+              className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 text-xs leading-relaxed text-[#3D3933]"
+            >
+              {existingOrderHint}
+            </div>
+          ) : null}
+
           {resolvedGoogleClientId ? (
             <>
               <div className={googleState === 'ready' ? 'space-y-4' : 'hidden'}>
