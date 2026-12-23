@@ -40,8 +40,8 @@ async function upload(action: 'prepare'|'complete', req: MedusaRequest, res: Med
 }
 
 export async function revalidateCategory({id,handle}: Entity) {
-  const url = process.env.STOREFRONT_REVALIDATE_URL
-  const secret = process.env.STOREFRONT_REVALIDATE_INTERNAL_SECRET
+  const url = process.env.STOREFRONT_REVALIDATE_URL?.trim()
+  const secret = process.env.STOREFRONT_REVALIDATE_INTERNAL_SECRET?.trim()
   const start = Date.now()
   const body = JSON.stringify({ tags:['category-page:'+id,'category-index'], paths:['/product-category/'+encodeURIComponent(handle)] })
   if (url && secret) for (let attempt=0; attempt<2; attempt++) {

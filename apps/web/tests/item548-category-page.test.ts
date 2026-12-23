@@ -3,13 +3,18 @@ import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 import {
   CARD_STYLE_PRESETS,
   CATEGORY_PREVIEW_HEADERS,
+  CategoryPageConfigV1,
   defaultCategoryPage,
 } from '@d4u/contracts/category-page'
 import nextConfig from '../next.config.ts'
 import robots from '../src/app/robots.ts'
+import * as catalogApi from '../src/lib/catalog-api.ts'
 import {
   CATEGORY_PAGE_CONFIG_TIMEOUT_MS,
   fetchCategoryPageConfig,
@@ -20,7 +25,10 @@ import {
   buildAdminCategoryHandoffUrl,
   handleCategoryPreviewExchangePost,
   handleCategoryPreviewSnapshotGet,
+  projectFeaturedCarouselsMap,
 } from '../src/lib/category-preview-bff.ts'
+import * as seoMetadata from '../src/lib/seo-metadata.ts'
+import * as waterfallFloatingFilter from '../src/lib/waterfall-floating-filter.ts'
 import {
   isCrispExcludedRoute,
   shouldProbeCustomerSessionForCrisp,
@@ -36,6 +44,7 @@ import {
   REVALIDATE_INTERNAL_HEADERS,
 } from '../src/lib/revalidate-internal.ts'
 import { shouldSetSmsSeedForRequest } from '../src/lib/sms-rotation.ts'
+import { projectProductCard } from '../src/lib/storefront-api.ts'
 import { isSensitivePrivacyRoute } from '../src/lib/tracking/clarity.ts'
 import { sanitizeGa4PageLocation } from '../src/lib/tracking/ga4.ts'
 import {
@@ -402,5 +411,199 @@ describe('Item 548: Declarative Category Page (0.00 CLS, Silent Fallback, Revali
         `${rel} must never introduce backdrop effects`
       )
     }
+  })
+
+  it('guards against JS prototype chain keys (constructor, toString, __proto__, prototype) in contract, mappers, and CategoryPageRenderer SSR (published + preview)', () => {
+    const base = defaultCategoryPage()
+    const mainSection = base.sections[0]
+
+    // 1) Contract rejects reserved prototype keys for featured_carousel and other sections
+    for (const badId of ['constructor', '__proto__', 'prototype', 'toString']) {
+      const parsed = CategoryPageConfigV1.safeParse({
+        ...base,
+        sections: [
+          {
+            id: badId,
+            type: 'featured_carousel',
+            source: { kind: 'sort_top', sort: 'popularity' },
+          },
+          mainSection,
+        ],
+      })
+      assert.equal(parsed.success, false, `Expected contract to reject carousel id "${badId}"`)
+    }
+
+    // 2) Mapper strips prototype keys while returning an RSC-safe plain object
+    const rawMap = JSON.parse(
+      '{"constructor":[{"id":"p1","handle":"h1","title":"T1"}],"toString":[{"id":"p2","handle":"h2","title":"T2"}],"__proto__":[{"id":"p3","handle":"h3","title":"T3"}],"prototype":[{"id":"p4","handle":"h4","title":"T4"}],"valueOf":[{"id":"p5","handle":"h5","title":"T5"}]}'
+    )
+    const mapped = projectFeaturedCarouselsMap(rawMap)
+    assert.equal(Object.getPrototypeOf(mapped), Object.prototype)
+    assert.deepEqual(Object.keys(mapped), [])
+
+    // 3) Transpile and load real CategoryPageRenderer.tsx for direct SSR + helper verification
+    const rendererSource = readWebFile('src/components/catalog/CategoryPageRenderer.tsx')
+    const { outputText } = ts.transpileModule(rendererSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+    const rendererMod = {
+      exports: {} as {
+        CategoryPageRenderer: React.ComponentType<Record<string, unknown>>
+        getFeaturedCarouselProducts: (
+          map: Record<string, unknown[]> | null | undefined,
+          sectionId: string
+        ) => unknown[]
+      },
+    }
+    let carouselRenderCount = 0
+    const receivedExcludedCounts: number[] = []
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/link': {
+        default: ({ href, children, prefetch: _p, ...rest }: Record<string, unknown>) =>
+          React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
+      },
+      'lucide-react': {
+        X: (props: Record<string, unknown>) => React.createElement('svg', props),
+      },
+      '@/components/storefront/StorefrontMediaPlaybackProvider': {
+        StorefrontMediaPlaybackProvider: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(React.Fragment, null, children),
+      },
+      '@/components/tracking/CatalogSearchTracker': {
+        CatalogSearchTracker: () => null,
+      },
+      '@/lib/catalog-api': catalogApi,
+      '@/lib/seo-metadata': seoMetadata,
+      '@/lib/waterfall-floating-filter': waterfallFloatingFilter,
+      './CatalogControlsClient': {
+        CatalogToolbarClient: () => React.createElement('div', { 'data-toolbar': 'true' }),
+      },
+      './CategoryFeaturedCarousel': {
+        CategoryFeaturedCarousel: () => {
+          carouselRenderCount += 1
+          return React.createElement('section', { 'data-featured-carousel': 'true' })
+        },
+      },
+      './CategoryHeroBanner': {
+        CategoryHeroBanner: () => React.createElement('section', { 'data-hero': 'true' }),
+      },
+      './CategoryWaterfallGrid': {
+        CategoryWaterfallGrid: (props: {
+          initialProducts: Array<{ title: string }>
+          excludedProductIds?: string[]
+        }) => {
+          receivedExcludedCounts.push(props.excludedProductIds?.length ?? 0)
+          return React.createElement(
+            'div',
+            { 'data-waterfall-grid': 'true' },
+            props.initialProducts.map((p) => p.title).join(',')
+          )
+        },
+      },
+      './WaterfallFloatingFilterClient': {
+        WaterfallFloatingFilterClient: () => null,
+      },
+    }
+    new Function('require', 'module', 'exports', 'React', outputText)(
+      (spec: string) => {
+        if (spec in mocks) return mocks[spec]
+        throw new Error(`Unexpected import ${spec} in CategoryPageRenderer.tsx`)
+      },
+      rendererMod,
+      rendererMod.exports,
+      React
+    )
+    const { CategoryPageRenderer, getFeaturedCarouselProducts } = rendererMod.exports
+
+    // Own-property + Array.isArray accessor never leaks inherited prototype functions
+    for (const key of ['constructor', 'toString', '__proto__', 'prototype', 'valueOf']) {
+      assert.deepEqual(getFeaturedCarouselProducts(mapped, key), [])
+    }
+
+    // 4) SSR rendering of CategoryPageRenderer in both published & preview modes never crashes
+    const unsafeConfig = {
+      ...base,
+      sections: [
+        {
+          id: 'constructor',
+          type: 'featured_carousel',
+          source: { kind: 'sort_top', sort: 'popularity' },
+          limit: 8,
+          card_ratio: '4:5',
+          deduplicate_in_main_grid: true,
+        },
+        {
+          id: 'toString',
+          type: 'featured_carousel',
+          source: { kind: 'sort_top', sort: 'popularity' },
+          limit: 8,
+          card_ratio: '4:5',
+          deduplicate_in_main_grid: true,
+        },
+        {
+          id: '__proto__',
+          type: 'featured_carousel',
+          source: { kind: 'sort_top', sort: 'popularity' },
+          limit: 8,
+          card_ratio: '4:5',
+          deduplicate_in_main_grid: true,
+        },
+        mainSection,
+      ],
+    } as unknown as CategoryPageConfigV1
+
+    const sampleCard = projectProductCard({
+      id: 'prod_safe_1',
+      handle: 'safe-pendant',
+      title: 'Safe Pendant',
+      thumbnail: 'https://img.3654u.top/c365/safe.webp',
+      price: { amount: 120000, currency_code: 'usd' },
+    })
+    assert.ok(sampleCard, 'Expected sample CatalogProductCard to project cleanly')
+
+    const baseProps = {
+      config: unsafeConfig,
+      basePath: '/product-category/high-custom',
+      categoryName: 'High Custom',
+      breadcrumbs: [
+        { label: 'Home', href: '/' },
+        { label: 'High Custom', href: '/product-category/high-custom' },
+      ],
+      params: { sort: 'menu_order' as const, page: 1, limit: 24 },
+      result: {
+        products: [sampleCard],
+        count: 1,
+        page: 1,
+        limit: 24,
+        totalPages: 1,
+        resolvedCategory: null,
+      },
+      facets: { categories: [], hotTags: [], allTags: [], collections: [] },
+      featuredCarousels: mapped,
+    }
+
+    for (const previewMode of [false, true]) {
+      const html = renderToStaticMarkup(
+        React.createElement(CategoryPageRenderer, {
+          ...baseProps,
+          previewMode,
+        })
+      )
+      assert.ok(
+        html.includes('data-category-page-renderer="true"'),
+        `Expected CategoryPageRenderer SSR HTML in previewMode=${previewMode}`
+      )
+      assert.ok(
+        html.includes('Safe Pendant'),
+        `Expected main catalog product to render in previewMode=${previewMode}`
+      )
+    }
+    assert.equal(carouselRenderCount, 0)
+    assert.deepEqual(receivedExcludedCounts, [0, 0])
   })
 })

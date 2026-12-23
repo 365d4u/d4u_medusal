@@ -23,16 +23,20 @@ export interface LiveCategoryPageData {
   featured_carousels: Record<string, CatalogProductCard[]>
 }
 
+function isUnsafeCarouselKey(key: string): boolean {
+  return (
+    key === '__proto__' ||
+    key === 'constructor' ||
+    key === 'prototype' ||
+    key in Object.prototype
+  )
+}
+
 function parseCarousels(raw: unknown): Record<string, CatalogProductCard[]> {
   const out: Record<string, CatalogProductCard[]> = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
   for (const [sectionId, items] of Object.entries(raw as Record<string, unknown>)) {
-    if (
-      sectionId === '__proto__' ||
-      sectionId === 'constructor' ||
-      sectionId === 'prototype' ||
-      !Array.isArray(items)
-    ) {
+    if (isUnsafeCarouselKey(sectionId) || !Array.isArray(items)) {
       continue
     }
     out[sectionId] = items

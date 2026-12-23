@@ -23,6 +23,16 @@ export const CategoryHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,120}$
 export const CategoryMediaSlotSchema = z.enum(['banner-desktop','banner-mobile','banner-video-desktop','banner-video-mobile'])
 const productHandle = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,159}$/)
 const slug = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+export const RESERVED_SECTION_IDS = ['__proto__', 'constructor', 'prototype'] as const
+const RESERVED_SECTION_ID_SET = new Set<string>(RESERVED_SECTION_IDS)
+const SectionIdSchema = z
+  .string()
+  .regex(/^[a-z0-9_-]{2,40}$/)
+  .refine(
+    (id) => !RESERVED_SECTION_ID_SET.has(id) && !(id in Object.prototype),
+    'Reserved prototype key is not allowed as an id'
+  )
+  .meta({ not: { enum: [...RESERVED_SECTION_IDS] } })
 
 export const StorefrontActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
@@ -51,7 +61,7 @@ export const CategoryHeaderSchema = z.object({
 }).strict()
 
 export const BannerSlideSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{2,40}$/),
+  id: SectionIdSchema,
   desktop_image_url: CdnImageUrlSchema,
   mobile_image_url: CdnImageUrlSchema.optional(),
   desktop_video_url: CdnVideoUrlSchema.optional(),
@@ -146,7 +156,7 @@ export const ProductCardStylePatchSchema = ProductCardStyleSchema.partial().exte
 })
 
 export const HeroBannerSectionSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{2,40}$/),
+  id: SectionIdSchema,
   type: z.literal('hero_banner'),
   width_mode: z.enum(['contained', 'full_bleed']).default('contained'),
   desktop_aspect: z.enum(['2000:888', '21:9', '16:6', '3:1']).default('2000:888'),
@@ -156,7 +166,7 @@ export const HeroBannerSectionSchema = z.object({
 }).strict()
 
 export const SubCategoryPillsSectionSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{2,40}$/),
+  id: SectionIdSchema,
   type: z.literal('sub_category_pills'),
   layout: z.enum(['wrap', 'horizontal_scroll']).default('horizontal_scroll'),
   show_counts: z.boolean().default(true),
@@ -165,7 +175,7 @@ export const SubCategoryPillsSectionSchema = z.object({
 }).strict()
 
 export const FeaturedCarouselSectionSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{2,40}$/),
+  id: SectionIdSchema,
   type: z.literal('featured_carousel'),
   title: safePlainText(60).optional(),
   view_all_action: StorefrontActionSchema.optional(),
@@ -183,7 +193,7 @@ export const FeaturedCarouselSectionSchema = z.object({
 }).strict()
 
 export const ProductCollectionSectionSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{2,40}$/),
+  id: SectionIdSchema,
   type: z.literal('product_collection'),
   layout_mode: z.enum(['waterfall', 'grid']).default('waterfall'),
   columns: z.object({

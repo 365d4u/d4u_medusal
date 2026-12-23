@@ -40,6 +40,17 @@ export interface CategoryPageRendererProps {
   previewMode?: boolean
 }
 
+export function getFeaturedCarouselProducts(
+  map: Record<string, CatalogProductCard[]> | null | undefined,
+  sectionId: string
+): CatalogProductCard[] {
+  if (!map || !Object.prototype.hasOwnProperty.call(map, sectionId)) {
+    return []
+  }
+  const items = map[sectionId]
+  return Array.isArray(items) ? items : []
+}
+
 function orderSubcategories(
   subcategories: readonly CategoryNode[],
   pinnedHandles?: readonly string[],
@@ -86,7 +97,7 @@ export function CategoryPageRenderer({
   const excludedIdsSet = new Set<string>()
   for (const section of config.sections) {
     if (section.type === 'featured_carousel' && section.deduplicate_in_main_grid) {
-      for (const product of featuredCarousels[section.id] ?? []) {
+      for (const product of getFeaturedCarouselProducts(featuredCarousels, section.id)) {
         excludedIdsSet.add(product.id)
       }
     }
@@ -243,7 +254,7 @@ export function CategoryPageRenderer({
             }
 
             if (section.type === 'featured_carousel') {
-              const items = featuredCarousels[section.id] ?? []
+              const items = getFeaturedCarouselProducts(featuredCarousels, section.id)
               if (items.length === 0) return null
               return (
                 <div key={section.id} className="mx-auto max-w-[1340px] px-4 sm:px-5">

@@ -31,6 +31,8 @@ test('hero, pills and featured rail remain ordered and reject unknown nested fie
   for (const invalid of [
     {...rail,source:{...rail.source,query:'anything'}}, {...pills,id:'catalog'}, {...hero,style:'display:none'},
     {...rail,card_style_override:{visibility:{html:true}}}, {...rail,source:{kind:'manual_handles',handles:['a','a']}},
+    {...rail,id:'constructor'}, {...rail,id:'__proto__'}, {...rail,id:'prototype'}, {...rail,id:'toString'},
+    {...hero,id:'constructor'}, {...pills,id:'__proto__'},
   ]) assert(!CategoryPageConfigV1.safeParse({...page,sections:[invalid,catalog]}).success)
   for (const value of [{handle:'renamed'},{name:'<script>'},{description:'javascript:alert(1)'},{is_active:1}])
     assert(!CategoryEntityPatchSchema.safeParse(value).success)

@@ -18,6 +18,9 @@ test('category config is bounded and strict, including nested actions, grid defa
     {html:'bad'}, {seo:{meta_title:'<b>Gold</b>'}}, {header:{display_title:'onload = evil'}},
     {seo:{meta_description:'jAvAscRipt: alert(1)'}}, {sections:[main,hero]}, {sections:[]},
     {sections:[main,{...main,id:'other'}]}, {sections:[{...main,layout_mode:'grid'}]},
+    {sections:[{id:'constructor',type:'featured_carousel',source:{kind:'sort_top'}},main]},
+    {sections:[{id:'__proto__',type:'featured_carousel',source:{kind:'sort_top'}},main]},
+    {sections:[{id:'prototype',type:'featured_carousel',source:{kind:'sort_top'}},main]},
     {card_style:{visibility:{css:'color:red'}}}, {filters:{dimensions:[{key:'price_range'}]}},
     {sections:[{...main,page_size:49}]}, {sections:[{...main,columns:{mobile:3}}]},
   ]) assert(!CategoryPageConfigV1.safeParse({...config,...overrides}).success,JSON.stringify(overrides))
@@ -32,8 +35,8 @@ test('category config is bounded and strict, including nested actions, grid defa
 
 test('internal preview rejects a landing credential and cache invalidation retries only once',async t=>{
   const original = process.env
-  process.env = {...original,CATEGORY_PREVIEW_INTERNAL_SECRET:'category',STOREFRONT_REVALIDATE_URL:'https://local.test/revalidate',
-    STOREFRONT_REVALIDATE_INTERNAL_SECRET:'fixture'}
+  process.env = {...original,CATEGORY_PREVIEW_INTERNAL_SECRET:'category',STOREFRONT_REVALIDATE_URL:' https://local.test/revalidate ',
+    STOREFRONT_REVALIDATE_INTERNAL_SECRET:'  fixture  '}
   t.after(()=>{process.env=original})
   let code = 0
   const res = { setHeader(){},status(n:number){code=n;return this},json(){} }
