@@ -17,6 +17,7 @@ const FREE_TEXT_UTM_KEYS = new Set<string>([
   'utm_campaign',
   'utm_term',
   'utm_content',
+  'utm_adset',
 ])
 
 const STRUCTURED_ID_KEYS = new Set<string>([
@@ -53,6 +54,7 @@ export const ATTRIBUTION_TOUCH_KEYS = [
   'utm_campaign',
   'utm_term',
   'utm_content',
+  'utm_adset',
   'utm_id',
   'fbclid',
   'gclid',
@@ -67,6 +69,7 @@ export const MARKETING_PARAM_KEYS = [
   'utm_campaign',
   'utm_term',
   'utm_content',
+  'utm_adset',
   'utm_id',
   'fbclid',
   'gclid',

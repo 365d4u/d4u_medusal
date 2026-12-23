@@ -3,16 +3,24 @@ import { minorUnits } from '../../modules/payment-shared/money-amount'
 import { database } from '../../modules/payment-shared/security'
 import { attribution, mergeAttribution, snapshot, type TrackingDatabase } from '../../modules/tracking/service'
 import { metaProductContentId, purchaseSignals, parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
+import { paymentMethod, promotionCode } from './purchase-dimensions'
 import { purchaseEventId, recentCapture, recordReceipt } from './authoritative'
 
+type Adjustments = { adjustments?: { code?: string }[] }
 interface NativeOrder {
+  shipping_total?: unknown
+  tax_total?: unknown
+  shipping_methods?: Adjustments[]
+  promotions?: { code?: string }[]
   id: string
   customer_id?: string | null
   metadata?: Record<string,unknown> | null
   currency_code: string
-  items: {id:string; variant_id?:string; variant_sku?:string; quantity:number; unit_price:unknown}[]
+  items: (Adjustments & {id:string; variant_id?:string; variant_sku?:string; quantity:number; unit_price:unknown})[]
   payment_collections: {payments: {
     id:string; captured_at?:string | Date; currency_code:string
+    provider_id?: string
+    data?: { method?: string; payment_method?: string; binding?: { method?: string } }
     captures: {amount:unknown}[]
     refunds: {id:string; status:string; amount:unknown; created_at:string | Date}[]
   }[]}[]
@@ -59,6 +67,15 @@ function legacySource(metadata: NativeOrder['metadata']) {
   } catch { return }
 }
 
+function amountField(key: string, value: unknown) {
+  if (value == null) return {}
+  try {
+    const cents = /^0(?:\.0+)?$/.test(String(value)) ? 0 : Number(minorUnits(value))
+    if (Number.isSafeInteger(cents) && cents>=0) return { [key]:String(cents) }
+  } catch { /* Optional dimensions must not suppress the payment. */ }
+  return {}
+}
+
 interface NativeSignal {
   paymentId?: string
   refundOnly?: boolean
@@ -73,7 +90,13 @@ export async function projectNativeOrder(db: TrackingDatabase, order: NativeOrde
   const source = cart ? snapshot(cart) : legacySource(order.metadata) ??
     (order.customer_id ? snapshot(await attribution(db,'customer',order.customer_id)) : {})
   if (Object.keys(source).length) await mergeAttribution(db,target,source,true)
-  for (const payment of order.payment_collections.flatMap(c=>c.payments ?? [])) {
+  const payments = order.payment_collections.flatMap(c=>c.payments ?? [])
+  const coupon = [...(order.promotions ?? []), ...[...order.items,...(order.shipping_methods ?? [])]
+    .flatMap(line=>line.adjustments ?? [])].map(p=>promotionCode(p.code)).find(Boolean)
+  // A receipt with multiple payments has no reliable share of the order totals.
+  const totals = payments.length===1 ? {...amountField('shipping_cents',order.shipping_total),
+    ...amountField('tax_cents',order.tax_total)} : {}
+  for (const payment of payments) {
     if (signal.paymentId && payment.id !== signal.paymentId) continue
     if (!payment.captured_at || !payment.captures?.length || !payment.currency_code ||
         payment.currency_code.toLowerCase() !== order.currency_code?.toLowerCase()) continue
@@ -86,8 +109,10 @@ export async function projectNativeOrder(db: TrackingDatabase, order: NativeOrde
       } catch { /* A free line or an invalid optional SKU must not lose the receipt. */ }
       return line
     })
+    const method = paymentMethod(payment.data?.binding?.method,payment.data?.method,payment.data?.payment_method,payment.provider_id)
     const receipt = {payment_id:payment.id,currency:payment.currency_code,items,
-      metadata:{order_id:order.id,...(invoice && {payment_card_id:order.id})},
+      metadata:{order_id:order.id,...(invoice && {payment_card_id:order.id}),...totals,
+        ...(method && {payment_method:method}),...(coupon && {coupon})},
       order_type:invoice ? 'invoice' as const : 'standard' as const,
       payment_stage:invoice ? 'invoice_full' as const : 'standard_full' as const}
     // Refunding an old order must not publish a historical purchase.
@@ -110,7 +135,9 @@ export async function trackNative(scope: MedusaContainer, id: string, event = 'o
   if (!orderId) return
   const {data:[order]} = await query.graph({entity:'order',filters:{id:orderId},fields:[
     'id','customer_id','metadata','currency_code','items.id','items.variant_id','items.variant_sku','items.quantity','items.unit_price',
-    ...['id','currency_code','captured_at','captures.amount','refunds.id','refunds.amount','refunds.status','refunds.created_at']
+    'shipping_total','tax_total','items.adjustments.code','shipping_methods.adjustments.code',
+    'items.tax_lines.*','shipping_methods.*','shipping_methods.tax_lines.*','credit_lines.*','summary.*',
+    ...['id','provider_id','data','currency_code','captured_at','captures.amount','refunds.id','refunds.amount','refunds.status','refunds.created_at']
       .map(key=>'payment_collections.payments.'+key),
   ]})
   if (!order) return

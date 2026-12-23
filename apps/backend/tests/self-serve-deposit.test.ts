@@ -1,5 +1,9 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { trackingSchema } from '../src/modules/tracking/schema-v1'
+import { mergeAttribution } from '../src/modules/tracking/service'
+import { Ga4MpTrackingAdapter, ga4MpConfig } from '../src/lib/tracking/ga4-mp'
+import { TrackingDispatcher } from '../src/lib/tracking/dispatcher'
 import { startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
 import { cardDetail } from '../src/lib/customization-http'
 import { clerk, fixture } from './customization-fixture'
@@ -437,4 +441,39 @@ test('only a single self-serve first deposit is projected and a failed link look
   const actor = {type:'customer' as const,id:'a'}
   assert.equal((await listOrders(pg,{},actor)).orders[0].order_no,checkout.draft_number)
   assert.equal((await orderDetail(pg,checkout.draft_id,actor)).order.order_no,checkout.draft_number)
+})
+
+test('v3 member deposit goes through card allocation and GA-only dispatch with its own session',async t=>{
+  const {pg,rt,submit,settle} = await depositFixture(t)
+  for (const sql of trackingSchema) await pg.query(sql)
+  const transaction = rt.transaction
+  rt.transaction = async run=>{
+    const pending: (()=>Promise<unknown>)[] = []
+    const result = await transaction(tx=>run({...tx,afterCommit:fn=>pending.push(()=>fn(pg,rt))}))
+    for (const work of pending) await work()
+    return result
+  }
+  await mergeAttribution(pg,{entity_type:'customer',entity_id:'a'},{
+    last_touch:{ga_client_id:'123.456',ga_session_id:'987654321',utm_adset:'studio'}})
+  const issued = await submit('member-ga')
+  const receipt = await settle(issued.card_token,'member-settlement')
+  const calls: Row[] = []
+  const adapter = new Ga4MpTrackingAdapter(ga4MpConfig({ANALYTICS_GA4_MP_ENABLED:'true',ANALYTICS_GA4_MP_MODE:'test',
+    ANALYTICS_GA4_MEASUREMENT_ID:'G-TEST1234',ANALYTICS_GA4_API_SECRET:'fixture'}),async (_,init)=>{
+    calls.push(JSON.parse(String(init?.body)))
+    return Response.json({validationMessages:[]})
+  })
+  const worker = new TrackingDispatcher(pg,[adapter])
+  assert.equal((await worker.dispatch()).processed,1)
+  assert.equal((await worker.dispatch()).processed,0)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].client_id,'123.456')
+  const [{name,params}] = calls[0].events
+  assert.equal(name,'purchase')
+  assert.equal(params.session_id,987654321)
+  assert.equal(params.order_source,'custom_deposit')
+  assert.equal(params.payment_method,'paypal')
+  assert.equal(params.transaction_id,'cst_pay_'+receipt.receipts[0].tranche_id)
+  assert.equal(params.value,30)
+  assert.equal(params.shipping,undefined)
 })

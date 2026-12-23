@@ -310,7 +310,10 @@ function mapEvent(event: DispatchedWebEvent): Message | undefined {
     case 'add_payment_info': return { name: 'AddPaymentInfo', id, params: money }
     case 'open_contact_widget':
       if (!isContactWidgetMetadata(metadata)) return
-      return { name: 'OpenContactWidget', id, params: { placement: metadata.placement, action: metadata.action } }
+      return { name: 'OpenContactWidget', id, params: {
+        placement: metadata.placement, action: metadata.action,
+        ...(productId && { content_ids: [productId], product_id: productId }),
+      } }
     case 'contact':
     case 'lead': {
       const contact = event.event_name === 'contact'

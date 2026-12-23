@@ -59,14 +59,15 @@ export function component(
       CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
       CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
     },
+    '@/lib/checkout-draft': { restoreCheckoutDraft: async () => null, saveCheckoutDraft: async () => true },
     './CheckoutLayout': { checkoutUI: {} },
     react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
     '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
   }
   const exports: Record<string, Function> = {}
   const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
-  new Function('require', 'exports', 'element', 'fragment', outputText)(
-    (key: string) => imports[key] ?? {}, exports, element, 'fragment'
+  new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
+    (key: string) => imports[key] ?? {}, exports, element, 'fragment', Object.assign(new EventTarget(), { getElementById: () => null })
   )
   return (props: object = {}) => {
     index = 0

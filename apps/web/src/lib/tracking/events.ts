@@ -2,8 +2,10 @@ import type { StorefrontCartLineItem, StorefrontCartShippingMethod, StorefrontCa
 import { parseMajorToCents } from '../format.ts'
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
+import { currentProductView } from './pdp-context.ts'
+export { registerProductContext } from './pdp-context.ts'
 import { safeShippingTier } from './ga4.ts'
-import type { ContactChannel, ContactWidgetAction, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
+import type { ContactChannel, ContactPlacement, ContactWidgetAction, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
 const MAX_PENDING_SEARCH_QUEUE = 8
@@ -398,6 +400,7 @@ export function trackContact(input: ContactInput, options?: TrackDispatchOptions
   if (typeof window !== 'undefined' && /^\/(?:pay|payit|checkout\/(?:callback|return)|reset-password)(?:\/|$)/i.test(window.location?.pathname ?? '')) return null
   return track({
     event_name: 'contact',
+    ...(input.channel === 'copy_contact' && { dedup_key: 'copy_contact', dedup_window_ms: 1000 }),
     metadata: {
       channel: input.channel, placement: input.placement, page_type: input.pageType ?? input.placement,
       product_id: input.productId, product_handle: input.productHandle,
@@ -405,11 +408,37 @@ export function trackContact(input: ContactInput, options?: TrackDispatchOptions
   }, options)
 }
 
-export function trackOpenContactWidget(action: ContactWidgetAction) {
+export function trackOpenContactWidget(action: ContactWidgetAction, placement: ContactPlacement = 'floating_contact_widget') {
   return track({
     event_name: 'open_contact_widget',
-    metadata: { placement: 'floating_contact_widget', action },
+    metadata: { placement, action },
   })
+}
+
+type ProductInteraction =
+  | { event: 'watch_video_click' | 'get_price_click'; action?: never }
+  | { event: 'pdp_gallery_interact'; action: 'swipe' | 'zoom' }
+  | { event: 'pdp_tab_switch'; action: 'how-to-start' | 'comments' | 'reviews' | 'faq' | 'qa' }
+
+export function trackProductInteraction({ event, action }: ProductInteraction) {
+  const view = currentProductView()
+  if (!view) return null
+  if (event === 'pdp_gallery_interact') {
+    if (view.gallerySent) return null
+    view.gallerySent = true
+  }
+  const { item_id, item_name, pricing_mode, page_type } = view.product
+  return track({
+    event_name: event,
+    metadata: { product_id: item_id, pricing_mode, page_type,
+      ...(event === 'get_price_click' && { placement: 'pdp_custom_cta' }) },
+    properties: { item_name, action },
+  })
+}
+
+export function trackQuoteOpen() {
+  trackProductInteraction({ event: 'get_price_click' })
+  trackOpenContactWidget('widget_open', 'pdp_custom_cta')
 }
 
 export function trackNewsletterSignup() {

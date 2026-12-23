@@ -27,6 +27,7 @@ import {
   type WebTrackingAdapter,
   type WebTrackingAdapterName,
 } from './types.ts'
+import { currentProductView } from './pdp-context.ts'
 import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
 const SAFE_EVENT_ID_PATTERN = /^[\w.:-]{6,200}$/
@@ -277,6 +278,17 @@ export function track(
     } else if (input.metadata && 'action' in input.metadata) return null
     const cleanMetadata = sanitizeStoreMetadata(input.metadata)
     if (rawName === 'contact' && (!cleanMetadata.channel || !cleanMetadata.placement)) return null
+    const properties = sanitizeProperties(input.properties)
+    if (rawName === 'contact' || rawName === 'open_contact_widget') {
+      const product = currentProductView()?.product
+      if (product && (!cleanMetadata.product_id || cleanMetadata.product_id === product.item_id)) {
+        cleanMetadata.product_id ??= product.item_id
+        cleanMetadata.pricing_mode ??= product.pricing_mode
+        cleanMetadata.page_type = product.page_type
+        const name = sanitizeFreeTextValue(product.item_name, 100)
+        if (name) properties.item_name ??= name
+      }
+    }
     const shouldIsolateAttribution =
       ga4Only ||
       Boolean(input.isolated_attribution) ||
@@ -297,7 +309,7 @@ export function track(
       items: Array.isArray(input.items) ? input.items : [],
       attribution,
       metadata: cleanMetadata,
-      properties: sanitizeProperties(input.properties),
+      properties,
       ...(typeof input.currency === 'string' && input.currency.trim()
         ? { currency: input.currency.trim().toUpperCase() }
         : {}),

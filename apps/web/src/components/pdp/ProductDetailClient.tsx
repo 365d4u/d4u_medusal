@@ -83,7 +83,7 @@ import {
 import {
   navigateRespectingPrivacyBoundary,
   trackAddToWishlist,
-  trackViewItem,
+  trackViewItem, registerProductContext, trackProductInteraction, trackQuoteOpen,
 } from '@/lib/tracking'
 import type {
   ProductDetailView,
@@ -473,6 +473,12 @@ export function ProductDetailClient({
     if (product.isCustomQuote) return null
     return findMatchingVariant(product.variants, selection)
   }, [product.isCustomQuote, product.variants, selection])
+
+  const viewItemId = (!product.isCustomQuote && findMatchingVariant(product.variants, product.defaultSelection)?.id) || product.id
+  useEffect(() => registerProductContext({
+    item_id: viewItemId, item_name: product.title,
+    pricing_mode: product.isCustomQuote ? 'custom_quote' : 'standard', page_type: 'product',
+  }), [viewItemId, product.title, product.isCustomQuote])
 
   const trackedViewProductIdRef = useRef<string | null>(null)
   useEffect(() => {
@@ -1096,6 +1102,7 @@ export function ProductDetailClient({
       event.currentTarget.getBoundingClientRect(),
       true
     )
+    trackProductInteraction({ event: 'pdp_gallery_interact', action: 'zoom' })
     setInlineZoomActive(true)
   }
 
@@ -1114,6 +1121,7 @@ export function ProductDetailClient({
 
   const handleSelectSlide = useCallback(
     (slideIndex: number) => {
+      trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' })
       resetInlineZoom()
       if (overrideVariantImage) {
         if (slideIndex === 0) return
@@ -1549,6 +1557,7 @@ export function ProductDetailClient({
           >
             {activeMedia?.type === 'video' ? (
               <DeferredVideo
+                onPlay={() => trackProductInteraction({ event: 'watch_video_click' })}
                 key={activeMedia.url}
                 src={activeMedia.url}
                 poster={activeMedia.posterUrl || undefined}
@@ -1567,6 +1576,7 @@ export function ProductDetailClient({
                     return
                   }
                   resetInlineZoom()
+                  trackProductInteraction({ event: 'pdp_gallery_interact', action: 'zoom' })
                   setZoomOpen(true)
                 }}
                 onMouseEnter={handleInlineMouseEnter}
@@ -1603,7 +1613,7 @@ export function ProductDetailClient({
             <button
               type="button"
               data-pdp-stage-control="true"
-              onClick={() => setZoomOpen(true)}
+              onClick={() => { trackProductInteraction({ event: 'watch_video_click' }); setZoomOpen(true) }}
               aria-label="Open fullscreen gallery"
               className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#2a2927] bg-[#111111] px-3 py-1.5 text-[12px] font-medium text-white shadow-sm hover:bg-[#262626] transition-colors cursor-pointer"
             >
@@ -1702,6 +1712,7 @@ export function ProductDetailClient({
                   type="button"
                   onClick={() => {
                     setOverrideVariantImage(null)
+                    trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' })
                     setActiveMediaIndex(idx)
                   }}
                   aria-label={
@@ -1896,6 +1907,7 @@ export function ProductDetailClient({
                   }
                   syncCustomQuotePlacement()
                   notifyContactMenuOpened('pdp_custom_quote_cta')
+                  trackQuoteOpen()
                   setCustomQuoteMenuOpen(true)
                 }}
                 className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white hover:bg-[#262626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
@@ -1915,7 +1927,7 @@ export function ProductDetailClient({
                   }`}
                 >
                   <ContactChannelMenuPanel
-                  trackingPlacement="pdp_custom_quote"
+                  trackingPlacement="pdp_custom_cta"
                   productHandle={product.handle}
                     id={customQuotePanelId}
                     panelRef={customQuotePanelRef}

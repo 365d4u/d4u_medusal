@@ -167,7 +167,7 @@ export interface StorefrontCheckoutAttemptView {
 }
 export type StorefrontCheckoutCompleteResponse = StorefrontCheckoutAttemptView
 
-const touchKeys = ['utm_source','utm_medium','utm_campaign','utm_term','utm_content','utm_id','fbclid','gclid','ttclid','landing_path','captured_at'] as const
+const touchKeys = ['utm_source','utm_medium','utm_campaign','utm_term','utm_content','utm_adset','utm_id','fbclid','gclid','ttclid','landing_path','captured_at'] as const
 type Touch = Partial<Record<typeof touchKeys[number], string>>
 export interface AttributionV1 { first_touch?: Touch; last_touch?: Touch }
 

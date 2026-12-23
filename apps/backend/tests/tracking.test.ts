@@ -455,7 +455,7 @@ test('GA retries sign-up automatically and refund by replay without repeating Ze
   assert.deepEqual(ga.slice(2),ga.slice(0,2))
   assert.equal(ga[0].client_id,hints.ga_client_id)
   assert.deepEqual(ga[0].events,[{name:'sign_up',params:{method:'google',session_id:1767225650,engagement_time_msec:1}}])
-  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,engagement_time_msec:1}}])
+  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,engagement_time_msec:1,session_id:1767225650}}])
   assert.ok((await rows(pg)).every(r=>r.status==='sent'))
   const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
   for (const row of [signup,refund]) {
@@ -1037,4 +1037,83 @@ test('Item 455 legacy V1 mixed-case fbclid survives order projection and relay w
     const wire = calls.find(e=>e.eventId==='std_pay_pay_'+length)!
     assert.equal(wire.user.clickIds.fbc,'fb.1.'+Date.parse(captured_at)+'.'+'Az_7.b-X'.repeat(64).slice(0,length))
   }
+})
+
+test('v3 Store and Outbox keep a sanitized same-origin page, preserve floating Contact IDs, and isolate payment URLs',async t=>{
+  const pg = await setup(t)
+  const calls = mockZernio(t)
+  const call = http(pg)
+  const origin = 'https://store.test'
+  const page_url = origin+'/product/ring?token=secret&utm_medium=paid&email=a@example.test#hash'
+  const attribution = {anonymous_id:'visitor',first_touch:{landing_page:'/first'},last_touch:{landing_page:'/last'}}
+  const metadata = {placement:'floating_contact_widget',product_id:'prod_ring',pricing_mode:'custom_quote',page_type:'product'}
+  const base = {source:'web',page_url,attribution,event_name:'contact'}
+  for (const channel of ['sms','whatsapp','phone','copy_contact']) {
+    const body = {...base,event_id:'web_'+channel,metadata:{...metadata,channel}}
+    assert.equal((await call(storeEvent,{body})).data.queued,true)
+    assert.equal((await call(storeEvent,{body})).data.queued,false)
+  }
+  const open = {...base,event_id:'web_open',event_name:'open_contact_widget',metadata:{...metadata,
+    action:'widget_open',placement:'mobile_chat_drawer'}}
+  assert.equal((await call(storeEvent,{body:open})).data.queued,true)
+  for (const [event_id,url] of [['web_cross','https://other.test/'],['web_private',origin+'/checkout/t']])
+    assert.equal((await call(storeEvent,{body:{...open,event_id,page_url:url}})).data.queued,true)
+  assert.equal((await call(storeEvent,{body:{...base,event_name:'add_payment_info',event_id:'web_pay',
+    metadata:{page_type:'payment_card_custom'},attribution:{anonymous_id:'6e85b549-467c-4d20-873c-e5161ef82d2d'},
+    currency:'USD',value_cents:100}})).data.queued,true)
+  const records = await rows(pg)
+  assert.equal(records.length,8)
+  assert.doesNotMatch(JSON.stringify(records),/secret|@example|other\.test|checkout\/t/)
+  assert.equal((await dispatcher({resolve:()=>({db:pg})} as any).dispatch()).processed,8)
+  for (const channel of ['sms','whatsapp','phone','copy_contact']) {
+    const wire = calls.find(c=>c.eventId==='web_'+channel)!
+    assert.equal(wire.eventName,'Contact')
+    assert.equal(wire.sourceUrl,origin+'/product/ring?utm_medium=paid')
+    assert.equal(wire.platformData.placement,metadata.placement)
+    assert.equal(wire.platformData.channel,channel)
+    assert.equal(wire.platformData.product_id,'prod_ring')
+    assert.deepEqual(wire.platformData.content_ids,['prod_ring'])
+  }
+  assert.equal(calls.find(c=>c.eventId==='web_open')?.platformData.product_id,'prod_ring')
+  for (const id of ['web_cross','web_private']) assert.equal(calls.find(c=>c.eventId===id)?.sourceUrl,origin+'/last')
+  assert.equal(calls.find(c=>c.eventId==='web_pay')?.sourceUrl,origin+'/tracking/meta-payment')
+})
+
+test('v3 native receipts preserve exact cents, applied coupons and normalized payment providers only once',async t=>{
+  const pg = await setup(t)
+  const payment = {id:'pay_one',provider_id:'pp_oceanpayment_oceanpayment',data:{binding:{method:'ApplePay'}},
+    currency_code:'usd',captured_at:new Date().toISOString(),captures:[{amount:55}],refunds:[]}
+  const order = {id:'ord_one',currency_code:'usd',shipping_total:'1.25',tax_total:'0.00',
+    items:[{id:'line',quantity:1,unit_price:50,adjustments:[{code:'SAVE-10'}]}],payment_collections:[{payments:[payment]}]}
+  await projectNativeOrder(pg,order)
+  await projectNativeOrder(pg,{...order,id:'ord_two',metadata:{is_invoice:true},payment_collections:[{payments:[
+    {...payment,id:'pay_two',provider_id:'pp_paypal_paypal',data:undefined},
+    {...payment,id:'pay_three',provider_id:'pp_oceanpayment-klarna_oceanpayment',data:undefined}]}]})
+  const [single,...split] = await rows(pg)
+  assert.deepEqual(single.payload_json.metadata,{order_id:'ord_one',coupon:'SAVE-10',shipping_cents:'125',
+    tax_cents:'0',payment_method:'apple_pay'})
+  assert.deepEqual(split.map(r=>r.payload_json.metadata.payment_method).sort(),['klarna','paypal'])
+  for (const row of split) {
+    assert.equal(row.order_type,'invoice')
+    assert.equal(row.payload_json.metadata.shipping_cents,undefined)
+    assert.equal(row.payload_json.metadata.tax_cents,undefined)
+  }
+})
+
+test('customer login retains GA hints only on the claimed public session and matching touch',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  const anonymous_id = 'ga_session'
+  const touch = {utm_adset:'studio',captured_at:'2026-01-01T00:00:00.000Z'}
+  const last_touch = {...touch,ga_client_id:'123.456',ga_session_id:'1767225650'}
+  assert.equal((await call(storeAttribution,{body:{anonymous_id,last_touch}})).status,200)
+  const bind = async (customer_id:string,last_touch:typeof touch)=>{
+    assert.equal((await call(storeAttribution,{auth_context:{actor_type:'customer',actor_id:customer_id},
+      body:{customer_id,anonymous_id,last_touch}})).status,200)
+    return (await attribution(pg,'customer',customer_id)).last_touch_json
+  }
+  assert.deepEqual(await bind('owner',touch),last_touch)
+  assert.deepEqual(await bind('other',touch),touch)
+  const later = {...touch,captured_at:'2026-01-02T00:00:00.000Z'}
+  assert.deepEqual(await bind('owner',later),later)
 })

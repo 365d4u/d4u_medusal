@@ -813,7 +813,7 @@ export function SiteHeader({
                                 key="email"
                                 href={channel.href}
                                 channel="email"
-                                placement="header_contact"
+                                placement="header_footer"
                                 pageType="header_contact"
                                 data-contact-channel-id="email"
                                 title={channel.label === 'Email Support' ? 'Mail' : channel.label}
@@ -845,7 +845,7 @@ export function SiteHeader({
                                 key="sms"
                                 href={channel.href}
                                 channel="sms"
-                                placement="header_contact"
+                                placement="header_footer"
                                 pageType="header_contact"
                                 data-contact-channel-id="sms"
                                 title={channel.label}
@@ -870,7 +870,7 @@ export function SiteHeader({
                                 key="whatsapp"
                                 href={channel.href}
                                 channel="whatsapp"
-                                placement="header_contact"
+                                placement="header_footer"
                                 pageType="header_contact"
                                 target={channel.external ? '_blank' : undefined}
                                 rel={channel.external ? 'noopener noreferrer' : undefined}
@@ -889,7 +889,7 @@ export function SiteHeader({
                                 key="phone"
                                 href={channel.href}
                                 channel="phone"
-                                placement="header_contact"
+                                placement="header_footer"
                                 pageType="header_contact"
                                 data-contact-channel-id="phone"
                                 title={channel.label}
@@ -1167,7 +1167,7 @@ export function SiteHeader({
                       key="email"
                       href={channel.href}
                       channel="email"
-                      placement="mobile_header_contact"
+                      placement="header_footer"
                       data-contact-channel-id="email"
                       title={channel.label === 'Email Support' ? 'Mail' : channel.label}
                       aria-label="Mail"
@@ -1198,7 +1198,7 @@ export function SiteHeader({
                       key="sms"
                       href={channel.href}
                       channel="sms"
-                      placement="mobile_header_contact"
+                      placement="header_footer"
                       data-contact-channel-id="sms"
                       title={channel.label}
                       aria-label="SMS"
@@ -1222,7 +1222,7 @@ export function SiteHeader({
                       key="whatsapp"
                       href={channel.href}
                       channel="whatsapp"
-                      placement="mobile_header_contact"
+                      placement="header_footer"
                       target={channel.external ? '_blank' : undefined}
                       rel={channel.external ? 'noopener noreferrer' : undefined}
                       data-contact-channel-id="whatsapp"
@@ -1240,7 +1240,7 @@ export function SiteHeader({
                       key="phone"
                       href={channel.href}
                       channel="phone"
-                      placement="mobile_header_contact"
+                      placement="header_footer"
                       data-contact-channel-id="phone"
                       title={channel.label}
                       aria-label="Call us"

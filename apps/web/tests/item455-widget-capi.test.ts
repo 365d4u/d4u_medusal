@@ -12,7 +12,7 @@ import {
 
 const origin = 'https://www.365d4u.com'
 const env = { APP_ORIGIN:origin, MEDUSA_BACKEND_URL:'http://medusa.local:9000', MEDUSA_PUBLISHABLE_KEY:'pk_local' }
-const location = {pathname:'/shop',search:'',hash:''}
+const location = {origin,pathname:'/shop',search:'',hash:''}
 const win = {location,fbq:undefined as {queue:unknown[][]}|undefined}
 const placement = 'floating_contact_widget'
 const headers = {origin,'content-type':'application/json','user-agent':'Visitor/1',
@@ -101,6 +101,7 @@ test('keepalive failure reuses ID through beacon and BFF, with sensitive query p
   const upstream = JSON.parse(String(forwarded[0].body))
   assert.deepEqual(upstream.metadata,{placement,action:'more_options'})
   assert.equal(upstream.event_id,event.event_id)
+  assert.equal(upstream.page_url,origin+'/shop')
   assert.equal(new Headers(forwarded[0].headers).get('x-forwarded-for'),'192.0.2.40')
   assert.equal(new Headers(forwarded[0].headers).get('user-agent'),'Visitor/1')
   location.search = '?email=buyer@example.com'

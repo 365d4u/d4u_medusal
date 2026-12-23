@@ -1,5 +1,5 @@
 import {
-  CONTACT_CHANNELS,
+  CONTACT_CHANNELS, CONTACT_PLACEMENTS, type ContactPlacement, trackingPageUrl,
   type ContactChannel,
   type ContactWidgetAction,
   isContactWidgetMetadata,
@@ -41,7 +41,7 @@ import {
 } from '../../../../../packages/contracts/src/tracking.ts'
 
 export {
-  CONTACT_CHANNELS,
+  CONTACT_CHANNELS, CONTACT_PLACEMENTS, type ContactPlacement, trackingPageUrl,
   type ContactChannel,
   type ContactWidgetAction,
   isContactWidgetMetadata,
@@ -85,7 +85,7 @@ export {
 export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
 export const GA4_ONLY_EVENTS = [
   'newsletter_signup', 'view_cart', 'remove_from_cart', 'add_shipping_info',
-  'custom_comment',
+  'custom_comment', 'get_price_click', 'watch_video_click', 'pdp_tab_switch', 'pdp_gallery_interact',
 ] as const
 type WebTrackingEventName = StoreTrackingEventName | (typeof GA4_ONLY_EVENTS)[number]
 export type WebTrackingItem = TrackingItem & { item_name?: string }

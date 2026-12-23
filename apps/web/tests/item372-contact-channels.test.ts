@@ -1408,17 +1408,17 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     await expectSingleContact(
       () => page.locator('header a[href="mailto:support@365d4u.com"]').click(),
       'email',
-      'header_contact'
+      'header_footer'
     )
     await expectSingleContact(
       () => page.locator('header a[href="sms:+12125550111"]').click(),
       'sms',
-      'header_contact'
+      'header_footer'
     )
     await expectSingleContact(
       () => page.locator('header a[href="tel:+16173097891"]').click(),
       'phone',
-      'header_contact'
+      'header_footer'
     )
 
     // Floating widget: opening emits 0 events; clicking SMS, WhatsApp, Phone, Live Chat each emits 1 event
@@ -1456,12 +1456,12 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     await expectSingleContact(
       () => page.locator('footer a[href="mailto:support@365d4u.com"]').click(),
       'email',
-      'footer_contact'
+      'header_footer'
     )
     await expectSingleContact(
       () => page.locator('footer a[aria-label="Instagram"]').click(),
-      'instagram',
-      'footer_social'
+      'social',
+      'header_footer'
     )
 
     // /custom365d & /faqs
@@ -1486,7 +1486,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'faq'
     )
 
-    // PDP custom quote click preserves productId, productHandle, pageType=pdp_custom, placement=pdp_custom_quote
+    // PDP custom quote click preserves productId, productHandle, pageType=product, placement=pdp_custom_cta
     await page.goto('/product/custom-diamond-pendant', { waitUntil: 'networkidle' })
     await installPreventOutboundNav(page)
     const pdpQuoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
@@ -1500,8 +1500,8 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     assert.equal(pdpDelta.length, 1)
     assert.deepEqual((pdpDelta[0] as { metadata: Record<string, unknown> }).metadata, {
       channel: 'whatsapp',
-      placement: 'pdp_custom_quote',
-      page_type: 'pdp_custom',
+      placement: 'pdp_custom_cta',
+      page_type: 'product', pricing_mode: 'custom_quote',
       product_id: 'prod_item372_custom',
       product_handle: 'custom-diamond-pendant',
     })
@@ -1515,17 +1515,17 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     await expectSingleContact(
       () => page.locator('a[aria-label="Mail"][href="mailto:support@365d4u.com"]').click(),
       'email',
-      'mobile_header_contact'
+      'header_footer'
     )
     await expectSingleContact(
       () => page.locator('a[aria-label="SMS"][href="sms:+12125550111"]').click(),
       'sms',
-      'mobile_header_contact'
+      'header_footer'
     )
     await expectSingleContact(
       () => page.locator('a[aria-label="Call us"][href="tel:+16173097891"]').click(),
       'phone',
-      'mobile_header_contact'
+      'header_footer'
     )
   })
 
@@ -1729,7 +1729,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     const deskWaEvents = contactPosts.slice(beforeDeskWa)
     assert.equal(deskWaEvents.length, 1)
     assert.equal((deskWaEvents[0]!.metadata as Record<string, unknown>).channel, 'whatsapp')
-    assert.equal((deskWaEvents[0]!.metadata as Record<string, unknown>).placement, 'header_contact')
+    assert.equal((deskWaEvents[0]!.metadata as Record<string, unknown>).placement, 'header_footer')
     assert.equal(JSON.stringify(deskWaEvents[0]).includes('3105550122'), false)
     assert.equal(JSON.stringify(deskWaEvents[0]).includes('Hello from header!'), false)
 
@@ -1760,8 +1760,8 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     assert.equal(pdpEmailEvents.length, 1)
     assert.deepEqual((pdpEmailEvents[0] as { metadata: Record<string, unknown> }).metadata, {
       channel: 'email',
-      placement: 'pdp_custom_quote',
-      page_type: 'pdp_custom',
+      placement: 'pdp_custom_cta',
+      page_type: 'product', pricing_mode: 'custom_quote',
       product_id: 'prod_item372_custom',
       product_handle: 'custom-diamond-pendant',
     })
@@ -1829,7 +1829,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     const mobWaEvents = contactPosts.slice(beforeMobWa)
     assert.equal(mobWaEvents.length, 1)
     assert.equal((mobWaEvents[0]!.metadata as Record<string, unknown>).channel, 'whatsapp')
-    assert.equal((mobWaEvents[0]!.metadata as Record<string, unknown>).placement, 'mobile_header_contact')
+    assert.equal((mobWaEvents[0]!.metadata as Record<string, unknown>).placement, 'header_footer')
     assert.equal(JSON.stringify(mobWaEvents[0]).includes('3105550122'), false)
 
     // 2e. Reverse header coexistence order ['phone', 'whatsapp'] on desktop & mobile

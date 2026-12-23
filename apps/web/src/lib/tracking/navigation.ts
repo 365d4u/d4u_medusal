@@ -1,5 +1,5 @@
 import {
-  captureAttribution,
+  captureAttribution, completeFirstGaSync, resolveGaMeasurementIdForSync,
   syncAttributionToBackend,
   type CookieStoreAdapter,
 } from './attribution.ts'
@@ -7,6 +7,7 @@ import {
   invalidatePendingSearchNavigation,
   trackPageView,
 } from './events.ts'
+import { readGaIds } from './ga4.ts'
 import type { TrackDispatchOptions } from './dispatcher.ts'
 import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
@@ -26,6 +27,7 @@ export interface DocumentNavigationState {
   initialReferrerConsumed: boolean
   lastProcessedHref: string | null
   lastPageViewPath: string | null
+  gaSyncStarted?: boolean
   navSeq: number
 }
 
@@ -45,6 +47,7 @@ export function resetDocumentNavigationStateForTests(): void {
   defaultDocState.lastProcessedHref = null
   defaultDocState.lastPageViewPath = null
   defaultDocState.navSeq = 0
+  defaultDocState.gaSyncStarted = false
 }
 
 /**
@@ -93,20 +96,16 @@ export function processDocumentNavigation(
       cookies: input.cookies,
     })
 
-    // Sync session attribution ONLY when a genuinely new campaign/referrer signal
-    // updated attribution on a non-private route (never on history Back/Forward or internal nav).
-    if (
-      !captured.isPrivateRoute &&
-      !input.isHistoryTraversal &&
-      captured.changed &&
-      captured.hasCampaignSignal
-    ) {
-      void syncAttributionToBackend({
-        snapshot: captured.snapshot,
-        pathname,
-        cookies: input.cookies,
-        fetchImpl: input.fetchImpl,
-      })
+    // A direct first visit also needs a session for later sign-up attribution.
+    const firstGaSync = !state.gaSyncStarted && !!resolveGaMeasurementIdForSync()
+    if (!captured.isPrivateRoute && !input.isHistoryTraversal &&
+        (firstGaSync || (captured.changed && captured.hasCampaignSignal))) {
+      const options = { snapshot: captured.snapshot, pathname, cookies: input.cookies, fetchImpl: input.fetchImpl }
+      const initial = syncAttributionToBackend(options)
+      if (firstGaSync) {
+        state.gaSyncStarted = true
+        void completeFirstGaSync(options, initial, readGaIds).catch(() => {})
+      }
     }
 
     // Fire page_view once per distinct pathname transition.

@@ -4,6 +4,7 @@ import { isGaClientId, isGaSessionId, TRACKING_MODES,
   type StandardTrackingEvent, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { isGa4Conversion, prodAllowed, retryAfter, storefrontOrigin,
   type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { amountParam, paymentMethod, promotionCode } from './purchase-dimensions'
 import { purchasePrefixes } from './authoritative'
 
 const collect = 'https://www.google-analytics.com/mp/collect'
@@ -57,26 +58,34 @@ function transactionId(id: string) {
     !/_\d{7,}$/.test(id) ? id : digest(id).toString('hex')
 }
 
+function orderSource(event: StandardTrackingEvent) {
+  if (event.order_type==='invoice' || event.payment_stage==='invoice_full') return 'invoice'
+  if (event.order_type==='custom') return event.metadata.order_source==='custom_deposit' ? 'custom_deposit' : 'custom_card'
+  return 'standard'
+}
+
 function clientContext(event: StandardTrackingEvent, identity: Identity, receipt: string) {
   const {order_type,attribution} = event
   const registration = event.event_name==='complete_registration'
   const refund = event.event_name==='order_refunded'
   // Invoice recipients and card owners may be different from the payer. Never
   // stitch their browser or customer identifiers onto a payment link receipt.
-  const isolated = !registration && (order_type!=='standard' || event.payment_stage==='invoice_full' || identity.verifiedCardPayer)
+  const memberDeposit = orderSource(event)==='custom_deposit' && event.metadata.payment_card_id?.startsWith('cc_ss_')
+  const isolated = !registration && (identity.verifiedCardPayer || identity.differentPayer || event.payment_stage==='invoice_full' ||
+    (order_type!=='standard' && !memberDeposit))
   const touches = isolated ? [] : [attribution.last_touch,attribution.first_touch]
   const touch = touches.find(t=>isGaClientId(t?.ga_client_id))
   const seed = !isolated && (attribution.anonymous_id || identity.externalId)
   const hash = digest(seed || receipt)
   const client_id = touch?.ga_client_id ?? (hash.readUInt32BE(0)+'.'+hash.readUInt32BE(4))
   // Registration requires a matching client. Retain the legacy session-only
-  // purchase fallback, and never attach a past checkout session to a refund.
+  // purchase fallback. Refunds require a matching client and session.
   const session = !touch && !registration && !refund
     ? touches.find(t=>isGaSessionId(t?.ga_session_id))?.ga_session_id : touch?.ga_session_id
   const time = Date.parse(event.event_time)
   const age = Date.now()-time
   const body = {client_id,...(age>=0 && age<=72*3600_000 && {timestamp_micros:time*1000})}
-  const engagement = {engagement_time_msec:1,...(!refund && isGaSessionId(session) && {session_id:Number(session)})}
+  const engagement = {engagement_time_msec:1,...(isGaSessionId(session) && {session_id:Number(session)})}
   return {body,engagement}
 }
 
@@ -113,7 +122,11 @@ function conversionBody(event: StandardTrackingEvent, identity: Identity) {
   if (items.some(item=>!Number.isSafeInteger(item.quantity) || item.quantity<=0 ||
       (item.price!=null && (!Number.isFinite(item.price) || item.price<0)))) return
   if (!items.length) items.push({item_id:'receipt',item_name,quantity:1,price:value})
-  return {...body,events:[{name:'purchase',params:{...params,items}}]}
+  const shipping = amountParam(metadata.shipping_cents), tax = amountParam(metadata.tax_cents)
+  const payment_method = paymentMethod(metadata.payment_method), coupon = promotionCode(metadata.coupon)
+  return {...body,events:[{name:'purchase',params:{...params,items,order_source:orderSource(event),
+    ...(payment_method && {payment_method}),...(coupon && {coupon}),
+    ...(shipping!=null && {shipping}),...(tax!=null && {tax})}}]}
 }
 
 export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {

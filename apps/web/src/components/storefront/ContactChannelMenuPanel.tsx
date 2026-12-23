@@ -303,6 +303,7 @@ export function ContactChannelMenuPanel({
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}
+      data-contact-placement={trackingPlacement}
       data-contact-channel-menu="true"
       data-contact-channel-placement={placement}
       data-testid={`${testIdPrefix}-panel`}

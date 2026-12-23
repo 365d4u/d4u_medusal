@@ -83,7 +83,7 @@ import {
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
-import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
+import { navigateRespectingPrivacyBoundary, trackProductInteraction, trackQuoteOpen } from '@/lib/tracking'
 
 export type CustomPdpCommunityTab = 'comments' | 'how-to-start' | 'faq' | 'reviews'
 
@@ -483,6 +483,13 @@ export function CustomProductCommunityClient({
       setHowToStartQuoteOpen(false)
     }
   }, [activeTab, productId])
+  const previousTab = useRef({ productId, activeTab })
+  useEffect(() => {
+    if (previousTab.current.productId === productId && previousTab.current.activeTab !== activeTab) {
+      trackProductInteraction({ event: 'pdp_tab_switch', action: activeTab })
+    }
+    previousTab.current = { productId, activeTab }
+  }, [productId, activeTab])
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
 
   // Single mutually exclusive modal state
@@ -1735,6 +1742,7 @@ export function CustomProductCommunityClient({
                     }
                     syncHowToStartQuotePlacement()
                     notifyContactMenuOpened('pdp_how_to_start_quote_cta')
+                    trackQuoteOpen()
                     setHowToStartQuoteOpen(true)
                   }}
                   className="inline-flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center rounded-full border border-[#111111] bg-white px-5 text-[13px] font-semibold text-[#111111] hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
@@ -1753,7 +1761,7 @@ export function CustomProductCommunityClient({
                     }`}
                   >
                     <ContactChannelMenuPanel
-                    trackingPlacement="pdp_custom_how_to_start"
+                    trackingPlacement="pdp_custom_cta"
                     productHandle={productHandle}
                       id={howToStartQuotePanelId}
                       panelRef={howToStartQuotePanelRef}

@@ -230,11 +230,13 @@ for (const mode of ['auto', 'select', 'saved', 'failed', 'retry bind'] as const)
     const ctx = await provider(t, initial)
     let binds = 0
     let selections = 0
+    const router = { replace() {} }
     const render = component(t, 'checkout/CheckoutPageClient', {
       '@/components/cart/CartProvider': { useCart: ctx },
-      'next/navigation': { useRouter: () => ({ replace() {} }), useSearchParams: () => new URLSearchParams() },
+      'next/navigation': { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
       '@/lib/tracking': { ...tracking, syncAttributionToBackend() {} },
       '@/lib/account-api': {
+        async fetchAccountSession() { return { authenticated: false } },
         async fetchAccountAddresses() {
           if (mode === 'retry bind') return { addresses: [] }
           throw new StoreApiError(401, 'UNAUTHORIZED', 'Guest')
@@ -242,6 +244,7 @@ for (const mode of ['auto', 'select', 'saved', 'failed', 'retry bind'] as const)
       },
       '@/lib/cart-api': {
         ...api,
+        fetchCheckoutStatus: async () => { throw new Error('No saved checkout attempt') },
         fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
         bindCartToAccount: async () => {
           if (++binds === 1) throw new Error('transient bind failure')
@@ -281,6 +284,7 @@ for (const mode of ['auto', 'select', 'saved', 'failed', 'retry bind'] as const)
     const editor = find(render(), n => n.props.kind === 'shipping').props
     editor.onChange({ ...editor.value, first_name: 'Alicia', address_1: '456 Another Street' })
     render()
+    await tick() // Resolve the saved-bag status read before submitting.
     await find(render(), n => n.props.id === 'checkout-form').props.onSubmit({ preventDefault() {} })
     render()
     assert.deepEqual(events.map(event => event.event_name), ['begin_checkout', 'add_shipping_info', 'add_payment_info'])

@@ -59,7 +59,7 @@ import {
   type SessionPrefillResult,
   type StoreReviewSummaryMetrics,
 } from '@/lib/pdp-reviews-qa'
-import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
+import { navigateRespectingPrivacyBoundary, trackProductInteraction } from '@/lib/tracking'
 
 export interface StoreReviewsPreviewPayload {
   summary: StoreReviewSummaryMetrics
@@ -195,6 +195,13 @@ export function ProductDiscussionClient({
       discussionPage: initialPage.currentPage,
     })
   )
+  const previousTab = useRef({ productId, activeTab })
+  useEffect(() => {
+    if (previousTab.current.productId === productId && previousTab.current.activeTab !== activeTab) {
+      trackProductInteraction({ event: 'pdp_tab_switch', action: activeTab })
+    }
+    previousTab.current = { productId, activeTab }
+  }, [productId, activeTab])
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
 
   // Single mutually exclusive modal state: at most one form dialog can ever be open

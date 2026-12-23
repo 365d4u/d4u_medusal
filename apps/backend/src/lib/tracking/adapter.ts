@@ -6,6 +6,7 @@ export const MAX_TRACKING_BACKOFF_MS = 3_600_000
 export interface Identity {
   /** Isolate a verified payer from the custom order owner's browser identifiers. */
   verifiedCardPayer?: true
+  differentPayer?: true
   payerClient?: TrackingClient
   email?: string
   phone?: string

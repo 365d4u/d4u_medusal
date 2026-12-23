@@ -215,7 +215,7 @@ export function MobileBottomTabBar() {
     const opening = guestSheetOpen && !wasSheetOpenRef.current
     wasSheetOpenRef.current = guestSheetOpen
     if (opening && visible) {
-      trackOpenContactWidget('widget_open')
+      trackOpenContactWidget('widget_open', 'mobile_chat_drawer')
     }
   }, [guestSheetOpen, visible])
 

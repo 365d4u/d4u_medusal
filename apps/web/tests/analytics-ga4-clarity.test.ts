@@ -2122,7 +2122,8 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     assert.deepEqual(
       rules.flatMap(r => r.headers.filter(h => h.key.toLowerCase() === 'content-security-policy')
         .map(h => [r.source, h.value])),
-      [['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp]]
+      [['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp],
+        ['/account/preview-orders/:view/api/chat-history/media', "default-src 'none'; media-src 'self'; sandbox"]]
     )
     for (const paySource of ['/pay', '/pay/:path*', '/payit/:path*', '/checkout/order-pay/:path*']) {
       const hdrs = bySource.get(paySource)

@@ -595,6 +595,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.route('**/*', (route) => {
       const u = new URL(route.request().url())
       if (u.origin === origin) {
+        if (u.pathname === '/pay/api/checkout-draft' && route.request().method() === 'POST' &&
+            route.request().postDataJSON().action === 'clear') {
+          return route.fulfill({ json: { ok: true } })
+        }
         if (
           u.pathname === '/api/tracking/events' &&
           route.request().method() === 'POST'
@@ -1098,7 +1102,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(openEvents.length, 1)
     assert.deepEqual(openEvents[0]?.metadata, {
-      placement: 'floating_contact_widget',
+      placement: 'mobile_chat_drawer',
       action: 'widget_open',
     })
     assert.equal(
@@ -1139,7 +1143,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(
       (contactEvents[0]?.metadata as Record<string, unknown>)?.placement,
-      'floating_contact_widget'
+      'mobile_chat_drawer'
     )
 
     // Verify More contact options link fires OpenContactWidget (action: 'more_options')
@@ -1158,7 +1162,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(moreEvents.length, 1)
     assert.deepEqual(moreEvents[0]?.metadata, {
-      placement: 'floating_contact_widget',
+      placement: 'mobile_chat_drawer',
       action: 'more_options',
     })
 

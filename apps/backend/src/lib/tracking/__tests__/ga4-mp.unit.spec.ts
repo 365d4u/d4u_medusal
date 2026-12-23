@@ -77,7 +77,7 @@ test('debug sends one exact web purchase and keeps the encoded secret only in th
   expect(Object.fromEntries(url.searchParams)).toEqual({api_secret:env.ANALYTICS_GA4_API_SECRET,measurement_id:'G-ABC1234567'})
   expect(init).toMatchObject({method:'POST',redirect:'error',headers:{'Content-Type':'application/json'}})
   expect(body).toEqual({client_id:hints.ga_client_id,timestamp_micros:Date.parse(event.event_time)*1000,
-    events:[{name:'purchase',params:{transaction_id:event.event_id,currency:'USD',value:123.45,
+    events:[{name:'purchase',params:{order_source:'standard',transaction_id:event.event_id,currency:'USD',value:123.45,
       engagement_time_msec:1,session_id:1767225700,items:[
         {item_id:'variant_123',item_name:'Product',price:60,quantity:2},
         {item_id:'ordli_456',item_name:'Product',price:3.45,quantity:1}]}}]})
@@ -235,7 +235,8 @@ test('full and partial refunds reuse the purchase transaction and client, with n
       expect(result).toMatchObject({status:'sent',response:{validationMessages:0}})
       expect(url.pathname).toBe('/debug/mp/collect')
       expect(body).toEqual({client_id:original.client_id,timestamp_micros:Date.parse(event.event_time)*1000,
-        events:[{name:'refund',params:{transaction_id,currency:'USD',value:cents/100,engagement_time_msec:1}}]})
+        events:[{name:'refund',params:{transaction_id,currency:'USD',value:cents/100,engagement_time_msec:1,
+          ...(purchase===event && {session_id:Number(hints.ga_session_id)})}}]})
       expect(JSON.stringify([body,result])).not.toMatch(sensitive)
       if (purchase.order_type!=='standard') {
         expect(body.client_id).not.toBe(hints.ga_client_id)
@@ -286,4 +287,57 @@ test('only authoritative conversions qualify, with valid purchase money and quan
   for (const patch of [{value_cents:0},{value_cents:1.2},{currency:'XX'},{event_id:''},{items:[{item_id:'item',quantity:-1}]}])
     expect((await adapter.deliver({...event,...patch})).status).toBe('failed')
   expect(calls).toHaveLength(0)
+})
+
+test('purchase dimensions, real member session and isolated shared or guest receipts',async ()=>{
+  const {adapter,calls} = setup()
+  const amount = {shipping_cents:'1599',tax_cents:'125',coupon:'RING-10',payment_method:'apple_pay'}
+  const custom: StandardTrackingEvent = {...event,event_name:'custom_payment_received',order_type:'custom',
+    payment_stage:'custom_deposit',event_id:'cst_pay_tr_123'}
+  for (const [input,source,linked] of [
+    [event,'standard',true],
+    [{...event,event_id:'inv_pay_pay_1',order_type:'invoice',payment_stage:'invoice_full'},'invoice',false],
+    [{...custom,metadata:{payment_card_id:'cc_1'}},'custom_card',false],
+    [{...custom,metadata:{payment_card_id:'cc_ss_1',order_source:'custom_deposit'}},'custom_deposit',true],
+    [{...custom,metadata:{payment_card_id:'cc_gd_1',order_source:'custom_deposit'}},'custom_deposit',false],
+  ] as const) {
+    const purchase = {...input,metadata:{...input.metadata,...amount}}
+    await adapter.deliver(purchase)
+    const {body} = calls.at(-1)!
+    expect(body.events[0].params).toMatchObject({order_source:source,shipping:15.99,tax:1.25,coupon:'RING-10',payment_method:'apple_pay'})
+    expect(body.client_id===hints.ga_client_id).toBe(linked)
+    expect(body.events[0].params.session_id).toBe(linked ? 1767225700 : undefined)
+    await adapter.deliver(refund(purchase))
+    expect(calls.at(-1)!.body.events[0].params.session_id).toBe(linked ? 1767225700 : undefined)
+  }
+  const member = {...custom,metadata:{payment_card_id:'cc_ss_1',order_source:'custom_deposit'}}
+  for (const input of [member,refund(member)]) {
+    await adapter.deliver(input,{differentPayer:true})
+    expect(calls.at(-1)!.body.client_id).not.toBe(hints.ga_client_id)
+    expect(calls.at(-1)!.body.events[0].params.session_id).toBeUndefined()
+  }
+  for (const session of ['-1','0','NaN','9007199254740992','1.2']) {
+    await adapter.deliver({...event,attribution:{last_touch:{...hints,ga_session_id:session}},
+      metadata:{shipping_cents:'-10',tax_cents:'x',coupon:'buyer@example.test',payment_method:'card ending 1234'}})
+    const {params} = calls.at(-1)!.body.events[0]
+    for (const key of ['session_id','shipping','tax','coupon','payment_method']) expect(params).not.toHaveProperty(key)
+  }
+})
+
+test('transactions stay unique across two customers, payment namespaces and multiple tranches, stable on retry',async ()=>{
+  const {adapter,calls} = setup()
+  const ids = new Set<string>()
+  for (const customer of ['a','b']) for (const part of [1,2]) {
+    for (const order_type of ['standard','invoice','custom'] as const) {
+      const prefix = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'}[order_type]
+      const purchase: StandardTrackingEvent = {...event,order_type,event_id:prefix+'payment_'+customer+part,
+        event_name:order_type==='custom' ? 'custom_payment_received' : 'purchase',
+        metadata:order_type==='custom' ? {payment_card_id:'same_card'} : {}}
+      for (let i=0;i<2;i++) await adapter.deliver(purchase,{externalId:customer})
+      const id = calls.at(-1)!.body.events[0].params.transaction_id
+      expect(calls.at(-2)!.body.events[0].params.transaction_id).toBe(id)
+      ids.add(id)
+    }
+  }
+  expect(ids.size).toBe(12)
 })

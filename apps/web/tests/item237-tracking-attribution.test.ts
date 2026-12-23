@@ -1790,6 +1790,7 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
           CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
           CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
         },
+        '@/lib/checkout-draft': { restoreCheckoutDraft: async () => null, saveCheckoutDraft: async () => true },
         './CheckoutLayout': { checkoutUI: {} },
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
@@ -1799,11 +1800,11 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
       }
       const exports: Record<string, Function> = {}
       const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
-      new Function('require', 'exports', 'element', 'fragment', outputText)(
+      new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
         (key: string) => imports[key] ?? {},
         exports,
         element,
-        'fragment'
+        'fragment', Object.assign(new EventTarget(), { getElementById: () => null })
       )
       return Object.assign(
         () => {
@@ -1848,15 +1849,18 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
 
         const syncedCartIds: string[] = []
         const beginCheckoutCartIds: string[] = []
+        const router = { replace() {}, push() {} }
         renderCheckout = mountComponent('checkout/CheckoutPageClient', {
           '@/components/cart/CartProvider': { useCart: ctx },
-          'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
+          'next/navigation': { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
           '@/lib/account-api': {
+            fetchAccountSession: async () => ({ authenticated: false }),
             fetchAccountAddresses: opts.fetchAccountAddresses,
             createAccountAddress: async () => ({ address: { id: 'new', ...addr } }),
           },
           '@/lib/cart-api': {
             ...cartApi,
+            fetchCheckoutStatus: async () => { throw new Error('No saved checkout attempt') },
             fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
             saveCheckoutAddress: async () => ({
               cart: localBag,
@@ -2679,6 +2683,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
           CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
           CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
         },
+        '@/lib/checkout-draft': { restoreCheckoutDraft: async () => null, saveCheckoutDraft: async () => true },
         './CheckoutLayout': { checkoutUI: {} },
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
@@ -2688,11 +2693,11 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       }
       const exports: Record<string, Function> = {}
       const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
-      new Function('require', 'exports', 'element', 'fragment', outputText)(
+      new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
         (key: string) => imports[key] ?? {},
         exports,
         element,
-        'fragment'
+        'fragment', Object.assign(new EventTarget(), { getElementById: () => null })
       )
       return Object.assign(
         () => {
@@ -2739,11 +2744,13 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         '@/components/cart/CartProvider': { useCart: ctx },
         'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
         '@/lib/account-api': {
+          fetchAccountSession: async () => ({ authenticated: false }),
           fetchAccountAddresses: async () => { throw new storeApi.StoreApiError(401, 'UNAUTHORIZED', 'guest') },
           createAccountAddress: async () => ({ address: { id: 'new', ...addr } }),
         },
         '@/lib/cart-api': {
           ...cartApi,
+          fetchCheckoutStatus: async () => { throw new Error('No saved checkout attempt') },
           fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
           fetchCheckoutShippingOptions: async () => ({ shipping_options: [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }] }),
           bindCartToAccount: async () => ({ cart: cachedBag }),
@@ -3273,7 +3280,7 @@ describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero m
     assert.equal(sent[0].last_touch?.ga_client_id, '1234.5678')
   })
 
-  it('enforces zero ga_client_id leakage when GA is disabled, opt-out/consent revoked, on /pay* or /payit* routes, on customer auth, during logout isolation, or in vendor events', () => {
+  it('enforces zero ga_client_id leakage when GA is disabled, opt-out/consent revoked, on /pay* or /payit* routes, during logout isolation, or in vendor events', () => {
     const cookies = createMemoryCookieStore({
       secure: true,
       initial: { [GA_COOKIE_NAME]: 'GA1.1.123456789.1767225600' },
@@ -3342,13 +3349,13 @@ describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero m
       assert.equal(built?.payload.first_touch?.ga_client_id, undefined)
     }
 
-    // 3. Customer entity bind is excluded from browser _ga enrichment
+    // 3. Customer bind with live authority receives the current browser ID
     const custBuilt = buildSyncRequestPayload(snapshot, null, 'cus_123', {
       cookies,
       env: gaEnv,
       pathname: '/shop',
     })
-    assert.equal(custBuilt?.payload.last_touch?.ga_client_id, undefined)
+    assert.equal(custBuilt?.payload.last_touch?.ga_client_id, '123456789.1767225600')
 
     // 4. Logout isolation (_d4u_attr_iso=1 or markCustomerAttributionLoggedOut) blocks _ga enrichment
     markCustomerAttributionLoggedOut(cookies)
@@ -3424,6 +3431,6 @@ it('rejects ambiguous and sensitive ad parameters at capture and does not rebind
     assert.equal(snapshot.last_touch?.utm_source,undefined)
   }
   const cookies = createMemoryCookieStore({initial:{[AID_COOKIE_NAME]:'old_device',[BIND_COOKIE_NAME]:'other_device'}})
-  assert.deepEqual(captureAttribution({pathname:'/shop',cookies}).snapshot,{})
+  assert.deepEqual(captureAttribution({pathname:'/shop',search:'',cookies}).snapshot,{})
   assert.equal(cookies.jar.get(BIND_COOKIE_NAME),'other_device')
 })

@@ -3,7 +3,7 @@ import {
   scrubFreeTextPrivacy,
 } from './attribution.ts'
 import {
-  GA4_ONLY_EVENTS,
+  GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, isGaClientId, isGaSessionId,
   isContactWidgetMetadata,
   metaProductContentId,
   type DispatchedWebEvent,
@@ -86,6 +86,7 @@ export const GA4_ALLOWED_QUERY_PARAMS = new Set([
   'utm_medium',
   'utm_campaign',
   'utm_content',
+  'utm_adset',
   'utm_term',
   'page',
   'sort',
@@ -138,10 +139,7 @@ export const ALLOWED_GA4_PAGE_TYPES = new Set([
   'payment_card_custom',
   'payment_card_invoice',
   'contact',
-  'header_contact', 'mobile_header_contact', 'floating_contact_widget', 'custom365d_notice',
-  'footer_social', 'footer_contact', 'livestream_widget', 'sms_consent', 'editorial_help',
-  'faq', 'custom_process', 'about', 'trade_in', 'policy', 'contact_page', 'login_help', 'checkout_help',
-  'pdp_custom_quote', 'pdp_custom_sticky', 'pdp_custom_how_to_start',
+  'product', ...CONTACT_PLACEMENTS,
   'contact_channel',
   'custom_inquiry',
   'newsletter',
@@ -159,6 +157,28 @@ const SAFE_SHORT_PUBLIC_PAYMENT_REF_PATTERN = /^(?:card|ord|order)_[A-Za-z0-9_-]
 const OPAQUE_SECRET_TOKEN_PATTERN = /^[A-Za-z0-9_-]{28,}$/
 
 export type GtagFunction = (...args: unknown[]) => void
+
+export async function readGaIds(measurement: string) {
+  const gtag = typeof window === 'undefined' ? undefined : (window as Ga4BrowserWindow).gtag
+  if (!gtag || !isValidGa4MeasurementId(measurement)) return {}
+  function get(field: 'session_id' | 'client_id') {
+    return new Promise<string | undefined>(resolve => {
+      const timer = setTimeout(() => resolve(undefined), 1200)
+      try {
+        gtag!('get', measurement, field, (value: unknown) => {
+          clearTimeout(timer)
+          const raw = typeof value === 'number' ? String(value) : value
+          resolve((field === 'session_id' ? isGaSessionId(raw) : isGaClientId(raw)) ? raw as string : undefined)
+        })
+      } catch {
+        clearTimeout(timer)
+        resolve(undefined)
+      }
+    })
+  }
+  const [gaClientId, gaSessionId] = await Promise.all([get('client_id'), get('session_id')])
+  return { gaClientId, gaSessionId }
+}
 
 interface Ga4NavigationReferrerState {
   currentPageTemplate?: string
@@ -775,6 +795,13 @@ export function mapWebEventToGa4(
     ...(pageType ? { page_type: pageType } : {}),
   }
 
+  const productParams = () => {
+    const item_id = metaProductContentId(event.metadata.product_id)
+    const item_name = sanitizeGa4Text(event.properties.item_name, 100)
+    const { pricing_mode } = event.metadata
+    return { ...(item_id && { item_id }), ...(item_name && { item_name }),
+      ...(pricing_mode && { pricing_mode }) }
+  }
   switch (event.event_name) {
     case 'page_view': {
       return {
@@ -868,15 +895,24 @@ export function mapWebEventToGa4(
     case 'add_payment_info':
       return { name: 'add_payment_info', params: { ...baseParams, currency,
         ...(eventValue !== undefined && { value: eventValue }) } }
+    case 'get_price_click':
+    case 'watch_video_click':
+    case 'pdp_tab_switch':
+    case 'pdp_gallery_interact':
+      return { name: event.event_name, params: {
+        ...baseParams, ...productParams(),
+        ...(event.metadata.placement && { placement: event.metadata.placement }),
+        ...(event.properties.action && { action: event.properties.action }),
+      } }
     case 'open_contact_widget': {
       if (!isContactWidgetMetadata(event.metadata)) return null
       const { placement, action } = event.metadata
-      return { name: 'open_contact_widget', params: { ...baseParams, placement, action } }
+      return { name: 'open_contact_widget', params: { ...baseParams, ...productParams(), event_id: event.event_id, placement, action } }
     }
     case 'contact': {
-      const { channel, placement, product_id } = event.metadata
+      const { channel, placement } = event.metadata
       return { name: 'contact', params: {
-        ...baseParams, channel, placement, ...(product_id && { item_id: product_id }),
+        ...baseParams, ...productParams(), event_id: event.event_id, channel, placement,
       } }
     }
     case 'lead': {

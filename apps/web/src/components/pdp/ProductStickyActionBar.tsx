@@ -1,5 +1,7 @@
 'use client'
 
+import { trackQuoteOpen } from '@/lib/tracking'
+
 import {
   useCallback,
   useEffect,
@@ -289,6 +291,7 @@ export function ProductStickyActionBar({
         }
       : null
     notifyContactMenuOpened('pdp_sticky_custom_quote_cta')
+    trackQuoteOpen()
     setQuoteMenuOpen(true)
   }
 
@@ -346,7 +349,7 @@ export function ProductStickyActionBar({
         >
           <div className="mx-auto max-w-[1280px] px-3 sm:px-4 md:px-6 lg:px-8 pb-2.5 flex justify-end">
             <ContactChannelMenuPanel
-            trackingPlacement="pdp_custom_sticky"
+            trackingPlacement="pdp_custom_cta"
             productHandle={productHandle}
               id={quotePopoverId}
               panelRef={quotePopoverRef}

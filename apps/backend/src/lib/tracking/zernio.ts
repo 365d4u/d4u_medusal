@@ -2,7 +2,7 @@ import { visitorIp, visitorUserAgent } from '../../shared/contracts/tracking-cli
 import { metaPhone } from './phone'
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { isContactWidgetMetadata, parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import { trackingPageUrl, isContactWidgetMetadata, parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
 import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
@@ -81,18 +81,18 @@ function eventSourceUrl(event: TrackingPayload, identity: Identity, origin?: str
   const isolated = identity.verifiedCardPayer || (event_name==='add_payment_info' && metadata.page_type?.startsWith('payment_card'))
   const storefront = origin ?? 'https://www.365d4u.com'
   const paymentPath = '/tracking/meta-payment'
-  if (event.source==='app' || event_name==='order_refunded') {
-    return publicSourceUrl(isolated ? paymentPath : landing,origin) ??
-      (invoice || identity.verifiedCardPayer ? storefront+paymentPath : undefined)
-  }
-
   // Even a public landing page can belong to the recipient instead of the payer.
-  const payment = event_name==='purchase' || event_name==='custom_payment_received' || event_name==='add_payment_info'
-  if (isolated || invoice || (payment && (order_type==='invoice' || metadata.payment_card_id || metadata.payment_card_no)))
+  if (isolated || invoice || order_type==='invoice' || metadata.payment_card_id || metadata.payment_card_no)
     return storefront+paymentPath
+  if (event.source==='app') return publicSourceUrl(landing,origin)
+  const current = trackingPageUrl(event.page_url,storefront)
+  if (current) return current
+  for (const candidate of [attribution.last_touch?.landing_page,attribution.first_touch?.landing_page]) {
+    const page = trackingPageUrl(publicSourceUrl(candidate,storefront),storefront)
+    if (page) return page
+  }
+  if (event_name==='order_refunded') return
 
-  const page = publicSourceUrl(landing,storefront)
-  if (page?.startsWith(storefront+'/')) return page
   switch (event_name) {
     case 'custom_payment_received': return storefront+paymentPath
     case 'purchase':
@@ -118,7 +118,7 @@ function hashed(fields: Record<string,string>) {
 // v2 platformData is flat. Meta receives it as custom_data.
 function conversionData(metadata: StandardTrackingEvent['metadata']) {
   const data: Record<string,string> = {}
-  for (const key of ['channel','placement','product_id','product_handle','lead_type']) {
+  for (const key of ['channel','placement','product_id','product_handle','pricing_mode','lead_type']) {
     if (!metadata[key]) continue
     try { data[key] = trackingMetadataValue(key,metadata[key]) }
     catch { /* Exclude malformed historical values. */ }
@@ -149,7 +149,7 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   const previous = last as TrackingClient | undefined
   const fbc = freshMetaFbc({first_touch:first,last_touch:last},nowMs,Date.parse(event.event_time))
   const data: Record<string,string> = event.event_name==='open_contact_widget' && isContactWidgetMetadata(event.metadata)
-    ? {placement:event.metadata.placement,action:event.metadata.action} : conversionData(event.metadata)
+    ? {...conversionData(event.metadata),action:event.metadata.action} : conversionData(event.metadata)
   const catalog = ['view_item','add_to_cart','begin_checkout','add_to_wishlist'].includes(event.event_name) ||
     (event.event_name==='purchase' && event.order_type==='standard')
   const items = event.items.flatMap(i=>{
@@ -173,7 +173,10 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   })
   return {
     eventName:names[event.event_name],eventId:event.event_id,eventTime,
-    ...((event.event_name==='contact' || event.event_name==='lead' || event.event_name==='open_contact_widget') && Object.keys(data).length && {platformData:data}),
+    ...((event.event_name==='contact' || event.event_name==='lead' || event.event_name==='open_contact_widget') && Object.keys(data).length && {platformData:{
+      ...data,...(event.metadata.page_type==='product' && data.product_id &&
+        {content_ids:[data.product_id],content_type:'product'}),
+    }}),
     ...(catalog && ids.length && {platformData:{content_ids:ids,content_type:'product'}}),
     actionSource:event.source === 'app' ? 'app' : 'web',
     ...(event.value_cents != null && {value:event.value_cents/100}),

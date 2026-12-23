@@ -1959,7 +1959,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     }
   })
 
-  it('Item 455 counts visible opens and floating More only, never refocus, dismissal or shared PDP links', async t => {
+  it('Item 455 separates PDP opens from visible floating opens and More, never refocus or dismissal', async t => {
     const page = await openPage(t, { width: 1440, height: 900 })
     const events: {event_name:string; event_id:string; metadata:Record<string,string>}[] = []
     await page.route('**/api/tracking/events', async route => {
@@ -2006,10 +2006,15 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await more
     await page.waitForURL('**/contact')
     await panel.waitFor({ state:'detached' })
-    assert.deepEqual(events.map(e => e.metadata.action),
+    const [quote, ...floating] = events
+    assert.equal(quote.event_name, 'open_contact_widget')
+    assert.equal(quote.metadata.placement, 'pdp_custom_cta')
+    assert.equal(quote.metadata.action, 'widget_open')
+    assert.equal(quote.metadata.product_id, 'prod_item255_custom')
+    assert.deepEqual(floating.map(e => e.metadata.action),
       ['widget_open','widget_open','widget_open','widget_open','widget_open','more_options'])
-    assert.equal(new Set(events.map(e => e.event_id)).size, 6)
-    for (const e of events) {
+    assert.equal(new Set(events.map(e => e.event_id)).size, 7)
+    for (const e of floating) {
       assert.equal(e.event_name, 'open_contact_widget')
       assert.equal(e.metadata.placement, 'floating_contact_widget')
     }
@@ -2048,16 +2053,16 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await contact('main a[href^="sms:"]', 'sms', 'custom365d_notice')
     await contact('main a[href*="wa.me"]', 'whatsapp', 'custom365d_notice')
     await contact('main a[href^="tel:"]', 'phone', 'custom365d_notice')
-    await contact('footer a[href*="instagram.com"]', 'instagram', 'footer_social')
-    await contact('footer a[href^="mailto:"]', 'email', 'footer_contact')
-    await contact('aside a[href*="tiktok.com"]', 'tiktok', 'livestream_widget')
+    await contact('footer a[href*="instagram.com"]', 'social', 'header_footer')
+    await contact('footer a[href^="mailto:"]', 'email', 'header_footer')
+    await contact('aside a[href*="tiktok.com"]', 'social', 'livestream_widget')
     await page.locator('header button[aria-label="Menu"]').click()
-    await contact('a[aria-label="Mail"]', 'email', 'mobile_header_contact')
+    await contact('a[aria-label="Mail"]', 'email', 'header_footer')
     await page.goto('/contact', { waitUntil: 'networkidle' })
     await contact('main a[href^="sms:"]', 'sms', 'contact_page')
     await page.getByTestId('mobile-tab-message').click()
     await page.getByTestId('mobile-message-channel-whatsapp').waitFor({ state: 'visible' })
-    await contact('[data-testid="mobile-message-channel-whatsapp"]', 'whatsapp', 'floating_contact_widget')
+    await contact('[data-testid="mobile-message-channel-whatsapp"]', 'whatsapp', 'mobile_chat_drawer')
     const beforeSignup = conversions.length
     await page.locator('footer input[type="email"]').first().fill('test@example.test')
     await page.locator('footer input[type="email"]').first().press('Enter')
@@ -2390,9 +2395,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(conversions.length, 1)
     assert.equal(conversions[0].event_name, 'contact')
     assert.equal(conversions[0].metadata?.channel, 'sms')
-    assert.equal(conversions[0].metadata?.placement, 'pdp_custom_quote')
+    assert.equal(conversions[0].metadata?.placement, 'pdp_custom_cta')
     assert.equal(conversions[0].metadata?.product_id, 'prod_item255_custom')
-    assert.equal(conversions[0].metadata?.page_type, 'pdp_custom')
+    assert.equal(conversions[0].metadata?.page_type, 'product')
 
     // Scroll down to activate desktop sticky bar -> clicking sticky Request a Custom Quote opens upward sticky panel (NOT floating widget)
     await desktopPage.evaluate(() => {

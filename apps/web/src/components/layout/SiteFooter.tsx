@@ -209,7 +209,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
                   </a>
                 ) : (
                   <TrackedContactLink
-                    placement="footer_social"
+                    placement="header_footer"
                     channel={channel.network}
                     key={channel.network}
                     href={channel.url}
@@ -284,7 +284,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
                 </a>
               ) : (
                 <TrackedContactLink
-                  placement="footer_contact"
+                  placement="header_footer"
                   channel="email"
                   href={footerEmail.href}
                   className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"

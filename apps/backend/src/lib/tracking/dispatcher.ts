@@ -28,6 +28,12 @@ function cardPurchase(row: TrackingOutboxEvent) {
   return row.event_name==='custom_payment_received' && !!row.payload_json.metadata.payment_card_id
 }
 
+function memberDepositRefund(row: TrackingOutboxEvent) {
+  const metadata = row.payload_json.metadata
+  return row.event_name==='order_refunded' && metadata.order_source==='custom_deposit' &&
+    metadata.payment_card_id?.startsWith('cc_ss_')
+}
+
 // Only called after the corresponding receipt and winning capture are verified.
 // Keep these private hints out of all public contact projections and outbox rows.
 async function payerClient(db: TrackingDatabase, session: string, type: 'payment_card'|'invoice', target: string) {
@@ -41,14 +47,16 @@ async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promis
   const event = row.payload_json
   if (row.entity_type!=='custom_order' || event.source!=='server' || event.event_name!==row.event_name || event.event_id!==row.event_id ||
       event.metadata.custom_order_id!==row.entity_id) throw new Quarantine('CARD_EVENT_MISMATCH')
+  const refund = memberDepositRefund(row)
+  const receipt = refund ? event.metadata.original_event_id : row.event_id
   const {rows:[tranche]} = await db.query(`SELECT t.id, i.intent_no, t.metadata_json->>'payment_intent_id' AS intent,
-      i.gateway_session_json->'checkout'->>'mode' AS mode, c.receipt_json->>'payment_intent_id' AS winner
+      c.customer_email AS owner_email, i.gateway_session_json->'checkout'->>'mode' AS mode, c.receipt_json->>'payment_intent_id' AS winner
     FROM d4u_custom_payment_tranche t
     JOIN d4u_custom_payment_card c ON c.id=t.payment_card_id AND c.deleted_at IS NULL
     LEFT JOIN d4u_custom_payment_intent i ON i.id=t.metadata_json->>'payment_intent_id'
     WHERE 'cst_pay_'||t.id=$1 AND t.custom_order_id=$2 AND t.payment_card_id=$3
-      AND t.amount_cents=$4 AND upper(t.currency_code)=$5 AND t.deleted_at IS NULL`,
-    [row.event_id,row.entity_id,event.metadata.payment_card_id,event.value_cents,event.currency])
+      AND ($4::bigint IS NULL OR t.amount_cents=$4) AND upper(t.currency_code)=$5 AND t.deleted_at IS NULL`,
+    [receipt,row.entity_id,event.metadata.payment_card_id,refund ? null : event.value_cents,event.currency])
   if (!tranche || tranche.intent!==tranche.winner) throw new Quarantine('CARD_TRANCHE_MISMATCH')
   // Manual and pre-v1 payments may lack a frozen payer. The relay still omits device attribution.
   if (!tranche.intent) return
@@ -58,6 +66,8 @@ async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promis
     throw new Quarantine('CARD_PAYER_MISMATCH')
   const identity: Identity = {email:contact.email,phone:contact.billing_address.phone,verifiedCardPayer:true,
     payerClient:await payerClient(db,tranche.intent_no,'payment_card',event.metadata.payment_card_id)}
+  if (event.metadata.order_source==='custom_deposit' && event.metadata.payment_card_id.startsWith('cc_ss_') &&
+      contact.email.trim().toLowerCase()!==tranche.owner_email?.trim().toLowerCase()) identity.differentPayer = true
   applyBillingAddress(identity,contact.billing_address)
   return identity
 }
@@ -119,8 +129,8 @@ export class TrackingDispatcher {
     // Preserve receipt binding checks on payment links. A GA-only retry on a
     // standard order needs no customer or billing information.
     const needsIdentity = row.event_name!=='payment_card_viewed' &&
-      (pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row))
-    const identity = needsIdentity ? await this.identify(row).catch(error=>{
+      (pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row) || memberDepositRefund(row))
+    const identity: Identity = needsIdentity ? await this.identify(row).catch(error=>{
       if (!invoicePurchase(row) && !cardPurchase(row)) return {externalId:row.customer_id ?? undefined}
       const retry = !(error instanceof Quarantine) || error.message==='MISSING_SESSION_CONTACT'
       const subject = cardPurchase(row) ? 'Card payer' : 'Invoice payer'
@@ -131,7 +141,8 @@ export class TrackingDispatcher {
     const attempts = await Promise.all(pending.map(async (adapter): Promise<Attempt>=>{
       const start = Date.now()
       let delivery: Delivery
-      const recipient = adapter.name==='ga4_mp' ? {externalId:row.customer_id ?? undefined} : identity
+      const recipient: Identity = adapter.name==='ga4_mp' ? {externalId:row.customer_id ?? undefined,
+        ...(identity.differentPayer && {differentPayer:true})} : identity
       try { delivery = blocked ?? await adapter.deliver(row.payload_json,recipient) }
       catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
       return {...delivery,adapter,duration:Date.now()-start}
@@ -193,6 +204,12 @@ export function dispatcher(scope: MedusaContainer) {
   return new TrackingDispatcher(db,adapters,async row=>{
     // Resolve contact details just in time. They never enter the outbox.
     if (invoicePurchase(row)) return invoicePayer(scope,db,row)
+    if (memberDepositRefund(row)) {
+      // Partial refunds share the original tranche. Never expose the owner
+      // session if payer verification is unavailable or disagrees.
+      const payer = await cardPayer(db,row).catch(()=>undefined)
+      return !payer || payer.differentPayer ? {differentPayer:true} : {}
+    }
     if (cardPurchase(row)) {
       const payer = await cardPayer(db,row)
       if (payer) return payer

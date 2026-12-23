@@ -13,11 +13,15 @@ export function TrackedContactLink({
 }: Props) {
   return (
     <a
+      data-contact-placement={placement}
       href={href}
       {...rest}
       onClick={(event) => {
         const resolved = channel ?? contactChannelForHref(href) ?? (placement === 'livestream_widget' ? 'live_chat' : undefined)
-        if (resolved) trackContact({ channel: resolved, placement, pageType, productId, productHandle })
+        if (resolved) {
+          const social = ['instagram', 'facebook', 'youtube', 'tiktok'].includes(resolved)
+          trackContact({ channel: social ? 'social' : resolved, placement, pageType, productId, productHandle })
+        }
         onClick?.(event)
       }}
     />

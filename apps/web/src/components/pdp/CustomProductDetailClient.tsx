@@ -91,7 +91,7 @@ import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   navigateRespectingPrivacyBoundary,
   trackAddToWishlist,
-  trackViewItem,
+  trackViewItem, registerProductContext, trackProductInteraction, trackQuoteOpen,
 } from '@/lib/tracking'
 
 export interface CustomProductDetailClientProps {
@@ -389,6 +389,7 @@ export function CustomProductDetailClient({
   const stepSlide = useCallback(
     (delta: number) => {
       if (slides.length <= 1) return
+      trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' })
       setActiveSlideIndex((prev) => stepSlideIndex(prev, delta, slides.length))
     },
     [slides.length]
@@ -507,6 +508,10 @@ export function CustomProductDetailClient({
     priceState.kind === 'custom_quote' ? priceState.estimatedPriceNote : null
 
   // Item 233/237 view_item telemetry (never substitute deposit as retail price)
+  useEffect(() => registerProductContext({
+    item_id: product.id, item_name: product.title, pricing_mode: 'custom_quote', page_type: 'product',
+  }), [product.id, product.title])
+
   const trackedViewProductIdRef = useRef<string | null>(null)
   useEffect(() => {
     if (trackedViewProductIdRef.current === product.id) return
@@ -1249,6 +1254,7 @@ export function CustomProductDetailClient({
       }
       syncCustomQuotePlacement()
       notifyContactMenuOpened('pdp_custom_quote_cta')
+      trackQuoteOpen()
       setCustomQuoteMenuOpen(true)
     })
   }, [syncCustomQuotePlacement])
@@ -1521,10 +1527,12 @@ export function CustomProductDetailClient({
       if (firstImageIndex >= 0) {
         setActiveSlideIndex(firstImageIndex)
       } else {
+        trackProductInteraction({ event: 'watch_video_click' })
         setLightboxOpen(true)
       }
       return
     }
+    trackProductInteraction({ event: 'watch_video_click' })
     setActiveSlideIndex(firstVideoIndex)
   }
 
@@ -1552,7 +1560,7 @@ export function CustomProductDetailClient({
             <PeekFrame
               slide={slides[leftPeekIndex]}
               side="left"
-              onClick={() => setActiveSlideIndex(leftPeekIndex)}
+              onClick={() => { trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' }); setActiveSlideIndex(leftPeekIndex) }}
               ariaLabel="View previous photo"
             />
           ) : null}
@@ -1586,7 +1594,7 @@ export function CustomProductDetailClient({
             ) : (
               <button
                 type="button"
-                onClick={() => setLightboxOpen(true)}
+                onClick={() => { trackProductInteraction({ event: 'pdp_gallery_interact', action: 'zoom' }); setLightboxOpen(true) }}
                 aria-label={`Zoom ${product.title} photo`}
                 data-testid="custom-pdp-theater-zoom-trigger"
                 className="block h-full w-full border-0 bg-transparent p-0 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/80"
@@ -1606,7 +1614,7 @@ export function CustomProductDetailClient({
             <PeekFrame
               slide={slides[rightPeekIndex]}
               side="right"
-              onClick={() => setActiveSlideIndex(rightPeekIndex)}
+              onClick={() => { trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' }); setActiveSlideIndex(rightPeekIndex) }}
               ariaLabel="View next photo"
             />
           ) : null}
@@ -1682,7 +1690,7 @@ export function CustomProductDetailClient({
                       <button
                         key={slides[idx]?.id ?? idx}
                         type="button"
-                        onClick={() => setActiveSlideIndex(idx)}
+                        onClick={() => { trackProductInteraction({ event: 'pdp_gallery_interact', action: 'swipe' }); setActiveSlideIndex(idx) }}
                         aria-label={`View slide ${idx + 1} of ${slides.length}`}
                         aria-pressed={isActive}
                         className={`${
@@ -1951,6 +1959,7 @@ export function CustomProductDetailClient({
                       : null
                     syncCustomQuotePlacement()
                     notifyContactMenuOpened('pdp_custom_quote_cta')
+                    trackQuoteOpen()
                     setCustomQuoteMenuOpen(true)
                   }}
                   className={
@@ -2020,7 +2029,7 @@ export function CustomProductDetailClient({
                     }`}
                   >
                     <ContactChannelMenuPanel
-                    trackingPlacement="pdp_custom_quote"
+                    trackingPlacement="pdp_custom_cta"
                     productHandle={product.handle}
                       id={customQuotePanelId}
                       panelRef={customQuotePanelRef}

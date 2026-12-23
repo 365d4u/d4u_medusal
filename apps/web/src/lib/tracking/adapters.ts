@@ -20,7 +20,7 @@ import {
   isValidGa4MeasurementId,
 } from './ga4.ts'
 import {
-  ALLOWED_STORE_METADATA_KEYS,
+  ALLOWED_STORE_METADATA_KEYS, trackingPageUrl,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
@@ -189,6 +189,11 @@ function enforceEventPayloadByteBudget(
       : {}),
   }
 
+  // A page hint must never displace checkout items.
+  if (working.page_url) {
+    delete working.page_url
+    if (fits(working)) return working
+  }
   // Step 1: Strip optional `sku` strings from items (preserves all item IDs, quantities & prices).
   if (working.items) {
     for (const item of working.items) {
@@ -204,7 +209,7 @@ function enforceEventPayloadByteBudget(
     for (const touchKey of ['last_touch', 'first_touch'] as const) {
       const touch = working.attribution[touchKey]
       if (!touch) continue
-      for (const field of ['referrer', 'landing_page', 'utm_term', 'utm_content'] as const) {
+      for (const field of ['referrer', 'landing_page', 'utm_term', 'utm_content', 'utm_adset'] as const) {
         if (touch[field] !== undefined) {
           delete touch[field]
           if (fits(working)) return working
@@ -340,7 +345,11 @@ export function buildStoreTrackingEventPayload(
     }
   }
 
+  const location = typeof window !== 'undefined' ? window.location : undefined
+  const page_url = !isolatedPaymentCard && location?.origin &&
+    trackingPageUrl(location.origin + location.pathname + (location.search || ''), location.origin)
   const payload: StoreTrackingEventRequest = {
+    ...(page_url && { page_url }),
     event_id: event.event_id,
     event_name: event.event_name,
     source: 'web',

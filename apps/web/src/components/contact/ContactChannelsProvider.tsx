@@ -10,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { contactCopyListener } from '@/lib/tracking/contact-copy'
 import { usePathname } from 'next/navigation'
 import {
   CONTACT_CHANNELS_API_PATH,
@@ -429,6 +430,12 @@ export function ContactChannelsProvider({
       },
     }
   }, [pathname, view])
+
+  useEffect(() => {
+    const listener = contactCopyListener(contextValue)
+    document.addEventListener('copy', listener, { passive: true })
+    return () => document.removeEventListener('copy', listener)
+  }, [contextValue])
 
   return (
     <ContactChannelsContext.Provider value={contextValue}>

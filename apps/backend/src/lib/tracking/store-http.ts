@@ -1,3 +1,5 @@
+import { storefrontOrigin } from './adapter'
+import { trackingPageUrl } from '../../shared/contracts'
 import { trackingClient } from './client'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { isPaymentLinkSubmission, parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
@@ -52,7 +54,14 @@ export const storeAttribution = store(async (req,res,actor)=>{
     ? await sessionSource(service.db,input.anonymous_id,actor) : undefined
   const saved = snapshot(session)
   const first_touch = saved.first_touch ?? input.first_touch
-  const last = storeLastTouch(input.last_touch,saved) ?? first_touch
+  let last = storeLastTouch(input.last_touch,saved) ?? first_touch
+  // Login pages do not read GA cookies. Preserve the same public touch only
+  // after sessionSource atomically claims the session for this customer.
+  const prior = saved.last_touch
+  if (target.entity_type==='customer' && prior?.ga_client_id && prior.captured_at &&
+      last?.captured_at===prior.captured_at && !last.ga_client_id && !last.ga_session_id) {
+    last = {...last,ga_client_id:prior.ga_client_id,...(prior.ga_session_id && {ga_session_id:prior.ga_session_id})}
+  }
   const client = trackingClient(req)
   const record = await service.merge(target,{
     ...input,first_touch,
@@ -79,6 +88,10 @@ async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,s
 
 export const storeEvent = store(async (req,res,actor)=>{
   const event = parseStoreTrackingEvent(req.body)
+  const origin = storefrontOrigin(process.env.ANALYTICS_STOREFRONT_ORIGIN)?.origin ?? 'https://www.365d4u.com'
+  const page = trackingPageUrl(event.page_url,origin)
+  if (page) event.page_url = page
+  else delete event.page_url
   const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'contact,open_contact_widget,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
     .split(',').map(name=>name.trim())
   let queued = false

@@ -567,9 +567,9 @@ export function MobileMessageGuestSheet({
                               const opened = openCrispChat()
                               if (opened) {
                                 trackContact({
-                                  placement: 'floating_contact_widget',
+                                  placement: 'mobile_chat_drawer',
                                   channel: 'live_chat',
-                                  pageType: 'floating_contact_widget',
+                                  pageType: 'mobile_chat_drawer',
                                 })
                                 closeSheetCleanly(false)
                               }
@@ -637,9 +637,9 @@ export function MobileMessageGuestSheet({
                       <TrackedContactLink
                         key={resolvedChannel.id}
                         href={resolvedChannel.href}
-                        placement="floating_contact_widget"
+                        placement="mobile_chat_drawer"
                         channel={resolvedChannel.id}
-                        pageType="floating_contact_widget"
+                        pageType="mobile_chat_drawer"
                         target={resolvedChannel.external ? '_blank' : undefined}
                         rel={
                           resolvedChannel.external
@@ -994,7 +994,7 @@ export function MobileMessageGuestSheet({
                 data-testid="mobile-message-more-options"
                 onClick={() => {
                   if (quickEntries.length > 0) {
-                    trackOpenContactWidget('more_options')
+                    trackOpenContactWidget('more_options', 'mobile_chat_drawer')
                   }
                   closeSheetCleanly(false)
                 }}

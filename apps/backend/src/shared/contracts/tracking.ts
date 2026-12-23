@@ -5,19 +5,28 @@ export const STORE_TRACKING_EVENTS = [
   'page_view','view_item','search','add_to_wishlist','contact','open_contact_widget','lead','add_to_cart','begin_checkout','add_payment_info','payment_card_viewed',
 ] as const
 export type ContactWidgetAction = 'widget_open' | 'more_options'
+export const CONTACT_PLACEMENTS = [
+  'floating_contact_widget','mobile_chat_drawer','pdp_custom_cta','contact_page','livestream_widget','header_footer',
+  'custom365d_notice','policy','login_help','checkout_help','account_chat_history','sms_consent','editorial_help',
+  'faq','custom_process','about','trade_in','header_contact','mobile_header_contact','footer_social','footer_contact',
+  'pdp_custom_quote','pdp_custom_how_to_start','pdp_custom_sticky',
+] as const
+export type ContactPlacement = typeof CONTACT_PLACEMENTS[number]
 export function isContactWidgetMetadata(value?: Record<string,unknown>): value is Record<string,unknown> & {
-  placement:'floating_contact_widget'; action:ContactWidgetAction
+  placement:ContactPlacement; action:ContactWidgetAction
 } {
-  return value?.placement==='floating_contact_widget' && Object.keys(value).length===2 &&
+  return !!value && CONTACT_PLACEMENTS.some(p=>p===value.placement) &&
+    Object.keys(value).every(key=>['placement','action','product_id','product_handle','page_type','pricing_mode'].includes(key)) &&
+    (value.page_type===undefined || value.page_type==='product') &&
     (value.action==='widget_open' || value.action==='more_options')
 }
 export const CONTACT_CHANNELS = [
-  'whatsapp','imessage','sms','phone','email','instagram','facebook','tiktok','youtube','live_chat',
+  'whatsapp','imessage','sms','phone','email','instagram','facebook','tiktok','youtube','live_chat','social','copy_contact',
 ] as const
 export type ContactChannel = typeof CONTACT_CHANNELS[number]
 export const STORE_COMMERCE_EVENTS: readonly string[] = ['view_item','add_to_cart','begin_checkout','add_payment_info']
 export const STORE_METADATA_KEYS = [
-  'channel','placement','action','lead_type','page_type','product_id','product_handle','variant_id',
+  'channel','placement','action','pricing_mode','lead_type','page_type','product_id','product_handle','variant_id',
   'payment_card_id','payment_card_no','search_term',
 ] as const
 export const SERVER_TRACKING_EVENTS = [
@@ -43,7 +52,7 @@ export type TrackingOrderType = typeof TRACKING_ORDER_TYPES[number]
 export type TrackingPaymentStage = typeof TRACKING_PAYMENT_STAGES[number]
 
 export const TOUCH_LIMITS = {
-  utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256,
+  utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256, utm_adset:256,
   fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, ad_id:128, adset_id:128, campaign_id:128,
   fbp:256, fbc:532, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
   ga_client_id:41, ga_session_id:16,
@@ -58,6 +67,7 @@ export interface AttributionSnapshot {
 }
 export interface TrackingItem { item_id: string; sku?: string; quantity: number; price_cents?: number }
 export interface StandardTrackingEvent {
+  page_url?: string
   event_id: string
   event_name: StandardTrackingEventName
   event_time: string
@@ -75,6 +85,7 @@ export type StoreAttributionSnapshot = Omit<AttributionSnapshot,'crm_contact_id'
 export interface StoreTrackingAttributionRequest extends StoreAttributionSnapshot { cart_id?: string; customer_id?: string }
 export interface StoreTrackingAttributionResponse { entity_type: TrackingEntityType; entity_id: string; source_locked: boolean }
 export interface StoreTrackingEventRequest {
+  page_url?: string
   event_name: typeof STORE_TRACKING_EVENTS[number]
   event_id: string
   source: 'web' | 'app'
@@ -327,6 +338,26 @@ function publicPage(value: unknown, limit: number) {
     return clean
   } catch { return invalid('page') }
 }
+// A page hint is optional. Discard unsafe hints without losing the event.
+export function trackingPageUrl(value: unknown, expectedOrigin?: string): string | undefined {
+  if (typeof value!=='string' || value.length>8192 || controls.test(value) || value.includes('\\')) return
+  try {
+    const url = new URL(value)
+    if (url.protocol!=='https:' || (expectedOrigin && url.origin!==expectedOrigin)) return
+    const path = decodeURIComponent(url.pathname)
+    if (/\/(?:pay|account|checkout|auth|reset-password|forgot-password|password|callback|share-collection|invoices?|api\/|preview-orders)/i.test(path) ||
+        path.includes('@') || /(?:^|\/)[\w-]{43}(?:\/|$)/.test(path)) return
+    const clean = new URL(publicPage(value,1024))
+    for (const key of ['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_adset','category','sort','page','variant']) {
+      const v = url.searchParams.get(key)
+      if (v && url.searchParams.getAll(key).length===1 && /^[a-z0-9_.~-]{1,100}$/i.test(v) &&
+          !/^[\w-]{28,}$|\d{7}|token|secret|password|bearer/i.test(v) && !secretPattern.test(v))
+        clean.searchParams.set(key,v)
+    }
+    return clean.href.length<=2048 ? clean.href : clean.origin+clean.pathname
+  } catch { return }
+}
+
 export function parseAttributionTouch(value: unknown): AttributionTouch {
   const input = trackingObject(value,Object.keys(TOUCH_LIMITS))
   const result: AttributionTouch = {}
@@ -391,6 +422,7 @@ function storeEventTime(value: unknown) {
 }
 // Reuse this at each trust boundary, including delivery of older JSONB snapshots.
 export function trackingMetadataValue(key: string, value: unknown): string {
+  if (key==='pricing_mode') return trackingOption(value,['standard','custom_quote'])
   if (key==='channel') return trackingOption(value,CONTACT_CHANNELS)
   if (key==='search_term') return trackingText(value,128)
   if (key==='payment_card_id' || key==='payment_card_no') return cardReference(value)
@@ -433,7 +465,7 @@ function storeEventAttribution(value: unknown, paymentLink: boolean): StoreAttri
 }
 
 export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
-  const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
+  const input = trackingObject(value,['page_url','event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
   const event_id = trackingId(input.event_id)
   if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
@@ -457,7 +489,9 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
     }
   }
   const cleanMetadata = Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingMetadataValue(key,val)]))
-  return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
+  const page_url = input.source==='web' && event_name!=='payment_card_viewed' &&
+    !cleanMetadata.page_type?.startsWith('payment_card') && trackingPageUrl(input.page_url)
+  return {event_id,event_name,...(page_url && {page_url}),source:trackingOption(input.source,['web','app'] as const),
     event_time:storeEventTime(input.event_time),
     order_type:null,payment_stage:null,currency,value_cents,
     attribution:storeEventAttribution(input.attribution ?? {},isPaymentLinkSubmission(event_name,cleanMetadata.page_type)),

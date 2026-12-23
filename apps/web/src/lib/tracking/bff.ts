@@ -331,6 +331,7 @@ export async function handleTrackingEventsPost(
       event_name: parsed.event_name as StoreTrackingEventName,
       source: parsed.source as 'web' | 'app',
       event_time: parsed.event_time,
+      ...(!forceAnonymous && parsed.page_url && { page_url: parsed.page_url }),
       ...(parsed.currency && { currency: parsed.currency }),
       ...(parsed.value_cents != null && { value_cents: parsed.value_cents }),
       ...(parsed.items.length > 0 ? { items: parsed.items } : {}),

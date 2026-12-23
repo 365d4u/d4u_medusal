@@ -63,6 +63,7 @@ export const STANDARD_AD_QUERY_PARAM_KEYS: ReadonlySet<string> = new Set([
   'utm_medium',
   'utm_campaign',
   'utm_content',
+  'utm_adset',
   'utm_term',
   'utm_id',
   '_gl',
@@ -129,6 +130,7 @@ export const ATTRIBUTION_QUERY_PARAMS = [
   'utm_medium',
   'utm_campaign',
   'utm_content',
+  'utm_adset',
   'utm_term',
   'fbclid',
   'gclid',
@@ -984,6 +986,7 @@ function trimTouchProgressively(
 
   const dropOrder: (keyof AttributionTouch)[] = [
     'utm_content',
+    'utm_adset',
     'utm_term',
     'referrer',
     'landing_page',
@@ -2181,6 +2184,7 @@ export async function bindCustomerAttributionOnAuth(
 }
 
 export function resetAttributionSyncCacheForTests(): void {
+  gaCache = undefined
   syncedFingerprints.clear()
   inFlightSyncs.clear()
   syncSeqByTarget.clear()
@@ -2215,7 +2219,18 @@ export function parseGaClientIdFromCookie(raw: unknown): string | undefined {
   return isGaClientId(candidate) ? candidate : undefined
 }
 
-function resolveGaMeasurementIdForSync(
+export function parseGaSessionIdFromCookie(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return
+  const gs1 = /^GS1\.\d+\.(\d+)(?:\.|$)/.exec(raw)
+  const gs2 = /^GS2\.\d+\.([^.]+)/.exec(raw)
+  const session = gs1?.[1] ?? gs2?.[1].split('$').find(field => /^s\d+$/.test(field))?.slice(1)
+  return isGaSessionId(session) ? session : undefined
+}
+
+type GaIds = { gaClientId?: string; gaSessionId?: string }
+let gaCache: (GaIds & { key: string; expires: number }) | undefined
+
+export function resolveGaMeasurementIdForSync(
   env?: Record<string, string | undefined>
 ): string | undefined {
   const rawId = env
@@ -2270,9 +2285,6 @@ function isEligibleStandardStorefrontGaRoute(
   pathname: string | null,
   entityType: 'cart' | 'customer' | 'session'
 ): boolean {
-  if (entityType !== 'session' && entityType !== 'cart') {
-    return false
-  }
   if (!pathname) return false
   const cleanPath = pathname.split(/[?#]/, 1)[0] || '/'
   if (entityType === 'cart' && /^\/checkout\/?$/i.test(cleanPath)) {
@@ -2285,7 +2297,7 @@ function readEligibleGaClientIdForSync(
   entityType: 'cart' | 'customer' | 'session',
   snapshotId: string | undefined,
   options?: BuildSyncRequestPayloadOptions
-): { eligible: boolean; gaClientId?: string } {
+): GaIds & { eligible: boolean } {
   if (!isGaConsentAndEnabledForSync(options)) {
     return { eligible: false }
   }
@@ -2312,9 +2324,54 @@ function readEligibleGaClientIdForSync(
   if (hasRevokedAttributionBinding(parsedCookies, snapshotId)) {
     return { eligible: false }
   }
+  const measurement = resolveGaMeasurementIdForSync(options?.env)
+  const bound = !!snapshotId && parsedCookies[BIND_COOKIE_NAME] === snapshotId
+  if (entityType === 'customer' && !bound) return { eligible: false }
+  const cached = bound && gaCache?.key === measurement + ':' + snapshotId && gaCache.expires > Date.now()
+    ? gaCache : undefined
+  const client = parseGaClientIdFromCookie(parsedCookies[GA_COOKIE_NAME])
+  const session = measurement && parseGaSessionIdFromCookie(parsedCookies['_ga_' + measurement.slice(2)])
   return {
     eligible: true,
-    gaClientId: parseGaClientIdFromCookie(parsedCookies[GA_COOKIE_NAME]),
+    gaClientId: client ?? cached?.gaClientId,
+    gaSessionId: session ?? (!client || client === cached?.gaClientId ? cached?.gaSessionId : undefined),
+  }
+}
+
+// Retry only the initial session snapshot. Recheck binding, consent, URL and
+// campaign after each await, including when another tab logged the visitor out.
+export async function completeFirstGaSync(options: SyncAttributionOptions, initial: Promise<unknown>,
+  getIds: (measurement: string) => Promise<GaIds>) {
+  const measurement = resolveGaMeasurementIdForSync(options.env)
+  const id = options.snapshot?.anonymous_id
+  if (!id || !measurement) return
+  const read = () => {
+    const livePath = resolveCurrentPathnameForSync()
+    if (!livePath || isPrivateTrackingPage(livePath) ||
+        getBindableAnonymousIdForAuth(options.cookies) !== id) return
+    const snapshot = getAttributionSnapshot(options.cookies)
+    if (snapshot.last_touch?.captured_at !== options.snapshot?.last_touch?.captured_at) return
+    const ids = readEligibleGaClientIdForSync('session', id, options)
+    return ids.eligible ? ids : undefined
+  }
+  const before = read()
+  if (!before || (before.gaClientId && before.gaSessionId)) return
+  await Promise.resolve() // Let page_view bootstrap gtag in this turn.
+  if (!read()) return
+  const asyncIds = await getIds(measurement)
+  await initial
+  for (const delay of [0, 150, 450, 1000]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    const live = read()
+    if (!live) return
+    const gaClientId = live.gaClientId ?? asyncIds.gaClientId
+    const gaSessionId = live.gaSessionId ?? (asyncIds.gaClientId && asyncIds.gaClientId !== gaClientId
+      ? undefined : asyncIds.gaSessionId)
+    if ((!gaClientId || !gaSessionId) && delay !== 1000) continue
+    if (gaClientId === before.gaClientId && gaSessionId === before.gaSessionId) return
+    gaCache = { key: measurement + ':' + id, gaClientId, gaSessionId, expires: Date.now() + 60_000 }
+    await syncAttributionToBackend(options)
+    return
   }
 }
 
@@ -2374,9 +2431,8 @@ export function buildSyncRequestPayload(
       }
       lastTouch.ga_client_id = gaResolution.gaClientId
     }
-    if (options?.gaSessionId != null && isGaSessionId(options.gaSessionId)) {
-      lastTouch.ga_session_id = options.gaSessionId
-    }
+    const session = options?.gaSessionId ?? gaResolution.gaSessionId
+    if (isGaSessionId(session)) lastTouch.ga_session_id = session
   }
 
   const payload: StoreTrackingAttributionRequest = {

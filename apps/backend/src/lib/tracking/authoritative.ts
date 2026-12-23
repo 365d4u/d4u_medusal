@@ -1,3 +1,4 @@
+import { paymentMethod } from './purchase-dimensions'
 import { parseAttributionSnapshot, trackingId, trackingIsoTime, trackingText, type StandardTrackingEvent,
   type AttributionSnapshot, type TrackingItem, type TrackingOrderType, type TrackingPaymentStage } from '../../shared/contracts'
 import { attribution, mergeAttribution, snapshot, enqueue, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
@@ -7,7 +8,7 @@ export function bestEffort(work: () => Promise<unknown>) {
 }
 
 type OrderReference = { id: string; customer_id: string; crm_contact_id?: string | null }
-type CustomOrderReference = OrderReference & { order_no: string; sku: string; currency_code: string }
+type CustomOrderReference = OrderReference & { source?: string; order_no: string; sku: string; currency_code: string }
 export async function customSource(db: TrackingDatabase, order: OrderReference, raw?: unknown, cardContact?: string | null) {
   const target = {entity_type:'custom_order' as const,entity_id:order.id,customer_id:order.customer_id}
   const existing = await attribution(db,'custom_order',order.id)
@@ -78,9 +79,20 @@ export async function customReceipt(db: TrackingDatabase, order: CustomOrderRefe
   let sku: string | undefined
   try { sku = trackingText(order.sku,128) }
   catch { console.warn('Ignored invalid tracking SKU') }
+  // Read the committed allocation, never the browser payment form. A shared
+  // card can promote a draft too, so payment_stage alone is insufficient.
+  const deposit = order.source==='storefront_self_serve' &&
+    (input.payment_stage==='custom_deposit' || !!input.refund_id) &&
+    /^cc_(ss|gd)_/.test(input.card_id ?? '')
+  const {rows:[tranche]} = await db.query(`SELECT payment_method,provider FROM d4u_custom_payment_tranche
+    WHERE id=$1 AND custom_order_id=$2 AND deleted_at IS NULL`,[input.payment_id,order.id])
+    .catch(()=>({rows:[]}))
+  const method = paymentMethod(tranche?.payment_method,tranche?.provider)
   return recordReceipt(db,target,{...input,order_type:'custom',currency:order.currency_code,
     items:[{item_id:sku ?? order.id,sku,quantity:1,price_cents:input.value_cents}],
-    metadata:{custom_order_id:order.id,custom_order_no:order.order_no,...(input.card_id && {payment_card_id:input.card_id}),
+    metadata:{custom_order_id:order.id,custom_order_no:order.order_no,
+      ...(deposit && {order_source:'custom_deposit'}),...(method && {payment_method:method}),
+      ...(input.card_id && {payment_card_id:input.card_id}),
       ...(input.card_no && {payment_card_no:input.card_no})}})
 }
 
