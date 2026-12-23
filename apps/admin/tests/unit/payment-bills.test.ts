@@ -876,14 +876,60 @@ test('Item 353: translateBillGateway maps all Medusa, Oceanpayment, and legacy W
 })
 
 test('Item 523 Phase 5B: standard_checkout bills, BFF route allowlist, optional target_order_id, and linked CD orders', () => {
-  // BFF proxy-guard allows GET /payment-bills/standard_checkout/:ref
+  // BFF proxy-guard strictly allows ONLY GET /payment-bills/standard_checkout/:ref
   const segRes = validateAdminProxySegments(['payment-bills', 'standard_checkout', '1042'])
   assert.equal(segRes.ok, true)
   if (segRes.ok) {
     assert.equal(segRes.prefix, 'payment-bills')
     assert.equal(segRes.adminPath, '/admin/payment-bills/standard_checkout/1042')
     assert.equal(validateAdminProxyMethod(segRes.prefix, segRes.adminPath, 'GET').ok, true)
+    for (const badMethod of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const mRes = validateAdminProxyMethod(segRes.prefix, segRes.adminPath, badMethod)
+      assert.equal(mRes.ok, false, `Expected ${badMethod} ${segRes.adminPath} to be rejected`)
+      if (!mRes.ok) {
+        assert.equal(mRes.status, 405)
+        assert.equal(mRes.code, 'METHOD_NOT_ALLOWED')
+        assert.equal(mRes.allow, 'GET')
+      }
+    }
   }
+
+  // Reject missing ref, extra trailing segments, and invalid ref formats for standard_checkout
+  for (const badSegments of [
+    ['payment-bills', 'standard_checkout'],
+    ['payment-bills', 'standard_checkout', '1042', 'extra'],
+    ['payment-bills', 'standard_checkout', '1042', 'refund'],
+    ['payment-bills', 'standard_checkout', '0'],
+    ['payment-bills', 'standard_checkout', 'abc'],
+    ['payment-bills', 'standard_checkout', '12345678901234567'],
+  ]) {
+    const badRes = validateAdminProxySegments(badSegments)
+    assert.equal(
+      badRes.ok,
+      false,
+      `Expected ${JSON.stringify(badSegments)} to be rejected by proxy guard`
+    )
+    if (!badRes.ok) {
+      assert.equal(badRes.status, 403)
+      assert.equal(badRes.code, 'PROXY_PREFIX_FORBIDDEN')
+    }
+  }
+
+  // Existing payment-bills routes remain intact (list, pdf, other source details)
+  assert.equal(validateAdminProxyMethod('payment-bills', '/admin/payment-bills', 'GET').ok, true)
+  assert.equal(validateAdminProxyMethod('payment-bills', '/admin/payment-bills/pdf', 'POST').ok, true)
+  assert.equal(
+    validateAdminProxyMethod('payment-bills', '/admin/payment-bills/medusa_invoice/200027', 'GET').ok,
+    true
+  )
+  assert.equal(
+    validateAdminProxyMethod('payment-bills', '/admin/payment-bills/woo_legacy/woo_189760_tx1', 'GET').ok,
+    true
+  )
+  assert.equal(
+    validateAdminProxyMethod('payment-bills', '/admin/payment-bills/self_serve_deposit/co_01ABC', 'GET').ok,
+    true
+  )
 
   // Formatting, translation & query param helpers for standard_checkout
   assert.equal(formatBillNumber('standard_checkout', '1042'), '#1042')

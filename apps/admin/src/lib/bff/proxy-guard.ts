@@ -50,6 +50,7 @@ const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i
 const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
 const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
+const STANDARD_CHECKOUT_REF_RE = /^[1-9]\d{0,15}$/
 const CUSTOMER_NO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
 const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
@@ -193,6 +194,18 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'payment-bills' && normalized[1] === 'standard_checkout') {
+    if (normalized.length !== 3 || !STANDARD_CHECKOUT_REF_RE.test(normalized[2])) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only GET payment-bills/standard_checkout/:ref with a valid numeric reference is allowlisted.',
+      }
+    }
+  }
+
   if (prefix === 'unified-orders') {
     const len = normalized.length
     const isListOrCreate = len === 1
@@ -318,6 +331,22 @@ export function validateAdminProxyMethod(
         allow: 'GET, POST',
         message: '不支持的请求方法 / Method not allowed.',
       }
+    }
+  }
+
+  if (prefix === 'payment-bills') {
+    const rest = adminPath.slice('/admin/payment-bills'.length)
+    if (rest === '/standard_checkout' || rest.startsWith('/standard_checkout/')) {
+      if (!/^\/standard_checkout\/[1-9]\d{0,15}$/.test(rest) || method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
     }
   }
 
