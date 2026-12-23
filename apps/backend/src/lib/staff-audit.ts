@@ -10,12 +10,12 @@ import { auditActor } from '../modules/staff-iam/audit-actor'
 
 const seen = new WeakSet<object>()
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
-const command = /^(?:login|logout|whoami|storefront config|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash))$/
-const fields = ['id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
+const command = /^(?:login|logout|whoami|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash))$/
+const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin auth staff store api internal exchange catalog-cli iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
-const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
   const parts = path.split('/').filter(Boolean).slice(0,12)
   const route = req.route?.path
@@ -50,7 +50,7 @@ function identity(req: MedusaRequest, cli: boolean) {
 export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const rawPath = req.originalUrl.split('?')[0]
   const path = rawPath.toLowerCase().replace(/\/+$/,'')
-  if (seen.has(req) || !/^\/(admin|store\/staff|auth\/staff|api\/internal\/storefront-preview|store\/internal\/landing-preview)(?:\/|$)/.test(path)) return next()
+  if (seen.has(req) || !/^\/(admin|store\/staff|auth\/staff|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview)(?:\/|$)/.test(path)) return next()
   seen.add(req)
   const cli = cliPath.test(path)
   const lookup = path === '/admin/staff/audit-logs'

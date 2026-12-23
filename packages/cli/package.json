@@ -1,13 +1,13 @@
 {
   "name": "@365d4u/cli",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "365D4U operations CLI",
   "bin": { "d4u": "./dist/bin.js" },
   "files": ["dist", "examples", "skills"],
   "engines": { "node": ">=22" },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/bin.ts --bundle --platform=node --target=node22 --external:sharp --outfile=dist/bin.js",
+    "build": "esbuild src/bin.ts --minify --bundle --platform=node --target=node22 --external:sharp --outfile=dist/bin.js",
     "build:dist": "node scripts/build-dist.mjs",
     "prepack": "npm run build",
     "test": "npm run build && node --test tests/*.test.cjs"

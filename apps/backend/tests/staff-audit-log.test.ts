@@ -75,6 +75,36 @@ test('all writes, CLI reads, version denials, export/preview, aborts and redacti
   assert.doesNotMatch(JSON.stringify(errors.mock.calls.map(x=>x.arguments)),/secret@example/)
 })
 
+test('category audit records allowlisted commands without arguments and applies a scoped write floor',t=>{
+  const rows:StaffAuditLog[] = []
+  t.mock.method(auditQueue,'add',(row:StaffAuditLog)=>rows.push(row))
+  const base = '/admin/catalog-cli/categories/'
+  request(base+'rings/publish','POST',426,'0.7.0','category page publish')
+  assert.equal(rows.at(-1)?.outcome,'denied')
+  request(base+'rings/page','GET',200,'0.7.0','category get')
+  assert.equal(rows.at(-1)?.cli_command,'category get')
+  request('/admin/catalog-cli/taxonomy','GET',200,'0.7.0','category list')
+  assert.equal(rows.at(-1)?.cli_command,'category list')
+  for (const [name,method,path] of [
+    ['schema','GET','schema'],['media upload','POST','media/prepare'],['media upload','POST','media/complete'],
+    ['update','POST','rings/draft'],['page init','GET','rings/page'],['page get','GET','rings/page'],
+    ['page revoke','POST','rings/draft/cpd_abc/revoke'],
+    ...['history','diff'].map(action=>['page '+action,'GET','rings/'+action]),
+    ...['validate','draft','publish','rollback','reset','revalidate'].map(action=>['page '+action,'POST','rings/'+action]),
+  ]) {
+    const cmd = 'category '+name
+    request(base+path,method,200,'0.8.0',cmd)
+    assert.equal(rows.at(-1)?.cli_command,cmd)
+    assert.equal(rows.at(-1)?.resource_type,'categories')
+    assert.doesNotMatch(rows.at(-1)!.route_template,/rings/)
+  }
+  request(base+'rings/draft','POST',403,'0.8.0','category page draft '+sensitive)
+  assert.equal(rows.at(-1)?.cli_command,null)
+  request('/store/internal/category-preview/exchange','POST',200)
+  assert.equal(rows.at(-1)?.resource_type,'category-preview')
+  assert.doesNotMatch(JSON.stringify(rows),/secret@example/)
+})
+
 test('idempotent up, append, retry deduplication and non-destructive down',async t=>{
   // Only opt into a disposable local PG cluster. Ordinary CI uses in-memory PostgreSQL.
   const url = process.env.STAFF_AUDIT_TEST_DATABASE_URL

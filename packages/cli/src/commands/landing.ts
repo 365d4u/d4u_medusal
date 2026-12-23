@@ -23,7 +23,7 @@ interface Options {
   [key: string]: string | boolean | undefined
 }
 
-class DraftError extends Error {
+export class DraftError extends Error {
   constructor(readonly code: string, message: string, readonly suggestion: string,
     readonly result?: LandingValidationResult) { super(message) }
 }
@@ -126,6 +126,10 @@ async function preview(file: string, options: Options) {
   }
   if (!options.watch) return save()
 
+  return watchDraft(file,save,version)
+}
+
+export async function watchDraft(file: string, save: () => Promise<void>, version: { draft_id?: string;revision?: number }) {
   // Watch the directory so atomic editor renames do not detach the listener.
   // Only one save may be in flight, including the initial creation.
   await new Promise<void>((_, reject) => {

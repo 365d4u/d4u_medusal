@@ -46,6 +46,13 @@ function showPage(page: Page, key: string) {
 }
 
 async function categories(id: string | undefined, flags: Flags, limit: number, offset: number) {
+  if (id) {
+    if (!/^[\w-]{1,160}$/.test(id)) throw missing()
+    const {category, parent, children,live_version,active_drafts} = await api().get<{
+      category: Category; parent: Category|null; children: Category[]; live_version:number|null; active_drafts:unknown[]
+    }>('categories/'+id+'/page')
+    return showDetail('category',{ ...category,parent,children,live_version,active_drafts })
+  }
   const { categories } = await api().get<CatalogCliTaxonomyResponse>('taxonomy')
   const byId = new Map(categories.map(c => [c.id, c]))
   const children = new Map<string | null, Category[]>()
@@ -58,10 +65,6 @@ async function categories(id: string | undefined, flags: Flags, limit: number, o
     const row = byId.get(value) ?? categories.find(c => c.handle === value)
     if (!row) throw missing()
     return row
-  }
-  if (id) {
-    const row = resolve(id)
-    return showDetail('category', { ...row, parent: byId.get(row.parent_category_id ?? '') ?? null, children: children.get(row.id) ?? [] })
   }
   const parent = flags.parent === undefined ? null : resolve(flags.parent).id
   const roots = children.get(parent) ?? []

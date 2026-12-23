@@ -15,10 +15,11 @@ function redis() {
   return connection
 }
 
-export function landingKey(kind: string, id: string) {
+export type PreviewScope = 'landing'|'category'
+export function landingKey(kind: string, id: string, scope: PreviewScope = 'landing') {
   const { issuer, clientId, appId } = iamConfig()
   const namespace = sha256(JSON.stringify([businessEnvironment(),issuer,clientId,appId]))
-  return 'd4u:landing-preview:' + namespace + ':' + kind + ':' + sha256(id)
+  return 'd4u:'+scope+'-preview:' + namespace + ':' + kind + ':' + sha256(id)
 }
 
 // A revocation tombstone fences concurrent exchanges and renewals. Expire idle device
@@ -36,24 +37,29 @@ const revoke = `
   redis.call('DEL',KEYS[1])
   return 1`
 
-export const landingCache = {
-  disconnect() { connection?.disconnect(); connection = undefined },
-  async issue(code: string, data: object, ttl: number) {
-    if (await redis().set(landingKey('code',code),JSON.stringify(data),'PX',ttl,'NX') !== 'OK')
-      throw new Error('Could not issue landing code')
-  },
-  async consume(code: string) {
-    return await redis().eval("local v=redis.call('GET',KEYS[1]); redis.call('DEL',KEYS[1]); return v",
-      1,landingKey('code',code)) as string | null
-  },
-  async save(token: string, session: { draft_id: string; expires: number }, renew: boolean) {
-    const now = Date.now()
-    if (session.expires <= now) return false
-    return await redis().eval(writeSession,3,landingKey('session',token),landingKey('devices',session.draft_id),
-      landingKey('revoked',session.draft_id),JSON.stringify(session),renew ? 'XX' : 'NX',session.expires-now,now,session.expires) === 1
-  },
-  read(token: string) { return redis().get(landingKey('session',token)) },
-  async revoke(id: string) {
-    await redis().eval(revoke,2,landingKey('devices',id),landingKey('revoked',id))
-  },
+function previewCache(scope: PreviewScope) {
+  const key = (kind: string,id: string) => landingKey(kind,id,scope)
+  return {
+    disconnect() { connection?.disconnect(); connection = undefined },
+    async issue(code: string, data: object, ttl: number) {
+      if (await redis().set(key('code',code),JSON.stringify(data),'PX',ttl,'NX') !== 'OK')
+        throw new Error('Could not issue preview code')
+    },
+    async consume(code: string) {
+      return await redis().eval("local v=redis.call('GET',KEYS[1]); redis.call('DEL',KEYS[1]); return v",
+        1,key('code',code)) as string | null
+    },
+    async save(token: string, session: { draft_id: string; expires: number }, renew: boolean) {
+      const now = Date.now()
+      if (session.expires <= now) return false
+      return await redis().eval(writeSession,3,key('session',token),key('devices',session.draft_id),
+        key('revoked',session.draft_id),JSON.stringify(session),renew ? 'XX' : 'NX',session.expires-now,now,session.expires) === 1
+    },
+    read(token: string) { return redis().get(key('session',token)) },
+    async revoke(id: string) {
+      await redis().eval(revoke,2,key('devices',id),key('revoked',id))
+    },
+  }
 }
+export const landingCache = previewCache('landing')
+export const categoryCache = previewCache('category')

@@ -9,6 +9,8 @@ import { POST as storePrepare } from '../src/api/store/review-media-upload/prepa
 import { POST as storeComplete } from '../src/api/store/review-media-upload/complete/route'
 import { POST as video } from '../src/api/store/review-video-upload/route'
 import { allowsStaffRequest } from '../src/lib/staff-access'
+import { directImageUpload } from '../src/lib/r2-media-upload'
+import { handleR2VideoUpload } from '../src/lib/r2-video-upload'
 import { validReviewMedia } from '../src/lib/media-storage'
 
 const request = { filename: 'Gold Ring.jpeg', content_type: 'image/webp', content_length: 64 }
@@ -535,4 +537,41 @@ test('legacy R2 route skips raw body parsing even with relay flag set', async t 
   const next = t.mock.fn()
   await read(req, response(), next)
   assert.equal(next.mock.callCount(), 1)
+})
+
+test('category images and videos bind the slot, verify magic, copy the same ETag and remove staging',async t=>{
+  fixture(t)
+  const {put,objects,calls} = mockR2(t)
+  for (const video of [false,true]) {
+    const asset = video ? 'rings-banner-video-mobile' : 'rings-banner-mobile'
+    const prepare = response()
+    const run = async (slot:string,receipt?:string) => {
+      const res = receipt ? response() : prepare
+      const action = receipt ? 'complete' : 'prepare'
+      if (video) await handleR2VideoUpload({action,bytes:64,receipt},
+        {kind:'category',actorId:'alice',asset:slot},res as any,'catalog')
+      else await directImageUpload(receipt ? {upload_ticket:receipt} : request,res as any,
+        {scope:'admin-category',actor_id:'alice',asset:slot},action)
+      return res
+    }
+    await run(asset)
+    const pending = new URL(prepare.data.upload_url).pathname.slice(bucket.length+2)
+    assert.match(pending,video ? /pending-video\/category-/ : /pending-media\/admin-category-/)
+    const receipt = prepare.data.upload_ticket
+    assert((await run(asset+'-other',receipt)).code>=400)
+    if (video) put(pending,Buffer.from('....ftypisom'),{ContentType:'video/mp4'})
+    else put(pending)
+    const result = await run(asset,receipt)
+    assert.equal(result.code,200)
+    assert.match(result.data.url,new RegExp('^https://img\\.3654u\\.top/test_c365/medusa/category-assets/'+asset+
+      '-[0-9A-HJKMNP-TV-Z]{26}\\.'+(video?'mp4':'webp')+'$'))
+    const copy = calls.filter(c=>c instanceof CopyObjectCommand).at(-1)!
+    assert.equal(copy.input.CopySourceIfMatch,etag)
+    assert(!objects.has(pending))
+    await run(asset)
+    const bad = new URL(prepare.data.upload_url).pathname.slice(bucket.length+2)
+    put(bad,Buffer.from('not an asset'),{ContentType:video?'video/mp4':'image/webp'})
+    assert((await run(asset,prepare.data.upload_ticket)).code>=400)
+    assert(!objects.has(bad))
+  }
 })

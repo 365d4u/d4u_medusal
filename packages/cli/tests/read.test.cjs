@@ -36,6 +36,13 @@ async function fixture(t) {
       'reviews/status': { reviews: query.ids === 'missing' ? [] : [review] }, 'reviews/list': { reviews: [review] },
       'daily/status': { items: [item] }, 'daily/list': { items: [item] },
     }
+    if (pathname.endsWith('/taxonomy')) assert.equal(req.headers['x-d4u-cli-command'], 'category list')
+    if (pathname.includes('/categories/')) {
+      assert.equal(req.headers['x-d4u-cli-command'], 'category get')
+      const [parent,category,child] = payloads.taxonomy.categories
+      if (pathname.includes('/absent/')) { res.writeHead(404); return res.end('{}') }
+      payloads[pathname.split('/catalog-cli/')[1]] = { parent,category,children:[child],live_version:2,active_drafts:[{revision:3}] }
+    }
     const payload = payloads[pathname.replace(/^\/admin\/catalog-cli\//, '')]
     assert.ok(payload)
     res.writeHead(state.code, { 'Set-Cookie': 'sid=hidden-secret' })
@@ -84,6 +91,8 @@ test('category resolves both parent and child by ID or handle, then filters and 
   const { run, requests } = await fixture(t)
   for (const lookup of ['rings','c2']) {
     const { category } = await run(['category','get',lookup])
+    assert.equal(category.live_version, 2)
+    assert.equal(category.active_drafts[0].revision, 3)
     assert.equal(category.parent.id, 'c1')
     assert.equal(category.children[0].id, 'c3')
   }
@@ -92,7 +101,7 @@ test('category resolves both parent and child by ID or handle, then filters and 
   assert.equal(page.categories[0].depth, 1)
   assert.equal((await run(['category','list','--parent','c1','--q','RING'])).count, 1)
   assert.match((await run(['category','get','absent'], 1)).error, /404/)
-  assert.ok(requests.every(req => req.pathname === '/admin/catalog-cli/taxonomy'))
+  assert.deepEqual(requests.map(r => r.pathname.split('/catalog-cli/')[1]), ['categories/rings/page','categories/c2/page','taxonomy','taxonomy','categories/absent/page'])
 })
 
 test('daily and all Customer Say aliases preserve list keys and request full media details', async t => {

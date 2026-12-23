@@ -1,4 +1,8 @@
-# d4u 0.7.0 广告落地页、商品、店铺评价与每日出货 CLI
+# d4u 0.8.0 分类页、广告落地页、商品、店铺评价与每日出货 CLI
+
+## 分类页
+
+先用 `d4u category schema --json` 获取当前契约。`category-edit` 负责上传和改稿，`category-preview` 可看预览与差异，`category-publish` 单独负责发布、回滚、重置与刷新。改名和 SEO 描述只写入草稿。具体送审步骤见 [分类页操作指南](skills/d4u-category/SKILL.md)。从源码构建 CLI 时，先运行 `npm ci --prefix ../contracts` 安装分类页校验依赖。
 
 ## 一分钟上手
 
@@ -88,9 +92,9 @@ d4u skill sync
 - `d4u --version`、`d4u -v` 和 `d4u version` 显示本地版本。`d4u upgrade --check --json` 查询并缓存升级策略，返回 `current_version`、`latest_version`、`min_version`、`update_available`、`force_upgrade` 和 `upgrade_message`。`d4u upgrade` 校验并安装新版本，随后同步技能。`--force` 按清单版本重新安装，包括清单版本较低的情况。
 - 默认读取当前 API 地址下的 `/cli/manifest.json`。`D4U_CLI_DIST_URL` 可指定分发目录，`d4u upgrade --url <manifest_url>` 可为本次升级指定完整清单地址。只使用可信的 HTTPS 来源，本机测试可用 HTTP。下载不携带登录凭证，也不跟随重定向。
 - **软提示**。已满足最低版本时可继续操作。交互命令每 12 小时最多在后台检查一次，发现新版会在标准错误流提示一行。检查结果保存在 `~/.d4u/update-check.json`。`--json`、版本查询、升级和离线校验不会触发后台检查。
-- **强制升级**。本次最低版本为 `0.7.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
+- **强制升级**。全局最低版本为 `0.7.0`，分类页写接口要求 `0.8.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
 - `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
-- 已有安装包可运行 `npm install -g ./365d4u-cli-0.7.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
+- 已有安装包可运行 `npm install -g ./365d4u-cli-0.8.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
 
 同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
@@ -145,7 +149,7 @@ d4u daily push ./ready/daily --require-prebuilt
 
 ## 店铺评价和每日出货
 
-`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 需要 `products` 或 `store-settings`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md)、[d4u-daily](skills/d4u-daily/SKILL.md)、[d4u-landing](skills/d4u-landing/SKILL.md) 和 [d4u-media](skills/d4u-media/SKILL.md)。
+`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 需要 `products` 或 `store-settings`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md)、[d4u-daily](skills/d4u-daily/SKILL.md)、[d4u-category](skills/d4u-category/SKILL.md)、[d4u-landing](skills/d4u-landing/SKILL.md) 和 [d4u-media](skills/d4u-media/SKILL.md)。
 
 每条记录占一个目录。validate 和 push 接受清单路径、单条目录或批次父目录。批量扫描限一级子目录。支持 `--json`、离线预检 `validate --offline`、推送预览 `push --dry-run` 和媒体并发 `push --concurrency 4`（1–32）。示例只演示结构，推送前替换为获准公开的真实内容和有效链接。
 
@@ -231,7 +235,7 @@ d4u catalog publish --from .d4u-last-push.json
 
 `/admin/catalog-cli/*` 和 `/auth/staff/iam/cli/start`、`poll` 检查 `X-D4U-CLI-Version`。缺失、非法或低于最低版本时返回 426，请运行 `d4u upgrade`。登出和静态分发通道保持可用。业务请求通过 `X-D4U-CLI-Command` 发送命令名，不含参数。后端根据实际路由记录操作。
 
-发布时先上传 0.7.0 安装包、安装脚本及 `min_version=0.7.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认均为 `0.7.0`，旧覆盖值需同步调整。
+发布时先上传 0.8.0 安装包、安装脚本及 `min_version=0.7.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认分别为 `0.7.0` 和 `0.8.0`，旧覆盖值需同步调整。
 
 复用运营台现有的 IAM、Redis、员工目录和会话。沿用原 `IAM_REDIRECT_URI`，无需新增环境变量、数据库迁移或 IAM 回调。生产环境通过 Redis 保存登录事务，浏览器回调完成后只有原终端可以在 2 分钟内领取一次。每次目录操作都读取本地会话与最新有效权限。上传仍使用现有 R2，商品使用默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。
 

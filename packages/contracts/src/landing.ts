@@ -1,3 +1,4 @@
+import { UNSAFE_TEXT_RE as unsafe } from './page-primitives'
 import type { CatalogProductCard, CatalogProductDetail, CatalogRegion } from './storefront'
 
 export const LANDING_SCHEMA_VERSION = 1
@@ -171,9 +172,6 @@ export interface LandingPreviewSnapshotResponse {
   blocks: LandingResolvedBlock[]
 }
 
-const schemes = ['javascript','vbscript','http','https','data','file','ftp']
-  .map(word => [...word].map(c => '[' + c + c.toUpperCase() + ']').join('')).join('|')
-const unsafe = new RegExp(String.raw`[<>\\\x00-\x1f\x7f]|//|(?:${schemes})\s*:|\b[oO][nN][a-zA-Z]+\s*=`)
 const plain = (maxLength: number, description: string) => ({
   type: 'string', maxLength, not: { pattern: unsafe.source }, description,
 })

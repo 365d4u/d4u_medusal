@@ -4,6 +4,7 @@ import {
   type CliStaffUser, type CliDomain, type StaffPermission, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
+import { audit, pool } from '../../modules/staff-iam/store'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
 
 // Deliberately never set auth_context or a browser session for a CLI request.
@@ -16,7 +17,9 @@ export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
-  const minVersion = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
+  const globalMin = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
+  const categoryWrite = req.method === 'POST' && req.originalUrl.startsWith('/admin/catalog-cli/categories/')
+  const minVersion = categoryWrite && compareSemver(globalMin,'0.8.0') < 0 ? '0.8.0' : globalMin
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)
@@ -79,12 +82,58 @@ function landingPermissions(key: string): StaffPermission[] | undefined {
   if (/^GET \/admin\/catalog-cli\/landing\/(?!validate$|preview$)[\w-]+(?:\/status)?$/.test(key)) return ['landing-edit','landing-preview']
 }
 
+export const categoryPreview: StaffPermission[] = ['category-preview','category-edit','category-publish']
+export function categoryPermissions(key: string): StaffPermission[] | undefined {
+  const route = key.replace(/^(GET|POST) \/admin\/catalog-cli\/categories\//, '$1 ')
+  if (route === key) return
+  if (/^GET (?:schema|[\w-]+\/(?:page|history))$/.test(route))
+    return ['catalog-read','content-read','products',...categoryPreview]
+  if (/^GET [\w-]+\/diff$/.test(route)) return categoryPreview
+  if (/^POST (?:media\/(?:prepare|complete)|[\w-]+\/(?:validate|draft|draft\/[\w-]+\/revoke))$/.test(route))
+    return ['category-edit']
+  if (/^POST [\w-]+\/(?:publish|rollback|reset|revalidate)$/.test(route)) return ['category-publish']
+}
+
+interface CategoryEvent {
+  target_id?: string
+  target_handle?: string
+  draft_id?: string
+  draft_revision?: number
+  from_version?: number | null
+  to_version?: number | null
+  config_sha256?: string | null
+  changed_entity_fields?: string[]
+  dry_run?: boolean
+}
+const events = new WeakMap<object,CategoryEvent>()
+export function categoryAudit(req: object, fields: CategoryEvent) {
+  events.set(req,{ ...events.get(req), ...fields })
+}
+
+// Record denied writes as well as completed ones. Never log upload tickets, preview tokens or bodies.
+function trackCategory(req: MedusaRequest,res: MedusaResponse,actor: CliStaffUser) {
+  const route = req.originalUrl.split('?')[0].split('/').slice(4)
+  const action = route[0] === 'media' ? 'media.'+route[1] : route[1] === 'draft'
+    ? 'draft.'+(route.length === 2 ? 'upsert' : 'revoke') : 'page.'+route[1]
+  res.once?.('finish',()=>{
+    const { target_id,...details } = events.get(req) ?? {}
+    const status = res.statusCode
+    void audit(pool(),iamConfig(),actor.user_id,'category.'+action,target_id ?? null,{
+      target_type:'product_category',target_handle:route[0],...details,
+      actor_open_id:actor.open_id,actor_name:actor.name,cli_version:req.get(CATALOG_CLI_VERSION_HEADER),
+      status,
+      outcome:status<400 ? 'succeeded' : status===403 ? 'forbidden_403' : status===409 ? 'conflict_409' : 'rejected_'+status,
+    }).catch(()=>console.warn('Category audit write failed'))
+  })
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
-  const required = landingPermissions(key)
+  const required = categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)
     if (!actor) return unauthorized(res)
+    if (req.method === 'POST' && key.startsWith('POST /admin/catalog-cli/categories/')) trackCategory(req,res,actor)
     if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
     return res.status(403).json({ permission: required.join(' or '), message: 'Missing CLI permission' })
   }

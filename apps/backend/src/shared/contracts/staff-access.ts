@@ -5,6 +5,7 @@ export const STAFF_PERMISSION_CODES = [
   'create_invoices', 'manage_payment_limit', 'custom_order.supervisor',
   'custom_order.finance', 'custom_order.admin', 'contact-channels-edit',
   'content-read',
+  'category-preview', 'category-edit', 'category-publish',
   'catalog-read', 'landing-edit', 'landing-preview',
 ] as const
 export type StaffPermission = typeof STAFF_PERMISSION_CODES[number]
