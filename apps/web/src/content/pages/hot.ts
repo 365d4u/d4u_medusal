@@ -16,6 +16,7 @@ export type HotMetalTone = 'Gold' | 'Rose Gold' | 'Silver'
 export interface HotStoryVideoItem {
   readonly id: string
   readonly name: string
+  readonly shortTitle: string
   readonly category: HotStoryCategory
   readonly categoryUrl: string
   readonly tones: readonly HotMetalTone[]
@@ -30,13 +31,6 @@ export interface HotStoryVideoItem {
   readonly durationText: string
 }
 
-export interface HotStoryCollection {
-  readonly id: string
-  readonly title: string
-  readonly category: HotStoryCategory
-  readonly slides: readonly string[]
-}
-
 export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, string>> = {
   Nameplates: '/product-category/high-custom/pendant',
   Initials: '/product-category/high-custom/pendant',
@@ -46,115 +40,57 @@ export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, strin
   'Studio Live': '/product-category/high-custom',
 }
 
-export const HOT_STORIES: readonly HotStoryCollection[] = [
-  {
-    "id": "new-drops",
-    "title": "2027 New Drops",
-    "category": "Nameplates",
-    "slides": [
-      "hot-32",
-      "hot-38",
-      "hot-04",
-      "hot-17"
-    ]
-  },
-  {
-    "id": "script-names",
-    "title": "Script Names",
-    "category": "Nameplates",
-    "slides": [
-      "hot-02",
-      "hot-29",
-      "hot-33",
-      "hot-36",
-      "hot-12",
-      "hot-30"
-    ]
-  },
-  {
-    "id": "3d-initials",
-    "title": "3D Initials",
-    "category": "Initials",
-    "slides": [
-      "hot-01",
-      "hot-07",
-      "hot-34",
-      "hot-37",
-      "hot-08",
-      "hot-10"
-    ]
-  },
-  {
-    "id": "vertical-sets",
-    "title": "Vertical Sets",
-    "category": "Vertical Sets",
-    "slides": [
-      "hot-06",
-      "hot-09",
-      "hot-25",
-      "hot-31"
-    ]
-  },
-  {
-    "id": "custom-logos",
-    "title": "Custom Logos",
-    "category": "Custom Logos",
-    "slides": [
-      "hot-05",
-      "hot-03",
-      "hot-13",
-      "hot-22",
-      "hot-23"
-    ]
-  },
-  {
-    "id": "memory-photo",
-    "title": "Memory & Photo",
-    "category": "Photo & Charms",
-    "slides": [
-      "hot-19",
-      "hot-20",
-      "hot-11"
-    ]
-  },
-  {
-    "id": "design-to-real",
-    "title": "Design to Real",
-    "category": "Initials",
-    "slides": [
-      "hot-35",
-      "hot-18",
-      "hot-21",
-      "hot-39"
-    ]
-  },
-  {
-    "id": "studio-live",
-    "title": "Studio Live",
-    "category": "Studio Live",
-    "slides": [
-      "hot-27",
-      "hot-28"
-    ]
-  },
-  {
-    "id": "hot-sets",
-    "title": "Top Value Sets",
-    "category": "Nameplates",
-    "slides": [
-      "hot-14",
-      "hot-15",
-      "hot-16",
-      "hot-24",
-      "hot-26"
-    ]
-  }
+/**
+ * Curated display order for the flat 39-card Hot video rail on `/product-category/high-custom`.
+ * Leads with flagship 2027 drops, signature script nameplates, and bold 3D initials.
+ */
+export const HOT_STORY_VIDEO_ORDER: readonly string[] = [
+  'hot-32',
+  'hot-38',
+  'hot-04',
+  'hot-17',
+  'hot-02',
+  'hot-29',
+  'hot-33',
+  'hot-36',
+  'hot-12',
+  'hot-30',
+  'hot-01',
+  'hot-07',
+  'hot-34',
+  'hot-37',
+  'hot-08',
+  'hot-10',
+  'hot-06',
+  'hot-09',
+  'hot-25',
+  'hot-31',
+  'hot-05',
+  'hot-03',
+  'hot-13',
+  'hot-22',
+  'hot-23',
+  'hot-19',
+  'hot-20',
+  'hot-11',
+  'hot-35',
+  'hot-18',
+  'hot-21',
+  'hot-39',
+  'hot-27',
+  'hot-28',
+  'hot-14',
+  'hot-15',
+  'hot-16',
+  'hot-24',
+  'hot-26',
 ] as const
 
 export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-01",
     "name": "Thick 3D Iced 'X' Initial",
+    "shortTitle": "3D Iced 'X' Initial",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -173,6 +109,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-02",
     "name": "Crystal Script Heart Set",
+    "shortTitle": "Crystal Heart Script",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -191,6 +128,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-03",
     "name": "Stacked Crown 'BR' Logo",
+    "shortTitle": "Crown 'BR' Logo",
     "category": "Custom Logos",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -209,6 +147,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-04",
     "name": "360° Iced Script Nameplate",
+    "shortTitle": "360° Iced Script",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -227,6 +166,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-05",
     "name": "Iced Cartoon Character Logo",
+    "shortTitle": "Cartoon Custom Logo",
     "category": "Custom Logos",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -245,6 +185,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-06",
     "name": "Vertical 3-Letter Charm Sets",
+    "shortTitle": "Vertical 3-Letter",
     "category": "Vertical Sets",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -265,6 +206,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-07",
     "name": "Multi-Letter 'JD' Initials",
+    "shortTitle": "Block 'JD' Initials",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -283,6 +225,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-08",
     "name": "Flame & Crown Initial",
+    "shortTitle": "Flame Crown Initial",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -301,6 +244,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-09",
     "name": "Serpent Wrap Vertical Set",
+    "shortTitle": "Serpent Vertical Set",
     "category": "Vertical Sets",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -319,6 +263,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-10",
     "name": "Fancy Dual-Initial Sets",
+    "shortTitle": "Dual-Initial Sets",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -338,6 +283,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-11",
     "name": "Custom Logo Charm Bracelets",
+    "shortTitle": "Logo Charm Bracelets",
     "category": "Photo & Charms",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -356,6 +302,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-12",
     "name": "Extra-Thick Bubble Script",
+    "shortTitle": "Thick Bubble Script",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -374,6 +321,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-13",
     "name": "Baguette Emblem Dog Tags",
+    "shortTitle": "Baguette Dog Tags",
     "category": "Custom Logos",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -393,6 +341,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-14",
     "name": "Iced Number '26' + Infinity",
+    "shortTitle": "Number '26' Infinity",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -411,6 +360,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-15",
     "name": "Mix-Cut Iced Nameplate Set",
+    "shortTitle": "Mix-Cut Nameplate",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -429,6 +379,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-16",
     "name": "Butterfly Accent Nameplate",
+    "shortTitle": "Butterfly Nameplate",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -447,6 +398,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-17",
     "name": "Iced Script & Cuban Set",
+    "shortTitle": "Script & Cuban Set",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -465,6 +417,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-18",
     "name": "V2 Upgraded 3D Initials",
+    "shortTitle": "V2 3D Initials",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -484,6 +437,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-19",
     "name": "Angel Wing Photo Memory Set",
+    "shortTitle": "Angel Wing Memory",
     "category": "Photo & Charms",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -502,6 +456,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-20",
     "name": "City Bridge Scape Medallion",
+    "shortTitle": "Cityscape Medallion",
     "category": "Photo & Charms",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -520,6 +475,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-21",
     "name": "Upgraded Two-Letter Logos",
+    "shortTitle": "Two-Letter Logos",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -539,6 +495,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-22",
     "name": "Crown Script Emblem Pendant",
+    "shortTitle": "Crown Script Emblem",
     "category": "Custom Logos",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -557,6 +514,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-23",
     "name": "Iced Cross & Crest Duo",
+    "shortTitle": "Cross & Crest Duo",
     "category": "Custom Logos",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -575,6 +533,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-24",
     "name": "Signature Mini Script Trio",
+    "shortTitle": "Mini Script Trio",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -595,6 +554,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-25",
     "name": "Stacked Vertical Size Guide",
+    "shortTitle": "Vertical Size Guide",
     "category": "Vertical Sets",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -613,6 +573,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-26",
     "name": "Classic Script Name Trio",
+    "shortTitle": "Classic Script Trio",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -633,6 +594,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-27",
     "name": "Studio Guide: Rope vs Cuban",
+    "shortTitle": "Rope vs Cuban Guide",
     "category": "Studio Live",
     "categoryUrl": "/product-category/high-custom",
     "tones": [
@@ -651,6 +613,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-28",
     "name": "Studio Table: Fancy-Cut Live",
+    "shortTitle": "Fancy-Cut Studio Live",
     "category": "Studio Live",
     "categoryUrl": "/product-category/high-custom",
     "tones": [
@@ -671,6 +634,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-29",
     "name": "5–6 Letter Name + Free Cross",
+    "shortTitle": "Name + Free Cross",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -689,6 +653,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-30",
     "name": "Dual Bubble Name Sets",
+    "shortTitle": "Dual Bubble Names",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -708,6 +673,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-31",
     "name": "Vertical Initial Trio Sets",
+    "shortTitle": "Vertical Initial Trio",
     "category": "Vertical Sets",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -728,6 +694,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-32",
     "name": "2027 Drop: Emerald-Top 'VEGA'",
+    "shortTitle": "2027 'VEGA' Drop",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -747,6 +714,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-33",
     "name": "3-Inch Iced Script 'Kenny'",
+    "shortTitle": "3\" Iced Script",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -765,6 +733,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-34",
     "name": "Winged Iced Initial 'F'",
+    "shortTitle": "Winged Initial 'F'",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -783,6 +752,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-35",
     "name": "Design-to-Real 'BABY' Block",
+    "shortTitle": "'BABY' Block CAD",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -801,6 +771,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-36",
     "name": "Heavy Iced Cursive 'Cyle'",
+    "shortTitle": "Heavy Iced Cursive",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -819,6 +790,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-37",
     "name": "Classic Double Initial 'TW'",
+    "shortTitle": "Double Initial 'TW'",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -837,6 +809,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-38",
     "name": "2027 Bubble Script 'Wop'",
+    "shortTitle": "Bubble Script 'Wop'",
     "category": "Nameplates",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -855,6 +828,7 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
   {
     "id": "hot-39",
     "name": "Two-Tone 3-Letter Initials",
+    "shortTitle": "Two-Tone Initials",
     "category": "Initials",
     "categoryUrl": "/product-category/high-custom/pendant",
     "tones": [
@@ -874,6 +848,12 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
 
 export const HOT_VIDEOS_BY_ID: Readonly<Record<string, HotStoryVideoItem>> = Object.freeze(
   Object.fromEntries(HOT_VIDEOS.map((item) => [item.id, item]))
+)
+
+export const HOT_STORY_VIDEOS: readonly HotStoryVideoItem[] = Object.freeze(
+  HOT_STORY_VIDEO_ORDER.map((id) => HOT_VIDEOS_BY_ID[id]).filter(
+    (item): item is HotStoryVideoItem => Boolean(item)
+  )
 )
 
 /**
@@ -974,19 +954,4 @@ export function resolveHighCustomCardSubtitle(product: CatalogProductCard): stri
     }
   }
   return 'Custom Quote'
-}
-
-export function resolveStorySlideCta(
-  story: HotStoryCollection
-): { readonly label: string; readonly href: string } {
-  if (story.id === 'studio-live' || story.id === 'design-to-real') {
-    return {
-      label: 'Start a Design',
-      href: '/contact',
-    }
-  }
-  return {
-    label: `Explore ${story.category}`,
-    href: HOT_STORY_CATEGORY_URL_MAP[story.category] ?? '/product-category/high-custom',
-  }
 }

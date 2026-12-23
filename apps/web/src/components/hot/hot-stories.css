@@ -212,18 +212,27 @@
 
 .hc-story-text {
   position: absolute;
-  left: 14px;
+  left: 12px;
   right: 10px;
-  bottom: 15px;
+  bottom: 14px;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   z-index: 1;
-  font-size: clamp(14px, 1.23vw, 19px);
+  font-size: clamp(13.5px, 1.12vw, 16.5px);
   font-weight: 700;
-  line-height: 1.14;
-  letter-spacing: -0.03em;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.42);
+}
+
+.hc-story-title {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 
 .hc-play-ring {
@@ -280,10 +289,6 @@
   transform-origin: left center;
   transform: scaleX(var(--hc-progress, 0));
   will-change: transform;
-}
-
-.hc-story .hc-bars > i {
-  background-color: rgba(255, 255, 255, 0.38);
 }
 
 /* For You section */
@@ -917,10 +922,10 @@
     aspect-ratio: 0.65;
   }
   .hc-story-text {
-    left: 10px;
-    right: 4px;
-    bottom: 12px;
-    font-size: 14px;
+    left: 9px;
+    right: 8px;
+    bottom: 11px;
+    font-size: 13px;
     gap: 6px;
   }
   .hc-play-ring > i {
@@ -931,13 +936,6 @@
   .hc-play-ring svg {
     width: 11px;
     height: 11px;
-  }
-  .hc-story .hc-bars {
-    inset: 9px 9px auto;
-    gap: 3px;
-  }
-  .hc-story .hc-bars > i {
-    height: 2px;
   }
   .hc-recommend {
     margin-top: 25px;
@@ -1033,8 +1031,9 @@
     --hc-n: 2.25;
   }
   .hc-story-text {
-    font-size: 13px;
+    font-size: 12.5px;
     left: 8px;
+    right: 6px;
     gap: 5px;
   }
   .hc-play-ring > i {

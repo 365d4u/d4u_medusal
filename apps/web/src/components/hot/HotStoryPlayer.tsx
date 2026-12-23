@@ -10,10 +10,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronUp } from 'lucide-react'
-import type {
-  HotStoryCollection,
-  HotStoryVideoItem,
-} from '@/content/pages/hot'
+import type { HotStoryVideoItem } from '@/content/pages/hot'
 import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import {
   notifyContactMenuOpened,
@@ -32,17 +29,15 @@ import {
 } from './HotIcons'
 
 export interface HotStoryPlayerProps {
-  stories: readonly HotStoryCollection[]
-  byId: Readonly<Record<string, HotStoryVideoItem>>
-  storyIndex: number
-  slideIndex: number
-  onSelect: (storyIndex: number, slideIndex: number) => void
+  videos: readonly HotStoryVideoItem[]
+  activeIndex: number
+  onSelect: (index: number) => void
   onClose: () => void
 }
 
 const FALLBACK_SLIDE_DURATION_MS = 4700
 const STALL_RECOVERY_DELAY_MS = 3500
-const MAX_STALL_RECOVERIES_PER_SLIDE = 2
+const MAX_STALL_RECOVERIES_PER_VIDEO = 2
 const STORY_CONTACT_MENU_OWNER = 'hot_story_contact' as const
 
 function releaseStoryVideoElement(video: HTMLVideoElement | null): void {
@@ -63,16 +58,12 @@ function releaseStoryVideoElement(video: HTMLVideoElement | null): void {
 }
 
 export function HotStoryPlayer({
-  stories,
-  byId,
-  storyIndex,
-  slideIndex,
+  videos,
+  activeIndex,
   onSelect,
   onClose,
 }: HotStoryPlayerProps) {
-  const story = stories[storyIndex] ?? null
-  const currentId = story?.slides[slideIndex] ?? null
-  const currentItem = currentId ? byId[currentId] ?? null : null
+  const currentItem = videos[activeIndex] ?? null
   const contactMenuId = useId()
 
   const [mounted, setMounted] = useState(false)
@@ -110,7 +101,7 @@ export function HotStoryPlayer({
     setMounted(true)
   }, [])
 
-  // Pause & release any ambient background videos outside the fullscreen Story player
+  // Pause any ambient background videos outside the fullscreen Story player
   // so Chromium's per-origin media connection pool on img.3654u.top is 100% free.
   useEffect(() => {
     if (!mounted || typeof document === 'undefined') return
@@ -159,38 +150,52 @@ export function HotStoryPlayer({
     }
   }, [])
 
+  const restartCurrentVideo = useCallback(() => {
+    elapsedRef.current = 0
+    lastFrameRef.current = performance.now()
+    activeBarRef.current?.style.setProperty('--hc-progress', '0')
+    const el = videoRef.current
+    if (el && el.hasAttribute('src') && !videoFailedRef.current) {
+      try {
+        el.currentTime = 0
+        if (!effectivePausedRef.current) {
+          el.play().catch(() => {})
+        }
+      } catch {
+        // ignore seek errors
+      }
+    }
+  }, [])
+
   const advance = useCallback(
     (direction: -1 | 1) => {
-      if (!story) {
+      if (!currentItem) {
         onClose()
         return
       }
       clearStallTimer()
       setContactMenuOpen(false)
-      const nextSlide = slideIndex + direction
-      if (nextSlide >= story.slides.length) {
-        if (storyIndex + 1 >= stories.length) {
-          onClose()
-        } else {
-          onSelect(storyIndex + 1, 0)
-        }
+      const nextIndex = activeIndex + direction
+      if (nextIndex >= videos.length) {
+        releaseStoryVideoElement(videoRef.current)
+        onClose()
         return
       }
-      if (nextSlide < 0) {
-        if (storyIndex === 0) {
-          onSelect(0, 0)
-        } else {
-          const prevStory = stories[storyIndex - 1]
-          onSelect(
-            storyIndex - 1,
-            prevStory ? Math.max(0, prevStory.slides.length - 1) : 0
-          )
-        }
+      if (nextIndex < 0) {
+        restartCurrentVideo()
         return
       }
-      onSelect(storyIndex, nextSlide)
+      onSelect(nextIndex)
     },
-    [clearStallTimer, onClose, onSelect, slideIndex, stories, story, storyIndex]
+    [
+      activeIndex,
+      clearStallTimer,
+      currentItem,
+      onClose,
+      onSelect,
+      restartCurrentVideo,
+      videos.length,
+    ]
   )
 
   const advanceRef = useRef(advance)
@@ -221,9 +226,9 @@ export function HotStoryPlayer({
     })
   }, [])
 
-  // Reuse ONE single <video> element across all slides and stories:
-  // swapping `src` + calling `load()` synchronously aborts the previous HTTP/2 range
-  // stream and reuses the single hardware decoder slot without leaking Chromium streams.
+  // Reuse ONE single <video> element across all 39 videos:
+  // releasing the old `src` + calling `load()` synchronously aborts the previous HTTP/2
+  // range stream and reuses the single hardware decoder slot without leaking Chromium streams.
   useEffect(() => {
     if (!mounted || !currentItem) return
     clearStallTimer()
@@ -242,7 +247,7 @@ export function HotStoryPlayer({
     const el = videoRef.current
     if (!el) return
     try {
-      el.pause()
+      releaseStoryVideoElement(el)
       el.poster = currentItem.posterUrl
       el.src = currentItem.videoUrl
       el.muted = mutedRef.current
@@ -266,7 +271,7 @@ export function HotStoryPlayer({
     } catch {
       // ignore load errors
     }
-  }, [clearStallTimer, currentItem, mounted, storyIndex, slideIndex])
+  }, [activeIndex, clearStallTimer, currentItem, mounted])
 
   useEffect(() => {
     return () => clearStallTimer()
@@ -326,14 +331,19 @@ export function HotStoryPlayer({
     if (
       effectivePausedRef.current ||
       videoFailedRef.current ||
-      stallRecoveryCountRef.current >= MAX_STALL_RECOVERIES_PER_SLIDE
+      stallRecoveryCountRef.current >= MAX_STALL_RECOVERIES_PER_VIDEO
     ) {
       return
     }
     stallTimerRef.current = setTimeout(() => {
       stallTimerRef.current = null
       const el = videoRef.current
-      if (!el || effectivePausedRef.current || videoFailedRef.current || !currentItem) {
+      if (
+        !el ||
+        effectivePausedRef.current ||
+        videoFailedRef.current ||
+        !currentItem
+      ) {
         return
       }
       if (el.readyState >= 3 && !el.paused) {
@@ -343,7 +353,7 @@ export function HotStoryPlayer({
       stallRecoveryCountRef.current += 1
       const resumeAt = Number.isFinite(el.currentTime) ? el.currentTime : 0
       try {
-        el.pause()
+        releaseStoryVideoElement(el)
         el.src = currentItem.videoUrl
         el.muted = mutedRef.current
         el.load()
@@ -366,14 +376,30 @@ export function HotStoryPlayer({
       if (!effectivePausedRef.current) {
         const el = videoRef.current
         if (el && !videoFailedRef.current) {
-          if (!bufferingRef.current && Number.isFinite(el.duration) && el.duration > 0) {
+          if (
+            !bufferingRef.current &&
+            Number.isFinite(el.duration) &&
+            el.duration > 0
+          ) {
             const fraction = Math.min(1, Math.max(0, el.currentTime / el.duration))
-            activeBarRef.current?.style.setProperty('--hc-progress', fraction.toFixed(4))
+            activeBarRef.current?.style.setProperty(
+              '--hc-progress',
+              fraction.toFixed(4)
+            )
           }
         } else {
-          elapsedRef.current += Math.max(0, Math.min(180, now - lastFrameRef.current))
-          const fraction = Math.min(1, Math.max(0, elapsedRef.current / FALLBACK_SLIDE_DURATION_MS))
-          activeBarRef.current?.style.setProperty('--hc-progress', fraction.toFixed(4))
+          elapsedRef.current += Math.max(
+            0,
+            Math.min(180, now - lastFrameRef.current)
+          )
+          const fraction = Math.min(
+            1,
+            Math.max(0, elapsedRef.current / FALLBACK_SLIDE_DURATION_MS)
+          )
+          activeBarRef.current?.style.setProperty(
+            '--hc-progress',
+            fraction.toFixed(4)
+          )
           if (fraction >= 1) {
             advanceRef.current(1)
             return
@@ -386,7 +412,7 @@ export function HotStoryPlayer({
 
     rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
-  }, [storyIndex, slideIndex])
+  }, [activeIndex])
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -401,7 +427,8 @@ export function HotStoryPlayer({
       }
     }
     document.addEventListener('visibilitychange', handleVisibility)
-    return () => document.removeEventListener('visibilitychange', handleVisibility)
+    return () =>
+      document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
 
   useEffect(() => {
@@ -411,6 +438,8 @@ export function HotStoryPlayer({
         if (contactMenuOpenRef.current) {
           closeContactMenu(true)
         } else {
+          clearStallTimer()
+          releaseStoryVideoElement(videoRef.current)
           onClose()
         }
         return
@@ -431,29 +460,19 @@ export function HotStoryPlayer({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [advance, closeContactMenu, onClose, togglePause])
+  }, [advance, clearStallTimer, closeContactMenu, onClose, togglePause])
 
-  // Preload adjacent slide WebP posters (tiny ~40KB images, zero media stream pool impact)
+  // Preload adjacent WebP posters (tiny ~40KB images, zero media stream pool impact)
   useEffect(() => {
-    if (!story || typeof Image === 'undefined') return
-    const neighborIds: string[] = []
-    if (slideIndex + 1 < story.slides.length) {
-      neighborIds.push(story.slides[slideIndex + 1]!)
-    } else if (storyIndex + 1 < stories.length) {
-      const nextFirst = stories[storyIndex + 1]?.slides[0]
-      if (nextFirst) neighborIds.push(nextFirst)
-    }
-    if (slideIndex - 1 >= 0) {
-      neighborIds.push(story.slides[slideIndex - 1]!)
-    }
-    for (const id of neighborIds) {
-      const poster = byId[id]?.posterUrl
-      if (poster) {
+    if (!currentItem || typeof Image === 'undefined') return
+    const neighbors = [videos[activeIndex + 1], videos[activeIndex - 1]]
+    for (const neighbor of neighbors) {
+      if (neighbor?.posterUrl) {
         const img = new Image()
-        img.src = poster
+        img.src = neighbor.posterUrl
       }
     }
-  }, [byId, slideIndex, stories, story, storyIndex])
+  }, [activeIndex, currentItem, videos])
 
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
     if (contactMenuOpenRef.current) return
@@ -475,17 +494,18 @@ export function HotStoryPlayer({
     const dy = t.clientY - start.y
     if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) {
       if (dx < 0) {
-        if (storyIndex + 1 >= stories.length) onClose()
-        else onSelect(storyIndex + 1, 0)
+        advance(1)
       } else {
-        onSelect(Math.max(0, storyIndex - 1), 0)
+        advance(-1)
       }
     } else if (dy > 90 && Math.abs(dx) < dy) {
+      clearStallTimer()
+      releaseStoryVideoElement(videoRef.current)
       onClose()
     }
   }
 
-  if (!mounted || !story || !currentItem || typeof document === 'undefined') {
+  if (!mounted || !currentItem || typeof document === 'undefined') {
     return null
   }
 
@@ -494,13 +514,16 @@ export function HotStoryPlayer({
       className="hc-overlay-root hc-player"
       role="dialog"
       aria-modal="true"
-      aria-label="Story viewer"
+      aria-label="Video player"
       data-testid="hot-story-player"
+      data-video-id={currentItem.id}
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           if (contactMenuOpen) {
             closeContactMenu(true)
           } else {
+            clearStallTimer()
+            releaseStoryVideoElement(videoRef.current)
             onClose()
           }
         }
@@ -567,7 +590,7 @@ export function HotStoryPlayer({
             }}
             onError={() => {
               const el = videoRef.current
-              if (!el || !el.hasAttribute('src')) return
+              if (!el || !el.hasAttribute('src') || el.error === null) return
               clearStallTimer()
               setBuffering(false)
               setVideoFailed(true)
@@ -588,23 +611,14 @@ export function HotStoryPlayer({
           ) : null}
         </div>
 
-        <div className="hc-bars" aria-hidden="true">
-          {story.slides.map((id, idx) => {
-            const isPast = idx < slideIndex
-            const isActive = idx === slideIndex
-            return (
-              <i key={`${story.id}-${id}-${idx}`}>
-                <span
-                  ref={isActive ? activeBarRef : undefined}
-                  style={
-                    isActive
-                      ? undefined
-                      : { transform: `scaleX(${isPast ? 1 : 0})` }
-                  }
-                />
-              </i>
-            )
-          })}
+        <div
+          className="hc-bars"
+          aria-hidden="true"
+          data-testid="hot-story-progress-bars"
+        >
+          <i>
+            <span ref={activeBarRef} />
+          </i>
         </div>
 
         <div className="hc-player-top">
@@ -614,7 +628,7 @@ export function HotStoryPlayer({
             src={SITE_BRAND_ASSETS.appleTouchIcon}
             alt="365D4U"
           />
-          <b>{story.title}</b>
+          <b data-testid="hot-story-player-title">{currentItem.name}</b>
           <div className="hc-player-controls">
             <button
               type="button"
@@ -654,7 +668,7 @@ export function HotStoryPlayer({
               ref={closeBtnRef}
               type="button"
               className="hc-icon"
-              aria-label="Close story"
+              aria-label="Close video"
               data-testid="hot-story-close"
               onClick={() => {
                 clearStallTimer()
@@ -671,7 +685,7 @@ export function HotStoryPlayer({
         <button
           type="button"
           className="hc-tap hc-tap-prev"
-          aria-label="Previous slide"
+          aria-label="Previous video"
           onClick={() => {
             if (contactMenuOpen) closeContactMenu(true)
             else advance(-1)
@@ -680,7 +694,7 @@ export function HotStoryPlayer({
         <button
           type="button"
           className="hc-tap hc-tap-next"
-          aria-label="Next slide"
+          aria-label="Next video"
           onClick={() => {
             if (contactMenuOpen) closeContactMenu(true)
             else advance(1)
@@ -757,11 +771,12 @@ export function HotStoryPlayer({
       <button
         type="button"
         className="hc-player-arrow hc-circle hc-pa-prev"
-        aria-label="Previous story"
+        aria-label="Previous video"
+        data-testid="hot-story-prev-arrow"
         onClick={() => {
           clearStallTimer()
           setContactMenuOpen(false)
-          onSelect((storyIndex - 1 + stories.length) % stories.length, 0)
+          onSelect((activeIndex - 1 + videos.length) % videos.length)
         }}
       >
         <HotChevronLeftIcon className="hc-icon-svg" />
@@ -769,12 +784,10 @@ export function HotStoryPlayer({
       <button
         type="button"
         className="hc-player-arrow hc-circle hc-pa-next"
-        aria-label="Next story"
+        aria-label="Next video"
+        data-testid="hot-story-next-arrow"
         onClick={() => {
-          clearStallTimer()
-          setContactMenuOpen(false)
-          if (storyIndex + 1 >= stories.length) onClose()
-          else onSelect(storyIndex + 1, 0)
+          advance(1)
         }}
       >
         <HotChevronRightIcon className="hc-icon-svg" />

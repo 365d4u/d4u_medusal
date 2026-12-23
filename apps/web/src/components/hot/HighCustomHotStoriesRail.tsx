@@ -7,13 +7,15 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { HOT_STORIES, HOT_VIDEOS_BY_ID } from '@/content/pages/hot'
+import { HOT_STORY_VIDEOS } from '@/content/pages/hot'
 import {
   HotChevronLeftIcon,
   HotChevronRightIcon,
   HotPlayIcon,
 } from './HotIcons'
 import { HotStoryPlayer } from './HotStoryPlayer'
+
+const EAGER_POSTER_COUNT = 8
 
 export interface HighCustomHotStoriesRailProps {
   onStoryOpenChange?: (open: boolean) => void
@@ -22,20 +24,17 @@ export interface HighCustomHotStoriesRailProps {
 export function HighCustomHotStoriesRail({
   onStoryOpenChange,
 }: HighCustomHotStoriesRailProps = {}) {
-  const [seenStories, setSeenStories] = useState<ReadonlySet<string>>(
+  const [seenVideos, setSeenVideos] = useState<ReadonlySet<string>>(
     () => new Set()
   )
-  const [activeStory, setActiveStory] = useState<{
-    storyIndex: number
-    slideIndex: number
-  } | null>(null)
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [canScrollBack, setCanScrollBack] = useState(false)
   const [canScrollForward, setCanScrollForward] = useState(true)
   const [isDraggingTrack, setIsDraggingTrack] = useState(false)
 
   useEffect(() => {
-    onStoryOpenChange?.(activeStory !== null)
-  }, [activeStory, onStoryOpenChange])
+    onStoryOpenChange?.(activeIndex !== null)
+  }, [activeIndex, onStoryOpenChange])
 
   useEffect(() => {
     return () => onStoryOpenChange?.(false)
@@ -128,7 +127,8 @@ export function HighCustomHotStoriesRail({
     const first = track.children[0] as HTMLElement | undefined
     const second = track.children[1] as HTMLElement | undefined
     const step = first && second ? second.offsetLeft - first.offsetLeft : 220
-    const multiplier = window.innerWidth > 850 ? 2 : 1
+    const multiplier =
+      window.innerWidth > 1100 ? 3 : window.innerWidth > 850 ? 2 : 1
     const reduced =
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
     track.scrollBy({
@@ -137,14 +137,14 @@ export function HighCustomHotStoriesRail({
     })
   }, [])
 
-  const openStory = useCallback((storyIndex: number, slideIndex = 0) => {
-    const target = HOT_STORIES[storyIndex]
+  const openVideo = useCallback((index: number) => {
+    const target = HOT_STORY_VIDEOS[index]
     if (!target) {
-      setActiveStory(null)
+      setActiveIndex(null)
       return
     }
-    setActiveStory({ storyIndex, slideIndex })
-    setSeenStories((prev) => {
+    setActiveIndex(index)
+    setSeenVideos((prev) => {
       if (prev.has(target.id)) return prev
       const next = new Set(prev)
       next.add(target.id)
@@ -165,7 +165,7 @@ export function HighCustomHotStoriesRail({
           <button
             type="button"
             className="hc-circle"
-            aria-label="Previous stories"
+            aria-label="Previous videos"
             disabled={!canScrollBack}
             onClick={() => scrollStories(-1)}
           >
@@ -174,7 +174,7 @@ export function HighCustomHotStoriesRail({
           <button
             type="button"
             className="hc-circle"
-            aria-label="Next stories"
+            aria-label="Next videos"
             disabled={!canScrollForward}
             onClick={() => scrollStories(1)}
           >
@@ -186,63 +186,58 @@ export function HighCustomHotStoriesRail({
       <div
         ref={trackRef}
         className={`hc-track${isDraggingTrack ? ' hc-drag' : ''}`}
-        aria-label="Hot custom jewelry stories"
+        aria-label="Hot custom jewelry videos"
         data-testid="hot-stories-track"
         onScroll={syncTrackArrows}
         onPointerDown={handleTrackPointerDown}
         onPointerMove={handleTrackPointerMove}
       >
-        {HOT_STORIES.map((story, storyIndex) => {
-          const coverItem = HOT_VIDEOS_BY_ID[story.slides[0] ?? '']
-          const isSeen = seenStories.has(story.id)
+        {HOT_STORY_VIDEOS.map((video, index) => {
+          const isSeen = seenVideos.has(video.id)
           return (
             <button
-              key={story.id}
+              key={video.id}
               type="button"
               className={`hc-story${isSeen ? ' hc-seen' : ''}`}
-              aria-label={`Watch ${story.title}`}
+              aria-label={`Watch ${video.name}`}
               data-testid="hot-story-card"
+              data-video-id={video.id}
               onClick={(event) => {
                 if (suppressClickRef.current && event.detail !== 0) {
                   suppressClickRef.current = false
                   return
                 }
                 suppressClickRef.current = false
-                openStory(storyIndex, 0)
+                openVideo(index)
               }}
             >
-              {coverItem ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={coverItem.posterUrl} alt="" draggable={false} />
-              ) : null}
-              <span className="hc-bars" aria-hidden="true">
-                {story.slides.map((slideId, idx) => (
-                  <i key={`${story.id}-${slideId}-${idx}`}>
-                    <span style={{ transform: `scaleX(${idx === 0 ? 1 : 0})` }} />
-                  </i>
-                ))}
-              </span>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={video.posterUrl}
+                alt=""
+                draggable={false}
+                loading={index < EAGER_POSTER_COUNT ? 'eager' : 'lazy'}
+                decoding="async"
+              />
               <span className="hc-story-text">
                 <span className="hc-play-ring" aria-hidden="true">
                   <i>
                     <HotPlayIcon className="hc-icon-svg" />
                   </i>
                 </span>
-                {story.title}
+                <span className="hc-story-title">{video.shortTitle}</span>
               </span>
             </button>
           )
         })}
       </div>
 
-      {activeStory ? (
+      {activeIndex !== null ? (
         <HotStoryPlayer
-          stories={HOT_STORIES}
-          byId={HOT_VIDEOS_BY_ID}
-          storyIndex={activeStory.storyIndex}
-          slideIndex={activeStory.slideIndex}
-          onSelect={(storyIndex, slideIndex) => openStory(storyIndex, slideIndex)}
-          onClose={() => setActiveStory(null)}
+          videos={HOT_STORY_VIDEOS}
+          activeIndex={activeIndex}
+          onSelect={openVideo}
+          onClose={() => setActiveIndex(null)}
         />
       ) : null}
     </section>

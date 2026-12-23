@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
-  HOT_STORIES,
+  HOT_STORY_VIDEO_ORDER,
+  HOT_STORY_VIDEOS,
   HOT_VIDEOS,
   HOT_VIDEOS_BY_ID,
   distributeCatalogMasonryColumns,
@@ -11,7 +12,6 @@ import {
   isHighCustomRootCategory,
   resolveHighCustomCardSubtitle,
   resolveHotColumnCount,
-  resolveStorySlideCta,
 } from '../src/content/pages/hot.ts'
 import type { CategoryNode } from '../src/lib/catalog-api.ts'
 import type { CatalogProductCard } from '../src/lib/storefront-api.ts'
@@ -57,28 +57,29 @@ function makeMockProduct(overrides: Partial<CatalogProductCard> = {}): CatalogPr
   }
 }
 
-describe('Item 553: /product-category/high-custom Hot Stories & For You view', () => {
-  it('ships 9 curated Hot stories covering 100% of all 39 real R2 studio videos', () => {
+describe('Item 553: /product-category/high-custom Hot 39-card rail & For You view', () => {
+  it('ships all 39 unique studio videos in curated flat order with zero collection folding', () => {
     assert.equal(HOT_VIDEOS.length, 39)
-    assert.equal(HOT_STORIES.length, 9)
+    assert.equal(HOT_STORY_VIDEO_ORDER.length, 39)
+    assert.equal(HOT_STORY_VIDEOS.length, 39)
 
-    const coveredIds = new Set<string>()
-    for (const story of HOT_STORIES) {
-      assert.ok(story.slides.length >= 2, `Story ${story.id} must have >= 2 slides`)
-      for (const slideId of story.slides) {
-        const video = HOT_VIDEOS_BY_ID[slideId]
-        assert.ok(video, `Story ${story.id} references unknown video ${slideId}`)
-        coveredIds.add(slideId)
-      }
-    }
+    const uniqueOrderIds = new Set(HOT_STORY_VIDEO_ORDER)
+    assert.equal(uniqueOrderIds.size, 39, 'HOT_STORY_VIDEO_ORDER must have 39 unique IDs')
 
-    assert.equal(
-      coveredIds.size,
-      39,
-      '9 curated Hot stories must cover all 39 studio videos'
-    )
+    const uniqueFeedIds = new Set(HOT_STORY_VIDEOS.map((item) => item.id))
+    assert.equal(uniqueFeedIds.size, 39, 'HOT_STORY_VIDEOS must have 39 unique videos')
+
+    // Curated lead-in starts with 2027 drops
+    assert.equal(HOT_STORY_VIDEOS[0]?.id, 'hot-32')
+    assert.equal(HOT_STORY_VIDEOS[1]?.id, 'hot-38')
 
     for (const item of HOT_VIDEOS) {
+      assert.ok(uniqueFeedIds.has(item.id), `Missing ${item.id} in HOT_STORY_VIDEOS`)
+      assert.equal(HOT_VIDEOS_BY_ID[item.id]?.id, item.id)
+      assert.ok(
+        item.shortTitle.trim().length > 0 && item.shortTitle.trim().length <= 28,
+        `shortTitle for ${item.id} should be concise (got "${item.shortTitle}")`
+      )
       assert.ok(
         item.videoUrl.startsWith(EXPECTED_MEDIA_PREFIX) &&
           item.videoUrl.endsWith('.mp4'),
@@ -94,7 +95,7 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     }
   })
 
-  it('strictly scopes the Hot Stories view to /product-category/high-custom root only', () => {
+  it('strictly scopes the Hot rail view to /product-category/high-custom root only', () => {
     assert.equal(isHighCustomRootCategory(['high-custom'], 'high-custom'), true)
     assert.equal(isHighCustomRootCategory(['HIGH-CUSTOM'], 'high-custom'), true)
     assert.equal(isHighCustomRootCategory(['high-custom', 'pendant'], 'pendant'), false)
@@ -103,7 +104,7 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     assert.equal(isHighCustomRootCategory([], 'high-custom'), false)
   })
 
-  it('filters visible subcategories, resolves card subtitles, balances masonry columns, and maps story CTAs', () => {
+  it('filters visible subcategories, resolves card subtitles, and balances masonry columns', () => {
     const subcats: CategoryNode[] = [
       { id: 'c1', handle: 'pendant', name: 'Pendants', description: null, count: 42, parentId: 'hc', pathSegments: ['high-custom', 'pendant'], href: '/product-category/high-custom/pendant', children: [] },
       { id: 'c2', handle: 'empty', name: 'Empty', description: null, count: 0, parentId: 'hc', pathSegments: ['high-custom', 'empty'], href: '/product-category/high-custom/empty', children: [] },
@@ -194,20 +195,9 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
     const buckets = distributeCatalogMasonryColumns(sampleProducts, 4, 280, false)
     assert.equal(buckets.length, 4)
     assert.equal(buckets.flat().length, 12)
-
-    const studioStory = HOT_STORIES.find((s) => s.id === 'studio-live')!
-    const dropsStory = HOT_STORIES.find((s) => s.id === 'new-drops')!
-    assert.deepEqual(resolveStorySlideCta(studioStory), {
-      label: 'Start a Design',
-      href: '/contact',
-    })
-    assert.deepEqual(resolveStorySlideCta(dropsStory), {
-      label: 'Explore Nameplates',
-      href: '/product-category/high-custom/pendant',
-    })
   })
 
-  it('preserves Item 548 CategoryPageRenderer precedence, full site chrome, and zero backdrop-blur redlines', () => {
+  it('renders flat 39-card rail without collection grouping, sequential single-video player, and preserves performance & UI redlines', () => {
     // Must NOT ship standalone /hot route
     assert.equal(
       existsSync(path.join(WEB_ROOT, 'src/app/hot/page.tsx')),
@@ -249,12 +239,47 @@ describe('Item 553: /product-category/high-custom Hot Stories & For You view', (
       )
     }
 
-    // Story player bottom CTA must be a Contact us button opening shared ContactChannelMenuPanel upward
-    // with Design concept label, ref-driven progress (no 60fps setProgress state), and stall recovery
+    // Rail renders HOT_STORY_VIDEOS directly (no HOT_STORIES collection grouping, lazy posters after first 8, no multi-segment card bars)
+    const hotContentSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/content/pages/hot.ts'),
+      'utf8'
+    )
+    assert.equal(hotContentSrc.includes('HOT_STORIES'), false)
+    assert.equal(hotContentSrc.includes('HotStoryCollection'), false)
+
+    const railSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/HighCustomHotStoriesRail.tsx'),
+      'utf8'
+    )
+    assert.match(railSrc, /HOT_STORY_VIDEOS\.map/)
+    assert.equal(railSrc.includes('HOT_STORIES'), false)
+    assert.equal(railSrc.includes('hc-bars'), false)
+    assert.match(railSrc, /EAGER_POSTER_COUNT\s*=\s*8/)
+    assert.match(railSrc, /loading=\{index < EAGER_POSTER_COUNT \? 'eager' : 'lazy'\}/)
+    assert.match(railSrc, /hc-seen/)
+    assert.match(railSrc, /hc-story-title/)
+
+    // CSS clamps card title to 2 lines cleanly
+    const cssSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/hot-stories.css'),
+      'utf8'
+    )
+    assert.match(cssSrc, /\.hc-story-title[\s\S]*-webkit-line-clamp:\s*2/)
+
+    // Fullscreen player: single-video sequential playback, single progress bar, ref-driven --hc-progress,
+    // immediate src release on switch/unmount, stall recovery, Design concept + Contact us upward menu
     const playerSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/hot/HotStoryPlayer.tsx'),
       'utf8'
     )
+    assert.equal(playerSrc.includes('HotStoryCollection'), false)
+    assert.equal(playerSrc.includes('slideIndex'), false)
+    assert.match(playerSrc, /videos:\s*readonly HotStoryVideoItem\[\]/)
+    assert.match(playerSrc, /activeIndex:\s*number/)
+    assert.match(playerSrc, /releaseStoryVideoElement\(el\)/)
+    assert.match(playerSrc, /video\.removeAttribute\('src'\)/)
+    assert.match(playerSrc, /data-testid="hot-story-player-title"/)
+    assert.match(playerSrc, /\{currentItem\.name\}/)
     assert.match(playerSrc, /ContactChannelMenuPanel/)
     assert.match(playerSrc, /data-testid="hot-story-contact-trigger"/)
     assert.match(playerSrc, /<span>Contact us<\/span>/)
