@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
   Archive,
+  Contact,
   CreditCard,
   FolderKanban,
   Headset,
@@ -13,6 +14,7 @@ import {
   Scale,
   Search,
   ShoppingBag,
+  Users,
 } from 'lucide-react'
 import {
   CommandDialog,
@@ -183,6 +185,22 @@ export function CommandSearch({
         icon: <Archive className="h-4 w-4 text-muted-foreground" />,
       })
     }
+    if (permissions.canAccessCustomers) {
+      items.push(
+        {
+          label: t('客户', 'Customers'),
+          keywords: 'customers 客户 档案 预览',
+          href: '/customers',
+          icon: <Users className="h-4 w-4 text-muted-foreground" />,
+        },
+        {
+          label: t('客户主档 (CUS)', 'Customer Master (CUS)'),
+          keywords: 'customer profiles master cus crm merge 客户主档 客户编号 合并 邮箱',
+          href: '/customer-profiles',
+          icon: <Contact className="h-4 w-4 text-muted-foreground" />,
+        }
+      )
+    }
     if (permissions.canAccessFinance) {
       items.push({
         label: t('收款对账与异常', 'Payment Reconciliation'),
@@ -222,6 +240,38 @@ export function CommandSearch({
         )}
       />
       <CommandList>
+        {query.trim().length >= 2 && permissions.canAccessCustomers && (
+          <CommandGroup heading={t('客户主档快捷检索 (CUS)', 'Customer Master Lookup')}>
+            <CommandItem
+              value={`search-customer-profiles-${query}`}
+              onSelect={() => {
+                const trimmed = query.trim()
+                if (/^CUS\d+$/i.test(trimmed)) {
+                  go(`/customer-profiles?cus=${encodeURIComponent(trimmed.toUpperCase())}`)
+                } else {
+                  go(`/customer-profiles?q=${encodeURIComponent(trimmed)}`)
+                }
+              }}
+              data-testid="command-search-customer-profiles"
+            >
+              <Contact className="h-4 w-4 text-muted-foreground" />
+              <span>
+                {/^CUS\d+$/i.test(query.trim())
+                  ? t(
+                      `直接打开客户主档 ${query.trim().toUpperCase()}`,
+                      `Open Customer Profile ${query.trim().toUpperCase()}`
+                    )
+                  : t(
+                      `在「客户主档 (CUS)」中检索 "${query.trim()}"`,
+                      `Search "${query.trim()}" in Customer Master (CUS)`
+                    )}
+              </span>
+            </CommandItem>
+          </CommandGroup>
+        )}
+
+        {query.trim().length >= 2 && permissions.canAccessCustomers && <CommandSeparator />}
+
         {query.trim().length >= 2 && (
           <CommandGroup heading={t('订单精确检索（单号 / ID / 别名）', 'Exact Order Lookup')}>
             <CommandItem

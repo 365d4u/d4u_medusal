@@ -1,5 +1,13 @@
 import {
   SELF_SERVE_PDF_ERROR,
+  type AdminCustomerIdentityAddRequest,
+  type AdminCustomerIdentityResponse,
+  type AdminCustomerIdentityRevokeRequest,
+  type AdminCustomerMergeRequest,
+  type AdminCustomerMergeResponse,
+  type AdminCustomerProfileDetailResponse,
+  type AdminCustomerProfileListResponse,
+  type AdminCustomerProfileQuery,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
@@ -116,6 +124,38 @@ const CODE_MESSAGES: Record<string, string> = {
   INVALID_CUSTOMER_QUERY: '搜索条件格式无效，请检查后重试 / Invalid search query.',
   CUSTOMER_SEARCH_UNAVAILABLE: '客户搜索服务暂时不可用，请稍后重试 / Customer search is temporarily unavailable.',
   CUSTOMER_NOT_FOUND: '未找到该客户记录 / Customer not found.',
+  CRM_ID_CONFLICT:
+    '双方客户绑定了不同的 CRM 编号，无法直接合并，请先核实 CRM 归属 / Cannot merge customers linked to different CRM IDs.',
+  CUSTOMER_VERSION_CONFLICT:
+    '客户主档信息已被他人更新（数据版本冲突），请刷新最新档案后重试 / Customer profile was updated elsewhere; please refresh and retry.',
+  VERSION_CONFLICT:
+    '客户主档信息已被他人更新（数据版本冲突），请刷新最新档案后重试 / Record version conflict; please refresh and retry.',
+  CUSTOMER_IDENTITY_CONFLICT:
+    '该邮箱已归属其他客户或存在账号冲突，无法绑定或迁移 / Email belongs to another customer or has an account conflict.',
+  EMAIL_CONFLICT:
+    '该邮箱已归属其他客户或存在账号冲突，无法绑定或迁移 / Email conflict with another customer.',
+  CUSTOMER_SELF_MERGE:
+    '不能将客户合并到自身，请选择另一位活跃客户 / Cannot merge a customer into itself.',
+  SELF_MERGE:
+    '不能将客户合并到自身，请选择另一位活跃客户 / Cannot merge a customer into itself.',
+  CYCLE_DETECTED:
+    '检测到合并链闭环，操作已拦截，请核查客户合并关系 / Merge cycle detected; operation blocked.',
+  CUSTOMER_NOT_ACTIVE:
+    '当前客户主档非活跃状态（可能已合并或处于待核），仅活跃主档支持此操作 / Only active customer profiles support this action.',
+  ALREADY_MERGED:
+    '该客户主档已完成合并，请前往目标主档继续操作 / This customer profile is already merged.',
+  IDENTITY_ALREADY_REVOKED:
+    '该邮箱授权已处于撤销状态，无需重复操作 / This email authorization is already revoked.',
+  MERGE_REQUEST_CONFLICT:
+    '相同的合并请求编号已被用于其他参数，请刷新后重新发起合并 / Duplicate merge request ID with different parameters; please refresh and retry.',
+  INVALID_MERGE:
+    '合并参数不完整或无效，请检查源客户、目标客户与合并原因 / Invalid merge parameters.',
+  INVALID_CUSTOMER_REQUEST:
+    '客户主档请求参数无效，请检查输入格式后重试 / Invalid customer profile request.',
+  CUSTOMER_MASTER_UNAVAILABLE:
+    '客户主档服务暂时不可用，请稍后重试 / Customer master service is temporarily unavailable.',
+  IAM_LOGIN_REQUIRED:
+    '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
   READ_ONLY_PREVIEW_FORBIDDEN: '当前账号无权打开该客户的前台客户视角 / You do not have permission to open Storefront Customer View.',
   INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
@@ -784,6 +824,64 @@ export const adminApi = {
         signal,
       }
     )
+  },
+
+  // Customer Master (CUS Profiles, Identities & Atomic Merge)
+  listCustomerProfiles(
+    params: AdminCustomerProfileQuery = {},
+    signal?: AbortSignal
+  ): Promise<AdminCustomerProfileListResponse> {
+    return requestJson<AdminCustomerProfileListResponse>(
+      `/api/admin/customer-profiles${qs({
+        q: params.q,
+        status: params.status,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  getCustomerProfileDetail(
+    customerNo: string,
+    signal?: AbortSignal
+  ): Promise<AdminCustomerProfileDetailResponse> {
+    return requestJson<AdminCustomerProfileDetailResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}`,
+      { signal }
+    )
+  },
+  addCustomerProfileIdentity(
+    customerNo: string,
+    body: AdminCustomerIdentityAddRequest
+  ): Promise<AdminCustomerIdentityResponse> {
+    return requestJson<AdminCustomerIdentityResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}/identities`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  revokeCustomerProfileIdentity(
+    customerNo: string,
+    identityId: string,
+    body: AdminCustomerIdentityRevokeRequest
+  ): Promise<AdminCustomerIdentityResponse> {
+    return requestJson<AdminCustomerIdentityResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}/identities/${encodeURIComponent(identityId)}/revoke`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  mergeCustomerProfiles(
+    body: AdminCustomerMergeRequest
+  ): Promise<AdminCustomerMergeResponse> {
+    return requestJson<AdminCustomerMergeResponse>('/api/admin/customer-profiles/merge', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
   },
   listCustomers(
     params: { q?: string; limit?: number; offset?: number; fields?: string } = {},

@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  Contact,
   Headset,
   LayoutGrid,
   LogOut,
@@ -82,6 +83,8 @@ function resolveBreadcrumbs(
   if (pathname.startsWith('/orders/')) return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('订单详情', 'Order Detail') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers') return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
+  if (pathname === '/customer-profiles')
+    return [{ label: t('日常运营', 'Operations') }, { label: t('客户主档 (CUS)', 'Customer Master (CUS)') }]
   if (pathname === '/reviews') return [{ label: t('日常运营', 'Operations') }, { label: t('评价与问答', 'Reviews & Q&A') }]
   if (pathname === '/marketing/promotions') return [{ label: t('日常运营', 'Operations') }, { label: t('促销与特价', 'Promotions & Pricing') }]
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
@@ -358,16 +361,33 @@ function AdminSidebarBody() {
             )}
 
             {permissions.canAccessCustomers && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/customers'}
-                  tooltip={t('客户', 'Customers')}
-                  onClick={() => navigate('/customers')}
-                >
-                  <Users className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('客户', 'Customers')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              <>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/customers'}
+                    tooltip={t('客户', 'Customers')}
+                    onClick={() => navigate('/customers')}
+                  >
+                    <Users className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('客户', 'Customers')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/customer-profiles'}
+                    tooltip={t('客户主档 (CUS)', 'Customer Master (CUS)')}
+                    onClick={() => navigate('/customer-profiles')}
+                    data-testid="nav-customer-profiles"
+                  >
+                    <Contact className="h-4 w-4 shrink-0" />
+                    {open && (
+                      <span className="truncate">
+                        {t('客户主档 (CUS)', 'Customer Master (CUS)')}
+                      </span>
+                    )}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </>
             )}
 
             {permissions.canAccessReviews && (
