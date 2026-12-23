@@ -120,6 +120,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
     if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
+    if (/^\/[^/]+\/manual-refunds$/.test(path)) return method==='POST' && financeGrant(grant)
     if (path==="/payment-links/claim") return method==="POST" && financeGrant(grant) && (grant.super_admin || grant.pages.includes("invoices"))
     return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
       (method==='POST' && path==='') ||
@@ -151,7 +152,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   }
   if (clean==='/admin/payment-bills' || clean.startsWith('/admin/payment-bills/')) {
     if (method==='GET' && /^\/admin\/payment-bills\/medusa_invoice\/[^/]+$/.test(clean)) return grant.pages.includes('invoices')
-    if (method==='GET' && /^\/admin\/payment-bills\/(?:woo_legacy|woo_receipt)\/[^/]+$/.test(clean)) return grant.pages.includes('orders')
+    if (method==='GET' && /^\/admin\/payment-bills\/(?:woo_legacy|woo_receipt|standard_checkout)\/[^/]+$/.test(clean)) return grant.pages.includes('orders')
     if (method==='GET' && /^\/admin\/payment-bills\/(?:self_serve_deposit(?:\/|:|%3A))?co_[\w-]+$/i.test(clean))
       return grant.pages.some(page=>page==='invoices'||page==='custom-orders')
     return ((method==='GET' && clean==='/admin/payment-bills') || (method==='POST' && clean==='/admin/payment-bills/pdf'))

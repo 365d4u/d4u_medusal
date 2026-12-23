@@ -1,4 +1,8 @@
-// Standalone, local SQL only. No Medusa workflows, notifications or outbox.
+// Standalone SQL mode reuses an existing draft. Medusa exec can also provision it.
+import type { ExecArgs } from '@medusajs/framework/types'
+import { Modules } from '@medusajs/framework/utils'
+import { ensureGenericCustomProduct } from '../lib/generic-custom-product'
+import { backfillProducts } from '../modules/customer-account/order-products'
 import { parseArgs } from 'node:util'
 import { Client } from 'pg'
 import type { Connection } from '../modules/customization/store'
@@ -123,6 +127,7 @@ async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean,rep
           FROM d4u_flow_order_staging f JOIN d4u_order_source s ON s.source_system='flow_staging' AND s.source_key=f.id
           JOIN d4u_order o ON o.id=s.order_id WHERE f.id=ANY($1) AND o.origin='legacy_flow' AND o.deleted_at IS NULL)
           UPDATE d4u_order o SET detail_json=coalesce(o.detail_json,'{}')||jsonb_build_object('classification',a.c),
+            line_items=CASE WHEN a.c->>'fulfillment_mode' IS DISTINCT FROM o.fulfillment_mode THEN NULL ELSE o.line_items END,
             fulfillment_mode=coalesce(a.c->>'fulfillment_mode',o.fulfillment_mode),version=o.version+1,updated_at=now()
           FROM candidates a WHERE o.id=a.id AND o.version=a.version AND a.c IS NOT NULL
             AND o.detail_json->'classification' IS DISTINCT FROM a.c RETURNING o.id`,[batch.map(b=>b.id)])
@@ -156,11 +161,18 @@ export async function backfillOrderMaster(args:string[]) {
     else await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     const result = {mode:apply?'apply':'dry-run',flow:await migrate(db,'flow',apply,values['repair-classification']),
       custom:await migrate(db,'custom',apply),native:await backfillNativeOrders(db,apply),
-      media:await migrate(db,'media',apply)}
+      media:await migrate(db,'media',apply),products:await backfillProducts(db,apply)}
     if (apply) await syncOrderMonthlySequences(db)
     else await db.query('COMMIT')
     return result
   } finally { await db.end() }
+}
+
+export default async function run({container,args}:ExecArgs) {
+  args=args.map(arg=>arg==='apply'?'--apply':arg)
+  if (args.includes('--apply') && !args.includes('--dry-run'))
+    await ensureGenericCustomProduct(container.resolve(Modules.PRODUCT))
+  console.log(JSON.stringify(await backfillOrderMaster(args)))
 }
 
 if (require.main===module) backfillOrderMaster(process.argv.slice(2))

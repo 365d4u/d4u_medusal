@@ -1,3 +1,4 @@
+import { publicProductSql } from './generic-custom-product'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { Pool } from 'pg'
 import type { CatalogFeedItem } from '../shared/contracts'
@@ -21,7 +22,7 @@ async function headers(db: Pool, channels: string[], after:string) {
       WHERE sc.product_id=p.id AND sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL
         AND c.deleted_at IS NULL AND NOT c.is_disabled
     ) visible ON visible.channel_ids IS NOT NULL
-    WHERE p.status='published' AND p.deleted_at IS NULL AND p.id>$2
+    WHERE ${publicProductSql} AND p.id>$2
     ORDER BY p.id LIMIT $3
   ), categories AS (
     SELECT p.id AS product_id,c.id,c.parent_category_id,c.name,c.handle,c.rank,c.is_internal

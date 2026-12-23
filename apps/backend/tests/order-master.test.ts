@@ -212,9 +212,10 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     }))
   })
 
-  const input = {customer_no:'CUS1',title:'Private ring',fulfillment_mode:'standard' as const,
+  const input = {customer_no:'CUS1',title:'Private ring',fulfillment_mode:'standard' as const,product_id:'prod_ring',
     product_total_cents:10000,shipping_fee_cents:500}
-  await pg.query(`INSERT INTO customer(id,email,has_account) VALUES ('native','buyer@example.test',true);
+  await pg.query(`INSERT INTO product(id,title,handle,status) VALUES ('prod_ring','Real ring','ring','published');
+    INSERT INTO customer(id,email,has_account) VALUES ('native','buyer@example.test',true);
     INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS1'),('CUS2'),('CUS3');
     INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id)
       VALUES ('CID_'||repeat('C',32),'CUS1','buyer@example.test','native')`)
@@ -230,6 +231,7 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     await pg.query("UPDATE d4u_order_monthly_seq SET last_seq=9999 WHERE order_month='26DEC'")
     assert.equal(await issue('2026-12-31T15:59:59.999Z'),'CD26DEC10000')
     assert.equal(await issue('2026-12-31T16:00:00Z'),'CD27JAN0001')
+    assert.equal(first.product_title,'Real ring')
     assert.equal(first.grand_total_cents,'10500')
     assert.equal(first.paid_ratio_bps,0)
     assert.equal(await scalar("SELECT count(*)::int AS n FROM d4u_order_source WHERE source_system='website' AND source_key=order_id"),1)
@@ -420,6 +422,16 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     await api('',403)
     await api('',403,input)
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{orders}'")
+    assert.equal((await api('',400,{...input,product_id:null})).code,'PRODUCT_REQUIRED')
+    assert.equal((await api('',400,{...input,variant_id:'wrong'})).code,'INVALID_PRODUCT')
+    const products=(await api('/products',200)).products
+    assert.ok(products.some((p:any)=>p.product_id==='prod_ring'))
+    assert.ok(products.every((p:any)=>p.product_handle!=='d4u-custom-jewelry-generic'))
+    const generic=(await api('',201,{...input,product_id:null,fulfillment_mode:'bespoke',title:'Generic bespoke',customer_no:'CUS3'})).order
+    assert.equal(generic.is_generic_custom_product,true)
+    assert.equal(generic.product_handle,'d4u-custom-jewelry-generic')
+    assert.ok(generic.variant_id)
+    assert.equal((await api('',400,{...input,product_id:generic.product_id})).code,'INVALID_PRODUCT')
     await api('',400,{...input,total_paid_cents:10000})
     await api('',400,{...input,product_total_cents:Number.MAX_SAFE_INTEGER+1})
     await api('?limit=0',400)
@@ -427,6 +439,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     const {order} = await api('',201,{...input,product_total_cents:null,fulfillment_mode:'bespoke',
       threshold_policy_code:'policy_b_default'})
     assert.ok(order.threshold_policy_snapshot_json)
+    assert.equal(order.product_id,'prod_ring')
+    assert.equal(order.is_generic_custom_product,false)
     assert.deepEqual([order.customer_no,order.paid_ratio_bps,order.grand_total_cents],['CUS2',null,null])
     const path = '/'+order.id
     const patch = (suffix:string,status:number,body:unknown)=>api(path+'/'+suffix,status,body,true,'PATCH')

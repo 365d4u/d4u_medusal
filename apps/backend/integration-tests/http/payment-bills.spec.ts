@@ -1,3 +1,5 @@
+import { ensureGenericCustomProduct, genericHandle } from '../../src/lib/generic-custom-product'
+import { invoicePayPath } from '../../src/lib/invoices'
 import { randomUUID } from 'node:crypto'
 import { sign } from 'jsonwebtoken'
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
@@ -125,7 +127,7 @@ medusaIntegrationTestRunner({
           FROM generate_series(1,51);
       `)
       const initial = await list()
-      expect(initial.visible_sources).toEqual([native,legacy,'self_serve_deposit'])
+      expect(initial.visible_sources).toEqual([native,legacy,'self_serve_deposit','standard_checkout'])
       expect(initial.summary).toMatchObject({today_paid_count:22,today_paid_gross_cents:305900,
         today_by_source:{medusa_invoice:{count:7,gross_cents:75000},woo_legacy:{count:15,gross_cents:230900}}})
       expect(initial.total).toBe(26)
@@ -143,7 +145,7 @@ medusaIntegrationTestRunner({
       expect((await list({paid_from:initial.summary.shanghai_date,paid_to:initial.summary.shanghai_date})).total).toBe(22)
       expect((await list({},invoices)).visible_sources).toEqual([native,'self_serve_deposit'])
       expect((await list({},invoices)).summary.today_paid_count).toBe(7)
-      expect((await list({},orders)).visible_sources).toEqual([legacy])
+      expect((await list({},orders)).visible_sources).toEqual([legacy,'standard_checkout'])
       expect((await list({},orders)).summary.today_paid_count).toBe(15)
       expect((await list({},both)).summary).toEqual(initial.summary)
       for (let i=1;i<=15;i++) {
@@ -175,7 +177,7 @@ medusaIntegrationTestRunner({
       const ocean = (await api.get(root+'/'+native+'/200031',admin)).data
       expect(ocean.ocean_verified_receipt).toMatchObject({card_last_four:'1111',payment_authType:'2',risk:'Low'})
       const unpaid = (await api.get(root+'/'+native+'/200035',admin)).data
-      expect(unpaid.payment_url).toMatch(/^https:\/\/localhost\/payit\/200035\/wc_order_[A-Za-z0-9]{13}$/)
+      expect(unpaid.payment_url).toBe('https://localhost'+invoicePayPath({display_id:200035,token:'a'.repeat(64)}))
       expect(unpaid.capabilities.can_edit_contact).toBe(true)
       // Non-monetary attempts stay in the timeline without replacing a historical
       // settlement or splitting a cross-gateway retry into two bills.
@@ -338,6 +340,57 @@ medusaIntegrationTestRunner({
           expect((await api.post('/admin/'+path,{},actor)).status).toBe(403)
         expect((await api.patch('/admin/custom-orders/co_1',{},actor)).status).toBe(403)
       }
+      // No projection required for visibility. Even a checkout with multiple
+      // captures must contribute one row and never grant invoice actions.
+      await db.query(`INSERT INTO "order"(id,display_id,email,currency_code,status)
+        VALUES ('checkout',234567,'shopper@example.test','usd','pending');
+        INSERT INTO payment_collection(id,amount,raw_amount,currency_code,captured_amount,status)
+          VALUES ('shop_pc',120,'{}','usd',120,'completed');
+        INSERT INTO order_payment_collection(id,order_id,payment_collection_id) VALUES ('shop_op','checkout','shop_pc');
+        INSERT INTO payment_session(id,payment_collection_id,amount,raw_amount,currency_code,provider_id,status)
+          VALUES ('shop_session','shop_pc',120,'{}','usd','pp_paypal_paypal','captured');
+        INSERT INTO payment(id,payment_collection_id,payment_session_id,amount,raw_amount,currency_code,provider_id,data,captured_at)
+          VALUES ('shop_p','shop_pc','shop_session',120,'{}','usd','pp_paypal_paypal','{"capture_id":"SHOP-CAP"}',now());
+        INSERT INTO capture(id,payment_id,amount,raw_amount) VALUES ('shop_c1','shop_p',60,'{}'),('shop_c2','shop_p',60,'{}')`)
+      const shop=await list({source:'standard_checkout',q:'SHOP-CAP'},orders)
+      expect(shop.total).toBe(1)
+      expect(shop.summary.filtered_paid_gross_cents).toBe(12000)
+      expect(shop.items[0]).toMatchObject({display_number:'234567',net_cents:12000,claimable_cents:'0',
+        capabilities:{can_void:false,can_copy_payment_url:false}})
+      const shopUrl=root+'/standard_checkout/234567'
+      expect((await api.get(shopUrl,invoices)).status).toBe(403)
+      expect((await api.get(shopUrl,orders)).data.captures).toHaveLength(2)
+      expect((await list({source:'standard_checkout'})).total).toBe(1)
+      const products=scope.resolve(Modules.PRODUCT)
+      const generic=await ensureGenericCustomProduct(products)
+      expect(await ensureGenericCustomProduct(products)).toEqual(generic)
+      const anchors=await products.listProducts({handle:genericHandle},{relations:['variants']})
+      expect(anchors).toHaveLength(1)
+      expect(anchors[0]).toMatchObject({status:'draft',metadata:{internal_only:true,d4u_generic_custom_product:true}})
+      expect(anchors[0].variants).toHaveLength(1)
+      expect((await api.post('/admin/products/'+generic.product_id,{status:'published'},admin)).status).toBe(400)
+      expect((await products.retrieveProduct(generic.product_id)).status).toBe('draft')
+      const channel=await scope.resolve(Modules.SALES_CHANNEL).createSalesChannels({name:'Test store'})
+      const region=await scope.resolve(Modules.REGION).createRegions({name:'Test region',currency_code:'usd'})
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ('store','store',$1)`,
+        [{region_id:region.id,sales_channel_id:channel.id}])
+      await db.query(`INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS51');
+        INSERT INTO d4u_order(id,order_no,customer_no,origin,status,title)
+          VALUES ('target','CD26DEC5001','CUS51','website_admin','active','Ring'),
+            ('cancelled','CD26DEC5002','CUS51','website_admin','cancelled','Ring')`)
+      const create=(target_order_id?:string|null,key=randomUUID())=>api.post('/admin/invoices',
+        {target_order_id,items:[{title:'Deposit',quantity:1,unit_price:10}]},
+        {...admin,headers:{...admin.headers,'idempotency-key':key}})
+      for (const bad of ['missing','cancelled']) expect((await create(bad)).status).toBe(400)
+      const key=randomUUID()
+      const created=await create('target',key)
+      expect(created.status).toBe(201)
+      expect(created.data.invoice.target_order_id).toBe('target')
+      expect((await create(null,key)).status).toBe(400)
+      const number=created.data.invoice.display_id
+      expect((await api.get('/admin/invoices/'+number,admin)).data.invoice.target_order_id).toBe('target')
+      expect((await api.get(root+'/'+native+'/'+number,admin)).data.target_order_id).toBe('target')
+      expect((await create('')).data.invoice.target_order_id).toBeNull()
       // A same-number but unrelated Woo snapshot cannot be unpacked by
       // jsonb_to_record. Neither an empty candidate set nor a targeted lookup
       // may expand it. The two verified migration paths must still apply.

@@ -336,6 +336,25 @@ test('favorites use one live batch for search, feeds and popularity with the sam
   assert.equal((await detail('p1')).data.product.favorites_count,25)
 })
 
+test('draft or reserved products are absent from search, detail, native listings and expanded groups',async t=>{
+  const {pg,get,detail}=await catalogFixture(t,3)
+  await pg.exec(`UPDATE product SET status='draft' WHERE id='p1';
+    UPDATE product SET handle='d4u-custom-jewelry-generic' WHERE id='p2';
+    UPDATE product SET metadata='{"internal_only":true}' WHERE id='p3'`)
+  assert.deepEqual((await get()).products,[])
+  assert.deepEqual((await get({q:'Product'})).products,[])
+  for (const handle of ['p1','d4u-custom-jewelry-generic','p3']) assert.equal((await detail(handle)).code,404)
+  const products=[{id:'p1'},{id:'p2'},{id:'p3'}]
+  const req=(data:any[])=>({scope:{resolve:()=>({graph:async()=>({data,metadata:{count:data.length}})})},
+    filterableFields:{},params:{id:'p1'},queryConfig:{fields:['id','products.id']}} as any)
+  const res:any={status(){return this},json(body){this.body=body}}
+  await nativeProducts(req(products),res)
+  assert.deepEqual(res.body.products,[])
+  await assert.rejects(nativeProduct(req(products),res),{type:'not_found'})
+  await categories(req([{id:'g',products}]),res)
+  assert.deepEqual(res.body.product_categories[0].products,[])
+})
+
 test('Store groups batch expanded products and redact quoted rows without changing the native payload',async t=>{
   const {pg,queries} = await catalogFixture(t,3)
   await pg.query("UPDATE product SET metadata=$1 WHERE id='p1'",[{catalog_cover_video:cover}])

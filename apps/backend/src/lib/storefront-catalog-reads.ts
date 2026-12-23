@@ -1,3 +1,4 @@
+import { publicProductSql } from './generic-custom-product'
 import type { Pool } from 'pg'
 import type { CatalogProductsQuery, CatalogRegion } from '../shared/contracts'
 import { highCustomTree } from './storefront-categories'
@@ -49,7 +50,7 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
       bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
     ${cardMetadata}
-  WHERE p.deleted_at IS NULL AND p.status='published'
+  WHERE ${publicProductSql}
     AND ($7::text[] IS NULL OR p.id=ANY($7::text[]))
     AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM product_category_product pc JOIN subtree s
       ON s.id=pc.product_category_id WHERE pc.product_id=p.id))
@@ -89,8 +90,8 @@ export async function productDetail(db: Pool, channels: string[], handle: string
     categories.items AS categories,
     ARRAY(SELECT jsonb_build_object('id',t.id,'value',t.value) FROM product_tags pt JOIN product_tag t ON t.id=pt.product_tag_id
       WHERE pt.product_id=p.id AND t.deleted_at IS NULL ORDER BY t.value,t.id) AS tags
-  FROM (SELECT id,title,subtitle,handle,thumbnail,created_at,description,metadata FROM product
-    WHERE handle=$2 AND status='published' AND deleted_at IS NULL LIMIT 1) p
+  FROM (SELECT id,title,subtitle,handle,thumbnail,created_at,description,metadata FROM product p
+    WHERE handle=$2 AND ${publicProductSql} LIMIT 1) p
   LEFT JOIN d4u_product_favorite_stat stat ON stat.product_id=p.id
   JOIN LATERAL (
     SELECT array_agg(c.id ORDER BY c.created_at,c.id) AS channel_ids

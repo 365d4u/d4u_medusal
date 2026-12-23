@@ -1,5 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { z } from '@medusajs/framework/zod'
+import { recordManualRefund } from '../modules/customer-account/manual-refunds'
+import { searchProducts } from '../modules/customer-account/order-products'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
@@ -28,7 +30,7 @@ const search = z.object({
 }).strict()
 
 const pricing = z.object({product_total_cents:cents.nullable(),shipping_fee_cents:cents}).strict()
-const create = pricing.extend({customer_no:customer,title:field,fulfillment_mode:mode,threshold_policy_code:field.optional()})
+const create = pricing.extend({customer_no:customer,title:field,product_id:z.string().trim().max(256).nullish(),variant_id:field.nullish(),fulfillment_mode:mode,threshold_policy_code:field.optional()})
 const revise = pricing.partial().extend({version})
 const milestones = z.object({
   version,current_stage:z.enum(studioStages).optional(),status:z.enum(unifiedOrderStatuses).optional(),
@@ -43,7 +45,7 @@ const claimRequest = z.object({
   items:z.array(z.object({order_id:field,version,amount_cents:z.string().regex(/^[1-9]\d{0,18}$/)}).strict()).min(1).max(100)
 }).strict()
 
-export function unifiedOrders(action:'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
+export function unifiedOrders(action:'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
     try {
@@ -64,8 +66,13 @@ export function unifiedOrders(action:'claim'|'list'|'detail'|'create'|'pricing'|
         }))
       }
       const result = await accountDatabase(pool()).run(async work=>{
+        if (action==='products') {
+          const {q,limit}=z.object({q:field.optional(),limit:page.pipe(z.number().min(1).max(50)).optional()}).strict().parse(req.query)
+          return searchProducts(work,q??'',limit??20)
+        }
         if (action!=='list') z.object({}).strict().parse(req.query)
-        if (action==='create') return {order:await createUnifiedOrder(work,create.parse(req.body))}
+        if (action==='manual-refunds') return recordManualRefund(work,field.parse(req.params.id),iam.context.actor_id,req.body)
+        if (action==='create') return {order:await createUnifiedOrder(work,create.parse(req.body),req.scope)}
         if (action==='pricing') return {order:await updateUnifiedOrderPricing(work,{
           ...revise.parse(req.body),id:field.parse(req.params.id),actor_id:iam.context.actor_id})}
         if (action==='milestones') return {order:await updateUnifiedOrderMilestones(work,{

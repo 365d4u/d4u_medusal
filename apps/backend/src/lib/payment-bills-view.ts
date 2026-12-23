@@ -30,7 +30,7 @@ export function billSnapshot(row: Row) {
     billing_address:null,shipping_address:null,note:text(row.info.customization_notes),order_status:text(row.info.order_status),
   }
   const doc = row.payload ?? {}
-  const native = row.source==='medusa_invoice'
+  const native = row.source==='medusa_invoice' || row.source==='standard_checkout'
   function getAddress(type: 'billing'|'shipping') {
     return address(native ? row.info[type] : array(doc.addresses).find(a=>a.address_type===type)
       ?? doc[type+'_address'] ?? doc[type] ?? doc.woo_rest?.[type])
@@ -62,21 +62,24 @@ export function paymentUrl(row: Row) {
 
 export function billItem(row: Row, grant: StaffGrant): PaymentBillListItem {
   const doc = row.payload ?? {}
-  const native = row.source==='medusa_invoice'
+  const native = row.source==='medusa_invoice' || row.source==='standard_checkout'
   const {items,billing_address:billing,shipping_address:shipping} = billSnapshot(row)
   const name = (a: PaymentBillAddress | null) => [a?.first_name,a?.last_name].filter(Boolean).join(' ')
   const captured = cents(row.captured), refunded = cents(row.refunded)
   const deposit = row.source==='self_serve_deposit' ? depositFields(row) : null
   const displayNumber = deposit ? depositBillNumber(row) : row.number
-  const recipient = deposit ? deposit.customer_email : native ? text(doc.email) ?? text(doc.invoice_email_recipient) : text(doc.billing_email) ?? text(billing?.email)
-  const mutable = native && !row.info?.authorized && row.risk==='clear' && ['unpaid','failed'].includes(row.status)
+  const checkout = row.source==='standard_checkout'
+  const recipient = checkout ? text(row.info?.payer) : deposit ? deposit.customer_email : native ? text(doc.email) ?? text(doc.invoice_email_recipient) : text(doc.billing_email) ?? text(billing?.email)
+  const mutable = !checkout && native && !row.info?.authorized && row.risk==='clear' && ['unpaid','failed'].includes(row.status)
   const edit = mutable && (grant.super_admin || grant.create_invoices===true)
   const paypal = [...array(doc.meta_data),...array(doc.woo_rest?.meta_data)].find(m=>['_ppcp_paypal_order_id','_paypal_order_id'].includes(m.key))
   return {
+    customer_no:text(row.customer_no??row.info?.customer_no),target_order_id:text(doc.target_order_id),
+    ...(row.links?{payment_links:row.links}:{}),...(checkout?{claimable_cents:'0'}:{}),
     self_serve_deposit:deposit,pdf_available:!deposit,
     source:row.source,ref:row.ref,bill_key:row.bill_key,origin:row.origin,display_number:displayNumber,
     title:items.map(i=>i.title).filter(Boolean).join(' + ').slice(0,250) || text(doc.title) ||
-      (deposit ? displayNumber : native ? 'INV-'+row.number : 'Invoice #'+row.number),
+      (deposit ? displayNumber : checkout ? 'Order #'+row.number : native ? 'INV-'+row.number : 'Invoice #'+row.number),
     currency_code:(text(row.info?.currency_code ?? doc.currency_code ?? doc.currency ?? doc.woo_rest?.currency) ?? 'usd').toLowerCase(),
     gross_cents:cents(row.gross),captured_cents:captured,refunded_cents:refunded,net_cents:captured-refunded,
     payment_status:row.status,risk_status:row.risk,risk_reasons:[...new Set<string>(row.issues)],

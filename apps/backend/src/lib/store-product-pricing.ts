@@ -1,3 +1,4 @@
+import { MedusaError } from '@medusajs/framework/utils'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
 import type { CatalogProductCard } from '../shared/contracts'
@@ -10,9 +11,9 @@ import { publicQuotePricing, quoteOnlyProduct } from './storefront-pricing'
 
 export async function storeProductDataById(db: Connection, ids: string[], view: 'card' | 'detail' | 'variant' = 'card') {
   const [contexts,specs,counts] = await Promise.all([
-    productQuoteContexts(db,ids),listProductSpecsByProductIds(db,ids),view === 'variant' ? undefined : favoriteCounts(db,ids),
+    productQuoteContexts(db,ids,true),listProductSpecsByProductIds(db,ids),view === 'variant' ? undefined : favoriteCounts(db,ids),
   ])
-  return new Map(ids.map(id=>{
+  return new Map(ids.filter(id=>contexts.has(id)).map(id=>{
     const product_spec = specs.get(id)
     const requires_quote = quoteOnlyProduct({...contexts.get(id),product_spec})
     const data: StoreProductData = {requires_quote,custom_pricing:requires_quote ? publicQuotePricing(product_spec) : null}
@@ -75,7 +76,10 @@ export function pricedStoreRoute<Req extends MedusaRequest<any,any>, Res extends
     const many = one+'s'
     const rows: Row[] = body[many] ?? [body[one]]
     const data = await storeProductDataById(managementDb(),rows.map(row=>row[key]),variant ? 'variant' : body[many] ? 'card' : 'detail')
-    const projected = rows.map(row=>projectStoreProduct(row,data.get(row[key])!))
+    const projected = rows.filter(row=>data.has(row[key])).map(row=>projectStoreProduct(row,data.get(row[key])!))
+    if (!body[many] && !projected.length) throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found')
+    if (body[many] && projected.length!==rows.length && typeof body.count==='number')
+      body.count=Math.max(0,body.count-rows.length+projected.length)
     return res.json({...body,...(body[many] ? {[many]:projected} : {[one]:projected[0]})})
   }
 }
@@ -111,7 +115,7 @@ export function pricedStoreGroupRoute<Req extends MedusaRequest<any,any>, Res ex
     }
     if (ids.size) {
       const data = await storeProductDataById(managementDb(),[...ids])
-      for (const group of groups) group.products = group.products.map(p=>projectStoreProduct(p,data.get(p.id)!))
+      for (const group of groups) group.products = group.products.filter(p=>data.has(p.id)).map(p=>projectStoreProduct(p,data.get(p.id)!))
     }
     return res.json(body)
   }

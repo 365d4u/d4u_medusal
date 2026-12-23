@@ -12,6 +12,10 @@ import { reconcilePaidOrders } from '../src/jobs/reconcile-paid-orders'
 import { paymentBillDetail } from '../src/lib/payment-bills-detail'
 import { paymentUrl } from '../src/lib/payment-bills-view'
 import { invoiceSharePath } from '../src/lib/invoices'
+import { listPaymentBills } from '../src/lib/payment-bills-query'
+import { accountDatabase } from '../src/modules/customer-account/database'
+import { recordManualRefund } from '../src/modules/customer-account/manual-refunds'
+import { Migration20261224052304 } from '../src/modules/customer-account/migrations/Migration20261224052304'
 import { Migration20261223052303 } from '../src/modules/customer-account/migrations/Migration20261223052303'
 import { masterRouter } from './master-iam-fixture'
 
@@ -52,6 +56,9 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
   const ddl=new Migration20261223052303(null!,null!)
   await ddl.up()
   for (let i=0;i<2;i++) for (const sql of ddl.getQueries()) await pg.query(String(sql))
+  const phase5=new Migration20261224052304(null!,null!)
+  await phase5.up()
+  for (let i=0;i<2;i++) for (const sql of phase5.getQueries()) await pg.query(String(sql))
   // Optional operations audit relation read by the existing invoice report.
   await pg.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(invoice_number text,source text,operation text,
       provenance text,occurred_at timestamptz,before_value jsonb,after_value jsonb);
@@ -65,8 +72,8 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
       SELECT 'o'||n,n,${guest?'NULL':"'buyer'"},'payer@example.test','usd','pending',jsonb_build_object('is_invoice',${invoice}) FROM ${series};
       INSERT INTO order_summary(id,order_id,version,totals)
       SELECT 's'||n,'o'||n,1,'{"current_order_total":"100","shipping_total":"5"}' FROM ${series};
-      INSERT INTO order_line_item(id,title,variant_sku,unit_price,raw_unit_price)
-      SELECT 'li'||n||k,'Ring','sku'||k,47.50,'{}' FROM ${series},generate_series(1,2) k;
+      INSERT INTO order_line_item(id,title,variant_sku,unit_price,raw_unit_price,product_id,variant_id,product_handle,thumbnail)
+      SELECT 'li'||n||k,'Ring','sku'||k,47.50,'{}','prod'||k,'var'||k,'ring-'||k,'https://img.365d4u.com/1.jpg' FROM ${series},generate_series(1,2) k;
       INSERT INTO order_item(id,item_id,order_id,version,quantity,raw_quantity,fulfilled_quantity,shipped_quantity,
         return_requested_quantity,return_received_quantity,return_dismissed_quantity,written_off_quantity)
       SELECT 'it'||n||k,'li'||n||k,'o'||n,1,1,'{}',0,0,0,0,0,0 FROM ${series},generate_series(1,2) k;
@@ -93,6 +100,8 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await pg.query("UPDATE payment_collection SET captured_amount=100 WHERE id='pc1'")
     await Promise.all([projectPaidOrder('payment','p1'),projectPaidOrder('order','o1')])
     const row=await one("SELECT * FROM d4u_order WHERE medusa_order_id='o1'")
+    assert.deepEqual(row.line_items.map((l:any)=>l.product_id),['prod1','prod2'])
+    assert.equal(row.line_items[1].variant_id,'var2')
     assert.match(row.order_no,/^CD\d\d[A-Z]{3}\d{4,}$/)
     assert.deepEqual([row.customer_no,row.legacy_order_no,row.spec_json.lines.length,row.product_total_cents,
       row.total_paid_cents,row.shipping_fee_cents],['CUS1','#1',2,'9500','10000','500'])
@@ -140,7 +149,9 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     const path='/payment-links/claim'
     await api(path,401,body,false)
     await api(path,403,body)
+    await api('/a/manual-refunds',403,{})
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{orders,invoices,custom_order.finance}'")
+    await api('/a/manual-refunds',400,{amount_cents:-1})
     const send=(key:string,status:number,input=body)=>api(path,status,input,true,'POST',{'idempotency-key':key})
     await send('wrong',409,{...body,items:[{order_id:'z',version:1,amount_cents:'1'}]})
     assert.deepEqual(await send('one',200),{claimed_cents:'9000'})
@@ -158,6 +169,14 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     assert.equal(detail.payment_links?.length,6)
     assert.doesNotMatch(JSON.stringify(detail.payment_links),/000Tx|actor_id|proof_ref|payer/)
     assert.equal((await one("SELECT sum(delta_cents) n FROM d4u_order_payment_link WHERE source_ref='p4'")).n,'10000')
+    assert.equal((await api('/a',200)).order.payment_status,'paid_in_full')
+    const input={amount_cents:'1500',idempotency_key:'http-return',refund_channel:'paypal_manual',reason:'returned'}
+    const posted=await api('/a/manual-refunds',200,input)
+    assert.equal(posted.order.payment_status,'partially_paid')
+    assert.equal(posted.refunds[0].manual_refund.actor_id,'staff-1')
+    assert.equal((await api('/a/manual-refunds',200,input)).refunds[0].id,posted.refunds[0].id)
+    assert.equal((await api('/a/milestones',409,{version:posted.order.version,current_stage:'shipping'},true,'PATCH')).code,
+      'FULL_PAYMENT_REQUIRED')
   })
   await t.test('approved external refund has one negative allocation and no outbound request',async t=>{
     const fetch=t.mock.method(globalThis,'fetch',()=>{throw new Error('No gateway calls')})
@@ -167,6 +186,102 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     assert.equal((await reconcileManifest(f,true)).review,0)
     assert.equal((await reconcileManifest(f,true)).review,0)
     assert.equal((await one("SELECT total_paid_cents n FROM d4u_order WHERE id='b'")).n,'2300')
+    assert.equal(fetch.mock.callCount(),0)
+  })
+  const access={sources:['medusa_invoice','standard_checkout','self_serve_deposit'] as const,
+    grant:{enabled:true,super_admin:true,pages:[],create_invoices:true,manage_payment_limit:true}}
+  const bills={...access,sources:[...access.sources]}
+  await t.test('checkout list, search, detail and settlement totals count each source once',async()=>{
+    const all=await listPaymentBills(bills,{source:'standard_checkout'})
+    assert.equal(all.total,4)
+    assert.equal(all.summary.filtered_paid_gross_cents,40000)
+    assert.equal(all.summary.filtered_refunded_cents,900)
+    const cd=await one("SELECT order_no FROM d4u_order WHERE medusa_order_id='o1'")
+    for (const q of ['#1','000Tx1','payer@example.test','CUS1',cd.order_no]) {
+      const result=await listPaymentBills(bills,{source:'standard_checkout',q})
+      const item=result.items.find(r=>r.ref==='1')!
+      assert.equal(item.payment_links?.[0].order_no,cd.order_no)
+      assert.equal(item.customer_no,'CUS1')
+      assert.equal(item.claimable_cents,'0')
+      assert.equal(item.gateway,'ocean')
+      assert.equal(item.transaction_id,'000Tx1')
+      assert.equal(item.net_cents,10000)
+    }
+    const detail=await paymentBillDetail(bills,{source:'standard_checkout',ref:'7'})
+    assert.deepEqual([detail.refunded_cents,detail.net_cents,detail.payment_status,detail.items.length,
+      detail.captures.length,detail.payment_url,detail.capabilities.can_void],[900,9100,'partially_refunded',2,1,null,false])
+    await assert.rejects(paymentBillDetail(bills,{source:'standard_checkout',ref:'4'}),{type:'not_found'})
+  })
+  await t.test('target capture, ownerless split, legacy snapshot, family binding and cancellation',async()=>{
+    await native(8,10,true,true)
+    await pg.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,title,status,product_total_cents,grand_total_cents,total_paid_cents)
+      VALUES ('target','CD26DEC1101','CUS1','website_admin','T','active',10000,10000,0),
+        ('cancel','CD26DEC1102','CUS1','website_admin','C','cancelled',10000,10000,0),
+        ('old','CD26DEC1103','CUS1','legacy_custom','L','active',12000,12000,2000);
+      INSERT INTO d4u_order_source(id,order_id,source_system,source_key)
+        VALUES ('legacy','old','legacy_custom_order','old-co');
+      UPDATE d4u_content_record SET payload=payload||'{"target_order_id":"target"}' WHERE key='invoice:8';
+      UPDATE d4u_content_record SET payload=payload||'{"target_order_id":"cancel"}' WHERE key='invoice:9'`)
+    await Promise.all([projectPaidOrder('invoice','8'),projectPaidOrder('payment','p8')])
+    const target=await paymentBillDetail(bills,{source:'medusa_invoice',ref:'8'})
+    assert.equal(target.target_order_id,'target')
+    assert.equal(target.payment_links?.length,1)
+    assert.equal(target.payment_links?.[0].order_id,'target')
+    assert.equal(target.claimable_cents,'0')
+    assert.equal((await one("SELECT paid_ratio_bps FROM d4u_order WHERE id='target'")).paid_ratio_bps,10000)
+    for (const ref of ['9','10']) {
+      await projectPaidOrder('invoice',ref)
+      const detail=await paymentBillDetail(bills,{source:'medusa_invoice',ref})
+      assert.equal(detail.claimable_cents,'10000')
+    }
+    const claim=(key:string,items:[string,string,number][])=>projectPaidOrder('invoice','10',{claim:{
+      source:'medusa_invoice',ref:'10',actor:'staff-1',reason:'verified',key,
+      items:items.map(([order_id,amount_cents,version])=>({order_id,amount_cents,version}))}})
+    await assert.rejects(claim('mix',[['old','1',1],['z','1',1]]),{code:'CLAIM_UNAVAILABLE'})
+    await assert.rejects(claim('over',[['old','10001',1]]),{code:'CLAIM_UNAVAILABLE'})
+    await assert.rejects(claim('cancel',[['cancel','1',1]]),{code:'CLAIM_UNAVAILABLE'})
+    await claim('ownerless',[['old','4000',1],['b','100',4]])
+    await assert.rejects(claim('other',[['z','1',1]]),{code:'CLAIM_UNAVAILABLE'})
+    await projectPaidOrder('invoice','10')
+    assert.deepEqual(await one("SELECT total_paid_cents,paid_ratio_bps FROM d4u_order WHERE id='old'"),
+      {total_paid_cents:'6000',paid_ratio_bps:5000})
+    assert.equal((await paymentBillDetail(bills,{source:'medusa_invoice',ref:'10'})).claimable_cents,'5900')
+  })
+  await t.test('manual refunds lock sources, survive replay, reverse settlement and never call a provider',async t=>{
+    const fetch=t.mock.method(globalThis,'fetch',()=>{throw new Error('No gateway calls')})
+    const refund=(id:string,key:string,amount:number,source?:string)=>accountDatabase(pg).run(work=>
+      recordManualRefund(work,id,'staff-1',{amount_cents:amount,idempotency_key:key,refund_channel:'bank_transfer',
+        reason:'credited offline',external_refund_ref:'  ref-1  ',source_payment_link_id:source}))
+    const target=(await paymentLinks(pg,{order:'target'}))[0].id
+    const results=await Promise.allSettled(['r1','r2'].map(key=>refund('target',key,7000,target)))
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+    const winner=results[0].status==='fulfilled'?'r1':'r2'
+    const replay=await refund('target',winner,7000,target)
+    assert.equal(replay.refunds.length,1)
+    assert.equal(replay.refunds[0].manual_refund?.external_refund_ref,'ref-1')
+    assert.equal(replay.order.payment_status,'partially_paid')
+    assert.equal(replay.order.paid_ratio_bps,3000)
+    await assert.rejects(refund('target',winner,6000,target),{code:'IDEMPOTENCY_CONFLICT'})
+    await assert.rejects(refund('old','wrong-source',100,target),{code:'REFUND_EXCEEDS_SOURCE'})
+    const old=(await paymentLinks(pg,{order:'old'}))[0].id
+    await assert.rejects(refund('old','too-big',4001,old),{code:'REFUND_EXCEEDS_SOURCE'})
+    await projectPaidOrder('invoice','8')
+    const detail=await paymentBillDetail(bills,{source:'medusa_invoice',ref:'8'})
+    assert.equal(detail.net_cents,3000)
+    assert.equal(detail.refunds[0].status,'manual')
+    const redacted=await paymentBillDetail({sources:['medusa_invoice'],grant:{...bills.grant,super_admin:false,pages:['invoices']}},
+      {source:'medusa_invoice',ref:'8'})
+    assert.equal(redacted.refunds[0].amount_cents,7000)
+    assert.equal(redacted.payment_links,undefined)
+    assert.equal(redacted.refunds[0].note,null)
+    assert.equal((await refund('target','rest',3000)).order.payment_status,'unpaid')
+    await assert.rejects(refund('target','negative',1),{code:'REFUND_EXCEEDS_NET_PAID'})
+    const checkout=await one("SELECT id FROM d4u_order WHERE medusa_order_id='o1'")
+    await refund(checkout.id,'checkout-refund',1000)
+    await projectPaidOrder('order','o1')
+    const standard=await paymentBillDetail(bills,{source:'standard_checkout',ref:'1'})
+    assert.equal(standard.net_cents,9000)
+    assert.equal(standard.refunds[0].amount_cents,1000)
     assert.equal(fetch.mock.callCount(),0)
   })
   async function custom(start:number,end:number,card=false) {
@@ -210,10 +325,16 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
   }
   await t.test('combined card posts two tranches and isolated freight once, without consuming outbox',async()=>{
     await custom(5,6,true)
+    await pg.query(`INSERT INTO product(id,title,handle,status) VALUES ('real_design','Design','ring-design','published');
+      UPDATE d4u_custom_order SET spec_json='{"reference_product_id":"real_design"}' WHERE id='co6'`)
     const before=await one('SELECT * FROM d4u_custom_outbox_event')
     await projectPaidOrder('intent','intent5')
     await reconcilePaidOrders(true)
     assert.deepEqual(await one('SELECT * FROM d4u_custom_outbox_event'),before)
+    const five=await one("SELECT line_items FROM d4u_order WHERE medusa_order_id='anchor5'")
+    const six=await one("SELECT line_items FROM d4u_order WHERE medusa_order_id='anchor6'")
+    assert.equal(five.line_items[0].is_generic_custom_product,true)
+    assert.equal(six.line_items[0].product_id,'real_design')
     assert.deepEqual(await one(`SELECT count(*) n,sum(delta_cents) gross,
       sum(delta_cents) FILTER (WHERE order_id IS NOT NULL) product
       FROM d4u_order_payment_link WHERE source_ref='card'`),{n:'3',gross:'10000',product:'9000'})
@@ -280,8 +401,19 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
       {fulfillment_mode:'standard',customer_no:'CUS1',grand_total_cents:'10000',total_paid_cents:'10000'})
     assert.equal((await backfillOrderMaster(opts)).flow.updated,0)
   })
+  await t.test('phase 5 product repair is repeatable and down preserves evidence',async()=>{
+    await pg.query("UPDATE d4u_order SET line_items=NULL WHERE medusa_order_id IN ('o1','anchor5')")
+    const run=async()=>(await backfillOrderMaster(['--apply'])).products
+    assert.ok((await run()).updated>=2)
+    assert.equal((await run()).updated,0)
+    const down=new Migration20261224052304(null!,null!)
+    await down.down()
+    for (const sql of down.getQueries()) await pg.query(String(sql))
+    assert.equal((await one("SELECT line_items FROM d4u_order WHERE medusa_order_id='o1'")).line_items[1].product_id,'prod2')
+    assert.equal((await one("SELECT count(*) n FROM d4u_order_payment_link WHERE manual_refund IS NOT NULL")).n,'4')
+  })
   const down=new Migration20261223052303(null!,null!)
   await down.down()
   assert.deepEqual(down.getQueries(),[])
-  assert.equal((await one("SELECT count(*) n FROM d4u_order_payment_link WHERE entry_kind='refund'")).n,'2')
+  assert.equal((await one("SELECT count(*) n FROM d4u_order_payment_link WHERE entry_kind='refund' AND manual_refund IS NULL")).n,'2')
 })

@@ -6,6 +6,7 @@ import { accountDatabase } from '../src/modules/customer-account/database'
 import { mergeCustomerProfiles } from '../src/modules/customer-account/customer-master'
 import type { AccountDependencies } from '../src/modules/customer-account/account'
 import { database } from '../src/modules/payment-shared/security'
+import { recordManualRefund } from '../src/modules/customer-account/manual-refunds'
 import { requireOrderMaster } from '../src/modules/customer-account/store-orders'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { masterRouter } from './master-iam-fixture'
@@ -204,6 +205,22 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
     assert.equal((await view('/unified-orders/other')).status,404)
     await pg.query("UPDATE d4u_customer_profile SET version=version+1 WHERE customer_no='CUS2'")
     assert.equal((await view('/unified-orders')).status,401)
+  })
+  await t.test('draft links stay null and a manual return immediately lowers account totals without leaking proof',async()=>{
+    await pg.query(`UPDATE d4u_order SET line_items='[{"product_id":"draft","product_handle":"hidden",
+      "product_title":"Custom","is_generic_custom_product":true,"quantity":"1"}]' WHERE id='piece'`)
+    await db.run(work=>recordManualRefund(work,'piece','staff',{amount_cents:1000,idempotency_key:'store-1',
+      reason:'secret',external_refund_ref:'private-ref',refund_channel:'other',source_payment_link_id:'1'}))
+    const {order}=await get('b','/piece')
+    assert.equal(order.product_public_url,null)
+    assert.equal(order.is_generic_custom_product,true)
+    assert.equal(order.product_handle,null)
+    assert.equal(order.total_paid_cents,'39000')
+    assert.equal(order.payments.filter(p=>p.kind==='refunded').length,2)
+    const row=(await get('b')).orders.find(o=>o.id==='piece')
+    assert.equal(row.total_paid_cents,'39000')
+    assert.equal(row.product_public_url,null)
+    assert.equal(row.paid_ratio_bps,2600)
   })
   await t.test('identity revocation, frozen root and logout fail closed',async()=>{
     await pg.query("UPDATE d4u_customer_identity SET status='revoked' WHERE medusa_customer_id='d'")

@@ -1,3 +1,4 @@
+import type { MedusaContainer } from '@medusajs/framework/types'
 import { database } from '../modules/payment-shared/security'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { projectPaidOrder } from '../modules/customer-account/paid-order-projection'
@@ -42,7 +43,7 @@ const changes=`WITH events AS (
 SELECT kind,id,changed::text stamp,changed<now()-interval '15 minutes' late FROM distinct_sources
 WHERE (changed,kind||':'||id)>($3::timestamptz,$4) ORDER BY changed,kind||':'||id LIMIT 100`
 
-export async function reconcilePaidOrders(full=false) {
+export async function reconcilePaidOrders(full=false,scope?:MedusaContainer) {
   const db=database(process.env.DATABASE_URL!)
   const since=full?'-infinity':new Date(Date.now()-48*3600000).toISOString()
   let stamp=since,cursor='',review=0,scanned=0
@@ -53,7 +54,7 @@ export async function reconcilePaidOrders(full=false) {
       stamp=row.stamp
       cursor=row.kind+':'+row.id
       try {
-        const result=await projectPaidOrder(row.kind,row.id)
+        const result=await projectPaidOrder(row.kind,row.id,{scope})
         if ('state' in result && result.state==='waiting' && row.late) review++
       } catch { review++ }
     }
@@ -64,12 +65,12 @@ export async function reconcilePaidOrders(full=false) {
 }
 
 let running=false
-export default async function run() {
+export default async function run(scope:MedusaContainer) {
   if (running || process.env.PAID_ORDER_PROJECTION_ENABLED!=='true') return
   running=true
   try {
     const now=new Date()
-    await reconcilePaidOrders(now.getUTCHours()===18 && now.getUTCMinutes()===0)
+    await reconcilePaidOrders(now.getUTCHours()===18 && now.getUTCMinutes()===0,scope)
   } catch { console.warn('Paid order reconciliation deferred') }
   finally { running=false }
 }

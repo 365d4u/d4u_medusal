@@ -68,7 +68,7 @@ export function billRefs(input: unknown, access: BillAccess): PaymentBillRef[] {
     if (item?.source==='woo_receipt') item={...item,source:'woo_legacy'}
     if (!item || !PAYMENT_BILL_SOURCES.includes(item.source) || typeof item.ref!=='string' || item.ref.length>1024 ||
         !(item.source==='self_serve_deposit' ? /^co_[a-zA-Z0-9_-]{1,125}$/ :
-          item.source==='medusa_invoice' ? /^[1-9]\d{0,15}$/ : /^[1-9]\d{0,9}(?:~[a-f0-9]+~[a-f0-9]+)?$/).test(item.ref) ||
+          (item.source==='medusa_invoice' || item.source==='standard_checkout') ? /^[1-9]\d{0,15}$/ : /^[1-9]\d{0,9}(?:~[a-f0-9]+~[a-f0-9]+)?$/).test(item.ref) ||
         (item.source==='woo_legacy' && Number(item.ref.split('~')[0])>2147483647)) throw invalid('Invalid payment bill reference.')
     if (!access.sources.includes(item.source)) throw forbidden()
     return {source:item.source,ref:item.ref}
@@ -78,13 +78,16 @@ export function billRefs(input: unknown, access: BillAccess): PaymentBillRef[] {
 async function projection(access: BillAccess, search: boolean, selected?: PaymentBillRef[]) {
   const deposits = access.sources.includes('self_serve_deposit') &&
     (!selected || selected.some(r=>r.source==='self_serve_deposit'))
-  const invoices = !selected || selected.some(r=>r.source!=='self_serve_deposit')
+  const checkout = access.sources.includes('standard_checkout') &&
+    (!selected || selected.some(r=>r.source==='standard_checkout'))
+  const orders = access.grant.super_admin || access.grant.pages.some(p=>p==='orders'||p==='custom-orders')
+  const invoices = !selected || selected.some(r=>r.source==='medusa_invoice'||r.source==='woo_legacy')
   const native = invoices && access.sources.includes('medusa_invoice')
   // Probe before parsing any statement that references an optional relation.
   const legacy = invoices && access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  return {legacy,sql:native || legacy || deposits ? billProjection(native,legacy,search,!!selected,deposits) : null}
+  return {legacy,sql:native || legacy || deposits || checkout ? billProjection(native,legacy,search,!!selected,deposits,checkout,true,orders) : null}
 }
 
 // Restrict large JSON snapshots and line-item lookups to the requested page.
@@ -96,7 +99,7 @@ const hydrate = `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND 
       ORDER BY oi.created_at,oi.id) AS items
     FROM "order" o JOIN order_item oi ON oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
     JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
-    WHERE p.source='medusa_invoice' AND o.id=p.medusa_id
+    WHERE p.source IN ('medusa_invoice','standard_checkout') AND o.id=p.medusa_id
   ) lines ON true`
 
 export async function listPaymentBills(access: BillAccess, input: Row): Promise<PaymentBillsListResponse> {
@@ -119,6 +122,8 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
         sum(gross) FILTER (WHERE today AND source='woo_legacy') AS b_gross,
         count(*) FILTER (WHERE today AND source='self_serve_deposit') AS c_count,
         sum(gross) FILTER (WHERE today AND source='self_serve_deposit') AS c_gross,
+        count(*) FILTER (WHERE today AND source='standard_checkout') AS d_count,
+        sum(gross) FILTER (WHERE today AND source='standard_checkout') AS d_gross,
         count(*) FILTER (WHERE included) AS total,count(paid_at) FILTER (WHERE included) AS paid,
         sum(gross) FILTER (WHERE included AND paid_at IS NOT NULL) AS gross_paid,
         sum(refunded) FILTER (WHERE included) AS refund_total,count(*) FILTER (WHERE included AND risk='review') AS reviews
@@ -133,12 +138,13 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
   const a = {count:Number(t.a_count ?? 0),gross_cents:cents(t.a_gross)}
   const b = {count:Number(t.b_count ?? 0),gross_cents:cents(t.b_gross)}
   const c = {count:Number(t.c_count ?? 0),gross_cents:cents(t.c_gross)}
+  const d = {count:Number(t.d_count ?? 0),gross_cents:cents(t.d_gross)}
   const total = Number(t.total ?? 0)
   return {
     items:result.rows.filter(r=>r.bill_key).map(r=>billItem(r,access.grant)), total,limit:q.limit,offset:q.offset,
     visible_sources:access.sources,summary:{
-      shanghai_date:q.today,today_paid_count:a.count+b.count+c.count,today_paid_gross_cents:a.gross_cents+b.gross_cents+c.gross_cents,
-      today_by_source:{medusa_invoice:a,woo_legacy:b,self_serve_deposit:c},filtered_count:total,filtered_paid_count:Number(t.paid ?? 0),
+      shanghai_date:q.today,today_paid_count:a.count+b.count+c.count+d.count,today_paid_gross_cents:a.gross_cents+b.gross_cents+c.gross_cents+d.gross_cents,
+      today_by_source:{medusa_invoice:a,woo_legacy:b,self_serve_deposit:c,standard_checkout:d},filtered_count:total,filtered_paid_count:Number(t.paid ?? 0),
       filtered_paid_gross_cents:cents(t.gross_paid),filtered_refunded_cents:cents(t.refund_total),filtered_review_count:Number(t.reviews ?? 0),
     },
   }

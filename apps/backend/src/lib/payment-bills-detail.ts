@@ -1,5 +1,4 @@
-import { allocations, nativeFacts, paymentLinks } from '../modules/customer-account/order-payment-links'
-import { resolveRootCustomer } from '../modules/customer-account/customer-root'
+import { allocations, nativeFacts } from '../modules/customer-account/order-payment-links'
 import { financeGrant } from './staff-access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { currentShippingAddress, submittedCardContact } from '../modules/customization/card-contact'
@@ -68,12 +67,11 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   const db = database(process.env.DATABASE_URL!)
   const orders=access.grant.super_admin || access.grant.pages.some(p=>p==='orders'||p==='custom-orders')
   if (orders && item.source!=='woo_legacy') {
-    detail.payment_links=await paymentLinks(db,item.source==='medusa_invoice'?{invoice:row.medusa_id}:{custom:row.ref})
+    detail.payment_links=item.payment_links??[]
     const available=detail.payment_links.filter(l=>l.target_kind==='unallocated').reduce((n,l)=>n+BigInt(l.delta_cents),0n)
     detail.claimable_cents='0'
     if (process.env.PAID_ORDER_PROJECTION_ENABLED==='true' && item.source==='medusa_invoice' && available>0n &&
-        financeGrant(access.grant) && row.risk==='clear' && row.payload?.owner_id &&
-        await resolveRootCustomer(db,{medusa_customer_id:row.payload.owner_id})) {
+        financeGrant(access.grant) && row.risk==='clear') {
       try {
         const facts=await nativeFacts(db,row.medusa_id)
         if (facts.length===1 && facts[0].kind==='invoice') {
@@ -86,6 +84,11 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
         // Keep the posted audit trail visible even while a source needs review.
       }
     }
+  }
+  for (const event of row.manual_events??[]) {
+    const fact=detail.payment_links?.find(l=>l.id===event.id)?.manual_refund
+    detail.refunds.push({id:event.id,payment_id:fact?.source_payment_link_id??'',amount_cents:event.amount_cents,
+      created_at:iso(event.created_at),status:'manual',note:fact?.reason??null,provider_refund_id:fact?.external_refund_ref??null})
   }
   if (item.source==='self_serve_deposit') {
     // selectedBills has already authorized this exact deposit via billAccess.
@@ -104,39 +107,43 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     }))
     return detail
   }
-  const collection = [row.payload.payment_collection_id]
+  const checkout=item.source==='standard_checkout'
+  const collection = [checkout?row.info.collections:[row.payload.payment_collection_id]]
   const [sessions,payments,captures,refunds,notifications,history,names] = await Promise.all([
-    db.query(`SELECT s.*,r.payload AS receipt,${oceanHeldTimeSql('s')} AS held_at
+    db.query(`SELECT s.*,r.payload AS receipt,${checkout?'NULL':oceanHeldTimeSql('s')} AS held_at
       FROM payment_session s LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
-      WHERE s.payment_collection_id=$1 ORDER BY s.created_at DESC,s.id`,collection),
-    db.query(`SELECT p.*,r.payload AS receipt,${oceanPaidTimeSql} AS callback_at
+      WHERE s.payment_collection_id=ANY($1::text[]) ORDER BY s.created_at DESC,s.id`,collection),
+    db.query(`SELECT p.*,r.payload AS receipt,${checkout?'NULL':oceanPaidTimeSql} AS callback_at
       FROM payment p LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||coalesce(p.payment_session_id,p.data#>>'{binding,session_id}') AND r.deleted_at IS NULL
-      WHERE p.payment_collection_id=$1 ORDER BY p.created_at DESC,p.id`,collection),
+      WHERE p.payment_collection_id=ANY($1::text[]) ORDER BY p.created_at DESC,p.id`,collection),
     db.query(`SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id
-      WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY c.created_at,c.id`,collection),
+      WHERE p.payment_collection_id=ANY($1::text[]) AND c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY c.created_at,c.id`,collection),
     db.query(`SELECT r.id,r.payment_id,r.amount,r.status,r.created_at,r.note,g.psp_refund_id
       FROM refund r JOIN payment p ON p.id=r.payment_id AND p.deleted_at IS NULL
       LEFT JOIN d4u_payment_refund_guard g ON g.business_env=$2 AND g.session_id=p.payment_session_id
         AND g.request_key=encode(sha256(convert_to(coalesce(r.idempotency_key,r.id),'UTF8')),'hex')
-      WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC,r.id`,[...collection,businessEnvironment()]),
-    invoiceNotifications(row.medusa_id),invoiceHistory(row.number,before),
+      WHERE p.payment_collection_id=ANY($1::text[]) AND r.deleted_at IS NULL ORDER BY r.created_at DESC,r.id`,[...collection,businessEnvironment()]),
+    checkout?{rows:[]}:invoiceNotifications(row.medusa_id),
+    checkout?{events:[],next_cursor:null}:invoiceHistory(row.number,before),
     db.query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready"),
   ])
   if (names.rows[0].ready && item.created_by) {
     const result = await db.query('SELECT d4u_invoice_actor_name($1) AS name',[item.created_by])
     detail.creator_name = result.rows[0].name || item.created_by
   }
-  detail.contact_version = Number(row.payload.contact_version ?? 0)
-  detail.no_ocean_limit = row.info.no_ocean_limit===true
+  if (!checkout) {
+    detail.contact_version = Number(row.payload.contact_version ?? 0)
+    detail.no_ocean_limit = row.info.no_ocean_limit===true
+  }
   detail.attempts = sessions.rows.map(attempt)
   detail.payments = payments.rows.map(attempt)
   detail.receipt_events = callbackEvents(sessions.rows,payments.rows)
   detail.ocean_verified_receipt = [...detail.payments,...detail.attempts].find(p=>p.receipt)?.receipt ?? null
   detail.captures = captures.rows.map(c=>({id:c.id,payment_id:c.payment_id,amount_cents:cents(c.amount),created_at:iso(c.created_at)}))
-  detail.refunds = refunds.rows.map(r=>({id:r.id,payment_id:r.payment_id,status:r.status,note:text(r.note),
-    amount_cents:cents(r.amount),created_at:iso(r.created_at),provider_refund_id:text(r.psp_refund_id)}))
+  detail.refunds.push(...refunds.rows.map(r=>({id:r.id,payment_id:r.payment_id,status:r.status,note:text(r.note),
+    amount_cents:cents(r.amount),created_at:iso(r.created_at),provider_refund_id:text(r.psp_refund_id)})))
   detail.notifications = notifications.rows.map(n=>({type:n.type,channel:n.channel,recipient:n.recipient,state:n.state,
     attempts:Number(n.attempts ?? 0),sent_at:iso(n.sent_at),last_error:text(n.last_error)}))
   detail.audit_history = history.events.map(h=>({id:String(h.id),occurred_at:iso(h.occurred_at)!,source:h.source,

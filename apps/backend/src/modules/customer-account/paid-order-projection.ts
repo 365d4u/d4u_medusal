@@ -1,3 +1,5 @@
+import type { MedusaContainer } from '@medusajs/framework/types'
+import { checkoutLines, customLine } from './order-products'
 import { randomBytes } from 'node:crypto'
 import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
@@ -6,7 +8,7 @@ import { allocateNextCustomerNo, ensureWebsiteCustomerProfile } from './customer
 import { resolveRootCustomer } from './customer-root'
 import { accountDatabase } from './database'
 import { allocateNextOrderNo } from './order-master'
-import { allocations, nativeFacts, customFacts, type Fact, digest, lockFacts, lockOrders, refreshPaid, requireFact, sum,
+import { allocationRoot, eligibleTarget, allocations, nativeFacts, customFacts, type Fact, digest, lockFacts, lockOrders, refreshPaid, requireFact, sum,
   type Capture, type Claim, type Split, type VerifiedRefund } from './order-payment-links'
 
 type Source = 'order'|'payment'|'intent'|'invoice'|'external'
@@ -15,7 +17,7 @@ export type FlowProof = {
   source_kind:'standard'|'custom_tranche'|'invoice', source_order_number:string, customer_no:string,
   items:{allocation_id:string,product_no:string,amount_cents:string,tranche_id?:string}[]
 }
-type Mode = { claim?:Claim, flow?:FlowProof, refund?:VerifiedRefund & {family:string}, dryRun?:boolean }
+type Mode = { scope?:MedusaContainer, claim?:Claim, flow?:FlowProof, refund?:VerifiedRefund & {family:string}, dryRun?:boolean }
 
 async function root(db:Connection,no:string,preview=false) {
   const owner=no && (await resolveRootCustomer(db,{customer_no:no}))?.root_customer_no
@@ -39,11 +41,17 @@ async function customer(db:Connection,o:Row,guest:boolean) {
   return no
 }
 
-async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,preview=false) {
+async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,preview=false,scope?:MedusaContainer) {
   const system=standard?'medusa_native':'legacy_custom_order'
   const {rows:[prior]}=await db.query(`SELECT d.* FROM d4u_order_source s JOIN d4u_order d ON d.id=s.order_id
     WHERE s.source_system=$1 AND s.source_key=$2`,[system,o.id])
-  if (prior && (!preferred || prior.id===preferred.id)) return String(prior.id)
+  const same=prior && (!preferred || prior.id===preferred.id)
+  if (same && (preview || prior.line_items)) return String(prior.id)
+  const lines=preview?null:JSON.stringify(standard?checkoutLines(o.spec_json.lines):[await customLine(db,o,scope)])
+  if (same) {
+    await db.query('UPDATE d4u_order SET line_items=$2 WHERE id=$1 AND line_items IS NULL',[prior.id,lines])
+    return String(prior.id)
+  }
   let id=preferred?.id
   if (preferred) {
     const expected=BigInt(o.product_total_cents)+BigInt(o.shipping_fee_cents)
@@ -65,8 +73,8 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
       await db.query('UPDATE d4u_order_stage_media SET order_id=$2 WHERE order_id=$1',[prior.id,id])
     }
     if (preview) return String(id)
-    const result=await db.query(`UPDATE d4u_order SET medusa_order_id=$2,legacy_order_no=$3,version=version+1,
-      updated_at=now() WHERE id=$1 AND version=$4 AND deleted_at IS NULL RETURNING id`,[id,o.medusa_order_id,o.order_no,preferred.version])
+    const result=await db.query(`UPDATE d4u_order SET medusa_order_id=$2,legacy_order_no=$3,line_items=$5,version=version+1,
+      updated_at=now() WHERE id=$1 AND version=$4 AND deleted_at IS NULL RETURNING id`,[id,o.medusa_order_id,o.order_no,preferred.version,lines])
     requireFact(result.rows.length)
   } else {
     requireFact(!preview)
@@ -77,14 +85,14 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
     await db.query(`INSERT INTO d4u_order(id,order_no,legacy_order_no,medusa_order_id,customer_no,origin,
       fulfillment_mode,title,status,product_total_cents,shipping_fee_cents,grand_total_cents,spec_json,
       threshold_policy_code,threshold_policy_snapshot_json,custom_stage_thresholds_json,current_stage,
-      shipping_at,delivered_at,detail_json)
+      shipping_at,delivered_at,detail_json,line_items)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$10::bigint+$11::bigint,$12,$13,$14,$15,$16,$17,$18,
-        '{"payment_basis":"links"}')`,[id,no,o.order_no,o.medusa_order_id,owner,origin,standard?'standard':'bespoke',
+        '{"payment_basis":"links"}',$19)`,[id,no,o.order_no,o.medusa_order_id,owner,origin,standard?'standard':'bespoke',
       o.title,owner?o.status??'active':'review',o.product_total_cents,o.shipping_fee_cents,
       standard?o.spec_json:{...o.spec_json,sku:o.sku,variant_id:o.variant_id,product_id:o.product_id},
       o.threshold_policy_code,o.threshold_policy_snapshot_json,o.custom_stage_thresholds_json,
       o.completed_at?'delivered':o.shipped_at?'shipping':o.stage_started?['sketch','cad','production','ready'][o.current_stage-1]:null,
-      o.shipped_at,o.completed_at])
+      o.shipped_at,o.completed_at,lines])
   }
   if (!prior) await db.query(`INSERT INTO d4u_order_source(id,source_system,source_key,order_id,legacy_id,legacy_order_no)
     VALUES ($1,$2,$3,$4,$3,$5)`,[system+':'+o.id,system,o.id,id,o.order_no])
@@ -171,13 +179,24 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
       if (old.length) requireFact(sum(old.map(r=>({target:r.target_key,cents:BigInt(r.delta_cents)})))===BigInt(c.amount))
       const ids=new Map<string,string>()
       for (const p of c.parts) if (p.order)
-        ids.set(p.order.id,await bindOrder(db,p.order,c.kind==='native',history?.mapped.get(p.order.id),mode.dryRun))
+        ids.set(p.order.id,await bindOrder(db,p.order,c.kind==='native',history?.mapped.get(p.order.id),mode.dryRun,mode.scope))
       const splits=c.parts.map(p=>({target:p.bill?'shipping_fee_bill:'+p.bill:'order:'+ids.get(p.order!.id),cents:BigInt(p.amount)}))
-      if (c.kind==='invoice') splits.push({target:'unallocated',cents:BigInt(c.amount)})
-      const owner=claim && c.owner?(await resolveRootCustomer(db,{medusa_customer_id:c.owner}))?.root_customer_no:null
-      if (owner) await root(db,owner)
+      const owner=(claim || (c.target && !old.length)) && c.owner?(await resolveRootCustomer(db,{medusa_customer_id:c.owner}))?.root_customer_no:null
+      if (owner) await root(db,owner,mode.dryRun)
+      if (c.kind==='invoice') {
+        // Capture destinations are immutable on replay. A target cancelled
+        // after issuance leaves a claimable receipt instead of losing the fact.
+        let target=old[0]?.target_key??'unallocated'
+        if (!old.length && c.target && !mode.dryRun) {
+          const {rows:[o]}=await db.query('SELECT * FROM d4u_order WHERE id=$1 FOR UPDATE',[c.target])
+          const family=o && eligibleTarget(o) && await allocationRoot(db,o)
+          if (family && (!owner || family===owner)) target='order:'+o.id
+        }
+        splits.push({target,cents:BigInt(c.amount)})
+      }
       const orders=mode.dryRun?[]:await lockOrders(db,[...ledger.ids(),...ids.values(),...claim?.items.map(i=>i.order_id)??[],
         ...history?.splits.map(i=>i.target.slice(6))??[]])
+      const before=new Map(orders.map(o=>[o.id,ledger.balance('order:'+o.id)]))
       if (source!=='external') {
         await ledger.capture(splits)
         if (!mode.dryRun && !old.length) inserted++
@@ -193,7 +212,12 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
         result=await ledger.claim(claim,owner||null,orders)
       }
       await ledger.verify()
-      if (!mode.dryRun) await refreshPaid(db,orders)
+      if (!mode.dryRun) {
+        const changes=new Map<string,bigint>()
+        if (!flow && c.kind==='invoice') for (const o of orders)
+          changes.set(o.id,ledger.balance('order:'+o.id)-before.get(o.id)!)
+        await refreshPaid(db,orders,changes)
+      }
     }
     return result??{state:'verified',inserted}
   }))

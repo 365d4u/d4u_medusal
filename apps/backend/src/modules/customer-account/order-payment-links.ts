@@ -1,3 +1,4 @@
+import { nativeLineColumns, nativeLineTables } from './order-products'
 import { shipping, total } from './native-order-backfill'
 import { nativeProductLedger } from '../../adapters/order-center-ledgers'
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
@@ -103,16 +104,18 @@ export async function allocations(db:Connection,c:Capture,preview=false) {
       requireFact(prior.rows.every(r=>r.proof_ref===proof && r.external_tx_id===c.tx && r.gateway_family===c.family),
         'IDEMPOTENCY_CONFLICT')
     } else {
-      requireFact(owner && balance('unallocated')>=amount && items.every(i=>i.cents>0n),'CLAIM_UNAVAILABLE')
+      requireFact(balance('unallocated')>=amount && items.every(i=>i.cents>0n),'CLAIM_UNAVAILABLE')
+      // Bind subsequent partial claims to the same family, even for a guest invoice.
+      let family=owner
+      for (const order of orders) {
+        const root=await allocationRoot(db,order)
+        requireFact(root && (!family || family===root),'CLAIM_UNAVAILABLE')
+        family=root
+      }
       for (const i of input.items) {
         const o=orders.find(row=>row.id===i.order_id)
         requireFact(o && o.version===i.version,'ORDER_VERSION_CONFLICT')
-        requireFact(o.customer_no && (await resolveRootCustomer(db,{customer_no:o.customer_no}))?.root_customer_no===owner &&
-          !o.is_test && ['active','draft','pending','processing'].includes(o.status) &&
-          o.grand_total_cents!=null && BigInt(o.total_paid_cents)+BigInt(i.amount_cents)<=BigInt(o.grand_total_cents) &&
-          (o.detail_json?.payment_basis==='links' || (o.origin==='website_admin' && BigInt(o.total_paid_cents)===0n)) &&
-          !o.detail_json?.classification?.pending,'CLAIM_UNAVAILABLE')
-        requireFact(!(await db.query("SELECT 1 FROM d4u_order_source WHERE order_id=$1 AND source_system='legacy_custom_order'",[o.id])).rows.length)
+        requireFact(eligibleTarget(o),'CLAIM_UNAVAILABLE')
       }
     }
     await append(fact,'claim',[{target:'unallocated',cents:-amount},...items],new Date(),input.actor,proof)
@@ -150,26 +153,42 @@ export async function allocations(db:Connection,c:Capture,preview=false) {
     capture:(items:Split[])=>append('cap','capture',items,c.at)}
 }
 
-export async function refreshPaid(db:Connection,orders:Row[]) {
+export function eligibleTarget(o:Row) {
+  return !o.is_test && !o.deleted_at && o.customer_no && o.currency_code==='usd' && o.minor_digits===2 &&
+    !['cancelled','canceled','review','hold'].includes(o.status) && !o.detail_json?.classification?.pending
+}
+
+export async function allocationRoot(db:Connection,o:Row) {
+  const no=o.customer_no && (await resolveRootCustomer(db,{customer_no:o.customer_no}))?.root_customer_no
+  if (no && (await db.query("SELECT 1 FROM d4u_customer_profile WHERE customer_no=$1 AND status='active' FOR SHARE",[no])).rows.length)
+    return no as string
+  return null
+}
+
+export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<string,bigint>()) {
   for (const o of orders) {
     const {rows:[{net}]}=await db.query(`SELECT coalesce(sum(delta_cents),0)::text net
       FROM d4u_order_payment_link WHERE business_env=$1 AND order_id=$2`,[businessEnvironment(),o.id])
     // A historical snapshot remains authoritative until the whole group agrees.
     const snapshot=o.detail_json?.payment_basis!=='links' && (o.origin!=='website_admin'||o.total_paid_cents!=='0')
-    const basis=snapshot && net!==o.total_paid_cents?'snapshot':'links'
+    // New allocations and manual refunds are incremental to an unreconciled
+    // historical snapshot. Never erase its opening balance or add it twice.
+    const expected=String(BigInt(o.total_paid_cents)+(changes.get(o.id)??0n))
+    const basis=snapshot && net!==expected?'snapshot':'links'
     await db.query(`UPDATE d4u_order SET total_paid_cents=$2,version=version+1,updated_at=now(),
       detail_json=coalesce(detail_json,'{}')||jsonb_build_object('payment_basis',$3::text)
       WHERE id=$1 AND (total_paid_cents<>$2 OR detail_json->>'payment_basis' IS DISTINCT FROM $3)`,
-      [o.id,basis==='links'?net:o.total_paid_cents,basis])
+      [o.id,basis==='links'?net:expected,basis])
   }
 }
 
 export async function paymentLinks(db:Connection,scope:{order?:string,invoice?:string,custom?:string}) {
   const {rows}=await db.query<OrderPaymentLink>(`SELECT l.id,l.gateway_family,l.entry_kind,l.target_kind,
     l.order_id,o.order_no,l.delta_cents::text,l.currency_code,l.occurred_at,
+    l.manual_refund,
     CASE WHEN l.source_kind='invoice' THEN n.display_id::text END invoice_ref
     FROM d4u_order_payment_link l LEFT JOIN d4u_order o ON o.id=l.order_id
-    LEFT JOIN payment p ON p.id=l.source_ref AND l.source_kind='invoice'
+    LEFT JOIN payment p ON p.id=l.source_ref AND l.source_kind IN ('invoice','native')
     LEFT JOIN order_payment_collection pc ON pc.payment_collection_id=p.payment_collection_id AND pc.deleted_at IS NULL
     LEFT JOIN "order" n ON n.id=pc.order_id
     WHERE l.business_env=$1 AND (l.order_id=$2 OR n.id=$3 OR EXISTS (
@@ -180,7 +199,7 @@ export async function paymentLinks(db:Connection,scope:{order?:string,invoice?:s
 }
 
 type Part = { order?:Row, bill?:string, amount:string, tranche?:string }
-export type Fact = Capture & { parts:Part[], refunds:VerifiedRefund[], owner?:string, display?:string }
+export type Fact = Capture & { parts:Part[], refunds:VerifiedRefund[], owner?:string, target?:string, display?:string }
 
 // Collection, capture, refund guard and evidence tests are shared with Order Center.
 // Bind the original capture, not today's net or the payment event payload.
@@ -188,7 +207,7 @@ const nativeSql = `WITH scoped AS (
   SELECT o.id,lower(o.currency_code) currency_code,100::numeric scale,
     CASE WHEN attempt.found THEN attempt.actor ELSE o.customer_id END customer_id,
     attempt.found AND attempt.actor IS NOT NULL AND attempt.actor IS DISTINCT FROM o.customer_id AS identity_conflict,
-    o.display_id::text display,o.version,i.payload->>'owner_id' owner,
+    o.display_id::text display,o.version,i.payload->>'owner_id' owner,i.payload->>'target_order_id' target,
     i.payload->>'payment_collection_id' invoice_collection,
     CASE WHEN i.id IS NOT NULL OR o.metadata->>'is_invoice'='true' THEN 'invoice' ELSE 'standard' END order_kind,
     coalesce(${total('current_order_total')},(i.payload->>'amount')::numeric)*100 grand,
@@ -212,7 +231,7 @@ const nativeSql = `WITH scoped AS (
     AND NOT EXISTS (SELECT 1 FROM d4u_storefront_checkout_attempt x
       WHERE x.order_id=o.id AND x.state='captured_order_pending' AND x.deleted_at IS NULL)
 ), ${nativeProductLedger}
-SELECT b.id,b.display,b.owner,b.customer_id,b.identity_conflict,b.order_kind,b.version,
+SELECT b.id,b.display,b.owner,b.target,b.customer_id,b.identity_conflict,b.order_kind,b.version,
   b.grand::bigint::text AS grand,b.freight::bigint::text AS freight,a.allocation_id AS ref,
   e.gateway_family AS family,e.psp_transaction_id AS tx,a.captured::bigint::text AS amount,a.captured_at AS at,
   a.refunded::bigint::text AS returned,
@@ -237,18 +256,17 @@ export async function nativeFacts(db:Connection,id:string):Promise<Fact[]> {
   const b=rows[0]
   requireFact(rows.reduce((n,r)=>n+BigInt(r.amount),0n)===BigInt(b.grand))
   const invoice=b.order_kind==='invoice'
-  const {rows:lines}=invoice?{rows:[]}:await db.query(`SELECT l.title,l.variant_sku sku,l.variant_id,
-    i.quantity::text quantity,coalesce(i.unit_price,l.unit_price)::text unit_price,
+  const {rows:lines}=invoice?{rows:[]}:await db.query(`SELECT ${nativeLineColumns},coalesce(i.unit_price,l.unit_price)::text unit_price,
     (SELECT coalesce(sum(a.amount),0)::text FROM order_line_item_adjustment a
       WHERE a.item_id=l.id AND a.version=i.version AND a.deleted_at IS NULL) discount
-    FROM order_item i JOIN order_line_item l ON l.id=i.item_id AND l.deleted_at IS NULL
+    FROM ${nativeLineTables}
     WHERE i.order_id=$1 AND i.version=$2 AND i.deleted_at IS NULL AND i.quantity>0 ORDER BY i.id`,[id,b.version])
   requireFact(invoice || lines.length)
   return rows.map(r=>{
     const refunds:VerifiedRefund[]=r.refunds??[]
     requireFact(refunds.reduce((n,f)=>n+BigInt(f.amount),0n)===BigInt(r.returned))
     return {family:r.family,tx:r.tx,kind:invoice?'invoice':'native',ref:r.ref,amount:r.amount,at:r.at,
-      owner:r.owner,display:r.display,refunds,parts:invoice?[]:[{amount:r.amount,order:{
+      owner:r.owner,target:invoice?r.target:null,display:r.display,refunds,parts:invoice?[]:[{amount:r.amount,order:{
         id,customer_id:r.customer_id,identity_conflict:r.identity_conflict,medusa_order_id:id,order_no:'#'+r.display,title:lines[0].title,
         product_total_cents:String(BigInt(r.grand)-BigInt(r.freight)),shipping_fee_cents:r.freight,
         spec_json:{lines,version:r.version}

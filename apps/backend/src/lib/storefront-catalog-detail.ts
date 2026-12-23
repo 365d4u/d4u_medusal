@@ -1,3 +1,4 @@
+import { publicProductSql } from './generic-custom-product'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { storefrontProductVideoUrl, type CatalogContextResponse, type CatalogProductDetailResponse } from '../shared/contracts'
 import { managementDb } from './store-management'
@@ -34,7 +35,7 @@ export async function catalogDetail(scope: MedusaContainer, context: CatalogCont
     const {rows:[alias]} = await db.query(`WITH active AS (
       SELECT id FROM sales_channel WHERE id=ANY($2::text[]) AND deleted_at IS NULL AND NOT is_disabled
     )
-    SELECT (SELECT p.handle FROM product p WHERE p.status='published' AND p.deleted_at IS NULL
+    SELECT (SELECT p.handle FROM product p WHERE ${publicProductSql}
       AND p.metadata#>>'{legacy,original_url}'=ANY($1::text[]) AND EXISTS(SELECT 1 FROM product_sales_channel sc
         JOIN active c ON c.id=sc.sales_channel_id WHERE sc.product_id=p.id AND sc.deleted_at IS NULL)
       ORDER BY p.created_at,p.id LIMIT 1) AS handle WHERE EXISTS(SELECT 1 FROM active)`,

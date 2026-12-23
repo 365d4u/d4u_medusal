@@ -1,3 +1,4 @@
+import { publicProductSql } from './generic-custom-product'
 import type { Connection } from '../modules/customization/store'
 
 // UNION also terminates if imported category data contains a cycle.
@@ -20,7 +21,7 @@ export async function checkoutPricing(db: Connection, ids: string[]) {
 type ProductQuoteContext = {id:string; metadata:unknown; is_high_custom:boolean; legacy_favorites:unknown; catalog_cover_video:unknown}
 
 // Resolve ancestry even when Store callers omit categories/metadata from native fields.
-export async function productQuoteContexts(db: Connection, ids: string[]) {
+export async function productQuoteContexts(db: Connection, ids: string[],publicOnly=false) {
   if (!ids.length) return new Map<string,ProductQuoteContext>()
   const {rows} = await db.query<ProductQuoteContext>(`WITH RECURSIVE ${highCustomTree}
     SELECT p.id,p.metadata#>'{legacy,favorites_count}' AS legacy_favorites,
@@ -31,6 +32,6 @@ export async function productQuoteContexts(db: Connection, ids: string[]) {
         'is_ready_to_ship',p.metadata#>'{legacy,is_ready_to_ship}')) AS metadata,
       EXISTS (SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
         WHERE pc.product_id=p.id) AS is_high_custom
-    FROM product p WHERE p.id=ANY($1::text[]) AND p.deleted_at IS NULL`, [[...new Set(ids)]])
+    FROM product p WHERE p.id=ANY($1::text[]) AND ${publicOnly?publicProductSql:'p.deleted_at IS NULL'}`, [[...new Set(ids)]])
   return new Map(rows.map(row=>[row.id,row]))
 }

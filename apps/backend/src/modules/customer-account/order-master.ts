@@ -1,3 +1,5 @@
+import type { MedusaContainer } from '@medusajs/framework/types'
+import { adminLine, paymentStatusSql, productFields } from './order-products'
 import { randomBytes } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { AccountWork } from './database'
@@ -92,18 +94,19 @@ export async function allocateNextOrderNo(db:Connection,now=new Date()) {
 }
 
 // Keep untrusted snapshots and audit records out of every response, including PATCH.
-const summary = `id,order_no,legacy_order_no,customer_no,medusa_order_id,origin,fulfillment_mode,title,
+const summary = `${paymentStatusSql},${productFields},id,order_no,legacy_order_no,customer_no,medusa_order_id,origin,fulfillment_mode,title,
   status,preview_url,currency_code,minor_digits,product_total_cents,shipping_fee_cents,adjustment_cents,
   grand_total_cents,total_paid_cents,paid_ratio_bps,current_stage,is_test,version,created_at,updated_at`
 const detail = summary + `,threshold_policy_code,threshold_policy_snapshot_json,custom_stage_thresholds_json,
   sketch_at,cad_at,production_at,ready_at,shipping_at,delivered_at,spec_json,shipping_carrier,tracking_number,tracking_url`
 
 type Create = AdminUnifiedOrderCreateRequest & { origin?: 'website_admin'|'website_checkout'|'crm_api' }
-export async function createUnifiedOrder(work:AccountWork,input:Create) {
+export async function createUnifiedOrder(work:AccountWork,input:Create,scope?:MedusaContainer) {
   const grand = grandTotal(input.product_total_cents,input.shipping_fee_cents)
   const no = input.customer_no.trim().toUpperCase()
   if (!/^CUS[0-9]+$/.test(no) || !input.title.trim()) invalid()
   return work.transaction(async db=>{
+    const line=await adminLine(db,input,scope)
     const root = await resolveRootCustomer(db,{customer_no:no})
     if (!root || !(await db.query(`SELECT 1 FROM public.d4u_customer_profile
       WHERE customer_no=$1 AND status='active' FOR SHARE`,[root.root_customer_no])).rows.length)
@@ -116,17 +119,17 @@ export async function createUnifiedOrder(work:AccountWork,input:Create) {
     const orderNo = await allocateNextOrderNo(db)
     const {rows:[order]} = await db.query<UnifiedOrder>(`INSERT INTO public.d4u_order
       (id,order_no,customer_no,origin,fulfillment_mode,title,product_total_cents,shipping_fee_cents,
-        grand_total_cents,threshold_policy_code,threshold_policy_snapshot_json)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+detail,
+        grand_total_cents,threshold_policy_code,threshold_policy_snapshot_json,line_items)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING `+detail,
       [id,orderNo,root.root_customer_no,input.origin??'website_admin',input.fulfillment_mode,input.title.trim(),
-        input.product_total_cents,input.shipping_fee_cents,grand,policy?.code,policy?.stages_json])
+        input.product_total_cents,input.shipping_fee_cents,grand,policy?.code,policy?.stages_json,JSON.stringify([line])])
     await db.query(`INSERT INTO public.d4u_order_source(id,source_system,source_key,order_id)
       VALUES ('website:'||$1,'website',$1,$1)`,[id])
     return order
   })
 }
 
-async function read(db:Connection,id:string,version?:number) {
+export async function readUnifiedOrder(db:Connection,id:string,version?:number) {
   const {rows:[order]} = await db.query<UnifiedOrder>('SELECT '+detail+
     ' FROM public.d4u_order WHERE deleted_at IS NULL AND id=$1'+(version===undefined?'':' FOR UPDATE'),[id])
   if (!order) throw new AccountError(404,'ORDER_NOT_FOUND')
@@ -139,7 +142,7 @@ export async function updateUnifiedOrderPricing(work:AccountWork,
   if (!input.actor_id?.trim() || !Number.isInteger(input.version) ||
       (input.product_total_cents===undefined && input.shipping_fee_cents===undefined)) invalid()
   return work.transaction(async db=>{
-    const order = await read(db,input.id,input.version)
+    const order = await readUnifiedOrder(db,input.id,input.version)
     const product = input.product_total_cents===undefined ? order.product_total_cents : input.product_total_cents
     const shipping = input.shipping_fee_cents??order.shipping_fee_cents
     const grand = grandTotal(product,shipping,order.adjustment_cents)
@@ -164,7 +167,7 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
   if (!Number.isInteger(input.version) || !keys.length || (input.status!==undefined && !unifiedOrderStatuses.includes(input.status)) ||
       (input.current_stage!==undefined && !studioStages.includes(input.current_stage))) invalid()
   return work.transaction(async db=>{
-    const order = await read(db,input.id,input.version)
+    const order = await readUnifiedOrder(db,input.id,input.version)
     const shipping = input.shipping_at || input.delivered_at || input.tracking_number || input.tracking_url ||
       input.current_stage==='shipping' || input.current_stage==='delivered' ||
       ['shipping','shipped','delivered','completed'].includes(input.status??'')
@@ -235,6 +238,6 @@ export async function listUnifiedOrders(db:Connection,input:AdminUnifiedOrderQue
 }
 
 export async function getUnifiedOrderDetail(db:Connection,id:string) {
-  const order = await read(db,id)
+  const order = await readUnifiedOrder(db,id)
   return {...order,stage_media:await visibleOrderMedia(db,id),payment_links:await paymentLinks(db,{order:id})}
 }

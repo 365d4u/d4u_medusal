@@ -1,3 +1,4 @@
+import { ensureGenericCustomProduct, genericHandle } from '../lib/generic-custom-product'
 import { bestEffort } from '../lib/tracking/authoritative'
 import { canAttachShipping, contactSavepoint } from '../modules/customization/card-contact'
 import type { CardPaymentAddress } from '../shared/contracts'
@@ -96,23 +97,14 @@ function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Po
       const sku = input.sku ?? (!input.variant_id && !input.product_id ? GENERIC : undefined)
       const find = () => products.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
         ...(input.product_id ? { product_id: input.product_id } : {}) }, { relations: ['product'], take: 2 })
-      let variants = await find()
-      if (!variants.length && sku === GENERIC && !input.variant_id && !input.product_id) {
-        const metadata = { requires_shipping: true, is_billable_digital_good: false, product_classification: 'physical_custom_jewelry' }
-        try {
-          await products.createProducts({ title: 'Custom jewelry', handle: 'd4u-custom-jewelry-generic',
-            status: 'published', is_giftcard: false, metadata, options: [{ title: 'Type', values: ['Custom'] }],
-            variants: [{ title: 'Custom jewelry', sku, manage_inventory: false, options: { Type: 'Custom' }, metadata }] })
-        } catch (error) {
-          // Another request can win the catalog's unique handle/SKU. Only accept a visible winner.
-          variants = await find()
-          if (!variants.length) throw error
-        }
-        if (!variants.length) variants = await find()
-      }
+      if (sku===GENERIC) await ensureGenericCustomProduct(products)
+      const variants = await find()
       if (variants.length > 1) invalid('Select a specific physical variant')
       const variant = variants[0]
-      if (!variant || variant.deleted_at || variant.product?.deleted_at || variant.product?.status !== 'published') invalid('Refresh the SKU and select a published physical variant')
+      if (!variant || variant.deleted_at || variant.product?.deleted_at || !variant.product ||
+          (variant.product.handle===genericHandle
+            ? variant.product.status!=='draft' || variant.sku!==GENERIC || variant.product.metadata?.internal_only!==true
+            : variant.product.status!=='published' || variant.sku===GENERIC)) invalid('Refresh the SKU and select a published physical variant')
       const product = variant.product
       const facts = [variant.metadata, product.metadata]
       if (facts.some(m => m?.product_classification != null && !PRODUCT_CLASSIFICATIONS.some(c => c === m.product_classification)))

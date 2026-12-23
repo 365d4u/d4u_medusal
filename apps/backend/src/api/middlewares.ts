@@ -17,6 +17,7 @@ import { limitTrackingIp } from '../lib/tracking/store-http'
 import { readSmsConsent } from '../lib/sms-consent-http'
 import { allowReviewMediaRelay } from '../lib/media-storage'
 import { storeReviewScope } from '../lib/feedback-access'
+import { protectGenericProduct } from '../lib/generic-custom-product'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
 import { guardPreview } from '../lib/storefront-preview'
@@ -150,7 +151,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin(?!\/catalog-cli(?:\/|$))(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
-  { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
+  { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectGenericProduct,validateNativeProductVideos] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },

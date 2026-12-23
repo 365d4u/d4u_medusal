@@ -40,7 +40,10 @@ export function validateInvoice(input:any){
   const cents=items.reduce((n:number,i:any)=>n+Math.round(i.unit_price*100)*i.quantity,0)
   if(!Number.isSafeInteger(cents)||cents>100000000)throw invalid("Invoice total must not exceed USD 1,000,000.")
   const {email,note}=validateInvoiceContact(input)
-  return {items,email,note,amount:cents/100,currency_code:"usd"}
+  const target=input.target_order_id
+  if (target!=null && (typeof target!=='string' || (target.trim() && !/^[a-zA-Z0-9_-]{1,128}$/.test(target.trim()))))
+    throw invalid('Invalid target order.')
+  return {items,email,note,amount:cents/100,currency_code:"usd",...(target?.trim()?{target_order_id:target.trim() as string}:{})}
 }
 export function validateInvoiceContact(input:any){
  const email=String(input?.email||'').trim().toLowerCase(),note=parseInvoiceNote(input?.note)
@@ -133,7 +136,7 @@ export function invoiceView(record:any,order:any,admin=false){
     applepay_hosted:order.payment_settings?.applepay_hosted,...(legacyInstallments(record)&&{legacy_installments:true})}
   view.payment_path=invoicePayPath(record)
   view.customer_note=record.customer_note||''
-  if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+invoiceSharePath(record),note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
+  if(admin)Object.assign(view,{target_order_id:record.target_order_id??null,payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+invoiceSharePath(record),note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
 export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean,legacy?:InvoiceLink}={}){
@@ -146,16 +149,21 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
   return scope.resolve(Modules.LOCKING).execute("invoice-create:"+requestKey,async()=>{
     const existing=(await db().query(`SELECT id,metadata FROM "order" WHERE metadata->>'invoice_request_key'=$1 AND deleted_at IS NULL`,[requestKey])).rows[0]
     if(existing&&existing.metadata.invoice_fingerprint!==fingerprint)throw invalid("This request ID was already used for a different invoice.")
+    if(!existing && validated.target_order_id && !(await db().query(`SELECT 1 FROM d4u_order WHERE id=$1
+      AND deleted_at IS NULL AND NOT is_test AND status NOT IN ('cancelled','canceled','review','hold')
+      AND currency_code='usd' AND minor_digits=2 AND customer_no IS NOT NULL
+      AND detail_json#>>'{classification,pending}' IS DISTINCT FROM 'true'`,[validated.target_order_id])).rows.length)
+      throw invalid('Invalid or cancelled target order.')
     const config=(await db().query("SELECT payload FROM d4u_content_record WHERE key='store' AND deleted_at IS NULL")).rows[0].payload
     let orderId=existing?.id
-    if(!orderId){const {result}=await createOrderWorkflow(scope).run({input:{...(legacy?{display_id:Number(legacy.display_id)}:{}),region_id:config.region_id,sales_channel_id:config.sales_channel_id,currency_code:"usd",status:"pending",...(validated.email?{email:validated.email}:{}),items:validated.items,metadata:{...options.metadata,is_invoice:true,invoice_request_key:requestKey,invoice_fingerprint:fingerprint,invoice_created_by:actor}}});orderId=result.id}
+    if(!orderId){const {result}=await createOrderWorkflow(scope).run({input:{...(legacy?{display_id:Number(legacy.display_id)}:{}),region_id:config.region_id,sales_channel_id:config.sales_channel_id,currency_code:"usd",status:"pending",...(validated.email?{email:validated.email}:{}),items:validated.items,metadata:{...options.metadata,...(validated.target_order_id?{target_order_id:validated.target_order_id}:{}),is_invoice:true,invoice_request_key:requestKey,invoice_fingerprint:fingerprint,invoice_created_by:actor}}});orderId=result.id}
     await requireOrdinary(db(),[orderId])
     const order=await invoiceOrder(scope,{order_id:orderId})
     if(legacy && (String(order.display_id)!==String(legacy.display_id)||decimal(order.total)!==decimal(validated.amount)))
       throw invalid('Migrated invoice total or number mismatch.')
     let collection=order.payment_collections?.[0]
     if(!collection){const {result}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orderId,amount:validated.amount}});collection=result[0]}
-    const record={order_id:orderId,owner_id:order.customer_id??null,display_id:order.display_id,token:randomBytes(32).toString("hex"),payment_collection_id:collection.id,amount:validated.amount,currency_code:"usd",created_by:actor,note:validated.note,customer_note:validated.note,email:validated.email,invoice_email_recipient:validated.email,invoice_email_enabled:!options.suppressEmail&&process.env.INVOICE_EMAIL_ENABLED==='true',items:validated.items.map(({title,quantity,unit_price}:any)=>({title,quantity,unit_price})),created_at:new Date().toISOString()}
+    const record={order_id:orderId,target_order_id:validated.target_order_id??null,owner_id:order.customer_id??null,display_id:order.display_id,token:randomBytes(32).toString("hex"),payment_collection_id:collection.id,amount:validated.amount,currency_code:"usd",created_by:actor,note:validated.note,customer_note:validated.note,email:validated.email,invoice_email_recipient:validated.email,invoice_email_enabled:!options.suppressEmail&&process.env.INVOICE_EMAIL_ENABLED==='true',items:validated.items.map(({title,quantity,unit_price}:any)=>({title,quantity,unit_price})),created_at:new Date().toISOString()}
     if(legacy)record.token=legacy.token
     await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
     const saved=await invoiceRecord(String(order.display_id)),view=invoiceView(saved,await invoiceOrder(scope,record),true)

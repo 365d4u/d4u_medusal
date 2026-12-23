@@ -1,7 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 // Staff read model. All monetary values are integer cents. Timestamps are ISO 8601.
-export const PAYMENT_BILL_SOURCES = ['medusa_invoice', 'woo_legacy', 'self_serve_deposit'] as const
-export const PAYMENT_BILL_ORIGINS = ['manual', 'crm', 'woo_migrated', 'woo_legacy', 'woo_mobile', 'self_serve_deposit'] as const
+export const PAYMENT_BILL_SOURCES = ['medusa_invoice', 'woo_legacy', 'self_serve_deposit', 'standard_checkout'] as const
+export const PAYMENT_BILL_ORIGINS = ['manual', 'crm', 'woo_migrated', 'woo_legacy', 'woo_mobile', 'self_serve_deposit', 'standard_checkout'] as const
 export const PAYMENT_BILL_STATUSES = [
   'paid', 'approved', 'unpaid', 'partially_refunded', 'refunded', 'failed', 'on_hold', 'canceled', 'pending_review',
 ] as const
@@ -65,7 +65,31 @@ export interface SelfServeDepositFields {
 
 export const SELF_SERVE_PDF_ERROR = 'PDF_NOT_AVAILABLE_FOR_SELF_SERVE_DEPOSIT'
 
+/** POST /admin/invoices. Prices here are in USD major units. */
+export interface AdminInvoiceCreateRequest {
+  items: {title:string, quantity:number, unit_price:string|number, thumbnail?:string}[]
+  email?: string
+  note?: string
+  currency_code?: 'usd'
+  /** Internal order id. Missing, null or blank leaves the payment unallocated. */
+  target_order_id?: string | null
+}
+
+/** Shared fields of POST /admin/invoices and GET /admin/invoices/:number. */
+export interface AdminInvoiceResponse {
+  invoice: {
+    id: string
+    display_id: number | string
+    target_order_id: string | null
+    payment_url: string
+  }
+}
+
 export interface PaymentBillListItem extends PaymentBillRef {
+  customer_no?: string | null
+  target_order_id?: string | null
+  payment_links?: import("./order-master").OrderPaymentLink[]
+  claimable_cents?: string
   pdf_available: boolean
   self_serve_deposit: SelfServeDepositFields | null
   bill_key: string
@@ -173,8 +197,6 @@ export type PaymentBillAuditValue = Record<string, string | number | boolean | n
   Array<{ title: string; quantity: number; unit_price: number }>>
 
 export interface PaymentBillDetail extends PaymentBillListItem {
-  payment_links?: import("./order-master").OrderPaymentLink[]
-  claimable_cents?: string
   /** Authorized self-serve deposit detail only. Current shipping_address remains separate. */
   submitted_contact?: import('./card-payment-contact').CardPaymentSubmittedContact
   note: string | null

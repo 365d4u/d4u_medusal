@@ -5,6 +5,7 @@ import {
   type CliStaffUser, type CatalogCliPublishResult, type CatalogCliUpsertPayload, type CatalogCliUpsertResult,
 } from '../../shared/contracts'
 import { adminProductVideo, assertDistinctProductVideos } from '../admin-product-video'
+import { genericHandle } from '../generic-custom-product'
 import { bad } from '../store-management'
 import { customization, loadProducts, snapshots, storefrontChannel, taxonomy, type CatalogProduct, type Snapshot } from './reads'
 import { planVariantEdits, flows, offer, stock, variantInput } from './variants'
@@ -40,6 +41,7 @@ function reference(rows: { id: string }[], name: string) {
 
 export async function upsert(scope: MedusaContainer, actor: Actor, body: unknown): Promise<CatalogCliUpsertResult> {
   const input = validateCatalogCliUpsertPayload(body)
+  if (input.handle===genericHandle) throw bad('Reserved internal product')
   // Concurrent retries must re-read the handle after the first write finishes.
   return scope.resolve(Modules.LOCKING).execute('catalog-cli:' + input.handle,
     () => saveProduct(scope, actor, input), { timeout: 30 })
@@ -103,6 +105,8 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
 }
 
 function issue({ product, spec, item }: Snapshot) {
+  if (product.handle===genericHandle || product.metadata?.internal_only || product.metadata?.d4u_generic_custom_product)
+    return 'Internal products cannot be published'
   if (!item.title?.trim()) return 'Missing product title'
   if (!product.thumbnail?.trim() && !item.image_count) return 'Missing thumbnail or product image'
   if (item.mode === 'standard') return item.price_usd ? null : 'Missing a positive USD variant price'

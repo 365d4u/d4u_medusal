@@ -1,6 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { accountInput, AccountInputError } from './account'
-import type { UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
+import type { OrderProductFields, UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
 import type { StudioStage, StudioMedia } from './studio-order'
 
 /** GET /store/account/orders/unified. Customer scope comes exclusively from the session. */
@@ -33,7 +33,9 @@ export const storeMediaStages = ['sketch','cad','production','finished'] as cons
 export type StoreMediaStage = typeof storeMediaStages[number]
 
 /** Amounts are base-10 strings in the currency's minor unit. Dates are ISO instants. */
-interface StoreOrderFields {
+interface StoreOrderFields extends OrderProductFields {
+  /** Only link using this path, never synthesize one from a snapshot handle. */
+  product_public_url?: string | null
   id: string
   order_no: string
   legacy_order_no: string | null

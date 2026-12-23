@@ -269,9 +269,117 @@ function legacySql(search: boolean, both: boolean, selected: boolean) {
   )`
 }
 
+// One row per formal checkout. Aggregate captures and refunds independently
+// per payment before rolling up collections, including multi-payment orders.
+function checkoutSql(search:boolean,selected:boolean) {
+  const term=match(`o.id,o.display_id,o.email,o.customer_id,d.order_no,d.customer_no,identity.customer_no,
+    pay.search_ids,${addressFields('to_jsonb(ba)')},${addressFields('to_jsonb(sa)')}`)
+  return `SELECT 'standard_checkout'::text source,o.display_id::text number,o.display_id::text ref,o.id medusa_id,
+    o.created_at,CASE WHEN pay.captured>=pay.gross AND pay.gross>0 THEN pay.paid_at END paid_at,
+    CASE WHEN pay.captured>=pay.gross AND pay.gross>0 THEN pay.basis ELSE 'unpaid' END basis,
+    pay.gross,pay.captured,
+    CASE WHEN pay.captured>=pay.gross AND pay.gross>0 THEN 'paid'
+         WHEN o.status='canceled' THEN 'canceled' WHEN pay.captured>0 THEN 'pending_review'
+         WHEN pay.authorized THEN 'approved' ELSE 'unpaid' END state,
+    pay.gateway,pay.tx,pay.paypal,
+    jsonb_build_object('billing',to_jsonb(ba),'shipping',to_jsonb(sa),'payer',o.email,'currency_code',o.currency_code,
+      'order_status',o.status,'collections',pay.collections,'customer_no',coalesce(d.customer_no,identity.customer_no)) info,
+    NULL::text woo_number,'standard_checkout'::text origin,pay.refunded,${search?term:'true'} matches,
+    array_remove(ARRAY[CASE WHEN pay.drift OR pay.refunded>pay.captured OR pay.captured>pay.gross
+      OR (pay.captured>0 AND pay.captured<pay.gross) THEN 'CHECKOUT_MISMATCH' END,
+      CASE WHEN pay.unresolved THEN 'UNRESOLVED_CAPTURE' END],NULL) issues
+  FROM "order" o
+  LEFT JOIN order_address ba ON ba.id=o.billing_address_id AND ba.deleted_at IS NULL
+  LEFT JOIN order_address sa ON sa.id=o.shipping_address_id AND sa.deleted_at IS NULL
+  LEFT JOIN d4u_order d ON d.medusa_order_id=o.id AND d.deleted_at IS NULL
+  LEFT JOIN LATERAL (SELECT min(customer_no) customer_no FROM d4u_customer_identity
+    WHERE medusa_customer_id=o.customer_id AND status='active' HAVING count(*)=1) identity ON true
+  JOIN LATERAL (
+    SELECT array_agg(pc.id) collections,sum(pc.amount) gross,sum(t.captured) captured,sum(t.refunded) refunded,
+      max(t.paid_at) paid_at,(array_agg(t.basis ORDER BY t.paid_at DESC NULLS LAST))[1] basis,
+      (array_agg(t.gateway ORDER BY t.paid_at DESC NULLS LAST))[1] gateway,
+      (array_agg(t.tx ORDER BY t.paid_at DESC NULLS LAST))[1] tx,
+      (array_agg(t.paypal ORDER BY t.paid_at DESC NULLS LAST))[1] paypal,
+      bool_or(pc.authorized_amount>0) authorized,bool_or(t.unresolved) unresolved,
+      bool_or(coalesce(pc.captured_amount,0)<>t.captured OR coalesce(pc.refunded_amount,0)<>t.refunded
+        OR pc.currency_code<>o.currency_code) drift,string_agg(t.search_ids,' ') search_ids
+    FROM payment_collection pc
+    CROSS JOIN LATERAL (
+      SELECT coalesce(sum(x.amount),0) captured,coalesce(sum(r.amount),0) refunded,max(x.at) paid_at,
+        (array_agg(x.basis ORDER BY x.at DESC NULLS LAST,p.id))[1] basis,
+        (array_agg(p.provider_id ORDER BY x.at DESC NULLS LAST,p.id))[1] gateway,
+        (array_agg(coalesce(ev.tx,p.data->>'capture_id',p.data->>'ocean_payment_id',p.data#>>'{binding,trade_id}')
+          ORDER BY x.at DESC NULLS LAST,p.id))[1] tx,
+        (array_agg(p.data#>>'{binding,order_id}' ORDER BY x.at DESC NULLS LAST,p.id)
+          FILTER (WHERE p.provider_id LIKE '%paypal%'))[1] paypal,
+        bool_or(ev.unresolved) unresolved,string_agg(concat_ws(' ',ev.tx,${publicIds('p')}),' ') search_ids
+      FROM payment p
+      CROSS JOIN LATERAL (SELECT coalesce(sum(c.amount),CASE WHEN p.captured_at IS NOT NULL THEN p.amount END) amount,
+        coalesce(max(c.created_at),p.captured_at) at,
+        CASE WHEN count(*)>0 THEN 'capture_settled_at' ELSE 'payment_captured_at' END basis
+        FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL) x
+      CROSS JOIN LATERAL (SELECT sum(amount) amount FROM refund
+        WHERE payment_id=p.id AND status='succeeded' AND deleted_at IS NULL) r
+      CROSS JOIN LATERAL (SELECT min(psp_transaction_id) FILTER (WHERE allocation_status='allocated') tx,
+        bool_or(allocation_status NOT IN ('allocated','resolved')) unresolved
+        FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='storefront_checkout'
+          AND session_id=p.payment_session_id) ev
+      WHERE p.payment_collection_id=pc.id AND p.deleted_at IS NULL
+    ) t
+    WHERE pc.deleted_at IS NULL AND EXISTS (SELECT 1 FROM order_payment_collection l
+      WHERE l.order_id=o.id AND l.payment_collection_id=pc.id AND l.deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM order_payment_collection l
+        WHERE l.order_id<>o.id AND l.payment_collection_id=pc.id AND l.deleted_at IS NULL)
+  ) pay ON pay.gross IS NOT NULL
+  WHERE o.deleted_at IS NULL AND NOT o.is_draft_order AND o.status<>'draft' AND o.display_id IS NOT NULL
+    AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AND ${ordinaryOrderSql}
+    AND NOT EXISTS (SELECT 1 FROM d4u_custom_order x WHERE x.medusa_order_id=o.id)
+    AND NOT EXISTS (SELECT 1 FROM d4u_content_record i WHERE i.deleted_at IS NULL AND i.key LIKE 'invoice:%'
+      AND i.payload->>'order_id'=o.id)
+    AND NOT EXISTS (SELECT 1 FROM order_payment_collection l JOIN d4u_content_record i
+      ON i.payload->>'payment_collection_id'=l.payment_collection_id AND i.deleted_at IS NULL AND i.key LIKE 'invoice:%'
+      WHERE l.order_id=o.id AND l.deleted_at IS NULL)
+    ${selected?"AND 'standard_checkout:'||o.display_id=ANY($4::text[])":''}`
+}
+
+// Join once per payment, never multiply the gross by its number of splits.
+// Provider refunds already present in the native tables are not additional
+// returns. Manual facts are separate and must also affect filters and totals.
+function withLinks(search:boolean,orders:boolean) {
+  return `SELECT b.source,b.number,b.ref,b.medusa_id,b.created_at,b.paid_at,b.basis,b.gross,b.captured,b.state,
+    b.gateway,b.tx,b.paypal,b.info,b.woo_number,b.origin,
+    greatest(b.refunded,coalesce(l.provider,0))+coalesce(l.manual,0) refunded,
+    b.matches OR ${search && orders?match('l.search_ids'):'false'} matches,b.issues,
+    l.manual_events,${orders?'l.links':'NULL::jsonb'} links,${orders?'l.customer_no':'NULL::text'} customer_no
+  FROM combined b LEFT JOIN LATERAL (
+    SELECT -sum(a.delta_cents) FILTER (WHERE a.entry_kind='refund' AND a.manual_refund IS NOT NULL)/100::numeric manual,
+      -sum(a.delta_cents) FILTER (WHERE a.entry_kind='refund' AND a.manual_refund IS NULL)/100::numeric provider,
+      jsonb_agg(jsonb_build_object('id',a.id,'amount_cents',-a.delta_cents,'created_at',a.occurred_at)
+        ORDER BY a.occurred_at DESC,a.id) FILTER (WHERE a.manual_refund IS NOT NULL) manual_events,
+      min(o.customer_no) customer_no,string_agg(concat_ws(' ',o.customer_no,o.order_no),' ') search_ids,
+      jsonb_agg(jsonb_build_object('id',a.id,'gateway_family',a.gateway_family,'entry_kind',a.entry_kind,
+        'target_kind',a.target_kind,'order_id',a.order_id,'order_no',o.order_no,'delta_cents',a.delta_cents::text,
+        'currency_code',a.currency_code,'occurred_at',a.occurred_at,'manual_refund',a.manual_refund,
+        'invoice_ref',CASE WHEN b.source='medusa_invoice' THEN b.number END) ORDER BY a.occurred_at,a.id) links
+    FROM (
+      SELECT a.* FROM order_payment_collection pc JOIN payment p USING(payment_collection_id)
+      JOIN d4u_order_payment_link a ON a.source_ref=p.id AND a.business_env=$1
+        AND a.source_kind=CASE WHEN b.source='medusa_invoice' THEN 'invoice' ELSE 'native' END
+      WHERE b.source IN ('medusa_invoice','standard_checkout') AND pc.order_id=b.medusa_id AND pc.deleted_at IS NULL
+      UNION ALL
+      SELECT a.* FROM d4u_order_source s JOIN d4u_order_payment_link a ON a.order_id=s.order_id AND a.business_env=$1
+      WHERE b.source='self_serve_deposit' AND s.source_system='legacy_custom_order' AND s.source_key=b.ref
+        AND a.external_tx_id=b.tx AND EXISTS (SELECT 1 FROM d4u_custom_payment_tranche t
+          WHERE t.custom_order_id=b.ref AND t.provider_payment_id=b.tx AND
+            ((a.source_kind='card' AND t.payment_card_id=a.source_ref) OR (a.source_kind='tranche' AND t.id=a.source_ref)))
+    ) a LEFT JOIN d4u_order o ON o.id=a.order_id
+  ) l ON true`
+}
+
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
-export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false) {
+export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false,
+  checkout = false, links = false, orders = false) {
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
@@ -284,6 +392,7 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
     FROM legacy WHERE linked IS NOT NULL GROUP BY linked
   )`)
   const branches: string[] = []
+  if (checkout) branches.push(checkoutSql(search,selected))
   if (native) branches.push(`SELECT 'medusa_invoice'::text AS source,a.number,a.number AS ref,a.medusa_id,
       a.created_at,a.paid_at,a.basis,a.gross,a.captured,a.state,a.gateway,a.tx,a.paypal,a.info,
       ${both ? `coalesce(m.number,a.woo_number) AS woo_number,CASE WHEN m.linked IS NOT NULL THEN 'woo_migrated' ELSE a.origin END AS origin,
@@ -313,6 +422,6 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
       CASE WHEN refunded>0 AND refunded>=captured THEN 'refunded' WHEN refunded>0 THEN 'partially_refunded'
            WHEN basis='missing_review' THEN 'pending_review' ELSE state END AS status,
       CASE WHEN cardinality(issues)>0 THEN 'review' ELSE 'clear' END AS risk
-    FROM combined
+    FROM (${links?withLinks(search,orders):'SELECT * FROM combined'}) enriched
   )`
 }

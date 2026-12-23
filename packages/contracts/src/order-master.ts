@@ -13,7 +13,31 @@ export interface UnifiedOrderPricing {
   product_total_cents: string | number | null
   shipping_fee_cents: string | number
 }
+export interface OrderProduct {
+  product_id: string
+  variant_id: string | null
+  product_title: string
+  product_handle: string | null
+  product_thumbnail: string | null
+  is_generic_custom_product: boolean
+}
+export interface OrderLineItem extends OrderProduct {
+  sku: string | null
+  quantity: string
+}
+export interface OrderProductFields extends Partial<Omit<OrderProduct, 'product_id' | 'product_title'>> {
+  product_id?: string | null
+  product_title?: string | null
+  line_items?: OrderLineItem[] | null
+  payment_status?: 'unpaid' | 'partially_paid' | 'paid_in_full'
+}
+export interface AdminOrderProductSearchResponse {
+  products: (OrderProduct & {variants:{id:string,title:string,sku:string|null}[]})[]
+}
 export interface AdminUnifiedOrderCreateRequest extends UnifiedOrderPricing {
+  /** Required for standard orders. Bespoke orders default to the internal draft. */
+  product_id?: string | null
+  variant_id?: string | null
   customer_no: string
   title: string
   fulfillment_mode: UnifiedFulfillmentMode
@@ -49,7 +73,7 @@ export interface AdminUnifiedOrderQuery {
   limit?: number
   offset?: number
 }
-export interface UnifiedOrderSummary {
+export interface UnifiedOrderSummary extends OrderProductFields {
   id: string
   /** New CD numbers use the Beijing calendar month (e.g. CD26DEC0001). Imports retain their display numbers. */
   order_no: string
@@ -103,8 +127,31 @@ export interface AdminUnifiedOrderDetailResponse {
   order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[], payment_links?: OrderPaymentLink[] }
 }
 
+export const manualRefundChannels = ['paypal_manual','oceanpayment_manual','bank_transfer','other'] as const
+export interface ManualRefundRequest {
+  idempotency_key: string
+  amount_cents: string | number
+  refund_channel: typeof manualRefundChannels[number]
+  reason: string
+  external_refund_ref?: string | null
+  source_payment_link_id?: string | null
+  refunded_at?: string
+}
+export interface ManualRefundResponse {
+  order: UnifiedOrder
+  /** One entry per contributing allocation when no specific source is given. */
+  refunds: OrderPaymentLink[]
+}
+
 /** Redacted allocation. Provider credentials, evidence and payer data stay private. */
 export interface OrderPaymentLink {
+  manual_refund?: {
+    refund_channel: ManualRefundRequest['refund_channel']
+    source_payment_link_id: string | null
+    external_refund_ref: string | null
+    reason: string
+    actor_id: string
+  } | null
   id: string
   gateway_family: 'ocean' | 'paypal' | 'offline'
   entry_kind: 'capture' | 'refund' | 'claim'

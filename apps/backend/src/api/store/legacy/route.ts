@@ -61,7 +61,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   // The compatibility response always derives from native published Medusa products.
   if (!cachedCatalog || Date.now()-cachedAt > 30000) {
     pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] })
-      .then(products => products.filter(p => p.metadata?.legacy).map(p => {
+      .then(products => products.filter(p => p.metadata?.legacy && !p.metadata.internal_only && p.handle!=='d4u-custom-jewelry-generic').map(p => {
         const legacy = p.metadata!.legacy as Record<string,unknown>
         return {...legacy,total_sales:legacy.total_sales ?? p.metadata!.total_sales,
           name:p.title,description:p.description,image:p.thumbnail,medusa_id:p.id,
@@ -72,7 +72,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const [data,taxonomy] = await Promise.all([
     storeProductDataById(db,cachedCatalog!.map(p=>p.medusa_id),action==='product' ? 'detail' : 'card'),getCategories(),
   ])
-  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(taxonomy.project(p)),data.get(p.medusa_id)!))
+  let catalog: any[] = cachedCatalog!.filter(p=>data.has(p.medusa_id)).map(p=>projectStoreProduct(catalogPresentation(taxonomy.project(p)),data.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})
   if (action === "resolve_handle") {
     const found=catalog.find(p=>p.original_url && decodeURIComponent(p.original_url)===`/product/${String(req.query.handle)}/`)

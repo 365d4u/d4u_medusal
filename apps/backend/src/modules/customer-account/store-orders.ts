@@ -1,3 +1,5 @@
+import { publicProductSql } from '../../lib/generic-custom-product'
+import { paymentStatusSql, productFields } from './order-products'
 import {
   accountInput, computeUnifiedOrderStageThresholds, parseStoreUnifiedOrderQuery, storeUnifiedOrderId,
   studioStages, type StoreUnifiedOrderSummary, type StoreUnifiedOrderDetail, type StorePendingPayment,
@@ -36,6 +38,15 @@ function cover(value:unknown) {
 
 function summary(r:Row):StoreUnifiedOrderSummary {
   const common={
+    payment_status:r.payment_status,is_generic_custom_product:r.is_generic_custom_product,
+    product_id:r.product_id,variant_id:r.variant_id,product_title:r.product_title,
+    product_thumbnail:cover(r.product_thumbnail),product_handle:r.live_handle,
+    product_public_url:r.live_handle && !r.is_generic_custom_product?'/product/'+encodeURIComponent(r.live_handle):null,
+    line_items:(r.line_items??[]).map((l:Row)=>({
+      product_id:l.product_id,variant_id:l.variant_id,product_title:l.product_title,product_thumbnail:cover(l.product_thumbnail),
+      product_handle:l.product_id===r.product_id?r.live_handle:null,is_generic_custom_product:l.is_generic_custom_product,
+      sku:l.sku,quantity:l.quantity,
+    })),
     id:r.id,order_no:r.order_no,legacy_order_no:r.legacy_order_no,title:r.title,status:r.status,
     preview_url:cover(r.preview_url),created_at:r.created_at.toISOString(),currency_code:r.currency_code,
     minor_digits:r.minor_digits,product_total_cents:r.product_total_cents,shipping_fee_cents:r.shipping_fee_cents,
@@ -62,7 +73,11 @@ const visible=` FROM public.d4u_order o
     AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source src JOIN public.d4u_flow_order_staging f
       ON f.id=src.source_key WHERE src.order_id=o.id AND src.source_system='flow_staging' AND f.link_source='hold')`
 
-const fields=`o.id,o.order_no,o.legacy_order_no,o.title,o.status,o.fulfillment_mode,o.created_at,
+const fields=`${paymentStatusSql},${productFields},
+  (SELECT p.handle FROM product p WHERE p.id=o.line_items->0->>'product_id' AND ${publicProductSql}
+    AND EXISTS (SELECT 1 FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
+      WHERE sc.product_id=p.id AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled)) live_handle,
+  o.id,o.order_no,o.legacy_order_no,o.title,o.status,o.fulfillment_mode,o.created_at,
   o.currency_code,o.minor_digits,o.product_total_cents,o.shipping_fee_cents,o.adjustment_cents,
   o.grand_total_cents,o.total_paid_cents,o.paid_ratio_bps,
   CASE WHEN o.grand_total_cents IS NOT NULL THEN greatest(o.grand_total_cents-o.total_paid_cents,0)::text END balance_cents,
@@ -152,7 +167,8 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
     FROM d4u_order_payment_link WHERE business_env=$1 AND order_id=$2 AND target_kind='order' AND currency_code=$3
     ORDER BY occurred_at DESC,id`,[businessEnvironment(),r.id,r.currency_code])
   const items:StoreUnifiedOrderDetail['items']=[]
-  let lines=Array.isArray(r.lines)?r.lines:[]
+  let lines=r.line_items?.map((l:Row)=>({title:l.product_title,sku:l.sku,quantity:l.quantity})) ??
+    (Array.isArray(r.lines)?r.lines:[])
   // Older #display_id imports predate the checkout line snapshot.
   if (base.fulfillment_mode==='standard' && !lines.length && r.medusa_order_id) {
     lines=(await db.query(`SELECT l.title,l.variant_sku sku,i.quantity::text quantity
