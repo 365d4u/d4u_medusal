@@ -1007,6 +1007,57 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     }
   })
 
+  it('recovers a lost payment response only by reading the original prepared cart and capability', async () => {
+    const base = 'https://shop.365d4u.com/account/api/checkout/'
+    const cart = { cart_id: 'cart_recover', attempt_epoch: 3, updated_at: new Date().toISOString() }
+    const cartCookie = makeSignedCookie(CART_COOKIE_NAME, cart)
+    const input = { cart_revision: 'b'.repeat(64), provider_id: 'pp_paypal_paypal' }
+    const post = (path: string, cookie: string, body: unknown) => new Request(base + path, {
+      method: 'POST', headers: { Origin: new URL(base).origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const prep = await handleCheckoutPreparePost(post('prepare', cartCookie, input), { env: TEST_ENV })
+    const cookie = prep.headers.getSetCookie().find(line => line.startsWith(CHECKOUT_COOKIE_NAME + '='))!.split(';')[0]
+    const both = cartCookie + '; ' + cookie
+    const get = (cookies: string, suffix = '') => new Request(base + 'status' + suffix, { headers: { Cookie: cookies } })
+    const original = readSignedCheckoutCookie(get(both), TEST_SECRET).payload!
+    assert.equal(original.attempt_ref, undefined)
+    const view = {
+      ...input, cart_id: cart.cart_id, attempt_ref: 'chk_found', state: 'verifying', safe_to_retry: false,
+      amount: '39.00', currency_code: 'usd', expires_at: new Date(Date.now() + 60000).toISOString(),
+    }
+    let reads = 0
+    const options = { env: TEST_ENV, fetchImpl: async (url: RequestInfo | URL, init?: RequestInit) => {
+      reads++
+      assert.equal(init?.method, 'GET')
+      assert.match(String(url), /\/store\/checkout\/attempts\?cart_id=cart_recover$/)
+      assert.equal(new Headers(init.headers).get('x-d4u-checkout-capability'), original.capability_token)
+      return makeJsonResponse(view)
+    }}
+    for (const cookies of [cookie, cartCookie, cookie + '; ' + makeSignedCookie(CART_COOKIE_NAME, { ...cart, attempt_epoch: 4 }),
+      cookie + '; ' + makeSignedCookie(CART_COOKIE_NAME, { ...cart, cart_id: 'cart_other' })]) {
+      assert.equal((await handleCheckoutStatusGet(get(cookies), options)).status, 404)
+    }
+    assert.equal((await handleCheckoutCompletePost(post('complete', both, { ref: view.attempt_ref }), options)).status, 404)
+    assert.equal(reads, 0)
+    const stale = await handleCheckoutStatusGet(get(both, '?ref=chk_old'), options)
+    assert.equal(stale.status, 404)
+    assert.equal(stale.headers.getSetCookie().length, 0)
+    const response = await handleCheckoutStatusGet(get(both), options)
+    assert.equal(response.status, 200)
+    assert.equal(reads, 2)
+    assert.deepEqual(await response.json(), view)
+    const repaired = readSignedCheckoutCookie(get(response.headers.getSetCookie()[0].split(';')[0]), TEST_SECRET).payload!
+    assert.deepEqual(repaired, { ...original, attempt_ref: view.attempt_ref })
+    for (const patch of [{ cart_id: 'cart_other' }, { safe_to_retry: true }, { attempt_ref: 'bad' }]) {
+      const wrong = await handleCheckoutStatusGet(get(both), {
+        env: TEST_ENV, fetchImpl: async () => makeJsonResponse({ ...view, ...patch }),
+      })
+      assert.equal(wrong.status, 502)
+      assert.equal(wrong.headers.getSetCookie().length, 0)
+    }
+  })
+
   it('binds a restored installment to its actual provider, repairs old cookies and allows a verified cancellation', async () => {
     const cart = { cart_id:'cart_recovery', attempt_epoch:2, updated_at:new Date().toISOString() }
     const cartPair = makeSignedCookie(CART_COOKIE_NAME,cart)
@@ -1282,6 +1333,7 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     assert.equal(validRcptRes.status, 200)
     const rcptJson = (await validRcptRes.json()) as { order: OrderReceiptCookiePayload }
     assert.equal(rcptJson.order.display_id, '1042')
+    assert.equal(rcptJson.order.attempt_ref, chkPayload.attempt_ref)
     assert.equal(rcptJson.order.total, '390.00')
     assert.deepEqual(rcptJson.order.tracking_purchases, [
       {

@@ -363,7 +363,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
   assert.equal(retRes.invoice.status, 'unpaid')
 })
 
-test('Item 492 Wave B: /checkout cancelCheckoutAttempt fences beginStorefrontCapture on cancelled PayPal and retires unconfirmed Klarna without 409', async (t: TestContext) => {
+test('Item 492 Wave B: /checkout requires PayPal evidence before cancelling and fences further capture', async (t: TestContext) => {
   const pg = new PGlite()
   t.after(() => pg.close())
   const url = 'postgres://item492-checkout-waveb'
@@ -423,6 +423,8 @@ test('Item 492 Wave B: /checkout cancelCheckoutAttempt fences beginStorefrontCap
     paypalEvidence: async () => 'pending',
   }
   const caller = { channels: ['ch_1'], ip: '127.0.0.1', capability: cap }
+  await assert.rejects(cancelCheckoutAttempt(work, { ...native, paypalEvidence: async () => 'unknown' }, ref, caller, secret),
+    { code: 'CANCELLATION_UNCONFIRMED' })
   const cancelled = await cancelCheckoutAttempt(work, native, ref, caller, secret)
   assert.equal(cancelled.state, 'cancelled')
   assert.equal(cancelled.safe_to_retry, true)

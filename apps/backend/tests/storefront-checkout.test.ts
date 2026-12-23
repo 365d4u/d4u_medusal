@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { saleCart,checkoutFixture } from './storefront-fixture'
-import { readAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
+import { readAttempt,readPreparedAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
 import { database,sha256,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
@@ -10,7 +10,7 @@ import OceanPaymentProvider, { OceanApplePayProvider } from '../src/modules/ocea
 import { PAYMENT_METHODS } from '../src/lib/store-management'
 import { GET } from '../src/api/store/checkout/attempts/[ref]/route'
 import { POST as complete } from '../src/api/store/checkout/attempts/[ref]/complete/route'
-import { POST as create } from '../src/api/store/checkout/attempts/route'
+import { GET as recover, POST as create } from '../src/api/store/checkout/attempts/route'
 import { recordCheckoutReceipt } from '../src/modules/storefront-checkout/receipts'
 import expire from '../src/jobs/storefront-checkout-expiry'
 
@@ -196,7 +196,7 @@ test('expired installments require the original capability and a signed gateway 
   t.mock.method(globalThis,'fetch',async()=>{
     calls++
     const details='80103:Order closed successfully'
-    const signature=sha256('00100212345payses_11'+details+'bad')
+    const signature=sha256('00100212345payses_11'+details+(calls === 1 ? 'bad' : 'fixture'))
     return new Response('<respon><account>001</account><terminal>002</terminal><order_number>payses_1</order_number>'+
       '<payment_id>12345</payment_id><payment_status>1</payment_status><payment_details>'+details+
       '</payment_details><signValue>'+signature+'</signValue></respon>')
@@ -204,15 +204,15 @@ test('expired installments require the original capability and a signed gateway 
   const cancel=()=>cancelInstallmentAttempt(work,native,ref,caller,secret)
   await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal(calls,0)
-  // Item 492 Wave B: unpaid installment with unconfirmed close reply still retires safely (no CANCELLATION_UNCONFIRMED deadlock),
-  // while wrong capability is rejected above and captured payments settle below.
+  await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
+  assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,false)
   assert.equal((await cancel()).state,'cancelled')
   assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
-  assert.equal(calls,1)
+  assert.equal(calls,2)
   await pg.query("INSERT INTO payment VALUES ('payses_1',now(),null,'{}')")
   assert.equal((await cancel()).state,'captured_order_pending')
-  assert.equal(calls,1)
+  assert.equal(calls,2)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{
@@ -253,22 +253,36 @@ test('durable checkout idempotency, capability, read-only status, signed profile
   assert.equal(created.state,'awaiting_provider'); assert.equal(created.capability_token,caller.capability)
   const [row]=(await pg.query<any>('SELECT * FROM d4u_storefront_checkout_attempt')).rows
   assert.notEqual(row.capability_hash,caller.capability); assert.ok(!row.action_ciphertext.includes('order_number'))
+  assert.equal(created.action?.kind,'ocean_embedded')
   for(const key of ['first','second']) {
     const replay=await createAttempt(work,native,input,key,caller,secret)
     assert.equal(replay.attempt_ref,ref); assert.equal(replay.capability_token,undefined)
+    assert.equal(replay.action,undefined)
     await assert.rejects(createAttempt(work,native,{...input,provider_id:'other'},key,caller,secret),{code:'IDEMPOTENCY_CONFLICT'})
   }
   assert.equal(starts,1)
-  for(const bad of [{...caller,capability:'wrong'},{...caller,channels:['other']}])
+  const recovered = await readPreparedAttempt(work,native,cart.id,caller,secret)
+  assert.equal(recovered.attempt_ref,ref)
+  assert.equal(recovered.capability_token,undefined)
+  assert.equal(recovered.action,undefined)
+  assert.equal(starts,1)
+  for(const bad of [{...caller,capability:'wrong'},{...caller,capability:randomBytes(32).toString('base64url')},{...caller,channels:['other']}]) {
     await assert.rejects(readAttempt(work,native,ref,bad,secret),{code:'ATTEMPT_NOT_FOUND'})
+    await assert.rejects(readPreparedAttempt(work,native,cart.id,bad,secret),{code:'ATTEMPT_NOT_FOUND'})
+  }
+  await assert.rejects(readPreparedAttempt(work,native,'another',caller,secret),{code:'ATTEMPT_NOT_FOUND'})
   const req:any={params:{ref},body:{},scope:{resolve:()=>({graph:async()=>({data:[]}),error(){}})},
     publishable_key_context:{sales_channel_ids:['channel']},get:(key)=>key==='x-d4u-checkout-capability'?caller.capability:'first'}
   const res:any={headers:{},status(code){this.code=code;return this},setHeader(k,v){this.headers[k]=v},json(data){this.body=data;return this}}
   await create({...req,body:{...input,amount:0}},res);assert.equal(res.code,400)
+  await recover({...req,query:{cart_id:[cart.id]}},res);assert.equal(res.code,400)
+  await recover({...req,query:{cart_id:cart.id},get:()=>''},res);assert.equal(res.code,404)
   await GET({...req,get:()=>''},res);assert.equal(res.code,404)
   await complete({...req,get:()=>''},res);assert.equal(res.code,404)
   await pg.query("INSERT INTO d4u_content_record VALUES ('receipt','ocean-receipt:payses_1',$1,null)",[JSON.stringify({payment_status:'1',payment_authType:'0'})])
   const before=(await pg.query('SELECT * FROM d4u_storefront_checkout_attempt')).rows
+  await recover({...req,query:{cart_id:cart.id}},res)
+  assert.equal(res.code,200);assert.equal(res.body.attempt_ref,ref);assert.equal(res.body.state,'captured_order_pending')
   await GET(req,res);assert.equal(res.body.state,'captured_order_pending')
   assert.deepEqual((await pg.query('SELECT * FROM d4u_storefront_checkout_attempt')).rows,before)
   assert.deepEqual(res.headers,{'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'})

@@ -2,7 +2,7 @@ import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } f
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
 import { checkoutPurchases } from './tracking/native'
 import type { PurchaseSignal, StorefrontCheckoutAttemptView } from '../shared/contracts'
-import { byRef, createAttempt, completeAttempt, readAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
+import { byRef, createAttempt, completeAttempt, readAttempt, readPreparedAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
@@ -15,7 +15,7 @@ export function checkoutPurchaseSummary(purchases: PurchaseSignal[]) {
   return JSON.stringify(compact).length <= 1500 ? compact : []
 }
 
-export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel') {
+export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'|'cancel') {
   return async (req: MedusaStoreRequest, res: MedusaResponse) => {
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Referrer-Policy','no-referrer')
@@ -42,6 +42,12 @@ export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel')
         return respond(result,201)
       }
       if (operation === 'read') return respond(await readAttempt(db,native,req.params.ref,caller,secret))
+      if (operation === 'recover') {
+        const cartId = req.query?.cart_id
+        if (typeof cartId !== 'string' || !/^[A-Za-z0-9_-]{4,128}$/.test(cartId))
+          throw new CheckoutError(400,'INVALID_INPUT')
+        return respond(await readPreparedAttempt(db,native,cartId,caller,secret))
+      }
       if (req.body && Object.keys(req.body).length) throw new CheckoutError(400,'INVALID_INPUT')
       const row = await byRef(db,req.params.ref,caller)
       const act = operation==='cancel' ? cancelCheckoutAttempt : completeAttempt

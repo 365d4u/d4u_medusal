@@ -137,6 +137,7 @@ export interface CheckoutCookiePayload extends CheckoutBinding {
 }
 
 export interface OrderReceiptCookiePayload {
+  attempt_ref?: string
   tracking_purchases?: PurchaseSignal[]
   id: string
   display_id: string
@@ -539,6 +540,9 @@ export function parseStorefrontCheckoutAttemptView(
       throw new StorefrontContractError('Invalid Afterpay approval')
     }
     result.afterpay_approved = true
+  }
+  if (r.safe_to_retry && !['declined', 'cancelled', 'expired'].includes(state)) {
+    throw new StorefrontContractError('Invalid checkout retry permission')
   }
   if (r.capability_token !== undefined) {
     result.capability_token = parseNonEmptyString(
@@ -3624,7 +3628,9 @@ export async function handleCheckoutPreparePost(
           const existingView = parseStorefrontCheckoutAttemptView(statusRes.body)
           const sameAttempt =
             existingView.attempt_ref === existingChk.attempt_ref &&
-            existingView.cart_id === cartId
+            existingView.cart_id === cartId &&
+            existingView.cart_revision === existingChk.cart_revision &&
+            existingView.provider_id === existingChk.provider_id
           safeToRotate = sameAttempt && existingView.safe_to_retry === true
           canAutoCancel =
             sameAttempt &&
@@ -3654,7 +3660,9 @@ export async function handleCheckoutPreparePost(
             safeToRotate =
               cancelledView.safe_to_retry === true &&
               cancelledView.attempt_ref === existingChk.attempt_ref &&
-              cancelledView.cart_id === cartId
+              cancelledView.cart_id === cartId &&
+              cancelledView.cart_revision === existingChk.cart_revision &&
+              cancelledView.provider_id === existingChk.provider_id
           } catch {
             safeToRotate = false
           }
@@ -3881,6 +3889,7 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
         RECEIPT_COOKIE_NAME,
         {
           ...view.order,
+          attempt_ref: view.attempt_ref,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
@@ -4002,13 +4011,14 @@ function resolveBoundAttemptFromCookie(
 }
 
 async function readBoundStatus(
-  request: Request, options: BffRuntimeOptions, checkout: CheckoutCookiePayload
+  request: Request, options: BffRuntimeOptions, checkout: CheckoutCookiePayload, expectedRef?: string | null
 ): Promise<StorefrontCheckoutAttemptView | Response> {
-  if (!checkout.attempt_ref) throw new StorefrontContractError('Missing checkout reference')
   const status = await callMedusaStore(request, {
     ...options,
     method: 'GET',
-    path: `/store/checkout/attempts/${encodeURIComponent(checkout.attempt_ref)}`,
+    path: checkout.attempt_ref
+      ? `/store/checkout/attempts/${encodeURIComponent(checkout.attempt_ref)}`
+      : `/store/checkout/attempts?cart_id=${encodeURIComponent(checkout.cart_id)}`,
     extraHeaders: { 'X-D4U-Checkout-Capability': checkout.capability_token },
     authMode: 'none',
   })
@@ -4018,8 +4028,15 @@ async function readBoundStatus(
   }
   try {
     const view = parseStorefrontCheckoutAttemptView(status.body)
-    if (view.attempt_ref !== checkout.attempt_ref || view.cart_id !== checkout.cart_id ||
-        view.cart_revision !== checkout.cart_revision) throw new StorefrontContractError('Checkout mismatch')
+    if (!CHECKOUT_REF_PATTERN.test(view.attempt_ref) || view.cart_id !== checkout.cart_id ||
+        (checkout.attempt_ref && (view.attempt_ref !== checkout.attempt_ref || view.cart_revision !== checkout.cart_revision)) ||
+        (!checkout.attempt_ref && (!SHA256_HEX_PATTERN.test(view.cart_revision) ||
+          !ALLOWED_STOREFRONT_PROVIDERS.some(id => id === view.provider_id)))) {
+      throw new StorefrontContractError('Checkout mismatch')
+    }
+    if (expectedRef && expectedRef !== view.attempt_ref) {
+      return jsonBffResponse({ code: 'ATTEMPT_NOT_FOUND' }, { status: 404 })
+    }
     return view
   } catch {
     return jsonBffResponse({ code: 'INVALID_UPSTREAM_RESPONSE',
@@ -4044,9 +4061,21 @@ export async function handleCheckoutStatusGet(
   }
 
   const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, refParam)
-  if (!resolved.ok) return resolved.response
+  // Only a status read can bind a lost create response. The signed prepare and
+  // the current bag must agree. A return URL alone never grants payment access.
+  let checkout: CheckoutCookiePayload
+  if (resolved.ok) {
+    checkout = resolved.checkout
+  } else {
+    const prepared = readSignedCheckoutCookie(request, secret, nowMs).payload
+    const cart = readSignedCartCookie(request, secret, nowMs).payload
+    if (!prepared || prepared.attempt_ref || !cart || prepared.cart_id !== cart.cart_id ||
+        !matchesCheckoutEpoch(prepared, getCartAttemptEpoch(cart), secret) ||
+        (refParam && !CHECKOUT_REF_PATTERN.test(refParam))) return resolved.response
+    checkout = prepared
+  }
 
-  const view = await readBoundStatus(request, options, resolved.checkout)
+  const view = await readBoundStatus(request, options, checkout, refParam?.trim())
   if (view instanceof Response) return view
 
   const nowIso = new Date(nowMs).toISOString()
@@ -4057,6 +4086,7 @@ export async function handleCheckoutStatusGet(
         RECEIPT_COOKIE_NAME,
         {
           ...view.order,
+          attempt_ref: view.attempt_ref,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
@@ -4079,13 +4109,14 @@ export async function handleCheckoutStatusGet(
         )
       )
     }
-  } else if (ALLOWED_STOREFRONT_PROVIDERS.some(id => id === view.provider_id) && view.provider_id !== resolved.checkout.provider_id) {
+  } else if (!checkout.attempt_ref ||
+      (ALLOWED_STOREFRONT_PROVIDERS.some(id => id === view.provider_id) && view.provider_id !== checkout.provider_id)) {
     // Repair already open tabs on the next verified status read, without
     // changing the original checkout's capability or its expiry.
     const cart = readSignedCartCookie(request, secret, nowMs).payload
     const epoch = getCartAttemptEpoch(cart)
-    if (cart?.cart_id === view.cart_id && matchesCheckoutEpoch(resolved.checkout, epoch, secret)) {
-      const repaired = { ...resolved.checkout, ...bindingForAttempt(view, resolved.checkout, epoch, secret) }
+    if (cart?.cart_id === view.cart_id && matchesCheckoutEpoch(checkout, epoch, secret)) {
+      const repaired = { ...checkout, ...bindingForAttempt(view, checkout, epoch, secret), attempt_ref: view.attempt_ref }
       setCookies.push(buildSetSignedCookieHeader(CHECKOUT_COOKIE_NAME, repaired, {
         maxAge: repaired.exp - Math.floor(nowMs / 1000), secure, secret,
       }))
@@ -4194,12 +4225,11 @@ async function mutateBoundAttempt(
   let view: StorefrontCheckoutAttemptView
   try {
     view = parseStorefrontCheckoutAttemptView(completeRes.body)
-    if (operation === 'cancel') {
-      if (view.attempt_ref !== resolved.attempt_ref || view.cart_id !== resolved.checkout.cart_id ||
-          view.cart_revision !== resolved.checkout.cart_revision || view.provider_id !== cancelProvider ||
-          (view.safe_to_retry && !['cancelled', 'declined'].includes(view.state))) {
-        throw new StorefrontContractError('Invalid cancellation response')
-      }
+    if (view.attempt_ref !== resolved.attempt_ref || view.cart_id !== resolved.checkout.cart_id ||
+        view.cart_revision !== resolved.checkout.cart_revision ||
+        (operation === 'cancel' && (view.provider_id !== cancelProvider ||
+          (view.safe_to_retry && !['cancelled', 'declined'].includes(view.state))))) {
+      throw new StorefrontContractError('Invalid checkout mutation response')
     }
   } catch {
     return jsonBffResponse(
@@ -4219,6 +4249,7 @@ async function mutateBoundAttempt(
         RECEIPT_COOKIE_NAME,
         {
           ...view.order,
+          attempt_ref: view.attempt_ref,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,

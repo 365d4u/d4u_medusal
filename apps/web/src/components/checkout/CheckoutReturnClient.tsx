@@ -17,6 +17,7 @@ import { useCart } from '@/components/cart/CartProvider'
 import {
   completeCheckoutAttempt,
   describeCheckoutError,
+  fetchCheckoutReceipt,
   fetchCheckoutStatus,
   isValidCheckoutReturnRef,
   shouldAutoCompleteCapturedPending,
@@ -28,6 +29,11 @@ import { StoreApiError } from '@/lib/store-api'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const MAX_AUTO_POLLS = 10
+
+function isMissingAttempt(err: unknown) {
+  return err instanceof StoreApiError &&
+    (err.code === 'CHECKOUT_SESSION_MISSING' || err.code === 'ATTEMPT_NOT_FOUND' || err.status === 404)
+}
 
 export {
   isValidCheckoutReturnRef,
@@ -75,22 +81,43 @@ export function CheckoutReturnClient() {
     [clearCartLocal, clearPollTimer, router]
   )
 
-  const runComplete = useCallback(async () => {
+  const run = useCallback(async (complete: boolean) => {
     if (inFlightRef.current) return
     inFlightRef.current = true
     setBusy(true)
     setErrorMessage(null)
+    const ref = validRefParam ?? attempt?.attempt_ref
     try {
-      const view = await completeCheckoutAttempt(validRefParam)
-      handleViewResult(view)
+      if (complete && ref) {
+        try {
+          const result = await completeCheckoutAttempt(ref)
+          if (result.state === 'captured_order_pending') autoCompletedCapturedRef.current = ref
+          handleViewResult(result)
+          return
+        } catch (err) {
+          if (!isMissingAttempt(err)) throw err
+          // A dropped create response may still have an authenticated prepare.
+          // Retry only the read, always for this exact payment.
+          autoCompletedCapturedRef.current = ref
+        }
+      }
+      handleViewResult(await fetchCheckoutStatus(ref))
     } catch (err) {
-      if (
-        err instanceof StoreApiError &&
-        (err.code === 'CHECKOUT_SESSION_MISSING' ||
-          err.code === 'ATTEMPT_NOT_FOUND' ||
-          err.status === 404)
-      ) {
-        setMissingSession(true)
+      if (isMissingAttempt(err)) {
+        clearPollTimer()
+        // A successful return clears the checkout cookie. Only trust the signed
+        // receipt for this ref, never the most recent order from a different bag.
+        const receipt = ref && await fetchCheckoutReceipt().catch(() => null)
+        if (receipt && receipt.order?.attempt_ref === ref) {
+          router.replace('/checkout/success')
+          return
+        }
+        if (attempt?.klarna_approved || attempt?.afterpay_approved || attempt?.state === 'captured_order_pending') {
+          setErrorMessage('We could not refresh this payment. Please do not pay again.')
+        } else {
+          if (missingSession) setErrorMessage('We still can’t verify this payment. If you submitted it, please contact support before trying again.')
+          setMissingSession(true)
+        }
       } else {
         setErrorMessage(describeCheckoutError(err))
       }
@@ -98,38 +125,15 @@ export function CheckoutReturnClient() {
       inFlightRef.current = false
       setBusy(false)
     }
-  }, [handleViewResult, validRefParam])
+  }, [attempt, clearPollTimer, handleViewResult, missingSession, router, validRefParam])
 
-  const runStatusCheck = useCallback(async () => {
-    if (inFlightRef.current) return
-    inFlightRef.current = true
-    setBusy(true)
-    setErrorMessage(null)
-    try {
-      const view = await fetchCheckoutStatus(validRefParam)
-      handleViewResult(view)
-    } catch (err) {
-      if (
-        err instanceof StoreApiError &&
-        (err.code === 'CHECKOUT_SESSION_MISSING' ||
-          err.code === 'ATTEMPT_NOT_FOUND' ||
-          err.status === 404)
-      ) {
-        setMissingSession(true)
-      } else {
-        setErrorMessage(describeCheckoutError(err))
-      }
-    } finally {
-      inFlightRef.current = false
-      setBusy(false)
-    }
-  }, [handleViewResult, validRefParam])
+  const runStatusCheck = useCallback(() => run(false), [run])
+  const runComplete = useCallback(() => run(true), [run])
 
   // Single-flight initial action on mount (safe under React StrictMode):
   // - ONLY auto-POST `complete` when a syntactically valid `ref` query param is present
   //   (matching the active `d4u_web_chk_v1` cookie server-side).
-  // - Without a valid `ref`, run read-only `GET /account/api/checkout/status` and require
-  //   an explicit user click to invoke `complete`.
+  // - Without a valid ref, start with a read-only status check.
   useEffect(() => {
     if (initialTriggeredRef.current) return
     initialTriggeredRef.current = true
@@ -142,9 +146,9 @@ export function CheckoutReturnClient() {
   }, [validRefParam, runComplete, runStatusCheck, clearPollTimer])
 
   // Auto-finalize once when status transitions to non-manual `captured_order_pending`
-  // (only when arrived via valid ref; ref-less visits stay read-only until explicit user click).
+  // only for the original return ref.
   useEffect(() => {
-    if (!attempt || !validRefParam) return
+    if (!attempt || !validRefParam || attempt.attempt_ref !== validRefParam) return
     if (!shouldAutoCompleteCapturedPending(attempt)) return
     if (autoCompletedCapturedRef.current === attempt.attempt_ref) return
     autoCompletedCapturedRef.current = attempt.attempt_ref
@@ -155,7 +159,7 @@ export function CheckoutReturnClient() {
   // (closes the Oceanpayment post-redirect webhook race cleanly!).
   useEffect(() => {
     clearPollTimer()
-    if (!attempt) return
+    if (!attempt || missingSession) return
     if (!shouldAutoPollCheckoutReturnState(attempt.state)) return
     if (pollCount >= MAX_AUTO_POLLS) return
 
@@ -169,7 +173,7 @@ export function CheckoutReturnClient() {
     }, delayMs)
 
     return () => clearPollTimer()
-  }, [attempt, pollCount, runStatusCheck, clearPollTimer])
+  }, [attempt, missingSession, pollCount, runStatusCheck, clearPollTimer])
 
   if (missingSession) {
     return (
@@ -181,27 +185,30 @@ export function CheckoutReturnClient() {
             </div>
             <div className="space-y-1.5">
               <h1 className="m-0 font-serif-luxury text-2xl font-semibold text-[#111111]">
-                Checkout Session Not Found on This Browser
+                Did you submit a payment?
               </h1>
               <p className="m-0 text-sm text-[#595959] leading-relaxed">
-                For your security, checkout recovery is tied to the browser where
-                payment was started. If you completed payment on another device or
-                browser tab, your order confirmation will arrive by email and
-                appear in your 365D4U account.
+                We couldn’t verify a payment in this browser. If you haven’t paid,
+                you can return to checkout. If you submitted a payment or are unsure,
+                please don’t pay again. Check your email or use the browser where you started.
               </p>
             </div>
           </div>
 
+          {errorMessage && <Alert variant="warning">{errorMessage}</Alert>}
           <div className="flex flex-wrap gap-3 pt-1">
-            <ButtonLink href="/account/orders" variant="primary" size="md">
-              View Order History
+            <ButtonLink href="/checkout" variant="primary" size="md">
+              I haven’t paid · Return to checkout
             </ButtonLink>
-            <ButtonLink href="/checkout" variant="secondary" size="md">
-              Return to Checkout
+            <Button variant="secondary" size="md" disabled={busy} loading={busy} onClick={() => void runStatusCheck()}>
+              Check payment status
+            </Button>
+            <ButtonLink href="/account/orders" variant="secondary" size="md">
+              View order history
             </ButtonLink>
           </div>
           <p className="m-0 text-xs text-[#737373]">
-            Need help confirming an order? Contact{' '}
+            Still unsure? Send your checkout email and payment time to{' '}
             <a
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111111] underline"
@@ -310,10 +317,14 @@ export function CheckoutReturnClient() {
     )
   }
 
+  // A verified read may have restored a lost PayPal binding. Only a shopper's
+  // explicit action can finish that same order after the initial return.
+  const canFinishPayPal = attempt?.state === 'awaiting_provider' &&
+    attempt.attempt_ref === validRefParam && attempt.provider_id === 'pp_paypal_paypal'
   if (
     attempt?.state === 'initiating' ||
     attempt?.state === 'verifying' ||
-    (attempt?.state === 'awaiting_provider' && validRefParam && pollCount < MAX_AUTO_POLLS)
+    (attempt?.state === 'awaiting_provider' && validRefParam && !canFinishPayPal && pollCount < MAX_AUTO_POLLS)
   ) {
     return (
       <PageContainer width="narrow">
@@ -335,7 +346,7 @@ export function CheckoutReturnClient() {
                     attempt.currency_code
                   )}
                 </strong>
-                . This usually completes within a few seconds.
+                . Please don’t pay again while we check.
               </p>
             </div>
           </div>
@@ -352,36 +363,24 @@ export function CheckoutReturnClient() {
               <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
               <span>Check Status Again</span>
             </Button>
-            {attempt.state === 'awaiting_provider' && (
-              <ButtonLink href="/checkout" variant="secondary" size="md">
-                Change payment method
-              </ButtonLink>
-            )}
-            {!validRefParam ? (
-              <Button
-                variant="secondary"
-                size="md"
-                loading={busy}
-                data-testid="manual-complete-order-button"
-                onClick={() => void runComplete()}
-              >
-                <span>Complete &amp; Verify Order</span>
-              </Button>
-            ) : null}
             <ButtonLink href="/account/orders" variant="secondary" size="md">
               Order History
             </ButtonLink>
           </div>
+          {pollCount >= MAX_AUTO_POLLS && (
+            <p className="text-sm">Still waiting? Contact{' '}
+              <a className="underline" href={SITE_CONTACT_CONFIG.email.href}>{SITE_CONTACT_CONFIG.email.displayValue}</a>
+              {' with your checkout email and payment time.'}
+            </p>
+          )}
         </Card>
       </PageContainer>
     )
   }
 
-  if (
-    attempt?.state === 'declined' ||
-    attempt?.state === 'cancelled' ||
-    attempt?.state === 'expired'
-  ) {
+  if (attempt?.safe_to_retry === true && (
+    attempt.state === 'declined' || attempt.state === 'cancelled' || attempt.state === 'expired'
+  )) {
     const title =
       attempt.state === 'declined'
         ? 'Payment Declined'
@@ -433,27 +432,36 @@ export function CheckoutReturnClient() {
             Payment Confirmation Pending
           </h1>
           <p className="m-0 text-sm text-[#595959] leading-relaxed">
-            {errorMessage ||
-              'Your payment has not yet been confirmed by the payment provider. You can check again or return to checkout.'}
+            We couldn’t confirm the outcome yet. Please don’t pay again. Check the status or contact{' '}
+            <a className="underline" href={SITE_CONTACT_CONFIG.email.href}>{SITE_CONTACT_CONFIG.email.displayValue}</a>.
           </p>
+          {errorMessage && <Alert variant="warning">{errorMessage}</Alert>}
         </div>
 
         <div className="flex flex-wrap gap-3">
+          {canFinishPayPal && (
+            <Button variant="secondary" size="md" disabled={busy} onClick={() => void runComplete()}>
+              Finish this PayPal order
+            </Button>
+          )}
           <Button
             variant="primary"
             size="md"
             loading={busy}
-            data-testid="manual-complete-order-button"
-            onClick={() => void runComplete()}
+            disabled={busy}
+            onClick={() => void runStatusCheck()}
           >
             <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
-            <span>
-              {validRefParam ? 'Check Status Again' : 'Complete & Verify Order'}
-            </span>
+            <span>Check payment status</span>
           </Button>
-          <ButtonLink href="/checkout" variant="secondary" size="md">
-            Return to Checkout
+          <ButtonLink href="/account/orders" variant="secondary" size="md">
+            View order history
           </ButtonLink>
+          {(attempt?.state === 'expired' || attempt?.state === 'awaiting_provider') && (
+            <ButtonLink href="/checkout" variant="secondary" size="md">
+              Review unfinished payment
+            </ButtonLink>
+          )}
         </div>
       </Card>
     </PageContainer>

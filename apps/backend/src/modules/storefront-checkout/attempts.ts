@@ -120,7 +120,7 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
   if (row.payment_session_id && (!session || session.deleted_at || !session.data?.binding)) return uncertain
   if (expired) return {state:'expired',safeToRetry:!row.payment_session_id}
   if (row.action_ciphertext && session?.data?.binding) return {state:'awaiting_provider',approved,unapproved}
-  return {state:'initiating'}
+  return {state:'initiating',approved,unapproved}
 }
 
 function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: string): StorefrontCheckoutAttemptView {
@@ -137,11 +137,34 @@ function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: st
 }
 
 export async function readAttempt(db: Connection, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
-  const row = await byRef(db,ref,caller)
+  return readStatus(db,native,await byRef(db,ref,caller),secret)
+}
+
+// A lost create response leaves the browser with its pre-issued capability but no ref.
+// Check only the newest attempt. Never fall back to an older payment or rotate authority.
+export async function readPreparedAttempt(db: Connection, native: CheckoutNative, cartId: string, caller: CheckoutCaller, secret: string) {
+  if (!caller.capability || !tokenPattern.test(caller.capability)) throw new CheckoutError(404,'ATTEMPT_NOT_FOUND')
+  const {rows:[row]} = await db.query(`SELECT a.* FROM ${table} a JOIN cart c ON c.id=a.cart_id AND c.deleted_at IS NULL
+    WHERE a.cart_id=$1 AND a.deleted_at IS NULL AND c.sales_channel_id=ANY($2::text[])
+    ORDER BY a.created_at DESC,a.id DESC LIMIT 1`,[cartId,caller.channels])
+  requireCapability(row,caller.capability)
+  return readStatus(db,native,row,secret)
+}
+
+async function readStatus(db: Connection, native: CheckoutNative, row: Row, secret: string) {
+  if (row.recovery_status==='manual_resolution_required') return view(row,{state:'captured_order_pending'},secret)
   const result = await observed(db,native,row)
   if (needsOriginalCart(result.state) && cartRevision(await native.cart(row.cart_id)) !== row.cart_revision)
     return view({...row,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
-  return view(row,result,secret)
+  return replayView(row,result,secret)
+}
+
+// A second tab or a status read can recover the original trade, but must
+// never dispatch an embedded card form or Apple Pay a second time.
+function replayView(row: Row, result: Observation, secret: string) {
+  const singleUse = row.provider_id === 'pp_oceanpayment_oceanpayment' ||
+    row.provider_id === 'pp_oceanpayment-applepay_oceanpayment'
+  return view(singleUse ? {...row,action_ciphertext:null} : row,result,secret)
 }
 
 async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string) {
@@ -249,7 +272,7 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
       return initialize(db,native,cart,prior,caller,secret)
     }
     await persist(db,native,prior,result)
-    return view(prior,result,secret)
+    return replayView(prior,result,secret)
   }
   const order = await native.order(cart.id)
   if (order && !(caller.actor && cart.customer_id === caller.actor)) throw new CheckoutError(403,'CHECKOUT_CAPABILITY_REQUIRED')
@@ -282,8 +305,7 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
 }
 
 // Called by the shopper's cancel/switch action under the cart lock.
-// Only genuinely captured, completed, approved, or manual-review attempts remain locked;
-// unpaid attempts are cleanly retired (fencing beginStorefrontCapture and releasing holds).
+// Do not unlock another payment until the provider confirms the previous one cannot settle.
 export async function cancelCheckoutAttempt(db: AccountWork, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
   const row = await byRef(db,ref,caller)
   const plan = installmentProvider(row.provider_id)
@@ -294,20 +316,16 @@ export async function cancelCheckoutAttempt(db: AccountWork, native: CheckoutNat
   if ((!method && !paypal) || row.recovery_status==='manual_resolution_required') throw unavailable()
   const before = await observed(db,native,row)
   if (rejected(before.state) || before.state==='completed' || before.state==='captured_order_pending') return view(row,before,secret)
-  if (before.approved === true || before.installmentApproved === true) throw unavailable()
+  if (before.approved || before.installmentApproved || row.state === 'verifying') throw unavailable()
+  // PayPal capture is initiated here under the cart lock. Unknown is not proof of non-approval.
+  if (paypal && !before.unapproved && !safeToRetry(before)) throw unavailable()
   const remoteClosed = await tryCloseRemoteCheckout(db, row, secret)
   const result = paypal ? before : await observed(db,native,row)
   if (settledOrApproved(result)) {
     await persist(db, native, row, result)
     return view(row, result, secret)
   }
-  if (!remoteClosed && !paypal) {
-    console.warn(JSON.stringify({
-      event: 'storefront_checkout_cancel_unconfirmed_retired',
-      provider_id: row.provider_id,
-      prior_state: result.state,
-    }))
-  }
+  if (!remoteClosed && !safeToRetry(result)) throw unavailable()
   if (!rejected(result.state)) result.state = 'cancelled'
   await persist(db,native,row,result,'CUSTOMER_CANCELLED')
   return view(row,result,secret)
