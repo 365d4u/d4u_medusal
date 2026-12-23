@@ -112,6 +112,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
       threshold_policy_snapshot_json,spec_json,staff_id,stage_started,current_stage)
       VALUES ('co_old','CO-old','native','buyer@example.test','Private ring','p','v','sku','ring',
         10000,500,11000,1000,'policy','{}','{}','staff',true,3);
+    INSERT INTO public."order"(id,display_id,currency_code) VALUES ('bound',500,'usd');
+    UPDATE d4u_custom_order SET medusa_order_id='bound' WHERE id='co_old';
     INSERT INTO d4u_flow_order_stage_media(id,staging_id,flow_product_no,source_report_id,gallery_kind,media_type,
       media_url,sort_order,is_visible,snapshot_at)
       SELECT 'media'||n,CASE WHEN n<3 THEN 'FS_'||repeat('A',32) END,
@@ -176,6 +178,77 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     assert.ok(shipped.shipping_at)
     assert.equal((await backfillOrderMaster(['--apply'])).custom.inserted,0)
     assert.equal((await getUnifiedOrderDetail(pg,id)).version,3)
+  })
+
+  await t.test('native checkout preserves numbers, resolves identities, reads the current version and replays cleanly',async()=>{
+    await pg.query(`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized)
+        VALUES ('CID_'||repeat('D',32),'CUS3','other@example.test');
+      INSERT INTO public."order"(id,display_id,currency_code,version,customer_id,email)
+        VALUES ('native-one',501,'USD',2,'native','other@example.test'),
+          ('native-two',502,'jpy',1,NULL,' BUYER@EXAMPLE.TEST '),
+          ('orphan',503,'usd',1,NULL,'unknown@example.test'),
+          ('missing',504,'usd',1,NULL,NULL);
+      INSERT INTO public."order"(id,display_id,currency_code,email)
+        SELECT 'extra-'||n,600+n,'usd','buyer@example.test' FROM generate_series(1,32) n;
+      INSERT INTO public."order"(id,display_id,currency_code,is_draft_order,status,metadata,deleted_at)
+        VALUES ('draft',511,'usd',false,'draft',NULL,NULL),
+          ('canceled-draft',512,'usd',true,'canceled',NULL,NULL),
+          ('removed',513,'usd',false,'pending',NULL,now()),
+          ('tagged',514,'usd',false,'pending','{"order_kind":"custom_bespoke"}',NULL),
+          ('invoice',515,'usd',false,'pending','{"is_invoice":true}',NULL),
+          ('invoice-link',516,'usd',false,'pending',NULL,NULL);
+      INSERT INTO d4u_content_record(id,key,payload) VALUES ('bill','invoice:516','{"order_id":"invoice-link"}');
+      INSERT INTO order_summary(id,order_id,version,totals,deleted_at) VALUES
+        ('extreme','extra-1',1,'{"current_order_total":"0.01","transaction_total":99999999}',NULL),
+        ('old','native-one',1,'{"current_order_total":999}',NULL),
+        ('removed','native-one',2,'{"current_order_total":777}',now()),
+        ('current','native-one',2,'{"current_order_total":"105.29","paid_total":"110.29","refunded_total":10}',NULL),
+        ('yen','native-two',1,'{"current_order_total":1020,"shipping_total":20,"transaction_total":1001}',NULL),
+        ('huge','orphan',1,'{"current_order_total":90071992547409.93,"transaction_total":"invalid"}',NULL),
+        ('stale','missing',2,'{"current_order_total":"15.00"}',NULL);
+      INSERT INTO order_line_item(id,title,unit_price,raw_unit_price) VALUES
+        ('a','Stale',1,'{}'),('b','Private ring',1,'{}'),('c','Chain',1,'{}');
+      INSERT INTO order_item(id,order_id,version,item_id,quantity,raw_quantity,fulfilled_quantity,
+        shipped_quantity,return_requested_quantity,return_received_quantity,return_dismissed_quantity,written_off_quantity)
+        SELECT id,'native-one',CASE WHEN id='a' THEN 1 ELSE 2 END,id,CASE WHEN id='c' THEN 2 ELSE 1 END,
+          '{}',0,0,0,0,0,0 FROM order_line_item WHERE id IN ('a','b','c');
+      INSERT INTO order_shipping_method(id,name,amount,raw_amount) VALUES ('method','Delivery',6,'{}');
+      INSERT INTO order_shipping(id,order_id,version,shipping_method_id) VALUES
+        ('ship-old','native-one',1,'method'),('ship','native-one',2,'method');
+      INSERT INTO order_shipping_method_adjustment(id,shipping_method_id,version,amount,raw_amount)
+        VALUES ('discount','method',2,1,'{}')`)
+    const before = await state()
+    const plan = {scanned:36,unmapped:2,inserted:0,updated:0}
+    assert.deepEqual((await cli()).native,plan)
+    assert.deepEqual(await state(),before)
+    assert.deepEqual((await cli('--apply')).native,{...plan,inserted:36})
+    const after = {...before,orders:before.orders+36,sources:before.sources+36}
+    assert.deepEqual(await state(),after)
+    const rows = async ()=>(await pg.query(`SELECT o.*,o.xmin::text AS revision,s.xmin::text AS source_revision
+      FROM d4u_order o JOIN d4u_order_source s ON s.order_id=o.id
+      WHERE s.source_system='medusa_native' AND s.source_key=o.medusa_order_id
+        AND o.origin='website_checkout' AND o.fulfillment_mode='standard' ORDER BY s.source_key`)).rows
+    const migrated = await rows()
+    assert.equal(migrated.length,36)
+    const extreme = migrated.find(r=>r.medusa_order_id==='extra-1')!
+    assert.deepEqual([extreme.grand_total_cents,extreme.total_paid_cents,extreme.paid_ratio_bps],['1','9999999900',null])
+    const current = migrated.find(r=>r.medusa_order_id==='native-one')!
+    assert.equal(current.status,'active')
+    assert.deepEqual([current.customer_no,current.order_no,current.legacy_order_no,current.title,current.currency_code,
+      current.product_total_cents,current.shipping_fee_cents,current.grand_total_cents,current.total_paid_cents,
+      current.paid_ratio_bps],['CUS2','#501','#501','Private ring +2','usd','10029','500','10529','10029',10000])
+    const yen = migrated.find(r=>r.medusa_order_id==='native-two')!
+    assert.deepEqual([yen.customer_no,yen.title,yen.minor_digits,yen.product_total_cents,yen.total_paid_cents],
+      ['CUS2','Order #502',0,'1000','1001'])
+    const orphan = migrated.find(r=>r.medusa_order_id==='orphan')!
+    assert.deepEqual([orphan.customer_no,orphan.grand_total_cents,orphan.total_paid_cents],[null,'9007199254740993','0'])
+    const missing = migrated.find(r=>r.medusa_order_id==='missing')!
+    assert.deepEqual([missing.grand_total_cents,missing.product_total_cents,missing.paid_ratio_bps],[null,null,null])
+    assert.equal(await scalar("SELECT count(*)::int n FROM d4u_order WHERE medusa_order_id='bound' AND id='co_old'"),1)
+    assert.equal((await listUnifiedOrders(pg,{customer_no:'CUS1',origin:'website_checkout'})).count,34)
+    assert.deepEqual((await cli('--apply')).native,plan)
+    assert.deepEqual(await rows(),migrated)
+    assert.deepEqual(await state(),after)
   })
 
   await t.test('Medusa IAM HTTP, grants, no-store, version conflicts and authenticated Croper dual write',async t=>{

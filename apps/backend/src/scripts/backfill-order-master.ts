@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util'
 import { Client } from 'pg'
 import type { Connection } from '../modules/customization/store'
 import { resolveRootCustomer } from '../modules/customer-account/customer-root'
+import { backfillNativeOrders } from '../modules/customer-account/native-order-backfill'
 import { mirrorOrderMedia } from '../modules/customer-account/order-stage-media'
 import { studioStages } from '../shared/contracts/studio-order'
 
@@ -138,7 +139,8 @@ export async function backfillOrderMaster(args:string[]) {
     if (apply) await db.query("SELECT pg_advisory_lock(hashtextextended('d4u:order-backfill',0))")
     else await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     const result = {mode:apply?'apply':'dry-run',flow:await migrate(db,'flow',apply),
-      custom:await migrate(db,'custom',apply),media:await migrate(db,'media',apply)}
+      custom:await migrate(db,'custom',apply),native:await backfillNativeOrders(db,apply),
+      media:await migrate(db,'media',apply)}
     if (!apply) await db.query('COMMIT')
     return result
   } finally { await db.end() }
