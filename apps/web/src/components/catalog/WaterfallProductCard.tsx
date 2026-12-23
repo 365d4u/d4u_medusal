@@ -659,8 +659,8 @@ export function WaterfallProductCard({
   // Poster stays permanently opacity-100 once ready (NEVER fades out on hover,
   // eliminating any light `#f4f2ee` background flash during crossfade or network load)
   const posterClassName = !isPosterReady
-    ? 'w-full h-full object-cover block opacity-0 transition-none backface-hidden'
-    : 'w-full h-full object-cover block opacity-100 transition-opacity duration-200 ease-out backface-hidden'
+    ? 'w-full h-full object-cover object-center block opacity-0 transition-none backface-hidden'
+    : 'w-full h-full object-cover object-center block opacity-100 transition-opacity duration-200 ease-out backface-hidden'
 
   return (
     <div
@@ -824,7 +824,7 @@ export function WaterfallProductCard({
                         if (retryOriginalImage(event.currentTarget)) return
                         setFailedHoverSrc(hoverImageUrl)
                       }}
-                      className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                      className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
                         isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
                       }`}
                     />
@@ -938,7 +938,7 @@ export function WaterfallProductCard({
                       if (retryOriginalImage(event.currentTarget)) return
                       setFailedHoverSrc(hoverImageUrl)
                     }}
-                    className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                    className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
                       isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
                     }`}
                   />
@@ -979,7 +979,7 @@ export function WaterfallProductCard({
                       setFailedVideoKey(activeVideoKey)
                       releaseVideoElement(videoElRef.current)
                     }}
-                    className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                    className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-center backface-hidden transition-opacity duration-300 ease-out ${
                       isFrameReady ? 'opacity-100' : 'opacity-0'
                     }`}
                   />

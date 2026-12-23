@@ -382,7 +382,7 @@ export function LandingStoryPlayerModal({
                 setProgress(0)
                 imageElapsedRef.current = 0
               }}
-              className="h-full w-full object-cover"
+              className="h-full w-full object-cover object-center"
             />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
@@ -391,7 +391,7 @@ export function LandingStoryPlayerModal({
               src={posterUrl}
               alt={currentStory.title}
               data-testid="story-fallback-image"
-              className="h-full w-full object-cover"
+              className="h-full w-full object-cover object-center"
             />
           )}
 
@@ -436,7 +436,7 @@ export function LandingStoryPlayerModal({
             <img
               src={posterUrl}
               alt={currentStory.title}
-              className="h-14 w-14 shrink-0 rounded-lg bg-[#F6F6F6] object-cover"
+              className="h-14 w-14 shrink-0 rounded-lg bg-[#F6F6F6] object-cover object-center"
             />
 
             <div className="min-w-0 flex-1">

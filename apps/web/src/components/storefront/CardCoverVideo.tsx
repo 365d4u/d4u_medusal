@@ -381,10 +381,14 @@ export function CardCoverVideo({
     reportNaturalDimensionsIfValid,
   ])
 
-  const safeVideoClassName = (
-    className ?? 'pointer-events-none block h-full w-full object-cover'
-  )
+  const sanitizedExtraClassName = (className ?? '')
     .replace(/\bbackface-hidden\b/g, '')
+    .replace(
+      /\bobject-(?:contain|fill|none|scale-down|top|bottom|left|right|left-top|left-bottom|right-top|right-bottom|cover|center)\b/g,
+      ''
+    )
+    .replace(/\b(?:block|h-full|w-full|pointer-events-none)\b/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
 
   return (
@@ -395,7 +399,7 @@ export function CardCoverVideo({
         alt={alt}
         loading="lazy"
         data-cover-video-poster="true"
-        className="relative z-0 block h-full w-full object-cover opacity-100"
+        className="relative z-0 block h-full w-full object-cover object-center opacity-100"
       />
       <video
         key={activeVideoKey}
@@ -471,9 +475,9 @@ export function CardCoverVideo({
           })
           releaseCoverVideoElement(video)
         }}
-        className={`pointer-events-none absolute inset-0 z-[1] transition-opacity duration-200 ease-out ${
+        className={`pointer-events-none absolute inset-0 z-[1] block h-full w-full object-cover object-center transition-opacity duration-200 ease-out ${
           isFrameReady ? 'opacity-100' : 'opacity-0'
-        } ${safeVideoClassName}`}
+        }${sanitizedExtraClassName ? ` ${sanitizedExtraClassName}` : ''}`}
       />
     </div>
   )

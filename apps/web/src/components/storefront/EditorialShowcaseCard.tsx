@@ -44,10 +44,11 @@ export interface EditorialShowcaseCardProps {
 }
 
 /**
- * Unified tall 4:5 editorial product card shared across homepage `Fresh Drops`,
+ * Unified 1:1 square editorial product card shared across homepage `Fresh Drops`,
  * `What's Hot`, and `Collections` shelves:
  * - Solid surfaces only (zero backdrop-blur)
- * - Pure white card with hairline #E5E2DC border, crisp 4:5 dark-studio frame
+ * - Pure white card with hairline #E5E2DC border, crisp 1:1 dark-studio frame
+ *   (9:16 cover videos are center-cropped via `object-cover object-center`)
  * - Item 156 hover redline: base image stays permanently opacity-100 underneath,
  *   hover_image reveals strictly after complete + naturalWidth + decode readiness
  * - Truthful micro-eyebrow tag + strict pricing invariants (Custom Quote / Unavailable / $0.00)
@@ -177,7 +178,7 @@ export function EditorialShowcaseCard({
       <div
         data-editorial-media={sectionKey}
         data-whats-hot-media={sectionKey === 'whats-hot' ? 'true' : undefined}
-        className="relative w-full aspect-[4/5] overflow-hidden bg-[#111113] isolate"
+        className="relative w-full aspect-square overflow-hidden bg-[#111113] isolate"
       >
         <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.03]">
           {hasCoverVideo && coverVideoUrl ? (
@@ -196,7 +197,7 @@ export function EditorialShowcaseCard({
                 sizes={EDITORIAL_SIZES}
                 alt={product.title}
                 loading="lazy"
-                className="w-full h-full object-cover block opacity-100 backface-hidden"
+                className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
               />
 
               {shouldMountHover && hoverImageUrl ? (
@@ -218,7 +219,7 @@ export function EditorialShowcaseCard({
                     if (retryOriginalImage(event.currentTarget)) return
                     setFailedHoverSrc(hoverImageUrl)
                   }}
-                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
                     isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
                   }`}
                 />
@@ -308,7 +309,7 @@ export function EditorialShowcaseCardSkeleton() {
       aria-hidden="true"
       className={`${EDITORIAL_CARD_WIDTH_CLASSES} rounded-2xl bg-white border border-[#E5E2DC] overflow-hidden flex flex-col`}
     >
-      <div className="w-full aspect-[4/5] bg-[#F2F0EB]" />
+      <div className="w-full aspect-square bg-[#F2F0EB]" />
       <div className="p-4 flex flex-col gap-2 bg-white">
         <div className="h-2.5 w-20 rounded bg-[#ECE9E2]" />
         <div className="h-4 w-4/5 rounded bg-[#ECE9E2]" />

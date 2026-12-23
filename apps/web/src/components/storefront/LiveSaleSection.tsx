@@ -111,7 +111,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                       preferences={mediaPrefs}
                       className={
                         liveAd.imageUrl
-                          ? 'absolute inset-0 w-full h-full object-cover block md:rounded-[16px]'
+                          ? 'absolute inset-0 w-full h-full object-cover object-center block md:rounded-[16px]'
                           : 'w-full h-auto block md:rounded-[16px] bg-black'
                       }
                     />
@@ -140,7 +140,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                   preferences={mediaPrefs}
                   className={
                     liveAd.imageUrl
-                      ? 'absolute inset-0 w-full h-full object-cover block md:rounded-[16px]'
+                      ? 'absolute inset-0 w-full h-full object-cover object-center block md:rounded-[16px]'
                       : 'w-full h-auto block md:rounded-[16px] bg-black'
                   }
                 />
@@ -276,7 +276,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                               alt={item.title}
                               order={idx}
                               hovered={hoveredProductId === item.id}
-                              className="w-full h-full object-cover block"
+                              className="w-full h-full object-cover object-center block"
                             />
                           ) : item.video ? (
                             <div className="relative w-full h-full">
@@ -285,7 +285,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                                   src={item.image}
                                   alt={item.title}
                                   data-lazy-video-poster="true"
-                                  className="relative z-0 w-full h-full object-cover block opacity-100"
+                                  className="relative z-0 w-full h-full object-cover object-center block opacity-100"
                                 />
                               ) : null}
                               <LazyAmbientVideo
@@ -294,8 +294,8 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                                 preferences={mediaPrefs}
                                 className={
                                   item.image
-                                    ? 'absolute inset-0 w-full h-full object-cover block'
-                                    : 'w-full h-full object-cover block'
+                                    ? 'absolute inset-0 w-full h-full object-cover object-center block'
+                                    : 'w-full h-full object-cover object-center block'
                                 }
                               />
                             </div>
@@ -304,7 +304,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                               src={item.image}
                               sizes={LIVE_SIZES}
                               alt={item.title}
-                              className="w-full h-full object-cover block"
+                              className="w-full h-full object-cover object-center block"
                             />
                           )}
                         </div>

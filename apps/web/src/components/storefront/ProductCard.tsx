@@ -218,7 +218,7 @@ export function ProductCard({
                 sizes={sizes}
                 alt={product.title}
                 loading="lazy"
-                className="w-full h-full object-cover block opacity-100 backface-hidden"
+                className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
               />
 
               {shouldMountHover && hoverImageUrl ? (
@@ -240,7 +240,7 @@ export function ProductCard({
                     if (retryOriginalImage(event.currentTarget)) return
                     setFailedHoverSrc(hoverImageUrl)
                   }}
-                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
                     isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
                   }`}
                 />

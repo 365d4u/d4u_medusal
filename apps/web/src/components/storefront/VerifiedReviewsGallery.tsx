@@ -133,7 +133,7 @@ function ViewportAutoPlayVideo({
           alt=""
           aria-hidden="true"
           loading="lazy"
-          className="absolute inset-0 w-full h-full object-cover block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
+          className="absolute inset-0 w-full h-full object-cover object-center block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
         />
       ) : (
         <div
@@ -162,7 +162,7 @@ function ViewportAutoPlayVideo({
         onLoadedData={(e) => markReadyIfDecoded(e.currentTarget)}
         onPlaying={(e) => markReadyIfDecoded(e.currentTarget)}
         onError={() => setFrameReady(false)}
-        className={`relative z-[1] w-full h-full object-cover block transition-all duration-300 ease-out group-hover/media:scale-[1.03] ${
+        className={`relative z-[1] w-full h-full object-cover object-center block transition-all duration-300 ease-out group-hover/media:scale-[1.03] ${
           frameReady ? 'opacity-100' : 'opacity-0'
         }`}
       />
@@ -303,7 +303,7 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                               sizes={REVIEW_SIZES}
                               alt={`Customer review photo by ${review.reviewerName}`}
                               loading="lazy"
-                              className="w-full h-full object-cover block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
+                              className="w-full h-full object-cover object-center block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
                             />
                           ) : (
                             <>
