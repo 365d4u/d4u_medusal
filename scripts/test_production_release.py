@@ -64,14 +64,13 @@ class ProductionRelease(unittest.TestCase):
     def test_biz_errors_do_not_retry_via_ssh_or_full_upload(self):
         main = deploy['main']
         error = json.dumps({'ok': False, 'error': {'code': 'MEDUSA_UNVERIFIED'}})
-        with patch.dict(main.__globals__, biz_command=lambda: 'biz', stage_full=Mock()), \
+        with patch.dict(main.__globals__, biz_command=lambda: 'biz'), \
                 patch('subprocess.run') as call, patch('builtins.print') as output, patch('subprocess.call') as native:
             for code, text in [(1, error), (0, 'invalid'), (0, '{"ok":true,"data":{"environment":"test"}}')]:
                 call.return_value = Mock(returncode=code, stdout=text)
                 with self.assertRaises(SystemExit):
                     main([])
             self.assertIn('central Git baseline', str(output.call_args_list))
-            main.__globals__['stage_full'].assert_not_called()
             native.assert_not_called()
 
     def test_missing_biz_stops_before_any_upload(self):
@@ -100,7 +99,8 @@ class ProductionRelease(unittest.TestCase):
         plan = dict(commit=commit, branch='main', plan_sha256=pin, blocked=[], drift=[], migrations=[])
         with patch.dict(main.__globals__, release_commit=lambda: commit), \
                 patch('subprocess.call') as native, patch('builtins.print'):
-            for args, code in [(['publish'], 'NO_RUNTIME_CHANGES'), (['publish', '--plan', pin], 'VERIFIED')]:
+            for code in ('NO_RUNTIME_CHANGES', 'VERIFIED'):
+                args = ['publish', '--plan', pin]
                 biz = Mock(side_effect=[{'data': plan}, {'data': dict(plan, code=code)}])
                 with patch.dict(main.__globals__, biz_deploy=biz):
                     self.assertEqual(main(args), 0)
@@ -137,35 +137,22 @@ class ProductionRelease(unittest.TestCase):
                     main(['publish', '--plan', pin])
                 self.assertEqual(biz.call_count, 2)
 
+    def test_legacy_writes_and_implicit_plans_are_disabled(self):
+        with patch('subprocess.call') as native, patch('subprocess.run') as biz:
+            for action in ('stage', '--stage-full', 'switch-web', 'activate', 'rollback', 'publish'):
+                with self.subTest(action=action), self.assertRaises(SystemExit):
+                    deploy['main']([action])
+            native.assert_not_called()
+            biz.assert_not_called()
+
     def test_production_checks_main_and_remote_before_writes(self):
         commit = 'a' * 40
         remote = f'ref: refs/heads/main\tHEAD\n{commit}\tHEAD\n{commit}\trefs/heads/main\n'
-        with patch.object(Path, 'is_file', return_value=True), patch('subprocess.call') as call:
-            for args, results in [
-                (['stage'], ['feature']),
-                (['publish'], ['feature']),
-                (['publish'], ['main', '', commit, remote.replace(commit, 'b'*40)]),
-                (['stage'], ['main', ' M apps/web/package.json']),
-                (['--stage-full'], ['main', '', commit, remote.replace('main', 'master')]),
-                (['activate', '20261220180000-aaaaaaaaa-abcde'], ['main', '', commit, remote.replace(commit, 'b'*40)]),
-                (['activate', '20261220180000-bbbbbbbbb-abcde'], ['main', '', commit, remote]),
-            ]:
-                with self.subTest(args=args), patch('subprocess.check_output', side_effect=results):
-                    with self.assertRaises(SystemExit):
-                        deploy['main'](args)
-            call.assert_not_called()
-            with patch('subprocess.check_output', side_effect=['main', '', commit, remote]):
-                deploy['main'](['stage'])
-            self.assertEqual(call.call_args.args[0][-1], 'stage')
-
-    def test_status_and_rollback_do_not_require_a_working_git_server(self):
-        with patch.object(Path, 'is_file', return_value=True), patch('subprocess.call') as call, \
-                patch('subprocess.check_output') as git:
-            for op in ('status', 'rollback'):
-                args = [op, '20261220180000-aaaaaaaaa-abcde']
-                deploy['main'](args)
-                self.assertEqual(call.call_args.args[0][-2:], args)
-            git.assert_not_called()
+        for results in [['feature'], ['main', ' M apps/web/package.json'],
+                        ['main', '', commit, remote.replace(commit, 'b'*40)],
+                        ['main', '', commit, remote.replace('main', 'master')]]:
+            with patch('subprocess.check_output', side_effect=results), self.assertRaises(SystemExit):
+                deploy['main'](['publish', '--plan', 'b'*64])
 
     def test_next_cutover_preserves_only_invoice_dependencies_on_express(self):
         site = nginx['render_production_config']()

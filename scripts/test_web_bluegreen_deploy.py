@@ -198,28 +198,11 @@ fi""")
         self.assertIn('ACTIVE_SLOT=3001\nOLD_SLOT=none', result.stdout)
         self.assertNotIn('systemctl stop', self.log.read_text())
 
-    def test_workstation_helper_runs_real_selection_and_checks_active_port(self):
-        client = Mock()
-
-        def local(_, command):
-            return subprocess.check_output(['sh', '-c', command], text=True, env=self.env)
-
-        switch = self.root / 'd4u-web-switch'
-        with patch.dict(deploy['main'].__globals__, WEB_SWITCH=str(switch), WEB_UPSTREAM=str(self.conf),
-                        run=local, connect=Mock(return_value=(client, {}))), patch('builtins.print'):
-            deploy['main'](['switch-web'])
-            self.assertIn('systemctl restart ' + LEGACY, self.log.read_text())
-            self.assertIn('127.0.0.1:3001/', self.log.read_text())
-            self.log.write_text('')
-            switch.symlink_to(SWITCH)
-            deploy['main'](['switch-web'])
-            self.assertIn('127.0.0.1:3011/', self.log.read_text().splitlines()[-1])
-            self.assertNotIn('systemctl restart', self.log.read_text())
-            self.log.write_text('')
-            deploy['main'](['web-health'])
-            self.assertIn('127.0.0.1:3011/', self.log.read_text())
-            self.assertNotIn('systemctl', self.log.read_text())
-            self.assertEqual(client.close.call_count, 3)
+    def test_workstation_cannot_switch_production(self):
+        with patch.dict(deploy['main'].__globals__, connect=Mock()) as values:
+            with self.assertRaises(SystemExit):
+                deploy['main'](['switch-web'])
+            values['connect'].assert_not_called()
 
 
 if __name__ == '__main__':

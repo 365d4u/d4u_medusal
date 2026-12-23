@@ -1,57 +1,15 @@
-"""Plan a Medusa production update through Biz. No arguments means a read-only check.
+"""Medusa production via Biz and GitHub Actions. Default to a read-only plan.
 
-Use status, plan [--verbose], then publish [--plan SHA256] for regular releases.
-The workstation's stage, status RELEASE, activate RELEASE and rollback RELEASE
-are separate operations. Offline bootstrap requires --stage-full.
-
-web-health checks the active storefront slot. switch-web restarts only the
-already selected release (legacy restart on hosts without d4u-web-switch).
-For installation and the incremental deploy handoff see deploy/web-bluegreen.md.
+Use status, plan [--verbose], then publish --plan SHA256 on the verified main tip.
+Rollback uses a reviewed revert on main through the same workflow.
 """
-import json, os, re, shlex, shutil, subprocess, sys, tempfile
+import json, os, re, shlex, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/data/d4u_medusal'
 RUNTIME=REMOTE+'/shared/runtime/node-v22.22.2-linux-x64/bin'
-WEB_SWITCH = '/usr/local/sbin/d4u-web-switch'
-WEB_UPSTREAM = '/etc/nginx/conf.d/d4u-medusa-web-upstream.conf'
 PROJECT = 'd4u_medusa_prod'
-
-
-def web_health(client, port=None):
-    if port is None:
-        config = run(client, f'if test -f {WEB_UPSTREAM}; then cat {WEB_UPSTREAM}; else echo legacy; fi')
-        if config.strip() == 'legacy':
-            port = '3001'
-        else:
-            servers = re.findall(r'\bserver\s+127\.0\.0\.1:(\d+)\b', re.sub(r'#[^\n]*', '', config))
-            if len(servers) != 1:
-                raise RuntimeError('Cannot identify the active web upstream')
-            port = servers[0]
-    if port not in ('3001', '3011'):
-        raise RuntimeError('Unexpected active web port')
-    status = run(client, 'curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --max-time 3 '
-                 f'-o /dev/null -w "%{{http_code}}" http://127.0.0.1:{port}/')
-    if status.strip() != '200':
-        raise RuntimeError(f'Web health check failed on {port}')
-    print(f'ACTIVE_SLOT={port}')
-
-
-def switch_web(client):
-    # A failed switch must never fall through to another restart. Resolve the
-    # current release under the server lock, exactly as the systemd wrapper does.
-    result = run(client, f"""set -eu
-if test -x {WEB_SWITCH}; then
-    {WEB_SWITCH} --from-current --skip-current-symlink
-else
-    systemctl restart d4u-medusa-web.service
-    echo ACTIVE_SLOT=3001
-fi""")
-    ports = re.findall(r'^ACTIVE_SLOT=(\d+)$', result, re.M)
-    if len(ports) != 1:
-        raise RuntimeError('Expected one ACTIVE_SLOT from the web switch')
-    web_health(client, ports[0])
 
 
 def connect():
@@ -148,23 +106,6 @@ test -s .next/BUILD_ID
 """
 
 
-def stage_full(commit):
-    client, _ = connect()
-    try:
-        run(client, preflight_command())
-        release = REMOTE + '/releases/' + commit
-        run(client, 'mkdir -p ' + REMOTE + '/releases && mkdir ' + release)
-        with tempfile.TemporaryFile() as archive, client.open_sftp() as sftp:
-            subprocess.run(['git', 'archive', '--format=tar.gz', commit, 'apps/backend', 'apps/web',
-                            'packages/contracts', 'packages/customization-core'], cwd=ROOT, stdout=archive, check=True)
-            archive.seek(0)
-            sftp.putfo(archive, release + '/source.tar.gz')
-        run(client, stage_command(release))
-        print('Staged release ' + commit + '. Migration, activation and routing remain separate.')
-    finally:
-        client.close()
-
-
 def release_commit():
     """Only build or activate a clean checkout of the published default branch."""
     def git(*args):
@@ -197,7 +138,7 @@ def biz_deploy(*options):
         [biz_command(), 'project', 'deploy', PROJECT, *options],
         cwd=ROOT, stdout=subprocess.PIPE, encoding='utf-8', env={**os.environ, 'PYTHONUTF8': '1'},
     )
-    # Backend build tools inherit stdout. Only Biz's final line is the release receipt.
+    # Only the final line is the Biz release receipt.
     receipt = result.stdout.rstrip().rpartition('\n')[2]
     try:
         reply = json.loads(receipt)
@@ -216,7 +157,7 @@ def biz_deploy(*options):
     return reply
 
 
-def publish(reviewed=None):
+def publish(reviewed):
     commit = release_commit()
     plan = biz_deploy('--check')['data']
     pin = plan.get('plan_sha256')
@@ -225,11 +166,11 @@ def publish(reviewed=None):
             or not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin)):
         print(json.dumps(plan), file=sys.stderr)
         raise SystemExit('Review the pinned main checkout and Biz preflight before publishing.')
-    if reviewed is not None and pin != reviewed:
+    if pin != reviewed:
         raise SystemExit('The reviewed plan changed. Run plan again.')
     if release_commit() != commit:
         raise SystemExit('Main changed during preflight. Retest and review a new plan.')
-    # Biz recomputes the plan and owns staging, activation and verification.
+    # Biz rechecks the plan and waits for the pinned GitHub Actions run.
     reply = biz_deploy('--yes', '--plan', pin)
     result = reply['data']
     if (result.get('code') not in ('VERIFIED', 'NO_RUNTIME_CHANGES')
@@ -247,35 +188,11 @@ def main(argv=None):
     if args in (['plan'], ['plan', '--verbose'], ['status']):
         print(json.dumps(biz_deploy('--status' if action == 'status' else '--check')))
         return 0
-    if action == 'publish':
-        if args not in (['publish'], ['publish', '--verbose']) and not (
-                len(args) == 3 and args[1] == '--plan' and re.fullmatch('[0-9a-f]{64}', args[2])):
-            raise SystemExit(__doc__)
-        print(json.dumps(publish(args[2] if len(args) == 3 else None)))
+    if (len(args) == 3 and args[:2] == ['publish', '--plan']
+            and re.fullmatch('[0-9a-f]{64}', args[2])):
+        print(json.dumps(publish(args[2])))
         return 0
-    if args == ['--stage-full']:
-        return stage_full(release_commit())
-    if args in (['switch-web'], ['web-health']):
-        client, _ = connect()
-        try:
-            return (switch_web if action == 'switch-web' else web_health)(client)
-        finally:
-            client.close()
-    if action not in ('stage', 'status', 'activate', 'rollback') and not (
-            action == 'plan' and '--base' in args):
-        raise SystemExit(__doc__)
-    scripts = Path.home() / '.codex' / 'skills' / 'd4u-medusa-prod-deploy' / 'scripts'
-    entry = scripts / 'deploy.py'
-    if not entry.is_file():
-        raise SystemExit('Install d4u-medusa-prod-deploy on the release workstation. No files uploaded.')
-    if action in ('stage', 'activate'):
-        commit = release_commit()
-        if action == 'activate' and (len(args) < 2 or args[1].split('-')[1:2] != [commit[:9]]):
-            raise SystemExit('Release ID does not match the verified main commit.')
-    # The workstation tool owns the release link, changed-service list, restart
-    # order and rollback. Its existing web restart invokes the server oneshot.
-    # Never append another switch here (including on backend-only publishes).
-    return subprocess.call([sys.executable, str(entry), *args], cwd=ROOT)
+    raise SystemExit(__doc__)
 
 
 if __name__ == '__main__':

@@ -2,21 +2,25 @@
 
 ## 生产发布统一使用 GitHub Actions
 
-[官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。旧版 Biz 发布命令、本地上传、手工覆盖活动目录均已退出日常发布流程。
+[官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。Biz 负责核对、发起工作流和验收，只有 Actions 可以上传和切换。测试站与其他项目沿用原流程。
 
 ### 核对主分支与线上版本
 
 1. 在本项目的 `main` 上工作。执行 `git fetch origin --prune`、`git status --short --branch --untracked-files=all` 和 `git log --left-right --oneline origin/main...HEAD`。检查已暂存、未暂存、未跟踪内容。逐处保留并整合协作者的修改，遇到冲突核实双方意图，禁止强推或清除他人工作。
-2. 在最近的 Actions 记录中核对实际运行状态。展开部署作业的 `Stage, assemble, activate and collect old releases`，检查 `ACTIVATE_OK`、`ACTIVE`、`SVC_` 和 `GC_PROTECTED` 中的进程目录。按实际执行到的步骤核实失败的任务，烟测失败时可能已经切换。逐服务核实对应的提交、版本号、差异、依赖和回滚版本。未选中的服务可能继续使用旧版本目录。发现活动版本变化、未整合的线上改动、并发部署或数据库迁移时先查清并处理。
+2. 运行 `biz start`、`biz context`，再运行 `biz project deploy d4u_medusa_prod --status` 和 `biz project deploy d4u_medusa_prod --check`。按服务核对正在运行的代码与 main，并检查工作区与 main 的差异。完整保留线上独有修改并先合入 Git。再对照最近的 Actions 记录。展开部署作业的 `Stage, assemble, activate and collect old releases`，检查 `ACTIVATE_OK`、`ACTIVE`、`SVC_` 和 `GC_PROTECTED` 中的进程目录。按实际执行到的步骤核实失败的任务，烟测失败时可能已经切换。逐服务核实对应的提交、版本号、差异、依赖和回滚版本。未选中的服务可能继续使用旧版本目录。发现活动版本变化、未整合的线上改动、并发部署或数据库迁移时先查清并处理。
 3. 将本次变更完整合入并在 `main` 上测试。推送前再次获取远端更新，必要时整合并重测。正常执行 `git push origin main`，运行 `git ls-remote --symref origin HEAD refs/heads/main`，确认默认分支为 `main`、远程 HEAD、远程 main 和本地 `git rev-parse HEAD` 完全一致。工作区须干净。推送失败、版本不确定或存在未合入内容时停止发布。
 
 ### 选择服务、发布与验收
 
-- 从 `main` 手动执行工作流。`expected_sha` 使用核实过的完整 40 位提交号。`targets` 只选本次变更涉及的服务，可选 `backend`、`web`、`admin` 及工作流列出的组合。默认排空连接 15 秒，保留 3 个版本，继续保护所有被运行进程及链接引用的目录。
+仅核验工作流和已运行站点时，可以分别在 `--check` 和 `--yes --plan <plan_sha256>` 后加 `--verify-only`。待发布的业务代码与迁移仍会列出。此模式不构建、不上传、不切换、不执行迁移，也不会清理缓存或历史版本。验证计划不能用于发布待上线的代码。
+
+- 在干净、已推送的 `main` 再执行 `biz project deploy d4u_medusa_prod --check`。逐项审查 `service_diffs`、`removed` 和 `blocked`。仅在没有阻断项且测试通过时执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。等价入口是 `python scripts/deploy-production.py plan` 和 `publish --plan <plan_sha256>`。使用已登录的 GitHub CLI、系统 Git 凭据或具备仓库 Actions 读写权限的 GH_TOKEN。不得打印令牌。
+- Biz 核对管理员权限和线上基线，按差异选择 backend、web、admin，并绑定完整提交与一次运行。无应用变更时只执行 verify 烟测。兼容服务、迁移或未知线上版本会阻止发布。旧兼容服务 3 个社交链接模板按已核实的历史提交单独比较并原样保留。默认排空 15 秒，保留 3 个版本及进程引用的目录。
+- 查询回执使用 `biz project deploy d4u_medusa_prod --status --receipt <run_id>`。超时先查原运行和实际生效状态。计划过期或运行失败必须重新核实，禁止重放旧运行。
 - 工作流串行发布，预检依赖锁及活动目录。上传和切换前都要匹配预检时的活动版本及本次 `main` 提交号。切换后核对活动目录，完成回收和公网烟测。发生漂移时先重新核对 Git 和生产状态，整合、重测并重新选择提交，禁止改走其他上传渠道。
 - 记录工作流链接、提交、发布前后版本、服务状态、回滚版本和受保护目录。验收首页、结账、后台、后端健康及本次业务功能。需要回退时先检查数据库兼容性，在主分支提交并验证针对本次改动的回退，再通过同一 Actions 工作流发布受影响的服务。保留业务新增数据和此前可恢复的版本。
 
-### 旧版清单告警
+### 基线与漂移
 
 Actions 的活动目录形如 `YYYYMMDD-提交号-r运行号`。旧工具依据另一套 `.d4u-managed.json` 可能返回 `MEDUSA_UNVERIFIED`。核对 Actions 的完整提交、目标服务、实际活动目录和进程路径，依据每个服务最近一次成功切换的运行记录解释版本差异。禁止把旧清单改写成当前目录来消除告警。出现真实漂移时保留现场并先整合差异。
 
@@ -122,7 +126,7 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 - WordPress Nginx 原配置只读备份：本地 `.private/production-original-nginx.conf`。
 - 旧环境的完整暂存入口为 `scripts/deploy-production.py --stage-full`，只在单独准备新环境时使用。初次对账脚本为 `scripts/finalize-production.cjs`。日常发布按本页开头的增量流程处理。
 
-查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-storefront d4u-medusa-redis`。业务日志用对应 unit 的 `journalctl` 查看。仅前端模板和静态资源更新时，更新指定文件并重启 storefront；后端修改需要构建后发布对应源码/编译文件并重启 backend。
+查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-storefront d4u-medusa-redis`。业务日志用对应 unit 的 `journalctl` 查看。如需发布，按本文顶部的 Biz 与 GitHub Actions 流程操作。
 
 ## 后台飞书登录（2026-12-08）
 
