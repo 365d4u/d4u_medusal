@@ -9,6 +9,7 @@ import { chatFixture } from './chat-fixture'
 
 const preview = {id:'local-id',email:'customer@example.test',family:'local-session',secret:'local-only'}
 const user = {...preview,audience:'customer' as const}
+const staff = {...preview, audience:'staff-preview' as const, family:'storefront-preview:'+'v'.repeat(43),secret:'preview-only'}
 const disabled = {threads:[],selected:null,earlier:null,messages:[]}
 
 test('request fields cannot supply archive access and the pinned account is required', async () => {
@@ -62,12 +63,15 @@ test('a single approved Instagram history paginates exactly once and rechecks ev
   const base = await chatHistory(user,{},normal)
   assert.equal(base.messages.at(-1)?.text,'prior-1')
   assert.equal((await chatHistory(preview,{},scoped)).messages.at(-1)?.text,'prior-1')
+  assert.equal((await chatHistory({...staff,family:'local-session'},{},scoped)).messages.at(-1)?.text,'prior-1')
   assert.deepEqual(await chatHistory(user,{},{...scoped,workspace:'2'}),disabled)
   assert.deepEqual(await chatHistory(user,{},{...scoped,crmId:async()=>null}),disabled)
   assert.deepEqual(await chatHistory(user,{},{...scoped,crmId:async()=> '42'}),disabled)
   assert.equal(reads,0)
   assert.equal((await chatHistory({...user,id:'someone-else'},{},scoped)).messages.at(-1)?.text,'prior-1')
   assert.equal((await chatHistory({...user,email:'other@example.test'},{},scoped)).messages.at(-1)?.text,'prior-1')
+  assert.equal((await chatHistory({...staff,id:'other'},{},scoped)).messages.at(-1)?.text,'prior-1')
+  assert.equal((await chatHistory({...staff,email:'changed@example.test'},{},scoped)).messages.at(-1)?.text,'prior-1')
   await db.exec("BEGIN; UPDATE messages SET text_body='changed' WHERE id=6590001")
   assert.equal((await chatHistory(user,{},scoped)).messages.at(-1)?.text,'prior-1')
   await db.exec("ROLLBACK; BEGIN; DELETE FROM messages WHERE id=6590001")
@@ -86,6 +90,14 @@ test('a single approved Instagram history paginates exactly once and rechecks ev
   assert.equal((await chatMedia(user,last.media[27].key,scoped)).type,'video')
   assert.equal(await reader(db,{...user,email:'other@example.test'}),undefined)
   const hiddenTicket = {code:'MEDIA_UNAVAILABLE',status:404}
+  const staffPage = await chatHistory(staff,{},scoped)
+  assert.notEqual(staffPage.selected,first.selected)
+  const staffKey = staffPage.messages.at(-1)!.media[29].key
+  assert.equal((await chatMedia(staff,staffKey,scoped)).url,'https://img.3654u.top/crm/message/w30.jpg')
+  await assert.rejects(chatMedia(staff,key,scoped),hiddenTicket)
+  await assert.rejects(chatMedia(user,staffKey,scoped),hiddenTicket)
+  await assert.rejects(chatMedia({...staff,family:'storefront-preview:'+'w'.repeat(43)},staffKey,scoped),hiddenTicket)
+  await assert.rejects(chatHistory(staff,{thread:first.selected!,earlier:first.earlier!},scoped),{status:404})
   await assert.rejects(chatMedia(user,key,normal),hiddenTicket)
   await assert.rejects(chatMedia(preview,key,scoped),hiddenTicket)
   await assert.rejects(chatMedia({...user,family:'different'},key,scoped),hiddenTicket)
@@ -108,6 +120,25 @@ test('a single approved Instagram history paginates exactly once and rechecks ev
   const media = all.flatMap(m=>m.media)
   assert.deepEqual([media.length,media.filter(f=>f.type==='image').length,media.filter(f=>f.type==='video').length],[307,244,63])
 
+  // Count real statements on the warm read path. No cached history, no per-page
+  // round trip for the directory and no duplicate 911-entry manifest parameter.
+  let queries = 0
+  const counted:ChatSources = {...scoped,crm:{query:async (sql,values) => {
+    queries++
+    assert.equal(values?.filter(value=>typeof value==='string' && value.length>60000).length,1)
+    return db.query(sql,values)
+  }}}
+  const viewed:typeof all = []
+  let next = await chatHistory(staff,{},counted)
+  for (;;) {
+    viewed.push(...next.messages)
+    if (!next.earlier) break
+    assert.ok(queries < 55)
+    next = await chatHistory(staff,{thread:next.selected!,earlier:next.earlier},counted)
+  }
+  assert.equal(queries,55)
+  assert.deepEqual(viewed.map(m=>[m.side,m.at,m.text,m.media.length]),all.map(m=>[m.side,m.at,m.text,m.media.length]))
+
   // A real receipt later on must neither duplicate the reply nor truncate its files.
   await db.exec("BEGIN; UPDATE messages SET status='delivered',delivered_at=now() WHERE id=6590911")
   const afterReceipt = (await chatHistory(user,{},scoped)).messages.filter(m=>m.text==='archive-1911')
@@ -126,6 +157,7 @@ test('a single approved Instagram history paginates exactly once and rechecks ev
     assert.equal(current.messages.at(-1)?.text,'archive-1910')
     assert.equal(current.threads.length,1)
     await assert.rejects(chatMedia(user,key,scoped),hiddenTicket)
+    await assert.rejects(chatMedia(staff,staffKey,scoped),hiddenTicket)
     await db.exec('ROLLBACK')
   }
   await db.exec('UPDATE channel_conversations SET customer_id=84001 WHERE id=50020')

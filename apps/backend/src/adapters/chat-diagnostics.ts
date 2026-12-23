@@ -15,6 +15,7 @@ type Trace = {
   phase?: Phase
   started: number
   stepStarted: number
+  timings: Partial<Record<Step,number>>
   logged?: boolean
   permanent?: boolean
 }
@@ -39,12 +40,17 @@ function category(error: unknown) {
   return 'unexpected'
 }
 
+function finishStep(trace:Trace, now:number) {
+  trace.timings[trace.step] = (trace.timings[trace.step] ?? 0) + now-trace.stepStarted
+  trace.stepStarted = now
+}
+
 export function chatStep(step: Step) {
   const trace = traces.getStore()
   if (!trace) return
+  finishStep(trace,Date.now())
   trace.step = step
   trace.phase = undefined
-  trace.stepStarted = Date.now()
 }
 
 export function chatDbPhase(phase: Phase) {
@@ -82,7 +88,7 @@ export function traceChat<T>(headers: IncomingHttpHeaders, operation: Trace['ope
   const trace: Trace = {
     id: typeof id === 'string' && /^[a-f0-9]{16}$/.test(id) ? id : randomUUID().replace(/-/g,'').slice(0,16),
     attempt: typeof attempt === 'string' && /^[123]$/.test(attempt) ? Number(attempt) : 1,
-    operation, started, stepStarted:started, step:'input',
+    operation, started, stepStarted:started, step:'input', timings:{},
   }
   return traces.run(trace, async () => {
     // Capture the active step even if the proxy times out before the read finishes.
@@ -103,6 +109,12 @@ export function traceChat<T>(headers: IncomingHttpHeaders, operation: Trace['ope
       throw error
     } finally {
       clearTimeout(slow)
+      const now = Date.now()
+      if (operation !== 'media' && now-started >= 1000 && !trace.logged) {
+        finishStep(trace,now)
+        console.warn(JSON.stringify({event:'chat_page_timing',request_id:trace.id,operation,
+          attempt:trace.attempt,elapsed_ms:now-started,steps_ms:trace.timings}))
+      }
     }
   })
 }

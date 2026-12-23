@@ -731,10 +731,12 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.equal(sql[i+2],'ROLLBACK')
     }
     await t.test('CRM absence, conflict, throttling and failure return safe results',async () => {
+      const before=sql.length
       flow.mock.mockImplementationOnce(async () => Response.json({crm_id:null}))
       assert.deepEqual(await expect(chat,200,auth),{threads:[],selected:null,messages:[],earlier:null})
       flow.mock.mockImplementationOnce(async () => new Response(null,{status:409}))
       assert.deepEqual(await expect(chat,409,auth),{code:'CHAT_ACCOUNT_CONFLICT'})
+      assert.equal(sql.length,before, 'a prepared connection must not read data without an owner')
       flow.mock.mockImplementationOnce(async () => new Response(null,{status:429,headers:{'Retry-After':'19'}}))
       const throttled = await request(chat,'GET',auth)
       assert.equal(throttled.status,429)

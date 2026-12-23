@@ -1094,6 +1094,62 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
     }
   })
 
+  it('bounds the chat DOM, preserves the reading position and reuses loaded pages in both directions', async () => {
+    const key = 'p'.repeat(43)
+    const at = '2025-03-18T03:53:00Z'
+    const requests: number[] = []
+    const photos: string[] = []
+    await page.route('**/account/api/chat-history*', route => {
+      const pageId = Number(new URL(route.request().url()).searchParams.get('earlier') ?? 0)
+      requests.push(pageId)
+      const size = pageId === 54 ? 24 : 30
+      const messages = Array.from({length:size}, (_,i) => {
+        const n = pageId*30 + size-i
+        return { side: n%2 ? 'customer' : 'support', at, text: 'Message '+n, attachment: null,
+          media: n===30 ? Array.from({length:30},(_,j)=>({type:'image',key:'f'.repeat(43)+j})) : [] }
+      })
+      return route.fulfill({json:{
+        threads:[{key,channel:'instagram',instagram_handle:'primary',last_at:at}],selected:key,
+        earlier:pageId === 54 ? null : String(pageId+1).padStart(43,'0'), messages,
+      }})
+    })
+    await page.route('**/account/api/chat-history/media?*',route=>{
+      photos.push(route.request().url())
+      return route.fulfill({contentType:'image/png',headers:{'Cache-Control':'no-store'},
+        body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64')})
+    })
+    await page.goto('/account/chat-history')
+    const box = page.getByTestId('chat-history-transcript')
+    const bubbles = box.getByTestId('chat-history-message')
+    await box.getByText('Message 1',{exact:true}).waitFor()
+    assert.equal(await bubbles.count(),30)
+    assert.equal(await box.locator('[data-side=support]').count(),15)
+    assert.deepEqual(requests,[0])
+    assert.equal(photos.length,0)
+    const sameBubble = await box.getByText('Message 1',{exact:true}).elementHandle()
+    await box.evaluate(el=>{el.scrollTop=0})
+    await box.getByText('Message 60',{exact:true}).waitFor()
+    assert.ok(await sameBubble!.evaluate(el=>el.isConnected))
+    assert.ok(await box.evaluate(el=>el.scrollTop > el.clientHeight))
+    assert.ok(photos.length<10,'offscreen images should not start downloading')
+    for (let n=2; n<55; n++) {
+      if (n===4) await page.setViewportSize({width:390,height:844})
+      await box.evaluate(el=>{el.scrollTop=0})
+      await box.getByText('Message '+Math.min((n+1)*30,1644),{exact:true}).waitFor()
+      assert.equal(await bubbles.count(),90)
+    }
+    assert.deepEqual(requests,Array.from({length:55},(_,i)=>i))
+    assert.equal(await button('Earlier messages').count(),0)
+    for (let n=0; n<52; n++) {
+      const pos = Math.min(1644,90+(n+1)*30)
+      await box.evaluate(el=>{el.scrollTop=el.scrollHeight})
+      await box.getByText('Message '+Math.max(1,1645-pos),{exact:true}).waitFor()
+    }
+    assert.equal(await button('Newer messages').count(),0)
+    assert.equal(requests.length,55)
+    assert.deepEqual(writes,[])
+  })
+
   it('reconnects chat reads, preserves message history and hides the order menu at both widths', async () => {
     const threads = ['primary', 'second'].map((name, i) => ({
       key: String(i + 1).repeat(43), channel: 'instagram', instagram_handle: name, last_at: '2026-09-14T12:00:00Z',
@@ -1126,7 +1182,9 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
     await checkLayout()
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 850 })
-      const nav = page.getByRole('navigation', { name: width === 1440 ? 'Account navigation' : 'Account sections' })
+      const nav = width === 1440
+        ? page.getByRole('navigation', { name: 'Account navigation' })
+        : page.getByTestId('mobile-bottom-tabbar')
       await nav.getByRole('link', { name: 'Products' }).waitFor()
       assert.equal(await page.getByRole('link', { name: /^My (Custom )?Orders$/ }).count(), 0)
     }

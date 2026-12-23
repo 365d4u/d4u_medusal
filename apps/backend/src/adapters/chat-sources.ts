@@ -4,7 +4,7 @@ import type { Connection } from '../modules/customization/store'
 import { chatDbPhase, chatFailure, chatPoolError, chatStep } from './chat-diagnostics'
 import { loadChatArchive } from './chat-archive'
 
-export type ChatAccount = { id: string; email: string; family: string; secret: string; audience?: 'customer' }
+export type ChatAccount = { id: string; email: string; family: string; secret: string; audience?: 'customer' | 'staff-preview' }
 export type ChatSources = {
   crmId: (email: string) => Promise<string | null>
   crm: Connection
@@ -13,6 +13,7 @@ export type ChatSources = {
 }
 
 const pools = new Map<string,Pool>()
+const opening = new WeakMap<Pool,Promise<void>>()
 const unavailable = () => new AccountError(503, 'CHAT_UNAVAILABLE')
 
 // Only the authenticated mailbox is sent to the fixed Flow service endpoint.
@@ -66,7 +67,7 @@ function readSource(): Connection {
   if (!pool) {
     pool = new Pool({
       ssl: { ca: Buffer.from(cert, 'base64').toString('utf8'), servername, rejectUnauthorized: true },
-      connectionString: url, max: 3, connectionTimeoutMillis: 3000, idleTimeoutMillis: 15000,
+      connectionString: url, max: 3, connectionTimeoutMillis: 3000, idleTimeoutMillis: 60_000, keepAlive: true,
       options: '-c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=750',
       application_name: 'storefront-chat-history',
     })
@@ -74,9 +75,19 @@ function readSource(): Connection {
     pools.set(variable,pool)
   }
   const reader = pool
+  // Overlap a cold TLS handshake with the owner lookup. Do not hold a connection
+  // while waiting for Flow or issue SQL before resolving the authenticated owner.
+  let ready = opening.get(reader)
+  if (!ready && reader.totalCount === 0) {
+    ready = reader.connect().then(client => client.release())
+    opening.set(reader,ready)
+    const clear = () => { opening.delete(reader) }
+    void ready.then(clear,clear)
+  }
   return {
     async query(sql, params) {
       chatDbPhase('connect')
+      if (ready) await ready
       const client = await reader.connect()
       let discard = false
       try {

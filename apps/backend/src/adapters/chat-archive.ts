@@ -7,17 +7,25 @@ import type { ChatAccount, ChatSources } from './chat-sources'
 const approvedDigest = 'f6f7bc72d6bb44ac6e6b03fa95cc96e727cbbb76c02294e01e24c30068f2f71b'
 export type ArchiveIndex = ReadonlyMap<string,string>
 
-// Recheck the signed-in audience and the unique Flow owner for every request.
-// Staff preview and other customers never load the index or receive its SQL.
+const encodedIndexes = new WeakMap<ArchiveIndex,string>()
+
+// Only server-authorized readers can opt in. Preview must also be bound to a
+// specific read-only view. Neither this audience nor the target comes from query parameters.
 export async function archiveFor(user:ChatAccount,source:ChatSources,owner:string,mediaId?:string) {
-  if (user.audience !== 'customer' || source.workspace !== '1' || owner !== '46678') return
+  const preview = user.audience === 'staff-preview' && /^storefront-preview:[A-Za-z0-9_-]{43}$/.test(user.family)
+  if ((!preview && user.audience !== 'customer') || source.workspace !== '1' || owner !== '46678') return
   const index = await source.loadArchive?.(source.crm,user)
   if (!index?.size) return
   if (mediaId) {
     const digest = index.get(mediaId)
     return digest ? JSON.stringify({[mediaId]:digest}) : undefined
   }
-  return JSON.stringify(Object.fromEntries(index))
+  let encoded = encodedIndexes.get(index)
+  if (!encoded) {
+    encoded = JSON.stringify(Object.fromEntries(index))
+    encodedIndexes.set(index,encoded)
+  }
+  return encoded
 }
 
 // Bind every approved ID to the exact display payload and its original owner.

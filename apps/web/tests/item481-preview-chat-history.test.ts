@@ -321,6 +321,25 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
       earlier: VALID_EARLIER_CURSOR,
     })
 
+    // Keep all authorized slots of a 30-file reply and still bound the response.
+    const expanded = await handlePreviewResourceRead(
+      new Request(`https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/chat-history`, {
+        headers: { cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}` },
+      }),
+      { view: VALID_43_VIEW, resource: ['chat-history'] },
+      { env: PROD_ENV, fetchImpl: async () => Response.json({
+        ...okBody,
+        messages: [{
+          ...okBody.messages[0], side: 'support',
+          media: Array.from({length:31}, (_,i) => ({ type: 'image', key: VALID_MEDIA_KEY+i, originalUrl:'private' })),
+        }],
+      }) }
+    )
+    const reply = (await expanded.json()).messages[0]
+    assert.equal(reply.side,'support')
+    assert.equal(reply.media.length,30)
+    assert.deepEqual(reply.media[29],{type:'image',key:VALID_MEDIA_KEY+'29'})
+
     // Empty missing_customer_email passes through cleanly
     const missingEmailRes = await handlePreviewResourceRead(
       new Request(
