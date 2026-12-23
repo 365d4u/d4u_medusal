@@ -20,7 +20,7 @@ export const STAFF_PAGES = [
   // No prefix grants. The two methods on this resource are matched exactly below.
   {id:'contact-channels-edit',label:'Edit contact channels',paths:['/settings/contact-channels'],api:[]},
   {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
-  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
+  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards','order-progress-links']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'products-publish',label:'商品上架/下架',paths:[],api:[]},
@@ -199,6 +199,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/drafts'||clean==='/admin/payment-cards'||
+      clean==='/admin/order-progress-links'||/^\/admin\/order-progress-links\/[^/]+\/revoke$/.test(clean)||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
       /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
       /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||

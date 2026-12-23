@@ -266,8 +266,11 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   try {
     const items = plan && card ? installmentItems({ items: card.items_json
       .filter(item => selected.includes(paymentTargetId(item)))
-      .map(item => ({ id: item.item_type === 'shipping_fee_bill' ? item.bill_no : item.custom_order_no,
-        title: item.label, quantity: 1, unit_price: formatCentsToMajorString(item.suggested_amount_cents) })) }) : undefined
+      // The gateway caps the joined names and joined SKUs at 500 characters each.
+      .map(item => ({ ...(item.item_type==='flow_order_milestone'
+        ? {id:item.physical_sku,title:'Custom jewelry'}
+        : {id:item.item_type==='shipping_fee_bill'?item.bill_no:item.custom_order_no,title:item.label}),
+        quantity:1,unit_price:formatCentsToMajorString(item.suggested_amount_cents) })) }) : undefined
     session = await gateway.createSession(sessionIntent(rt, intent), billing, ip, items,
       contact ? { ...contact.shipping_address } : undefined, { mode:oceanMode, defaultReturn:body.return_path === undefined })
   } catch (error) {

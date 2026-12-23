@@ -30,7 +30,7 @@ export const studioStages = ['sketch', 'cad', 'production', 'ready', 'shipping',
 export type StudioStage = typeof studioStages[number]
 
 export const orderProgressFocusStages = [
-  'sketch', 'cad', 'wax', 'casting', 'polish', 'finished', 'shipping', 'delivered',
+  'sketch', 'cad', 'wax', 'casting',
 ] as const
 export type OrderProgressFocusStage = typeof orderProgressFocusStages[number]
 export interface OrderProgressTrackRequest { token: string }
@@ -43,10 +43,115 @@ export interface OrderProgressTrackOrder {
   preview_url: string | null
   galleries: { kind: 'sketch' | 'cad' | 'wax' | 'casting'; media: StudioMedia[] }[]
 }
+// Public labels are a vocabulary, never arbitrary CRM text or staff notes.
+export const progressMilestoneLabels = [
+  'Sketch Fee', 'Design Fee', '2D Design Fee', '3D Design Fee', 'CAD Fee', 'Wax Model Fee',
+  'Casting Fee', 'Deposit', 'Production Deposit', 'Production Payment', 'Installment', 'Final Balance',
+] as const
+export type ProgressMilestoneLabel = typeof progressMilestoneLabels[number]
+export type OrderProgressStatus = 'pending' | 'confirmed_unpaid' | 'confirmed_no_payment' | 'paid'
+export interface OrderProgressTerms {
+  focus_stage: OrderProgressFocusStage | null
+  milestone_label: ProgressMilestoneLabel | null
+  next_amount_cents: number
+}
+export interface OrderProgressSummary {
+  total_items: number
+  pending_count: number
+  confirmed_unpaid_count: number
+  confirmed_no_payment_count: number
+  paid_count: number
+  remaining_amount_cents: number
+  total_amount_cents: number
+}
+export interface OrderProgressItem extends OrderProgressTerms {
+  item_id: string
+  order_no: string
+  product_title: string
+  thumbnail_url: string | null
+  current_stage: StudioStage | null
+  status: OrderProgressStatus
+  confirmed_at: string | null
+  paid_at: string | null
+}
+export interface OrderProgressTrackItem extends OrderProgressItem {
+  payment_url: string | null
+  timeline: { stage: StudioStage; updated_at: string | null }[]
+  media_groups: OrderProgressTrackOrder['galleries']
+}
+export interface OrderProgressTrackPayload {
+  link_id: string
+  currency_code: string
+  expires_at: string
+  summary: OrderProgressSummary
+  items: OrderProgressTrackItem[]
+}
 export type OrderProgressTrackResponse =
   | { status: 'not_found' }
   | { status: 'expired' }
-  | { status: 'active'; focus_stage: OrderProgressFocusStage | null; expires_at: string; order: OrderProgressTrackOrder }
+  | ({ status: 'active' } & OrderProgressTrackPayload)
+
+export type OrderProgressConfirmRequest = OrderProgressTrackRequest & (
+  | { mode: 'single'; item_ids: [string] }
+  | { mode: 'all'; item_ids?: string[] }
+)
+export interface OrderProgressConfirmResponse {
+  status: 'confirmed_no_payment' | 'confirmed_unpaid' | 'paid'
+  item_ids: string[]
+  total_amount_cents: number
+  payment_url: string | null
+}
+export type AdminOrderProgressLinkInputItem =
+  ({ staging_id: string; order_no?: never } | { order_no: string; staging_id?: never }) &
+  Partial<OrderProgressTerms> & { next_amount_cents: number }
+export interface AdminOrderProgressCreateRequest {
+  items: AdminOrderProgressLinkInputItem[]
+  ttl_days?: number
+  currency_code?: 'usd'
+  create_short_link?: boolean
+}
+export interface AdminOrderProgressCreateResponse {
+  id: string
+  track_url: string
+  short_url?: string
+  expires_at: string
+}
+export interface AdminProgressOwner {
+  crm_id: string | null
+  flow_cus_id: string | null
+  customer_id: string | null
+  customer_email: string | null
+}
+export interface AdminProgressOrder {
+  staging_id: string
+  flow_product_no: string
+  order_no: string
+  product_title: string
+  current_stage: StudioStage | null
+  thumbnail_url: string | null
+  media_counts: Record<OrderProgressFocusStage, number>
+}
+export interface AdminOrderProgressSearchRequest { q: string }
+export interface AdminOrderProgressSearchResponse {
+  customers: (AdminProgressOwner & { can_collect: boolean; orders: AdminProgressOrder[] })[]
+}
+export interface AdminOrderProgressListRequest { limit?: number; offset?: number }
+export interface AdminOrderProgressListResponse {
+  count: number
+  limit: number
+  offset: number
+  links: (AdminProgressOwner & Omit<OrderProgressTrackPayload, 'items'> & {
+    status: 'active' | 'revoked' | 'expired'
+    created_at: string
+    created_by: string
+    revoked_at: string | null
+    short_url: string | null
+    short_code: string | null
+    items: (OrderProgressItem & { staging_id: string; flow_product_no: string; payment_card_id: string | null })[]
+  })[]
+}
+export interface AdminOrderProgressRevokeRequest { id: string }
+export interface AdminOrderProgressRevokeResponse { id: string; revoked_at: string; short_link_revoked: boolean }
 
 export interface StudioMedia {
   type: 'image' | 'video'

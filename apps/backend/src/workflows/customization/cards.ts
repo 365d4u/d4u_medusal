@@ -127,6 +127,8 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
   const details = paymentDetails(actor, req.payment_provider, body)
   if (rt.intentGateway && !rt.gateway && requiresBoundIntent(actor, req.payment_provider) && (card.status !== 'paid' || card.receipt_json?.payment_intent_id))
     return confirmReferencedIntent(rt, card.id, true, req, details.reference!)
+  if (!rt.gateway && card.items_json.some(i => i.item_type==='flow_order_milestone'))
+    throw new CustomizationError(422,'PAYMENT_EVIDENCE_REQUIRED','Flow payments require an original gateway checkout')
   // The shipping refund ledger requires a verified original gateway intent.
   if (!rt.gateway && card.items_json.some(i => i.item_type === 'shipping_fee_bill' && req.selected_order_ids.includes(i.shipping_fee_bill_id)))
     throw new CustomizationError(422,'PAYMENT_EVIDENCE_REQUIRED','Shipping bills require an original gateway checkout')

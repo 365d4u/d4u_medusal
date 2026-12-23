@@ -37,10 +37,10 @@ npm start
 - 本机 `GET /health` 探测数据库和短链表。公开 `GET|HEAD /:namespace/:code` 返回 302。有效链接在跳转时再次校验目标 origin。失效、吊销、格式非法和不存在均回退。HEAD 与常见预览 UA 计入 bot，点击表只记录固定分类，不写 IP、原始 UA、来源页或请求参数。
 - 管理接口统一使用 `X-Shortlink-Api-Token`，JSON 上限 32 KiB。`POST /api/links` 必填 `target_url`，可选 `namespace`（默认 p）、`ttl_days`（默认 90，1 到 365 的整数）、`entity_type`、`entity_ref`、`created_by` 和全局唯一 `idempotency_key`。同一键重试返回最初的记录和 200，不延长时效或恢复已吊销的链接。需要新链接时请使用新键。业务标识使用不含个人信息的内部编号。
 - `GET /api/links/:namespace/:code` 返回状态及统计，bigint 计数为十进制字符串。`POST /api/links/:namespace/:code/revoke` 吊销一条。`POST /api/links/revoke-by-entity` 接收 `entity_type` 和 `entity_ref`，返回本次吊销数量。
-- Medusa 使用独立的 `ORDER_PROGRESS_LINK_TOKEN`，在 `x-order-progress-token` 请求头鉴权。`POST /internal/order-progress-links` 接收 `product_no`、可选的 `focus_stage`、`ttl_days`、`created_by`、`create_short_link`。返回的 `id` 用于 `POST /internal/order-progress-links/:id/revoke`。同一规范化产品号有多个订单时拒绝签发。长链前缀取自 `STOREFRONT_PUBLIC_ORIGIN`，默认官网 HTTPS origin。
-- 在后端设置 `SHORTLINK_API_URL=http://127.0.0.1:3020`（跨主机使用私网 HTTPS origin）和相同的 `SHORTLINK_API_TOKEN` 后默认同时生成短链，实体为 `order_progress` 和规范化产品号。未配置或显式传 false 只返回长链。短链调用失败时默认降级为长链，显式传 true 则返回 502 和 `SHORTLINK_CREATE_FAILED`，不激活令牌。超时 5 秒，禁止跟随重定向。
-- **撤销访问权限必须吊销 Medusa 的进度令牌。** 单独吊销短链无法使已经打开过的长链失效。需要短链直接回退时再调用短链吊销接口。进度表仅保存 SHA-256 摘要，短链表的 target_url 必须包含完整长链，限制表、备份及日志访问，不记录请求体、响应体和跳转地址。
-- Step 2 页面通过 Store 发布密钥和 JSON `{"token":"pt_…"}` 调用 `POST /store/track/resolve`，不需要客户登录。200 active 显示六步状态和四类素材，200 expired 与 404 not_found 引导使用下单邮箱登录官网查看永久记录。页面也应设置 no-store 和 no-referrer，屏蔽埋点和访问日志中的 token。后端每 IP、每令牌各限 30 次/分钟，按实际反代设置 `CUSTOMER_AUTH_TRUSTED_PROXIES`，仅信任明确的反代 IP。
+- Medusa 使用独立的 `ORDER_PROGRESS_LINK_TOKEN`，在 `x-order-progress-token` 请求头鉴权。`POST /internal/order-progress-links` 接收同客 1–20 件的 `items`，每件用 `staging_id` 或 `order_no` 定位，填写 `next_amount_cents`（0 为纯确认），可选 `focus_stage` 和受控的 `milestone_label`。顶层可传 `ttl_days`、`created_by`、`create_short_link`。兼容原单件 `product_no` 免付请求。返回的 `id` 用于 `POST /internal/order-progress-links/:id/revoke`。同一规范化产品号有多个订单时拒绝签发。长链前缀取自 `STOREFRONT_PUBLIC_ORIGIN`，默认官网 HTTPS origin。
+- 在后端设置 `SHORTLINK_API_URL=http://127.0.0.1:3020`（跨主机使用私网 HTTPS origin）和相同的 `SHORTLINK_API_TOKEN` 后默认同时生成短链，实体为 `order_progress_link` 和链接 ID。吊销时按此实体同步撤销短链，如返回 `SHORTLINK_REVOKE_FAILED`，长链已失效，重试同一吊销请求即可。未配置或显式传 false 只返回长链。短链调用失败时默认降级为长链，显式传 true 则返回 502 和 `SHORTLINK_CREATE_FAILED`，不激活令牌。超时 5 秒，禁止跟随重定向。
+- **撤销访问权限必须吊销 Medusa 的进度令牌。** 单独吊销短链无法使已经打开过的长链失效。进度令牌仅存 SHA-256 摘要。短链表的 target_url 包含完整长链，进度子项和批次表含支付卡令牌。限制表、备份及日志访问，不记录请求体、响应体和跳转地址。
+- Step 2 页面通过 Store 发布密钥和 JSON `{"token":"pt_…"}` 调用 `POST /store/track/resolve`，不需要客户登录。200 active 通过 `items` 展示每件的六步状态和四类素材。`POST /store/track/confirm` 接收 `token` 和 `mode`（`single` 需单元素 `item_ids`，`all` 覆盖全部未付项），有款项时返回相对路径 `payment_url`，收到 `PAYMENT_PENDING` 时先核对原卡。200 expired 与 404 not_found 引导使用下单邮箱登录官网查看永久记录。页面也应设置 no-store 和 no-referrer，屏蔽埋点和访问日志中的 token。后端每 IP、每令牌各限 30 次/分钟，按实际反代设置 `CUSTOMER_AUTH_TRUSTED_PROXIES`，仅信任明确的反代 IP。
 
 ## systemd 示例
 

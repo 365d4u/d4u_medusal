@@ -5,7 +5,7 @@ import {
   studioStages,
   type OrderProgressFocusStage,
   type OrderProgressTrackOrder,
-  type OrderProgressTrackResponse,
+  type OrderProgressTrackPayload,
   type StudioMedia,
   type StudioStage,
 } from '../../../../packages/contracts/src/studio-order.ts'
@@ -235,15 +235,26 @@ function sanitizeTrackOrder(raw: unknown): OrderProgressTrackOrder | null {
  * Strictly validates and whitelists the JSON body from `POST /store/track/resolve`.
  * Drops all non-whitelisted fields so zero PII can ever cross into rendered UI props.
  */
+// Temporary compatibility projection for the single-piece view.
+type OrderProgressTrackResponse =
+  | {status:'not_found'} | {status:'expired'}
+  | {status:'active'; order:OrderProgressTrackOrder; focus_stage:OrderProgressFocusStage|null; expires_at:OrderProgressTrackPayload['expires_at']}
+
 export function sanitizeTrackResponse(raw: unknown): OrderProgressTrackResponse | null {
   if (!isPlainRecord(raw) || typeof raw.status !== 'string') return null
   if (raw.status === 'not_found') return { status: 'not_found' }
   if (raw.status === 'expired') return { status: 'expired' }
   if (raw.status === 'active') {
     const expiresAt = sanitizeStageDate(raw.expires_at)
-    const order = sanitizeTrackOrder(raw.order)
+    const first = Array.isArray(raw.items) && isPlainRecord(raw.items[0]) ? raw.items[0] : null
+    const order = sanitizeTrackOrder(first ? {
+      order_no:first.order_no,title:first.product_title,preview_url:first.thumbnail_url,current_stage:first.current_stage,
+      galleries:first.media_groups,stage_updates:Object.fromEntries((Array.isArray(first.timeline)?first.timeline:[])
+        .filter(isPlainRecord).filter(step=>isStudioStage(step.stage)).map(step=>[step.stage,step.updated_at])),
+    } : raw.order)
     if (!expiresAt || !order) return null
-    const focusStage = isFocusStage(raw.focus_stage) ? raw.focus_stage : null
+    const focus = first ? first.focus_stage : raw.focus_stage
+    const focusStage = isFocusStage(focus) ? focus : null
     return {
       status: 'active',
       focus_stage: focusStage,
@@ -267,7 +278,7 @@ export interface OrderedTrackGallery {
  */
 export function orderGalleriesWithFocus(
   galleries: OrderProgressTrackOrder['galleries'],
-  focusStage: OrderProgressFocusStage | null
+  focusStage: OrderProgressFocusStage | 'polish' | null
 ): OrderedTrackGallery[] {
   const nonEmpty = galleries
     .filter((group) => group.media.length > 0)

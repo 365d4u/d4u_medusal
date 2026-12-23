@@ -84,8 +84,9 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/internal\/category-preview.*$/i, bodyParser: false, middlewares: [guardCategory] },
   { matcher: '/store/internal/category-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
-  { matcher: '/internal/order-progress-links', method:'POST', bodyParser:{sizeLimit:'2kb'} },
-  { matcher: '/internal/order-progress-links/:id/revoke', method:'POST', bodyParser:{sizeLimit:'2kb'} },
+  { matcher: '/internal/order-progress-links', method:'POST', bodyParser:{sizeLimit:'16kb'} },
+  { matcher: '/admin/order-progress-links', method:'POST', bodyParser:{sizeLimit:'16kb'} },
+  { matcher: '/store/track/confirm', method:'POST', bodyParser:false, middlewares:[readProgress,limitProgress] },
   { matcher: '/store/track/resolve', method:'POST', bodyParser:false, middlewares:[
     readProgress, limitProgress,
   ] },

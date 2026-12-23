@@ -1,3 +1,4 @@
+import { validateFlowCard } from './flow-card'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { contactSavepoint, resolveSettledCardContact } from '../../modules/customization/card-contact'
 import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
@@ -38,7 +39,8 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
     throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Start a new fixed-amount checkout')
   const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
   if (card.status !== 'open' && !expiredAfterCapture) throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
-  const custom = card.items_json.filter(item => item.item_type !== 'shipping_fee_bill')
+  const flow = card.items_json.filter(item => item.item_type === 'flow_order_milestone')
+  const custom = card.items_json.filter(item => item.item_type !== 'shipping_fee_bill' && item.item_type !== 'flow_order_milestone')
   const shipping = card.items_json.filter(item => item.item_type === 'shipping_fee_bill')
   const orders = await ordersById(db, custom.map(paymentTargetId), lock)
   const shippingIds = new Set(shipping.map(paymentTargetId))
@@ -50,7 +52,7 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
       throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }])
     return b
   })
-  const selectedOrders = req.selected_order_ids.filter(id => !shippingIds.has(id))
+  const selectedOrders = req.selected_order_ids.filter(id => !shippingIds.has(id) && !flow.some(i=>i.progress_link_item_id===id))
   const targets = new Set(ids)
   if (targets.size !== ids.length || req.selected_order_ids.some(id => !targets.has(id)) ||
       card.items_json.some(i => !selected.has(paymentTargetId(i)) && i.allow_customer_deselect === false))
@@ -70,10 +72,11 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
     const conflicts = error.details!.conflicts as CombinedPaymentConflictItem[]
     throw new CardConflict(conflicts.map(({ custom_order_id, reason }) => ids.includes(custom_order_id) ? { custom_order_id, reason } : { reason }))
   }
-  const total = selectedBills.reduce((sum,b) => sum + b.amount_cents,
+  const flowTotal = await validateFlowCard(db,rt,card,flow,lock)
+  const total = flowTotal + selectedBills.reduce((sum,b) => sum + b.amount_cents,
     allocations.reduce((sum,a) => sum + a.allocated_amount_cents,0))
   if (!Number.isSafeInteger(total)) throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }])
-  const plan = { allocations, selectedBills, total_charged_cents: total, deselected_order_ids: ids.filter(id => !selected.has(id)) }
+  const plan = { allocations, selectedBills, flow, total_charged_cents: total, deselected_order_ids: ids.filter(id => !selected.has(id)) }
   const overLimit = oceanOverLimit(plan.total_charged_cents, card.currency_code, policy)
   const exempt = !!card.ocean_exempt_by_staff_id && plan.total_charged_cents <= card.total_amount_cents
   enforceOcean(req.payment_provider, overLimit, exempt)
@@ -102,9 +105,17 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
     await changeBill(tx,b.id,{ status: 'paid', paid_total_cents: b.amount_cents, raw_paid_total_cents: rawCents(b.amount_cents),
       paid_payment_card_id: card.id, provider: req.payment_provider, provider_payment_id: reference, paid_at: paidAt })
   }
+  if (plan.flow.length) {
+    const updated = await tx.query(`UPDATE public.d4u_order_progress_link_item SET paid_at=now(),updated_at=now()
+      WHERE payment_card_id=$1 AND paid_at IS NULL AND id=ANY($2::text[]) RETURNING id`,[card.id,plan.flow.map(paymentTargetId)])
+    if (updated.rows.length!==plan.flow.length) throw new CardConflict([{reason:'CARD_NOT_PAYABLE'}])
+  }
   const executedAt = new Date().toISOString()
   const settlement = { settled_total_cents: plan.total_charged_cents,
     settled_items: [
+      ...plan.flow.map(i=>({item_type:i.item_type,progress_link_item_id:i.progress_link_item_id,
+        staging_id:i.staging_id,flow_product_no:i.flow_product_no,focus_stage:i.focus_stage,
+        milestone_label:i.milestone_label,amount_cents:i.amount_cents,allocated_amount_cents:i.amount_cents})),
       ...plan.allocations.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
         ({ custom_order_id, custom_order_no, allocated_amount_cents })),
       ...plan.selectedBills.map(b => ({ ...shippingMetadata(b), allocated_amount_cents: b.amount_cents })),
@@ -121,7 +132,8 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   await tx.eventSink.append(tx, [event])
   const labels = new Map(card.items_json.map(item => [paymentTargetId(item), item.label]))
   await enqueueReceipt(tx, event, { recipient: card.customer_email, paid_at: paidAt, currency_code: card.currency_code,
-    items: [...receipts.map((receipt, i) => {
+    items: [...plan.flow.map(i=>({item_type:i.item_type,order_id:i.progress_link_item_id,
+      order_no:i.flow_product_no,label:i.label,amount_cents:i.amount_cents})), ...receipts.map((receipt, i) => {
       const label = labels.get(receipt.order.id)
       return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)
     }), ...plan.selectedBills.map(b => ({ item_type: 'shipping_fee_bill' as const, order_id: b.id, order_no: b.bill_no,

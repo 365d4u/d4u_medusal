@@ -485,6 +485,10 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.deepEqual((await request('/admin/users/me',200,root)).data.user,{ id:adminId,avatar_url:avatar })
     assert.equal((await request('/admin/orders',200,root)).data.count,0)
     await request('/admin/order-center/orders',200,root)
+    await request('/admin/order-progress-links',401)
+    await request('/admin/order-progress-links/customers/search',400,root)
+    await request('/admin/order-progress-links?limit=0',400,root)
+    await request('/admin/order-progress-links',400,root,{items:[]},{origin:base})
     assert.equal(validations-start,0)
     const apps = (await request(me+'?include_applications=true',200,root)).data.applications
     assert.equal(apps[0].id,'fixture')
@@ -631,6 +635,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const updated = await request(employee,200,root,{openId,revision,employee:{
       roleIds:[],directGrant:{isSuperAdmin:false,permissions:['products']}}},same,'PUT')
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['products'])
+    await request('/admin/order-progress-links/customers/search?q=CUS1',403,second)
+    await request('/admin/order-progress-links',403,second,{},same)
+    await request('/admin/order-progress-links/OPL_1/revoke',403,second,{},same)
     await request(employee+'/revoke',409,root,{openId,revision:current.revision},same)
     const ended = (await request(employee+'/revoke',200,root,{openId,revision:updated.data.revision},same)).data
     assert.equal(ended.revoked,1)

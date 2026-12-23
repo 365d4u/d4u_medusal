@@ -1,3 +1,4 @@
+import { CustomizationError } from '../modules/customization/store'
 import { timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse, MedusaNextFunction } from '@medusajs/framework/http'
 import { sha256 } from '../modules/payment-shared/security'
@@ -20,7 +21,7 @@ export function progressAccess(req: MedusaRequest, res: MedusaResponse) {
   return true
 }
 
-// Independent of payments. Neither rotating IPs nor rotating tokens bypasses both budgets.
+// Neither rotating IPs nor rotating tokens bypasses both budgets.
 const limit = requestLimiter()
 export async function limitProgress(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
   const token = (req.body as {token?:unknown} | undefined)?.token
@@ -35,4 +36,9 @@ export async function limitProgress(req: MedusaRequest, res: MedusaResponse, nex
     return
   }
   next()
+}
+
+export function progressError(res:MedusaResponse,error:unknown) {
+  if (error instanceof CustomizationError) return res.status(error.httpStatus).json({code:error.code})
+  return res.status(503).json({code:'PROGRESS_UNAVAILABLE'})
 }

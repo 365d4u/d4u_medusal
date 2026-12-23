@@ -55,13 +55,20 @@ function publicShippingItem(item: Row) {
     source_order_no, original_shipping_method, requested_shipping_method }
 }
 
+function flowMetadata(i: Row) {
+  return {item_type:'flow_order_milestone' as const,progress_link_item_id:i.progress_link_item_id,
+    staging_id:i.staging_id,flow_product_no:i.flow_product_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label}
+}
+
 function settledCard(c: PaymentCard) {
   const receipt = c.receipt_json
   if (!receipt || c.status !== 'paid') return {}
   const saved = receipt.card
   if (Array.isArray(saved?.settled_items)) {
     return { settled_total_cents: saved.settled_total_cents,
-      settled_items: saved.settled_items.map((item: Row) => item.item_type === 'shipping_fee_bill'
+      settled_items: saved.settled_items.map((item: Row) => item.item_type==='flow_order_milestone'
+        ? {...flowMetadata(item),amount_cents:item.allocated_amount_cents,allocated_amount_cents:item.allocated_amount_cents}
+        : item.item_type === 'shipping_fee_bill'
         ? { ...publicShippingItem(item), allocated_amount_cents: item.allocated_amount_cents }
         : { custom_order_id: item.custom_order_id, custom_order_no: item.custom_order_no, allocated_amount_cents: item.allocated_amount_cents }),
       deselected_order_ids: saved.deselected_order_ids, executed_at: saved.executed_at, settled_ocean_over_limit: saved.settled_ocean_over_limit }
@@ -100,7 +107,10 @@ export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
     ...(purchases.length && {tracking_purchases:purchases}),
     amount_cents: summary.settled_total_cents, currency_code: card.currency_code, payment_method: card.receipt_json.payment_method ?? card.provider,
     masked_customer_email: maskEmail(card.customer_email), paid_at: new Date(card.paid_at).toISOString(),
-    items: (summary.settled_items ?? []).map(item => item.item_type === 'shipping_fee_bill' ? {
+    items: (summary.settled_items ?? []).map(item => item.item_type==='flow_order_milestone' ? {
+      ...flowMetadata(item),order_no:item.flow_product_no,amount_cents:item.allocated_amount_cents,
+      title:card.items_json.find(i=>paymentTargetId(i)===item.progress_link_item_id)?.label ?? 'Custom jewelry',
+    } : item.item_type === 'shipping_fee_bill' ? {
       ...publicShippingItem(item), order_no: item.bill_no, amount_cents: item.allocated_amount_cents,
       title: card.items_json.find(i => i.shipping_fee_bill_id === item.shipping_fee_bill_id)?.label ?? item.bill_no,
     } : {
@@ -139,7 +149,11 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
     masked_customer_email: maskEmail(c.customer_email), receipt: paidCardReceipt(c), card_no: c.card_no,
     status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
-    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => i.item_type === 'shipping_fee_bill' ? {
+    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => i.item_type==='flow_order_milestone' ? {
+      ...flowMetadata(i),kind:i.kind,item_kind:i.item_kind,target_type:i.target_type,label:i.label,
+      thumbnail_url:i.thumbnail_url,amount_cents:i.amount_cents,suggested_amount_cents:i.amount_cents,
+      allow_amount_edit:false,allow_customer_deselect:false,
+    } : i.item_type === 'shipping_fee_bill' ? {
       ...publicShippingItem(i), label: i.label, item_kind: 'shipping_fee_bill', target_type: 'shipping_fee_bill',
       amount_cents: i.suggested_amount_cents, suggested_amount_cents: i.suggested_amount_cents,
       allow_amount_edit: false, allow_customer_deselect: i.allow_customer_deselect,

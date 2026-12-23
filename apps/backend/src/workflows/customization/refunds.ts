@@ -98,7 +98,15 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
           AND (custom_order_id=$3 OR payment_card_id=$4) AND deleted_at IS NULL`, [provider, tranche.provider_payment_id, id, tranche.payment_card_id])).rows[0]
         if (linked) origin = await getIntent(tx, linked.id)
       } else {
-        if (intent!.status !== 'unallocated_needs_refund') conflict('Only unallocated captures can be refunded here')
+        if (intent!.status !== 'unallocated_needs_refund') {
+          // Settled Flow cards have a single capture and no custom-order tranches.
+          const flow = await tx.query(`SELECT id FROM d4u_custom_payment_card WHERE id=$1 AND status='paid'
+            AND provider_payment_id=$2 AND receipt_json->>'payment_intent_id'=$3 AND currency_code=$4
+            AND total_amount_cents=$5 AND jsonb_array_length(items_json)>0 AND NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(items_json) i WHERE i->>'item_type' IS DISTINCT FROM 'flow_order_milestone')`,
+            [intent!.payment_card_id,intent!.provider_payment_id,intent!.id,intent!.currency_code,intent!.amount_cents])
+          if (intent!.status!=='settled' || !flow.rows.length) conflict('Only unallocated captures or settled Flow cards can be refunded here')
+        }
         if (amount + await total(tx, 'payment_intent_id', intent!.id) > intent!.amount_cents) conflict('Refund exceeds captured amount')
         provider = intent!.payment_provider
         currency = intent!.currency_code
@@ -222,7 +230,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
       if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,{ ...intent, payment_provider: storedProvider(intent.payment_provider) },'resolved','CAPTURE_REFUNDED')
-      if (paidBack === intent.amount_cents) await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',
+      if (paidBack === intent.amount_cents && intent.status==='unallocated_needs_refund') await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',
         failure_reason: 'Unallocated capture fully refunded', settlement_receipt_json: { refunded_cents: paidBack } })
       await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', intent.id, 'custom_payment_intent.refund_recorded', 'refund:' + r.id,
         { refund_id: r.id, amount_cents: amount, refunded_cents: paidBack, currency_code: intent.currency_code })])

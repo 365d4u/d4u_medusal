@@ -5,7 +5,20 @@ import { realpath } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { test, type TestContext } from 'node:test'
 import express from 'express'
-import { PGlite } from '@electric-sql/pglite'
+import { createDefaultGenericJewelryAnchor } from '../src/shared/contracts'
+import { fixture, finance } from './customization-fixture'
+import { installmentLines } from '../src/modules/oceanpayment/installments'
+import { billing, protocolFixture } from './custom-gateway-fixture'
+import { customOutbox, dispatchPendingCustomOutboxEvents } from '../src/modules/customization/outbox'
+import { createPaymentIntent, capturePaymentIntent } from '../src/workflows/customization/intents'
+import { refundUnallocatedIntent } from '../src/workflows/customization/refunds'
+import { type CustomizationRuntime, getCard } from '../src/modules/customization/store'
+import { checkoutCard } from '../src/modules/customization/queries'
+import { POST as confirm } from '../src/api/store/track/confirm/route'
+import { GET as search } from '../src/api/admin/order-progress-links/customers/search/route'
+import { POST as create, GET as list } from '../src/api/admin/order-progress-links/route'
+import { POST as revokeAdmin } from '../src/api/admin/order-progress-links/[id]/revoke/route'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import middlewares from '../src/api/middlewares'
 import { POST as issue } from '../src/api/internal/order-progress-links/route'
 import { POST as revoke } from '../src/api/internal/order-progress-links/[id]/revoke/route'
@@ -30,6 +43,8 @@ async function setup(t: TestContext) {
   const url = new URL(process.env.DATABASE_URL!)
   const db = database(process.env.DATABASE_URL!)
   t.after(async () => { await db.end() })
+  const psp = protocolFixture()
+  let rt:CustomizationRuntime
   if (pgDir) {
     assert.equal(url.hostname,'127.0.0.1')
     assert.ok(Number(url.port)>10000 && !url.password && !url.searchParams.has('host'))
@@ -40,12 +55,38 @@ async function setup(t: TestContext) {
     assert.equal(Math.floor(identity.version/10000),17)
     assert.equal((await db.query("SELECT to_regclass('public.d4u_order_progress_link') AS name")).rows[0].name,
       'd4u_order_progress_link')
+    rt = {
+      acl:{
+        async resolvePhysicalAnchorSku(){return createDefaultGenericJewelryAnchor({physical_product_id:'prod_test',physical_variant_id:'var_test'})},
+        async resolveOrEnsureCustomer(){throw new Error('Expected an existing customer')},
+        async cancelMedusaOrder(){throw new Error('No native fulfillment')},
+      },
+      reader:{query:db.query.bind(db),snapshot:run=>run(db)},
+      async transaction(run) {
+        const client = await db.connect()
+        try {
+          await client.query('BEGIN')
+          const result = await run({query:client.query.bind(client),eventSink:customOutbox,
+            async promoteDraftToMedusaOrder(){throw new Error('No native fulfillment')}})
+          await client.query('COMMIT')
+          return result
+        } catch(error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {client.release()}
+      },
+    }
   } else {
-    const memory = new PGlite()
-    t.after(() => memory.close())
-    t.mock.method(db,'query',memory.query.bind(memory))
+    const f=await fixture()
+    rt=f.rt
+    t.after(()=>f.pg.close())
+    t.mock.method(db,'query',f.pg.query.bind(f.pg))
+    await db.query('CREATE TABLE customer (id text PRIMARY KEY,email text,deleted_at timestamptz,has_account boolean DEFAULT false)')
   }
-  for (const Migration of [Migration20261223010000,Migration20261223050600,Migration20261223051400,Migration20261223051400]) {
+  rt.returnRefSecret="fixture-only"
+  rt.intentGateway=psp.gateway
+  delete rt.gateway
+  for (const Migration of [Migration20261223010000,Migration20261223050600,Migration20261223051400,Migration20261223051400,Migration20261223051700]) {
     const m = new Migration(null!,null!)
     await m.up()
     for (const sql of m.getQueries()) await db.query(String(sql))
@@ -73,7 +114,7 @@ async function setup(t: TestContext) {
   ],{apply:true})
   assert.equal(result.inserted,6)
   await db.query('UPDATE public.d4u_flow_order_stage_media SET is_visible=false WHERE source_report_id=$1',[product+'5'])
-  return db
+  return {db,rt,psp,id}
 }
 
 async function listen(t: TestContext, server: Server) {
@@ -86,7 +127,7 @@ async function listen(t: TestContext, server: Server) {
 }
 
 test('order progress issuance, anonymous projection, revocation and two-dimensional limits', async t => {
-  const db = await setup(t)
+  const {db,rt,psp,id} = await setup(t)
   const app = express()
   const route = middlewares.routes?.find(r => r.matcher === trackPath)
   assert.ok(route)
@@ -94,6 +135,20 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   app.post(trackPath,...route.middlewares as express.RequestHandler[],resolve as express.RequestHandler)
   app.post(issuePath,express.json(),issue as express.RequestHandler)
   app.post(issuePath+'/:id/revoke',express.json(),revoke as express.RequestHandler)
+  const adminPath='/admin/order-progress-links'
+  const confirmPath='/store/track/confirm'
+  app.use((req,_res,next)=>{
+    Object.assign(req,{scope:{resolve:()=>rt},...(req.get('staff') && {
+      auth_context:{actor_type:'user',actor_id:'staff_514'},staff_grant:{enabled:true,pages:[req.get('staff')]},
+    })})
+    next()
+  })
+  const confirmation=middlewares.routes!.find(r=>r.matcher===confirmPath)!
+  app.post(confirmPath,...confirmation.middlewares as express.RequestHandler[],confirm as express.RequestHandler)
+  app.get(adminPath+'/customers/search',search as express.RequestHandler)
+  app.get(adminPath,list as express.RequestHandler)
+  app.post(adminPath,express.json(),create as express.RequestHandler)
+  app.post(adminPath+'/:id/revoke',express.json(),revokeAdmin as express.RequestHandler)
   const origin = await listen(t,createServer(app))
   process.env.CUSTOMER_AUTH_TRUSTED_PROXIES = '127.0.0.1'
   process.env.STOREFRONT_PUBLIC_ORIGIN = 'https://www.365d4u.com'
@@ -123,7 +178,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   const token = link.track_url.split('/').pop()
   assert.doesNotMatch(redactWooUrl(link.track_url),/pt_/)
   const {rows:[stored]} = await db.query('SELECT * FROM public.d4u_order_progress_link WHERE id=$1',[link.id])
-  assert.equal(stored.flow_product_no,product)
+  assert.equal((await db.query('SELECT flow_product_no FROM d4u_order_progress_link_item WHERE link_id=$1',[link.id])).rows[0].flow_product_no,product)
   assert.equal(stored.token_hash,sha256(token))
   assert.equal(JSON.stringify(stored).includes(token),false)
   assert.ok(Math.abs(Date.parse(link.expires_at)-Date.now()-90*86400000)<10000)
@@ -142,19 +197,31 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal(active.headers.get('cache-control'),'private, no-store')
   assert.equal(active.headers.get('referrer-policy'),'no-referrer')
   const image = (name:string) => ({type:'image',url:cdn+name})
-  assert.deepEqual(await active.json(),{status:'active',focus_stage:'wax',expires_at:link.expires_at,order:{
-    order_no:product,title:'Ring',status:'In Production',preview_url:cdn+'cover.png',
-    current_stage:'production',stage_updates:{sketch:'2026-12-01'},galleries:[
+  const projection=await active.json()
+  assert.deepEqual(Object.keys(projection).sort(),['currency_code','expires_at','items','link_id','status','summary'])
+  assert.equal(projection.link_id,link.id)
+  assert.equal(projection.expires_at,link.expires_at)
+  assert.doesNotMatch(JSON.stringify(projection),/private|123456|23456|customer|shipment|tracking_number|hidden.jpg|@/)
+  const [piece]=projection.items
+  assert.deepEqual(piece,{item_id:piece.item_id,focus_stage:'wax',order_no:product,product_title:'Ring',
+    thumbnail_url:cdn+'cover.png',current_stage:'production',milestone_label:null,next_amount_cents:0,
+    status:'pending',confirmed_at:null,paid_at:null,payment_url:null,
+    timeline:['sketch','cad','production','ready','shipping','delivered'].map(stage=>({stage,updated_at:stage==='sketch'?'2026-12-01':null})),
+    media_groups:[
       {kind:'sketch',media:[image('flat.png')]},{kind:'cad',media:[image('cad.png'),image('crop.jpg')]},
       {kind:'wax',media:[image('wax.png')]},{kind:'casting',media:[{type:'video',url:cdn+'cast.mp4'}]},
     ],
-  }})
+  })
+  assert.equal((await post(confirmPath,{token,mode:'all',extra:'x'.repeat(2048)})).status,413)
+  const free=await post(confirmPath,{token,mode:'all',amount_cents:999})
+  assert.equal((await free.json()).status,'confirmed_no_payment')
+  assert.equal((await db.query('SELECT id FROM d4u_custom_payment_card')).rows.length,0)
   await db.query(`UPDATE public.d4u_flow_order_staging SET title='private@example.test',status='private',
     preview_url='https://img.365d4u.cn/private.png' WHERE order_no=$1`,[product])
-  const protectedOrder = (await (await track(token)).json()).order
-  assert.equal(protectedOrder.title,'Custom jewelry')
-  assert.equal(protectedOrder.status,'')
-  assert.equal(protectedOrder.preview_url,null)
+  const protectedOrder = (await (await track(token)).json()).items[0]
+  assert.equal(protectedOrder.product_title,'Custom jewelry')
+  assert.equal(protectedOrder.status,'confirmed_no_payment')
+  assert.equal(protectedOrder.thumbnail_url,null)
   assert.equal((await post(issuePath+'/'+link.id+'/revoke',{})).status,200)
   const revoked = await track(token)
   assert.equal(revoked.status,200)
@@ -165,6 +232,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
       require('../../shortlink/dist/config').configuration({SHORTLINK_API_TOKEN:secret}))
     : createServer((req,res) => {
       assert.equal(req.headers['x-shortlink-api-token'],secret)
+      if (req.url==='/api/links/revoke-by-entity') { res.writeHead(200).end('{}');return }
       assert.equal(req.url,'/api/links')
       res.writeHead(201).end(JSON.stringify({short_url:'https://s.365d4u.com/p/abc123AB'}))
     })
@@ -199,6 +267,10 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal((await degraded.json()).short_url,undefined)
   assert.equal(calls,2)
 
+  assert.equal((await post(confirmPath,{token,mode:'all'})).status,410)
+  assert.equal((await post(confirmPath,{token:both.track_url.split('/').pop(),mode:'all'})).status,410)
+  process.env.SHORTLINK_API_URL=base
+  await exercisePayments({db,rt,psp,id},origin,adminPath,confirmPath,base)
   const unknown = () => 'pt_'+randomBytes(32).toString('base64url')
   const fixed = unknown()
   for (let i=0;i<30;i++) {
@@ -211,3 +283,188 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
     assert.equal(blocked.headers.get('cache-control'),'private, no-store')
   }
 })
+
+async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>,origin:string,admin:string,path:string,base:string) {
+  const uid=()=>randomBytes(16).toString('hex').toUpperCase()
+  const cus='CUS'+uid(),crm='crm-'+uid(),customer='cus_'+uid(),email=uid().toLowerCase()+'@example.test'
+  await db.query('INSERT INTO customer(id,email) VALUES($1,$2)',[customer,email])
+  await db.query('INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES($1,$2)',[cus,crm])
+  await db.query(`INSERT INTO d4u_flow_customer_email(id,flow_cus_id,crm_id,email_normalized,is_primary)
+    VALUES($1,$2,$3,$4,true)`,['FCE_'+uid(),cus,crm,email])
+  await db.query(`UPDATE d4u_flow_order_staging SET flow_cus_id=$2,crm_id=$3,linked_customer_id=NULL,
+    title='Ring',preview_url=$4 WHERE id=$1`,[id,cus,crm,cdn+'cover.png'])
+  const add=async (owner:string,n:string)=>{
+    const key='FS_'+uid()
+    await db.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,flow_cus_id,status,audit_bucket)
+      VALUES($1,$1,$2,$2,$3,'private','ok')`,[key,n,owner])
+    return key
+  }
+  const second=await add(cus,product+'B'),third=await add(cus,product+'C'),other=await add('CUS'+uid(),product+'D')
+  assert.equal(redactWooUrl(admin+'/customers/search?q='+email),admin+'/customers/search')
+  const headers={'content-type':'application/json',staff:'custom-orders','x-forwarded-for':'192.0.2.15'}
+  const request=(url:string,body?:unknown)=>fetch(origin+url,{headers,...(body?{method:'POST',body:JSON.stringify(body)}:{})})
+  const result=async (url:string,body?:unknown,status=200)=>{
+    const response=await request(url,body)
+    const data=await response.json()
+    assert.equal(response.status,status,JSON.stringify(data))
+    return data
+  }
+  assert.equal((await fetch(origin+admin)).status,401)
+  assert.equal((await fetch(origin+admin,{headers:{staff:'products'}})).status,403)
+  for (const q of [email,cus,crm,product]) {
+    const {customers}=await result(admin+'/customers/search?q='+encodeURIComponent(q))
+    assert.equal(customers.length,1)
+    assert.equal(customers[0].orders.length,3)
+    assert.equal(customers[0].can_collect,true)
+    assert.equal(customers[0].orders.find(o=>o.staging_id===id).media_counts.cad,2)
+  }
+  const items=[{staging_id:id,focus_stage:'sketch',next_amount_cents:0},
+    {order_no:product+'B',focus_stage:'cad',milestone_label:'3D Design Fee',next_amount_cents:30000},
+    {staging_id:third,focus_stage:'casting',milestone_label:'Final Balance',next_amount_cents:30000}]
+  const foreign={staging_id:other,next_amount_cents:100}
+  assert.equal((await result(admin,{items:[items[0],foreign]},400)).code,'CUSTOMER_MISMATCH')
+  assert.equal((await result(admin,{items:[foreign]},400)).code,'BILLING_EMAIL_REQUIRED')
+  await result(admin,{items:[items[1],{staging_id:second,next_amount_cents:1}]},400)
+  await result(admin,{items:[{...items[0],milestone_label:email}]},400)
+  const link=await result(admin,{items,created_by:'forged'},201)
+  const token=link.track_url.split('/').pop()
+  const load=()=>result(trackPath,{token})
+  const fresh=await load()
+  assert.equal(fresh.summary.pending_count,3)
+  assert.equal(fresh.summary.total_amount_cents,60000)
+  assert.doesNotMatch(JSON.stringify(fresh),/customer|crm_id|private|staging_id|email|address|phone|123456|23456|@/)
+  const single={token,mode:'single',item_ids:[fresh.items[1].item_id],next_amount_cents:1}
+  await result(path,{...single,item_ids:['foreign']},400)
+  const [one,two]=await Promise.all([result(path,single),result(path,single)])
+  assert.deepEqual(one,two)
+  assert.match(one.payment_url,/^\/pay\/[A-Za-z0-9_-]{43}$/)
+  assert.equal(one.total_amount_cents,30000)
+  const old=await getCard(db,one.payment_url.slice(5),true)
+  const cardCount=async()=>Number((await db.query('SELECT count(*) FROM d4u_custom_payment_card WHERE customer_id=$1',[customer])).rows[0].count)
+  assert.equal(await cardCount(),1)
+  assert.equal((await load()).items[1].payment_url,one.payment_url)
+  const all={token,mode:'all',amount_cents:1}
+  const merged=await result(path,all)
+  assert.deepEqual(await result(path,all),merged)
+  assert.equal((await result(path,single)).payment_url,merged.payment_url)
+  assert.equal(merged.total_amount_cents,60000)
+  assert.equal((await getCard(db,old.id)).status,'cancelled')
+  assert.equal(await cardCount(),2)
+  const card=await getCard(db,merged.payment_url.slice(5),true)
+  const firstConfirmation=await load()
+  assert.equal(firstConfirmation.summary.confirmed_unpaid_count,2)
+  assert.equal(firstConfirmation.summary.confirmed_no_payment_count,1)
+  assert.ok(firstConfirmation.items.slice(1).every(i=>i.payment_url===merged.payment_url))
+  const view=await checkoutCard(db,card)
+  assert.equal(view.items.length,2)
+  for (const i of card.items_json) {
+    assert.equal(i.item_type,'flow_order_milestone')
+    assert.equal(i.allow_customer_deselect,false)
+    assert.equal(i.physical_sku,'CUSTOM-JEWELRY-GENERIC')
+    assert.equal(i.requires_shipping,true)
+  }
+  const actor={type:'card' as const,id:'token-holder'}
+  const start=(access:string,extra={})=>createPaymentIntent(rt,{id:access,actor,body:{
+    payment_provider:'paypal_ppcp',idempotency_key:uid(),...extra}})
+  await assert.rejects(start(old.access_token),{httpStatus:409})
+  await assert.rejects(start(card.access_token,{selected_order_ids:[fresh.items[1].item_id]}),{httpStatus:400})
+  await db.query('UPDATE d4u_custom_payment_card SET total_amount_cents=1 WHERE id=$1',[card.id])
+  await assert.rejects(start(card.access_token),{httpStatus:409})
+  await db.query('UPDATE d4u_custom_payment_card SET total_amount_cents=60000 WHERE id=$1',[card.id])
+  const intent=await start(card.access_token)
+  assert.equal(intent.amount_cents,60000)
+  const paid=await capturePaymentIntent(rt,{id:intent.id,actor,cardToken:card.access_token,body:{}})
+  assert.equal(paid.card.status,'paid')
+  const after=await load()
+  assert.deepEqual(after.summary,{pending_count:0,paid_count:2,confirmed_no_payment_count:1,confirmed_unpaid_count:0,
+    remaining_amount_cents:0,total_items:3,total_amount_cents:60000})
+  assert.ok(after.items.every(i=>i.confirmed_at && !i.payment_url))
+  assert.equal((await db.query('SELECT id FROM d4u_order_progress_link_item WHERE payment_card_id=$1 AND paid_at IS NOT NULL',[card.id])).rows.length,2)
+  const receipt=(await getCard(db,card.id)).receipt_json!
+  assert.equal(receipt.card.settled_items[0].staging_id,second)
+  assert.equal(receipt.card.settled_items[0].amount_cents,30000)
+  assert.equal(receipt.card.receipt.items[1].order_no,product+'C')
+  assert.equal((await db.query('SELECT id FROM d4u_custom_order')).rows.length,0)
+  const {rows:events}=await db.query(`SELECT * FROM d4u_custom_outbox_event WHERE aggregate_id=$1 AND event_type='custom_payment_card.settled'`,[card.id])
+  assert.deepEqual(events.map(e=>e.delivery_channel).sort(),['amqp','customer_email','webhook'])
+  const mail:string[]=[]
+  await dispatchPendingCustomOutboxEvents(rt,{env:{CUSTOM_ORDER_EMAIL_ENABLED:'1',CUSTOM_STOREFRONT_URL:'https://store.example.test',
+    PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'test',PAID_SMTP_PASSWORD:'test'},
+    createTransport:()=>({async sendMail(msg){mail.push(msg.text);return {accepted:[email]}},close(){}})})
+  assert.equal(mail.length,1)
+  assert.match(mail[0],/600\.00/)
+  assert.match(mail[0],/3D Design Fee/)
+  const refund=()=>refundUnallocatedIntent(rt,{id:intent.id,actor:finance,
+    body:{amount_cents:60000,idempotency_key:'flow-refund',reason:'Adjustment'}})
+  assert.equal((await refund()).status,'succeeded')
+  assert.equal((await refund()).status,'succeeded')
+  assert.ok(psp.operations.some(op=>op.includes('/captures/CAP-') && op.endsWith('/refund')))
+  assert.equal((await result(path,single)).status,'paid')
+  assert.equal(await cardCount(),2)
+  const page=await result(admin+'?limit=1&offset=0')
+  assert.equal(page.links[0].summary.paid_count,2)
+  assert.equal(page.links[0].created_by,'staff_514')
+  assert.equal(page.links[0].short_url,link.short_url)
+  assert.equal((await result(admin+'/'+link.id+'/revoke',{})).short_link_revoked,true)
+  if (pgDir) {
+    const redirect=await fetch(base+new URL(link.short_url).pathname,{redirect:'manual'})
+    assert.notEqual(redirect.headers.get('location'),link.track_url)
+  }
+  assert.equal((await load()).status,'expired')
+  const next=await result(admin,{items,create_short_link:false},201)
+  const nextToken=next.track_url.split('/').pop()
+  const nextData=await result(trackPath,{token:nextToken})
+  const fee=await result(path,{token:nextToken,mode:'single',item_ids:[nextData.items[1].item_id]})
+  const inFlight=await start(fee.payment_url.slice(5))
+  assert.equal((await result(path,{token:nextToken,mode:'all'},409)).code,'PAYMENT_PENDING')
+  assert.equal(await cardCount(),3)
+  await capturePaymentIntent(rt,{id:inFlight.id,actor,cardToken:fee.payment_url.slice(5),body:{}})
+  const rest=await result(path,{token:nextToken,mode:'all'})
+  assert.equal(rest.total_amount_cents,30000)
+  assert.equal(await cardCount(),4)
+  const previous=await getCard(db,rest.payment_url.slice(5),true)
+  await db.query('UPDATE d4u_custom_payment_card SET expires_at=now() WHERE id=$1',[previous.id])
+  const stale=await result(trackPath,{token:nextToken})
+  assert.equal(stale.items[2].payment_url,null)
+  const replacement=await result(path,{token:nextToken,mode:'all'})
+  assert.notEqual(replacement.payment_url,rest.payment_url)
+  assert.equal(replacement.total_amount_cents,30000)
+  await assert.rejects(start(previous.access_token),{httpStatus:409})
+  await db.query("UPDATE d4u_flow_customer_email SET email_status='revoked' WHERE flow_cus_id=$1",[cus])
+  await result(trackPath,{token:nextToken},404)
+  await result(path,{token:nextToken,mode:'all'},409)
+  await result(admin,{items,create_short_link:false},400)
+  await assert.rejects(start(replacement.payment_url.slice(5)),{httpStatus:409})
+  await db.query("UPDATE d4u_flow_customer_email SET email_status='active' WHERE flow_cus_id=$1",[cus])
+  await result(admin+'/'+next.id+'/revoke',{})
+  await assert.rejects(start(replacement.payment_url.slice(5)),{httpStatus:409})
+
+  // Exercise the maximum card size on every non-PayPal rail. The approved
+  // terminal and redirect are simulated, while the real line limits apply.
+  headers['x-forwarded-for']='192.0.2.16'
+  const maximum:{staging_id:string;milestone_label:string;next_amount_cents:number;focus_stage:string}[] = []
+  for (let n=0;n<20;n++) maximum.push({staging_id:await add(cus,product+'Z'+n),
+    milestone_label:'Production Deposit',next_amount_cents:2000,focus_stage:'casting'})
+  await result(admin,{items:[...maximum,items[0]]},400)
+  for (const provider of ['ocean_card','ocean_applepay','klarna','afterpay']) {
+    const many=await result(admin,{items:maximum,create_short_link:false},201)
+    const bearer=many.track_url.split('/').pop()
+    const batch=await result(path,{token:bearer,mode:'all'})
+    assert.equal(batch.total_amount_cents,40000)
+    const gateway:typeof psp.gateway={...psp.gateway,async lockConfig(){return {version:1}}}
+    if (provider==='klarna' || provider==='afterpay') {
+      gateway.createSession=async (i,_bill,_ip,lines)=>{
+        assert.equal(lines?.length,20)
+        const fields=installmentLines(lines!,'400.00',provider==='klarna'?'Klarna':'Afterpay')
+        assert.equal(fields.productSku.split(',')[0],'CUSTOM-JEWELRY-GENERIC')
+        return {id:i.intent_no,checkout:{mode:'installment'}}
+      }
+    } else {
+      gateway.lockConfig=psp.gateway.lockConfig
+    }
+    const checkout=await createPaymentIntent({...rt,intentGateway:gateway},{id:batch.payment_url.slice(5),actor,
+      ip:'192.0.2.1',body:{payment_provider:provider,idempotency_key:uid(),billing_address:billing}})
+    assert.equal(checkout.status,'pending_gateway')
+    assert.equal(checkout.amount_cents,40000)
+  }
+}

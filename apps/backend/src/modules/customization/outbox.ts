@@ -205,6 +205,28 @@ async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
     return 'INVALID_OUTBOX_PAYLOAD'
   const [kind,id]=event.event_key.split(':')
   if (!id || !['captured','card-settled'].includes(kind)) return 'INVALID_OUTBOX_PAYLOAD'
+  if (kind==='card-settled' && email.items.some((i:ReceiptEmail['items'][number])=>i?.item_type==='flow_order_milestone')) {
+    const {rows}=await db.query(`SELECT i.id,i.flow_product_no,i.next_amount_cents,l.customer_email,c.currency_code,
+      u.email AS current_email,c.customer_email AS card_email,m->>'label' AS label,
+      EXISTS(SELECT 1 FROM d4u_custom_refund r WHERE r.payment_intent_id=c.receipt_json->>'payment_intent_id'
+        AND r.status IN ('pending','succeeded')) AS refunded
+      FROM d4u_custom_payment_card c JOIN d4u_order_progress_link_item i ON i.payment_card_id=c.id
+      JOIN d4u_order_progress_link l ON l.id=i.link_id AND l.customer_id=c.customer_id
+      JOIN customer u ON u.id=l.customer_id AND u.deleted_at IS NULL
+      CROSS JOIN LATERAL jsonb_array_elements(c.items_json) m
+      WHERE c.id=$1 AND c.status='paid' AND c.deleted_at IS NULL AND i.paid_at IS NOT NULL
+        AND m->>'item_type'='flow_order_milestone' AND m->>'progress_link_item_id'=i.id`,[id])
+    if (rows.length!==email.items.length) return 'SUPPRESS_OWNER_CONFLICT'
+    for (const r of rows) {
+      if (r.refunded) return 'SUPPRESS_LEDGER_REVIEW'
+      if ([r.current_email,r.customer_email,r.card_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
+        return 'SUPPRESS_RECIPIENT_CHANGED'
+      const item=email.items.find((i:ReceiptEmail['items'][number])=>i?.order_id===r.id)
+      if (item?.item_type!=='flow_order_milestone' || item.label!==r.label || item.order_no!==r.flow_product_no ||
+          item.amount_cents!==r.next_amount_cents || email.currency_code!==r.currency_code) return 'INVALID_OUTBOX_PAYLOAD'
+    }
+    return null
+  }
   const {rows}=await db.query(`SELECT c.id,c.order_no,c.medusa_order_id,c.customer_id,c.customer_email,
     u.email AS current_email,o.email AS native_email,t.amount_cents,t.currency_code,
     c.source='storefront_self_serve' AND t.id=(SELECT first.id FROM d4u_custom_payment_tranche first
