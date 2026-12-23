@@ -80,6 +80,11 @@ describe('Item 524: Simplified catalog & product headers with zero SEO loss', ()
       false,
       'CatalogBrowseView must not render a marketing description blurb'
     )
+    assert.equal(
+      /\bdesigns?\b/i.test(browseSrc),
+      false,
+      'CatalogBrowseView must not render redundant "xxx design(s)" count next to the title'
+    )
     assert.ok(
       browseSrc.includes('buildBreadcrumbListJsonLd'),
       'CatalogBrowseView must emit BreadcrumbList JSON-LD for SEO'

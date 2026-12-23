@@ -134,14 +134,10 @@ export function CatalogBrowseView({
         ) : null}
 
         {/* Minimalist Compact Page Header */}
-        <header className="mb-2.5 sm:mb-4 flex items-baseline justify-between gap-3">
+        <header className="mb-2.5 sm:mb-4">
           <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111] min-w-0 truncate">
             {title}
           </h1>
-          <p className="m-0 shrink-0 text-[12.5px] sm:text-[13px] text-[#666666] tabular-nums whitespace-nowrap">
-            {result.count.toLocaleString('en-US')}{' '}
-            {result.count === 1 ? 'design' : 'designs'}
-          </p>
         </header>
 
         {topSlot ? <div className="mb-3 sm:mb-4">{topSlot}</div> : null}

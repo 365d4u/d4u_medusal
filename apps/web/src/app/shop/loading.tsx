@@ -16,9 +16,8 @@ export default function ShopLoading() {
     >
       <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-24 sm:pt-5 sm:pb-28">
         {/* Minimalist Compact Page Header Skeleton */}
-        <header className="mb-2.5 sm:mb-4 flex items-baseline justify-between gap-3">
+        <header className="mb-2.5 sm:mb-4">
           <div className="h-7 sm:h-9 w-44 sm:w-64 rounded-lg bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
-          <div className="h-4 w-20 rounded-full bg-[#f7f6f3] animate-pulse motion-reduce:animate-none" />
         </header>
 
         {/* Slim Count + Sort Bar Skeleton */}
