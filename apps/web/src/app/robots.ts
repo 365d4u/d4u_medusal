@@ -17,6 +17,7 @@ export default function robots(): MetadataRoute.Robots {
         disallow: [
           '/pay',
           '/payit',
+          '/track',
           '/account',
           '/preview/landing',
           '/preview/category',

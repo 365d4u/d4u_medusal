@@ -9,6 +9,7 @@ import {
 } from './events.ts'
 import { readGaIds } from './ga4.ts'
 import type { TrackDispatchOptions } from './dispatcher.ts'
+import { isOrderTrackPath } from '../order-progress-track.ts'
 import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
 export interface DocumentNavigationInput {
@@ -66,7 +67,7 @@ export function processDocumentNavigation(
     const pathname = input.pathname || '/'
     const search = input.search || ''
 
-    if (isStorefrontPreviewPath(pathname)) {
+    if (isStorefrontPreviewPath(pathname) || isOrderTrackPath(pathname)) {
       state.initialReferrerConsumed = true
       return
     }

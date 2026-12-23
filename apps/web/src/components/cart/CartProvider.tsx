@@ -111,11 +111,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // Always validates/purges any invalid previously stored touch in sessionStorage.
   useEffect(() => {
     if (typeof window === 'undefined') return
-    if (isPrivateAttributionPath(window.location.pathname)) {
+    const currentPath = window.location.pathname
+    if (
+      currentPath === '/track' ||
+      currentPath.startsWith('/track/') ||
+      isPrivateAttributionPath(currentPath)
+    ) {
       readBrowserAttribution()
       return
     }
-    captureBrowserAttribution(window.location.pathname, window.location.search)
+    captureBrowserAttribution(currentPath, window.location.search)
   }, [pathname])
 
   const setCartDirect = useMemo(() => createDirectCartSetter(
@@ -181,8 +186,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [handleCartError])
 
-  // Never hydrate the bag on token-only payment routes.
-  const privatePayment = pathname === '/pay' || pathname?.startsWith('/pay/') || pathname?.startsWith('/payit/')
+  // Never hydrate the bag on token-only payment or anonymous order-track routes.
+  const privatePayment =
+    pathname === '/pay' ||
+    pathname?.startsWith('/pay/') ||
+    pathname?.startsWith('/payit/') ||
+    pathname === '/track' ||
+    pathname?.startsWith('/track/')
   useEffect(() => {
     if (!hydratedRef.current && !privatePayment) void refreshCart()
   }, [pathname, privatePayment, refreshCart])

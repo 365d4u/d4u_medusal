@@ -31,6 +31,7 @@ import {
 } from './types.ts'
 import { isSensitivePrivacyRoute } from './clarity.ts'
 import { currentProductView } from './pdp-context.ts'
+import { isOrderTrackPath } from '../order-progress-track.ts'
 import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
 const SAFE_EVENT_ID_PATTERN = /^[\w.:-]{6,200}$/
@@ -225,10 +226,13 @@ export function track(
     const propPagePath =
       typeof props?.page_path === 'string' ? props.page_path :
       typeof props?.pathname === 'string' ? props.pathname : null
+    const windowPath =
+      typeof window !== 'undefined' ? window.location?.pathname : null
     if (
-      (typeof window !== 'undefined' &&
-        isStorefrontPreviewPath(window.location?.pathname)) ||
-      isStorefrontPreviewPath(propPagePath)
+      isStorefrontPreviewPath(windowPath) ||
+      isStorefrontPreviewPath(propPagePath) ||
+      isOrderTrackPath(windowPath) ||
+      isOrderTrackPath(propPagePath)
     ) {
       return null
     }
