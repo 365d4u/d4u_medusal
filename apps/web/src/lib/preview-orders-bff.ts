@@ -22,6 +22,7 @@ import {
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bff-auth.ts'
+import { publicChatThreads } from './chat-proxy.ts'
 import { toSafeMediaUrl } from './media-url.ts'
 import {
   PREVIEW_CHAT_TOKEN_PATTERN,
@@ -57,14 +58,6 @@ const MAX_CHAT_IMAGE_BYTES = 32 * 1024 * 1024
 const MAX_CHAT_VIDEO_BYTES = 512 * 1024 * 1024
 const ALLOWED_CHAT_MEDIA_CONTENT_TYPE =
   /^(?:image\/(?:jpeg|png|webp|gif|avif|bmp)|video\/(?:mp4|quicktime|webm|ogg))$/
-const CHAT_CHANNELS: ReadonlySet<string> = new Set([
-  'instagram',
-  'whatsapp',
-  'imessage',
-  'facebook',
-  'email',
-  'apple_messages',
-])
 const CHAT_ATTACHMENTS: ReadonlySet<string> = new Set([
   'image',
   'video',
@@ -961,7 +954,8 @@ function buildSafePreviewChatErrorResponse(
 function sanitizePreviewChatHistoryPayload(
   body: Record<string, unknown>
 ): Record<string, unknown> | null {
-  if (!Array.isArray(body.threads) || !Array.isArray(body.messages)) {
+  const threads = publicChatThreads(body.threads)
+  if (!threads || !Array.isArray(body.messages)) {
     return null
   }
   if (
@@ -975,41 +969,6 @@ function sanitizePreviewChatHistoryPayload(
     (typeof body.earlier !== 'string' || !PREVIEW_CHAT_TOKEN_PATTERN.test(body.earlier))
   ) {
     return null
-  }
-
-  const threads: Array<{
-    key: string
-    channel: string
-    instagram_handle: string | null
-    last_at: string
-  }> = []
-  for (const rawThread of body.threads) {
-    if (!rawThread || typeof rawThread !== 'object' || Array.isArray(rawThread)) {
-      return null
-    }
-    const t = rawThread as Record<string, unknown>
-    if (
-      typeof t.key !== 'string' ||
-      !PREVIEW_TOKEN_PATTERN.test(t.key) ||
-      typeof t.channel !== 'string' ||
-      !CHAT_CHANNELS.has(t.channel) ||
-      typeof t.last_at !== 'string' ||
-      !Number.isFinite(Date.parse(t.last_at))
-    ) {
-      return null
-    }
-    const handle =
-      t.instagram_handle === null || t.instagram_handle === undefined
-        ? null
-        : typeof t.instagram_handle === 'string'
-          ? t.instagram_handle
-          : null
-    threads.push({
-      key: t.key,
-      channel: t.channel,
-      instagram_handle: handle,
-      last_at: t.last_at,
-    })
   }
 
   const messages: Array<{

@@ -105,6 +105,30 @@ test('two hanging reads share a 26 second budget and leave no timers or further 
   assert.equal(calls, 2)
 })
 
+test('customer history only returns labels verified for the selected business channel', async () => {
+  const row = { key:'i'.repeat(43),channel:'instagram',last_at:'2026-01-01T12:00:00Z' }
+  const other = { ...row, key:'w'.repeat(43),channel:'whatsapp' }
+  const unknown = { ...row, key:'x'.repeat(43),channel:'facebook' }
+  const result = await chatProxy(new Request(origin + path), {
+    method:'GET', upstreamPath:'/store/account/chat-history', env,
+    authContext:{ accessToken:'test', refreshToken:null, deviceId:null,
+      didRefresh:false, sessionCleared:false, setCookies:[] },
+    fetchImpl:async () => Response.json({
+      ...empty, selected:row.key, threads:[
+        { ...row, instagram_handle:'custom365d', account_label:'support@custom365d.com', account_id:5 },
+        { ...other, instagram_handle:'custom365d', account_label:'+1 (617) 309-7891' },
+        { ...unknown, account_label:'unverified', avatar_url:'https://private.example.test/agent.jpg' },
+      ],
+    }),
+  })
+  assert.equal(result.status,200)
+  assert.deepEqual(result.body.threads,[
+    { ...row, instagram_handle:'custom365d' },
+    { ...other, instagram_handle:null, account_label:'+1 (617) 309-7891' },
+    { ...unknown, instagram_handle:null },
+  ])
+})
+
 test('the chat proxy correlates failures and recovery, discarding untrusted identifiers and private data', async t => {
   const lines: string[] = []
   t.mock.method(console, 'warn', (line: string) => lines.push(line))

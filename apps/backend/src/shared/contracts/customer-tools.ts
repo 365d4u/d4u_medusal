@@ -77,12 +77,27 @@ export interface StorefrontPreviewExchangeResponse extends StorefrontPreviewSess
   preview_token: string
 }
 
+/** Public business labels only. No sender IDs, customer contacts or provider profiles. */
+export const CHAT_ACCOUNT_LABELS = {
+  whatsapp: { line7363: '+1 (617) 309-7363', line7891: '+1 (617) 309-7891' },
+  imessage: { line9329: '•••• 9329', line9325: '•••• 9325', line7151: '•••• 7151' },
+  facebook: { custom: 'Custom365d', women: '365d4u women', store: '365d4u' },
+  email: { custom: 'support@custom365d.com', support: 'support@365d4u.com', reply: 'reply@365d4u.com' },
+} as const
+
+export function isChatAccountLabel(channel: string, value: unknown): value is string {
+  if (typeof value !== 'string' || !Object.prototype.hasOwnProperty.call(CHAT_ACCOUNT_LABELS, channel)) return false
+  const labels: Record<string, string> = CHAT_ACCOUNT_LABELS[channel as keyof typeof CHAT_ACCOUNT_LABELS]
+  return Object.values(labels).includes(value)
+}
+
 /** The same customer-visible projection as /store/account/chat-history. */
 export interface ChatHistoryPage {
   threads: {
     key: string
     channel: 'instagram' | 'whatsapp' | 'imessage' | 'facebook' | 'email' | 'apple_messages'
     instagram_handle: string | null
+    account_label?: string
     last_at: string
   }[]
   selected: string | null

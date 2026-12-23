@@ -1,6 +1,6 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
-import type { PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
+import type { ChatHistoryPage, PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
 import { studioDetailKey, studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 export type { NativeProductOrder, StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
@@ -1333,8 +1333,8 @@ export async function fetchStudioOrder(
   return result.order
 }
 
-export type ChatChannel = 'instagram' | 'whatsapp' | 'imessage' | 'facebook' | 'email' | 'apple_messages'
-export type ChatThread = { key: string; channel: ChatChannel; instagram_handle: string | null; last_at: string }
+export type ChatThread = ChatHistoryPage['threads'][number]
+export type ChatChannel = ChatThread['channel']
 export type ChatEntry = {
   side: 'customer' | 'support'
   media?: { key: string; type: 'image' | 'video' }[]

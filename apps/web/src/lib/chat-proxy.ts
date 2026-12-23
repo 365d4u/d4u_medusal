@@ -1,5 +1,29 @@
 import { randomUUID } from 'node:crypto'
+import { isChatAccountLabel, type ChatHistoryPage } from '../../../../packages/contracts/src/customer-tools.ts'
 import { executeAuthenticatedMedusa, type ProxyAuthenticatedOptions } from './bff-auth.ts'
+
+type ChatChannel = ChatHistoryPage['threads'][number]['channel']
+const channels = new Set<ChatChannel>(['instagram','whatsapp','imessage','facebook','email','apple_messages'])
+
+// Customer and staff preview share the same public thread fields. Keep the
+// business directory, account IDs and arbitrary avatar URLs out of the browser.
+export function publicChatThreads(input: unknown): ChatHistoryPage['threads'] | null {
+  if (!Array.isArray(input)) return null
+  const threads: ChatHistoryPage['threads'] = []
+  for (const row of input) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+    const { key, channel, instagram_handle, account_label, last_at } = row
+    if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key) ||
+        !channels.has(channel) || typeof last_at !== 'string' || !Number.isFinite(Date.parse(last_at))) return null
+    threads.push({
+      key, channel, last_at,
+      instagram_handle: channel === 'instagram' && typeof instagram_handle === 'string' &&
+        /^[a-zA-Z0-9._]{1,30}$/.test(instagram_handle) ? instagram_handle : null,
+      ...(isChatAccountLabel(channel, account_label) && { account_label }),
+    })
+  }
+  return threads
+}
 
 // Only log the public operation and bounded diagnostic values. The URL contains private keys.
 export async function chatProxy(request: Request, options: ProxyAuthenticatedOptions) {
@@ -17,10 +41,14 @@ export async function chatProxy(request: Request, options: ProxyAuthenticatedOpt
       'x-chat-attempt': String(count),
     },
   })
-  if (!options.streamMedia && result.status < 400 &&
-      (result.status !== 200 || !Array.isArray(result.body.threads) || !Array.isArray(result.body.messages))) {
-    result.status = 502
-    result.body = { code: 'INVALID_UPSTREAM_RESPONSE' }
+  if (!options.streamMedia && result.status < 400) {
+    const threads = publicChatThreads(result.body.threads)
+    if (result.status !== 200 || !threads || !Array.isArray(result.body.messages)) {
+      result.status = 502
+      result.body = { code: 'INVALID_UPSTREAM_RESPONSE' }
+    } else {
+      result.body.threads = threads
+    }
   }
   if (result.status >= 400 || count > 1) {
     const code = result.body.code

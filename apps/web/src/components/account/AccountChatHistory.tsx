@@ -15,6 +15,7 @@ import {
   FileText,
   Headphones,
   ImageIcon,
+  Mail,
   MessageCircle,
   MessagesSquare,
   PlayCircle,
@@ -37,7 +38,7 @@ import {
 } from '@/lib/floating-contact-bus'
 import { StoreApiError } from '@/lib/store-api'
 import { trackOpenContactWidget } from '@/lib/tracking'
-import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
+import { ChannelGlyph, ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { AccountShell, type AccountShellContext } from './AccountShell'
@@ -70,17 +71,62 @@ const time = new Intl.DateTimeFormat('en-US', {
   minute: '2-digit',
 })
 
+function businessName(thread: ChatThread) {
+  if (thread.channel === 'instagram') {
+    const handle = thread.instagram_handle
+    return handle && /^[a-zA-Z0-9._]{1,30}$/.test(handle) ? `@${handle}` : null
+  }
+  return thread.account_label || null
+}
+
 function threadLabel(thread: ChatThread, index?: number) {
   const day = date.format(new Date(thread.last_at))
-  if (thread.channel === 'instagram') {
-    const name = thread.instagram_handle
-      ? `@${thread.instagram_handle}`
-      : channels.instagram
-    return `${name} · ${day}`
-  }
+  const name = businessName(thread)
+  if (name || thread.channel === 'instagram') return `${name ?? channels.instagram} · ${day}`
   return index === undefined
     ? channels[thread.channel]
     : `Chat ${index + 1} · ${day}`
+}
+
+function BusinessAvatar({ channel, name }: { channel: ChatChannel; name: string }) {
+  const [failed, setFailed] = useState(false)
+  // Use the original inbox artwork only for the confirmed Instagram account.
+  // Never resolve an avatar from a customer, employee or the current contact menu.
+  if (channel === 'instagram' && name === '@custom365d' && !failed) {
+    return (
+      <img
+        src="/images/chat-custom365d.jpg"
+        alt=""
+        width={24}
+        height={24}
+        className="size-6 shrink-0 rounded-full object-cover"
+        decoding="async"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  const background = {
+    instagram: 'bg-[#AD326C]',
+    whatsapp: 'bg-[#128C65]',
+    facebook: 'bg-[#1877F2]',
+    imessage: 'bg-[#1877D4]',
+    apple_messages: 'bg-[#247C48]',
+    email: 'bg-[#5B615F]',
+  }[channel]
+  return (
+    <span aria-hidden="true" className={`grid size-6 shrink-0 place-items-center rounded-full text-white ${background}`}>
+      {channel === 'instagram' ? (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="1" y="1" width="14" height="14" rx="4" />
+          <circle cx="8" cy="8" r="3.25" />
+          <circle cx="12.25" cy="3.75" r="1" fill="currentColor" stroke="none" />
+        </svg>
+      ) : channel === 'whatsapp' ? <ChannelGlyph id="whatsapp" />
+        : channel === 'email' ? <Mail size={14} />
+        : channel === 'facebook' ? <span className="text-base font-bold leading-none">f</span>
+        : <MessageCircle size={14} fill="currentColor" />}
+    </span>
+  )
 }
 
 function ChatMediaItem({
@@ -224,11 +270,15 @@ function ChatMediaItem({
 const Message = memo(function Message({
   message,
   threadKey,
+  channel,
+  business,
   isPreview,
   resolveMediaUrl,
 }: {
   message: ChatEntry
   threadKey: string
+  channel: ChatChannel
+  business: string
   isPreview: boolean
   resolveMediaUrl: (key: string) => string | null
 }) {
@@ -241,14 +291,12 @@ const Message = memo(function Message({
       data-side={message.side}
       className={`flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}
     >
-      <div className={isPreview
-        ? 'flex gap-2 text-[11px] text-[#656565]'
-        : 'flex gap-2 max-md:items-center max-md:px-1 text-[11px] max-md:text-[#78746C] md:text-[#656565]'
-      }>
-        <span className={isPreview ? 'font-medium' : 'font-medium max-md:text-[#59554E]'}>
-          {mine ? (isPreview ? 'Customer' : 'You') : '365D4U Support'}
+      <div className={`flex max-w-full items-center gap-2 text-[11px] text-[#656565] ${isPreview ? '' : 'max-md:px-1 max-md:text-[#78746C]'}`}>
+        {!mine && <BusinessAvatar channel={channel} name={business} />}
+        <span className={mine ? 'font-medium max-md:text-[#59554E]' : 'min-w-0 text-xs font-semibold text-[#333] [overflow-wrap:anywhere]'}>
+          {mine ? (isPreview ? 'Customer' : 'You') : business}
         </span>
-        <time dateTime={message.at} className={isPreview ? undefined : 'max-md:tabular-nums'}>
+        <time dateTime={message.at} className="shrink-0 tabular-nums">
           {time.format(new Date(message.at))}
         </time>
       </div>
@@ -569,6 +617,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   }, [data, windowStart])
 
   const selected = data?.threads.find((t) => t.key === data.selected)
+  const business = selected ? businessName(selected) ?? channels[selected.channel] : ''
   const threads = data?.threads.filter((t) => t.channel === selected?.channel) ?? []
   const available = useMemo(
     () => [...new Set(data?.threads.map((t) => t.channel) ?? [])],
@@ -644,6 +693,8 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
         <Message
           message={m}
           threadKey={selected.key}
+          channel={selected.channel}
+          business={business}
           isPreview={isPreview}
           resolveMediaUrl={resolveMediaUrl}
         />
