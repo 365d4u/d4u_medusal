@@ -25,16 +25,19 @@ import {
   computeOrderPaymentProgress,
   formatBigIntUsd,
   formatUnifiedOrderError,
+  getEditableStatusesForOrder,
+  getVisibleMilestonesForOrder,
   groupStageMediaByFourStages,
   isFullPaymentRequiredError,
   isoToDatetimeLocalValue,
+  isStandardOrder,
   isUnifiedOrderVersionConflict,
-  studioStages,
+  shouldShowPaymentProgressBar,
+  shouldShowStageMediaSection,
   translateFulfillmentMode,
   translateGalleryKind,
   translateStudioStage,
   translateUnifiedOrderStatus,
-  unifiedOrderStatuses,
   unifiedOrdersApi,
   type MilestoneFormValues,
   type StudioStage,
@@ -108,9 +111,13 @@ function statusBadgeVariant(
 }
 
 function buildInitialMilestoneForm(order: UnifiedOrder): MilestoneFormValues {
-  const isKnownStatus = (unifiedOrderStatuses as readonly string[]).includes(order.status)
+  const allowedStages = getVisibleMilestonesForOrder(order.fulfillment_mode)
+  const allowedStatuses = getEditableStatusesForOrder(order.fulfillment_mode)
+  const isKnownStatus = (allowedStatuses as readonly string[]).includes(order.status)
+  const isVisibleStage =
+    order.current_stage !== null && allowedStages.includes(order.current_stage)
   return {
-    current_stage: order.current_stage ?? '',
+    current_stage: isVisibleStage ? order.current_stage! : '',
     status: isKnownStatus ? (order.status as UnifiedOrderStatus) : '',
     sketch_at: isoToDatetimeLocalValue(order.sketch_at),
     cad_at: isoToDatetimeLocalValue(order.cad_at),
@@ -326,9 +333,19 @@ export function UnifiedOrderDetailSheet({
     [detail]
   )
 
-  const currentStageIndex = detail?.current_stage
-    ? studioStages.indexOf(detail.current_stage)
-    : -1
+  const isStandard = isStandardOrder(detail)
+  const showProgressBar = detail ? shouldShowPaymentProgressBar(detail.fulfillment_mode) : false
+  const showStageMedia = detail ? shouldShowStageMediaSection(detail.fulfillment_mode) : false
+  const visibleMilestones = React.useMemo(
+    () => (detail ? getVisibleMilestonesForOrder(detail.fulfillment_mode) : []),
+    [detail]
+  )
+  const editableStatuses = React.useMemo(
+    () => (detail ? getEditableStatusesForOrder(detail.fulfillment_mode) : []),
+    [detail]
+  )
+  const currentStageIndex =
+    detail?.current_stage ? visibleMilestones.indexOf(detail.current_stage) : -1
 
   return (
     <>
@@ -555,7 +572,7 @@ export function UnifiedOrderDetailSheet({
                       </div>
                     </div>
 
-                    {detail.threshold_policy_code ? (
+                    {!isStandard && detail.threshold_policy_code ? (
                       <div className="flex items-center gap-2 rounded-lg bg-[#F7F6F3] px-3 py-1.5 text-[11px] text-muted-foreground dark:bg-muted/40">
                         <span>{t('创建时水位模板：', 'Threshold Policy: ')}</span>
                         <span className="font-mono font-medium text-foreground">
@@ -565,14 +582,16 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* 2. 总价与实付百分比池卡片 */}
+                  {/* 2. 价格与支付区块（标品展示金额与状态，定制展示实付池进度条） */}
                   <section
                     className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
                     data-testid="detail-pricing-section"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('金额与实付进度', 'Pricing & Payment')}
+                        {isStandard
+                          ? t('金额与支付状态', 'Pricing & Payment Status')
+                          : t('金额与实付进度', 'Pricing & Payment')}
                       </h3>
                       <Button
                         type="button"
@@ -594,7 +613,7 @@ export function UnifiedOrderDetailSheet({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 dark:border-border dark:bg-muted/40">
                         <div className="text-[11px] text-muted-foreground">
-                          {t('产品总价', 'Product Total')}
+                          {isStandard ? t('产品金额', 'Product Amount') : t('产品总价', 'Product Total')}
                         </div>
                         <div className="mt-1 text-sm font-semibold text-foreground tabular-nums">
                           {formatBigIntUsd(detail.product_total_cents, {
@@ -638,7 +657,7 @@ export function UnifiedOrderDetailSheet({
                       </div>
                       <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 dark:border-border dark:bg-muted/40">
                         <div className="text-[11px] text-muted-foreground">
-                          {t('累计净实付', 'Net Paid')}
+                          {isStandard ? t('实付金额', 'Paid Amount') : t('累计净实付', 'Net Paid')}
                         </div>
                         <div className="mt-1 text-sm font-semibold text-foreground tabular-nums">
                           {formatBigIntUsd(detail.total_paid_cents, {
@@ -649,65 +668,85 @@ export function UnifiedOrderDetailSheet({
                       </div>
                     </div>
 
-                    {/* Payment Ratio Bar */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-foreground">
-                          {t('实付进度', 'Paid Ratio')}
-                        </span>
-                        <span
-                          className="font-semibold text-foreground tabular-nums"
-                          data-testid="detail-paid-percent"
-                        >
-                          {progress.paidPercentLabel}
-                        </span>
-                      </div>
-                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted">
-                        <div
-                          className={
-                            progress.isFullSettlementMet
-                              ? 'h-full rounded-full bg-emerald-700 transition-all'
-                              : 'h-full rounded-full bg-[#0B0B0B] transition-all dark:bg-primary'
-                          }
-                          style={{ width: `${progress.barWidthPercent}%` }}
-                        />
-                      </div>
-
-                      {progress.isProductPaidButShippingDue ? (
-                        <Alert variant="warning" data-testid="detail-shipping-shortfall-alert">
-                          <AlertTriangle className="h-4 w-4" />
-                          <AlertDescription className="text-xs font-medium tabular-nums">
-                            {t(
-                              `产品款已结清，待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}，发货需结清全款`,
-                              `Product total settled. Shipping balance due: ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}. Full payment is required before shipment.`
-                            )}
-                          </AlertDescription>
-                        </Alert>
-                      ) : progress.grandTotalCents === null ? (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
-                          {t(
-                            '当前尚未设置产品总价，需确认定价并结清全款后才可发货。',
-                            'Product total is unpriced. Set pricing and settle in full before shipment.'
-                          )}
-                        </div>
-                      ) : progress.isFullSettlementMet ? (
-                        <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {progress.isOverpaid
-                              ? t('已结清全款（含超付余额），满足发货条件。', 'Settled in full (overpaid). Cleared for shipment.')
-                              : t('产品款与运费均已全额结清，满足发货条件。', 'Product and shipping settled in full. Cleared for shipment.')}
+                    {showProgressBar ? (
+                      <div className="space-y-2" data-testid="detail-bespoke-progress-block">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-foreground">
+                            {t('实付进度', 'Paid Ratio')}
+                          </span>
+                          <span
+                            className="font-semibold text-foreground tabular-nums"
+                            data-testid="detail-paid-percent"
+                          >
+                            {progress.paidPercentLabel}
                           </span>
                         </div>
-                      ) : progress.remainingGrandCents !== null && progress.remainingGrandCents > 0n ? (
-                        <div className="text-xs text-muted-foreground tabular-nums">
-                          {t(
-                            `距结清全款尚差 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}（含运费），发货需结清全款。`,
-                            `Remaining to full settlement: ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })} (incl. shipping).`
-                          )}
+                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted">
+                          <div
+                            className={
+                              progress.isFullSettlementMet
+                                ? 'h-full rounded-full bg-emerald-700 transition-all'
+                                : 'h-full rounded-full bg-[#0B0B0B] transition-all dark:bg-primary'
+                            }
+                            style={{ width: `${progress.barWidthPercent}%` }}
+                          />
                         </div>
-                      ) : null}
-                    </div>
+
+                        {progress.isProductPaidButShippingDue ? (
+                          <Alert variant="warning" data-testid="detail-shipping-shortfall-alert">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription className="text-xs font-medium tabular-nums">
+                              {t(
+                                `产品款已结清，待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}，发货需结清全款`,
+                                `Product total settled. Shipping balance due: ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}. Full payment is required before shipment.`
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        ) : progress.grandTotalCents === null ? (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                            {t(
+                              '当前尚未设置产品总价，需确认定价并结清全款后才可发货。',
+                              'Product total is unpriced. Set pricing and settle in full before shipment.'
+                            )}
+                          </div>
+                        ) : progress.isFullSettlementMet ? (
+                          <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {progress.isOverpaid
+                                ? t('已结清全款（含超付余额），满足发货条件。', 'Settled in full (overpaid). Cleared for shipment.')
+                                : t('产品款与运费均已全额结清，满足发货条件。', 'Product and shipping settled in full. Cleared for shipment.')}
+                            </span>
+                          </div>
+                        ) : progress.remainingGrandCents !== null && progress.remainingGrandCents > 0n ? (
+                          <div className="text-xs text-muted-foreground tabular-nums">
+                            {t(
+                              `距结清全款尚差 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}（含运费），发货需结清全款。`,
+                              `Remaining to full settlement: ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })} (incl. shipping).`
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2.5 text-xs dark:border-border dark:bg-muted/40"
+                        data-testid="detail-standard-payment-status"
+                      >
+                        <span className="text-muted-foreground">{t('支付状态', 'Payment Status')}</span>
+                        {progress.grandTotalCents === null ? (
+                          <Badge variant="muted">{t('未定价', 'Unpriced')}</Badge>
+                        ) : progress.isFullSettlementMet ? (
+                          <Badge variant="success">{t('已结清', 'Paid in Full')}</Badge>
+                        ) : (
+                          <Badge variant="warning" className="tabular-nums">
+                            {t(
+                              `待支付 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}`,
+                              `Balance due ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: detail.currency_code, minorDigits: detail.minor_digits })}`
+                            )}
+                          </Badge>
+                        )}
+                      </div>
+                    )}
 
                     {/* Inline Pricing Form */}
                     {pricingOpen ? (
@@ -758,12 +797,14 @@ export function UnifiedOrderDetailSheet({
                           </div>
                         </div>
 
-                        <p className="text-[11px] text-muted-foreground">
-                          {t(
-                            '提示：调价将实时重算实付百分比；涨价不回锁已开工阶段，仅影响后续发货全款核验。',
-                            'Note: Updating pricing recalculates paid ratio immediately. Price increases never lock already-started stages.'
-                          )}
-                        </p>
+                        {!isStandard ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            {t(
+                              '涨价不回锁已开工阶段，仅影响后续发货全款核验。',
+                              'Price increases never lock already-started stages.'
+                            )}
+                          </p>
+                        ) : null}
 
                         {pricingError ? (
                           <Alert variant="destructive" data-testid="edit-pricing-error">
@@ -811,14 +852,16 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* 3. 6 步履约里程碑与物流卡片 */}
+                  {/* 3. 物流与签收（标品） / 6 步履约里程碑与物流（定制） */}
                   <section
                     className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
                     data-testid="detail-milestones-section"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('履约进度与物流', 'Milestones & Logistics')}
+                        {isStandard
+                          ? t('物流与签收', 'Shipping & Delivery')
+                          : t('履约进度与物流', 'Milestones & Logistics')}
                       </h3>
                       <Button
                         type="button"
@@ -836,13 +879,21 @@ export function UnifiedOrderDetailSheet({
                         <Truck className="h-3.5 w-3.5" />
                         {milestonesOpen
                           ? t('收起', 'Close')
-                          : t('更新进度', 'Update')}
+                          : isStandard
+                            ? t('更新物流', 'Update Shipping')
+                            : t('更新进度', 'Update')}
                       </Button>
                     </div>
 
-                    {/* 6-Step Progress Axis */}
-                    <ol className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                      {studioStages.map((stage, idx) => {
+                    {/* Progress Axis: 2 shipping steps for standard, 6 full milestones for bespoke */}
+                    <ol
+                      className={
+                        isStandard
+                          ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+                          : 'grid grid-cols-2 sm:grid-cols-3 gap-2.5'
+                      }
+                    >
+                      {visibleMilestones.map((stage, idx) => {
                         const tsKey = `${stage}_at` as const
                         const timestamp = detail[tsKey]
                         const isCurrent = detail.current_stage === stage
@@ -863,7 +914,9 @@ export function UnifiedOrderDetailSheet({
                           >
                             <div className="flex items-center justify-between gap-1">
                               <span className="text-[11px] font-semibold text-foreground">
-                                {idx + 1}. {translateStudioStage(stage, locale)}
+                                {isStandard
+                                  ? translateStudioStage(stage, locale)
+                                  : `${idx + 1}. ${translateStudioStage(stage, locale)}`}
                               </span>
                               {isCurrent ? (
                                 <Badge variant="default" className="px-1.5 py-0 text-[10px]">
@@ -922,7 +975,9 @@ export function UnifiedOrderDetailSheet({
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="space-y-1.5">
-                            <Label className="text-xs">{t('当前阶段', 'Current Stage')}</Label>
+                            <Label className="text-xs">
+                              {isStandard ? t('物流节点', 'Shipping Stage') : t('当前阶段', 'Current Stage')}
+                            </Label>
                             <Select
                               value={milestoneForm.current_stage || UNCHANGED_STAGE_VALUE}
                               onValueChange={val =>
@@ -943,7 +998,7 @@ export function UnifiedOrderDetailSheet({
                                 <SelectItem value={UNCHANGED_STAGE_VALUE}>
                                   {t('保持不变', 'Keep unchanged')}
                                 </SelectItem>
-                                {studioStages.map(stage => (
+                                {visibleMilestones.map(stage => (
                                   <SelectItem key={stage} value={stage}>
                                     {translateStudioStage(stage, locale)}
                                   </SelectItem>
@@ -976,7 +1031,7 @@ export function UnifiedOrderDetailSheet({
                                 <SelectItem value={UNCHANGED_STATUS_VALUE}>
                                   {t('保持当前状态', 'Keep current status')}
                                 </SelectItem>
-                                {unifiedOrderStatuses.map(st => (
+                                {editableStatuses.map(st => (
                                   <SelectItem key={st} value={st}>
                                     {translateUnifiedOrderStatus(st, locale)}
                                   </SelectItem>
@@ -988,10 +1043,12 @@ export function UnifiedOrderDetailSheet({
 
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium text-foreground">
-                            {t('各阶段完成时间（选填）', 'Milestone Timestamps (Optional)')}
+                            {isStandard
+                              ? t('发货与签收时间（选填）', 'Shipping & Delivery Times (Optional)')
+                              : t('各阶段完成时间（选填）', 'Milestone Timestamps (Optional)')}
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            {studioStages.map(stage => {
+                            {visibleMilestones.map(stage => {
                               const key = `${stage}_at` as const
                               return (
                                 <div key={key} className="space-y-1">
@@ -1140,18 +1197,21 @@ export function UnifiedOrderDetailSheet({
                             {savingMilestones ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : null}
-                            {t('保存阶段与物流', 'Save Milestones')}
+                            {isStandard
+                              ? t('保存物流信息', 'Save Shipping')
+                              : t('保存阶段与物流', 'Save Milestones')}
                           </Button>
                         </div>
                       </form>
                     ) : null}
                   </section>
 
-                  {/* 4. 阶段素材图库（stage_media 按 4 阶段分组） */}
-                  <section
-                    className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
-                    data-testid="detail-stage-media-section"
-                  >
+                  {/* 4. 阶段素材图库（仅定制订单展示，标品无条件不渲染） */}
+                  {showStageMedia ? (
+                    <section
+                      className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
+                      data-testid="detail-stage-media-section"
+                    >
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
                         {t('阶段素材', 'Stage Media')}
@@ -1221,7 +1281,8 @@ export function UnifiedOrderDetailSheet({
                           ))}
                       </div>
                     )}
-                  </section>
+                    </section>
+                  ) : null}
                 </>
               ) : null}
             </div>

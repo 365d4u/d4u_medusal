@@ -18,6 +18,7 @@ import {
   computeOrderPaymentProgress,
   formatBigIntUsd,
   formatUnifiedOrderError,
+  shouldShowPaymentProgressBar,
   translateFulfillmentMode,
   translateStudioStage,
   translateUnifiedOrderStatus,
@@ -474,21 +475,26 @@ function UnifiedOrdersPageContent() {
           <Table>
             <TableHeader>
               <TableRow className="bg-[#F7F6F3]/80 dark:bg-muted/30">
-                <TableHead>{t('订单号', 'Order No')}</TableHead>
+                <TableHead>{t('订单编号', 'Order No')}</TableHead>
                 <TableHead>{t('产品', 'Product')}</TableHead>
                 <TableHead>{t('客户编号', 'Customer')}</TableHead>
                 <TableHead>{t('类型', 'Type')}</TableHead>
-                <TableHead className="min-w-[210px]">{t('总价 / 实付', 'Pricing & Paid')}</TableHead>
-                <TableHead>{t('阶段 / 状态', 'Stage & Status')}</TableHead>
+                <TableHead className="min-w-[210px]">{t('金额 / 支付', 'Pricing & Payment')}</TableHead>
+                <TableHead>{t('状态', 'Status')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {orders.map(order => {
                 const progress = computeOrderPaymentProgress(order, locale)
+                const showProgressBar = shouldShowPaymentProgressBar(order.fulfillment_mode)
                 const showLegacyNo =
                   order.legacy_order_no &&
                   order.legacy_order_no.trim().toUpperCase() !== order.order_no.trim().toUpperCase()
+                const showStageSubLabel =
+                  order.fulfillment_mode === 'bespoke' ||
+                  order.current_stage === 'shipping' ||
+                  order.current_stage === 'delivered'
 
                 return (
                   <TableRow
@@ -501,9 +507,9 @@ function UnifiedOrdersPageContent() {
                     }}
                   >
                     <TableCell className="whitespace-nowrap">
-                      <div className="flex flex-col items-start gap-1">
+                      <div className="flex flex-col items-start gap-0.5">
                         <div className="flex items-center gap-1.5">
-                          <span className="inline-flex items-center rounded-md bg-[#0B0B0B] px-2 py-0.5 font-mono text-xs font-semibold text-white dark:bg-primary dark:text-primary-foreground">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
                             {order.order_no}
                           </span>
                           {order.is_test ? (
@@ -513,7 +519,7 @@ function UnifiedOrdersPageContent() {
                           ) : null}
                         </div>
                         {showLegacyNo ? (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                             {t('原号 ', 'Legacy ')}
                             {order.legacy_order_no}
                           </span>
@@ -549,19 +555,17 @@ function UnifiedOrdersPageContent() {
                             href={`/customer-profiles?cus=${encodeURIComponent(order.customer_no)}`}
                             onClick={e => e.stopPropagation()}
                             data-testid={`order-cus-jump-${order.customer_no}`}
-                            className="inline-flex items-center rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 font-mono text-xs font-medium text-foreground hover:bg-accent dark:border-border dark:bg-muted"
+                            className="font-mono text-xs font-medium tabular-nums text-foreground hover:underline underline-offset-2"
                           >
                             {order.customer_no}
                           </Link>
                         ) : (
-                          <span className="inline-flex items-center rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 font-mono text-xs font-medium text-foreground dark:border-border dark:bg-muted">
+                          <span className="font-mono text-xs font-medium tabular-nums text-foreground">
                             {order.customer_no}
                           </span>
                         )
                       ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {t('未归属', 'Unassigned')}
-                        </span>
+                        <span className="text-xs text-muted-foreground">—</span>
                       )}
                     </TableCell>
 
@@ -574,55 +578,90 @@ function UnifiedOrdersPageContent() {
                     </TableCell>
 
                     <TableCell>
-                      <div className="space-y-1.5 min-w-[190px]">
-                        <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
-                          <span className="font-semibold text-foreground">
+                      {showProgressBar ? (
+                        <div className="space-y-1.5 min-w-[190px]" data-testid={`order-bespoke-progress-${order.order_no}`}>
+                          <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                            <span className="font-semibold text-foreground">
+                              {formatBigIntUsd(order.total_paid_cents, {
+                                currencyCode: order.currency_code,
+                                minorDigits: order.minor_digits,
+                              })}
+                              <span className="mx-1 font-normal text-muted-foreground">/</span>
+                              <span className="font-normal text-muted-foreground">
+                                {formatBigIntUsd(order.product_total_cents, {
+                                  currencyCode: order.currency_code,
+                                  minorDigits: order.minor_digits,
+                                  unpricedLabel: t('未定价', 'Unpriced'),
+                                })}
+                              </span>
+                            </span>
+                            <span className="font-semibold text-foreground">
+                              {progress.paidPercentLabel}
+                            </span>
+                          </div>
+
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted">
+                            <div
+                              className={
+                                progress.isFullSettlementMet
+                                  ? 'h-full rounded-full bg-emerald-700'
+                                  : 'h-full rounded-full bg-[#0B0B0B] dark:bg-primary'
+                              }
+                              style={{ width: `${progress.barWidthPercent}%` }}
+                            />
+                          </div>
+
+                          {progress.isProductPaidButShippingDue ? (
+                            <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300 tabular-nums">
+                              {t(
+                                `待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`,
+                                `Shipping due ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`
+                              )}
+                            </div>
+                          ) : progress.shippingFeeCents > 0n ? (
+                            <div className="text-[11px] text-muted-foreground tabular-nums">
+                              {t('另含运费 ', '+ Shipping ')}
+                              {formatBigIntUsd(progress.shippingFeeCents, {
+                                currencyCode: order.currency_code,
+                                minorDigits: order.minor_digits,
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5 text-xs tabular-nums" data-testid={`order-standard-payment-${order.order_no}`}>
+                          <div className="font-semibold text-foreground">
                             {formatBigIntUsd(order.total_paid_cents, {
                               currencyCode: order.currency_code,
                               minorDigits: order.minor_digits,
                             })}
                             <span className="mx-1 font-normal text-muted-foreground">/</span>
                             <span className="font-normal text-muted-foreground">
-                              {formatBigIntUsd(order.product_total_cents, {
+                              {formatBigIntUsd(order.grand_total_cents ?? order.product_total_cents, {
                                 currencyCode: order.currency_code,
                                 minorDigits: order.minor_digits,
                                 unpricedLabel: t('未定价', 'Unpriced'),
                               })}
                             </span>
-                          </span>
-                          <span className="font-semibold text-foreground">
-                            {progress.paidPercentLabel}
-                          </span>
-                        </div>
-
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E2DC] dark:bg-muted">
-                          <div
-                            className={
-                              progress.isFullSettlementMet
-                                ? 'h-full rounded-full bg-emerald-700'
-                                : 'h-full rounded-full bg-[#0B0B0B] dark:bg-primary'
-                            }
-                            style={{ width: `${progress.barWidthPercent}%` }}
-                          />
-                        </div>
-
-                        {progress.isProductPaidButShippingDue ? (
-                          <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300 tabular-nums">
-                            {t(
-                              `待补运费 ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`,
-                              `Shipping due ${formatBigIntUsd(progress.shippingShortfallCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`
-                            )}
                           </div>
-                        ) : progress.shippingFeeCents > 0n ? (
-                          <div className="text-[11px] text-muted-foreground tabular-nums">
-                            {t('另含运费 ', '+ Shipping ')}
-                            {formatBigIntUsd(progress.shippingFeeCents, {
-                              currencyCode: order.currency_code,
-                              minorDigits: order.minor_digits,
-                            })}
-                          </div>
-                        ) : null}
-                      </div>
+                          {progress.grandTotalCents === null ? (
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('未定价', 'Unpriced')}
+                            </div>
+                          ) : progress.isFullSettlementMet ? (
+                            <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                              {t('已结清', 'Paid')}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                              {t(
+                                `待支付 ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`,
+                                `Due ${formatBigIntUsd(progress.remainingGrandCents, { currencyCode: order.currency_code, minorDigits: order.minor_digits })}`
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </TableCell>
 
                     <TableCell className="whitespace-nowrap">
@@ -630,9 +669,11 @@ function UnifiedOrdersPageContent() {
                         <Badge variant={statusBadgeVariant(order.status)}>
                           {translateUnifiedOrderStatus(order.status, locale)}
                         </Badge>
-                        <span className="text-[11px] text-muted-foreground">
-                          {translateStudioStage(order.current_stage, locale)}
-                        </span>
+                        {showStageSubLabel ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            {translateStudioStage(order.current_stage, locale)}
+                          </span>
+                        ) : null}
                       </div>
                     </TableCell>
 

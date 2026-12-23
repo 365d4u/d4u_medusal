@@ -409,7 +409,7 @@ function CustomerProfilesPageContent() {
                   onClick={() => openProfile(p.customer_no)}
                 >
                   <TableCell className="whitespace-nowrap">
-                    <span className="inline-flex items-center rounded-md bg-[#0B0B0B] px-2 py-0.5 font-mono text-xs font-semibold text-white dark:bg-primary dark:text-primary-foreground">
+                    <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
                       {p.customer_no}
                     </span>
                   </TableCell>

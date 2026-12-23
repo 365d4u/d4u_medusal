@@ -46,6 +46,51 @@ export type {
 
 export type UnifiedOrderStatus = (typeof unifiedOrderStatuses)[number]
 
+export const standardShippingStages = ['shipping', 'delivered'] as const
+export type StandardShippingStage = (typeof standardShippingStages)[number]
+
+export const standardOrderStatuses = [
+  'draft',
+  'active',
+  'shipping',
+  'shipped',
+  'delivered',
+  'completed',
+  'cancelled',
+] as const satisfies readonly UnifiedOrderStatus[]
+
+export function isStandardOrder(
+  order: Pick<UnifiedOrderSummary, 'fulfillment_mode'> | null | undefined
+): boolean {
+  return order?.fulfillment_mode === 'standard'
+}
+
+export function isBespokeOrder(
+  order: Pick<UnifiedOrderSummary, 'fulfillment_mode'> | null | undefined
+): boolean {
+  return order?.fulfillment_mode === 'bespoke'
+}
+
+export function shouldShowPaymentProgressBar(mode: UnifiedFulfillmentMode): boolean {
+  return mode === 'bespoke'
+}
+
+export function shouldShowStageMediaSection(mode: UnifiedFulfillmentMode): boolean {
+  return mode === 'bespoke'
+}
+
+export function getVisibleMilestonesForOrder(
+  mode: UnifiedFulfillmentMode
+): readonly StudioStage[] {
+  return mode === 'standard' ? standardShippingStages : studioStages
+}
+
+export function getEditableStatusesForOrder(
+  mode: UnifiedFulfillmentMode
+): readonly UnifiedOrderStatus[] {
+  return mode === 'standard' ? standardOrderStatuses : unifiedOrderStatuses
+}
+
 export interface LocalizedErrorMessage {
   zh: string
   en: string
@@ -803,7 +848,13 @@ export function buildUpdateMilestonesPayload(
   }
   let changed = false
 
-  if (form.current_stage && form.current_stage !== (order.current_stage ?? '')) {
+  const allowedStages = getVisibleMilestonesForOrder(order.fulfillment_mode)
+
+  if (
+    form.current_stage &&
+    form.current_stage !== (order.current_stage ?? '') &&
+    allowedStages.includes(form.current_stage)
+  ) {
     payload.current_stage = form.current_stage
     changed = true
   }
@@ -813,14 +864,7 @@ export function buildUpdateMilestonesPayload(
     changed = true
   }
 
-  const stageKeys = [
-    'sketch_at',
-    'cad_at',
-    'production_at',
-    'ready_at',
-    'shipping_at',
-    'delivered_at',
-  ] as const
+  const stageKeys = allowedStages.map(stage => `${stage}_at` as const)
 
   for (const key of stageKeys) {
     const nextRaw = form[key].trim()

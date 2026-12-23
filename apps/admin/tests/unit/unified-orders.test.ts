@@ -21,11 +21,17 @@ import {
   computeOrderPaymentProgress,
   formatBigIntUsd,
   formatUnifiedOrderError,
+  getEditableStatusesForOrder,
   getUnifiedOrderErrorMessage,
+  getVisibleMilestonesForOrder,
   groupStageMediaByFourStages,
+  isBespokeOrder,
   isFullPaymentRequiredError,
+  isStandardOrder,
   isUnifiedOrderVersionConflict,
   parseUsdInputToCentsString,
+  shouldShowPaymentProgressBar,
+  shouldShowStageMediaSection,
   translateFulfillmentMode,
   translateStudioStage,
   translateUnifiedOrderOrigin,
@@ -546,4 +552,114 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
   assert.equal(shellSrc.includes("navigate('/customers')"), true)
   assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)
   assert.equal(shellSrc.includes("navigate('/unified-orders')"), true)
+})
+
+test('standard orders suppress progress bar, bespoke 4 stages, and stage media while bespoke retains full studio workflow', () => {
+  const standardOrder = makeUnifiedOrder({
+    order_no: '#4',
+    fulfillment_mode: 'standard',
+    current_stage: null,
+    sketch_at: null,
+    cad_at: null,
+    production_at: null,
+    ready_at: null,
+  })
+  const bespokeOrder = makeUnifiedOrder({ fulfillment_mode: 'bespoke' })
+
+  assert.equal(isStandardOrder(standardOrder), true)
+  assert.equal(isBespokeOrder(standardOrder), false)
+  assert.equal(isStandardOrder(bespokeOrder), false)
+  assert.equal(isBespokeOrder(bespokeOrder), true)
+
+  assert.equal(shouldShowPaymentProgressBar('standard'), false)
+  assert.equal(shouldShowPaymentProgressBar('bespoke'), true)
+
+  // Supplemental feedback 4: standard unconditionally hides stage media section
+  assert.equal(shouldShowStageMediaSection('standard'), false)
+  assert.equal(shouldShowStageMediaSection('bespoke'), true)
+
+  assert.deepEqual(getVisibleMilestonesForOrder('standard'), ['shipping', 'delivered'])
+  assert.deepEqual(getVisibleMilestonesForOrder('bespoke'), [
+    'sketch',
+    'cad',
+    'production',
+    'ready',
+    'shipping',
+    'delivered',
+  ])
+
+  const stdStatuses = getEditableStatusesForOrder('standard')
+  assert.equal(stdStatuses.includes('ready'), false)
+  assert.equal(stdStatuses.includes('shipped'), true)
+  assert.equal(stdStatuses.includes('delivered'), true)
+
+  const bespokeStatuses = getEditableStatusesForOrder('bespoke')
+  assert.equal(bespokeStatuses.includes('ready'), true)
+
+  // Standard order milestone payload strictly excludes bespoke stage fields even if populated in form state
+  const stdPayload = buildUpdateMilestonesPayload(standardOrder, {
+    current_stage: 'sketch',
+    status: 'shipped',
+    sketch_at: '2026-12-20T10:00',
+    cad_at: '2026-12-21T10:00',
+    production_at: '2026-12-22T10:00',
+    ready_at: '2026-12-23T10:00',
+    shipping_at: '2026-12-23T14:00',
+    delivered_at: '',
+    shipping_carrier: 'DHL',
+    tracking_number: 'DHL-100',
+    tracking_url: 'https://www.dhl.com/track?id=DHL-100',
+  })
+  assert.equal(stdPayload.current_stage, undefined)
+  assert.equal(stdPayload.sketch_at, undefined)
+  assert.equal(stdPayload.cad_at, undefined)
+  assert.equal(stdPayload.production_at, undefined)
+  assert.equal(stdPayload.ready_at, undefined)
+  assert.equal(stdPayload.status, 'shipped')
+  assert.equal(stdPayload.shipping_carrier, 'DHL')
+  assert.equal(stdPayload.tracking_number, 'DHL-100')
+  assert.ok(typeof stdPayload.shipping_at === 'string' && stdPayload.shipping_at.endsWith('Z'))
+
+  // Static verification of UI gating in list page and detail sheet
+  const listSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/unified-orders/page.tsx'),
+    'utf8'
+  )
+  const detailSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.equal(listSrc.includes('shouldShowPaymentProgressBar(order.fulfillment_mode)'), true)
+  assert.equal(listSrc.includes('order-standard-payment-'), true)
+  assert.equal(detailSrc.includes('shouldShowPaymentProgressBar(detail.fulfillment_mode)'), true)
+  assert.equal(detailSrc.includes('shouldShowStageMediaSection(detail.fulfillment_mode)'), true)
+  assert.equal(detailSrc.includes('getVisibleMilestonesForOrder(detail.fulfillment_mode)'), true)
+  assert.equal(detailSrc.includes('detail-standard-payment-status'), true)
+  assert.equal(detailSrc.includes('{showStageMedia ? ('), true)
+})
+
+test('table primitive and order/customer list first columns keep consistent px-4 text-left alignment', () => {
+  const tableSrc = readFileSync(path.join(ADMIN_SRC, 'components/ui/table.tsx'), 'utf8')
+  assert.match(tableSrc, /TableHead[\s\S]*px-4 text-left align-middle/)
+  assert.match(tableSrc, /TableCell[\s\S]*px-4 py-3\.5 text-left align-middle/)
+
+  // First column in /unified-orders and /customer-profiles must render flush-left monospace text without px-2 pill indent
+  const ordersPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/unified-orders/page.tsx'),
+    'utf8'
+  )
+  const cusPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/customer-profiles/page.tsx'),
+    'utf8'
+  )
+  assert.equal(ordersPageSrc.includes('bg-[#0B0B0B] px-2 py-0.5 font-mono'), false)
+  assert.equal(cusPageSrc.includes('bg-[#0B0B0B] px-2 py-0.5 font-mono'), false)
+  assert.equal(
+    ordersPageSrc.includes('font-mono text-xs font-semibold tabular-nums text-foreground'),
+    true
+  )
+  assert.equal(
+    cusPageSrc.includes('font-mono text-xs font-semibold tabular-nums text-foreground'),
+    true
+  )
 })
