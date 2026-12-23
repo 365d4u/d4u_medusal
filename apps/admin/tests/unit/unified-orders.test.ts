@@ -489,14 +489,24 @@ test('payload builders and 4-stage media grouping validate inputs safely', () =>
   const groups = groupStageMediaByFourStages(media)
   assert.equal(groups.length, 4)
   assert.deepEqual(
-    groups.map(g => g.items.length),
-    [1, 1, 1, 2]
+    groups.map(g => [g.labelZh, g.items.length]),
+    [
+      ['平面设计', 1],
+      ['3D 设计', 1],
+      ['生产制作', 2],
+      ['成品实拍 / 补充素材', 1],
+    ]
   )
 
   assert.equal(translateFulfillmentMode('bespoke', 'zh-CN'), '定制')
   assert.equal(translateFulfillmentMode('standard', 'zh-CN'), '标品')
   assert.equal(translateUnifiedOrderOrigin('legacy_flow', 'zh-CN'), '历史 Flow')
   assert.equal(translateUnifiedOrderStatus('completed', 'zh-CN'), '已完成')
+  assert.equal(translateStudioStage('sketch', 'zh-CN'), '平面设计')
+  assert.equal(translateStudioStage('cad', 'zh-CN'), '3D 设计')
+  assert.equal(translateStudioStage('production', 'zh-CN'), '生产制作')
+  assert.equal(translateStudioStage('ready', 'zh-CN'), '成品待发')
+  assert.equal(translateStudioStage('shipping', 'zh-CN'), '产品交付')
   assert.equal(translateStudioStage('delivered', 'zh-CN'), '已签收')
 })
 
@@ -530,11 +540,19 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
       `${rel} must not expose low-level technical jargon in UI`
     )
     assert.equal(
-      /统一订单|统一产品订单|\(CD\)|CD 订单|现货/.test(src),
+      /统一订单|统一产品订单|\(CD\)|CD 订单|现货|平面草图|3D 建模|正式发货|物流发货/.test(src),
       false,
-      `${rel} must not contain internal engineering copy or 现货`
+      `${rel} must not contain internal engineering copy, 现货, or retired stage labels`
     )
   }
+
+  // Ensure unified-orders-api.ts itself never regresses to retired stage copy
+  const apiSrc = readFileSync(path.join(ADMIN_SRC, 'lib/unified-orders-api.ts'), 'utf8')
+  assert.equal(
+    /平面草图|3D 建模|正式发货|物流发货/.test(apiSrc),
+    false,
+    'lib/unified-orders-api.ts must not contain retired stage labels'
+  )
 
   // Ensure sidebar and command search do not expose 统一订单 / (CD) / (CUS)
   const shellSrc = readFileSync(path.join(ADMIN_SRC, 'components/layout/admin-shell.tsx'), 'utf8')
@@ -659,10 +677,10 @@ test('bespoke Policy B reference thresholds compute exact BigInt stage targets, 
   assert.deepEqual(
     r1200.stages.map(s => [s.labelZh, s.thresholdCents, s.isMet, s.shortfallCents]),
     [
-      ['平面草图', 10000n, true, 0n],
-      ['3D 建模', 34000n, true, 0n],
+      ['平面设计', 10000n, true, 0n],
+      ['3D 设计', 34000n, true, 0n],
       ['生产制作', 70000n, false, 28000n],
-      ['正式发货', 120000n, false, 78000n],
+      ['产品交付', 120000n, false, 78000n],
     ]
   )
   assert.equal(r1200.ticks.length, 3)

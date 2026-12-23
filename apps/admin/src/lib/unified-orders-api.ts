@@ -545,10 +545,10 @@ export function formatBespokeProgressHeadline(
 /**
  * Computes the 4 bespoke stage release reference thresholds matching `packages/customization-core`
  * Policy B (`deposit_plus_ratio`, default) using pure BigInt integer-cent arithmetic:
- * - Stage 1 (平面草图): min(product_total, $100)
- * - Stage 2 (3D 建模): min(product_total, $100 + round(product_total * 20%))
+ * - Stage 1 (平面设计): min(product_total, $100)
+ * - Stage 2 (3D 设计): min(product_total, $100 + round(product_total * 20%))
  * - Stage 3 (生产制作): min(product_total, $100 + round(product_total * 50%))
- * - Stage 4 (正式发货): grand_total = product_total + shipping_fee (+ adjustment) (100% incl. shipping)
+ * - Stage 4 (产品交付): grand_total = product_total + shipping_fee (+ adjustment) (100% incl. shipping)
  *
  * Returns null when product_total_cents is null or <= 0 so callers can degrade cleanly.
  */
@@ -661,10 +661,10 @@ export function computeBespokeStageReferences(
     BespokeStageReferenceItem,
     BespokeStageReferenceItem,
   ] = [
-    makeStage(1, 'sketch', '平面草图', 'Sketch', s1, false),
-    makeStage(2, 'cad', '3D 建模', '3D CAD', s2, false),
+    makeStage(1, 'sketch', '平面设计', '2D Design', s1, false),
+    makeStage(2, 'cad', '3D 设计', '3D Design', s2, false),
     makeStage(3, 'production', '生产制作', 'Production', s3, false),
-    makeStage(4, 'shipping', '正式发货', 'Shipment', s4, true),
+    makeStage(4, 'shipping', '产品交付', 'Delivery', s4, true),
   ]
 
   // Deduplicate overlapping tick marks (e.g., when product_total <= $100 caps stages 1..3 identically)
@@ -861,15 +861,15 @@ export function translateStudioStage(
 ): string {
   switch (stage) {
     case 'sketch':
-      return locale === 'en' ? 'Sketch' : '平面草图'
+      return locale === 'en' ? '2D Design' : '平面设计'
     case 'cad':
-      return locale === 'en' ? '3D CAD' : '3D 建模'
+      return locale === 'en' ? '3D Design' : '3D 设计'
     case 'production':
       return locale === 'en' ? 'Production' : '生产制作'
     case 'ready':
       return locale === 'en' ? 'Ready' : '成品待发'
     case 'shipping':
-      return locale === 'en' ? 'Shipping' : '物流发货'
+      return locale === 'en' ? 'Delivery' : '产品交付'
     case 'delivered':
       return locale === 'en' ? 'Delivered' : '已签收'
     default:
@@ -877,7 +877,7 @@ export function translateStudioStage(
   }
 }
 
-export type StageMediaGroupKey = 'sketch' | 'cad' | 'wax' | 'production'
+export type StageMediaGroupKey = 'sketch' | 'cad' | 'production' | 'finished'
 
 export interface StageMediaGroup {
   key: StageMediaGroupKey
@@ -892,8 +892,8 @@ export function groupStageMediaByFourStages(
   const buckets: Record<StageMediaGroupKey, UnifiedOrderStageMedia[]> = {
     sketch: [],
     cad: [],
-    wax: [],
     production: [],
+    finished: [],
   }
 
   for (const item of media) {
@@ -901,22 +901,26 @@ export function groupStageMediaByFourStages(
       buckets.sketch.push(item)
     } else if (item.gallery_kind === 'cad') {
       buckets.cad.push(item)
-    } else if (item.gallery_kind === 'wax') {
-      buckets.wax.push(item)
-    } else {
+    } else if (
+      item.gallery_kind === 'wax' ||
+      item.gallery_kind === 'casting' ||
+      item.gallery_kind === 'polish'
+    ) {
       buckets.production.push(item)
+    } else {
+      buckets.finished.push(item)
     }
   }
 
   return [
-    { key: 'sketch', labelZh: '阶段 1 · 平面草图', labelEn: 'Stage 1 · Sketch', items: buckets.sketch },
-    { key: 'cad', labelZh: '阶段 2 · 3D 建模', labelEn: 'Stage 2 · 3D CAD', items: buckets.cad },
-    { key: 'wax', labelZh: '阶段 3 · 蜡模确认', labelEn: 'Stage 3 · Wax Model', items: buckets.wax },
+    { key: 'sketch', labelZh: '平面设计', labelEn: '2D Design', items: buckets.sketch },
+    { key: 'cad', labelZh: '3D 设计', labelEn: '3D Design', items: buckets.cad },
+    { key: 'production', labelZh: '生产制作', labelEn: 'Production', items: buckets.production },
     {
-      key: 'production',
-      labelZh: '阶段 4 · 铸造与成品',
-      labelEn: 'Stage 4 · Casting & Finished',
-      items: buckets.production,
+      key: 'finished',
+      labelZh: '成品实拍 / 补充素材',
+      labelEn: 'Finished & Additional',
+      items: buckets.finished,
     },
   ]
 }
@@ -924,9 +928,9 @@ export function groupStageMediaByFourStages(
 export function translateGalleryKind(kind: string, locale: AdminLocale = 'zh-CN'): string {
   switch (kind) {
     case 'sketch':
-      return locale === 'en' ? 'Sketch' : '平面图'
+      return locale === 'en' ? '2D Design' : '平面设计'
     case 'cad':
-      return locale === 'en' ? '3D CAD' : '3D 模型'
+      return locale === 'en' ? '3D Design' : '3D 设计'
     case 'wax':
       return locale === 'en' ? 'Wax' : '蜡模'
     case 'casting':
