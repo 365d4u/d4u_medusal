@@ -7,6 +7,8 @@ import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Mail,
   MessageSquare,
@@ -47,6 +49,40 @@ type BannerState =
   | { kind: 'payment_pending'; message: string }
   | { kind: 'error'; message: string }
 
+function formatCompactTabUsd(cents: number): string {
+  const safe = Number.isSafeInteger(cents) && cents >= 0 ? cents : 0
+  if (safe === 0) return '$0'
+  if (safe % 100 === 0) {
+    const whole = Math.floor(safe / 100)
+      .toString()
+      .replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return `$${whole}`
+  }
+  return formatTrackUsd(safe)
+}
+
+function getTabStatusMeta(item: OrderProgressTrackItem): {
+  label: string
+  tone: 'done' | 'unpaid' | 'pending'
+} {
+  if (item.status === 'paid') {
+    return { label: 'Paid ✓', tone: 'done' }
+  }
+  if (item.status === 'confirmed_no_payment') {
+    return { label: 'Approved ✓', tone: 'done' }
+  }
+  if (item.status === 'confirmed_unpaid') {
+    return {
+      label: `${formatCompactTabUsd(item.next_amount_cents)} due`,
+      tone: 'unpaid',
+    }
+  }
+  return {
+    label: formatCompactTabUsd(item.next_amount_cents),
+    tone: 'pending',
+  }
+}
+
 function getItemContinueTotal(
   item: OrderProgressTrackItem,
   allItems: readonly OrderProgressTrackItem[]
@@ -72,6 +108,9 @@ function getItemContinueTotal(
 export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   const router = useRouter()
   const [trackData, setTrackData] = useState<ActiveOrderProgressTrackData>(data)
+  const [selectedItemId, setSelectedItemId] = useState<string>(
+    () => data.items[0]?.item_id ?? ''
+  )
   const [busyScope, setBusyScope] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [banner, setBanner] = useState<BannerState>(null)
@@ -79,9 +118,15 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   const [copiedOrderNo, setCopiedOrderNo] = useState(false)
   const navigatedToPayRef = useRef(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tablistRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setTrackData(data)
+    setSelectedItemId((prev) =>
+      data.items.some((entry) => entry.item_id === prev)
+        ? prev
+        : (data.items[0]?.item_id ?? '')
+    )
     setRefreshing(false)
   }, [data])
 
@@ -128,7 +173,27 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
       ),
     [trackData.items]
   )
-  const remainingUnpaidCount = summary.pending_count + summary.confirmed_unpaid_count
+  const remainingActionCount = summary.pending_count + summary.confirmed_unpaid_count
+  const showMobileStickyBar = isMulti && remainingActionCount > 1
+
+  const activeIndex = useMemo(() => {
+    const idx = trackData.items.findIndex((entry) => entry.item_id === selectedItemId)
+    return idx >= 0 ? idx : 0
+  }, [trackData.items, selectedItemId])
+
+  const activeItem = trackData.items[activeIndex] ?? trackData.items[0]
+
+  const selectPieceByIndex = useCallback(
+    (nextIndex: number, scrollToTop = false) => {
+      const target = trackData.items[nextIndex]
+      if (!target) return
+      setSelectedItemId(target.item_id)
+      if (scrollToTop && tablistRef.current) {
+        tablistRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    },
+    [trackData.items]
+  )
 
   const handleRefreshStatus = useCallback(() => {
     setBanner(null)
@@ -150,10 +215,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   }, [])
 
   const submitConfirmation = useCallback(
-    async (
-      mode: 'single' | 'all',
-      itemId?: string
-    ) => {
+    async (mode: 'single' | 'all', itemId?: string) => {
       const scope = mode === 'all' ? 'all' : (itemId ?? 'single')
       if (busyScope !== null) return
       setBusyScope(scope)
@@ -354,106 +416,215 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     return 'Approve All Designs'
   }, [summary])
 
+  if (!activeItem) return null
+
+  const currentIndex = activeItem.current_stage
+    ? studioStages.indexOf(activeItem.current_stage)
+    : -1
+  const orderedGalleries = orderGalleriesWithFocus(
+    activeItem.media_groups,
+    activeItem.focus_stage
+  )
+  const stageBadgeLabel = activeItem.current_stage
+    ? ORDER_TRACK_STAGE_LABELS[activeItem.current_stage]
+    : 'In Progress'
+  const timelineMap = new Map(
+    activeItem.timeline.map((step) => [step.stage, step.updated_at])
+  )
+  const milestoneText =
+    activeItem.milestone_label ??
+    (activeItem.next_amount_cents > 0 ? 'Milestone Payment' : 'Design Confirmation')
+  const amountText = formatTrackUsd(activeItem.next_amount_cents, {
+    compactZero: true,
+  })
+  const continueInfo = getItemContinueTotal(activeItem, trackData.items)
+  const isItemBusy = busyScope === activeItem.item_id
+  const anyBusy = busyScope !== null
+  const HeadingTag = isMulti ? 'h2' : 'h1'
+
+  const summaryLine = allCompleted
+    ? `${summary.total_items} pieces · ${
+        summary.paid_count > 0 ? 'All approved & paid' : 'All designs approved'
+      }`
+    : [
+        `${summary.total_items} pieces`,
+        `${remainingActionCount} awaiting action`,
+        summary.remaining_amount_cents > 0
+          ? `${formatTrackUsd(summary.remaining_amount_cents)} due`
+          : '$0 due',
+        summary.paid_count > 0 ? `${summary.paid_count} paid` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+
   return (
     <main
       data-testid="track-order-view"
       className={`mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-10 ${
-        isMulti && !allCompleted ? 'pb-28 sm:pb-10' : ''
+        showMobileStickyBar ? 'pb-24 sm:pb-10' : ''
       }`}
     >
-      <div className="space-y-5 sm:space-y-6">
-        {/* Multi-piece summary bar (shown when 2+ pieces are in this update) */}
+      <div className="space-y-4 sm:space-y-5">
+        {/* Compact multi-piece overview card + tab bar (shown only when 2+ pieces) */}
         {isMulti ? (
-          <section
-            data-testid="track-multi-summary"
-            className="rounded-xl border border-[#E5E2DC] bg-white p-5 sm:p-6"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#826434]">
-                CUSTOM ORDER PROGRESS
-              </p>
-              <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-1 text-xs font-medium text-[#0B0B0B] tabular-nums">
-                {summary.total_items} Pieces
-              </span>
-            </div>
-
-            <h1 className="mt-2.5 text-2xl font-semibold leading-tight tracking-[-0.02em] text-[#0B0B0B] sm:text-3xl">
-              Your Custom Jewelry Updates
-            </h1>
-
-            <div className="mt-4 grid grid-cols-3 gap-2.5 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 sm:p-4">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#696969]">
-                  Pieces
-                </p>
-                <p
-                  data-testid="track-summary-total-items"
-                  className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums sm:text-lg"
-                >
-                  {summary.total_items}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#696969]">
-                  Awaiting Action
-                </p>
-                <p
-                  data-testid="track-summary-remaining-count"
-                  className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums sm:text-lg"
-                >
-                  {remainingUnpaidCount}
-                </p>
-              </div>
-              <div className="min-w-0 text-right">
-                <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#696969]">
-                  Remaining Due
-                </p>
-                <p
-                  data-testid="track-summary-remaining-amount"
-                  className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums sm:text-lg"
-                >
-                  {formatTrackUsd(summary.remaining_amount_cents, {
-                    compactZero: true,
-                  })}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              {allCompleted ? (
-                <div
-                  data-testid="track-all-complete-badge"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2 text-sm font-semibold text-[#15803D]"
-                >
-                  <Check size={16} strokeWidth={2.5} aria-hidden />
-                  <span>
-                    {summary.paid_count > 0
-                      ? 'All Pieces Approved & Paid'
-                      : 'All Designs Approved'}
-                  </span>
+          <>
+            <section
+              data-testid="track-multi-summary"
+              className="rounded-xl border border-[#E5E2DC] bg-white px-4 py-4 sm:px-5 sm:py-4"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#826434]">
+                    CUSTOM ORDER PROGRESS
+                  </p>
+                  <h1 className="mt-1 text-xl font-semibold leading-snug tracking-[-0.02em] text-[#0B0B0B] sm:text-2xl">
+                    Your Custom Jewelry Updates
+                  </h1>
+                  <p
+                    data-testid="track-summary-meta"
+                    className="mt-1 text-sm text-[#595959] tabular-nums"
+                  >
+                    {summaryLine}
+                  </p>
                 </div>
-              ) : (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  disabled={busyScope !== null}
-                  onClick={() => void submitConfirmation('all')}
-                  data-testid="track-approve-all-btn"
-                  className="w-full sm:w-auto tabular-nums"
-                >
-                  {busyScope === 'all' ? 'Preparing...' : approveAllLabel}
-                </Button>
-              )}
 
-              {summary.paid_count > 0 && !allCompleted ? (
-                <p className="text-xs text-[#595959] tabular-nums">
-                  {summary.paid_count} of {summary.total_items} already paid · only remaining
-                  unpaid pieces are included
-                </p>
-              ) : null}
+                <div className="shrink-0">
+                  {allCompleted ? (
+                    <span
+                      data-testid="track-all-complete-badge"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3.5 py-2 text-xs font-semibold text-[#15803D]"
+                    >
+                      <Check size={14} strokeWidth={2.5} aria-hidden />
+                      <span>
+                        {summary.paid_count > 0
+                          ? 'All Approved & Paid'
+                          : 'All Designs Approved'}
+                      </span>
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="md"
+                      disabled={anyBusy}
+                      onClick={() => void submitConfirmation('all')}
+                      data-testid="track-approve-all-btn"
+                      className="w-full sm:w-auto tabular-nums"
+                    >
+                      {busyScope === 'all' ? 'Preparing...' : approveAllLabel}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* Horizontal piece switcher tablist */}
+            <div ref={tablistRef} className="min-w-0">
+              <div
+                role="tablist"
+                aria-label="Custom jewelry pieces"
+                data-testid="track-piece-tablist"
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowRight') {
+                    event.preventDefault()
+                    selectPieceByIndex((activeIndex + 1) % trackData.items.length)
+                  } else if (event.key === 'ArrowLeft') {
+                    event.preventDefault()
+                    selectPieceByIndex(
+                      (activeIndex - 1 + trackData.items.length) %
+                        trackData.items.length
+                    )
+                  }
+                }}
+                className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible"
+              >
+                {trackData.items.map((item, idx) => {
+                  const isSelected = item.item_id === activeItem.item_id
+                  const statusMeta = getTabStatusMeta(item)
+                  const primaryLabel =
+                    item.order_no || item.product_title || `Piece ${idx + 1}`
+
+                  return (
+                    <button
+                      key={item.item_id}
+                      id={`track-tab-${item.item_id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls={`track-tabpanel-${item.item_id}`}
+                      tabIndex={isSelected ? 0 : -1}
+                      data-testid={`track-piece-tab-${item.item_id}`}
+                      onClick={() => setSelectedItemId(item.item_id)}
+                      className={`group flex shrink-0 items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] cursor-pointer ${
+                        isSelected
+                          ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                          : 'border-[#E5E2DC] bg-white text-[#111111] hover:border-[#0B0B0B]/40 hover:bg-[#F7F6F3]'
+                      }`}
+                    >
+                      {item.thumbnail_url ? (
+                        <img
+                          src={item.thumbnail_url}
+                          alt=""
+                          width={36}
+                          height={36}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className={`h-9 w-9 shrink-0 rounded-lg border object-cover ${
+                            isSelected ? 'border-white/20' : 'border-[#E5E2DC]'
+                          }`}
+                        />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold tabular-nums ${
+                            isSelected
+                              ? 'bg-white/15 text-white'
+                              : 'bg-[#F7F6F3] text-[#0B0B0B]'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                      )}
+
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5">
+                          <span className="max-w-[132px] truncate text-xs font-semibold leading-tight tracking-[0.01em] tabular-nums">
+                            {primaryLabel}
+                          </span>
+                        </span>
+                        <span className="mt-1 flex items-center gap-1.5">
+                          <span
+                            className={`max-w-[100px] truncate text-[11px] leading-none ${
+                              isSelected ? 'text-white/75' : 'text-[#595959]'
+                            }`}
+                          >
+                            {item.product_title || `Piece ${idx + 1}`}
+                          </span>
+                          <span
+                            data-testid={`track-tab-badge-${item.item_id}`}
+                            className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums ${
+                              isSelected
+                                ? statusMeta.tone === 'done'
+                                  ? 'bg-[#15803D] text-white'
+                                  : 'bg-white/15 text-white'
+                                : statusMeta.tone === 'done'
+                                  ? 'bg-[#F0FDF4] text-[#15803D]'
+                                  : statusMeta.tone === 'unpaid'
+                                    ? 'bg-[#FFFBEB] text-[#B45309]'
+                                    : 'bg-[#F7F6F3] text-[#111111]'
+                            }`}
+                          >
+                            {statusMeta.label}
+                          </span>
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-          </section>
+          </>
         ) : null}
 
         {/* 409 PAYMENT_PENDING or transient error alert */}
@@ -504,368 +675,381 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
           </div>
         ) : null}
 
-        {/* Product cards */}
-        {trackData.items.map((item, itemIndex) => {
-          const currentIndex = item.current_stage
-            ? studioStages.indexOf(item.current_stage)
-            : -1
-          const orderedGalleries = orderGalleriesWithFocus(
-            item.media_groups,
-            item.focus_stage
-          )
-          const stageBadgeLabel = item.current_stage
-            ? ORDER_TRACK_STAGE_LABELS[item.current_stage]
-            : 'In Progress'
-          const timelineMap = new Map(
-            item.timeline.map((step) => [step.stage, step.updated_at])
-          )
-          const milestoneText =
-            item.milestone_label ??
-            (item.next_amount_cents > 0 ? 'Milestone Payment' : 'Design Confirmation')
-          const amountText = formatTrackUsd(item.next_amount_cents, {
-            compactZero: true,
-          })
-          const continueInfo = getItemContinueTotal(item, trackData.items)
-          const isItemBusy = busyScope === item.item_id
-          const anyBusy = busyScope !== null
-          const HeadingTag = isMulti ? 'h2' : 'h1'
+        {/* Active single product detail card */}
+        <article
+          key={activeItem.item_id}
+          role={isMulti ? 'tabpanel' : undefined}
+          id={isMulti ? `track-tabpanel-${activeItem.item_id}` : undefined}
+          aria-labelledby={isMulti ? `track-tab-${activeItem.item_id}` : undefined}
+          data-testid={`track-item-card-${activeItem.item_id}`}
+          className="space-y-4 rounded-xl border border-[#E5E2DC] bg-white p-5 sm:space-y-5 sm:p-6"
+        >
+          {/* 1. Product header */}
+          <div data-testid="track-order-header">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#826434]">
+                {isMulti
+                  ? `PIECE ${activeIndex + 1} OF ${trackData.items.length}`
+                  : 'CUSTOM ORDER PROGRESS'}
+              </p>
+              <span
+                data-testid="track-status-badge"
+                className="inline-flex items-center rounded-full bg-[#0B0B0B] px-3 py-1 text-xs font-medium text-white"
+              >
+                {stageBadgeLabel}
+              </span>
+            </div>
 
-          return (
-            <article
-              key={item.item_id}
-              data-testid={`track-item-card-${item.item_id}`}
-              className="space-y-4 rounded-xl border border-[#E5E2DC] bg-white p-5 sm:space-y-5 sm:p-6"
-            >
-              {/* 1. Product header */}
-              <div data-testid="track-order-header">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#826434]">
-                    {isMulti
-                      ? `PIECE ${itemIndex + 1} OF ${trackData.items.length}`
-                      : 'CUSTOM ORDER PROGRESS'}
+            <div className="mt-4 flex items-center gap-4">
+              {activeItem.thumbnail_url ? (
+                <StudioMediaPreview
+                  item={{ type: 'image', url: activeItem.thumbnail_url }}
+                  label={`${activeItem.product_title} preview`}
+                  triggerClassName="relative h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] sm:h-20 sm:w-20"
+                />
+              ) : null}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <HeadingTag className="break-words text-xl font-semibold leading-tight tracking-[-0.02em] text-[#0B0B0B] sm:text-2xl">
+                  {activeItem.product_title || 'Custom jewelry'}
+                </HeadingTag>
+                {activeItem.order_no ? (
+                  <p className="text-sm text-[#595959]">
+                    Order No.{' '}
+                    <span
+                      data-testid="track-order-number"
+                      className="font-mono font-medium tracking-[0.02em] text-[#111111] tabular-nums"
+                    >
+                      {activeItem.order_no}
+                    </span>
                   </p>
-                  <span
-                    data-testid="track-status-badge"
-                    className="inline-flex items-center rounded-full bg-[#0B0B0B] px-3 py-1 text-xs font-medium text-white"
-                  >
-                    {stageBadgeLabel}
-                  </span>
-                </div>
-
-                <div className="mt-4 flex items-center gap-4">
-                  {item.thumbnail_url ? (
-                    <StudioMediaPreview
-                      item={{ type: 'image', url: item.thumbnail_url }}
-                      label={`${item.product_title} preview`}
-                      triggerClassName="relative h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] sm:h-20 sm:w-20"
-                    />
-                  ) : null}
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <HeadingTag className="break-words text-xl font-semibold leading-tight tracking-[-0.02em] text-[#0B0B0B] sm:text-2xl">
-                      {item.product_title || 'Custom jewelry'}
-                    </HeadingTag>
-                    {item.order_no ? (
-                      <p className="text-sm text-[#595959]">
-                        Order No.{' '}
-                        <span
-                          data-testid="track-order-number"
-                          className="font-mono font-medium tracking-[0.02em] text-[#111111] tabular-nums"
-                        >
-                          {item.order_no}
-                        </span>
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Milestone fee & confirmation summary pill */}
-                <div
-                  data-testid={`track-item-milestone-${item.item_id}`}
-                  className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#696969]">
-                      Current Step
-                    </p>
-                    <p className="mt-0.5 text-sm font-semibold text-[#0B0B0B] tabular-nums">
-                      {milestoneText} · {amountText}
-                    </p>
-                  </div>
-                  {item.status === 'paid' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3 py-1 text-xs font-semibold text-[#15803D]">
-                      <Check size={13} strokeWidth={2.5} aria-hidden />
-                      Paid
-                    </span>
-                  ) : item.status === 'confirmed_no_payment' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3 py-1 text-xs font-semibold text-[#15803D]">
-                      <Check size={13} strokeWidth={2.5} aria-hidden />
-                      Approved
-                    </span>
-                  ) : item.status === 'confirmed_unpaid' ? (
-                    <span className="inline-flex items-center rounded-full border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1 text-xs font-semibold text-[#B45309]">
-                      Awaiting Payment
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-xs font-medium text-[#111111]">
-                      Awaiting Your Review
-                    </span>
-                  )}
-                </div>
+                ) : null}
               </div>
+            </div>
 
-              {/* 2. 6-step crafting progress stepper */}
-              <section
-                data-testid="track-progress-stepper"
-                aria-label={`Crafting Milestones for ${item.order_no || item.product_title}`}
-                className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
-              >
-                <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
-                  Crafting Milestones
-                </h3>
+            {/* Milestone fee & confirmation summary pill */}
+            <div
+              data-testid={`track-item-milestone-${activeItem.item_id}`}
+              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3"
+            >
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#696969]">
+                  Current Step
+                </p>
+                <p className="mt-0.5 text-sm font-semibold text-[#0B0B0B] tabular-nums">
+                  {milestoneText} · {amountText}
+                </p>
+              </div>
+              {activeItem.status === 'paid' ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3 py-1 text-xs font-semibold text-[#15803D]">
+                  <Check size={13} strokeWidth={2.5} aria-hidden />
+                  Paid
+                </span>
+              ) : activeItem.status === 'confirmed_no_payment' ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3 py-1 text-xs font-semibold text-[#15803D]">
+                  <Check size={13} strokeWidth={2.5} aria-hidden />
+                  Approved
+                </span>
+              ) : activeItem.status === 'confirmed_unpaid' ? (
+                <span className="inline-flex items-center rounded-full border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1 text-xs font-semibold text-[#B45309]">
+                  Awaiting Payment
+                </span>
+              ) : (
+                <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-xs font-medium text-[#111111]">
+                  Awaiting Your Review
+                </span>
+              )}
+            </div>
+          </div>
 
-                <ol className="mt-4 sm:grid sm:grid-cols-6 sm:gap-2">
-                  {studioStages.map((stage, index) => {
-                    const isActive = currentIndex === index
-                    const isCompleted = currentIndex > index
-                    const updatedRaw = timelineMap.get(stage) ?? null
-                    const formattedDate = updatedRaw
-                      ? formatTrackMilestoneDate(updatedRaw)
-                      : ''
-                    const stepState = isActive
-                      ? 'active'
-                      : isCompleted
-                        ? 'completed'
-                        : 'upcoming'
+          {/* 2. 6-step crafting progress stepper */}
+          <section
+            data-testid="track-progress-stepper"
+            aria-label={`Crafting Milestones for ${activeItem.order_no || activeItem.product_title}`}
+            className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
+          >
+            <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+              Crafting Milestones
+            </h3>
 
-                    return (
-                      <li
-                        key={stage}
-                        data-stage={stage}
-                        data-state={stepState}
-                        aria-current={isActive ? 'step' : undefined}
-                        className="relative flex items-start gap-3.5 pb-5 last:pb-0 sm:flex-col sm:items-center sm:gap-2.5 sm:pb-0 sm:text-center"
-                      >
-                        {index < studioStages.length - 1 ? (
-                          <span
-                            aria-hidden="true"
-                            className={
-                              'absolute left-[11px] top-[24px] h-[calc(100%-12px)] w-0.5 sm:left-[calc(50%+12px)] sm:top-[11px] sm:h-0.5 sm:w-[calc(100%-16px)] ' +
-                              (isCompleted ? 'bg-[#B79759]' : 'bg-[#E5E2DC]')
-                            }
-                          />
-                        ) : null}
+            <ol className="mt-4 sm:grid sm:grid-cols-6 sm:gap-2">
+              {studioStages.map((stage, index) => {
+                const isActive = currentIndex === index
+                const isCompleted = currentIndex > index
+                const updatedRaw = timelineMap.get(stage) ?? null
+                const formattedDate = updatedRaw
+                  ? formatTrackMilestoneDate(updatedRaw)
+                  : ''
+                const stepState = isActive
+                  ? 'active'
+                  : isCompleted
+                    ? 'completed'
+                    : 'upcoming'
 
-                        <span
-                          aria-hidden="true"
-                          className={
-                            'relative z-[1] flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ' +
-                            (isActive
-                              ? 'border-[#0B0B0B] bg-[#0B0B0B] ring-4 ring-[#F1E9DA]'
-                              : isCompleted
-                                ? 'border-[#B79759] bg-[#B79759] text-white'
-                                : 'border-[#D8D3CA] bg-white')
-                          }
-                        >
-                          {isActive ? (
-                            <span className="h-2 w-2 rounded-full bg-[#E5C485]" />
-                          ) : isCompleted ? (
-                            <Check size={12} strokeWidth={2.75} />
-                          ) : null}
-                        </span>
-
-                        <div className="flex min-w-0 flex-1 items-baseline justify-between gap-2 pt-0.5 sm:block sm:w-full sm:pt-0">
-                          <p
-                            className={
-                              isActive
-                                ? 'text-sm font-semibold text-[#0B0B0B]'
-                                : isCompleted
-                                  ? 'text-sm font-medium text-[#111111]'
-                                  : 'text-sm text-[#737373]'
-                            }
-                          >
-                            {ORDER_TRACK_STAGE_LABELS[stage]}
-                          </p>
-                          {formattedDate ? (
-                            <p className="shrink-0 text-xs text-[#696969] tabular-nums sm:mt-1">
-                              <span className="sr-only">Updated </span>
-                              <time dateTime={updatedRaw ?? undefined}>
-                                {formattedDate}
-                              </time>
-                            </p>
-                          ) : null}
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ol>
-              </section>
-
-              {/* 3. Studio stage media galleries */}
-              <section
-                data-testid="track-studio-galleries"
-                aria-label={`Studio Previews for ${item.order_no || item.product_title}`}
-                className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
-                    Studio Previews
-                  </h3>
-                  {orderedGalleries.length > 0 ? (
-                    <p className="text-xs text-[#696969]">
-                      Tap any photo or video to view full screen
-                    </p>
-                  ) : null}
-                </div>
-
-                {orderedGalleries.length === 0 ? (
-                  <div
-                    data-testid="track-galleries-empty"
-                    className="mt-4 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-7 text-center"
+                return (
+                  <li
+                    key={stage}
+                    data-stage={stage}
+                    data-state={stepState}
+                    aria-current={isActive ? 'step' : undefined}
+                    className="relative flex items-start gap-3.5 pb-5 last:pb-0 sm:flex-col sm:items-center sm:gap-2.5 sm:pb-0 sm:text-center"
                   >
-                    <p className="text-sm text-[#595959]">
-                      Studio previews will appear here as each crafting stage completes.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="mt-4 space-y-4">
-                    {orderedGalleries.map((group) => (
-                      <div
-                        key={group.kind}
-                        data-testid={
-                          group.isLatestUpdate
-                            ? 'track-gallery-focus'
-                            : `track-gallery-${group.kind}`
-                        }
-                        data-gallery-kind={group.kind}
+                    {index < studioStages.length - 1 ? (
+                      <span
+                        aria-hidden="true"
                         className={
-                          group.isLatestUpdate
-                            ? 'rounded-xl border border-[#D8C7A6] bg-[#FAF7F0] p-4'
-                            : 'rounded-xl border border-[#E5E2DC] bg-white p-4'
+                          'absolute left-[11px] top-[24px] h-[calc(100%-12px)] w-0.5 sm:left-[calc(50%+12px)] sm:top-[11px] sm:h-0.5 sm:w-[calc(100%-16px)] ' +
+                          (isCompleted ? 'bg-[#B79759]' : 'bg-[#E5E2DC]')
+                        }
+                      />
+                    ) : null}
+
+                    <span
+                      aria-hidden="true"
+                      className={
+                        'relative z-[1] flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ' +
+                        (isActive
+                          ? 'border-[#0B0B0B] bg-[#0B0B0B] ring-4 ring-[#F1E9DA]'
+                          : isCompleted
+                            ? 'border-[#B79759] bg-[#B79759] text-white'
+                            : 'border-[#D8D3CA] bg-white')
+                      }
+                    >
+                      {isActive ? (
+                        <span className="h-2 w-2 rounded-full bg-[#E5C485]" />
+                      ) : isCompleted ? (
+                        <Check size={12} strokeWidth={2.75} />
+                      ) : null}
+                    </span>
+
+                    <div className="flex min-w-0 flex-1 items-baseline justify-between gap-2 pt-0.5 sm:block sm:w-full sm:pt-0">
+                      <p
+                        className={
+                          isActive
+                            ? 'text-sm font-semibold text-[#0B0B0B]'
+                            : isCompleted
+                              ? 'text-sm font-medium text-[#111111]'
+                              : 'text-sm text-[#737373]'
                         }
                       >
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h4 className="text-sm font-semibold text-[#0B0B0B]">
-                              {group.label}
-                            </h4>
-                            {group.isLatestUpdate ? (
-                              <span
-                                data-testid="track-latest-update-badge"
-                                className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
-                              >
-                                <Sparkles size={11} aria-hidden />
-                                Latest Update
-                              </span>
-                            ) : null}
-                          </div>
-                          <span className="text-xs text-[#696969] tabular-nums">
-                            {group.media.length === 1
-                              ? '1 item'
-                              : `${group.media.length} items`}
-                          </span>
-                        </div>
+                        {ORDER_TRACK_STAGE_LABELS[stage]}
+                      </p>
+                      {formattedDate ? (
+                        <p className="shrink-0 text-xs text-[#696969] tabular-nums sm:mt-1">
+                          <span className="sr-only">Updated </span>
+                          <time dateTime={updatedRaw ?? undefined}>
+                            {formattedDate}
+                          </time>
+                        </p>
+                      ) : null}
+                    </div>
+                  </li>
+                )
+              })}
+            </ol>
+          </section>
 
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                          {group.media.map((mediaItem, index) => (
-                            <StudioMediaPreview
-                              key={mediaItem.url}
-                              item={mediaItem}
-                              label={`${group.label} · ${index + 1}`}
-                              videoLabel="Play video"
-                              triggerClassName="relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#111111] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+          {/* 3. Studio stage media galleries */}
+          <section
+            data-testid="track-studio-galleries"
+            aria-label={`Studio Previews for ${activeItem.order_no || activeItem.product_title}`}
+            className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+                Studio Previews
+              </h3>
+              {orderedGalleries.length > 0 ? (
+                <p className="text-xs text-[#696969]">
+                  Tap any photo or video to view full screen
+                </p>
+              ) : null}
+            </div>
 
-              {/* 4. Per-piece confirmation / payment + revision contact actions */}
-              <div className="border-t border-[#E5E2DC] pt-4 sm:pt-5">
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-                    {item.status === 'pending' ? (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="lg"
-                        disabled={anyBusy}
-                        onClick={() =>
-                          void submitConfirmation('single', item.item_id)
-                        }
-                        data-testid={`track-item-action-${item.item_id}`}
-                        className="w-full sm:w-auto tabular-nums"
-                      >
-                        {isItemBusy
-                          ? 'Confirming...'
-                          : item.next_amount_cents > 0
-                            ? `Approve & Pay ${formatTrackUsd(item.next_amount_cents)}`
-                            : 'Approve Design'}
-                      </Button>
-                    ) : item.status === 'confirmed_unpaid' ? (
-                      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5">
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="lg"
-                          disabled={anyBusy}
-                          onClick={() => {
-                            if (item.payment_url) {
-                              navigateToPayment(item.payment_url)
-                            } else {
-                              void submitConfirmation('single', item.item_id)
-                            }
-                          }}
-                          data-testid={`track-item-action-${item.item_id}`}
-                          className="w-full sm:w-auto tabular-nums"
-                        >
-                          {isItemBusy
-                            ? 'Opening Payment...'
-                            : `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`}
-                        </Button>
-                        {continueInfo.combinedCount > 1 ? (
-                          <span className="text-xs text-[#595959] tabular-nums">
-                            Combined checkout ({continueInfo.combinedCount} pieces)
+            {orderedGalleries.length === 0 ? (
+              <div
+                data-testid="track-galleries-empty"
+                className="mt-4 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-7 text-center"
+              >
+                <p className="text-sm text-[#595959]">
+                  Studio previews will appear here as each crafting stage completes.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                {orderedGalleries.map((group) => (
+                  <div
+                    key={group.kind}
+                    data-testid={
+                      group.isLatestUpdate
+                        ? 'track-gallery-focus'
+                        : `track-gallery-${group.kind}`
+                    }
+                    data-gallery-kind={group.kind}
+                    className={
+                      group.isLatestUpdate
+                        ? 'rounded-xl border border-[#D8C7A6] bg-[#FAF7F0] p-4'
+                        : 'rounded-xl border border-[#E5E2DC] bg-white p-4'
+                    }
+                  >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-semibold text-[#0B0B0B]">
+                          {group.label}
+                        </h4>
+                        {group.isLatestUpdate ? (
+                          <span
+                            data-testid="track-latest-update-badge"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
+                          >
+                            <Sparkles size={11} aria-hidden />
+                            Latest Update
                           </span>
                         ) : null}
                       </div>
-                    ) : item.status === 'confirmed_no_payment' ? (
-                      <span
-                        data-testid={`track-item-status-${item.item_id}`}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
-                      >
-                        <Check size={16} strokeWidth={2.5} aria-hidden />
-                        Approved ✓
+                      <span className="text-xs text-[#696969] tabular-nums">
+                        {group.media.length === 1
+                          ? '1 item'
+                          : `${group.media.length} items`}
                       </span>
-                    ) : (
-                      <span
-                        data-testid={`track-item-status-${item.item_id}`}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
-                      >
-                        <Check size={16} strokeWidth={2.5} aria-hidden />
-                        Approved &amp; Paid ✓
-                      </span>
-                    )}
-                  </div>
+                    </div>
 
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                      {group.media.map((mediaItem, index) => (
+                        <StudioMediaPreview
+                          key={mediaItem.url}
+                          item={mediaItem}
+                          label={`${group.label} · ${index + 1}`}
+                          videoLabel="Play video"
+                          triggerClassName="relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#111111] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 4. Per-piece confirmation / payment + revision contact actions */}
+          <div className="border-t border-[#E5E2DC] pt-4 sm:pt-5">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+                {activeItem.status === 'pending' ? (
                   <Button
                     type="button"
-                    variant="secondary"
-                    size="md"
-                    onClick={() => openContactDialog(item)}
-                    data-testid={`track-item-contact-${item.item_id}`}
-                    className="w-full sm:w-auto"
+                    variant="primary"
+                    size="lg"
+                    disabled={anyBusy}
+                    onClick={() =>
+                      void submitConfirmation('single', activeItem.item_id)
+                    }
+                    data-testid={`track-item-action-${activeItem.item_id}`}
+                    className="w-full sm:w-auto tabular-nums"
                   >
-                    <MessageSquare size={15} aria-hidden />
-                    Request Revisions / Contact Us
+                    {isItemBusy
+                      ? 'Confirming...'
+                      : activeItem.next_amount_cents > 0
+                        ? `Approve & Pay ${formatTrackUsd(activeItem.next_amount_cents)}`
+                        : 'Approve Design'}
                   </Button>
-                </div>
+                ) : activeItem.status === 'confirmed_unpaid' ? (
+                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      disabled={anyBusy}
+                      onClick={() => {
+                        if (activeItem.payment_url) {
+                          navigateToPayment(activeItem.payment_url)
+                        } else {
+                          void submitConfirmation('single', activeItem.item_id)
+                        }
+                      }}
+                      data-testid={`track-item-action-${activeItem.item_id}`}
+                      className="w-full sm:w-auto tabular-nums"
+                    >
+                      {isItemBusy
+                        ? 'Opening Payment...'
+                        : `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`}
+                    </Button>
+                    {continueInfo.combinedCount > 1 ? (
+                      <span className="text-xs text-[#595959] tabular-nums">
+                        Combined checkout ({continueInfo.combinedCount} pieces)
+                      </span>
+                    ) : null}
+                  </div>
+                ) : activeItem.status === 'confirmed_no_payment' ? (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved ✓
+                  </span>
+                ) : (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved &amp; Paid ✓
+                  </span>
+                )}
               </div>
-            </article>
-          )
-        })}
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={() => openContactDialog(activeItem)}
+                data-testid={`track-item-contact-${activeItem.item_id}`}
+                className="w-full sm:w-auto"
+              >
+                <MessageSquare size={15} aria-hidden />
+                Request Revisions / Contact Us
+              </Button>
+            </div>
+          </div>
+
+          {/* 5. Lightweight Previous / Next Piece pagination footer (multi-piece only) */}
+          {isMulti ? (
+            <nav
+              aria-label="Piece pagination"
+              data-testid="track-piece-pager"
+              className="flex items-center justify-between gap-2 border-t border-[#E5E2DC] pt-4"
+            >
+              <button
+                type="button"
+                disabled={activeIndex <= 0}
+                onClick={() => selectPieceByIndex(activeIndex - 1, true)}
+                data-testid="track-prev-piece-btn"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-3.5 py-2 text-xs font-medium text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#F7F6F3] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft size={14} aria-hidden />
+                <span>Previous Piece</span>
+              </button>
+
+              <span
+                data-testid="track-piece-counter"
+                className="text-xs font-medium text-[#595959] tabular-nums"
+              >
+                {activeIndex + 1} / {trackData.items.length}
+              </span>
+
+              <button
+                type="button"
+                disabled={activeIndex >= trackData.items.length - 1}
+                onClick={() => selectPieceByIndex(activeIndex + 1, true)}
+                data-testid="track-next-piece-btn"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-white px-3.5 py-2 text-xs font-medium text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#F7F6F3] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                <span>Next Piece</span>
+                <ChevronRight size={14} aria-hidden />
+              </button>
+            </nav>
+          ) : null}
+        </article>
 
         {/* Warm-stone sign-in & concierge guidance card */}
         <section
@@ -920,28 +1104,26 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
         </section>
       </div>
 
-      {/* Mobile sticky bottom summary bar for multi-piece links */}
-      {isMulti && !allCompleted ? (
+      {/* Compact mobile sticky bar (shown only when 2+ pieces still need action) */}
+      {showMobileStickyBar ? (
         <div
           data-testid="track-mobile-summary-bar"
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E5E2DC] bg-white px-4 py-3 sm:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E5E2DC] bg-white px-4 py-2.5 sm:hidden"
         >
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#696969] tabular-nums">
-                {remainingUnpaidCount} of {summary.total_items} left
-              </p>
-              <p className="text-base font-semibold text-[#0B0B0B] tabular-nums">
+            <p className="min-w-0 truncate text-xs font-medium text-[#595959] tabular-nums">
+              {remainingActionCount} left ·{' '}
+              <span className="font-semibold text-[#0B0B0B]">
                 {formatTrackUsd(summary.remaining_amount_cents, {
                   compactZero: true,
                 })}
-              </p>
-            </div>
+              </span>
+            </p>
             <Button
               type="button"
               variant="primary"
-              size="md"
-              disabled={busyScope !== null}
+              size="sm"
+              disabled={anyBusy}
               onClick={() => void submitConfirmation('all')}
               data-testid="track-mobile-approve-all-btn"
               className="shrink-0 tabular-nums"

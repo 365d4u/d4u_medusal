@@ -847,7 +847,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     page = null
   })
 
-  it('renders multi-order track page with summary bar, media zoom/video, Contact Us sheet (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {
+  it('renders multi-order tab-paginated track page (1 active piece at a time), tab & pager switching, media zoom/video, Contact Us sheet (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {
     const response = await page!.goto(`/track/${MULTI_TOKEN}`, { waitUntil: 'networkidle' })
     assert.ok(response)
     assert.equal(response.status(), 200)
@@ -859,30 +859,58 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(headers['set-cookie'], undefined)
     assert.deepEqual(await context!.cookies(), [])
 
-    // Multi-piece summary bar & mobile sticky bottom bar
+    // Compact multi-piece summary bar & mobile sticky bottom bar
     const summaryText = await page!.getByTestId('track-multi-summary').innerText()
-    assert.ok(summaryText.includes('3 Pieces'))
-    assert.ok(summaryText.includes('$600.00'))
+    assert.ok(summaryText.includes('3 pieces'))
+    assert.ok(summaryText.includes('$600.00 due'))
     assert.equal(
       await page!.getByTestId('track-approve-all-btn').innerText(),
       'Approve All & Pay $600.00'
     )
     await page!.getByTestId('track-mobile-summary-bar').waitFor({ state: 'visible' })
 
-    // Milestone badges
+    // Tablist renders all 3 tabs; default renders ONLY piece 1 (never stacks piece 2/3)
+    const tablist = page!.getByTestId('track-piece-tablist')
+    await tablist.waitFor({ state: 'visible' })
+    assert.equal(await tablist.getAttribute('role'), 'tablist')
+    assert.equal(
+      await page!.getByTestId('track-piece-tab-opi_sketch_free').getAttribute('aria-selected'),
+      'true'
+    )
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_sketch_free').innerText(), '$0')
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_cad_300').innerText(), '$300')
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_cast_300').innerText(), '$300')
+
+    await page!.getByTestId('track-item-card-opi_sketch_free').waitFor({ state: 'visible' })
+    assert.equal(await page!.getByTestId('track-item-card-opi_cad_300').count(), 0)
+    assert.equal(await page!.getByTestId('track-item-card-opi_cast_300').count(), 0)
+    assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '1 / 3')
+    assert.equal(await page!.getByTestId('track-prev-piece-btn').isDisabled(), true)
+    assert.equal(await page!.getByTestId('track-next-piece-btn').isDisabled(), false)
     assert.ok(
       (await page!.getByTestId('track-item-milestone-opi_sketch_free').innerText()).includes(
         'Design Confirmation · $0'
       )
     )
+
+    // Switch to Tab 2 -> renders ONLY piece 2
+    await page!.getByTestId('track-piece-tab-opi_cad_300').click()
+    const cadCard = page!.getByTestId('track-item-card-opi_cad_300')
+    await cadCard.waitFor({ state: 'visible' })
+    assert.equal(await page!.getByTestId('track-item-card-opi_sketch_free').count(), 0)
+    assert.equal(await page!.getByTestId('track-item-card-opi_cast_300').count(), 0)
+    assert.equal(
+      await page!.getByTestId('track-piece-tab-opi_cad_300').getAttribute('aria-selected'),
+      'true'
+    )
+    assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '2 / 3')
     assert.ok(
       (await page!.getByTestId('track-item-milestone-opi_cad_300').innerText()).includes(
         '3D Design Fee · $300.00'
       )
     )
 
-    // Image zoom dialog & video modal
-    const cadCard = page!.getByTestId('track-item-card-opi_cad_300')
+    // Image zoom dialog on piece 2
     await cadCard.getByRole('button', { name: 'Open 3D Design · 1' }).click()
     const imgDialog = page!.getByRole('dialog')
     await imgDialog.waitFor({ state: 'visible' })
@@ -893,25 +921,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await imgDialog.getByRole('button', { name: 'Close preview' }).click()
     await imgDialog.waitFor({ state: 'hidden' })
 
-    const castCard = page!.getByTestId('track-item-card-opi_cast_300')
-    await castCard.getByRole('button', { name: 'Open Silver Mold & Casting · 1' }).click()
-    await imgDialog.waitFor({ state: 'visible' })
-    const videoProps = await imgDialog.locator('video').evaluate((el) => ({
-      src: el.getAttribute('src'),
-      controls: el.hasAttribute('controls'),
-      playsInline: el.hasAttribute('playsinline'),
-      preload: el.getAttribute('preload'),
-    }))
-    assert.deepEqual(videoProps, {
-      src: 'https://img.3654u.top/track/casting-1.mp4',
-      controls: true,
-      playsInline: true,
-      preload: 'none',
-    })
-    await imgDialog.getByRole('button', { name: 'Close preview' }).click()
-    await imgDialog.waitFor({ state: 'hidden' })
-
-    // Contact Us dialog: smooth in-page sheet reusing ContactChannelMenuPanel, zero token leak, zero Crisp
+    // Contact Us dialog on active piece 2: smooth in-page sheet, order_no prefilled, zero token leak, zero Crisp
     await page!.getByTestId('track-item-contact-opi_cad_300').click()
     const contactDialog = page!.getByTestId('track-contact-dialog')
     await contactDialog.waitFor({ state: 'visible' })
@@ -933,6 +943,36 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(contactAudit.hasContactFallback, true)
     await contactDialog.getByRole('button', { name: 'Close contact options' }).click()
     await contactDialog.waitFor({ state: 'hidden' })
+
+    // Next Piece button -> switches cleanly to piece 3 & opens Casting video modal
+    await page!.getByTestId('track-next-piece-btn').click()
+    const castCard = page!.getByTestId('track-item-card-opi_cast_300')
+    await castCard.waitFor({ state: 'visible' })
+    assert.equal(await page!.getByTestId('track-item-card-opi_cad_300').count(), 0)
+    assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '3 / 3')
+    assert.equal(await page!.getByTestId('track-next-piece-btn').isDisabled(), true)
+
+    await castCard.getByRole('button', { name: 'Open Silver Mold & Casting · 1' }).click()
+    await imgDialog.waitFor({ state: 'visible' })
+    const videoProps = await imgDialog.locator('video').evaluate((el) => ({
+      src: el.getAttribute('src'),
+      controls: el.hasAttribute('controls'),
+      playsInline: el.hasAttribute('playsinline'),
+      preload: el.getAttribute('preload'),
+    }))
+    assert.deepEqual(videoProps, {
+      src: 'https://img.3654u.top/track/casting-1.mp4',
+      controls: true,
+      playsInline: true,
+      preload: 'none',
+    })
+    await imgDialog.getByRole('button', { name: 'Close preview' }).click()
+    await imgDialog.waitFor({ state: 'hidden' })
+
+    // Previous Piece button returns to piece 2
+    await page!.getByTestId('track-prev-piece-btn').click()
+    await page!.getByTestId('track-item-card-opi_cad_300').waitFor({ state: 'visible' })
+    assert.equal(await page!.getByTestId('track-piece-counter').innerText(), '2 / 3')
 
     // Zero backdrop-filter & zero overflow on 390x844 and 1280x800
     const mobileAudit = await page!.evaluate(() => {
@@ -961,11 +1001,11 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.deepEqual(await context!.cookies(), [])
   })
 
-  it('approves $0 item in-place without navigation, redirects positive single item to /pay, and approves all to combined /pay with flow_order_milestone rendering', async () => {
+  it('approves $0 item in-place with live Tab badge & summary sync, redirects positive single item to /pay, and approves all to combined /pay with flow_order_milestone rendering', async () => {
     await page!.setViewportSize({ width: 1280, height: 800 })
     await page!.goto(`/track/${MULTI_TOKEN}`, { waitUntil: 'networkidle' })
 
-    // 1. $0 single-item approval in place
+    // 1. $0 single-item approval in place (on default Tab 1)
     const confirmResponsePromise = page!.waitForResponse(
       (res) => res.url().endsWith('/api/track/confirm') && res.request().method() === 'POST'
     )
@@ -984,10 +1024,18 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       )
     )
     assert.equal(new URL(page!.url()).pathname, `/track/${MULTI_TOKEN}`)
-    assert.equal(await page!.getByTestId('track-summary-remaining-count').innerText(), '2')
+    assert.equal(
+      await page!.getByTestId('track-tab-badge-opi_sketch_free').innerText(),
+      'Approved ✓'
+    )
+    assert.ok(
+      (await page!.getByTestId('track-summary-meta').innerText()).includes('2 awaiting action')
+    )
     assert.deepEqual(await context!.cookies(), [])
 
-    // 2. Positive single-item approval -> redirects to /pay/[card_token] rendering flow_order_milestone
+    // 2. Switch to Tab 2 -> positive single-item approval -> redirects to /pay/[card_token] rendering flow_order_milestone
+    await page!.getByTestId('track-piece-tab-opi_cad_300').click()
+    await page!.getByTestId('track-item-card-opi_cad_300').waitFor({ state: 'visible' })
     await Promise.all([
       page!.waitForURL(`**/pay/${FLOW_SINGLE_CARD_TOKEN}`),
       page!.getByTestId('track-item-action-opi_cad_300').click(),
@@ -1029,6 +1077,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
 
   it('shows 409 PAYMENT_PENDING alert with Refresh button and redirects to /track/expired on 410', async () => {
     await page!.goto(`/track/${CONFLICT_TOKEN}`, { waitUntil: 'networkidle' })
+    await page!.getByTestId('track-piece-tab-opi_cad_300').click()
     await page!.getByTestId('track-item-action-opi_cad_300').click()
     const pendingBanner = page!.getByTestId('track-payment-pending-banner')
     await pendingBanner.waitFor({ state: 'visible' })
@@ -1043,11 +1092,15 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await page!.getByTestId('track-expired-view').waitFor({ state: 'visible' })
   })
 
-  it('shows gentle empty gallery copy and friendly expired views for expired/not_found/invalid tokens', async () => {
+  it('omits multi-piece tabs on single-piece links, shows gentle empty gallery copy, and renders friendly expired views', async () => {
     const emptyRes = await page!.goto(`/track/${EMPTY_GALLERIES_TOKEN}`, {
       waitUntil: 'networkidle',
     })
     assert.equal(emptyRes?.status(), 200)
+    assert.equal(await page!.getByTestId('track-multi-summary').count(), 0)
+    assert.equal(await page!.getByTestId('track-piece-tablist').count(), 0)
+    assert.equal(await page!.getByTestId('track-piece-pager').count(), 0)
+    assert.equal(await page!.getByTestId('track-mobile-summary-bar').count(), 0)
     assert.equal(
       (await page!.getByTestId('track-galleries-empty').innerText()).trim(),
       'Studio previews will appear here as each crafting stage completes.'
