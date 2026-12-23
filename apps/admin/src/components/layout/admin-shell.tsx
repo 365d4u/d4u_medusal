@@ -78,7 +78,7 @@ function resolveBreadcrumbs(
   if (pathname === '/payment-bills') return [{ label: t('支付账单', 'Payment Bills') }]
   if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
   if (pathname === '/unified-orders')
-    return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('统一订单 (CD)', 'Unified Orders (CD)') }]
+    return [{ label: t('订单', 'Orders') }]
   if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
   if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
   if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
@@ -86,7 +86,7 @@ function resolveBreadcrumbs(
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers') return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
   if (pathname === '/customer-profiles')
-    return [{ label: t('日常运营', 'Operations') }, { label: t('客户主档 (CUS)', 'Customer Master (CUS)') }]
+    return [{ label: t('日常运营', 'Operations') }, { label: t('客户档案', 'Customer Profiles') }]
   if (pathname === '/reviews') return [{ label: t('日常运营', 'Operations') }, { label: t('评价与问答', 'Reviews & Q&A') }]
   if (pathname === '/marketing/promotions') return [{ label: t('日常运营', 'Operations') }, { label: t('促销与特价', 'Promotions & Pricing') }]
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
@@ -254,7 +254,7 @@ function AdminSidebarBody() {
                                   : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                               )}
                             >
-                              <span className="truncate">{t('统一订单 (CD)', 'Unified Orders (CD)')}</span>
+                              <span className="truncate">{t('订单（新）', 'Orders (New)')}</span>
                             </button>
                           </li>
                         )}
@@ -394,14 +394,14 @@ function AdminSidebarBody() {
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     active={pathname === '/customer-profiles'}
-                    tooltip={t('客户主档 (CUS)', 'Customer Master (CUS)')}
+                    tooltip={t('客户档案', 'Customer Profiles')}
                     onClick={() => navigate('/customer-profiles')}
                     data-testid="nav-customer-profiles"
                   >
                     <Contact className="h-4 w-4 shrink-0" />
                     {open && (
                       <span className="truncate">
-                        {t('客户主档 (CUS)', 'Customer Master (CUS)')}
+                        {t('客户档案', 'Customer Profiles')}
                       </span>
                     )}
                   </SidebarMenuButton>

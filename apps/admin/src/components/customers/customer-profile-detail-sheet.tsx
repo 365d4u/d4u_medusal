@@ -284,8 +284,8 @@ export function CustomerProfileDetailSheet({
             </div>
             <SheetDescription>
               {profile
-                ? `${profile.display_name || t('未填写姓名', 'Unnamed')} · ${profile.primary_email || t('暂无主邮箱', 'No primary email')}`
-                : t('客户正式主档与多邮箱身份管理', 'Official customer master profile & mailbox bindings')}
+                ? [profile.display_name, profile.primary_email].filter(Boolean).join(' · ') || '—'
+                : t('客户档案', 'Customer profile')}
             </SheetDescription>
           </SheetHeader>
 
@@ -315,15 +315,9 @@ export function CustomerProfileDetailSheet({
                     <Alert variant="warning" data-testid="profile-merged-banner">
                       <ShieldAlert className="h-4 w-4" />
                       <AlertTitle>
-                        {t('该客户编号已合并至根主档', 'This Customer Number Has Been Merged')}
+                        {t(`已合并至 ${rootJumpTarget}`, `Merged into ${rootJumpTarget}`)}
                       </AlertTitle>
                       <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-                        <span>
-                          {t(
-                            `当前编号 ${profile.customer_no} 已归并到 ${rootJumpTarget}，邮箱维护与合并操作请在根主档进行。`,
-                            `${profile.customer_no} has been merged into ${rootJumpTarget}. Manage emails and merges on the root profile.`
-                          )}
-                        </span>
                         <Button
                           type="button"
                           size="sm"
@@ -331,7 +325,7 @@ export function CustomerProfileDetailSheet({
                           onClick={() => onSelectCustomerNo(rootJumpTarget)}
                           data-testid="jump-to-root-cus-btn"
                         >
-                          <span>{t(`前往根主档 ${rootJumpTarget}`, `Go to Root ${rootJumpTarget}`)}</span>
+                          <span>{t(`前往 ${rootJumpTarget}`, `Go to ${rootJumpTarget}`)}</span>
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
                       </AlertDescription>
@@ -419,14 +413,9 @@ export function CustomerProfileDetailSheet({
 
                   {/* Order Stats (Independent, Permission-Gated, Never Summed) */}
                   <section className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-foreground">
-                        {t('关联订单统计', 'Linked Order Statistics')}
-                      </h3>
-                      <span className="text-[11px] text-muted-foreground">
-                        {t('两项独立统计，不可直接相加', 'Independent counts — do not sum')}
-                      </span>
-                    </div>
+                    <h3 className="text-sm font-semibold text-foreground">
+                      {t('关联订单', 'Linked Orders')}
+                    </h3>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div
                         className="rounded-xl border border-border bg-card p-3.5"
@@ -434,13 +423,11 @@ export function CustomerProfileDetailSheet({
                       >
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           <Sparkles className="h-3.5 w-3.5" />
-                          <span>{t('定制作品 / 历史定制单', 'Custom Studio Orders')}</span>
+                          <span>{t('定制单', 'Bespoke Orders')}</span>
                         </div>
                         <div className="mt-1.5 text-xl font-semibold tabular-nums text-foreground">
                           {profile.order_stats.flow_count === null ? (
-                            <span className="text-xs font-normal text-muted-foreground">
-                              {t('无定制订单权限（已脱敏隐藏）', 'No custom order permission (hidden)')}
-                            </span>
+                            <span className="text-xs font-normal text-muted-foreground">—</span>
                           ) : (
                             profile.order_stats.flow_count
                           )}
@@ -452,13 +439,11 @@ export function CustomerProfileDetailSheet({
                       >
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           <ShoppingBag className="h-3.5 w-3.5" />
-                          <span>{t('网站订单数', 'Website Orders')}</span>
+                          <span>{t('网站订单', 'Website Orders')}</span>
                         </div>
                         <div className="mt-1.5 text-xl font-semibold tabular-nums text-foreground">
                           {profile.order_stats.native_count === null ? (
-                            <span className="text-xs font-normal text-muted-foreground">
-                              {t('无订单查看权限（已脱敏隐藏）', 'No order permission (hidden)')}
-                            </span>
+                            <span className="text-xs font-normal text-muted-foreground">—</span>
                           ) : (
                             profile.order_stats.native_count
                           )}
@@ -475,17 +460,17 @@ export function CustomerProfileDetailSheet({
                       <div className="flex items-center gap-2">
                         <Mail className="h-4 w-4 text-foreground" />
                         <h3 className="text-sm font-semibold text-foreground">
-                          {t('多邮箱身份管理', 'Multi-Email Identities')}
+                          {t('关联邮箱', 'Emails')}
                         </h3>
                         <Badge variant="muted" className="tabular-nums">
-                          {t(`活跃 ${activeIdentitiesCount} / 共 ${profile.identities.length}`, `${activeIdentitiesCount} active / ${profile.identities.length} total`)}
+                          {activeIdentitiesCount}/{profile.identities.length}
                         </Badge>
                       </div>
                     </div>
 
                     {profile.identities.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                        {t('该客户主档暂未绑定邮箱', 'No email identities bound to this customer')}
+                      <div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+                        {t('暂无邮箱', 'No emails')}
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -497,7 +482,7 @@ export function CustomerProfileDetailSheet({
                           return (
                             <div
                               key={identity.id}
-                              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-3"
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5"
                               data-testid={`identity-row-${identity.id}`}
                             >
                               <div className="min-w-0 flex-1 space-y-1">
@@ -521,24 +506,16 @@ export function CustomerProfileDetailSheet({
                                   </Badge>
                                   {identity.customer_no !== profile.customer_no ? (
                                     <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
-                                      {t(`原属 ${identity.customer_no}`, `From ${identity.customer_no}`)}
+                                      {identity.customer_no}
                                     </Badge>
                                   ) : null}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                                  <span>
-                                    {t('来源：', 'Source: ')}
-                                    {translateCustomerProfileSource(identity.source, locale)}
-                                  </span>
-                                  <span>
-                                    {identity.verified_at
-                                      ? t(
-                                          `认证时间：${formatDateTime(identity.verified_at, locale)}`,
-                                          `Verified: ${formatDateTime(identity.verified_at, locale)}`
-                                        )
-                                      : t('未完成邮箱认证', 'Not verified')}
-                                  </span>
-                                </div>
+                                {identity.verified_at ? (
+                                  <div className="text-[11px] text-muted-foreground tabular-nums">
+                                    {t('已验证 ', 'Verified ')}
+                                    {formatDateTime(identity.verified_at, locale)}
+                                  </div>
+                                ) : null}
                               </div>
 
                               {canRevoke ? (
@@ -555,7 +532,7 @@ export function CustomerProfileDetailSheet({
                                   data-testid={`revoke-identity-btn-${identity.id}`}
                                 >
                                   <Ban className="h-3.5 w-3.5" />
-                                  {t('撤销邮箱授权', 'Revoke')}
+                                  {t('撤销', 'Revoke')}
                                 </Button>
                               ) : null}
                             </div>
@@ -572,14 +549,14 @@ export function CustomerProfileDetailSheet({
                         data-testid="add-identity-form"
                       >
                         <div className="text-xs font-semibold text-foreground">
-                          {t('新增绑定邮箱', 'Bind Additional Email')}
+                          {t('添加邮箱', 'Add Email')}
                         </div>
                         <div className="flex flex-col gap-2.5 sm:flex-row">
                           <Input
                             type="email"
                             value={newEmail}
                             onChange={e => setNewEmail(e.target.value)}
-                            placeholder={t('输入新邮箱地址（例如 vip@example.com）', 'Enter email address...')}
+                            placeholder={t('输入邮箱地址', 'Email address')}
                             maxLength={254}
                             required
                             className="flex-1 bg-background"
@@ -597,7 +574,7 @@ export function CustomerProfileDetailSheet({
                             ) : (
                               <Plus className="h-3.5 w-3.5" />
                             )}
-                            {t('绑定邮箱', 'Bind Email')}
+                            {t('添加', 'Add')}
                           </Button>
                         </div>
 
@@ -607,7 +584,7 @@ export function CustomerProfileDetailSheet({
                             onCheckedChange={checked => setSetAsPrimary(checked === true)}
                             data-testid="add-identity-primary-checkbox"
                           />
-                          <span>{t('同时设为该客户的默认主邮箱', 'Set as default primary email')}</span>
+                          <span>{t('设为主邮箱', 'Set as primary')}</span>
                         </label>
 
                         {addError ? (
@@ -641,20 +618,10 @@ export function CustomerProfileDetailSheet({
                         className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 space-y-3 dark:border-border dark:bg-muted/30"
                         data-testid="merge-action-section"
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                              <GitMerge className="h-4 w-4" />
-                              {t('一键客户合并', 'Customer Merge')}
-                            </h3>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {t(
-                                '用于将同一位客户的重复 CUS 编号归并为一档，自动迁移可用邮箱并刷新双方登录态。',
-                                'Combine duplicate CUS profiles for the same customer, migrating eligible emails and refreshing sessions.'
-                              )}
-                            </p>
-                          </div>
-                        </div>
+                        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                          <GitMerge className="h-4 w-4" />
+                          {t('合并客户', 'Merge Customer')}
+                        </h3>
                         <div className="flex flex-wrap gap-2">
                           <Button
                             type="button"
@@ -667,7 +634,7 @@ export function CustomerProfileDetailSheet({
                             data-testid="open-merge-absorb-btn"
                           >
                             <GitMerge className="h-3.5 w-3.5" />
-                            {t('将另一客户合并进来', 'Merge Another Customer In')}
+                            {t('合并其他客户进来', 'Merge Another In')}
                           </Button>
                           <Button
                             type="button"
@@ -680,7 +647,7 @@ export function CustomerProfileDetailSheet({
                             data-testid="open-merge-into-btn"
                           >
                             <ArrowRight className="h-3.5 w-3.5" />
-                            {t('将当前客户合并到目标客户', 'Merge Current Into Target')}
+                            {t('合并到其他客户', 'Merge Into Another')}
                           </Button>
                         </div>
                       </section>
@@ -694,7 +661,7 @@ export function CustomerProfileDetailSheet({
                     <div className="flex items-center gap-2">
                       <History className="h-4 w-4 text-foreground" />
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('历史合并审计记录', 'Merge Audit History')}
+                        {t('合并记录', 'Merge History')}
                       </h3>
                       <Badge variant="muted" className="tabular-nums">
                         {profile.merge_logs.length}
@@ -702,8 +669,8 @@ export function CustomerProfileDetailSheet({
                     </div>
 
                     {profile.merge_logs.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                        {t('暂无历史合并记录', 'No merge history for this customer')}
+                      <div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+                        {t('暂无记录', 'No records')}
                       </div>
                     ) : (
                       <div className="space-y-2.5">
@@ -787,12 +754,12 @@ export function CustomerProfileDetailSheet({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
               <Ban className="h-4 w-4" />
-              {t('确认撤销邮箱授权', 'Confirm Email Revocation')}
+              {t('确认撤销邮箱', 'Confirm Revoke')}
             </DialogTitle>
             <DialogDescription>
               {t(
-                '撤销后，该邮箱将立即失去对当前客户主档及关联历史定制单的授权，并强制吊销该邮箱关联账户的登录会话。',
-                'Revoking this email immediately removes access to this customer profile and invalidates active sign-in sessions for its linked account.'
+                '撤销后该邮箱将失效，关联账号的登录会话会立即退出。',
+                'This email will lose access and linked sign-in sessions will be invalidated immediately.'
               )}
             </DialogDescription>
           </DialogHeader>

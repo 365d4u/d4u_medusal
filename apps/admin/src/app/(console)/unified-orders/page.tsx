@@ -20,14 +20,11 @@ import {
   formatUnifiedOrderError,
   translateFulfillmentMode,
   translateStudioStage,
-  translateUnifiedOrderOrigin,
   translateUnifiedOrderStatus,
-  unifiedOrderOrigins,
   unifiedOrderStatuses,
   unifiedOrdersApi,
   type UnifiedFulfillmentMode,
   type UnifiedOrder,
-  type UnifiedOrderOrigin,
   type UnifiedOrderSummary,
 } from '@/lib/unified-orders-api'
 import { useAdminI18n } from '@/lib/i18n'
@@ -60,7 +57,6 @@ const PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 300
 
 type ModeFilter = 'all' | UnifiedFulfillmentMode
-type OriginFilter = 'all' | UnifiedOrderOrigin
 type StatusFilter = 'all' | string
 
 function statusBadgeVariant(
@@ -94,7 +90,6 @@ function UnifiedOrdersPageContent() {
   const [searchInput, setSearchInput] = React.useState(initialQ)
   const [submittedQ, setSubmittedQ] = React.useState(initialQ)
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all')
-  const [originFilter, setOriginFilter] = React.useState<OriginFilter>('all')
   const [modeFilter, setModeFilter] = React.useState<ModeFilter>('all')
   const [offset, setOffset] = React.useState(0)
 
@@ -166,7 +161,6 @@ function UnifiedOrdersPageContent() {
         {
           q: submittedQ.trim() || undefined,
           status: statusFilter === 'all' ? undefined : statusFilter,
-          origin: originFilter === 'all' ? undefined : originFilter,
           fulfillment_mode: modeFilter === 'all' ? undefined : modeFilter,
           limit: PAGE_SIZE,
           offset,
@@ -189,7 +183,6 @@ function UnifiedOrdersPageContent() {
     permissions.canAccessUnifiedOrders,
     submittedQ,
     statusFilter,
-    originFilter,
     modeFilter,
     offset,
     locale,
@@ -242,11 +235,11 @@ function UnifiedOrdersPageContent() {
       <div className="mx-auto max-w-2xl py-8">
         <Alert variant="warning" data-testid="unified-orders-no-permission">
           <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>{t('无权访问统一订单模块', 'Unified Orders Access Required')}</AlertTitle>
+          <AlertTitle>{t('无权访问订单', 'Orders Access Required')}</AlertTitle>
           <AlertDescription>
             {t(
-              '当前员工账号未分配「订单」或「定制订单」页面权限，请联系超级管理员开通。',
-              'Your staff account requires Orders or Custom Orders page permission to access Unified Orders.'
+              '当前账号未分配订单权限，请联系超级管理员开通。',
+              'Your account requires Orders permission to access this page.'
             )}
           </AlertDescription>
         </Alert>
@@ -278,16 +271,12 @@ function UnifiedOrdersPageContent() {
     setSearchInput('')
     setSubmittedQ('')
     setStatusFilter('all')
-    setOriginFilter('all')
     setModeFilter('all')
     setOffset(0)
   }
 
   const hasActiveFilters =
-    Boolean(submittedQ.trim()) ||
-    statusFilter !== 'all' ||
-    originFilter !== 'all' ||
-    modeFilter !== 'all'
+    Boolean(submittedQ.trim()) || statusFilter !== 'all' || modeFilter !== 'all'
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
@@ -295,30 +284,22 @@ function UnifiedOrdersPageContent() {
   const modeTabs: Array<{ value: ModeFilter; label: string }> = [
     { value: 'all', label: t('全部', 'All') },
     { value: 'bespoke', label: t('定制', 'Bespoke') },
-    { value: 'standard', label: t('现货', 'Standard') },
+    { value: 'standard', label: t('标品', 'Standard') },
   ]
 
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('统一订单 (CD)', 'Unified Orders (CD)')}
-            </h1>
-            {!loadError ? (
-              <Badge variant="muted" className="tabular-nums">
-                {totalCount}
-              </Badge>
-            ) : null}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t(
-              '统一管理现货与定制产品订单（CD 编号）、总价与累计实付百分比进度、6 步履约里程碑及阶段素材。',
-              'Manage unified bespoke and standard product orders (CD), cumulative payment progress, 6-step milestones, and stage media.'
-            )}
-          </p>
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            {t('订单', 'Orders')}
+          </h1>
+          {!loadError ? (
+            <Badge variant="muted" className="tabular-nums">
+              {totalCount}
+            </Badge>
+          ) : null}
         </div>
 
         <Button
@@ -328,7 +309,7 @@ function UnifiedOrdersPageContent() {
           data-testid="new-unified-order-btn"
         >
           <Plus className="h-4 w-4" />
-          {t('新建 CD 订单', 'New CD Order')}
+          {t('新建订单', 'New Order')}
         </Button>
       </div>
 
@@ -352,8 +333,8 @@ function UnifiedOrdersPageContent() {
                   scheduleDebouncedSearch(val)
                 }}
                 placeholder={t(
-                  '精确搜索 CD 订单号 / 历史原单号 / CUS 客户号 / 邮箱',
-                  'Exact search: CD order no / legacy no / CUS no / email'
+                  '搜索订单号 / 客户号 / 邮箱',
+                  'Search order no / customer no / email'
                 )}
                 maxLength={256}
                 className="pl-8 pr-8"
@@ -425,26 +406,6 @@ function UnifiedOrdersPageContent() {
               </SelectContent>
             </Select>
 
-            <Select
-              value={originFilter}
-              onValueChange={val => {
-                setOriginFilter(val as OriginFilter)
-                setOffset(0)
-              }}
-            >
-              <SelectTrigger className="h-9 w-[150px] text-xs" data-testid="unified-orders-origin-select">
-                <SelectValue placeholder={t('来源', 'Origin')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('全部来源', 'All Origins')}</SelectItem>
-                {unifiedOrderOrigins.map(org => (
-                  <SelectItem key={org} value={org}>
-                    {translateUnifiedOrderOrigin(org, locale)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
             <Button type="submit" size="sm" variant="secondary" data-testid="unified-orders-search-btn">
               {t('检索', 'Search')}
             </Button>
@@ -480,7 +441,7 @@ function UnifiedOrdersPageContent() {
       {loadError ? (
         <Alert variant="destructive" data-testid="unified-orders-load-error">
           <AlertTriangle className="h-4 w-4" />
-          <AlertTitle>{t('加载统一订单失败', 'Failed to Load Unified Orders')}</AlertTitle>
+          <AlertTitle>{t('加载订单失败', 'Failed to Load Orders')}</AlertTitle>
           <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>{loadError}</span>
             <Button
@@ -507,17 +468,17 @@ function UnifiedOrdersPageContent() {
         ) : !loadError && orders.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center text-sm text-muted-foreground">
             <Layers className="h-6 w-6 text-muted-foreground/60" />
-            <span>{t('未找到匹配的统一订单', 'No unified orders found')}</span>
+            <span>{t('暂无订单', 'No orders')}</span>
           </div>
         ) : !loadError ? (
           <Table>
             <TableHeader>
               <TableRow className="bg-[#F7F6F3]/80 dark:bg-muted/30">
-                <TableHead>{t('主单号', 'Order No')}</TableHead>
-                <TableHead>{t('产品与来源', 'Product & Origin')}</TableHead>
-                <TableHead>{t('归属客户 (CUS)', 'Customer (CUS)')}</TableHead>
-                <TableHead>{t('履约属性', 'Mode')}</TableHead>
-                <TableHead className="min-w-[210px]">{t('产品总价 / 实付进度', 'Pricing & Paid Progress')}</TableHead>
+                <TableHead>{t('订单号', 'Order No')}</TableHead>
+                <TableHead>{t('产品', 'Product')}</TableHead>
+                <TableHead>{t('客户编号', 'Customer')}</TableHead>
+                <TableHead>{t('类型', 'Type')}</TableHead>
+                <TableHead className="min-w-[210px]">{t('总价 / 实付', 'Pricing & Paid')}</TableHead>
                 <TableHead>{t('阶段 / 状态', 'Stage & Status')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
@@ -556,10 +517,6 @@ function UnifiedOrdersPageContent() {
                             {t('原号 ', 'Legacy ')}
                             {order.legacy_order_no}
                           </span>
-                        ) : order.legacy_order_no ? (
-                          <span className="text-[11px] text-muted-foreground">
-                            {t('历史原号保留', 'Legacy No')}
-                          </span>
                         ) : null}
                       </div>
                     </TableCell>
@@ -580,9 +537,6 @@ function UnifiedOrdersPageContent() {
                         <div className="min-w-0">
                           <div className="truncate font-medium text-foreground text-xs">
                             {order.title}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-muted-foreground">
-                            {translateUnifiedOrderOrigin(order.origin, locale)}
                           </div>
                         </div>
                       </div>
@@ -695,7 +649,7 @@ function UnifiedOrdersPageContent() {
                         data-testid={`open-unified-order-${order.order_no}`}
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        {t('查看详情', 'Detail')}
+                        {t('查看', 'View')}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -709,7 +663,7 @@ function UnifiedOrdersPageContent() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-[#F7F6F3]/70 px-4 py-3 text-xs text-muted-foreground dark:bg-muted/40">
           <span className="tabular-nums">
             {t(
-              `共 ${totalCount} 笔统一订单 · 第 ${currentPage} / ${totalPages} 页`,
+              `共 ${totalCount} 笔订单 · 第 ${currentPage} / ${totalPages} 页`,
               `${totalCount} orders · Page ${currentPage} of ${totalPages}`
             )}
           </span>

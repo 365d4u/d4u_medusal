@@ -486,7 +486,7 @@ test('payload builders and 4-stage media grouping validate inputs safely', () =>
   )
 
   assert.equal(translateFulfillmentMode('bespoke', 'zh-CN'), '定制')
-  assert.equal(translateFulfillmentMode('standard', 'zh-CN'), '现货')
+  assert.equal(translateFulfillmentMode('standard', 'zh-CN'), '标品')
   assert.equal(translateUnifiedOrderOrigin('legacy_flow', 'zh-CN'), '历史 Flow')
   assert.equal(translateUnifiedOrderStatus('completed', 'zh-CN'), '已完成')
   assert.equal(translateStudioStage('delivered', 'zh-CN'), '已签收')
@@ -521,10 +521,27 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
       false,
       `${rel} must not expose low-level technical jargon in UI`
     )
+    assert.equal(
+      /统一订单|统一产品订单|\(CD\)|CD 订单|现货/.test(src),
+      false,
+      `${rel} must not contain internal engineering copy or 现货`
+    )
   }
 
-  // Ensure legacy menus (/orders, /customers, /customer-profiles) remain preserved in admin-shell
+  // Ensure sidebar and command search do not expose 统一订单 / (CD) / (CUS)
   const shellSrc = readFileSync(path.join(ADMIN_SRC, 'components/layout/admin-shell.tsx'), 'utf8')
+  const cmdSrc = readFileSync(path.join(ADMIN_SRC, 'components/layout/command-search.tsx'), 'utf8')
+  assert.equal(/统一订单|\(CD\)|\(CUS\)/.test(shellSrc), false)
+  assert.equal(/统一订单|\(CD\)|\(CUS\)/.test(cmdSrc), false)
+
+  // Ensure customer-profiles list page drops noisy boilerplate
+  const cusPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/customer-profiles/page.tsx'),
+    'utf8'
+  )
+  assert.equal(/\(CUS\)|未填写姓名|已设主邮箱|官网建档|统一管理正式客户编号/.test(cusPageSrc), false)
+
+  // Ensure legacy menus (/orders, /customers, /customer-profiles) remain preserved in admin-shell
   assert.equal(shellSrc.includes("navigate('/orders')"), true)
   assert.equal(shellSrc.includes("navigate('/customers')"), true)
   assert.equal(shellSrc.includes("navigate('/customer-profiles')"), true)

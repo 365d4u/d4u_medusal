@@ -15,7 +15,6 @@ import {
 import {
   customerProfilesApi,
   formatCustomerProfileError,
-  translateCustomerProfileSource,
   translateCustomerProfileStatus,
   type AdminCustomerProfileDetail,
   type AdminCustomerProfileSummary,
@@ -68,9 +67,6 @@ function CustomerProfilesPageContent() {
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [profiles, setProfiles] = React.useState<AdminCustomerProfileSummary[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
-
-  // Cache observed active mailbox counts when details are opened in this session
-  const [activeEmailCounts, setActiveEmailCounts] = React.useState<Record<string, number>>({})
 
   const [selectedCustomerNo, setSelectedCustomerNo] = React.useState<string | null>(
     initialCus || null
@@ -165,8 +161,6 @@ function CustomerProfilesPageContent() {
   const handleProfileChanged = React.useCallback(
     (detail?: AdminCustomerProfileDetail) => {
       if (detail) {
-        const activeCount = detail.identities.filter(i => i.status === 'active').length
-        setActiveEmailCounts(prev => ({ ...prev, [detail.customer_no]: activeCount }))
         setProfiles(prev =>
           prev.map(item =>
             item.customer_no === detail.customer_no
@@ -194,11 +188,11 @@ function CustomerProfilesPageContent() {
       <div className="mx-auto max-w-2xl py-8">
         <Alert variant="warning" data-testid="customer-profiles-no-permission">
           <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>{t('无权访问客户主档模块', 'Customer Master Access Required')}</AlertTitle>
+          <AlertTitle>{t('无权访问客户档案', 'Customer Profiles Access Required')}</AlertTitle>
           <AlertDescription>
             {t(
-              '当前员工账号未分配「客户」页面权限，请联系超级管理员开通。',
-              'Your staff account does not have Customers page access.'
+              '当前账号未分配客户权限，请联系超级管理员开通。',
+              'Your account does not have Customers page access.'
             )}
           </AlertDescription>
         </Alert>
@@ -268,23 +262,15 @@ function CustomerProfilesPageContent() {
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {t('客户主档 (CUS)', 'Customer Master (CUS)')}
-            </h1>
-            {!loadError ? (
-              <Badge variant="muted" className="tabular-nums">
-                {totalCount}
-              </Badge>
-            ) : null}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t(
-              '统一管理正式客户编号（CUS）、多邮箱身份授权与重复客户一键合并记录。',
-              'Manage official CUS customer master records, multi-email bindings, and audited customer merges.'
-            )}
-          </p>
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            {t('客户档案', 'Customer Profiles')}
+          </h1>
+          {!loadError ? (
+            <Badge variant="muted" className="tabular-nums">
+              {totalCount}
+            </Badge>
+          ) : null}
         </div>
       </div>
 
@@ -300,8 +286,8 @@ function CustomerProfilesPageContent() {
                 onCompositionStart={handleCompositionStart}
                 onCompositionEnd={handleCompositionEnd}
                 placeholder={t(
-                  '搜索 CUS 编号、CRM ID、邮箱、姓名或电话',
-                  'Search CUS no, CRM ID, email, name, or phone'
+                  '搜索客户编号、CRM ID、邮箱、姓名或电话',
+                  'Search customer no, CRM ID, email, name, or phone'
                 )}
                 maxLength={254}
                 className="pl-8 pr-8"
@@ -372,7 +358,7 @@ function CustomerProfilesPageContent() {
       {loadError ? (
         <Alert variant="destructive" data-testid="customer-profiles-load-error">
           <AlertTriangle className="h-4 w-4" />
-          <AlertTitle>{t('加载客户主档列表失败', 'Failed to Load Customer Profiles')}</AlertTitle>
+          <AlertTitle>{t('加载客户档案失败', 'Failed to Load Customer Profiles')}</AlertTitle>
           <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>{loadError}</span>
             <Button
@@ -400,112 +386,98 @@ function CustomerProfilesPageContent() {
         ) : !loadError && profiles.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center text-sm text-muted-foreground">
             <Contact className="h-6 w-6 text-muted-foreground/60" />
-            <span>{t('未找到匹配的客户主档记录', 'No customer profiles found')}</span>
+            <span>{t('暂无客户档案', 'No customer profiles')}</span>
           </div>
         ) : !loadError ? (
           <Table>
             <TableHeader>
               <TableRow className="bg-[#F7F6F3]/80 dark:bg-muted/30">
-                <TableHead>{t('客户编号 (CUS)', 'Customer No')}</TableHead>
+                <TableHead>{t('客户编号', 'Customer No')}</TableHead>
                 <TableHead>CRM ID</TableHead>
-                <TableHead>{t('姓名 / 主邮箱', 'Name / Primary Email')}</TableHead>
-                <TableHead>{t('活跃邮箱', 'Active Emails')}</TableHead>
+                <TableHead>{t('姓名 / 邮箱', 'Name / Email')}</TableHead>
                 <TableHead>{t('状态', 'Status')}</TableHead>
                 <TableHead>{t('创建时间', 'Created At')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {profiles.map(p => {
-                const cachedActiveCount = activeEmailCounts[p.customer_no]
-                return (
-                  <TableRow
-                    key={p.customer_no}
-                    className="cursor-pointer"
-                    data-testid={`customer-profile-row-${p.customer_no}`}
-                    onClick={() => openProfile(p.customer_no)}
-                  >
-                    <TableCell className="whitespace-nowrap">
-                      <div className="flex flex-col gap-1 items-start">
-                        <span className="inline-flex items-center rounded-md bg-[#0B0B0B] px-2 py-0.5 font-mono text-xs font-semibold text-white dark:bg-primary dark:text-primary-foreground">
-                          {p.customer_no}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {translateCustomerProfileSource(p.source, locale)}
-                        </span>
+              {profiles.map(p => (
+                <TableRow
+                  key={p.customer_no}
+                  className="cursor-pointer"
+                  data-testid={`customer-profile-row-${p.customer_no}`}
+                  onClick={() => openProfile(p.customer_no)}
+                >
+                  <TableCell className="whitespace-nowrap">
+                    <span className="inline-flex items-center rounded-md bg-[#0B0B0B] px-2 py-0.5 font-mono text-xs font-semibold text-white dark:bg-primary dark:text-primary-foreground">
+                      {p.customer_no}
+                    </span>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-foreground whitespace-nowrap">
+                    {p.crm_id || <span className="text-muted-foreground">—</span>}
+                  </TableCell>
+                  <TableCell>
+                    {p.display_name ? (
+                      <div className="font-medium text-foreground">{p.display_name}</div>
+                    ) : null}
+                    {p.primary_email ? (
+                      <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
+                          title={t('主邮箱', 'Primary email')}
+                        />
+                        <span>{p.primary_email}</span>
                       </div>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground whitespace-nowrap">
-                      {p.crm_id || <span className="text-muted-foreground">—</span>}
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-medium text-foreground">
-                        {p.display_name || t('未填写姓名', 'Unnamed')}
+                    ) : !p.display_name ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : null}
+                    {p.phone ? (
+                      <div className="tabular-nums text-[11px] text-muted-foreground">
+                        {p.phone}
                       </div>
-                      <div className="font-mono text-xs text-muted-foreground">
-                        {p.primary_email || t('暂无主邮箱', 'No primary email')}
-                      </div>
-                      {p.phone ? (
-                        <div className="tabular-nums text-[11px] text-muted-foreground">
-                          {p.phone}
-                        </div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={statusBadgeVariant(p.status)}>
+                        {translateCustomerProfileStatus(p.status, locale)}
+                      </Badge>
+                      {p.status === 'merged' && p.merged_into_customer_no ? (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openProfile(p.merged_into_customer_no!)
+                          }}
+                          data-testid={`merged-target-jump-${p.customer_no}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer dark:bg-muted"
+                        >
+                          <ArrowRight className="h-3 w-3 text-muted-foreground" />
+                          {p.merged_into_customer_no}
+                        </button>
                       ) : null}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs">
-                      {typeof cachedActiveCount === 'number' ? (
-                        <Badge variant="outline" className="tabular-nums">
-                          {t(`${cachedActiveCount} 个活跃邮箱`, `${cachedActiveCount} active`)}
-                        </Badge>
-                      ) : p.primary_email ? (
-                        <Badge variant="muted">
-                          {t('已设主邮箱', 'Primary Active')}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={statusBadgeVariant(p.status)}>
-                          {translateCustomerProfileStatus(p.status, locale)}
-                        </Badge>
-                        {p.status === 'merged' && p.merged_into_customer_no ? (
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation()
-                              openProfile(p.merged_into_customer_no!)
-                            }}
-                            data-testid={`merged-target-jump-${p.customer_no}`}
-                            className="inline-flex items-center gap-1 rounded-full border border-border bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer dark:bg-muted"
-                          >
-                            <ArrowRight className="h-3 w-3 text-muted-foreground" />
-                            {p.merged_into_customer_no}
-                          </button>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                    <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
-                      {formatDateTime(p.created_at, locale)}
-                    </TableCell>
-                    <TableCell className="text-right whitespace-nowrap">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={e => {
-                          e.stopPropagation()
-                          openProfile(p.customer_no)
-                        }}
-                        data-testid={`open-customer-profile-${p.customer_no}`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {t('查看主档', 'Manage')}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+                    </div>
+                  </TableCell>
+                  <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
+                    {formatDateTime(p.created_at, locale)}
+                  </TableCell>
+                  <TableCell className="text-right whitespace-nowrap">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={e => {
+                        e.stopPropagation()
+                        openProfile(p.customer_no)
+                      }}
+                      data-testid={`open-customer-profile-${p.customer_no}`}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      {t('查看', 'View')}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         ) : null}
@@ -514,7 +486,7 @@ function CustomerProfilesPageContent() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-[#F7F6F3]/70 px-4 py-3 text-xs text-muted-foreground dark:bg-muted/40">
           <span className="tabular-nums">
             {t(
-              `共 ${totalCount} 条客户主档 · 第 ${currentPage} / ${totalPages} 页`,
+              `共 ${totalCount} 位客户 · 第 ${currentPage} / ${totalPages} 页`,
               `${totalCount} profiles · Page ${currentPage} of ${totalPages}`
             )}
           </span>

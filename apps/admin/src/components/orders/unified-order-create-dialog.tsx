@@ -176,10 +176,7 @@ export function UnifiedOrderCreateDialog({
     try {
       const res = await unifiedOrdersApi.create(payload)
       toast.success(
-        t(
-          `已生成正式订单 ${res.order.order_no}`,
-          `Created official order ${res.order.order_no}`
-        )
+        t(`已创建订单 ${res.order.order_no}`, `Created order ${res.order.order_no}`)
       )
       onOpenChange(false)
       onCreated(res.order)
@@ -198,13 +195,10 @@ export function UnifiedOrderCreateDialog({
       >
         <DialogHeader>
           <DialogTitle className="text-base font-semibold text-foreground">
-            {t('新建 CD 订单', 'New CD Order')}
+            {t('新建订单', 'New Order')}
           </DialogTitle>
-          <DialogDescription>
-            {t(
-              '选择活跃客户主档并登记产品总价与运费，提交后立即分配正式 CD 单号。',
-              'Select an active CUS customer profile and enter pricing to issue an official CD order number.'
-            )}
+          <DialogDescription className="sr-only">
+            {t('新建订单', 'New Order')}
           </DialogDescription>
         </DialogHeader>
 
@@ -212,7 +206,7 @@ export function UnifiedOrderCreateDialog({
           {/* Customer Picker */}
           <div className="space-y-2">
             <Label htmlFor="unified-order-customer-search">
-              {t('归属活跃客户 (CUS)', 'Active Customer (CUS)')}
+              {t('客户编号', 'Customer')}
               <span className="ml-1 text-red-600">*</span>
             </Label>
 
@@ -227,12 +221,16 @@ export function UnifiedOrderCreateDialog({
                     {selectedCustomer.customer_no}
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-foreground">
-                      {selectedCustomer.display_name || t('未填写姓名', 'Unnamed')}
-                    </div>
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      {selectedCustomer.primary_email || t('暂无主邮箱', 'No primary email')}
-                    </div>
+                    {selectedCustomer.display_name ? (
+                      <div className="truncate text-xs font-medium text-foreground">
+                        {selectedCustomer.display_name}
+                      </div>
+                    ) : null}
+                    {selectedCustomer.primary_email ? (
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {selectedCustomer.primary_email}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
                 <Button
@@ -267,8 +265,8 @@ export function UnifiedOrderCreateDialog({
                       }
                     }}
                     placeholder={t(
-                      '搜索活跃 CUS 编号、姓名、邮箱或电话...',
-                      'Search active CUS no, name, email, or phone...'
+                      '搜索客户编号、姓名、邮箱或电话',
+                      'Search customer no, name, email, or phone'
                     )}
                     className="pl-8"
                     data-testid="create-order-cus-search-input"
@@ -282,11 +280,11 @@ export function UnifiedOrderCreateDialog({
                     {searchingCustomers ? (
                       <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        {t('正在检索活跃客户主档...', 'Searching active customer profiles...')}
+                        {t('搜索中...', 'Searching...')}
                       </div>
                     ) : customerResults.length === 0 ? (
                       <div className="px-3 py-2.5 text-xs text-muted-foreground">
-                        {t('未找到匹配的活跃 CUS 客户', 'No matching active CUS customer found')}
+                        {t('未找到匹配客户', 'No matching customer')}
                       </div>
                     ) : (
                       customerResults.map(profile => (
@@ -304,9 +302,11 @@ export function UnifiedOrderCreateDialog({
                             <span className="rounded bg-[#0B0B0B] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white dark:bg-primary dark:text-primary-foreground">
                               {profile.customer_no}
                             </span>
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {profile.display_name || t('未填写姓名', 'Unnamed')}
-                            </span>
+                            {profile.display_name ? (
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {profile.display_name}
+                              </span>
+                            ) : null}
                             <span className="truncate font-mono text-[11px] text-muted-foreground">
                               {profile.primary_email || ''}
                             </span>
@@ -326,16 +326,10 @@ export function UnifiedOrderCreateDialog({
                   id="unified-order-customer-search"
                   value={manualCustomerNo}
                   onChange={e => setManualCustomerNo(e.target.value)}
-                  placeholder={t('输入活跃客户编号，例如 CUS10001', 'Enter active CUS no, e.g. CUS10001')}
+                  placeholder={t('输入客户编号，例如 CUS10001', 'Enter customer no, e.g. CUS10001')}
                   className="font-mono"
                   data-testid="create-order-cus-manual-input"
                 />
-                <p className="text-[11px] text-muted-foreground">
-                  {t(
-                    '当前账号无客户主档搜索权限，可直接输入有效活跃 CUS 编号建单。',
-                    'Enter an active CUS customer number directly.'
-                  )}
-                </p>
               </div>
             )}
           </div>
@@ -351,8 +345,8 @@ export function UnifiedOrderCreateDialog({
               value={title}
               onChange={e => setTitle(e.target.value)}
               placeholder={t(
-                '例如：18K 金定制莫桑钻古巴链 / 925 银现货吊坠',
-                'e.g. 18K Custom Moissanite Cuban Link / 925 Silver Pendant'
+                '例如：18K 金定制古巴链 / 925 银吊坠',
+                'e.g. 18K Custom Cuban Link / 925 Silver Pendant'
               )}
               maxLength={256}
               required
@@ -362,19 +356,17 @@ export function UnifiedOrderCreateDialog({
 
           {/* Fulfillment Mode */}
           <div className="space-y-1.5">
-            <Label>{t('履约模式', 'Fulfillment Mode')}</Label>
+            <Label>{t('类型', 'Type')}</Label>
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   {
                     value: 'bespoke',
-                    title: t('定制 (Bespoke)', 'Bespoke'),
-                    desc: t('含草图、3D、生产等定制里程碑', 'Includes sketch, 3D & production'),
+                    title: t('定制', 'Bespoke'),
                   },
                   {
                     value: 'standard',
-                    title: t('现货 (Standard)', 'Standard'),
-                    desc: t('现货配货、质检与直发交付', 'In-stock fulfillment & delivery'),
+                    title: t('标品', 'Standard'),
                   },
                 ] as const
               ).map(opt => {
@@ -387,23 +379,12 @@ export function UnifiedOrderCreateDialog({
                     data-testid={`create-order-mode-${opt.value}`}
                     className={
                       active
-                        ? 'flex flex-col items-start rounded-lg border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2.5 text-left text-white transition-colors cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
-                        : 'flex flex-col items-start rounded-lg border border-[#E5E2DC] bg-card px-3 py-2.5 text-left text-foreground hover:bg-[#F7F6F3] transition-colors cursor-pointer dark:border-border dark:hover:bg-muted/40'
+                        ? 'flex items-center justify-center gap-1.5 rounded-lg border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
+                        : 'flex items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-[#F7F6F3] transition-colors cursor-pointer dark:border-border dark:hover:bg-muted/40'
                     }
                   >
-                    <span className="flex items-center gap-1.5 text-xs font-semibold">
-                      {active ? <Check className="h-3.5 w-3.5" /> : null}
-                      {opt.title}
-                    </span>
-                    <span
-                      className={
-                        active
-                          ? 'mt-0.5 text-[11px] text-white/75 dark:text-primary-foreground/75'
-                          : 'mt-0.5 text-[11px] text-muted-foreground'
-                      }
-                    >
-                      {opt.desc}
-                    </span>
+                    {active ? <Check className="h-3.5 w-3.5" /> : null}
+                    {opt.title}
                   </button>
                 )
               })}
@@ -466,7 +447,7 @@ export function UnifiedOrderCreateDialog({
 
           {/* Optional Threshold Policy Template */}
           <div className="space-y-1.5">
-            <Label>{t('水位线模板（可选）', 'Threshold Policy Template (Optional)')}</Label>
+            <Label>{t('水位线模板（可选）', 'Threshold Policy (Optional)')}</Label>
             <Select value={thresholdPolicyCode} onValueChange={setThresholdPolicyCode}>
               <SelectTrigger data-testid="create-order-policy-select">
                 <SelectValue />
@@ -482,12 +463,6 @@ export function UnifiedOrderCreateDialog({
                 ))}
               </SelectContent>
             </Select>
-            <p className="text-[11px] text-muted-foreground">
-              {t(
-                '实付进度按累计实付占产品总价的百分比计算，不限制收款笔数；发货前需结清全部产品款与运费。',
-                'Payment progress is tracked against product total with unlimited installments; full settlement is required before shipment.'
-              )}
-            </p>
           </div>
 
           {submitError ? (
@@ -514,7 +489,7 @@ export function UnifiedOrderCreateDialog({
               data-testid="create-order-submit-btn"
             >
               {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              {t('立即生成 CD 订单', 'Create CD Order')}
+              {t('创建订单', 'Create Order')}
             </Button>
           </DialogFooter>
         </form>

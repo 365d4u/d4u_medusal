@@ -33,7 +33,6 @@ import {
   translateFulfillmentMode,
   translateGalleryKind,
   translateStudioStage,
-  translateUnifiedOrderOrigin,
   translateUnifiedOrderStatus,
   unifiedOrderStatuses,
   unifiedOrdersApi,
@@ -393,7 +392,7 @@ export function UnifiedOrderDetailSheet({
               </Button>
             </div>
             <SheetDescription className="truncate">
-              {detail?.title || t('统一产品订单详情', 'Unified product order detail')}
+              {detail?.title || t('订单详情', 'Order detail')}
             </SheetDescription>
           </SheetHeader>
 
@@ -453,19 +452,13 @@ export function UnifiedOrderDetailSheet({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span>
-                            {t('来源：', 'Origin: ')}
-                            <span className="font-medium text-foreground">
-                              {translateUnifiedOrderOrigin(detail.origin, locale)}
-                            </span>
-                          </span>
-                          <span>
-                            {t('履约：', 'Mode: ')}
+                            {t('类型：', 'Type: ')}
                             <span className="font-medium text-foreground">
                               {translateFulfillmentMode(detail.fulfillment_mode, locale)}
                             </span>
                           </span>
                           <span className="font-mono tabular-nums">
-                            {t('版本：', 'Version: ')}v{detail.version}
+                            v{detail.version}
                           </span>
                         </div>
                       </div>
@@ -476,7 +469,7 @@ export function UnifiedOrderDetailSheet({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div className="space-y-1">
                         <div className="text-muted-foreground">
-                          {t('主订单号', 'Order No')}
+                          {t('订单号', 'Order No')}
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono font-semibold text-foreground">
@@ -499,7 +492,7 @@ export function UnifiedOrderDetailSheet({
 
                       <div className="space-y-1">
                         <div className="text-muted-foreground">
-                          {t('历史原单号', 'Legacy Order No')}
+                          {t('原单号', 'Legacy Order No')}
                         </div>
                         <div className="font-mono text-foreground">
                           {detail.legacy_order_no || <span className="text-muted-foreground">—</span>}
@@ -508,7 +501,7 @@ export function UnifiedOrderDetailSheet({
 
                       <div className="space-y-1">
                         <div className="text-muted-foreground">
-                          {t('归属根客户 (CUS)', 'Root Customer (CUS)')}
+                          {t('客户编号', 'Customer')}
                         </div>
                         <div className="flex items-center gap-1.5">
                           {detail.customer_no ? (
@@ -578,17 +571,9 @@ export function UnifiedOrderDetailSheet({
                     data-testid="detail-pricing-section"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-foreground">
-                          {t('总价与实付百分比池', 'Pricing & Cumulative Payment Pool')}
-                        </h3>
-                        <p className="text-[11px] text-muted-foreground">
-                          {t(
-                            '实付进度按累计净实付占产品总价计算，无收款笔数限制。',
-                            'Progress is computed on product total only with unlimited payment installments.'
-                          )}
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('金额与实付进度', 'Pricing & Payment')}
+                      </h3>
                       <Button
                         type="button"
                         size="sm"
@@ -602,9 +587,7 @@ export function UnifiedOrderDetailSheet({
                         data-testid="toggle-edit-pricing-btn"
                       >
                         <Pencil className="h-3.5 w-3.5" />
-                        {pricingOpen
-                          ? t('收起调价', 'Close')
-                          : t('修改产品总价 / 运费', 'Edit Pricing')}
+                        {pricingOpen ? t('收起', 'Close') : t('修改价格', 'Edit Pricing')}
                       </Button>
                     </div>
 
@@ -670,7 +653,7 @@ export function UnifiedOrderDetailSheet({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-medium text-foreground">
-                          {t('实付占产品总价进度', 'Paid Ratio (of Product Total)')}
+                          {t('实付进度', 'Paid Ratio')}
                         </span>
                         <span
                           className="font-semibold text-foreground tabular-nums"
@@ -834,17 +817,9 @@ export function UnifiedOrderDetailSheet({
                     data-testid="detail-milestones-section"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-foreground">
-                          {t('履约里程碑与物流（6 步）', 'Fulfillment Milestones & Logistics (6 Steps)')}
-                        </h3>
-                        <p className="text-[11px] text-muted-foreground">
-                          {t('当前阶段：', 'Current Stage: ')}
-                          <span className="font-medium text-foreground">
-                            {translateStudioStage(detail.current_stage, locale)}
-                          </span>
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('履约进度与物流', 'Milestones & Logistics')}
+                      </h3>
                       <Button
                         type="button"
                         size="sm"
@@ -860,8 +835,8 @@ export function UnifiedOrderDetailSheet({
                       >
                         <Truck className="h-3.5 w-3.5" />
                         {milestonesOpen
-                          ? t('收起表单', 'Close')
-                          : t('更新阶段 / 物流', 'Update Stage / Logistics')}
+                          ? t('收起', 'Close')
+                          : t('更新进度', 'Update')}
                       </Button>
                     </div>
 
@@ -899,9 +874,7 @@ export function UnifiedOrderDetailSheet({
                               ) : null}
                             </div>
                             <div className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                              {timestamp
-                                ? formatDateTime(timestamp, locale)
-                                : t('未记录时间', 'Not recorded')}
+                              {timestamp ? formatDateTime(timestamp, locale) : '—'}
                             </div>
                           </li>
                         )
@@ -1180,45 +1153,34 @@ export function UnifiedOrderDetailSheet({
                     data-testid="detail-stage-media-section"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-foreground">
-                          {t('阶段素材图库', 'Stage Media Gallery')}
-                        </h3>
-                        <p className="text-[11px] text-muted-foreground">
-                          {t(
-                            '按 4 个制作阶段归档展示图片与视频，点击任意缩略图放大预览或播放。',
-                            'Grouped across 4 production stages. Click any thumbnail to zoom or play.'
-                          )}
-                        </p>
-                      </div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('阶段素材', 'Stage Media')}
+                      </h3>
                       <Badge variant="muted" className="tabular-nums">
                         {detail.stage_media.length}
                       </Badge>
                     </div>
 
                     {detail.stage_media.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-8 text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
+                      <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-6 text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
                         <ImageIcon className="h-5 w-5 text-muted-foreground/60" />
-                        <span>{t('当前订单暂无已同步的阶段素材', 'No stage media available yet')}</span>
+                        <span>{t('暂无素材', 'No media')}</span>
                       </div>
                     ) : (
                       <div className="space-y-4">
-                        {stageMediaGroups.map(group => (
-                          <div key={group.key} className="space-y-2">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-medium text-foreground">
-                                {locale === 'en' ? group.labelEn : group.labelZh}
-                              </span>
-                              <span className="text-[11px] text-muted-foreground tabular-nums">
-                                {group.items.length}
-                              </span>
-                            </div>
-
-                            {group.items.length === 0 ? (
-                              <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3]/50 px-3 py-2 text-[11px] text-muted-foreground dark:border-border dark:bg-muted/20">
-                                {t('暂无该阶段素材', 'No media in this stage')}
+                        {stageMediaGroups
+                          .filter(group => group.items.length > 0)
+                          .map(group => (
+                            <div key={group.key} className="space-y-2">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-medium text-foreground">
+                                  {locale === 'en' ? group.labelEn : group.labelZh}
+                                </span>
+                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                  {group.items.length}
+                                </span>
                               </div>
-                            ) : (
+
                               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                                 {group.items.map(media => (
                                   <button
@@ -1234,7 +1196,7 @@ export function UnifiedOrderDetailSheet({
                                           <Play className="h-4 w-4 fill-white text-white" />
                                         </span>
                                         <span className="text-[10px] font-medium">
-                                          {t('点击播放视频', 'Play Video')}
+                                          {t('播放', 'Play')}
                                         </span>
                                       </div>
                                     ) : (
@@ -1255,9 +1217,8 @@ export function UnifiedOrderDetailSheet({
                                   </button>
                                 ))}
                               </div>
-                            )}
-                          </div>
-                        ))}
+                            </div>
+                          ))}
                       </div>
                     )}
                   </section>

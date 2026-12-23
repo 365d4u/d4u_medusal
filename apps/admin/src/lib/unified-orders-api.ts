@@ -75,20 +75,20 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
     en: 'Customer profile not found. Please verify the CUS customer number.',
   },
   ORDER_NOT_FOUND: {
-    zh: '未找到对应的统一订单，可能已不存在或编号有误。',
-    en: 'Unified order not found.',
+    zh: '未找到对应的订单，可能已不存在或编号有误。',
+    en: 'Order not found.',
   },
   ORDER_ACCESS_DENIED: {
-    zh: '当前账号无权访问统一订单模块，请联系超级管理员开通「订单」或「定制订单」权限。',
-    en: 'You do not have permission to access Unified Orders.',
+    zh: '当前账号无权访问订单模块，请联系超级管理员开通「订单」或「定制订单」权限。',
+    en: 'You do not have permission to access Orders.',
   },
   INVALID_ORDER_REQUEST: {
     zh: '提交的订单数据格式有误，请检查客户编号、金额、阶段时间与物流链接（需以 https:// 开头）后重试。',
     en: 'Invalid order payload. Check customer number, amounts, timestamps, and HTTPS tracking URL.',
   },
   ORDER_MASTER_UNAVAILABLE: {
-    zh: '统一订单服务暂时不可用，请稍后重试。',
-    en: 'Unified order service is temporarily unavailable. Please try again later.',
+    zh: '订单服务暂时不可用，请稍后重试。',
+    en: 'Order service is temporarily unavailable. Please try again later.',
   },
   IAM_LOGIN_REQUIRED: {
     zh: '登录会话已失效，请重新登录后重试。',
@@ -506,7 +506,7 @@ export function translateFulfillmentMode(
     case 'bespoke':
       return locale === 'en' ? 'Bespoke' : '定制'
     case 'standard':
-      return locale === 'en' ? 'Standard' : '现货'
+      return locale === 'en' ? 'Standard' : '标品'
     default:
       return mode || '—'
   }

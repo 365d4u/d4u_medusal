@@ -415,12 +415,12 @@ export function CustomerProfileMergeDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <GitMerge className="h-4 w-4" />
-            {t('客户主档合并（高危操作）', 'Merge Customer Profiles (High-Risk)')}
+            {t('合并客户', 'Merge Customers')}
           </DialogTitle>
           <DialogDescription>
             {t(
-              '合并后，源客户编号将被永久标记为「已合并」并指向目标客户，源客户下有效/待验证/待核邮箱将迁移至目标主档，同时立即刷新双方登录会话。',
-              'The source CUS number will be permanently marked as merged into the target profile, eligible emails will migrate to the target, and sign-in sessions on both sides will be revoked immediately.'
+              '合并后源客户将永久归并至目标客户并刷新双方登录会话，操作不可撤销。',
+              'The source customer will be permanently merged into the target and sign-in sessions will be refreshed. This cannot be undone.'
             )}
           </DialogDescription>
         </DialogHeader>
@@ -530,8 +530,8 @@ export function CustomerProfileMergeDialog({
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
                   placeholder={t(
-                    '输入 CUS 编号、CRM ID、邮箱、姓名或电话检索活跃客户...',
-                    'Search active customers by CUS no, CRM ID, email, name, or phone...'
+                    '搜索客户编号、CRM ID、邮箱、姓名或电话',
+                    'Search customer no, CRM ID, email, name, or phone'
                   )}
                   className="pl-8 pr-8"
                   data-testid="merge-counterpart-search"
@@ -585,9 +585,9 @@ export function CustomerProfileMergeDialog({
                                 CRM: {item.crm_id}
                               </span>
                             ) : null}
-                            <span className="truncate text-foreground">
-                              {item.display_name || t('未填写姓名', 'Unnamed')}
-                            </span>
+                            {item.display_name ? (
+                              <span className="truncate text-foreground">{item.display_name}</span>
+                            ) : null}
                             {item.primary_email ? (
                               <span className="truncate font-mono text-[11px] text-muted-foreground">
                                 {item.primary_email}
@@ -632,19 +632,11 @@ export function CustomerProfileMergeDialog({
 
               {/* Merge Outcome Summary */}
               {sourceProfile && targetProfile && precheck.canSubmit ? (
-                <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 text-xs text-foreground dark:border-border dark:bg-muted/40">
-                  <div className="font-medium">
-                    {t(
-                      `合并预览：将永久保留 ${targetProfile.customer_no}，迁移 ${precheck.movableIdentities.length} 个邮箱记录，${sourceProfile.customer_no} 变为已合并状态。`,
-                      `Preview: ${targetProfile.customer_no} will remain active with ${precheck.movableIdentities.length} migrated email(s); ${sourceProfile.customer_no} will become merged.`
-                    )}
-                  </div>
-                  <div className="mt-1 text-[11px] text-muted-foreground">
-                    {t(
-                      `合并后目标主档 CRM ID：${precheck.resultingCrmId || '无'}`,
-                      `Resulting CRM ID on target: ${precheck.resultingCrmId || 'None'}`
-                    )}
-                  </div>
+                <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40">
+                  {t(
+                    `保留 ${targetProfile.customer_no} · 迁移 ${precheck.movableIdentities.length} 个邮箱 · CRM ID：${precheck.resultingCrmId || '—'}`,
+                    `Keep ${targetProfile.customer_no} · Move ${precheck.movableIdentities.length} email(s) · CRM ID: ${precheck.resultingCrmId || '—'}`
+                  )}
                 </div>
               ) : null}
 
@@ -695,27 +687,21 @@ export function CustomerProfileMergeDialog({
                   onChange={e => setReason(e.target.value)}
                   maxLength={1000}
                   rows={2}
-                  placeholder={t(
-                    '请说明合并核实依据（例如：客户换用新邮箱下单，已核对历史收件人与联系记录确认同一人）',
-                    'Explain verification details for merging these two customer profiles...'
-                  )}
+                  placeholder={t('填写合并原因', 'Enter merge reason')}
                   data-testid="merge-reason-input"
                 />
               </div>
 
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="merge-evidence" className="text-xs font-medium">
-                  {t('工单 / 审批凭证备注（可选）', 'Ticket / Approval Reference (Optional)')}
+                  {t('凭证备注（可选）', 'Reference (Optional)')}
                 </Label>
                 <Input
                   id="merge-evidence"
                   value={evidenceRef}
                   onChange={e => setEvidenceRef(e.target.value)}
                   maxLength={500}
-                  placeholder={t(
-                    '例如：CRM 工单号、审批编号或客服会话链接',
-                    'e.g. ticket number, approval ID, or support conversation ref'
-                  )}
+                  placeholder={t('工单号或备注', 'Ticket number or note')}
                   data-testid="merge-evidence-input"
                 />
               </div>

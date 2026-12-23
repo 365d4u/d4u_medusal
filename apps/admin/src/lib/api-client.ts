@@ -166,11 +166,11 @@ const CODE_MESSAGES: Record<string, string> = {
   FULL_PAYMENT_REQUIRED:
     '订单尚未结清全款（含产品总价与运费），无法发货或完结 / Full payment is required before shipping or completion.',
   ORDER_NOT_FOUND:
-    '未找到对应的统一订单 / Unified order not found.',
+    '未找到对应的订单 / Order not found.',
   INVALID_ORDER_REQUEST:
     '订单请求参数无效，请核对客户号、金额、时间与物流信息后重试 / Invalid order request parameters.',
   ORDER_MASTER_UNAVAILABLE:
-    '统一订单服务暂时不可用，请稍后重试 / Unified order service is temporarily unavailable.',
+    '订单服务暂时不可用，请稍后重试 / Order service is temporarily unavailable.',
   IAM_LOGIN_REQUIRED:
     '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',

@@ -156,8 +156,8 @@ export function CommandSearch({
     }
     if (permissions.canAccessUnifiedOrders) {
       items.push({
-        label: t('统一订单 (CD)', 'Unified Orders (CD)'),
-        keywords: 'unified orders cd product order bespoke standard 统一订单 产品订单 建单 里程碑',
+        label: t('订单（新）', 'Orders (New)'),
+        keywords: 'orders new product bespoke standard 订单 新订单 定制 标品 建单',
         href: '/unified-orders',
         icon: <Layers className="h-4 w-4 text-muted-foreground" />,
       })
@@ -203,8 +203,8 @@ export function CommandSearch({
           icon: <Users className="h-4 w-4 text-muted-foreground" />,
         },
         {
-          label: t('客户主档 (CUS)', 'Customer Master (CUS)'),
-          keywords: 'customer profiles master cus crm merge 客户主档 客户编号 合并 邮箱',
+          label: t('客户档案', 'Customer Profiles'),
+          keywords: 'customer profiles crm merge 客户档案 客户编号 合并 邮箱',
           href: '/customer-profiles',
           icon: <Contact className="h-4 w-4 text-muted-foreground" />,
         }
@@ -250,7 +250,7 @@ export function CommandSearch({
       />
       <CommandList>
         {query.trim().length >= 2 && permissions.canAccessUnifiedOrders && (
-          <CommandGroup heading={t('统一订单快捷检索 (CD)', 'Unified Orders Lookup (CD)')}>
+          <CommandGroup heading={t('订单检索', 'Order Lookup')}>
             <CommandItem
               value={`search-unified-orders-${query}`}
               onSelect={() => go(`/unified-orders?q=${encodeURIComponent(query.trim())}`)}
@@ -259,8 +259,8 @@ export function CommandSearch({
               <Layers className="h-4 w-4 text-muted-foreground" />
               <span>
                 {t(
-                  `在「统一订单 (CD)」中检索 "${query.trim()}"`,
-                  `Search "${query.trim()}" in Unified Orders (CD)`
+                  `在「订单（新）」中检索 "${query.trim()}"`,
+                  `Search "${query.trim()}" in Orders (New)`
                 )}
               </span>
             </CommandItem>
@@ -270,7 +270,7 @@ export function CommandSearch({
         {query.trim().length >= 2 && permissions.canAccessUnifiedOrders && <CommandSeparator />}
 
         {query.trim().length >= 2 && permissions.canAccessCustomers && (
-          <CommandGroup heading={t('客户主档快捷检索 (CUS)', 'Customer Master Lookup')}>
+          <CommandGroup heading={t('客户档案检索', 'Customer Profile Lookup')}>
             <CommandItem
               value={`search-customer-profiles-${query}`}
               onSelect={() => {
@@ -287,12 +287,12 @@ export function CommandSearch({
               <span>
                 {/^CUS\d+$/i.test(query.trim())
                   ? t(
-                      `直接打开客户主档 ${query.trim().toUpperCase()}`,
+                      `打开客户档案 ${query.trim().toUpperCase()}`,
                       `Open Customer Profile ${query.trim().toUpperCase()}`
                     )
                   : t(
-                      `在「客户主档 (CUS)」中检索 "${query.trim()}"`,
-                      `Search "${query.trim()}" in Customer Master (CUS)`
+                      `在「客户档案」中检索 "${query.trim()}"`,
+                      `Search "${query.trim()}" in Customer Profiles`
                     )}
               </span>
             </CommandItem>
