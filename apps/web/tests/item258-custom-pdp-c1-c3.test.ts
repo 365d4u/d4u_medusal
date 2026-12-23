@@ -1581,7 +1581,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
 
       // Dual-track invariant: Standard Ready-to-Ship PDP stays on existing ProductDetailClient
       assert.equal(await page.locator('[data-custom-pdp-hybrid="true"]').count(), 0)
-      assert.equal(await page.locator('nav[aria-label="Breadcrumb"]').count(), 1)
+      assert.equal(await page.locator('nav[aria-label="Breadcrumb"]').count(), 0)
       assert.equal((await page.getByTestId('pdp-price').textContent())?.trim(), '$290.00')
       assert.equal(await page.getByTestId('pdp-add-to-bag').count(), 1)
 
@@ -1591,6 +1591,12 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       assert.equal(stdJsonLd['@type'], 'ProductGroup')
       assert.ok(Array.isArray(stdJsonLd.hasVariant))
       assert.deepEqual(stdJsonLd.hasVariant.map(v => v.offers.price), ['290.00', '320.00'])
+
+      const breadcrumbJsonLd = JSON.parse(
+        (await page.locator('script[type="application/ld+json"]').nth(1).textContent()) ?? '{}'
+      ) as Record<string, unknown>
+      assert.equal(breadcrumbJsonLd['@type'], 'BreadcrumbList')
+      assert.ok(Array.isArray(breadcrumbJsonLd.itemListElement))
 
       await assertZeroOverflowAndNoBlur(page, 'desktop standard PDP')
       assert.deepEqual(pageErrors, [])

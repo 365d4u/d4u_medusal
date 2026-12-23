@@ -25,7 +25,11 @@ import {
 } from '@/lib/catalog-api'
 import { buildProductJsonLd } from '@/lib/custom-product-pricing'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
-import { buildProductPageMetadata, productOpenGraphProperties } from '@/lib/seo-metadata'
+import {
+  buildBreadcrumbListJsonLd,
+  buildProductPageMetadata,
+  productOpenGraphProperties,
+} from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
 
@@ -169,6 +173,22 @@ export default async function ProductDetailPage({
 
   // Safe Product JSON-LD: strictly omit offers/price on Custom Quote pieces (never leak starter deposit)
   const productJsonLd = buildProductJsonLd(product)
+  const breadcrumbJsonLd = buildBreadcrumbListJsonLd(
+    [
+      { label: 'Home', href: '/' },
+      { label: 'Shop', href: '/shop' },
+      ...(primaryCategory
+        ? [
+            {
+              label: primaryCategory.name,
+              href: `/product-category/${encodeURIComponent(primaryCategory.handle)}`,
+            },
+          ]
+        : []),
+      { label: product.title },
+    ],
+    `/product/${encodeURIComponent(product.handle)}`
+  )
   const productMeta = Object.entries(productOpenGraphProperties(product)).map(
     ([property, content]) => <meta key={property} property={property} content={content} />
   )
@@ -188,6 +208,12 @@ export default async function ProductDetailPage({
           // Safe JSON-LD with strict `<` / `>` / `&` escaping (zero raw legacy HTML)
           dangerouslySetInnerHTML={{ __html: serializeJsonLd(productJsonLd) }}
         />
+        {breadcrumbJsonLd ? (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+          />
+        ) : null}
 
         <CustomProductDetailClient
           product={product}
@@ -215,53 +241,14 @@ export default async function ProductDetailPage({
         // Safe JSON-LD with strict `<` / `>` / `&` escaping (zero raw legacy HTML)
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(productJsonLd) }}
       />
+      {breadcrumbJsonLd ? (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+        />
+      ) : null}
 
-      {/* Proposal C Breadcrumb Band */}
-      <div className="border-b border-[#ece9e2]">
-        <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-3">
-          <nav aria-label="Breadcrumb">
-            <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
-              <li>
-                <Link
-                  href="/"
-                  className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-                >
-                  Home
-                </Link>
-              </li>
-              <li aria-hidden="true">/</li>
-              <li>
-                <Link
-                  href="/shop"
-                  className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-                >
-                  Shop
-                </Link>
-              </li>
-              {primaryCategory ? (
-                <>
-                  <li aria-hidden="true">/</li>
-                  <li>
-                    <Link
-                      href={`/product-category/${encodeURIComponent(primaryCategory.handle)}`}
-                      prefetch={false}
-                      className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-                    >
-                      {primaryCategory.name}
-                    </Link>
-                  </li>
-                </>
-              ) : null}
-              <li aria-hidden="true">/</li>
-              <li className="font-medium text-[#111111] truncate max-w-[260px] sm:max-w-md">
-                {product.title}
-              </li>
-            </ol>
-          </nav>
-        </div>
-      </div>
-
-      <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-6 pb-20 sm:pt-7">
+      <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 pt-4 pb-20 sm:pt-6">
         {/* Main Gallery + Purchase / Custom Quote Panel (Streams immediately without waiting on policies/discussion) */}
         <ProductDetailClient
           product={product}

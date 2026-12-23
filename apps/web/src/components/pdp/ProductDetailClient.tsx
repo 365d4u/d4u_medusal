@@ -1476,7 +1476,7 @@ export function ProductDetailClient({
           .slice(0, 2)
           .map((c) => c.name)
           .join(' · ')
-      : '365D4U ATELIER'
+      : null
 
   const hasFavoritesCount = favoritesCount > 0
   const wishlistAriaLabel = hasFavoritesCount
@@ -1761,19 +1761,21 @@ export function ProductDetailClient({
           customQuoteMenuOpen ? 'relative z-[39]' : ''
         }`}
       >
-        {/* 1. Eyebrow + Title + Price */}
+        {/* 1. Category Label + Title + Price */}
         <div className="flex flex-col gap-2.5 min-w-0">
-          <div
-            data-testid="pdp-eyebrow-row"
-            className="flex items-center min-h-[18px]"
-          >
-            <p
-              data-testid="pdp-eyebrow-label"
-              className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]"
+          {eyebrowLabel ? (
+            <div
+              data-testid="pdp-eyebrow-row"
+              className="flex items-center min-h-[18px]"
             >
-              {eyebrowLabel}
-            </p>
-          </div>
+              <p
+                data-testid="pdp-eyebrow-label"
+                className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]"
+              >
+                {eyebrowLabel}
+              </p>
+            </div>
+          ) : null}
 
           <h1 className="m-0 text-[26px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.16] text-[#111111]">
             {product.title}

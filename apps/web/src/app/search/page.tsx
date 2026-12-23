@@ -47,30 +47,11 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
   if (!params.q) {
     return (
       <main id="main-content" className="w-full bg-white text-[#111111]">
-        <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-20 sm:pt-6 sm:pb-24">
-          <nav aria-label="Breadcrumb" className="mb-5">
-            <ol className="flex items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
-              <li>
-                <Link href="/" className="text-[#737373] hover:text-[#111111] no-underline">
-                  Home
-                </Link>
-              </li>
-              <li aria-hidden="true">/</li>
-              <li className="font-medium text-[#111111]">Search</li>
-            </ol>
-          </nav>
-
-          <header className="space-y-3 mb-7">
-            <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
-              CATALOG SEARCH
-            </p>
-            <h1 className="m-0 text-[30px] sm:text-[38px] font-semibold tracking-[-0.02em] text-[#111111]">
+        <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-20 sm:pt-5 sm:pb-24">
+          <header className="mb-4 sm:mb-5">
+            <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111]">
               Search 365D4U Jewelry
             </h1>
-            <p className="m-0 text-[14.5px] text-[#595959] max-w-xl">
-              Search by style, title, setting, or SKU across our custom atelier and
-              ready-to-ship collection.
-            </p>
           </header>
 
           <SearchBarClient initialQuery="" />
@@ -138,7 +119,6 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
     <CatalogBrowseView
       basePath="/search"
       title={`Results for “${params.q}”`}
-      eyebrow="CATALOG SEARCH"
       breadcrumbs={[
         { label: 'Home', href: '/' },
         { label: 'Search' },

@@ -73,6 +73,49 @@ export function toCanonicalSiteUrl(path: `/${string}`): string {
   return `${SITE_ORIGIN}${path}`
 }
 
+export interface BreadcrumbJsonLdItem {
+  label: string
+  href?: string
+}
+
+/**
+ * Builds Schema.org `BreadcrumbList` JSON-LD so catalog and product pages
+ * preserve full search-engine breadcrumb hierarchy without rendering a visible
+ * breadcrumb bar above the fold.
+ */
+export function buildBreadcrumbListJsonLd(
+  items: ReadonlyArray<BreadcrumbJsonLdItem>,
+  currentPath?: string
+): Record<string, unknown> | null {
+  const normalized = items
+    .map((item) => ({
+      label: item.label.trim(),
+      href: item.href?.trim(),
+    }))
+    .filter((item) => item.label.length > 0)
+
+  if (normalized.length === 0) return null
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: normalized.map((crumb, idx) => {
+      const isLast = idx === normalized.length - 1
+      const pathCandidate = crumb.href ?? (isLast ? currentPath : undefined)
+      const resolvedUrl =
+        pathCandidate && pathCandidate.startsWith('/')
+          ? toCanonicalSiteUrl(pathCandidate as `/${string}`)
+          : undefined
+      return {
+        '@type': 'ListItem',
+        position: idx + 1,
+        name: crumb.label,
+        ...(resolvedUrl ? { item: resolvedUrl } : {}),
+      }
+    }),
+  }
+}
+
 export interface StorefrontPageMetadataInput {
   title: Metadata['title']
   ogTitle: string

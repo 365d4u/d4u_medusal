@@ -256,7 +256,7 @@ export function CatalogToolbarClient({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] py-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[#e5e5e5] py-2">
       <div className="flex items-center gap-3">
         <p className="m-0 text-[13.5px] text-[#595959] tabular-nums">
           <span className="font-semibold text-[#111111]">

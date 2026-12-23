@@ -14,28 +14,15 @@ export default function ShopLoading() {
       aria-label="Loading catalog"
       className="w-full bg-white text-[#111111]"
     >
-      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28">
-        {/* Breadcrumb Skeleton */}
-        <div className="mb-3.5 sm:mb-4 flex items-center gap-2 h-[19px]">
-          <div className="h-3 w-10 rounded-full bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
-          <span aria-hidden="true" className="text-[12.5px] text-[#d4d0c8]">
-            /
-          </span>
-          <div className="h-3 w-12 rounded-full bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
-        </div>
-
-        {/* Compact Page Header Skeleton */}
-        <header className="mb-4 sm:mb-5 space-y-2">
-          <div className="h-3 w-28 rounded-full bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
-          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5">
-            <div className="h-9 sm:h-10 w-56 sm:w-72 rounded-lg bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
-            <div className="h-4 w-32 rounded-full bg-[#f7f6f3] animate-pulse motion-reduce:animate-none" />
-          </div>
-          <div className="h-4 w-full max-w-xl rounded-full bg-[#f7f6f3] animate-pulse motion-reduce:animate-none" />
+      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-24 sm:pt-5 sm:pb-28">
+        {/* Minimalist Compact Page Header Skeleton */}
+        <header className="mb-2.5 sm:mb-4 flex items-baseline justify-between gap-3">
+          <div className="h-7 sm:h-9 w-44 sm:w-64 rounded-lg bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
+          <div className="h-4 w-20 rounded-full bg-[#f7f6f3] animate-pulse motion-reduce:animate-none" />
         </header>
 
         {/* Slim Count + Sort Bar Skeleton */}
-        <div className="flex items-center justify-between gap-3 border-y border-[#e5e5e5] py-2.5">
+        <div className="flex items-center justify-between gap-3 border-y border-[#e5e5e5] py-2">
           <div className="h-4 w-20 rounded-full bg-[#ece9e2] animate-pulse motion-reduce:animate-none" />
           <div className="flex items-center gap-2">
             <div className="h-3.5 w-12 rounded-full bg-[#f7f6f3] animate-pulse motion-reduce:animate-none" />
@@ -44,7 +31,7 @@ export default function ShopLoading() {
         </div>
 
         {/* 2 / 3 / 4 Column Waterfall Card Grid Skeleton */}
-        <div className="mt-5 sm:mt-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4 lg:gap-5">
+        <div className="mt-3.5 sm:mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4 lg:gap-5">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div
               key={idx}

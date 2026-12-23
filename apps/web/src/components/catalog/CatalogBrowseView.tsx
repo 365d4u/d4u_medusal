@@ -7,11 +7,13 @@ import { CatalogToolbarClient } from './CatalogControlsClient'
 import {
   buildCatalogHref,
   pruneFacetsForFilterDrawer,
+  serializeJsonLd,
   type CatalogBrowseResult,
   type CategoryNode,
   type ShopBrowseParams,
   type ShopFacets,
 } from '@/lib/catalog-api'
+import { buildBreadcrumbListJsonLd } from '@/lib/seo-metadata'
 
 export interface BreadcrumbItem {
   label: string
@@ -21,8 +23,6 @@ export interface BreadcrumbItem {
 export interface CatalogBrowseViewProps {
   basePath: string
   title: string
-  eyebrow?: string
-  description?: string
   breadcrumbs: BreadcrumbItem[]
   params: ShopBrowseParams
   result: CatalogBrowseResult
@@ -44,8 +44,6 @@ export interface CatalogBrowseViewProps {
 export function CatalogBrowseView({
   basePath,
   title,
-  eyebrow = '365D4U CATALOG',
-  description,
   breadcrumbs,
   params,
   result,
@@ -117,76 +115,46 @@ export function CatalogBrowseView({
   }
 
   const drawerFacets = pruneFacetsForFilterDrawer(facets, params.tag)
+  const breadcrumbJsonLd = buildBreadcrumbListJsonLd(breadcrumbs, basePath)
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
-      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-5 pb-24 sm:pt-6 sm:pb-28">
-        {/* Breadcrumb */}
+      {breadcrumbJsonLd ? (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+        />
+      ) : null}
+      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-24 sm:pt-5 sm:pb-28">
         {params.q ? (
           <CatalogSearchTracker
             query={params.q}
             pageType={basePath === '/shop' ? 'shop_search' : 'search_results'}
           />
         ) : null}
-        <nav aria-label="Breadcrumb" className="mb-3.5 sm:mb-4">
-          <ol className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#737373] list-none m-0 p-0">
-            {breadcrumbs.map((crumb, idx) => {
-              const isLast = idx === breadcrumbs.length - 1
-              return (
-                <li
-                  key={`${crumb.label}-${idx}`}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  {idx > 0 ? <span aria-hidden="true">/</span> : null}
-                  {crumb.href && !isLast ? (
-                    <Link
-                      href={crumb.href}
-                      prefetch={false}
-                      className="text-[#737373] hover:text-[#111111] no-underline transition-colors"
-                    >
-                      {crumb.label}
-                    </Link>
-                  ) : (
-                    <span className="font-medium text-[#111111]">{crumb.label}</span>
-                  )}
-                </li>
-              )
-            })}
-          </ol>
-        </nav>
 
-        {/* Compact Page Header */}
-        <header className="mb-4 sm:mb-5 space-y-1.5">
-          <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
-            {eyebrow}
+        {/* Minimalist Compact Page Header */}
+        <header className="mb-2.5 sm:mb-4 flex items-baseline justify-between gap-3">
+          <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111] min-w-0 truncate">
+            {title}
+          </h1>
+          <p className="m-0 shrink-0 text-[12.5px] sm:text-[13px] text-[#666666] tabular-nums whitespace-nowrap">
+            {result.count.toLocaleString('en-US')}{' '}
+            {result.count === 1 ? 'design' : 'designs'}
           </p>
-          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2.5">
-            <h1 className="m-0 text-[28px] sm:text-[36px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111]">
-              {title}
-            </h1>
-            <p className="m-0 text-[13px] text-[#666666] tabular-nums">
-              {result.count.toLocaleString('en-US')}{' '}
-              {result.count === 1 ? 'design available' : 'designs available'}
-            </p>
-          </div>
-          {description ? (
-            <p className="m-0 max-w-2xl text-[14.5px] leading-[1.6] text-[#555555]">
-              {description}
-            </p>
-          ) : null}
         </header>
 
-        {topSlot ? <div className="mb-4 sm:mb-5">{topSlot}</div> : null}
+        {topSlot ? <div className="mb-3 sm:mb-4">{topSlot}</div> : null}
 
         {/* Subcategory Quick-Pills (Category Pages) */}
         {subcategories.length > 0 ? (
-          <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="mb-2.5 sm:mb-3.5 flex flex-wrap items-center gap-1.5 sm:gap-2">
             {subcategories.map((child) => (
               <Link
                 key={child.id}
                 href={child.href}
                 prefetch={false}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#f8f9fa] px-4 py-1.5 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] hover:bg-white transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#f8f9fa] px-3.5 py-1 sm:px-4 sm:py-1.5 text-[12.5px] sm:text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] hover:bg-white transition-colors"
               >
                 <span>{child.name}</span>
                 {child.count !== null && child.count > 0 ? (
@@ -233,7 +201,7 @@ export function CatalogBrowseView({
         ) : null}
 
         {/* Full-Width Masonry Waterfall Canvas */}
-        <div className="mt-5 sm:mt-6 min-w-0">
+        <div className="mt-3.5 sm:mt-5 min-w-0">
           {result.products.length > 0 ? (
             <CategoryWaterfallGrid
               key={`${basePath}:${categoryId ?? ''}:${params.sort}:${params.tag ?? ''}:${params.collection ?? ''}:${params.feed ?? ''}:${params.q ?? ''}:${result.page}`}

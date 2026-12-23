@@ -138,24 +138,10 @@ export default async function ProductCategoryPage({
     })),
   ]
 
-  const rootHandle = node.pathSegments[0]
-  const description =
-    CATEGORY_DESCRIPTIONS[node.handle] ??
-    CATEGORY_DESCRIPTIONS[rootHandle] ??
-    `Explore ${node.name} crafted in the 365D4U fine jewelry atelier.`
-
   return (
     <CatalogBrowseView
       basePath={node.href}
       title={node.name}
-      eyebrow={
-        rootHandle === 'high-custom'
-          ? 'BESPOKE CUSTOM ATELIER'
-          : rootHandle === 'ready-to-ship'
-            ? 'EXPRESS DISPATCH'
-            : '365D4U CATEGORY'
-      }
-      description={description}
       breadcrumbs={crumbItems}
       params={effectiveParams}
       result={result}
