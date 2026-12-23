@@ -118,6 +118,16 @@ export async function mirrorDetail(db: Connection, customerId: string, email: st
       ${scope.sql} AND ${column}=$4 ORDER BY id LIMIT 1`,
     [...scope.params,key])
   if (!row) return null
+  const media = await visibleStageMedia(db, row.product, row.id)
+  const order = summary(row)
+  const { total_cents, paid_cents } = order
+  return { ...order, ...storedFlowDetail(row.detail_json, media),
+    balance_cents: total_cents !== null && total_cents > 0 && paid_cents !== null
+      ? Math.max(0, total_cents - paid_cents) : null,
+  }
+}
+
+export async function visibleStageMedia(db: Connection, product: string, stagingId: string) {
   // A pending upload may predate the order. Never expose it to two pieces whose
   // normalized product numbers collide. Already linked media stays on its piece.
   const { rows: media } = await db.query<StageMediaRow>(
@@ -127,13 +137,8 @@ export async function mirrorDetail(db: Connection, customerId: string, email: st
           SELECT 1 FROM public.d4u_flow_order_staging WHERE upper(btrim(flow_product_no))=$1 AND id<>$2
         )))
       ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,length(source_report_id),source_report_id,id`,
-    [row.product,row.id])
-  const order = summary(row)
-  const { total_cents, paid_cents } = order
-  return { ...order, ...storedFlowDetail(row.detail_json, media),
-    balance_cents: total_cents !== null && total_cents > 0 && paid_cents !== null
-      ? Math.max(0, total_cents - paid_cents) : null,
-  }
+    [product,stagingId])
+  return media
 }
 
 type ProductReader = Connection & Pick<AccountWork, 'prepared'>

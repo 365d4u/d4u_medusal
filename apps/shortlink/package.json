@@ -1,0 +1,18 @@
+{
+  "name": "d4u-shortlink",
+  "private": true,
+  "version": "1.0.0",
+  "engines": { "node": ">=22.22.0" },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/main.js",
+    "migrate": "node scripts/migrate.cjs",
+    "test": "npm run build && node --test tests/*.test.cjs"
+  },
+  "dependencies": { "pg": "8.16.3" },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "8.15.6",
+    "typescript": "^5.6.2"
+  }
+}

@@ -29,6 +29,25 @@ export const studioOrderNumber = /^[A-Z0-9][A-Z0-9 _/-]{0,79}$/
 export const studioStages = ['sketch', 'cad', 'production', 'ready', 'shipping', 'delivered'] as const
 export type StudioStage = typeof studioStages[number]
 
+export const orderProgressFocusStages = [
+  'sketch', 'cad', 'wax', 'casting', 'polish', 'finished', 'shipping', 'delivered',
+] as const
+export type OrderProgressFocusStage = typeof orderProgressFocusStages[number]
+export interface OrderProgressTrackRequest { token: string }
+export interface OrderProgressTrackOrder {
+  order_no: string
+  title: string
+  status: string
+  current_stage: StudioStage | null
+  stage_updates: Partial<Record<StudioStage, string>>
+  preview_url: string | null
+  galleries: { kind: 'sketch' | 'cad' | 'wax' | 'casting'; media: StudioMedia[] }[]
+}
+export type OrderProgressTrackResponse =
+  | { status: 'not_found' }
+  | { status: 'expired' }
+  | { status: 'active'; focus_stage: OrderProgressFocusStage | null; expires_at: string; order: OrderProgressTrackOrder }
+
 export interface StudioMedia {
   type: 'image' | 'video'
   url: string
