@@ -32,6 +32,7 @@ import {
 } from '@/lib/waterfall-layout'
 import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
 import { CardCoverVideo } from '@/components/storefront/CardCoverVideo'
+import { ObsidianPlaceholder } from '@/components/storefront/ObsidianPlaceholder'
 import { CardNavigationFeedback } from '@/components/storefront/CardNavigationFeedback'
 import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 
@@ -706,24 +707,28 @@ export function WaterfallProductCard({
             className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
-              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
                 {pillLabel}
               </span>
             ) : null}
             <div className="relative w-full h-full">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                ref={posterImgRef}
-                sizes={WATERFALL_SIZES}
-                srcSet={thumbnailSrcSet(resolvedPosterSrc)}
-                src={resolvedPosterSrc}
-                alt={product.title}
-                loading="lazy"
-                decoding="async"
-                onLoad={handlePosterLoad}
-                onError={handlePosterError}
-                className={posterClassName}
-              />
+              {resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE ? (
+                <ObsidianPlaceholder alt={product.title} className={posterClassName} />
+              ) : (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  ref={posterImgRef}
+                  sizes={WATERFALL_SIZES}
+                  srcSet={thumbnailSrcSet(resolvedPosterSrc)}
+                  src={resolvedPosterSrc}
+                  alt={product.title}
+                  loading="lazy"
+                  decoding="async"
+                  onLoad={handlePosterLoad}
+                  onError={handlePosterError}
+                  className={posterClassName}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -741,7 +746,7 @@ export function WaterfallProductCard({
             className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
           >
             {pillLabel ? (
-              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
                 {pillLabel}
               </span>
             ) : null}
@@ -749,7 +754,7 @@ export function WaterfallProductCard({
             {hasVideo && !isVideoFailed ? (
               <span
                 aria-hidden="true"
-                className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+                className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full border border-white/15 bg-[#111111] text-white transition-all duration-300 ${
                   isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
                 }`}
               >
@@ -783,19 +788,23 @@ export function WaterfallProductCard({
                 />
               ) : (
                 <>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    ref={posterImgRef}
-                    sizes={WATERFALL_SIZES}
-                    srcSet={thumbnailSrcSet(resolvedPosterSrc)}
-                    src={resolvedPosterSrc}
-                    alt={product.title}
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={handlePosterLoad}
-                    onError={handlePosterError}
-                    className={posterClassName}
-                  />
+                  {resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE ? (
+                    <ObsidianPlaceholder alt={product.title} className={posterClassName} />
+                  ) : (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      ref={posterImgRef}
+                      sizes={WATERFALL_SIZES}
+                      srcSet={thumbnailSrcSet(resolvedPosterSrc)}
+                      src={resolvedPosterSrc}
+                      alt={product.title}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={handlePosterLoad}
+                      onError={handlePosterError}
+                      className={posterClassName}
+                    />
+                  )}
                   {shouldMountHover && hoverImageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -839,7 +848,7 @@ export function WaterfallProductCard({
           className={`relative w-full bg-[#f4f2ee] overflow-hidden ${isHairline ? 'rounded-none' : radiusClass} isolate`}
         >
           {pillLabel ? (
-            <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+            <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
               {pillLabel}
             </span>
           ) : null}
@@ -848,7 +857,7 @@ export function WaterfallProductCard({
           {hasVideo && !isVideoFailed ? (
             <span
               aria-hidden="true"
-              className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+              className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full border border-white/15 bg-[#111111] text-white transition-all duration-300 ${
                 isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
               }`}
             >
@@ -891,19 +900,23 @@ export function WaterfallProductCard({
             ) : (
               <>
                 {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  ref={posterImgRef}
-                  sizes={WATERFALL_SIZES}
-                  srcSet={thumbnailSrcSet(resolvedPosterSrc)}
-                  src={resolvedPosterSrc}
-                  alt={product.title}
-                  loading="lazy"
-                  decoding="async"
-                  onLoad={handlePosterLoad}
-                  onError={handlePosterError}
-                  className={posterClassName}
-                />
+                {resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE ? (
+                  <ObsidianPlaceholder alt={product.title} className={posterClassName} />
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    ref={posterImgRef}
+                    sizes={WATERFALL_SIZES}
+                    srcSet={thumbnailSrcSet(resolvedPosterSrc)}
+                    src={resolvedPosterSrc}
+                    alt={product.title}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={handlePosterLoad}
+                    onError={handlePosterError}
+                    className={posterClassName}
+                  />
+                )}
 
                 {/* Smooth ready-gated hover image overlay for photo-only cards */}
                 {shouldMountHover && hoverImageUrl ? (

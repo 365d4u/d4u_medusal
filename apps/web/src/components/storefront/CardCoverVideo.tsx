@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import { useWaterfallVideoCoordinator } from '@/components/catalog/WaterfallVideoContext'
 import { SafeMediaImage } from './SafeMediaImage'
 
@@ -135,7 +134,7 @@ export function CardCoverVideo({
   const isFrameReady = shouldMount && readyVideoKey === activeVideoKey
   const isPlaying = shouldPlay && playingVideoKey === activeVideoKey
 
-  const resolvedPosterUrl = posterUrl || PLACEHOLDER_JEWELRY_IMAGE
+  const resolvedPosterUrl = posterUrl || undefined
 
   const reportNaturalDimensionsIfValid = useCallback(
     (video: HTMLVideoElement | null) => {

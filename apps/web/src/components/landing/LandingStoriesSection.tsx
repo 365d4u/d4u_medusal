@@ -13,6 +13,7 @@ import {
   resolveStoryVideoUrl,
 } from '@/lib/landing-preview-client'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+import { ObsidianPlaceholder } from '@/components/storefront/ObsidianPlaceholder'
 import { LandingStoryPlayerModal } from './LandingStoryPlayerModal'
 
 export interface LandingStoriesSectionProps {
@@ -164,6 +165,11 @@ export function LandingStoriesSection({
                       }
                       className="h-full w-full object-cover"
                     />
+                  ) : posterUrl === PLACEHOLDER_JEWELRY_IMAGE ? (
+                    <ObsidianPlaceholder
+                      alt={item.title}
+                      className="h-full w-full transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                    />
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -178,11 +184,11 @@ export function LandingStoriesSection({
                   {/* Top solid monochrome badges */}
                   <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5">
                     {!item.in_stock ? (
-                      <span className="inline-flex items-center rounded-full bg-[#111111] px-2.5 py-1 text-[10.5px] font-medium text-[#FFFFFF] leading-none">
+                      <span className="inline-flex items-center rounded-full border border-white/15 bg-[#111111] px-2.5 py-1 text-[10.5px] font-medium text-[#FFFFFF] leading-none">
                         Out of Stock
                       </span>
                     ) : item.is_ready_to_ship ? (
-                      <span className="inline-flex items-center rounded-full bg-[#111111] px-2.5 py-1 text-[10.5px] font-medium text-[#FFFFFF] leading-none">
+                      <span className="inline-flex items-center rounded-full border border-white/15 bg-[#111111] px-2.5 py-1 text-[10.5px] font-medium text-[#FFFFFF] leading-none">
                         Ready to Ship
                       </span>
                     ) : (
@@ -191,7 +197,7 @@ export function LandingStoriesSection({
 
                     <span
                       aria-hidden="true"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#111111] text-[#FFFFFF]"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-[#111111] text-[#FFFFFF]"
                     >
                       <Play className="h-3 w-3 translate-x-[0.5px]" fill="currentColor" strokeWidth={1.5} />
                     </span>

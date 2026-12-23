@@ -29,6 +29,7 @@ import {
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 import { CardCoverVideo } from '@/components/storefront/CardCoverVideo'
+import { ObsidianPlaceholder } from '@/components/storefront/ObsidianPlaceholder'
 import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 import { HotHeartIcon, HotOutIcon } from './HotIcons'
 
@@ -323,25 +324,24 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
               order={index}
               hovered={hovered}
             />
+          ) : posterSrc === PLACEHOLDER_JEWELRY_IMAGE ? (
+            <ObsidianPlaceholder
+              alt={product.title}
+              className="hc-photo-img"
+              loading={index > 7 ? 'lazy' : 'eager'}
+            />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               className="hc-photo-img"
               src={posterSrc}
-              srcSet={
-                posterSrc !== PLACEHOLDER_JEWELRY_IMAGE
-                  ? thumbnailSrcSet(posterSrc)
-                  : undefined
-              }
+              srcSet={thumbnailSrcSet(posterSrc)}
               sizes={WATERFALL_SIZES}
               alt={product.title}
               loading={index > 7 ? 'lazy' : 'eager'}
               decoding="async"
               onError={(event) => {
-                if (
-                  posterSrc !== PLACEHOLDER_JEWELRY_IMAGE &&
-                  retryOriginalImage(event.currentTarget)
-                ) {
+                if (retryOriginalImage(event.currentTarget)) {
                   return
                 }
                 setFailedImage(true)

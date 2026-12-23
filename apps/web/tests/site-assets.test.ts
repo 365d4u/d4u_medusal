@@ -21,7 +21,7 @@ describe('Item 225 + Item 301: fixed storefront assets', () => {
       favicon: `${cdn}/brand/favicon.ico`,
       appleTouchIcon: `${cdn}/brand/apple-touch-icon.png`,
     })
-    assert.equal(PLACEHOLDER_JEWELRY_IMAGE, `${ui}/placeholders/jewelry-placeholder.svg`)
+    assert.equal(PLACEHOLDER_JEWELRY_IMAGE, `${ui}/placeholders/placeholder-365d4u-obsidian-v2.webp`)
     const urls = [
       ...Object.values(SITE_BRAND_ASSETS),
       PLACEHOLDER_JEWELRY_IMAGE,

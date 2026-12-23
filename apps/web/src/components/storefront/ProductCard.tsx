@@ -196,7 +196,7 @@ export function ProductCard({
         className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px] isolate`}
       >
         {pillLabel ? (
-          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111] text-white px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}
           </span>
         ) : null}

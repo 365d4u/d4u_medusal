@@ -11,6 +11,7 @@ import {
   Plus,
   X,
 } from 'lucide-react'
+import { ObsidianPlaceholder } from '@/components/storefront/ObsidianPlaceholder'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
   PLACEHOLDER_JEWELRY_IMAGE,
@@ -1081,21 +1082,28 @@ export function ProductGalleryLightbox({
                 }}
                 className="flex items-center justify-center will-change-transform"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  ref={imgRef}
-                  src={safeImageUrl}
-                  alt={activeSlide.alt || productTitle}
-                  draggable={false}
-                  loading="lazy"
-                  decoding="async"
-                  onError={() => {
-                    if (activeSlide.url && imageFailedUrl !== activeSlide.url) {
-                      setImageFailedUrl(activeSlide.url)
-                    }
-                  }}
-                  className="pointer-events-none block max-h-[calc(100dvh-168px)] max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-140px)] w-auto h-auto object-contain rounded-[4px] shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
-                />
+                {safeImageUrl === PLACEHOLDER_JEWELRY_IMAGE ? (
+                  <ObsidianPlaceholder
+                    alt={activeSlide.alt || productTitle}
+                    className="pointer-events-none h-[min(70dvh,560px)] w-[min(86vw,560px)] rounded-[4px] shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
+                  />
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    ref={imgRef}
+                    src={safeImageUrl}
+                    alt={activeSlide.alt || productTitle}
+                    draggable={false}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => {
+                      if (activeSlide.url && imageFailedUrl !== activeSlide.url) {
+                        setImageFailedUrl(activeSlide.url)
+                      }
+                    }}
+                    className="pointer-events-none block max-h-[calc(100dvh-168px)] max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-140px)] w-auto h-auto object-contain rounded-[4px] shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
+                  />
+                )}
               </div>
             ) : activeSlide?.type === 'video' && safeVideoUrl ? (
               <div

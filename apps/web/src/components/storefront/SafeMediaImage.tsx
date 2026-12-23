@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import { retryOriginalImage, thumbnailSrcSet } from '@/lib/responsive-images'
+import { ObsidianPlaceholder } from './ObsidianPlaceholder'
 
 export interface SafeMediaImageProps {
   src: string | null | undefined
@@ -21,8 +22,8 @@ export interface SafeMediaImageProps {
 }
 
 /**
- * Renders a validated CDN image with automatic graceful fallback to the shared
- * 365D4U monochrome studio placeholder SVG so broken-image icons never appear.
+ * Renders a validated CDN image with automatic graceful fallback to the
+ * 365D4U Obsidian Atelier placeholder so broken-image icons never appear.
  */
 export function SafeMediaImage({
   src,
@@ -42,7 +43,21 @@ export function SafeMediaImage({
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const failed = Boolean(src && failedSrc === src)
   if (failed && hideOnError) return null
-  const resolvedSrc = !failed && src ? src : PLACEHOLDER_JEWELRY_IMAGE
+  const isPlaceholder = failed || !src || src === PLACEHOLDER_JEWELRY_IMAGE
+
+  if (isPlaceholder) {
+    return (
+      <ObsidianPlaceholder
+        alt={alt}
+        className={className}
+        loading={loading}
+        aria-hidden={ariaHidden}
+        data-hover-image={dataHoverImage}
+        data-cover-video-poster={dataCoverVideoPoster}
+        data-lazy-video-poster={dataLazyVideoPoster}
+      />
+    )
+  }
 
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -50,8 +65,8 @@ export function SafeMediaImage({
       width={width}
       height={height}
       sizes={sizes}
-      srcSet={sizes ? thumbnailSrcSet(resolvedSrc, thumbnail) : undefined}
-      src={resolvedSrc}
+      srcSet={sizes ? thumbnailSrcSet(src, thumbnail) : undefined}
+      src={src}
       alt={alt}
       loading={loading}
       decoding="async"
