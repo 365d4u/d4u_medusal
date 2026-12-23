@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { fetchAccountSession } from '@/lib/account-api'
-import { clearCheckoutDraft, saveCheckoutDraft, takeCheckoutDraft } from '@/lib/checkout-draft'
+import {
+  clearCheckoutDraft,
+  restoreCheckoutDraft,
+  saveCheckoutDraft,
+  saveCheckoutDraftKeepalive,
+  subscribeDraftGenChanged,
+  type CheckoutDraft,
+} from '@/lib/checkout-draft'
 import { deriveDepositCardPolicy, matchesMaskedEmail } from '@/lib/deposit-checkout-policy'
 import {
   areSelfServeAttemptSnapshotsEqual,
@@ -260,6 +267,35 @@ function formatCardProviderName(id: CustomProvider | null): string {
   }
 }
 
+const CARD_PROVIDER_SET: ReadonlySet<string> = new Set([
+  'paypal_ppcp',
+  'paypal_pay_in_4',
+  'ocean_card',
+  'ocean_applepay',
+  'klarna',
+  'afterpay',
+])
+
+function isCustomProviderValue(value: unknown): value is CustomProvider {
+  return typeof value === 'string' && CARD_PROVIDER_SET.has(value)
+}
+
+function normalizeCardAddressDraft(
+  addr?: Partial<CardPaymentAddressFormState> | null
+): CardPaymentAddressFormState {
+  return {
+    first_name: addr?.first_name ?? '',
+    last_name: addr?.last_name ?? '',
+    address_1: addr?.address_1 ?? '',
+    address_2: addr?.address_2 ?? '',
+    city: addr?.city ?? '',
+    province: addr?.province ?? '',
+    postal_code: addr?.postal_code ?? '',
+    country_code: (addr?.country_code || 'US').toUpperCase(),
+    phone: addr?.phone ?? '',
+  }
+}
+
 function isTerminalCardState(data: PublicPaymentCard): boolean {
   return (
     data.effective_status === 'paid' ||
@@ -309,12 +345,48 @@ export function CardCheckoutClient({
   emailRef.current = email
   const emailEditedRef = useRef(false)
   const draftRestoredRef = useRef(false)
+  const userInteractedRef = useRef(false)
+  const draftEditVersionRef = useRef(0)
+  const draftConfirmedVersionRef = useRef(0)
+  const draftLeaveFlushedVersionRef = useRef(0)
+  const markDraftEdited = useCallback(() => {
+    draftEditVersionRef.current += 1
+    return draftEditVersionRef.current
+  }, [])
+  const hasUnconfirmedDraftEdits = useCallback(
+    () => draftEditVersionRef.current > draftConfirmedVersionRef.current,
+    []
+  )
+  const confirmDraftVersion = useCallback((version: number) => {
+    if (version > draftConfirmedVersionRef.current) {
+      draftConfirmedVersionRef.current = version
+    }
+  }, [])
+  const resetDraftDirtyState = useCallback(() => {
+    draftEditVersionRef.current = 0
+    draftConfirmedVersionRef.current = 0
+    draftLeaveFlushedVersionRef.current = 0
+  }, [])
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cardDraftBlockedRef = useRef(false)
+  const clearedTerminalScopeRef = useRef<string | null>(null)
+  const formDraftHydratedRef = useRef(false)
+  const restoredProviderRef = useRef<CustomProvider | null>(null)
+  const initializedScopeRef = useRef<string | null>(null)
+  const depositHandleRef = useRef<string | null>(depositProduct?.handle ?? null)
+  depositHandleRef.current = depositProduct?.handle ?? null
+  const depositProductRef = useRef<DepositCheckoutProduct | undefined>(depositProduct)
+  depositProductRef.current = depositProduct
   const signedInEmailRef = useRef<string | null>(null)
   const prefilledScopeRef = useRef<string | null>(null)
   const [sessionCycle, setSessionCycle] = useState(0)
+  const sessionCycleRef = useRef(0)
+  const cardRef = useRef<PublicPaymentCard | null>(null)
+  cardRef.current = card
   const [depositBrief, setDepositBrief] = useState<SelfServeDepositBriefInput>(
     EMPTY_SELF_SERVE_BRIEF
   )
+  const [depositBriefOpen, setDepositBriefOpen] = useState(false)
   const [depositBriefErrors, setDepositBriefErrors] =
     useState<SelfServeDepositBriefErrors>({})
   const depositAttemptKeyRef = useRef<string | null>(null)
@@ -326,6 +398,20 @@ export function CardCheckoutClient({
   const [billing, setBilling] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
+  const formDraftRef = useRef<CheckoutDraft>({
+    email: '',
+    shipping: { ...EMPTY_CARD_PAYMENT_ADDRESS },
+    sameAddress: true,
+    provider: 'paypal_ppcp',
+  })
+  formDraftRef.current = {
+    email,
+    shipping,
+    sameAddress,
+    ...(!sameAddress ? { billing } : {}),
+    provider,
+    ...(depositProduct ? { depositBrief } : {}),
+  }
   const [termsAccepted, setTermsAccepted] = useState(true)
   const [methodFallbackNotice, setMethodFallbackNotice] = useState<
     string | null
@@ -398,8 +484,121 @@ export function CardCheckoutClient({
     selectedIdsRef.current = selectedIds
   }, [selectedIds])
 
+  const cancelDraftDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+  }, [])
+
+  // P2-3: Deduplicate terminal/blocked draft clearing per card token + deposit handle
+  // so loadCard() + reactive effect never send duplicate `clear` requests on paid cards.
+  const clearScopedCardDraft = useCallback((explicitToken?: string) => {
+    cancelDraftDebounce()
+    resetDraftDirtyState()
+    const currentToken = explicitToken ?? activeTokenRef.current
+    const depositHandle = depositHandleRef.current
+    const dedupeKey = `${currentToken || ''}|${depositHandle || ''}`
+    if (dedupeKey === '|' || clearedTerminalScopeRef.current === dedupeKey) {
+      return
+    }
+    clearedTerminalScopeRef.current = dedupeKey
+    if (currentToken) {
+      clearCheckoutDraft({ kind: 'card', target: currentToken })
+    }
+    if (depositHandle) {
+      clearCheckoutDraft({ kind: 'deposit', target: depositHandle })
+    }
+  }, [cancelDraftDebounce, resetDraftDirtyState])
+
+  const applyRestoredCardDraft = useCallback(
+    (draft: CheckoutDraft, cardData?: PublicPaymentCard | null): boolean => {
+      if (cardData?.requires_matching_email) {
+        const draftEmail = draft.email.trim()
+        if (!draftEmail || !matchesMaskedEmail(draftEmail, cardData.masked_customer_email)) {
+          // Restricted card: isolate the entire draft so mismatched shipping, billing,
+          // provider, or notes are never partially restored (P1-3).
+          return false
+        }
+      }
+      if (draft.email.trim()) {
+        draftRestoredRef.current = true
+        setEmail(draft.email)
+      }
+      const restoredShipping = normalizeCardAddressDraft(draft.shipping)
+      const restoredBilling =
+        !draft.sameAddress && draft.billing
+          ? normalizeCardAddressDraft(draft.billing)
+          : { ...EMPTY_CARD_PAYMENT_ADDRESS }
+      setShipping(restoredShipping)
+      setSameAddress(draft.sameAddress)
+      setBilling(restoredBilling)
+      effectiveBillingCountryRef.current =
+        (draft.sameAddress ? restoredShipping.country_code : restoredBilling.country_code).trim() ||
+        'US'
+      if (draft.depositBrief && !activeTokenRef.current) {
+        setDepositBrief(draft.depositBrief)
+        if (
+          draft.depositBrief.metal_preference.trim() ||
+          draft.depositBrief.size_note.trim() ||
+          draft.depositBrief.preferred_contact.trim() ||
+          draft.depositBrief.notes.trim()
+        ) {
+          setDepositBriefOpen(true)
+        }
+      }
+      if (isCustomProviderValue(draft.provider)) {
+        restoredProviderRef.current = draft.provider
+        setProvider(draft.provider)
+      }
+      return true
+    },
+    []
+  )
+
+  const effectiveStatus = useMemo(() => {
+    if (!card) return null
+    if (card.effective_status === 'open' && isCardExpired(card.expires_at, nowMs)) {
+      return 'expired' as const
+    }
+    return card.effective_status
+  }, [card, nowMs])
+
+  const isCardDraftBlocked = Boolean(
+    !card ||
+      loading ||
+      Boolean(loadError) ||
+      isTerminalCardState(card) ||
+      effectiveStatus !== 'open' ||
+      Boolean(unallocatedCapture) ||
+      Boolean(pendingVerification?.manual_review) ||
+      conflictedShippingIds.length > 0
+  )
+  cardDraftBlockedRef.current = isCardDraftBlocked
+
   useEffect(() => {
-    if (card && isTerminalCardState(card)) clearCheckoutDraft()
+    if (!card) return
+    const shouldClear =
+      isTerminalCardState(card) ||
+      effectiveStatus !== 'open' ||
+      Boolean(unallocatedCapture) ||
+      Boolean(pendingVerification?.manual_review) ||
+      conflictedShippingIds.length > 0
+    if (!shouldClear) {
+      clearedTerminalScopeRef.current = null
+      return
+    }
+    clearScopedCardDraft(activeTokenRef.current || undefined)
+  }, [
+    card,
+    effectiveStatus,
+    unallocatedCapture,
+    pendingVerification?.manual_review,
+    conflictedShippingIds.length,
+    clearScopedCardDraft,
+  ])
+
+  useEffect(() => {
     if (card?.effective_status === 'paid') trackConfirmedPurchases?.(card.receipt?.tracking_purchases, true)
     if (!card || !card.card_no) return
     if (trackedCardNoRef.current === card.card_no) return
@@ -435,7 +634,7 @@ export function CardCheckoutClient({
   }, [])
 
   const hydrateSelection = useCallback(
-    (loaded: PublicPaymentCard, preserveIds?: string[]) => {
+    (loaded: PublicPaymentCard, preserveIds?: string[], preferredProvider?: CustomProvider | null) => {
       const validIds = loaded.items.map(paymentTargetId)
       const validSet = new Set(validIds)
       if (preserveIds && preserveIds.length > 0) {
@@ -461,13 +660,14 @@ export function CardCheckoutClient({
       })
       const initialFallback = resolveFallbackCardProvider(initialChannels)
       setProvider((prev) => {
+        const candidate = preferredProvider ?? restoredProviderRef.current ?? prev
         if (
-          (loaded.ocean_over_limit && !loaded.ocean_exempt && isOceanProvider(prev)) ||
-          !initialChannels.some((c) => c.id === prev && !c.blocked)
+          (loaded.ocean_over_limit && !loaded.ocean_exempt && isOceanProvider(candidate)) ||
+          !initialChannels.some((c) => c.id === candidate && !c.blocked)
         ) {
           return initialFallback ?? 'paypal_ppcp'
         }
-        return prev
+        return candidate
       })
     },
     []
@@ -477,6 +677,7 @@ export function CardCheckoutClient({
     const currentToken = explicitToken ?? activeTokenRef.current
     if (!currentToken) return
     const payer = submitSeqRef.current
+    const startSessionCycle = sessionCycleRef.current
     const seq = ++loadSeqRef.current
     activeTokenRef.current = currentToken
 
@@ -541,19 +742,46 @@ export function CardCheckoutClient({
         data.effective_status === 'open' &&
         !hardBlockedByPending &&
         !hardBlockedByReturn
-      // The form is still hidden on first load. Never touch live inputs on
-      // status refresh, BFCache resume, or while a real gateway capture is in flight.
-      if (terminal || existingLock || data.effective_status !== 'open' || persistedShippingConflict.length ||
-          data.pending_attempt?.manual_review) clearCheckoutDraft()
-      else if (initial && payer === submitSeqRef.current && confirmedUnpaid) {
-        const draft = await takeCheckoutDraft('card', currentToken)
-        if (!mountedRef.current || loadSeqRef.current !== seq || activeTokenRef.current !== currentToken) return
-        if (draft && payer === submitSeqRef.current) {
-          draftRestoredRef.current = true
-          setEmail(draft.email)
-          setShipping(draft.shipping)
-          setSameAddress(draft.sameAddress)
-          if (draft.billing) setBilling(draft.billing)
+      // Restore unpaid draft once without destroying it, and clear immediately on terminal/expired/blocked states.
+      const cardAlreadyExpired =
+        data.effective_status === 'open' && isCardExpired(data.expires_at, Date.now())
+      let restoredProvider: CustomProvider | null = null
+      if (
+        terminal ||
+        cardAlreadyExpired ||
+        existingLock ||
+        data.effective_status !== 'open' ||
+        persistedShippingConflict.length ||
+        data.pending_attempt?.manual_review
+      ) {
+        clearScopedCardDraft(currentToken)
+      } else if (
+        !formDraftHydratedRef.current &&
+        !userInteractedRef.current &&
+        payer === submitSeqRef.current &&
+        sessionCycleRef.current === startSessionCycle &&
+        data.status === 'open' &&
+        data.effective_status === 'open'
+      ) {
+        const draft = (await restoreCheckoutDraft?.('card', currentToken)) ?? null
+        if (
+          !mountedRef.current ||
+          loadSeqRef.current !== seq ||
+          activeTokenRef.current !== currentToken
+        ) {
+          return
+        }
+        formDraftHydratedRef.current = true
+        if (
+          draft &&
+          !userInteractedRef.current &&
+          payer === submitSeqRef.current &&
+          sessionCycleRef.current === startSessionCycle
+        ) {
+          const applied = applyRestoredCardDraft(draft, data)
+          if (applied && isCustomProviderValue(draft.provider)) {
+            restoredProvider = draft.provider
+          }
         }
       }
       setCard(data)
@@ -613,12 +841,12 @@ export function CardCheckoutClient({
           })
           setConflictedShippingIds(activeConflictedIds)
           conflictedShippingIdsRef.current = activeConflictedIds
-          hydrateSelection(data, priorSelectedIds)
+          hydrateSelection(data, priorSelectedIds, restoredProvider)
         } else {
           clearShippingConflictLock(currentToken)
           setConflictedShippingIds([])
           conflictedShippingIdsRef.current = []
-          hydrateSelection(data)
+          hydrateSelection(data, undefined, restoredProvider)
         }
       }
     } catch (err) {
@@ -630,7 +858,7 @@ export function CardCheckoutClient({
         return
       }
       if (err instanceof StoreApiError && err.status === 404) {
-        clearCheckoutDraft()
+        clearScopedCardDraft(currentToken)
         setLoadError({
           status: 404,
           message:
@@ -648,9 +876,12 @@ export function CardCheckoutClient({
         setLoading(false)
       }
     }
-  }, [hydrateSelection])
+  }, [applyRestoredCardDraft, clearScopedCardDraft, hydrateSelection])
 
   useEffect(() => {
+    const scopeKey = token ? `token:${token}` : `deposit:${depositProduct?.id ?? ''}`
+    if (initializedScopeRef.current === scopeKey) return
+    initializedScopeRef.current = scopeKey
     submitSeqRef.current += 1
     verifySeqRef.current += 1
     inFlightRef.current = false
@@ -659,6 +890,12 @@ export function CardCheckoutClient({
     activeEmbeddedRef.current = null
     emailEditedRef.current = false
     draftRestoredRef.current = false
+    userInteractedRef.current = false
+    resetDraftDirtyState()
+    cancelDraftDebounce()
+    clearedTerminalScopeRef.current = null
+    formDraftHydratedRef.current = false
+    restoredProviderRef.current = null
     prefilledScopeRef.current = null
     depositAttemptKeyRef.current = null
     depositLastSnapshotRef.current = null
@@ -672,6 +909,7 @@ export function CardCheckoutClient({
     setConflicts([])
     setSubmitError(null)
     setDepositBrief(EMPTY_SELF_SERVE_BRIEF)
+    setDepositBriefOpen(false)
     setDepositBriefErrors({})
     setEmail('')
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
@@ -694,25 +932,6 @@ export function CardCheckoutClient({
       setLoading(false)
       setLoadError(null)
       hydrateSelection(preview)
-      if (!depositProduct.paymentPolicy) {
-        let cancelled = false
-        void fetchStorePaymentPolicy()
-          .then((raw) => deriveDepositCardPolicy(raw))
-          .then((fetchedPolicy) => {
-            if (cancelled || !mountedRef.current || activeTokenRef.current || !fetchedPolicy) {
-              return
-            }
-            const updated = buildDepositPreviewCard(depositProduct, fetchedPolicy)
-            setCard(updated)
-            hydrateSelection(updated)
-          })
-          .catch(() => {
-            // Non-blocking fallback; user can reload if policy could not be fetched.
-          })
-        return () => {
-          cancelled = true
-        }
-      }
       return
     }
 
@@ -731,39 +950,228 @@ export function CardCheckoutClient({
     if (nextToken) {
       void loadCard(true, nextToken)
     }
-  }, [loadCard, token, depositProduct, hydrateSelection])
+  }, [applyRestoredCardDraft, cancelDraftDebounce, loadCard, resetDraftDirtyState, token, depositProduct?.id, depositProduct?.handle, hydrateSelection])
 
+  // Dedicated async deposit policy + encrypted HttpOnly Cookie restore keyed by primitive handle/id.
+  const depositId = depositProduct?.id ?? null
+  const depositHandle = depositProduct?.handle ?? null
+  const hasInitialDepositPolicy = Boolean(depositProduct?.paymentPolicy)
   useEffect(() => {
-    const onPageShow = (event: PageTransitionEvent) => {
-      const currentToken = activeTokenRef.current
+    if (token || !depositId || !depositHandle) return
+    let cancelled = false
+    const startSessionCycle = sessionCycleRef.current
+    if (!formDraftHydratedRef.current) {
+      void restoreCheckoutDraft?.('deposit', depositHandle)
+        .then((cookieDraft) => {
+          if (
+            cancelled ||
+            !mountedRef.current ||
+            activeTokenRef.current ||
+            userInteractedRef.current ||
+            formDraftHydratedRef.current ||
+            sessionCycleRef.current !== startSessionCycle ||
+            cardDraftBlockedRef.current
+          ) {
+            return
+          }
+          formDraftHydratedRef.current = true
+          if (cookieDraft) {
+            applyRestoredCardDraft(cookieDraft, cardRef.current)
+          }
+        })
+        .catch(() => {
+          // Non-blocking fallback.
+        })
+    }
+    if (!hasInitialDepositPolicy) {
+      void fetchStorePaymentPolicy()
+        .then((raw) => deriveDepositCardPolicy(raw))
+        .then((fetchedPolicy) => {
+          const currentProduct = depositProductRef.current
+          if (
+            cancelled ||
+            !mountedRef.current ||
+            activeTokenRef.current ||
+            !fetchedPolicy ||
+            !currentProduct
+          ) {
+            return
+          }
+          const updated = buildDepositPreviewCard(currentProduct, fetchedPolicy)
+          setCard(updated)
+          hydrateSelection(updated)
+        })
+        .catch(() => {
+          // Non-blocking fallback; user can reload if policy could not be fetched.
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [applyRestoredCardDraft, depositHandle, depositId, hasInitialDepositPolicy, hydrateSelection, token])
+
+  // Debounced encrypted HttpOnly Cookie persistence ONLY on real user edits (P1-6, P2-1).
+  useEffect(() => {
+    if (isCardDraftBlocked || !hasUnconfirmedDraftEdits()) return
+    const currentToken = activeTokenRef.current
+    const currentDepositHandle = depositHandleRef.current
+    const saveKind = currentToken ? ('card' as const) : currentDepositHandle ? ('deposit' as const) : null
+    const saveTarget = currentToken || currentDepositHandle || ''
+    if (!saveKind || !saveTarget) return
+    const saveSessionCycle = sessionCycleRef.current
+    cancelDraftDebounce()
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null
       if (
-        !event.persisted ||
-        !currentToken ||
-        pendingVerification ||
-        (!readCardPaymentHandoff(currentToken) &&
-          handoffRef.current?.token !== currentToken &&
-          !inFlightRef.current &&
-          !activeEmbeddedRef.current)
+        !mountedRef.current ||
+        cardDraftBlockedRef.current ||
+        !hasUnconfirmedDraftEdits() ||
+        sessionCycleRef.current !== saveSessionCycle ||
+        (saveKind === 'card' ? activeTokenRef.current !== saveTarget : Boolean(activeTokenRef.current) || depositHandleRef.current !== saveTarget)
       ) {
         return
       }
-      clearCheckoutDraft()
-      submitSeqRef.current += 1
-      verifySeqRef.current += 1
-      inFlightRef.current = false
-      oceanProcessingRef.current = false
-      verifyingEmbeddedRef.current = false
-      activeEmbeddedRef.current = null
-      setSubmitting(false)
-      setOceanProcessing(false)
-      setVerifyingEmbedded(false)
-      setActiveEmbeddedIntent(null)
-      setPendingVerification(null)
-      void loadCard(false, currentToken)
+      const saveVersion = draftEditVersionRef.current
+      void saveCheckoutDraft?.(
+        saveKind,
+        saveTarget,
+        formDraftRef.current,
+        () =>
+          mountedRef.current &&
+          !cardDraftBlockedRef.current &&
+          sessionCycleRef.current === saveSessionCycle &&
+          (saveKind === 'card'
+            ? activeTokenRef.current === saveTarget
+            : !activeTokenRef.current && depositHandleRef.current === saveTarget)
+      ).then((ok) => {
+        if (ok && mountedRef.current && sessionCycleRef.current === saveSessionCycle) {
+          confirmDraftVersion(saveVersion)
+        }
+      })
+    }, 220)
+    return () => cancelDraftDebounce()
+  }, [
+    cancelDraftDebounce,
+    confirmDraftVersion,
+    hasUnconfirmedDraftEdits,
+    isCardDraftBlocked,
+    email,
+    shipping,
+    sameAddress,
+    billing,
+    provider,
+    depositBrief,
+  ])
+
+  // Keepalive flush on pagehide / visibilitychange(hidden) ONLY when unconfirmed edits exist (P1-4, P1-6, P2-1).
+  // Deduplicate by `draftEditVersionRef` so back-to-back visibilitychange(hidden) + pagehide emit strictly 1 request.
+  useEffect(() => {
+    const flushNow = () => {
+      if (cardDraftBlockedRef.current || !hasUnconfirmedDraftEdits()) return
+      const currentVersion = draftEditVersionRef.current
+      if (currentVersion <= draftLeaveFlushedVersionRef.current) return
+      const currentToken = activeTokenRef.current
+      const currentDepositHandle = depositHandleRef.current
+      const saveKind = currentToken ? ('card' as const) : currentDepositHandle ? ('deposit' as const) : null
+      const saveTarget = currentToken || currentDepositHandle || ''
+      if (!saveKind || !saveTarget) return
+      draftLeaveFlushedVersionRef.current = currentVersion
+      const saveSessionCycle = sessionCycleRef.current
+      cancelDraftDebounce()
+      saveCheckoutDraftKeepalive?.(
+        saveKind,
+        saveTarget,
+        formDraftRef.current,
+        () =>
+          mountedRef.current &&
+          !cardDraftBlockedRef.current &&
+          sessionCycleRef.current === saveSessionCycle &&
+          (saveKind === 'card'
+            ? activeTokenRef.current === saveTarget
+            : !activeTokenRef.current && depositHandleRef.current === saveTarget)
+      )
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow()
+      } else if (document.visibilityState === 'visible') {
+        draftLeaveFlushedVersionRef.current = 0
+      }
+    }
+    window.addEventListener('pagehide', flushNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flushNow)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [cancelDraftDebounce, hasUnconfirmedDraftEdits])
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      const currentToken = activeTokenRef.current
+      const currentDepositHandle = depositHandleRef.current
+      const shouldReloadCard = Boolean(
+        currentToken &&
+          !pendingVerification &&
+          (readCardPaymentHandoff(currentToken) ||
+            handoffRef.current?.token === currentToken ||
+            inFlightRef.current ||
+            activeEmbeddedRef.current)
+      )
+      if (shouldReloadCard && currentToken) {
+        submitSeqRef.current += 1
+        verifySeqRef.current += 1
+        inFlightRef.current = false
+        oceanProcessingRef.current = false
+        verifyingEmbeddedRef.current = false
+        activeEmbeddedRef.current = null
+        setSubmitting(false)
+        setOceanProcessing(false)
+        setVerifyingEmbedded(false)
+        setActiveEmbeddedIntent(null)
+        setPendingVerification(null)
+        void loadCard(false, currentToken)
+        return
+      }
+      if (cardDraftBlockedRef.current || pendingVerification) return
+      const saveKind = currentToken ? ('card' as const) : currentDepositHandle ? ('deposit' as const) : null
+      const saveTarget = currentToken || currentDepositHandle || ''
+      if (!saveKind || !saveTarget) return
+      const currentSessionCycle = sessionCycleRef.current
+      if (hasUnconfirmedDraftEdits()) {
+        cancelDraftDebounce()
+        saveCheckoutDraftKeepalive?.(
+          saveKind,
+          saveTarget,
+          formDraftRef.current,
+          () =>
+            mountedRef.current &&
+            !cardDraftBlockedRef.current &&
+            sessionCycleRef.current === currentSessionCycle
+        )
+      } else if (!userInteractedRef.current && !emailRef.current.trim()) {
+        // Always pass current cardData so requires_matching_email mask check runs on pageshow too (P1-3).
+        void restoreCheckoutDraft?.(saveKind, saveTarget).then((restored) => {
+          const latestCard = cardRef.current
+          if (
+            !restored ||
+            !mountedRef.current ||
+            cardDraftBlockedRef.current ||
+            userInteractedRef.current ||
+            sessionCycleRef.current !== currentSessionCycle ||
+            (saveKind === 'card' && activeTokenRef.current !== saveTarget)
+          ) {
+            return
+          }
+          formDraftHydratedRef.current = true
+          applyRestoredCardDraft(restored, latestCard)
+        })
+      }
     }
     window.addEventListener('pageshow', onPageShow)
     return () => window.removeEventListener('pageshow', onPageShow)
-  }, [loadCard, pendingVerification])
+  }, [applyRestoredCardDraft, cancelDraftDebounce, hasUnconfirmedDraftEdits, loadCard, pendingVerification])
 
   useEffect(() => {
     if (!submitError) return
@@ -780,14 +1188,6 @@ export function CardCheckoutClient({
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000)
     return () => window.clearInterval(timer)
   }, [])
-
-  const effectiveStatus = useMemo(() => {
-    if (!card) return null
-    if (card.effective_status === 'open' && isCardExpired(card.expires_at, nowMs)) {
-      return 'expired' as const
-    }
-    return card.effective_status
-  }, [card, nowMs])
 
   // Lightweight read-only check of the browser's own login session via fetchAccountSession()
   // to auto-prefill the billing email input for signed-in shoppers.
@@ -1244,14 +1644,11 @@ export function CardCheckoutClient({
         }
         if (latest.card_no !== target.cardNo || latest.status !== 'open' || latest.receipt) throw new Error('Payment changed.')
         if (target.localAttemptRef && !emailRef.current && !target.sdkEvent) {
-          const draft = await takeCheckoutDraft('card',target.cardToken)
+          const draft = await restoreCheckoutDraft?.('card', target.cardToken)
           if (!current()) return
           if (draft) {
-            draftRestoredRef.current = true
-            setEmail(draft.email)
-            setShipping(draft.shipping)
-            setSameAddress(draft.sameAddress)
-            if (draft.billing) setBilling(draft.billing)
+            formDraftHydratedRef.current = true
+            applyRestoredCardDraft(draft, latest)
           }
         }
         setCardEpoch(n => n+1)
@@ -1276,7 +1673,7 @@ export function CardCheckoutClient({
         if (!oceanProcessingRef.current) inFlightRef.current = false
       }
     }
-  },[saveEmbeddedHandoff])
+  },[applyRestoredCardDraft, saveEmbeddedHandoff])
 
   useEffect(() => {
     const until = pendingVerification?.retryAt ?? 0
@@ -1304,8 +1701,11 @@ export function CardCheckoutClient({
     }
   },[pendingVerification,verifyingEmbedded,loading,verifyActiveEmbeddedIntent])
 
-  useEffect(() => subscribePaymentSessionChanges(() => {
-    // A new account must never inherit an old payer's form or a late session response.
+  const resetStaleSessionForm = useCallback(() => {
+    // A new account or pure-HTTP logout (X-D4U-Draft-Gen-Changed) must never inherit an old payer's form.
+    sessionCycleRef.current += 1
+    cancelDraftDebounce()
+    resetDraftDirtyState()
     submitSeqRef.current += 1
     setSubmitting(false)
     if (activeEmbeddedRef.current?.submittedToSdk) {
@@ -1316,9 +1716,14 @@ export function CardCheckoutClient({
     if (!verifyingEmbeddedRef.current) inFlightRef.current = false
     emailEditedRef.current = false
     draftRestoredRef.current = false
+    userInteractedRef.current = false
+    formDraftHydratedRef.current = false
+    restoredProviderRef.current = null
     signedInEmailRef.current = null
     prefilledScopeRef.current = null
     setSessionCycle((n) => n + 1)
+    setDepositBrief(EMPTY_SELF_SERVE_BRIEF)
+    setDepositBriefOpen(false)
     setEmail('')
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
     setSameAddress(true)
@@ -1326,7 +1731,16 @@ export function CardCheckoutClient({
     resetValidationRef.current()
     setCardEpoch((n) => n + 1)
     setMethodFallbackNotice(null)
-  }), [discardUnsubmittedEmbeddedIntent, verifyActiveEmbeddedIntent])
+  }, [cancelDraftDebounce, discardUnsubmittedEmbeddedIntent, resetDraftDirtyState, verifyActiveEmbeddedIntent])
+
+  useEffect(() => {
+    const unsubSession = subscribePaymentSessionChanges(resetStaleSessionForm)
+    const unsubGen = subscribeDraftGenChanged?.(resetStaleSessionForm)
+    return () => {
+      unsubSession()
+      unsubGen?.()
+    }
+  }, [resetStaleSessionForm])
 
   const canSubmitApplePay = useCallback((attemptRef: string) => {
     const active = activeEmbeddedRef.current
@@ -1357,8 +1771,22 @@ export function CardCheckoutClient({
   const handleGatewayRedirect = useCallback(() => {
     // Only the allowlisted 3DS navigation enters the existing exit/recovery flow.
     const active = activeEmbeddedRef.current
-    if (active?.submittedToSdk) saveEmbeddedHandoff(active, false)
-  }, [saveEmbeddedHandoff])
+    if (active?.submittedToSdk && !cardDraftBlockedRef.current) {
+      const redirectSessionCycle = sessionCycleRef.current
+      cancelDraftDebounce()
+      saveCheckoutDraftKeepalive?.(
+        'card',
+        active.cardToken,
+        formDraftRef.current,
+        () =>
+          mountedRef.current &&
+          activeTokenRef.current === active.cardToken &&
+          sessionCycleRef.current === redirectSessionCycle &&
+          !cardDraftBlockedRef.current
+      )
+      saveEmbeddedHandoff(active, false)
+    }
+  }, [cancelDraftDebounce, saveEmbeddedHandoff])
 
   const handleOceanPaymentComplete = useCallback(() => {
     void verifyActiveEmbeddedIntent()
@@ -1394,6 +1822,11 @@ export function CardCheckoutClient({
 
   const handleSelectProvider = useCallback(
     (next: CustomProvider, meta?: { isFallback?: boolean }) => {
+      if (!meta?.isFallback) {
+        userInteractedRef.current = true
+        markDraftEdited()
+        restoredProviderRef.current = next
+      }
       discardUnsubmittedEmbeddedIntent()
       setProvider(next)
       setSubmitError(null)
@@ -1401,7 +1834,7 @@ export function CardCheckoutClient({
         setMethodFallbackNotice(null)
       }
     },
-    [discardUnsubmittedEmbeddedIntent]
+    [discardUnsubmittedEmbeddedIntent, markDraftEdited]
   )
 
   const handleMethodFallback = useCallback((info: PaymentMethodFallbackInfo) => {
@@ -1419,6 +1852,8 @@ export function CardCheckoutClient({
     key: keyof CardPaymentAddressFormState,
     value: string
   ) => {
+    userInteractedRef.current = true
+    markDraftEdited()
     const update = kind === 'shipping' ? setShipping : setBilling
     const currentAddr = kind === 'shipping' ? shipping : billing
     const nextAddr: CardPaymentAddressFormState = {
@@ -1546,6 +1981,8 @@ export function CardCheckoutClient({
     field: SelfServeDepositBriefField,
     value: string
   ) => {
+    userInteractedRef.current = true
+    markDraftEdited()
     setDepositBrief((prev) => ({ ...prev, [field]: value }))
     setDepositBriefErrors((prev) => {
       if (!prev[field]) return prev
@@ -1662,9 +2099,19 @@ export function CardCheckoutClient({
     const normalizedContact: CardPaymentContactV1 = contactValidation.normalized
     const shippingAddressPayload: CardPaymentAddress =
       normalizedContact.shipping_address
+    const submitDraftSnapshot: CheckoutDraft = {
+      email,
+      shipping,
+      sameAddress,
+      ...(!sameAddress ? { billing } : {}),
+      provider: currentProvider,
+      ...(depositProduct ? { depositBrief } : {}),
+    }
+    cancelDraftDebounce()
 
     inFlightRef.current = true
     const seq = ++submitSeqRef.current
+    const submitSessionCycle = sessionCycleRef.current
     setSubmitting(true)
     setConflicts([])
 
@@ -1753,16 +2200,36 @@ export function CardCheckoutClient({
         }
 
         const issuedCardToken = verifiedDeposit.data.card_token
+        // Persist the full encrypted form draft into the newly issued card_token scope
+        // BEFORE fetchPaymentCard / replaceState / gateway redirect so reload/return on
+        // /pay/[issuedCardToken] recovers 100% of fields.
+        await saveCheckoutDraft(
+          'card',
+          issuedCardToken,
+          submitDraftSnapshot,
+          () =>
+            mountedRef.current &&
+            submitSeqRef.current === seq &&
+            sessionCycleRef.current === submitSessionCycle
+        )
+        if (!mountedRef.current || submitSeqRef.current !== seq || sessionCycleRef.current !== submitSessionCycle) {
+          return
+        }
         let loadedCard: PublicPaymentCard
         try {
           loadedCard = await fetchPaymentCard(issuedCardToken)
         } catch (loadErr) {
           if (!mountedRef.current || submitSeqRef.current !== seq) return
+          if (loadErr instanceof StoreApiError && loadErr.status === 404) {
+            clearScopedCardDraft(issuedCardToken)
+          }
           setSubmitError(describeStoreError(loadErr))
           return
         }
 
-        if (!mountedRef.current || submitSeqRef.current !== seq) return
+        if (!mountedRef.current || submitSeqRef.current !== seq || sessionCycleRef.current !== submitSessionCycle) {
+          return
+        }
 
         const loadedSelectedIds = loadedCard.items.map(paymentTargetId)
         activeTokenRef.current = issuedCardToken
@@ -1778,8 +2245,16 @@ export function CardCheckoutClient({
         } catch {
           // Ignore restricted history APIs in embedded WebViews.
         }
+        // Once migrated onto /pay/[issuedCardToken], retire the public deposit handle index
+        // so revisiting /pay/deposit/[handle] in the same tab never shows previous payer PII (P0-1).
+        clearCheckoutDraft({ kind: 'deposit', target: depositProduct.handle })
 
-        if (isTerminalCardState(loadedCard) || loadedCard.effective_status !== 'open') {
+        if (
+          isTerminalCardState(loadedCard) ||
+          loadedCard.effective_status !== 'open' ||
+          isCardExpired(loadedCard.expires_at, Date.now())
+        ) {
+          clearScopedCardDraft(issuedCardToken)
           return
         }
 
@@ -1988,9 +2463,16 @@ export function CardCheckoutClient({
 
       if (intent.status === 'pending_gateway') {
         const openProviderCheckout = async (navigate: () => void) => {
-          const current = () => mountedRef.current && submitSeqRef.current === seq &&
-            activeTokenRef.current === currentToken
-          await saveCheckoutDraft('card', currentToken, { email, shipping, sameAddress, billing }, current)
+          const current = () =>
+            mountedRef.current &&
+            submitSeqRef.current === seq &&
+            activeTokenRef.current === currentToken &&
+            sessionCycleRef.current === submitSessionCycle &&
+            !cardDraftBlockedRef.current
+          cancelDraftDebounce()
+          const saveVersion = draftEditVersionRef.current
+          const saved = await saveCheckoutDraft('card', currentToken, submitDraftSnapshot, current)
+          if (saved && current()) confirmDraftVersion(saveVersion)
           if (!current()) return
           const handoff = intent.return_ref && { ref: effectiveRef, intentId: intent.id, attemptRef: returnRef }
           if (handoff) {
@@ -2000,7 +2482,6 @@ export function CardCheckoutClient({
           try {
             navigate()
           } catch (error) {
-            clearCheckoutDraft()
             clearCardPaymentHandoff(currentToken, intent.id)
             if (handoffRef.current?.payment.intentId === intent.id) handoffRef.current = null
             throw error
@@ -2074,6 +2555,17 @@ export function CardCheckoutClient({
               startedAt,
               submittedToSdk: !isWallet,
             }
+            const stillValidEmbedded = () =>
+              mountedRef.current &&
+              submitSeqRef.current === seq &&
+              activeTokenRef.current === currentToken &&
+              sessionCycleRef.current === submitSessionCycle &&
+              !cardDraftBlockedRef.current
+            cancelDraftDebounce()
+            const saveVersion = draftEditVersionRef.current
+            const saved = await saveCheckoutDraft('card', currentToken, submitDraftSnapshot, stillValidEmbedded)
+            if (saved && stillValidEmbedded()) confirmDraftVersion(saveVersion)
+            if (!stillValidEmbedded()) return
             saveEmbeddedHandoff(active, active.submittedToSdk)
             activeEmbeddedRef.current = active
             setActiveEmbeddedIntent(active)
@@ -3195,6 +3687,8 @@ export function CardCheckoutClient({
                     emailError={visibleEmailError}
                     onEmailChange={(value) => {
                       emailEditedRef.current = true
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       discardUnsubmittedEmbeddedIntent()
                       setEmail(value)
                       const nextCheck = validateCardPaymentContact(
@@ -3225,6 +3719,8 @@ export function CardCheckoutClient({
                     }
                     sameAddress={sameAddress}
                     onSameAddressChange={(checked) => {
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       discardUnsubmittedEmbeddedIntent()
                       setSameAddress(checked)
                       if (checked) {
@@ -3262,6 +3758,10 @@ export function CardCheckoutClient({
                   {isPendingDeposit ? (
                     <details
                       data-testid="deposit-optional-brief"
+                      open={depositBriefOpen}
+                      onToggle={(event) => {
+                        setDepositBriefOpen(event.currentTarget.open)
+                      }}
                       className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3"
                     >
                       <summary className="cursor-pointer select-none text-sm font-medium text-[#111111]">

@@ -1,7 +1,7 @@
 'use client'
 
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, PackageCheck, ShieldCheck } from 'lucide-react'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { trackConfirmedPurchases } from '@/lib/tracking'
@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge'
 import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
+import { clearCheckoutDraft } from '@/lib/checkout-draft'
 import {
   fetchCheckoutReceipt,
   type OrderReceiptCookiePayload,
@@ -20,6 +21,7 @@ export function CheckoutSuccessClient() {
   const { clearCartLocal } = useCart()
   const [receipt, setReceipt] = useState<OrderReceiptCookiePayload | null>(null)
   const [loading, setLoading] = useState(true)
+  const clearedOrderIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     clearCartLocal()
@@ -29,6 +31,15 @@ export function CheckoutSuccessClient() {
         const res = await fetchCheckoutReceipt()
         if (active) {
           setReceipt(res.order)
+          // Only clear the specific cart associated with this confirmed order receipt (P2-3);
+          // manually visiting /checkout/success without a receipt or with an older receipt
+          // must never wipe a different unpaid shopping bag's draft.
+          if (res.order?.id && clearedOrderIdRef.current !== res.order.id) {
+            clearedOrderIdRef.current = res.order.id
+            if (res.order.cart_id) {
+              clearCheckoutDraft?.({ kind: 'cart', target: res.order.cart_id })
+            }
+          }
           trackConfirmedPurchases?.(res.order.tracking_purchases)
         }
       } catch {

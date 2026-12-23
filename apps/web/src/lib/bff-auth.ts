@@ -7,6 +7,7 @@ import {
   UpstreamTimeoutError,
 } from './bounded-json.ts'
 import { parseAnonymousId } from './tracking/attribution.ts'
+import { cartDraftCookie, draftCookie, rotateDraftGenCookie } from './checkout-draft-cookie.ts'
 
 export {
   readBoundedJson,
@@ -668,10 +669,15 @@ export function buildClearStorefrontCommerceCookieHeaders(options: {
 
 export function buildClearSessionAndCommerceCookieHeaders(options: {
   secure: boolean
+  env?: Record<string, string | undefined>
 }): string[] {
+  const rotatedGen = rotateDraftGenCookie(options.env)
   return [
     ...buildClearAuthSetCookieHeaders(options),
     ...buildClearStorefrontCommerceCookieHeaders(options),
+    draftCookie(''),
+    cartDraftCookie(''),
+    ...(rotatedGen ? [rotatedGen] : []),
   ]
 }
 
@@ -1398,7 +1404,10 @@ export async function executeAuthenticatedMedusa(
     if (!authContext.refreshToken) {
       authContext.accessToken = null
       authContext.sessionCleared = true
-      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+        secure,
+        env: options.env,
+      })
       return {
         status: 401,
         body: {
@@ -1434,7 +1443,10 @@ export async function executeAuthenticatedMedusa(
         authContext.accessToken = null
         authContext.refreshToken = null
         authContext.sessionCleared = true
-        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+          secure,
+          env: options.env,
+        })
       }
       return {
         status: refreshed.status,
@@ -1534,7 +1546,10 @@ export async function executeAuthenticatedMedusa(
         authContext.accessToken = null
         authContext.refreshToken = null
         authContext.sessionCleared = true
-        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+          secure,
+          env: options.env,
+        })
       }
     }
 
@@ -1631,7 +1646,10 @@ export async function handleAccountSession(
 
   if (isSessionAuth401(result.status, result.body)) {
     const secure = isSecureCookieRequest(request, runtime.env)
-    const clearCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+    const clearCookies = buildClearSessionAndCommerceCookieHeaders({
+      secure,
+      env: runtime.env,
+    })
     return jsonBffResponse(
       {
         authenticated: false,
@@ -1746,20 +1764,26 @@ export async function handlePublicAuthIssue(
       )
     }
 
-    const setCookies = buildAuthSetCookieHeaders(
-      {
-        access_token: accessToken,
-        refresh_token: refreshToken,
-        device_id: deviceId,
-        expires_in:
-          typeof parsed.expires_in === 'number' ? parsed.expires_in : undefined,
-        refresh_expires_at: parsedRefreshExpiresAt.iso,
-      },
-      {
-        secure,
-        nowMs: nowFn(),
-      }
-    )
+    const rotatedGen = rotateDraftGenCookie(runtime.env)
+    const setCookies = [
+      ...buildAuthSetCookieHeaders(
+        {
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          device_id: deviceId,
+          expires_in:
+            typeof parsed.expires_in === 'number' ? parsed.expires_in : undefined,
+          refresh_expires_at: parsedRefreshExpiresAt.iso,
+        },
+        {
+          secure,
+          nowMs: nowFn(),
+        }
+      ),
+      draftCookie(''),
+      cartDraftCookie(''),
+      ...(rotatedGen ? [rotatedGen] : []),
+    ]
 
     return jsonBffResponse(sanitizeAuthSuccessPayload(parsed), {
       status: 200,
@@ -1970,7 +1994,10 @@ export async function handleAccountLogout(
   }
 
   const secure = isSecureCookieRequest(request, runtime.env)
-  const clearCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+  const clearCookies = buildClearSessionAndCommerceCookieHeaders({
+    secure,
+    env: runtime.env,
+  })
   const { accessToken, refreshToken } = readAuthCookies(request)
 
   if (allDevices === true) {

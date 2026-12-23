@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { fetchAccountSession } from '@/lib/account-api'
-import { clearCheckoutDraft, saveCheckoutDraft, takeCheckoutDraft, type CheckoutDraft } from '@/lib/checkout-draft'
+import {
+  clearCheckoutDraft,
+  restoreCheckoutDraft,
+  saveCheckoutDraft,
+  saveCheckoutDraftKeepalive,
+  subscribeDraftGenChanged,
+  type CheckoutDraft,
+} from '@/lib/checkout-draft'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
 import {
@@ -15,11 +22,13 @@ import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/Invoice
 import { InvoiceAlreadyPaid, InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import {
+  ADDRESS_FIELD_ORDER,
   addressFieldDomId,
   buildAddressErrorMap,
   buildOrderedAddressIds,
   pickAddressVisibleErrors,
   scrollAndFocusField,
+  type CheckoutAddressShape,
 } from '@/lib/checkout-validation'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
@@ -32,7 +41,6 @@ import { Card } from '@/components/ui/Card'
 import {
   beginInvoicePaymentSession,
   canPayInvoice,
-  compatibleInvoiceDraft,
   completeInvoicePaymentByToken,
   describeInvoiceError,
   EMPTY_INVOICE_ADDRESS,
@@ -66,7 +74,36 @@ const methodOrder = [
   'pp_paypal_paypal', cardProvider, 'pp_oceanpayment-applepay_oceanpayment',
   'pp_oceanpayment-klarna_oceanpayment', 'pp_oceanpayment-afterpay_oceanpayment',
 ]
+const INVOICE_PROVIDER_SET = new Set<string>(methodOrder)
 const emptyFields: Record<string, string> = {}
+
+function isInvoiceProviderValue(value: unknown): value is InvoiceProviderId {
+  return typeof value === 'string' && INVOICE_PROVIDER_SET.has(value)
+}
+
+function mergeInvoiceAddressWithDraft(
+  server: InvoiceAddressFormState,
+  draft?: CheckoutAddressShape
+): InvoiceAddressFormState {
+  if (!draft) return server
+  const hasDraftValue =
+    ADDRESS_FIELD_ORDER.some((k) => k !== 'country_code' && Boolean(draft[k]?.trim())) ||
+    (Boolean(draft.country_code?.trim()) && draft.country_code.trim().toUpperCase() !== 'US')
+  if (!hasDraftValue) return server
+  const next = { ...server }
+  for (const key of ADDRESS_FIELD_ORDER) {
+    if (key === 'country_code') {
+      next.country_code = (draft.country_code?.trim() || server.country_code || 'US').toUpperCase()
+    } else if (key === 'address_2') {
+      next.address_2 = draft.address_1?.trim()
+        ? draft.address_2
+        : draft.address_2 || server.address_2
+    } else {
+      next[key] = draft[key]?.trim() ? draft[key] : server[key]
+    }
+  }
+  return next
+}
 
 interface InvoiceCheckoutClientProps {
   token: string
@@ -158,6 +195,35 @@ export function InvoiceCheckoutClient({
   const [operation, setOperation] = useState<OperationKind | null>(null)
   const activeRef = useRef<Operation | null>(null)
   const terminalRef = useRef(false)
+  const draftDisabledRef = useRef(false)
+  const draftEditVersionRef = useRef(0)
+  const draftConfirmedVersionRef = useRef(0)
+  const draftLeaveFlushedVersionRef = useRef(0)
+  const markDraftEdited = useCallback(() => {
+    draftEditVersionRef.current += 1
+    return draftEditVersionRef.current
+  }, [])
+  const hasUnconfirmedDraftEdits = useCallback(
+    () => draftEditVersionRef.current > draftConfirmedVersionRef.current,
+    []
+  )
+  const confirmDraftVersion = useCallback((version: number) => {
+    if (version > draftConfirmedVersionRef.current) {
+      draftConfirmedVersionRef.current = version
+    }
+  }, [])
+  const resetDraftDirtyState = useCallback(() => {
+    draftEditVersionRef.current = 0
+    draftConfirmedVersionRef.current = 0
+    draftLeaveFlushedVersionRef.current = 0
+  }, [])
+  const clearedDraftTokenRef = useRef<string | null>(null)
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sessionVersionRef = useRef(0)
+  const tokenRef = useRef(token)
+  tokenRef.current = token
+  const invoiceRef = useRef<PublicInvoiceView | null>(null)
+  invoiceRef.current = invoice
   const klarnaHoldRef = useRef<string | null>(null)
   const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
@@ -171,6 +237,7 @@ export function InvoiceCheckoutClient({
   emailRef.current = email
   const emailEditedRef = useRef(false)
   const draftRestoredRef = useRef(false)
+  const userInteractedRef = useRef(false)
   const prefilledScopeRef = useRef<string | null>(null)
   const [sessionCycle, setSessionCycle] = useState(0)
   const [shipping, setShipping] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
@@ -250,6 +317,18 @@ export function InvoiceCheckoutClient({
   const visibleTermsError = validation.visibleErrors['invoice-terms'] ?? null
   // Exact in-memory snapshot equality avoids hash collisions. Never persist it.
   const formSnapshot = JSON.stringify([email, shipping, sameAddress, billing])
+  const formDraftRef = useRef<CheckoutDraft>({
+    email: '',
+    shipping: { ...EMPTY_INVOICE_ADDRESS },
+    sameAddress: true,
+  })
+  formDraftRef.current = {
+    email,
+    shipping,
+    sameAddress,
+    ...(!sameAddress ? { billing } : {}),
+    ...(selectedProvider ? { provider: selectedProvider } : {}),
+  }
   const activeOceanSession =
     invoice && canPayInvoice(invoice.status) && formReady &&
     oceanSession?.choice === choice && oceanSession.providerId === selectedProvider &&
@@ -381,6 +460,23 @@ export function InvoiceCheckoutClient({
     setOperation(null)
   }, [])
 
+  const cancelDraftDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+  }, [])
+
+  const disableAndClearInvoiceDraft = useCallback(() => {
+    draftDisabledRef.current = true
+    resetDraftDirtyState()
+    cancelDraftDebounce()
+    if (clearedDraftTokenRef.current !== token) {
+      clearedDraftTokenRef.current = token
+      clearCheckoutDraft({ kind: 'invoice', target: token })
+    }
+  }, [cancelDraftDebounce, resetDraftDirtyState, token])
+
   const applySnapshot = useCallback((
     owner: Operation,
     loaded: PublicInvoiceView,
@@ -396,7 +492,12 @@ export function InvoiceCheckoutClient({
     }
     klarnaHoldRef.current = loaded.status === 'approved' || (loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna')
       ? loaded.id : null
-    if (receiptMode || !canPayInvoice(loaded.status)) clearCheckoutDraft()
+    if (receiptMode || !canPayInvoice(loaded.status)) {
+      disableAndClearInvoiceDraft()
+    } else {
+      draftDisabledRef.current = false
+      clearedDraftTokenRef.current = null
+    }
     if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
@@ -416,20 +517,40 @@ export function InvoiceCheckoutClient({
     // Keep the preparing frame across our own method change. Invalidate it on external changes.
     if (lastChoice.current !== nextChoice && !methodChange) setCardEpoch(n => n + 1)
     lastChoice.current = nextChoice
-    setDraftMethod(null)
+    if (methodChange || !canPayInvoice(loaded.status)) {
+      setDraftMethod(null)
+    }
     setInvoice(loaded)
     setLoadError(null)
     // Ordinary reads update status only. A conflict may replace inputs solely
     // with a complete order snapshot, never an empty or partial one.
     if (formHydratedRef.current && (!resetForm || !hasSavedDetails(loaded))) return
     formHydratedRef.current = true
-    if (draft?.email) draftRestoredRef.current = true
-    setEmail(loaded.email || draft?.email || '')
-    setShipping(toInvoiceAddressForm(draft?.shipping ?? loaded.shipping_address))
-    setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(loaded.shipping_address, loaded.billing_address))
-    setBilling(toInvoiceAddressForm(draft?.billing ?? loaded.billing_address))
+    const serverShipping = toInvoiceAddressForm(loaded.shipping_address)
+    const serverBilling = toInvoiceAddressForm(loaded.billing_address)
+    if (draft && !resetForm) {
+      const resolvedEmail = draft.email?.trim() || loaded.email?.trim() || ''
+      if (draft.email?.trim()) draftRestoredRef.current = true
+      const resolvedSameAddress = draft.sameAddress
+      setEmail(resolvedEmail)
+      setShipping(mergeInvoiceAddressWithDraft(serverShipping, draft.shipping))
+      setSameAddress(resolvedSameAddress)
+      setBilling(
+        resolvedSameAddress
+          ? { ...EMPTY_INVOICE_ADDRESS }
+          : mergeInvoiceAddressWithDraft(serverBilling, draft.billing)
+      )
+      if (isInvoiceProviderValue(draft.provider)) {
+        setDraftMethod(draft.provider)
+      }
+    } else {
+      setEmail(loaded.email || '')
+      setShipping(serverShipping)
+      setSameAddress(!invoiceAddressesDiffer(loaded.shipping_address, loaded.billing_address))
+      setBilling(serverBilling)
+    }
     resetValidationRef.current()
-  }, [receiptMode, receiptPath])
+  }, [disableAndClearInvoiceDraft, receiptMode, receiptPath])
 
   // Recovery reads share the failing operation's lock. A closed-invoice error
   // cannot be undone by a stale unpaid read, even when the user retries.
@@ -440,16 +561,25 @@ export function InvoiceCheckoutClient({
         : await fetchInvoiceByToken(token)
       if (activeRef.current !== owner || owner.invalidated) return
       if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
-      // Hydrate once before exposing the form. Never combine an order's
-      // address with a different payer's private address or email.
+      // Restore unpaid draft once without destroying it or discarding edits over
+      // prefilled server fields; clear immediately on terminal/non-payable states.
       let draft: CheckoutDraft | null = null
       if (!formHydratedRef.current && !receiptMode && !klarnaHoldRef.current && canPayInvoice(latest.status) &&
           (kind === 'load' || kind === 'verify')) {
-        if (latest.billing_address && hasSavedDetails(latest)) clearCheckoutDraft()
-        else {
-          const saved = await takeCheckoutDraft('invoice', token)
-          if (activeRef.current !== owner || owner.invalidated) return
-          if (!formHydratedRef.current) draft = compatibleInvoiceDraft(latest, saved)
+        const restoreSessionVersion = sessionVersionRef.current
+        const saved = (await restoreCheckoutDraft?.('invoice', token)) ?? null
+        if (activeRef.current !== owner || owner.invalidated || terminalRef.current) {
+          return
+        }
+        // Only apply restored draft if the session did not change and the user has not edited;
+        // still call applySnapshot(latest) below so the page never stalls on a spinner after account switch.
+        if (
+          !formHydratedRef.current &&
+          !userInteractedRef.current &&
+          !draftDisabledRef.current &&
+          sessionVersionRef.current === restoreSessionVersion
+        ) {
+          draft = saved
         }
       }
       applySnapshot(owner, latest, { resetForm: kind === 'details', draft })
@@ -468,7 +598,11 @@ export function InvoiceCheckoutClient({
       }
     } catch (err) {
       if (activeRef.current !== owner || owner.invalidated) return
-      if (err instanceof StoreApiError && err.status === 404) clearCheckoutDraft()
+      if (err instanceof StoreApiError && err.status === 404) {
+        terminalRef.current = true
+        setInvoice(null)
+        disableAndClearInvoiceDraft()
+      }
       if (kind === 'refresh' && klarnaHoldRef.current) {
         setHoldRefreshFailed(true)
         return
@@ -487,7 +621,7 @@ export function InvoiceCheckoutClient({
             : describeInvoiceError(err),
       })
     }
-  }, [applySnapshot, receiptMode, token])
+  }, [applySnapshot, disableAndClearInvoiceDraft, receiptMode, token])
 
   const runQuery = useCallback(async (kind: QueryKind) => {
     const owner = begin(kind)
@@ -501,19 +635,171 @@ export function InvoiceCheckoutClient({
   }, [begin, query, finish])
 
   useEffect(() => {
-    if (receiptMode) clearCheckoutDraft()
+    terminalRef.current = false
+    draftDisabledRef.current = false
+    resetDraftDirtyState()
+    clearedDraftTokenRef.current = null
+    if (receiptMode) disableAndClearInvoiceDraft()
     setApplePaySupported(detectApplePaySupport())
     const returning = !receiptMode && (initialPaymentReturn ||
       new URLSearchParams(window.location.search).get('payment_return') === '1')
     void runQuery(returning ? 'verify' : 'load')
-    return () => { activeRef.current = null }
-  }, [initialPaymentReturn, receiptMode, runQuery])
+    return () => {
+      cancelDraftDebounce()
+      activeRef.current = null
+    }
+  }, [cancelDraftDebounce, disableAndClearInvoiceDraft, initialPaymentReturn, receiptMode, resetDraftDirtyState, runQuery, token])
+
+  // Debounced encrypted HttpOnly Cookie persistence ONLY on real user edits (P1-6, P2-1).
+  useEffect(() => {
+    if (
+      receiptMode ||
+      !invoice ||
+      !canPayInvoice(invoice.status) ||
+      terminalRef.current ||
+      draftDisabledRef.current ||
+      !hasUnconfirmedDraftEdits()
+    ) {
+      return
+    }
+    const saveSessionVersion = sessionVersionRef.current
+    const saveToken = token
+    cancelDraftDebounce()
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null
+      if (
+        !mountedRef.current ||
+        terminalRef.current ||
+        draftDisabledRef.current ||
+        !hasUnconfirmedDraftEdits() ||
+        sessionVersionRef.current !== saveSessionVersion ||
+        tokenRef.current !== saveToken
+      ) {
+        return
+      }
+      const saveVersion = draftEditVersionRef.current
+      void saveCheckoutDraft?.(
+        'invoice',
+        saveToken,
+        formDraftRef.current,
+        () =>
+          mountedRef.current &&
+          !terminalRef.current &&
+          !draftDisabledRef.current &&
+          sessionVersionRef.current === saveSessionVersion &&
+          tokenRef.current === saveToken
+      ).then((ok) => {
+        if (ok && mountedRef.current && sessionVersionRef.current === saveSessionVersion && tokenRef.current === saveToken) {
+          confirmDraftVersion(saveVersion)
+        }
+      })
+    }, 220)
+    return () => cancelDraftDebounce()
+  }, [cancelDraftDebounce, confirmDraftVersion, hasUnconfirmedDraftEdits, receiptMode, invoice, token, email, shipping, sameAddress, billing, selectedProvider])
+
+  // Flush unsaved real user edits via keepalive on pagehide / visibilitychange(hidden).
+  // Never writes or extends TTL when there are no unsaved edits or after 404/terminal state (P1-4, P1-6, P2-1).
+  // Deduplicate by `draftEditVersionRef` so back-to-back visibilitychange(hidden) + pagehide emit strictly 1 request.
+  useEffect(() => {
+    if (receiptMode) return
+    const flushNow = () => {
+      const currentInvoice = invoiceRef.current
+      if (
+        !currentInvoice ||
+        !canPayInvoice(currentInvoice.status) ||
+        terminalRef.current ||
+        draftDisabledRef.current ||
+        !hasUnconfirmedDraftEdits()
+      ) {
+        return
+      }
+      const currentVersion = draftEditVersionRef.current
+      if (currentVersion <= draftLeaveFlushedVersionRef.current) return
+      draftLeaveFlushedVersionRef.current = currentVersion
+      const saveSessionVersion = sessionVersionRef.current
+      const saveToken = token
+      cancelDraftDebounce()
+      saveCheckoutDraftKeepalive?.(
+        'invoice',
+        saveToken,
+        formDraftRef.current,
+        () =>
+          mountedRef.current &&
+          !terminalRef.current &&
+          !draftDisabledRef.current &&
+          sessionVersionRef.current === saveSessionVersion &&
+          tokenRef.current === saveToken
+      )
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow()
+      } else if (document.visibilityState === 'visible') {
+        draftLeaveFlushedVersionRef.current = 0
+      }
+    }
+    window.addEventListener('pagehide', flushNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flushNow)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [cancelDraftDebounce, hasUnconfirmedDraftEdits, receiptMode, token])
 
   useEffect(() => {
     if (receiptMode) return
     const onBack = (event: PageTransitionEvent) => {
-      if (!event.persisted || terminalRef.current) return
-      clearCheckoutDraft()
+      if (!event.persisted || terminalRef.current || draftDisabledRef.current) return
+      const currentInvoice = invoiceRef.current
+      if (hasUnconfirmedDraftEdits() && currentInvoice && canPayInvoice(currentInvoice.status)) {
+        const saveSessionVersion = sessionVersionRef.current
+        const saveToken = token
+        cancelDraftDebounce()
+        saveCheckoutDraftKeepalive?.(
+          'invoice',
+          saveToken,
+          formDraftRef.current,
+          () =>
+            mountedRef.current &&
+            !terminalRef.current &&
+            !draftDisabledRef.current &&
+            sessionVersionRef.current === saveSessionVersion &&
+            tokenRef.current === saveToken
+        )
+      } else if (!userInteractedRef.current && !emailRef.current.trim() && currentInvoice && canPayInvoice(currentInvoice.status)) {
+        const restoreSessionVersion = sessionVersionRef.current
+        const restoreToken = token
+        void restoreCheckoutDraft?.('invoice', restoreToken).then((restored) => {
+          const latestInvoice = invoiceRef.current
+          if (
+            !restored ||
+            !mountedRef.current ||
+            terminalRef.current ||
+            draftDisabledRef.current ||
+            userInteractedRef.current ||
+            sessionVersionRef.current !== restoreSessionVersion ||
+            tokenRef.current !== restoreToken ||
+            !latestInvoice ||
+            !canPayInvoice(latestInvoice.status)
+          ) {
+            return
+          }
+          if (restored.email?.trim()) {
+            draftRestoredRef.current = true
+            setEmail(restored.email)
+          }
+          setShipping(mergeInvoiceAddressWithDraft(toInvoiceAddressForm(latestInvoice.shipping_address), restored.shipping))
+          setSameAddress(restored.sameAddress)
+          setBilling(
+            restored.sameAddress
+              ? { ...EMPTY_INVOICE_ADDRESS }
+              : mergeInvoiceAddressWithDraft(toInvoiceAddressForm(latestInvoice.billing_address), restored.billing)
+          )
+          if (isInvoiceProviderValue(restored.provider)) {
+            setDraftMethod(restored.provider)
+          }
+        })
+      }
       // Re-read the order after browser Back. Never replay a payment or a
       // capture from the restored page, and keep any unsaved address edits.
       if (activeRef.current?.kind === 'ocean') finish(activeRef.current)
@@ -522,7 +808,7 @@ export function InvoiceCheckoutClient({
     }
     window.addEventListener('pageshow', onBack)
     return () => window.removeEventListener('pageshow', onBack)
-  }, [finish, receiptMode, runQuery])
+  }, [cancelDraftDebounce, finish, hasUnconfirmedDraftEdits, receiptMode, runQuery, token])
 
   const awaitingReturn = !!pendingReturnNotice || returningBackgroundPoll ||
     (loadError?.retry === 'verify' && loadError.status !== 404)
@@ -556,8 +842,22 @@ export function InvoiceCheckoutClient({
         const owner = begin('refresh')
         if (!owner) { readAgain = true; return }
         try { applySnapshot(owner, next) } finally { finish(owner) }
-      } catch {
-        // A failed read must not clear the buyer's form or an active card iframe.
+      } catch (err) {
+        if (stopped) return
+        if (err instanceof StoreApiError && err.status === 404) {
+          // P1-4: Keep polling 404 behavior 100% consistent with manual refresh 404.
+          terminalRef.current = true
+          disableAndClearInvoiceDraft()
+          setActiveOceanSession(null)
+          setReturningBackgroundPoll(false)
+          setInvoice(null)
+          setLoadError({
+            retry: 'refresh',
+            status: 404,
+            message: describeInvoiceError(err),
+          })
+        }
+        // A failed non-404 read must not clear the buyer's form or an active card iframe.
       } finally {
         reading = false
         if (readAgain) { readAgain = false; schedule(800) }
@@ -585,12 +885,16 @@ export function InvoiceCheckoutClient({
       window.removeEventListener('online', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [applySnapshot, awaitingReturn, begin, finish, invoice?.id, invoice?.status, token])
+  }, [applySnapshot, awaitingReturn, begin, disableAndClearInvoiceDraft, finish, invoice?.id, invoice?.status, token])
 
-  useEffect(() => subscribePaymentSessionChanges(() => {
+  const resetStaleSessionForm = useCallback(() => {
+    sessionVersionRef.current += 1
+    cancelDraftDebounce()
+    resetDraftDirtyState()
     formHydratedRef.current = true
     emailEditedRef.current = false
     draftRestoredRef.current = false
+    userInteractedRef.current = false
     prefilledScopeRef.current = null
     setSessionCycle((n) => n + 1)
     // Keep an outstanding write locked until it settles, but never let its
@@ -612,7 +916,16 @@ export function InvoiceCheckoutClient({
       finish(owner)
       void runQuery('verify')
     }
-  }), [finish, runQuery])
+  }, [cancelDraftDebounce, finish, resetDraftDirtyState, runQuery])
+
+  useEffect(() => {
+    const unsubSession = subscribePaymentSessionChanges(resetStaleSessionForm)
+    const unsubGen = subscribeDraftGenChanged?.(resetStaleSessionForm)
+    return () => {
+      unsubSession()
+      unsubGen?.()
+    }
+  }, [resetStaleSessionForm])
 
   // A draft can trigger /method inside the payment operation, before /payment.
   const changeMethod = async (owner: Operation, provider_id: InvoiceProviderId, payment_version: number) => {
@@ -658,6 +971,8 @@ export function InvoiceCheckoutClient({
     if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
     // Switching payment methods on an unpaid invoice is always instant and non-blocking.
     // The chosen method is synced cleanly with the server when the customer submits payment.
+    userInteractedRef.current = true
+    markDraftEdited()
     setDraftMethod(nextProvider)
     setSubmitError(null)
     setActiveOceanSession(null)
@@ -704,10 +1019,32 @@ export function InvoiceCheckoutClient({
       revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
       return
     }
+    const submitDraft: CheckoutDraft = {
+      email,
+      shipping,
+      sameAddress,
+      ...(!sameAddress ? { billing } : {}),
+      provider: selectedProvider,
+    }
+    const saveSessionVersion = sessionVersionRef.current
+    const saveToken = token
+    const stillValidForSession = () =>
+      mountedRef.current &&
+      !terminalRef.current &&
+      !draftDisabledRef.current &&
+      sessionVersionRef.current === saveSessionVersion &&
+      tokenRef.current === saveToken
+    // Cancel any pending debounced save so submit-time save is authoritative and ordered.
+    cancelDraftDebounce()
+
     trackAddPaymentInfo?.({
       kind: 'invoice', amountCents: Math.round(invoice.amount * 100), currency: invoice.currency_code,
     })
     if (activeOceanSession?.method === 'Credit Card') {
+      const saveVersion = draftEditVersionRef.current
+      const saved = await saveCheckoutDraft?.('invoice', token, submitDraft, stillValidForSession)
+      if (saved && stillValidForSession()) confirmDraftVersion(saveVersion)
+      if (!stillValidForSession()) return
       if (!inlineCard?.submit(activeOceanSession.fields, activeOceanSession.sandbox))
         setSubmitError('Please wait for the secure card form and try again.')
       return
@@ -752,8 +1089,11 @@ export function InvoiceCheckoutClient({
       const sessionChoice = paymentChoiceKey(current)
       if (session.provider_id !== selectedProvider) throw new Error()
       const prepareRedirect = async () => {
-        const current = () => activeRef.current === owner && !owner.invalidated
-        await saveCheckoutDraft('invoice', token, { email, shipping, sameAddress, billing }, current)
+        const current = () =>
+          activeRef.current === owner && !owner.invalidated && stillValidForSession()
+        const saveVersion = draftEditVersionRef.current
+        const saved = await saveCheckoutDraft?.('invoice', token, submitDraft, current)
+        if (saved && current()) confirmDraftVersion(saveVersion)
         return current()
       }
       if (selectedProvider === 'pp_paypal_paypal') {
@@ -788,6 +1128,13 @@ export function InvoiceCheckoutClient({
           return
         }
         const sandbox = session.data.sandbox ?? (current.payment_config?.ocean_sandbox !== false)
+        // Use session/component validity rather than the short-lived payment mutation lock
+        // so handing the lock to the embedded card SDK never triggers save -> discard (P1-5).
+        const stillValidForEmbedded = () => !owner.invalidated && stillValidForSession()
+        const saveVersion = draftEditVersionRef.current
+        const saved = await saveCheckoutDraft?.('invoice', token, submitDraft, stillValidForEmbedded)
+        if (saved && stillValidForEmbedded()) confirmDraftVersion(saveVersion)
+        if (!stillValidForEmbedded()) return
         if (selectedProvider === cardProvider) {
           if (sandbox !== cardSandbox || !inlineCard?.submit(fields, sandbox)) {
             setSubmitError('The secure card form changed. Please review your details and try again.')
@@ -808,6 +1155,8 @@ export function InvoiceCheckoutClient({
   }
 
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
+    userInteractedRef.current = true
+    markDraftEdited()
     const update = kind === 'shipping' ? setShipping : setBilling
     const currentAddr = kind === 'shipping' ? shipping : billing
     const nextAddr: InvoiceAddressFormState = {
@@ -1026,6 +1375,8 @@ export function InvoiceCheckoutClient({
                   emailError={visibleEmailError}
                   onEmail={value => {
                     emailEditedRef.current = true
+                    userInteractedRef.current = true
+                    markDraftEdited()
                     setEmail(value)
                     validation.markChanged(
                       'invoice-email',
@@ -1041,6 +1392,8 @@ export function InvoiceCheckoutClient({
                   }
                 />
                 <SameBillingAddress checked={sameAddress} onChange={checked => {
+                  userInteractedRef.current = true
+                  markDraftEdited()
                   setSameAddress(checked)
                   if (checked) {
                     validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))

@@ -16,5 +16,5 @@ export async function POST(request: Request): Promise<Response> {
     '/store/account/auth/password/reset',
     ALLOWED_FIELDS
   )
-  return clearDraftOnAuthChange(response)
+  return clearDraftOnAuthChange(response, { env: process.env })
 }

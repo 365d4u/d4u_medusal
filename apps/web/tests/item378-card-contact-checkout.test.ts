@@ -1445,7 +1445,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal('email' in (body.billing_address as Record<string, unknown>), false)
   })
 
-  it('Item 464 restores a verified cancelled card once, scoped to the submitting tab, including separate billing', async () => {
+  it('Item 464 restores a verified cancelled card across unpaid reloads, scoped to the submitting tab, including separate billing, and clears on paid', async () => {
     const token = 'tok_item464_card_cancel'
     const ref = 'rt_item464paypal000000000000000000000000001'
     const provider = 'https://www.sandbox.paypal.com/checkoutnow?token=item464'
@@ -1488,11 +1488,31 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(await page.inputValue('#card-shipping-address-1'), '3 Main St')
     assert.equal(await page.inputValue('#card-billing-address-1'), '725 Fifth Avenue')
     assert.equal(await page.inputValue('#card-billing-first-name'), 'Morgan')
+    // Item 498 non-destructive unpaid reload keeps restoring from encrypted HttpOnly cookie
+    // with zero plaintext PII in Web Storage until terminal/logout.
+    await page.reload()
+    assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    state.cards.set(token, {
+      ...state.cards.get(token)!,
+      status: 'paid',
+      effective_status: 'paid',
+      receipt: {
+        amount_cents: 10000,
+        currency_code: 'usd',
+        payment_method: 'paypal_ppcp',
+        masked_customer_email: 'p***@example.test',
+        paid_at: '2026-12-23T00:00:00.000Z',
+        items: [{ item_type: 'custom_order', order_no: 'D4U-464', title: DEPOSIT_ITEM.label!, amount_cents: 10000 }],
+      },
+    })
+    const cleared = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
+    await page.goto(link)
+    await page.getByTestId('card-paid-receipt').waitFor()
+    await cleared
     assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
     assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
-    await page.reload()
-    assert.equal(await page.inputValue('#card-email'), '')
-    assert.equal(await page.inputValue('#card-shipping-phone'), '')
     assert.equal(state.intentCalls.length, 1)
   })
 

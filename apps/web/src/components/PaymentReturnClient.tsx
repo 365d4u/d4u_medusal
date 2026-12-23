@@ -127,6 +127,7 @@ export function PaymentReturnClient() {
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const settledKeyRef = useRef<string | null>(null)
+  const clearedSettledTokenRef = useRef<string | null>(null)
   const isCardFlowRef = useRef<boolean>(!isResumeReturn && queryTarget !== 'order')
   const statelessAuthRequiredRef = useRef<boolean>(false)
 
@@ -141,14 +142,17 @@ export function PaymentReturnClient() {
     // Settled card and direct single-order receipts carry server-issued tranche IDs.
     // Never derive Purchase event IDs or amounts from return URL parameters.
     if (phase !== 'settled') return
-    clearCheckoutDraft()
+    if (savedCardToken && clearedSettledTokenRef.current !== savedCardToken) {
+      clearedSettledTokenRef.current = savedCardToken
+      clearCheckoutDraft({ kind: 'card', target: savedCardToken })
+    }
     const directPurchases =
       receipt && isSingleOrderCaptureReceipt(receipt)
         ? receipt.tracking_purchases
         : undefined
     const purchases = statelessReceipt?.tracking_purchases ?? directPurchases
     if (purchases?.length) trackConfirmedPurchases?.(purchases, true)
-  }, [phase, statelessReceipt, receipt])
+  }, [phase, statelessReceipt, receipt, savedCardToken])
 
   const verifyCapture = useCallback(async (initialReturn = false) => {
     // Never overwrite an already settled confirmation for the exact same lookupKey.

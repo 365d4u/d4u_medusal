@@ -1263,7 +1263,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   })
 
   for (const original of [link, '/payit/200005/wc_order_F2ab7F2ab71Zz']) {
-    it('Item 464 restores private invoice contact once after PayPal via ' + original.split('/')[1], async () => {
+    it('Item 464 restores private invoice contact across unpaid reloads after PayPal via ' + original.split('/')[1] + ' and clears on paid', async () => {
       const provider = 'https://www.sandbox.paypal.com/checkoutnow?token=item464'
       await page.route(provider, route => route.fulfill({ contentType: 'text/html', body: 'External payment' }))
       replies.push(blankInvoice, { body: { session: {
@@ -1285,12 +1285,20 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.equal(await street.inputValue(), address.address_1)
       assert.equal(await page.inputValue('#invoice-shipping-phone'), address.phone)
       assert.equal(await page.inputValue('#invoice-shipping-first-name'), address.first_name)
+      // Item 498 non-destructive unpaid reload keeps restoring from encrypted HttpOnly cookie
+      // with zero plaintext PII in Web Storage until terminal/logout.
+      await page.reload()
+      assert.equal(await page.getByTestId('invoice-email').inputValue(), 'payer464@example.test')
+      assert.equal(await street.inputValue(), address.address_1)
+      await inspectDraft(page, origin, /payer464@|Boston|Jane|5550100|10 Main St|4111111111111111|cvv/i)
+      replies.push(paid)
+      const cleared = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
+      await page.goto(link)
+      await page.getByRole('link', { name: /View receipt/i }).waitFor()
+      await cleared
       assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
       assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
-      await page.reload()
-      assert.equal(await page.getByTestId('invoice-email').inputValue(), '')
-      assert.equal(await street.inputValue(), '')
-      assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET'])
+      assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET', 'GET', 'GET'])
     })
   }
 
@@ -1344,7 +1352,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (locked) {
         await (scenario === 'receipt' ? receipt : page.getByTestId('invoice-payment-status')).waitFor()
         assert.equal(await email.count(), 0)
-        assert.deepEqual(draftCalls, ['discard'])
+        assert.deepEqual(draftCalls, ['clear'])
+        await page.waitForFunction(() => sessionStorage.getItem('d4u_checkout_draft_v1') === null)
+        assert.equal(await hasCookie(), false)
       } else {
         assert.equal(await email.inputValue(), '')
         assert.equal(await street.inputValue(), '')

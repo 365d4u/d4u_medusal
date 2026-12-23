@@ -941,7 +941,13 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.goto(`/pay/${fallbackToken}`)
     assert.equal(await page.inputValue('#card-email'), '')
     assert.equal(await page.inputValue('#card-shipping-phone'), '')
-    assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
+    // Item 498 P1-5: opening Card B must neither read nor destroy Card A's HttpOnly cookie,
+    // and Web Storage must hold zero plaintext PII.
+    assert.ok((await page.context().cookies()).some(c => c.name.includes('checkout_draft') && c.httpOnly && c.secure))
+    assert.doesNotMatch(
+      await page.evaluate(() => JSON.stringify(Object.entries(sessionStorage))),
+      /payer|Seattle|Casey|555/i
+    )
     await page.getByTestId('card-payment-method-ocean_card').click()
     await fillContact()
     await page.locator('#oceanpayment-iframe-card').waitFor()

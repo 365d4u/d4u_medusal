@@ -33,6 +33,7 @@ import {
 } from './attribution.ts'
 import { parseMajorToCents } from './format.ts'
 import { toSafeImageUrl } from './media-url.ts'
+import { cartDraftCookie } from './checkout-draft-cookie.ts'
 
 export const CART_COOKIE_NAME = 'd4u_web_cart_v1'
 export const CHECKOUT_COOKIE_NAME = 'd4u_web_chk_v1'
@@ -142,6 +143,7 @@ export interface OrderReceiptCookiePayload {
   tracking_purchases?: PurchaseSignal[]
   id: string
   display_id: string
+  cart_id?: string
   total: string
   currency_code: string
   status: string
@@ -972,6 +974,9 @@ export function readSignedReceiptCookie(
     typeof verified.currency_code !== 'string' ||
     !verified.currency_code.trim() ||
     typeof verified.status !== 'string' ||
+    (verified.cart_id !== undefined &&
+      (typeof verified.cart_id !== 'string' ||
+        !/^[A-Za-z0-9_-]{4,128}$/.test(verified.cart_id))) ||
     !isValidSignedCookieLifetime(verified, RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs)
   ) {
     return { present: true, payload: null }
@@ -1114,7 +1119,10 @@ async function callMedusaStore(
     if (!authContext.refreshToken) {
       authContext.accessToken = null
       authContext.sessionCleared = true
-      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+        secure,
+        env: options.env,
+      })
       return {
         status: 401,
         ok: false,
@@ -1137,7 +1145,10 @@ async function callMedusaStore(
         authContext.accessToken = null
         authContext.refreshToken = null
         authContext.sessionCleared = true
-        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+        authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+          secure,
+          env: options.env,
+        })
       }
       return {
         status: refreshed.status,
@@ -1216,7 +1227,10 @@ async function callMedusaStore(
       authContext.accessToken = null
       authContext.refreshToken = null
       authContext.sessionCleared = true
-      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({ secure })
+      authContext.setCookies = buildClearSessionAndCommerceCookieHeaders({
+        secure,
+        env: options.env,
+      })
       return {
         status: 401,
         ok: false,
@@ -1981,7 +1995,10 @@ function isConfirmedSessionRevocation(
   return body.code === 'SESSION_REVOKED' || isSessionAuth401(status, body)
 }
 
-function buildSessionRevokedResponse(secure: boolean): Response {
+function buildSessionRevokedResponse(
+  secure: boolean,
+  env?: Record<string, string | undefined>
+): Response {
   const message = 'Your session has ended. Please sign in again.'
   return jsonBffResponse(
     {
@@ -1992,7 +2009,7 @@ function buildSessionRevokedResponse(secure: boolean): Response {
     },
     {
       status: 401,
-      setCookies: buildClearSessionAndCommerceCookieHeaders({ secure }),
+      setCookies: buildClearSessionAndCommerceCookieHeaders({ secure, env }),
     }
   )
 }
@@ -2050,7 +2067,7 @@ export const handleCartGet = cartEndpoint(async (request, options) => {
   const fetched = await fetchRawCart(request, parsedCartCookie.payload.cart_id, options)
   if (!fetched.ok) {
     if (isConfirmedSessionRevocation(request, fetched.status, fetched.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     if ((fetched.status === 404 && !options.recoveryAttempted) || fetched.staleAccountBound) {
       return jsonBffResponse(
@@ -2090,11 +2107,16 @@ export async function handleCartDelete(
   if (!secret) return cookieSecretUnavailableResponse()
 
   const secure = isSecureCookieRequest(request, options.env)
+  const setCookies = buildClearCartAndCheckoutHeaders(secure)
+  // P2-3: Cart drafts use a dedicated cookie (__Secure-d4u_cart_draft_v1), physically isolated
+  // from card/invoice/deposit drafts (__Secure-d4u_checkout_draft_v1). Clearing the cart
+  // immediately expires only the cart draft cookie and can NEVER clobber card/invoice drafts.
+  setCookies.push(cartDraftCookie(''))
   return jsonBffResponse(
     { cleared: true },
     {
       status: 200,
-      setCookies: buildClearCartAndCheckoutHeaders(secure),
+      setCookies,
     }
   )
 }
@@ -2185,7 +2207,7 @@ export const handleCartAddItem = cartEndpoint(async (request, options) => {
     const probe = await fetchRawCart(request, cartId, options)
     if (!probe.ok) {
       if (isConfirmedSessionRevocation(request, probe.status, probe.body)) {
-        return buildSessionRevokedResponse(secure)
+        return buildSessionRevokedResponse(secure, options.env)
       }
       if (probe.status === 404 && probe.body.code === 'CART_NOT_FOUND' && !options.recoveryAttempted) {
         cartId = null
@@ -2291,7 +2313,7 @@ export const handleCartAddItem = cartEndpoint(async (request, options) => {
     })
     if (!created.ok) {
       if (isConfirmedSessionRevocation(request, created.status, created.body)) {
-        return buildSessionRevokedResponse(secure)
+        return buildSessionRevokedResponse(secure, options.env)
       }
       return jsonBffResponse(
         normalizeErrorPayload(created.body, created.status, 'Unable to create shopping bag.'),
@@ -2327,7 +2349,7 @@ export const handleCartAddItem = cartEndpoint(async (request, options) => {
   })
   if (!addRes.ok) {
     if (isConfirmedSessionRevocation(request, addRes.status, addRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       !createdNewCart &&
@@ -2353,7 +2375,7 @@ export const handleCartAddItem = cartEndpoint(async (request, options) => {
   })
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       {
@@ -2373,7 +2395,7 @@ export const handleCartAddItem = cartEndpoint(async (request, options) => {
   const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       {
@@ -2455,7 +2477,7 @@ async function handleCartUpdateItemScoped(
   const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
     if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
@@ -2495,7 +2517,7 @@ async function handleCartUpdateItemScoped(
         })
   if (!mutRes.ok) {
     if (isConfirmedSessionRevocation(request, mutRes.status, mutRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(mutRes.status, mutRes.body) ||
@@ -2515,7 +2537,7 @@ async function handleCartUpdateItemScoped(
   })
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(refreshRes.status, refreshRes.body) ||
@@ -2538,7 +2560,7 @@ async function handleCartUpdateItemScoped(
   const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       {
@@ -2602,7 +2624,7 @@ async function handleCartDeleteItemScoped(
   const currentCart = await fetchRawCart(request, cartId, options)
   if (!currentCart.ok) {
     if (isConfirmedSessionRevocation(request, currentCart.status, currentCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       normalizeErrorPayload(currentCart.body, currentCart.status, 'Shopping bag not found.'),
@@ -2635,7 +2657,7 @@ async function handleCartDeleteItemScoped(
   })
   if (!delRes.ok) {
     if (isConfirmedSessionRevocation(request, delRes.status, delRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(delRes.status, delRes.body) ||
@@ -2655,7 +2677,7 @@ async function handleCartDeleteItemScoped(
   })
   if (!refreshRes.ok) {
     if (isConfirmedSessionRevocation(request, refreshRes.status, refreshRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(refreshRes.status, refreshRes.body) ||
@@ -2678,7 +2700,7 @@ async function handleCartDeleteItemScoped(
   const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       {
@@ -2757,7 +2779,7 @@ async function handleCartPromotionMutationScoped(
   })
   if (!promoRes.ok) {
     if (isConfirmedSessionRevocation(request, promoRes.status, promoRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(promoRes.status, promoRes.body) ||
@@ -2779,7 +2801,7 @@ async function handleCartPromotionMutationScoped(
   const finalCart = await fetchRawCart(request, cartId, options)
   if (!finalCart.ok) {
     if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     return jsonBffResponse(
       normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
@@ -2867,7 +2889,7 @@ export const handleCartBind = cartEndpoint(async (request, options) => {
   }
   if (!bindRes.ok) {
     if (isConfirmedSessionRevocation(request, bindRes.status, bindRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(bindRes.status, bindRes.body)
@@ -2901,7 +2923,7 @@ export const handleCartBind = cartEndpoint(async (request, options) => {
     const legacy = await fetchRawCart(request, cartId, options)
     if (!legacy.ok) {
       if (isConfirmedSessionRevocation(request, legacy.status, legacy.body)) {
-        return buildSessionRevokedResponse(secure)
+        return buildSessionRevokedResponse(secure, options.env)
       }
       return jsonBffResponse(
         normalizeErrorPayload(legacy.body, legacy.status, 'Unable to refresh shopping bag.'),
@@ -3140,7 +3162,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   })
   if (!updateRes.ok) {
     if (isConfirmedSessionRevocation(request, updateRes.status, updateRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(updateRes.status, updateRes.body) ||
@@ -3160,7 +3182,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
 
   const shippingRes = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!shippingRes.ok && isConfirmedSessionRevocation(request, shippingRes.status, shippingRes.body)) {
-    return buildSessionRevokedResponse(secure)
+    return buildSessionRevokedResponse(secure, options.env)
   }
 
   let cartForProjection = options.targetId && returnedCart?.id !== options.targetId ? null : returnedCart
@@ -3168,7 +3190,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     const finalCart = await fetchRawCart(request, cartId, options)
     if (!finalCart.ok) {
       if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-        return buildSessionRevokedResponse(secure)
+        return buildSessionRevokedResponse(secure, options.env)
       }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
@@ -3223,7 +3245,7 @@ export const handleCheckoutShippingGet = cartEndpoint(async (request, options) =
   const res = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!res.ok) {
     if (isConfirmedSessionRevocation(request, res.status, res.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(res.status, res.body) ||
@@ -3285,7 +3307,7 @@ export const handleCheckoutShippingPost = cartEndpoint(async (request, options) 
   const optionsRes = await callCartStore(request, options, cartId, { method: 'GET', path: '/shipping-options' })
   if (!optionsRes.ok) {
     if (isConfirmedSessionRevocation(request, optionsRes.status, optionsRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(optionsRes.status, optionsRes.body) ||
@@ -3323,7 +3345,7 @@ export const handleCheckoutShippingPost = cartEndpoint(async (request, options) 
   })
   if (!addShipRes.ok) {
     if (isConfirmedSessionRevocation(request, addShipRes.status, addShipRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(addShipRes.status, addShipRes.body) ||
@@ -3348,7 +3370,7 @@ export const handleCheckoutShippingPost = cartEndpoint(async (request, options) 
     const finalCart = await fetchRawCart(request, cartId, options)
     if (!finalCart.ok) {
       if (isConfirmedSessionRevocation(request, finalCart.status, finalCart.body)) {
-        return buildSessionRevokedResponse(secure)
+        return buildSessionRevokedResponse(secure, options.env)
       }
       return jsonBffResponse(
         normalizeErrorPayload(finalCart.body, finalCart.status, 'Unable to refresh shopping bag.'),
@@ -3838,7 +3860,7 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
 
   if (!attemptRes.ok) {
     if (isConfirmedSessionRevocation(request, attemptRes.status, attemptRes.body)) {
-      return buildSessionRevokedResponse(secure)
+      return buildSessionRevokedResponse(secure, options.env)
     }
     const extraClear =
       isStaleCartForbidden(attemptRes.status, attemptRes.body) ||
@@ -3893,13 +3915,15 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
         {
           ...view.order,
           attempt_ref: view.attempt_ref,
+          cart_id: view.cart_id,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
+      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+      cartDraftCookie('')
     )
   } else if (view.safe_to_retry === true) {
     // Authoritative Wave 1 `safe_to_retry: true`: clear `d4u_web_chk_v1` AND increment
@@ -4090,13 +4114,15 @@ export async function handleCheckoutStatusGet(
         {
           ...view.order,
           attempt_ref: view.attempt_ref,
+          cart_id: view.cart_id,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
+      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+      cartDraftCookie('')
     )
   } else if (view.safe_to_retry === true) {
     setCookies.push(
@@ -4253,13 +4279,15 @@ async function mutateBoundAttempt(
         {
           ...view.order,
           attempt_ref: view.attempt_ref,
+          cart_id: view.cart_id,
           completed_at: nowIso,
           ...buildCookieTimestamps(RECEIPT_COOKIE_MAX_AGE_SECONDS, nowMs),
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
       buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })
+      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
+      cartDraftCookie('')
     )
   } else if (view.safe_to_retry === true) {
     setCookies.push(

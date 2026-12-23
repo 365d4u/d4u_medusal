@@ -14,6 +14,7 @@ import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
+import { clearCheckoutDraft } from '@/lib/checkout-draft'
 import {
   completeCheckoutAttempt,
   confirmCheckoutReturn,
@@ -88,6 +89,9 @@ export function CheckoutReturnClient() {
       setMissingSession(false)
       if (view.state === 'completed' && view.order) {
         clearPollTimer()
+        if (view.cart_id) {
+          clearCheckoutDraft({ kind: 'cart', target: view.cart_id })
+        }
         clearCartLocal()
         router.replace('/checkout/success')
       }

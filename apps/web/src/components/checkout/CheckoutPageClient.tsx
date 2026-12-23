@@ -67,6 +67,17 @@ import {
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
 import {
+  clearCheckoutDraft,
+  clearCheckoutDraftsByKind,
+  getStoredDraftGenTag,
+  restoreCheckoutDraft,
+  saveCheckoutDraft,
+  saveCheckoutDraftKeepalive,
+  subscribeDraftGenChanged,
+  verifyCheckoutDraftGeneration,
+  type CheckoutDraft,
+} from '@/lib/checkout-draft'
+import {
   ADDRESS_FIELD_ORDER,
   addressFieldDomId,
   buildAddressErrorMap,
@@ -74,6 +85,7 @@ import {
   pickAddressVisibleErrors,
   sanitizeCardFrameMessage,
   scrollAndFocusField,
+  type CheckoutAddressShape,
 } from '@/lib/checkout-validation'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
 import { syncAttributionToBackend, trackBeginCheckout, trackAddShippingInfo, trackAddPaymentInfo } from '@/lib/tracking'
@@ -112,6 +124,43 @@ const EMPTY_ADDRESS: AddressFormState = {
 }
 
 const EMPTY_OCEAN_FIELDS: Record<string, string> = {}
+
+const STOREFRONT_PROVIDER_SET: ReadonlySet<string> = new Set([
+  'pp_paypal_paypal',
+  'pp_oceanpayment_oceanpayment',
+  'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment-klarna_oceanpayment',
+  'pp_oceanpayment-afterpay_oceanpayment',
+])
+
+function isStorefrontProviderValue(value: unknown): value is StorefrontProviderId {
+  return typeof value === 'string' && STOREFRONT_PROVIDER_SET.has(value)
+}
+
+function mergeCartAddressWithDraft(
+  server: AddressFormState,
+  draft?: CheckoutAddressShape
+): AddressFormState {
+  if (!draft) return server
+  const hasDraftValue =
+    ADDRESS_FIELD_ORDER.some((k) => k !== 'country_code' && Boolean(draft[k]?.trim())) ||
+    (Boolean(draft.country_code?.trim()) && draft.country_code.trim().toUpperCase() !== 'US')
+  if (!hasDraftValue) return server
+  return {
+    company: server.company,
+    first_name: draft.first_name?.trim() ? draft.first_name : server.first_name,
+    last_name: draft.last_name?.trim() ? draft.last_name : server.last_name,
+    address_1: draft.address_1?.trim() ? draft.address_1 : server.address_1,
+    address_2: draft.address_1?.trim()
+      ? draft.address_2
+      : draft.address_2 || server.address_2,
+    city: draft.city?.trim() ? draft.city : server.city,
+    province: draft.province?.trim() ? draft.province : server.province,
+    postal_code: draft.postal_code?.trim() ? draft.postal_code : server.postal_code,
+    country_code: (draft.country_code?.trim() || server.country_code || 'US').toUpperCase(),
+    phone: draft.phone?.trim() ? draft.phone : server.phone,
+  }
+}
 
 // A return marker can keep checkout locked even if the status read fails.
 // It has no payment action or authority to resume a trade.
@@ -189,6 +238,8 @@ export function CheckoutPageClient() {
   const {
     cart,
     cartConfirmedSeq = 0,
+    cartSignalVersion = 0,
+    getCartSignalVersion,
     loading: cartLoading,
     mutating: cartMutating,
     refreshCart,
@@ -352,11 +403,100 @@ export function CheckoutPageClient() {
   )
 
   const emailEditedRef = useRef(false)
+  const draftRestoredRef = useRef(false)
+  const userInteractedRef = useRef(false)
+  const draftEditVersionRef = useRef(0)
+  const draftInFlightVersionRef = useRef(0)
+  const draftConfirmedVersionRef = useRef(0)
+  const draftLeaveFlushedVersionRef = useRef(0)
+  const submitOpSeqRef = useRef(0)
+  const cartSignalVersionRef = useRef(cartSignalVersion)
+  cartSignalVersionRef.current = cartSignalVersion
+  const getCurrentCartSignalVersion = useCallback(
+    () => getCartSignalVersion?.() ?? cartSignalVersionRef.current,
+    [getCartSignalVersion]
+  )
+  const latestAttemptRef = useRef<string | null>(null)
+  const supersededAttemptRefs = useRef<Set<string>>(new Set())
+  const recordActiveAttemptRef = useCallback((nextRef: string | null) => {
+    const prev = latestAttemptRef.current
+    if (prev && prev !== nextRef) {
+      supersededAttemptRefs.current.add(prev)
+    }
+    latestAttemptRef.current = nextRef
+  }, [])
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const markDraftEdited = useCallback(() => {
+    draftEditVersionRef.current += 1
+    return draftEditVersionRef.current
+  }, [])
+  const hasUnconfirmedDraftEdits = useCallback(
+    () => draftEditVersionRef.current > draftConfirmedVersionRef.current,
+    []
+  )
+  const hasUnsentDraftEdits = useCallback(
+    () =>
+      draftEditVersionRef.current >
+      Math.max(draftConfirmedVersionRef.current, draftInFlightVersionRef.current),
+    []
+  )
+  const confirmDraftVersion = useCallback((version: number) => {
+    if (version > draftConfirmedVersionRef.current) {
+      draftConfirmedVersionRef.current = version
+    }
+  }, [])
+  const resetDraftDirtyState = useCallback(() => {
+    draftEditVersionRef.current = 0
+    draftInFlightVersionRef.current = 0
+    draftConfirmedVersionRef.current = 0
+    draftLeaveFlushedVersionRef.current = 0
+  }, [])
+  const ownershipConflictRef = useRef(false)
+  ownershipConflictRef.current = Boolean(ownershipConflictError)
+  const sessionRevokedRef = useRef(false)
+  sessionRevokedRef.current = sessionRevokedBanner
+  const providerManuallySelectedRef = useRef(false)
+  const restoredProviderRef = useRef<StorefrontProviderId | null>(null)
   const initializedFormCartIdRef = useRef<string | null>(null)
+  const cookieFallbackCartIdRef = useRef<string | null>(null)
+  const latestCartRef = useRef<StorefrontCartView | null>(cart)
+  latestCartRef.current = cart
   const autoBoundCartIdRef = useRef<string | null>(null)
   const autoBindInFlightCartIdRef = useRef<string | null>(null)
-  const clearCheckoutIdentityState = useCallback(() => {
+  const cancelDraftDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+  }, [])
+  const formDraftRef = useRef<CheckoutDraft>({
+    email: '',
+    shipping: { ...EMPTY_ADDRESS },
+    sameAddress: true,
+    orderNote: '',
+    includeNote: false,
+  })
+  formDraftRef.current = {
+    email,
+    shipping,
+    sameAddress: sameAsShipping,
+    ...(!sameAsShipping ? { billing } : {}),
+    ...(selectedProvider ? { provider: selectedProvider } : {}),
+    orderNote: note,
+    includeNote,
+  }
+
+  const clearCheckoutIdentityState = useCallback((options?: { skipServerClear?: boolean }) => {
     identityVersionRef.current += 1
+    submitOpSeqRef.current += 1
+    latestAttemptRef.current = null
+    supersededAttemptRefs.current.clear()
+    cancelDraftDebounce()
+    resetDraftDirtyState()
+    if (!options?.skipServerClear) {
+      clearCheckoutDraft()
+    }
+    klarnaHandoff.take()
     setSignedIn(false)
     setSessionEmail(null)
     setAccountIdentityState('unknown')
@@ -398,10 +538,15 @@ export function CheckoutPageClient() {
     setPromoFeedback(null)
     submitInFlight.current = false
     emailEditedRef.current = false
+    draftRestoredRef.current = false
+    userInteractedRef.current = false
+    providerManuallySelectedRef.current = false
+    restoredProviderRef.current = null
     initializedFormCartIdRef.current = null
+    cookieFallbackCartIdRef.current = null
     autoBoundCartIdRef.current = null
     autoBindInFlightCartIdRef.current = null
-  }, [])
+  }, [cancelDraftDebounce, klarnaHandoff, resetDraftDirtyState])
 
   const handleSessionRevoked = useCallback(() => {
     clearCheckoutIdentityState()
@@ -409,23 +554,36 @@ export function CheckoutPageClient() {
     clearCartLocal()
   }, [clearCartLocal, clearCheckoutIdentityState])
 
-  // Cross-tab account switch / sign-out isolation:
+  // Cross-tab account switch / sign-out isolation (including pure-HTTP logout detected via
+  // X-D4U-Draft-Gen-Changed: 1 with zero client-side session notifications):
   // Immediately increment identity version, wipe saved addresses + contact/shipping/billing drafts
   // + checkout intermediate state, and trigger a fresh identity-checked reload on the next commit.
   useEffect(() => {
-    const unsubscribe = subscribeSessionChanges(() => {
+    const unsubscribeSession = subscribeSessionChanges(() => {
       if (!mountedRef.current) return
       clearCheckoutIdentityState()
       setSessionRevokedBanner(false)
       setIdentityCycle((prev) => prev + 1)
     })
-    return unsubscribe
-  }, [clearCheckoutIdentityState])
+    const unsubscribeGen = subscribeDraftGenChanged?.(() => {
+      if (!mountedRef.current) return
+      clearCheckoutIdentityState({ skipServerClear: true })
+      clearCartLocal()
+      setSessionRevokedBanner(false)
+      setIdentityCycle((prev) => prev + 1)
+      void refreshCart()
+    })
+    return () => {
+      unsubscribeSession()
+      unsubscribeGen?.()
+    }
+  }, [clearCartLocal, clearCheckoutIdentityState, refreshCart])
 
   const handleStartFreshBag = useCallback(async () => {
     if (resettingBag) return
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
+    const activeCartId = cart?.id
     setResettingBag(true)
     try {
       await clearCart()
@@ -434,13 +592,20 @@ export function CheckoutPageClient() {
     } finally {
       if (sessionChanged(epoch, identityVersion)) return
       setResettingBag(false)
+      latestAttemptRef.current = null
+      supersededAttemptRefs.current.clear()
+      if (activeCartId) {
+        clearCheckoutDraft({ kind: 'cart', target: activeCartId })
+      } else {
+        clearCheckoutDraftsByKind('cart')
+      }
       clearCartLocal()
       setOwnershipConflictError(null)
       setPaymentError(null)
       setActiveAttempt(null)
       router.push('/shop')
     }
-  }, [beginCartWrite, clearCartLocal, resettingBag, router, sessionChanged])
+  }, [beginCartWrite, cart?.id, clearCartLocal, resettingBag, router, sessionChanged])
 
   // Mount-only public capabilities: Apple Pay + live payment methods policy
   useEffect(() => {
@@ -635,25 +800,69 @@ export function CheckoutPageClient() {
     }
   }, [signedIn, cart?.id, identityCycle, beginCartWrite, sessionChanged, setCartDirect, handleSessionRevoked])
 
-  // Populate address form cleanly whenever cart identity changes (never carry over a prior account's fields)
+  const applyRestoredCartDraft = useCallback(
+    (draft: CheckoutDraft, activeCart: StorefrontCartView) => {
+      const serverShipping = toAddressForm(activeCart.shipping_address)
+      const serverBilling = toAddressForm(activeCart.billing_address)
+      const resolvedEmail = draft.email?.trim() || activeCart.email || sessionEmailRef.current || ''
+      if (draft.email?.trim()) {
+        draftRestoredRef.current = true
+      }
+      setEmail(resolvedEmail)
+      setShipping(mergeCartAddressWithDraft(serverShipping, draft.shipping))
+      setSameAsShipping(draft.sameAddress)
+      if (!draft.sameAddress) {
+        setBilling(mergeCartAddressWithDraft(serverBilling, draft.billing))
+      } else {
+        setBilling({ ...EMPTY_ADDRESS })
+      }
+      const restoredNote = draft.orderNote ?? ''
+      setIncludeNote(
+        typeof draft.includeNote === 'boolean'
+          ? draft.includeNote
+          : Boolean(restoredNote.trim())
+      )
+      setNote(restoredNote)
+      if (!providerManuallySelectedRef.current && isStorefrontProviderValue(draft.provider)) {
+        restoredProviderRef.current = draft.provider
+        setSelectedProvider(draft.provider)
+      }
+    },
+    []
+  )
+
+  // Populate address form cleanly whenever cart identity changes (never carry over a prior account's fields).
+  // Non-empty field priority: restored user draft > server cart > logged-in session email.
   useEffect(() => {
     if (!cart) return
     if (initializedFormCartIdRef.current === cart.id) {
       // Auto-prefill logged-in email from either bound cart.email or /account/api/auth/session
-      // whenever the shopper has not manually edited or cleared the field.
+      // whenever the shopper has not manually edited or restored a non-empty draft email.
       const fallbackEmail =
         (signedIn && cartBindSuccessKey === `${identityCycle}:${cart.id}` && cart.email) ||
         sessionEmail ||
         ''
-      if (signedIn && fallbackEmail && !emailEditedRef.current) {
+      if (signedIn && fallbackEmail && !emailEditedRef.current && !draftRestoredRef.current) {
         setEmail(previous => previous || fallbackEmail)
       }
       return
     }
+    const targetCartId = cart.id
+    cancelDraftDebounce()
+    latestAttemptRef.current = null
+    supersededAttemptRefs.current.clear()
     emailEditedRef.current = false
-    initializedFormCartIdRef.current = cart.id
+    draftRestoredRef.current = false
+    userInteractedRef.current = false
+    resetDraftDirtyState()
+    providerManuallySelectedRef.current = false
+    restoredProviderRef.current = null
+    initializedFormCartIdRef.current = targetCartId
+    cookieFallbackCartIdRef.current = null
+    setSelectedProvider(null)
     resetValidationRef.current()
     setShippingError(null)
+
     setEmail(cart.email || sessionEmailRef.current || '')
     setIncludeNote(false)
     setNote('')
@@ -668,7 +877,155 @@ export function CheckoutPageClient() {
       setSameAsShipping(true)
       setBilling({ ...EMPTY_ADDRESS })
     }
-  }, [cart, cartBindSuccessKey, identityCycle, sessionEmail, signedIn])
+  }, [cancelDraftDebounce, cart, cartBindSuccessKey, identityCycle, resetDraftDirtyState, sessionEmail, signedIn])
+
+  // Restore unpaid cart draft from encrypted HttpOnly Cookie (gated by sessionStorage nonce +
+  // signed cart cookie). Isolated from cart_revision/sessionEmail re-renders so an in-flight
+  // restore is never spuriously cancelled.
+  const activeCartId = cart?.id ?? null
+  useEffect(() => {
+    if (!activeCartId) return
+    if (cookieFallbackCartIdRef.current === activeCartId) return
+    cookieFallbackCartIdRef.current = activeCartId
+    const identityVersion = identityVersionRef.current
+    const epoch = getSessionEpoch()
+    let cancelled = false
+    void restoreCheckoutDraft?.('cart', activeCartId)
+      .then((cookieDraft) => {
+        const currentCart = latestCartRef.current
+        if (
+          cancelled ||
+          sessionChanged(epoch, identityVersion) ||
+          initializedFormCartIdRef.current !== activeCartId ||
+          userInteractedRef.current ||
+          !cookieDraft ||
+          !currentCart ||
+          currentCart.id !== activeCartId
+        ) {
+          return
+        }
+        applyRestoredCartDraft(cookieDraft, currentCart)
+      })
+      .catch(() => {
+        // Non-blocking cookie restore.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeCartId, applyRestoredCartDraft, getSessionEpoch, identityCycle, sessionChanged])
+
+  // Debounced encrypted HttpOnly Cookie persistence ONLY on real user edits (P1-6, P2-1).
+  // Never clears the dirty flag until the corresponding edit version confirms HTTP 200.
+  useEffect(() => {
+    if (
+      !cart?.id ||
+      initializedFormCartIdRef.current !== cart.id ||
+      !hasUnsentDraftEdits() ||
+      ownershipConflictError ||
+      sessionRevokedBanner
+    ) {
+      return
+    }
+    const saveCartId = cart.id
+    const epoch = getSessionEpoch()
+    const identityVersion = identityVersionRef.current
+    cancelDraftDebounce()
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null
+      if (
+        !hasUnsentDraftEdits() ||
+        sessionChanged(epoch, identityVersion) ||
+        latestCartRef.current?.id !== saveCartId ||
+        initializedFormCartIdRef.current !== saveCartId ||
+        ownershipConflictRef.current ||
+        sessionRevokedRef.current
+      ) {
+        return
+      }
+      const saveVersion = draftEditVersionRef.current
+      draftInFlightVersionRef.current = Math.max(draftInFlightVersionRef.current, saveVersion)
+      void saveCheckoutDraft?.(
+        'cart',
+        saveCartId,
+        formDraftRef.current,
+        () =>
+          !sessionChanged(epoch, identityVersion) &&
+          latestCartRef.current?.id === saveCartId &&
+          !ownershipConflictRef.current &&
+          !sessionRevokedRef.current
+      ).then((ok) => {
+        if (ok && !sessionChanged(epoch, identityVersion) && latestCartRef.current?.id === saveCartId) {
+          confirmDraftVersion(saveVersion)
+        } else if (draftInFlightVersionRef.current === saveVersion) {
+          draftInFlightVersionRef.current = draftConfirmedVersionRef.current
+        }
+      })
+    }, 220)
+    return () => cancelDraftDebounce()
+  }, [
+    cancelDraftDebounce,
+    cart?.id,
+    confirmDraftVersion,
+    email,
+    shipping,
+    billing,
+    sameAsShipping,
+    note,
+    includeNote,
+    selectedProvider,
+    ownershipConflictError,
+    sessionRevokedBanner,
+    getSessionEpoch,
+    hasUnsentDraftEdits,
+    sessionChanged,
+  ])
+
+  // Keepalive flush on pagehide / visibilitychange(hidden) whenever real edits remain unconfirmed (P1-6, P2-1).
+  // Deduplicate by `draftEditVersionRef` so back-to-back visibilitychange(hidden) + pagehide emit strictly 1 request.
+  useEffect(() => {
+    const flushNow = () => {
+      const currentCart = latestCartRef.current
+      if (
+        !currentCart?.id ||
+        initializedFormCartIdRef.current !== currentCart.id ||
+        !hasUnconfirmedDraftEdits() ||
+        ownershipConflictRef.current ||
+        sessionRevokedRef.current
+      ) {
+        return
+      }
+      const currentVersion = draftEditVersionRef.current
+      if (currentVersion <= draftLeaveFlushedVersionRef.current) return
+      draftLeaveFlushedVersionRef.current = currentVersion
+      const saveCartId = currentCart.id
+      const epoch = getSessionEpoch()
+      const identityVersion = identityVersionRef.current
+      cancelDraftDebounce()
+      saveCheckoutDraftKeepalive?.(
+        'cart',
+        saveCartId,
+        formDraftRef.current,
+        () =>
+          !sessionChanged(epoch, identityVersion) &&
+          latestCartRef.current?.id === saveCartId &&
+          !ownershipConflictRef.current &&
+          !sessionRevokedRef.current
+      )
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow()
+      } else if (document.visibilityState === 'visible') {
+        draftLeaveFlushedVersionRef.current = 0
+      }
+    }
+    window.addEventListener('pagehide', flushNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flushNow)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [cancelDraftDebounce, getSessionEpoch, hasUnconfirmedDraftEdits, sessionChanged])
 
   const countryList = useMemo(() => {
     if (cart?.region_countries && cart.region_countries.length > 0) {
@@ -807,9 +1164,20 @@ export function CheckoutPageClient() {
     }).sort((a,b) => order.indexOf(a.id) - order.indexOf(b.id))
   }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code])
 
-  // Keep a valid default selected payment method
+  // Keep a valid default selected payment method while preserving any restored draft provider
   useEffect(() => {
     if (enabledPaymentMethods.length === 0) return
+    const restored = restoredProviderRef.current
+    if (
+      !providerManuallySelectedRef.current &&
+      restored &&
+      enabledPaymentMethods.some((m) => m.id === restored)
+    ) {
+      if (selectedProvider !== restored) {
+        setSelectedProvider(restored)
+      }
+      return
+    }
     const currentStillValid = enabledPaymentMethods.some((m) => m.id === selectedProvider)
     if (!currentStillValid) {
       const firstAvailable = enabledPaymentMethods.find(
@@ -820,6 +1188,8 @@ export function CheckoutPageClient() {
   }, [enabledPaymentMethods, selectedProvider, applePaySupported])
 
   const applySavedAddress = (addr: AccountAddress) => {
+    userInteractedRef.current = true
+    markDraftEdited()
     const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
     const code = (addr.country_code || '').toUpperCase()
     setShipping({
@@ -843,24 +1213,29 @@ export function CheckoutPageClient() {
     if (attempt.cart_id !== cart?.id) return
     setPendingRecoveryHint(false)
     if (attempt.state === 'completed' && attempt.order) {
+      recordActiveAttemptRef(attempt.attempt_ref)
+      clearCheckoutDraft({ kind: 'cart', target: attempt.cart_id })
       setPendingAttempt(attempt)
       router.replace('/checkout/success')
     } else if (attempt.state === 'captured_order_pending') {
+      recordActiveAttemptRef(attempt.attempt_ref)
       setPendingAttempt(attempt)
       router.replace('/checkout/return?ref=' + encodeURIComponent(attempt.attempt_ref))
     } else if (attempt.klarna_approved || attempt.afterpay_approved) {
+      recordActiveAttemptRef(attempt.attempt_ref)
       setActiveAttempt(null)
       setPendingAttempt(attempt)
       setPaymentError(null)
     } else {
       // Unpaid / abandoned / cancelled attempts never lock the payment methods or form.
       // Switching methods or clicking Pay automatically cancels the unpaid attempt on the server.
+      recordActiveAttemptRef(attempt.safe_to_retry ? null : attempt.attempt_ref)
       if (attempt.safe_to_retry) sentCardRef.current = null
       setPendingAttempt(null)
       setActiveAttempt(null)
       setPaymentError(null)
     }
-  }, [cart?.id, router])
+  }, [cart?.id, recordActiveAttemptRef, router])
 
   // Only entering checkout can claim the redirect. A visibility change or
   // status read while navigating OUT to Klarna must never cancel it.
@@ -885,6 +1260,40 @@ export function CheckoutPageClient() {
   useEffect(() => {
     const onBack = (event: PageTransitionEvent) => {
       if (!event.persisted) return
+      const currentCart = latestCartRef.current
+      if (currentCart?.id && !ownershipConflictRef.current && !sessionRevokedRef.current) {
+        const epoch = getSessionEpoch()
+        const identityVersion = identityVersionRef.current
+        const targetCartId = currentCart.id
+        if (hasUnconfirmedDraftEdits()) {
+          cancelDraftDebounce()
+          saveCheckoutDraftKeepalive?.(
+            'cart',
+            targetCartId,
+            formDraftRef.current,
+            () =>
+              !sessionChanged(epoch, identityVersion) &&
+              latestCartRef.current?.id === targetCartId &&
+              !ownershipConflictRef.current &&
+              !sessionRevokedRef.current
+          )
+        } else if (!userInteractedRef.current && !formDraftRef.current.email.trim()) {
+          void restoreCheckoutDraft?.('cart', targetCartId).then((restored) => {
+            const latestCart = latestCartRef.current
+            if (
+              !restored ||
+              sessionChanged(epoch, identityVersion) ||
+              initializedFormCartIdRef.current !== targetCartId ||
+              userInteractedRef.current ||
+              !latestCart ||
+              latestCart.id !== targetCartId
+            ) {
+              return
+            }
+            applyRestoredCartDraft(restored, latestCart)
+          })
+        }
+      }
       if (activeAttempt) {
         setPendingAttempt(activeAttempt)
         setActiveAttempt(null)
@@ -897,7 +1306,7 @@ export function CheckoutPageClient() {
     }
     window.addEventListener('pageshow', onBack)
     return () => window.removeEventListener('pageshow', onBack)
-  }, [activeAttempt, claimKlarnaReturn])
+  }, [activeAttempt, applyRestoredCartDraft, cancelDraftDebounce, claimKlarnaReturn, getSessionEpoch, hasUnconfirmedDraftEdits, sessionChanged])
 
   useEffect(() => {
     if (!returningKlarna) {
@@ -951,6 +1360,10 @@ export function CheckoutPageClient() {
     void reset().catch(() => {
       if (!current()) return
       queuedKlarnaReturn.current = null
+      supersededAttemptRefs.current.add(original.attempt_ref)
+      if (latestAttemptRef.current === original.attempt_ref) {
+        latestAttemptRef.current = null
+      }
       setPendingRecoveryHint(false)
       // Never lock the shopper in an unconfirmed-cancellation box; leave all 5 methods ready.
       setPendingAttempt(null)
@@ -1009,13 +1422,181 @@ export function CheckoutPageClient() {
     }
   }, [activeAttempt, paymentError, pendingRecoveryHint, returningKlarna])
 
-  const continueAttempt = (attempt: PublicCheckoutAttemptView, expected: string) => {
+  type CheckoutActionGuard = {
+    epoch: number
+    identityVersion: number
+    cartSignalVersion: number
+    cartId: string
+    cartRevision: string
+    cartTotal: string
+    cartCurrency: string
+    opSeq: number
+    attemptRef?: string
+    isCurrent?: () => boolean
+  }
+
+  const isGuardCurrent = useCallback(
+    (guard: CheckoutActionGuard) => {
+      if (
+        sessionChanged(guard.epoch, guard.identityVersion) ||
+        getCurrentCartSignalVersion() !== guard.cartSignalVersion ||
+        ownershipConflictRef.current ||
+        sessionRevokedRef.current ||
+        submitOpSeqRef.current !== guard.opSeq
+      ) {
+        return false
+      }
+      if (
+        guard.attemptRef !== undefined &&
+        latestAttemptRef.current !== null &&
+        latestAttemptRef.current !== guard.attemptRef
+      ) {
+        return false
+      }
+      const currentCart = latestCartRef.current
+      if (
+        !currentCart ||
+        currentCart.id !== guard.cartId ||
+        currentCart.cart_revision !== guard.cartRevision ||
+        currentCart.total !== guard.cartTotal ||
+        currentCart.currency_code !== guard.cartCurrency
+      ) {
+        return false
+      }
+      return !guard.isCurrent || guard.isCurrent()
+    },
+    [getCurrentCartSignalVersion, sessionChanged]
+  )
+
+  const verifyPreNavigationFreshness = async (
+    attempt: PublicCheckoutAttemptView,
+    guard: CheckoutActionGuard,
+    preSaveGenTag: string | null
+  ): Promise<boolean> => {
+    if (!isGuardCurrent(guard) || latestAttemptRef.current !== attempt.attempt_ref) {
+      return false
+    }
+    const genTagToVerify = getStoredDraftGenTag?.('cart', attempt.cart_id) ?? preSaveGenTag
+    const genPromise = genTagToVerify
+      ? verifyCheckoutDraftGeneration?.(genTagToVerify) ?? Promise.resolve(true)
+      : Promise.resolve(true)
+    const statusPromise = fetchCheckoutStatus()
+      .then((latest) => ({ ok: true as const, latest }))
+      .catch((err) => ({ ok: false as const, err }))
+
+    const [genOk, statusOutcome] = await Promise.all([genPromise, statusPromise])
+    if (!genOk) {
+      return false
+    }
+    if (statusOutcome.ok) {
+      const latest = statusOutcome.latest
+      if (
+        latest.state === 'completed' ||
+        latest.state === 'captured_order_pending' ||
+        latest.klarna_approved ||
+        latest.afterpay_approved
+      ) {
+        recordActiveAttemptRef(latest.attempt_ref)
+        restoreAttempt(latest)
+        return false
+      }
+      if (latest.attempt_ref === attempt.attempt_ref) {
+        if (
+          latest.cart_id !== attempt.cart_id ||
+          latest.cart_revision !== attempt.cart_revision ||
+          latest.provider_id !== attempt.provider_id ||
+          latest.state !== 'awaiting_provider' ||
+          latest.safe_to_retry === true
+        ) {
+          recordActiveAttemptRef(latest.safe_to_retry ? null : latest.attempt_ref)
+          restoreAttempt(latest)
+          return false
+        }
+      } else if (!supersededAttemptRefs.current.has(latest.attempt_ref)) {
+        // P0-2: Same cart, same revision & total, but server switched to a different active attempt.
+        recordActiveAttemptRef(latest.safe_to_retry ? null : latest.attempt_ref)
+        if (latest.cart_id === guard.cartId) {
+          restoreAttempt(latest)
+        }
+        return false
+      }
+    } else if (statusOutcome.err instanceof StoreApiError) {
+      if (statusOutcome.err.status === 401 && statusOutcome.err.code === 'SESSION_REVOKED') {
+        handleSessionRevoked()
+        return false
+      }
+      if (
+        statusOutcome.err.code === 'ATTEMPT_NOT_FOUND' ||
+        statusOutcome.err.code === 'CHECKOUT_SESSION_MISSING'
+      ) {
+        recordActiveAttemptRef(null)
+        return false
+      }
+    }
+    return isGuardCurrent(guard) && latestAttemptRef.current === attempt.attempt_ref
+  }
+
+  const continueAttempt = async (
+    attempt: PublicCheckoutAttemptView,
+    expected: string,
+    guard: CheckoutActionGuard
+  ) => {
     const action = attempt.action
     if (attempt.state !== 'awaiting_provider' || !action || attempt.provider_id !== expected) {
       throw new Error('Unexpected payment session')
     }
+    if (
+      attempt.cart_id !== guard.cartId ||
+      attempt.cart_revision !== guard.cartRevision ||
+      (guard.attemptRef !== undefined && attempt.attempt_ref !== guard.attemptRef)
+    ) {
+      if (action.kind === 'ocean_redirect' && action.method === 'Klarna') klarnaHandoff.take()
+      return
+    }
+    const redirectDraft: CheckoutDraft = {
+      ...formDraftRef.current,
+      ...(isStorefrontProviderValue(expected) ? { provider: expected } : {}),
+    }
+    const isDraftStillCurrent = () =>
+      !sessionChanged(guard.epoch, guard.identityVersion) &&
+      latestCartRef.current?.id === guard.cartId &&
+      !ownershipConflictRef.current &&
+      !sessionRevokedRef.current
+    const persistBeforeRedirect = async (): Promise<boolean> => {
+      cancelDraftDebounce()
+      if (!isGuardCurrent(guard) || latestAttemptRef.current !== attempt.attempt_ref) {
+        if (action.kind === 'ocean_redirect' && action.method === 'Klarna') klarnaHandoff.take()
+        return false
+      }
+      const preSaveGenTag = getStoredDraftGenTag?.('cart', attempt.cart_id) ?? null
+      let genChanged = false
+      const saveVersion = draftEditVersionRef.current
+      const saved = await saveCheckoutDraft?.(
+        'cart',
+        attempt.cart_id,
+        redirectDraft,
+        isDraftStillCurrent,
+        {
+          onGenChanged: () => {
+            genChanged = true
+          },
+        }
+      )
+      if (saved && isDraftStillCurrent()) {
+        confirmDraftVersion(saveVersion)
+      }
+      if (
+        genChanged ||
+        !(await verifyPreNavigationFreshness(attempt, guard, preSaveGenTag))
+      ) {
+        if (action.kind === 'ocean_redirect' && action.method === 'Klarna') klarnaHandoff.take()
+        return false
+      }
+      return true
+    }
     if (action.kind === 'paypal_redirect') {
       if (expected !== 'pp_paypal_paypal' || !isSafePayPalRedirectUrl(action.approval_url)) throw new Error('Invalid PayPal session')
+      if (!(await persistBeforeRedirect())) return
       window.location.assign(action.approval_url)
       return
     }
@@ -1023,6 +1604,7 @@ export function CheckoutPageClient() {
     if (action.kind === 'ocean_redirect') {
       if (installmentMethod(expected) !== action.method || !installmentUrl(action.approval_url, action.sandbox))
         throw new Error('Invalid installment session')
+      if (!(await persistBeforeRedirect())) return
       if (action.method === 'Klarna') {
         setPendingAttempt(attempt)
         klarnaHandoff.save(attempt.attempt_ref, attempt.cart_id)
@@ -1039,9 +1621,12 @@ export function CheckoutPageClient() {
     if (expected !== expectedProvider) throw new Error('Unexpected provider')
     if (action.kind === 'ocean_hosted') {
       if (action.method !== 'ApplePay') throw new Error('Unexpected Apple Pay provider')
+      if (!(await persistBeforeRedirect())) return
       submitHostedApplePay(action.fields, action.sandbox)
       return
     }
+    // Persist draft before mounting embedded Apple Pay / embedded wallet session as well (P1-5).
+    if (!(await persistBeforeRedirect())) return
     setPendingAttempt(null)
     setSelectedProvider(expectedProvider)
     setActiveAttempt(attempt)
@@ -1055,35 +1640,51 @@ export function CheckoutPageClient() {
         !enabledPaymentMethods.some(m => m.id === original.provider_id) ||
         !validation.validateOnSubmit().ok)) return
     const seq = ++recoveryRead.current
+    const opSeq = ++submitOpSeqRef.current
+    const epoch = getSessionEpoch()
+    const identityVersion = identityVersionRef.current
+    const guard: CheckoutActionGuard = {
+      epoch,
+      identityVersion,
+      cartSignalVersion: getCurrentCartSignalVersion(),
+      cartId: cart.id,
+      cartRevision: cart.cart_revision,
+      cartTotal: cart.total,
+      cartCurrency: cart.currency_code,
+      opSeq,
+      attemptRef: original.attempt_ref,
+      isCurrent: () => seq === recoveryRead.current,
+    }
+    recordActiveAttemptRef(original.attempt_ref)
     setRecoveryAction(action)
     setPaymentError(null)
     try {
       const latest = action === 'cancel'
         ? await cancelCheckoutPayment(original.attempt_ref, original.provider_id)
         : await fetchCheckoutStatus(original.attempt_ref)
-      if (seq !== recoveryRead.current || latest.attempt_ref !== original.attempt_ref ||
+      if (!isGuardCurrent(guard) || latest.attempt_ref !== original.attempt_ref ||
           latest.cart_id !== cart.id || latest.provider_id !== original.provider_id) return
       restoreAttempt(latest)
       if (action === 'cancel' && latest.safe_to_retry && next) setSelectedProvider(next)
       if (action === 'resume' && !latest.safe_to_retry && latest.state === 'awaiting_provider' &&
           latest.cart_revision === cart.cart_revision && latest.action) {
-        continueAttempt(latest, original.provider_id)
+        await continueAttempt(latest, original.provider_id, guard)
       }
     } catch (err) {
-      if (seq !== recoveryRead.current) return
+      if (!isGuardCurrent(guard)) return
       if (err instanceof StoreApiError && (err.code === 'CHECKOUT_SESSION_MISSING' || err.code === 'ATTEMPT_NOT_FOUND')) {
         // A different tab may have switched the bound attempt. Never cancel
         // that new attempt, or treat a missing session as proof of closure.
         try {
           const current = await fetchCheckoutStatus()
-          if (seq !== recoveryRead.current) return
+          if (!isGuardCurrent(guard)) return
           if (current.cart_id === cart.id && current.attempt_ref === original.attempt_ref) {
             restoreAttempt(current)
             if (current.safe_to_retry ||
                 current.state === 'completed' || current.state === 'captured_order_pending') return
           }
         } catch { /* No verified result. Keep the payment locked. */ }
-        if (seq === recoveryRead.current) {
+        if (isGuardCurrent(guard)) {
           setPaymentError('We could not confirm this payment. Refresh checkout to check again. If you already paid, do not pay again.')
         }
       } else {
@@ -1094,14 +1695,48 @@ export function CheckoutPageClient() {
         setPaymentError(describeCheckoutError(err))
       }
     } finally {
-      if (seq === recoveryRead.current) setRecoveryAction(null)
+      if (seq === recoveryRead.current && !sessionChanged(epoch, identityVersion)) setRecoveryAction(null)
     }
   }
 
-  const submitCard = (attempt: PublicCheckoutAttemptView) => {
+  const submitCard = async (attempt: PublicCheckoutAttemptView, guard: CheckoutActionGuard) => {
     const action = attempt.action
     if (action?.kind !== 'ocean_embedded' || action.method !== 'Credit Card' ||
         action.sandbox !== paymentPolicy?.ocean_sandbox) throw new Error('Invalid card session')
+    if (
+      attempt.cart_id !== guard.cartId ||
+      attempt.cart_revision !== guard.cartRevision ||
+      (guard.attemptRef !== undefined && attempt.attempt_ref !== guard.attemptRef)
+    ) {
+      return
+    }
+    if (sentCardRef.current === attempt.attempt_ref) {
+      restoreAttempt(attempt)
+      return
+    }
+    const cardDraft: CheckoutDraft = {
+      ...formDraftRef.current,
+      provider: 'pp_oceanpayment_oceanpayment',
+    }
+    cancelDraftDebounce()
+    if (!isGuardCurrent(guard) || latestAttemptRef.current !== attempt.attempt_ref) return
+    const isDraftStillCurrent = () =>
+      !sessionChanged(guard.epoch, guard.identityVersion) &&
+      latestCartRef.current?.id === guard.cartId &&
+      !ownershipConflictRef.current &&
+      !sessionRevokedRef.current
+    const preSaveGenTag = getStoredDraftGenTag?.('cart', attempt.cart_id) ?? null
+    let genChanged = false
+    const saveVersion = draftEditVersionRef.current
+    const saved = await saveCheckoutDraft?.('cart', attempt.cart_id, cardDraft, isDraftStillCurrent, {
+      onGenChanged: () => {
+        genChanged = true
+      },
+    })
+    if (saved && isDraftStillCurrent()) {
+      confirmDraftVersion(saveVersion)
+    }
+    if (genChanged || !(await verifyPreNavigationFreshness(attempt, guard, preSaveGenTag))) return
     if (sentCardRef.current === attempt.attempt_ref) {
       restoreAttempt(attempt)
       return
@@ -1123,12 +1758,28 @@ export function CheckoutPageClient() {
     // invalid Express click must leave the current card frame intact.
     const check = validation.validateOnSubmit(express ? validateDetails(false).rawErrorMap : undefined)
     if (!check.ok || initializedFormCartIdRef.current !== cart.id) return
-    if (express) setSelectedProvider(provider)
+    if (express) {
+      providerManuallySelectedRef.current = true
+      setSelectedProvider(provider)
+    }
+    cancelDraftDebounce()
     if (activeAttempt) {
       if (activeAttempt.provider_id === provider && provider === 'pp_oceanpayment_oceanpayment' &&
           activeAttempt.cart_revision === cart.cart_revision && inlineCard) {
+        const opSeq = ++submitOpSeqRef.current
+        recordActiveAttemptRef(activeAttempt.attempt_ref)
         setPaymentError(null)
-        submitCard(activeAttempt)
+        await submitCard(activeAttempt, {
+          epoch: getSessionEpoch(),
+          identityVersion: identityVersionRef.current,
+          cartSignalVersion: getCurrentCartSignalVersion(),
+          cartId: cart.id,
+          cartRevision: cart.cart_revision,
+          cartTotal: cart.total,
+          cartCurrency: cart.currency_code,
+          opSeq,
+          attemptRef: activeAttempt.attempt_ref,
+        })
       }
       return
     }
@@ -1138,6 +1789,7 @@ export function CheckoutPageClient() {
     }
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
+    const opSeq = ++submitOpSeqRef.current
     submitInFlight.current = true
     setCancelledKlarnaCart(null)
     setAddressSaving(true)
@@ -1218,6 +1870,7 @@ export function CheckoutPageClient() {
         }
       }
       if (selectionStale()) return
+      latestCartRef.current = readyCart
       setCartDirect(readyCart, epoch)
       if (!free || !hasFreeDelivery(readyCart, shipping, free.id)) {
         setShippingError('Free shipping is unavailable for this address. Check your address or contact us.')
@@ -1228,7 +1881,7 @@ export function CheckoutPageClient() {
         return
       }
       setAddressSaving(false)
-      await handleInitiatePayment(readyCart,provider)
+      await handleInitiatePayment(readyCart, provider, opSeq)
     } catch (err) {
       if (sessionChanged(epoch, identityVersion)) return
       if (err instanceof StoreApiError && err.status === 401 && err.code === 'SESSION_REVOKED') {
@@ -1277,10 +1930,15 @@ export function CheckoutPageClient() {
     }
   }
 
-  const handleInitiatePayment = async (cart: StorefrontCartView, selectedProvider: StorefrontProviderId) => {
+  const handleInitiatePayment = async (
+    cart: StorefrontCartView,
+    selectedProvider: StorefrontProviderId,
+    opSeq: number
+  ) => {
     if (!submitInFlight.current || !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
+    const startCartSignalVersion = getCurrentCartSignalVersion()
     setPaymentSubmitting(true)
     setPaymentError(null)
     setPendingRecoveryHint(false)
@@ -1293,9 +1951,10 @@ export function CheckoutPageClient() {
       // If mount-time bind hit a transient error, retry idempotent account bind before preparing payment
       if (signedIn && autoBoundCartIdRef.current !== cart.id) {
         const bound = await bindCartToAccount()
-        if (sessionChanged(epoch, identityVersion)) return
+        if (sessionChanged(epoch, identityVersion) || submitOpSeqRef.current !== opSeq) return
         const resolvedCartId = bound.cart?.id ?? cart.id
         autoBoundCartIdRef.current = resolvedCartId
+        if (bound.cart) latestCartRef.current = bound.cart
         setCartDirect(bound.cart, epoch)
         setCartBindSuccessKey(`${identityCycle}:${resolvedCartId}`)
         notifyCartSynced()
@@ -1323,7 +1982,7 @@ export function CheckoutPageClient() {
         cart_revision: activeCartRevision,
       })
 
-      if (sessionChanged(epoch, identityVersion)) return
+      if (sessionChanged(epoch, identityVersion) || submitOpSeqRef.current !== opSeq) return
 
       // Step 2: Create/recover managed payment attempt using the already-persisted binding
       submittedCartId = confirmedCart.id
@@ -1332,8 +1991,16 @@ export function CheckoutPageClient() {
         cart_revision: activeCartRevision,
       })
 
-      if (sessionChanged(epoch, identityVersion)) return
+      if (
+        sessionChanged(epoch, identityVersion) ||
+        getCurrentCartSignalVersion() !== startCartSignalVersion ||
+        submitOpSeqRef.current !== opSeq
+      ) {
+        return
+      }
+      recordActiveAttemptRef(attempt.attempt_ref)
       if (attempt.state === 'completed' && attempt.order) {
+        clearCheckoutDraft({ kind: 'cart', target: confirmedCart.id })
         setPendingAttempt(attempt)
         router.replace('/checkout/success')
         return
@@ -1374,10 +2041,22 @@ export function CheckoutPageClient() {
       }
 
       if (attempt.state === 'awaiting_provider') {
+        const paymentGuard: CheckoutActionGuard = {
+          epoch,
+          identityVersion,
+          cartSignalVersion: startCartSignalVersion,
+          cartId: confirmedCart.id,
+          cartRevision: activeCartRevision,
+          cartTotal: confirmedCart.total,
+          cartCurrency: confirmedCart.currency_code,
+          opSeq,
+          attemptRef: attempt.attempt_ref,
+        }
+        if (!isGuardCurrent(paymentGuard)) return
         if (!attempt.action || attempt.provider_id !== selectedProvider || attempt.cart_revision !== activeCartRevision)
           restoreAttempt(attempt)
-        else if (selectedProvider === 'pp_oceanpayment_oceanpayment') submitCard(attempt)
-        else continueAttempt(attempt, selectedProvider)
+        else if (selectedProvider === 'pp_oceanpayment_oceanpayment') await submitCard(attempt, paymentGuard)
+        else await continueAttempt(attempt, selectedProvider, paymentGuard)
       }
     } catch (err) {
       if (sessionChanged(epoch, identityVersion)) return
@@ -1659,6 +2338,8 @@ export function CheckoutPageClient() {
                     onChange={(e) => {
                       const next = e.target.value
                       emailEditedRef.current = true
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       setEmail(next)
                       validation.markChanged(
                         'checkout-email',
@@ -1679,6 +2360,8 @@ export function CheckoutPageClient() {
                     countries={countryList}
                     errors={visibleShippingErrors}
                     onChange={(next) => {
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       const nextErrors = checkoutAddressErrors(next, countryList, {
                         ocean: isOceanSelected,
                         kind: 'shipping',
@@ -1708,6 +2391,8 @@ export function CheckoutPageClient() {
                   <SameBillingAddress
                     checked={sameAsShipping}
                     onChange={(checked) => {
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       setSameAsShipping(checked)
                       if (checked) {
                         validation.clearFields(buildOrderedAddressIds('', 'billing'))
@@ -1736,6 +2421,8 @@ export function CheckoutPageClient() {
                     countries={countryList}
                     errors={visibleBillingErrors}
                     onChange={(next) => {
+                      userInteractedRef.current = true
+                      markDraftEdited()
                       const nextErrors = checkoutAddressErrors(next, countryList, {
                         ocean: isOceanSelected,
                         kind: 'billing',
@@ -1856,6 +2543,10 @@ export function CheckoutPageClient() {
                           data-testid={'payment-method-' + method.id}
                           disabled={disabled}
                           onClick={() => {
+                            userInteractedRef.current = true
+                            markDraftEdited()
+                            providerManuallySelectedRef.current = true
+                            restoredProviderRef.current = method.id
                             if (activeAttempt && activeAttempt.provider_id !== method.id) {
                               void cancelCheckoutPayment(activeAttempt.attempt_ref, activeAttempt.provider_id).catch(() => {})
                             }
@@ -1945,11 +2636,55 @@ export function CheckoutPageClient() {
               <div className="pt-1 text-sm">
                 <label className="inline-flex items-center gap-3 cursor-pointer lg:text-base">
                   <input type="checkbox" className="size-5 accent-black" checked={includeNote} disabled={busy}
-                    onChange={e=>{setIncludeNote(e.target.checked);setActiveAttempt(null)}} />
+                    onChange={e=>{
+                      const nextChecked = e.target.checked
+                      userInteractedRef.current = true
+                      const nextVersion = markDraftEdited()
+                      const nextDraft: CheckoutDraft = {
+                        ...formDraftRef.current,
+                        includeNote: nextChecked,
+                      }
+                      formDraftRef.current = nextDraft
+                      setIncludeNote(nextChecked)
+                      setActiveAttempt(null)
+                      // P1-6: Immediately flush includeNote toggle (no 220ms debounce) and keep dirty
+                      // until HTTP 200 confirms, so a reload in flight never re-enables a retracted note.
+                      const saveCartId = latestCartRef.current?.id
+                      if (
+                        saveCartId &&
+                        initializedFormCartIdRef.current === saveCartId &&
+                        !ownershipConflictRef.current &&
+                        !sessionRevokedRef.current
+                      ) {
+                        const epoch = getSessionEpoch()
+                        const identityVersion = identityVersionRef.current
+                        cancelDraftDebounce()
+                        draftInFlightVersionRef.current = Math.max(
+                          draftInFlightVersionRef.current,
+                          nextVersion
+                        )
+                        void saveCheckoutDraft?.(
+                          'cart',
+                          saveCartId,
+                          nextDraft,
+                          () =>
+                            !sessionChanged(epoch, identityVersion) &&
+                            latestCartRef.current?.id === saveCartId &&
+                            !ownershipConflictRef.current &&
+                            !sessionRevokedRef.current
+                        ).then((ok) => {
+                          if (ok && !sessionChanged(epoch, identityVersion) && latestCartRef.current?.id === saveCartId) {
+                            confirmDraftVersion(nextVersion)
+                          } else if (draftInFlightVersionRef.current === nextVersion) {
+                            draftInFlightVersionRef.current = draftConfirmedVersionRef.current
+                          }
+                        })
+                      }
+                    }} />
                   Add a note to your order
                 </label>
                 {includeNote && <textarea form="checkout-form" aria-label="Order note" rows={3} maxLength={500}
-                  value={note} onChange={e=>{setNote(e.target.value);setActiveAttempt(null)}} disabled={busy}
+                  value={note} onChange={e=>{userInteractedRef.current = true;markDraftEdited();setNote(e.target.value);setActiveAttempt(null)}} disabled={busy}
                   className="block w-full mt-3 p-3 rounded-lg border border-[#ccc]" />}
               </div>
               <div className="flex flex-col gap-4">

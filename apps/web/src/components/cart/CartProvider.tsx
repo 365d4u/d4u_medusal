@@ -30,6 +30,7 @@ import {
   type StorefrontCartView,
 } from '@/lib/cart-api'
 import { StoreApiError, subscribeCartSync, subscribeSessionChanges } from '@/lib/store-api'
+import { clearCheckoutDraft, clearCheckoutDraftsByKind } from '@/lib/checkout-draft'
 import { parseMajorToCents } from '@/lib/format'
 import { syncAttributionToBackend, trackAddToCart, trackRemoveFromCart } from '@/lib/tracking'
 import { CartDrawer } from './CartDrawer'
@@ -37,6 +38,8 @@ import { CartDrawer } from './CartDrawer'
 export interface CartContextValue {
   cart: StorefrontCartView | null
   cartConfirmedSeq?: number
+  cartSignalVersion?: number
+  getCartSignalVersion?: () => number
   itemCount: number
   loading: boolean
   mutating: boolean
@@ -77,15 +80,20 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [cart, setCart] = useState<StorefrontCartView | null>(null)
   const [cartConfirmedSeq, setCartConfirmedSeq] = useState(0)
+  const [cartSignalVersion, setCartSignalVersion] = useState(0)
   const [loading, setLoading] = useState(false)
   const [mutating, setMutating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const hydratedRef = useRef(false)
+  const cartIdRef = useRef<string | null>(null)
+  cartIdRef.current = cart?.id ?? null
   const sessionEpochRef = useRef(0)
+  const cartSignalVersionRef = useRef(0)
   const cartReadSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const getSessionEpoch = useCallback(() => sessionEpochRef.current, [])
+  const getCartSignalVersion = useCallback(() => cartSignalVersionRef.current, [])
   const beginCartWrite = useCallback(() => {
     // A write supersedes any outstanding read, including its loading/error state.
     cartReadSeqRef.current += 1
@@ -133,8 +141,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const handleCartError = useCallback((err: unknown) => {
     if (err instanceof StoreApiError) {
-      if (err.code === 'SESSION_REVOKED') clearCartLocal()
-      else if (err.code === 'CART_OWNERSHIP_CONFLICT' || err.code === 'AUTHENTICATION_REQUIRED') {
+      if (err.code === 'SESSION_REVOKED') {
+        clearCheckoutDraft?.()
+        clearCartLocal()
+      } else if (err.code === 'CART_OWNERSHIP_CONFLICT' || err.code === 'AUTHENTICATION_REQUIRED') {
+        const activeCartId = cartIdRef.current
+        if (activeCartId) {
+          clearCheckoutDraft?.({ kind: 'cart', target: activeCartId })
+        } else {
+          clearCheckoutDraftsByKind?.('cart')
+        }
         setCartDirect(null)
       }
     }
@@ -179,6 +195,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       // The sender already applied the bind response. Other tabs now have
       // the final HttpOnly cookie and must supersede any pre-bind GET.
       if (local) return
+      // P0-2: Immediately invalidate in-flight checkout actions synchronously on signal receipt,
+      // BEFORE awaiting GET /account/api/cart so an in-flight redirect never fires on stale bag state.
+      cartSignalVersionRef.current += 1
+      setCartSignalVersion(cartSignalVersionRef.current)
       hydratedRef.current = false
       if (!privatePayment) void refreshCart()
     })
@@ -196,6 +216,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clearError = useCallback(() => setError(null), [])
 
   const resetCart = useCallback(async () => {
+    const activeCartId = cartIdRef.current
+    if (activeCartId) {
+      clearCheckoutDraft?.({ kind: 'cart', target: activeCartId })
+    } else {
+      clearCheckoutDraftsByKind?.('cart')
+    }
     clearCartLocal()
     const epoch = getSessionEpoch()
     try {
@@ -295,6 +321,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
     () => ({
       cart,
       cartConfirmedSeq,
+      cartSignalVersion,
+      getCartSignalVersion,
       itemCount,
       loading,
       mutating,
@@ -318,6 +346,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [
       cart,
       cartConfirmedSeq,
+      cartSignalVersion,
+      getCartSignalVersion,
       itemCount,
       loading,
       mutating,

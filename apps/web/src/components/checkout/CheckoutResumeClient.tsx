@@ -7,12 +7,15 @@ import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useCart } from '@/components/cart/CartProvider'
+import { clearCheckoutDraft, clearCheckoutDraftsByKind } from '@/lib/checkout-draft'
 import { bindCartToAccount, clearCart, describeCheckoutError } from '@/lib/cart-api'
 import { notifyCartSynced, StoreApiError } from '@/lib/store-api'
 
 export function CheckoutResumeClient() {
   const router = useRouter()
-  const { setCartDirect, beginCartWrite, getSessionEpoch, clearCartLocal } = useCart()
+  const { cart, setCartDirect, beginCartWrite, getSessionEpoch, clearCartLocal } = useCart()
+  const cartIdRef = useRef<string | null>(cart?.id ?? null)
+  cartIdRef.current = cart?.id ?? null
   const startedRef = useRef(false)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -27,6 +30,7 @@ export function CheckoutResumeClient() {
   const handleStartFreshBag = async () => {
     if (resettingBag) return
     const epoch = beginCartWrite()
+    const activeCartId = cartIdRef.current
     setResettingBag(true)
     try {
       await clearCart()
@@ -35,6 +39,11 @@ export function CheckoutResumeClient() {
     } finally {
       setResettingBag(false)
       if (!mountedRef.current || getSessionEpoch() !== epoch) return
+      if (activeCartId) {
+        clearCheckoutDraft?.({ kind: 'cart', target: activeCartId })
+      } else {
+        clearCheckoutDraftsByKind?.('cart')
+      }
       clearCartLocal()
       router.push('/shop')
     }
@@ -68,6 +77,12 @@ export function CheckoutResumeClient() {
           err instanceof StoreApiError &&
           err.code === 'CART_OWNERSHIP_CONFLICT'
         ) {
+          const activeCartId = cartIdRef.current
+          if (activeCartId) {
+            clearCheckoutDraft?.({ kind: 'cart', target: activeCartId })
+          } else {
+            clearCheckoutDraftsByKind?.('cart')
+          }
           clearCartLocal()
           setConflictError(describeCheckoutError(err))
           return
