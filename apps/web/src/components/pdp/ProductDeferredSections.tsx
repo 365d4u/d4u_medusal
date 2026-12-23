@@ -330,7 +330,7 @@ export function CustomProductCommunitySkeleton() {
       className="pt-4 sm:pt-6 space-y-6"
     >
       <div className="flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 overflow-hidden pb-3.5 sm:pb-[22px]">
-        {(SHOW_PDP_COMMENTS ? [86, 128, 112, 68, 138] : [86, 112, 68]).map((w, idx) => (
+        {(SHOW_PDP_COMMENTS ? [86, 112, 68, 128] : [86, 112, 68]).map((w, idx) => (
           <div
             key={idx}
             style={{ width: `${w}px` }}
@@ -374,7 +374,8 @@ export interface CustomProductCommunitySectionProps {
 
 /**
  * Independent async Server Component for the C1+C3 Custom PDP Section 3
- * (Interactive pill bar: Reviews first, How to Start, FAQ; Comments & Leave a Comment gated by SHOW_PDP_COMMENTS).
+ * (Interactive pill bar: Reviews first, How to Start, FAQ, and Comments last when enabled,
+ * with Leave a Comment rendered above the comments list inside the Comments panel).
  * Streams inside its own `<Suspense>` boundary so the Lookbook Theater + Quote Bar
  * paint instantaneously.
  */

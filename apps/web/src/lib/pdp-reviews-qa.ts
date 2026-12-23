@@ -10,11 +10,11 @@ export const PDP_INTERACTION_TAB_EVENT = 'd4u:pdp-interaction-tab'
 export const DEFAULT_PDP_CURATED_REVIEW_LIMIT = 6
 
 /**
- * Visibility toggle for the Custom PDP "Comments" tab/panel and "Leave a Comment"
- * action pill. Keep `false` to hide them from the UI while preserving all
- * components, types, API clients, and backend endpoints for future re-enablement.
+ * Visibility toggle for the Custom PDP "Comments" tab/panel (placed last in
+ * the pill bar, with "Leave a Comment" rendered above the comments list inside
+ * the panel).
  */
-export const SHOW_PDP_COMMENTS: boolean = false
+export const SHOW_PDP_COMMENTS: boolean = true
 
 export type PdpInteractionTab = 'reviews' | 'qa'
 export type PdpReviewMediaFilter = 'all' | 'with_media'

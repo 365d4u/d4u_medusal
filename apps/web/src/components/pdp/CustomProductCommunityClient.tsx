@@ -175,7 +175,7 @@ export { SHOW_PDP_COMMENTS }
 
 export const COMMUNITY_TAB_ORDER: readonly CustomPdpCommunityTab[] =
   SHOW_PDP_COMMENTS
-    ? ['reviews', 'comments', 'how-to-start', 'faq']
+    ? ['reviews', 'how-to-start', 'faq', 'comments']
     : ['reviews', 'how-to-start', 'faq']
 
 export const DEFAULT_CUSTOM_PDP_COMMUNITY_TAB: CustomPdpCommunityTab = 'reviews'
@@ -478,9 +478,12 @@ export function CustomProductCommunityClient({
     }
   }, [howToStartQuoteOpen])
 
-  // Default active pill is Reviews (first pill in the community bar)
-  const [activeTab, setActiveTab] = useState<CustomPdpCommunityTab>(
-    DEFAULT_CUSTOM_PDP_COMMUNITY_TAB
+  // Default active pill is Reviews (first pill in the community bar);
+  // honor paginated ?discussion_page=2+ deep links by opening Comments directly.
+  const [activeTab, setActiveTab] = useState<CustomPdpCommunityTab>(() =>
+    SHOW_PDP_COMMENTS && initialPage.currentPage > 1
+      ? 'comments'
+      : DEFAULT_CUSTOM_PDP_COMMUNITY_TAB
   )
 
   useEffect(() => {
@@ -859,10 +862,15 @@ export function CustomProductCommunityClient({
           leaveCommentButtonRef.current ?? tabButtonRefs.current.comments
         scrollSectionIntoView()
         openAuthenticatedAskQuestionModal(null, result.accountKey, result.prefill)
+        requestAnimationFrame(() => {
+          if (leaveCommentButtonRef.current) {
+            qaTriggerRef.current = leaveCommentButtonRef.current
+          }
+        })
       } else {
         setActiveTab('comments')
         const target = findDiscussionCommentById(threadsRef.current, intent.replyTo)
-        const replyTriggerEl =
+        const findReplyTrigger = () =>
           sectionRef.current
             ? Array.from(
                 sectionRef.current.querySelectorAll<HTMLElement>(
@@ -873,11 +881,19 @@ export function CustomProductCommunityClient({
               ) ?? null
             : null
         qaTriggerRef.current =
-          replyTriggerEl ??
+          findReplyTrigger() ??
           leaveCommentButtonRef.current ??
           tabButtonRefs.current.comments
         scrollSectionIntoView()
         openAuthenticatedAskQuestionModal(target, result.accountKey, result.prefill)
+        requestAnimationFrame(() => {
+          const mountedReplyTrigger = findReplyTrigger()
+          if (mountedReplyTrigger) {
+            qaTriggerRef.current = mountedReplyTrigger
+          } else if (leaveCommentButtonRef.current) {
+            qaTriggerRef.current = leaveCommentButtonRef.current
+          }
+        })
       }
     })
 
@@ -1353,7 +1369,7 @@ export function CustomProductCommunityClient({
       data-custom-pdp-community="true"
       className="scroll-mt-[calc(var(--d4u-header-height,105px)+20px)]"
     >
-      {/* Section 3: C1 Interactive Pill Bar (Reviews first; Comments & Leave a Comment gated by SHOW_PDP_COMMENTS) */}
+      {/* Section 3: C1 Interactive Pill Bar (Reviews first; Comments last when enabled) */}
       <div
         ref={pillBarRef}
         data-testid="custom-pdp-pill-bar"
@@ -1384,30 +1400,6 @@ export function CustomProductCommunityClient({
           >
             <span>Reviews</span>
           </button>
-
-          {SHOW_PDP_COMMENTS ? (
-            <button
-              ref={(el) => {
-                tabButtonRefs.current.comments = el
-              }}
-              id="custom-pill-comments"
-              type="button"
-              role="tab"
-              tabIndex={activeTab === 'comments' ? 0 : -1}
-              aria-selected={activeTab === 'comments'}
-              aria-controls="custom-panel-comments"
-              data-custom-pdp-pill="comments"
-              data-pdp-tab="qa"
-              onClick={() => handleSelectTab('comments')}
-              onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
-              onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
-              className={pillClass(activeTab === 'comments')}
-            >
-              <span>
-                {loadError ? 'Comments' : `Comments (${initialPage.total})`}
-              </span>
-            </button>
-          ) : null}
 
           <button
             ref={(el) => {
@@ -1446,31 +1438,31 @@ export function CustomProductCommunityClient({
           >
             <span>FAQ</span>
           </button>
-        </div>
 
-        {SHOW_PDP_COMMENTS ? (
-          <button
-            ref={leaveCommentButtonRef}
-            type="button"
-            disabled={busyTrigger !== null}
-            aria-busy={busyTrigger === 'leave-comment'}
-            data-custom-pdp-pill="leave-comment"
-            data-pdp-ask-question-trigger="true"
-            data-feedback-auth-checking={
-              checkingTrigger === 'leave-comment' ? 'true' : undefined
-            }
-            onClick={(e) =>
-              openAskQuestionModal(null, 'leave-comment', e.currentTarget)
-            }
-            onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
-            className={`${pillClass(false)} disabled:opacity-60 disabled:cursor-wait`}
-          >
-            {busyTrigger === 'leave-comment' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
-            ) : null}
-            <span>Leave a Comment</span>
-          </button>
-        ) : null}
+          {SHOW_PDP_COMMENTS ? (
+            <button
+              ref={(el) => {
+                tabButtonRefs.current.comments = el
+              }}
+              id="custom-pill-comments"
+              type="button"
+              role="tab"
+              tabIndex={activeTab === 'comments' ? 0 : -1}
+              aria-selected={activeTab === 'comments'}
+              aria-controls="custom-panel-comments"
+              data-custom-pdp-pill="comments"
+              data-pdp-tab="qa"
+              onClick={() => handleSelectTab('comments')}
+              onKeyDown={(e) => handleTabKeyDown(e, 'comments')}
+              onFocus={(e) => ensurePillVisibleInBar(e.currentTarget)}
+              className={pillClass(activeTab === 'comments')}
+            >
+              <span>
+                {loadError ? 'Comments' : `Comments (${initialPage.total})`}
+              </span>
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* PANEL 1: COMMENTS (Instagram-style Community Discussion Stream; gated by SHOW_PDP_COMMENTS) */}
@@ -1483,6 +1475,33 @@ export function CustomProductCommunityClient({
           data-custom-pdp-panel="comments"
           className="mx-auto max-w-[820px]"
         >
+          <div
+            data-custom-pdp-comments-action-bar="true"
+            className="mb-3.5 sm:mb-4 flex items-center justify-end"
+          >
+            <button
+              ref={leaveCommentButtonRef}
+              type="button"
+              disabled={busyTrigger !== null}
+              aria-busy={busyTrigger === 'leave-comment'}
+              data-custom-pdp-leave-comment="true"
+              data-pdp-ask-question-trigger="true"
+              data-feedback-auth-checking={
+                checkingTrigger === 'leave-comment' ? 'true' : undefined
+              }
+              onClick={(e) =>
+                openAskQuestionModal(null, 'leave-comment', e.currentTarget)
+              }
+              className="inline-flex h-[38px] items-center justify-center gap-1.5 rounded-full border-0 bg-[#111111] px-5 text-[13px] font-semibold text-white hover:bg-[#262626] disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {busyTrigger === 'leave-comment' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+              ) : (
+                <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
+              )}
+              <span>Leave a Comment</span>
+            </button>
+          </div>
           {!qaModalOpen && authProbeError?.tab === 'comments' ? (
             <div
               role="alert"
@@ -1568,16 +1587,6 @@ export function CustomProductCommunityClient({
                 Please refresh or leave a new comment for our 365D4U concierge.
               </p>
               <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={busyTrigger !== null}
-                  onClick={(e) =>
-                    openAskQuestionModal(null, 'qa-degraded', e.currentTarget)
-                  }
-                  className="rounded-full bg-[#111111] px-5 py-2 text-[13px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
-                >
-                  Leave a Comment
-                </button>
                 <Link
                   href="/contact"
                   prefetch={false}
@@ -1588,7 +1597,7 @@ export function CustomProductCommunityClient({
               </div>
             </div>
           ) : initialPage.threads.length > 0 ? (
-            <div className="min-w-0">
+            <div data-custom-pdp-comments-list="true" className="min-w-0">
               {initialPage.threads.map((thread) => renderCommentNode(thread))}
 
               {initialPage.maxPages > 1 ? (
@@ -1625,7 +1634,10 @@ export function CustomProductCommunityClient({
               ) : null}
             </div>
           ) : (
-            <div className="rounded-2xl border border-[#ECEAE4] bg-[#F7F6F3] px-6 py-10 text-center space-y-3">
+            <div
+              data-custom-pdp-comments-empty="true"
+              className="rounded-2xl border border-[#ECEAE4] bg-[#F7F6F3] px-6 py-10 text-center space-y-2"
+            >
               <p className="m-0 text-[15px] font-semibold text-[#111111]">
                 Start the conversation on this piece
               </p>
@@ -1633,18 +1645,6 @@ export function CustomProductCommunityClient({
                 Ask about custom letters, stone options, metal karats, or sizing
                 — our 365D4U concierge replies directly below.
               </p>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  disabled={busyTrigger !== null}
-                  onClick={(e) =>
-                    openAskQuestionModal(null, 'qa-empty', e.currentTarget)
-                  }
-                  className="inline-flex items-center justify-center rounded-full bg-[#111111] px-5 py-2.5 text-[13.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
-                >
-                  Leave a Comment
-                </button>
-              </div>
             </div>
           )}
         </div>
