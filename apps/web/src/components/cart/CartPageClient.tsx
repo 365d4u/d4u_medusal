@@ -4,10 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import {
   ArrowRight,
-  Lock,
   Minus,
   Plus,
-  ShieldCheck,
   ShoppingBag,
   Tag,
   Trash2,
@@ -201,16 +199,11 @@ export function CartPageClient() {
                             >
                               {item.product_title}
                             </Link>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#666666]">
-                              {item.variant_title ? (
+                            {item.variant_title ? (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#666666]">
                                 <span>{item.variant_title}</span>
-                              ) : null}
-                              {item.variant_sku ? (
-                                <span className="font-mono text-[#737373]">
-                                  SKU: {item.variant_sku}
-                                </span>
-                              ) : null}
-                            </div>
+                              </div>
+                            ) : null}
                             <p className="m-0 text-xs text-[#737373] tabular-nums">
                               Unit price:{' '}
                               {formatMajorDecimalCurrency(
@@ -446,17 +439,6 @@ export function CartPageClient() {
                 <span>Proceed to Checkout</span>
                 <ArrowRight className="h-4 w-4" strokeWidth={2} />
               </ButtonLink>
-
-              <div className="pt-1 space-y-1.5 text-[12px] text-[#666666]">
-                <p className="m-0 flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 text-[#111111]" strokeWidth={1.75} />
-                  <span>Encrypted PayPal, Credit/Debit Card &amp; Apple Pay</span>
-                </p>
-                <p className="m-0 flex items-center gap-2">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#111111]" strokeWidth={1.75} />
-                  <span>Insured worldwide shipping · 1.5-year free warranty</span>
-                </p>
-              </div>
             </Card>
           </div>
         </div>
