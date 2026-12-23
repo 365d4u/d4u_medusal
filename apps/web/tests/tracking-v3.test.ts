@@ -12,7 +12,7 @@ import {
   getAttributionSnapshot, isSensitivePrivacyRoute, mapWebEventToGa4, markCustomerAttributionLoggedOut,
   parseGaSessionIdFromCookie, parseStoreTrackingEvent, processDocumentNavigation, registerProductContext,
   resetAttributionSyncCacheForTests, resetMetaPixelStateForTests, setTrackingAdaptersForTests, trackContact,
-  trackingPageUrl, trackOpenContactWidget, trackProductInteraction, type DispatchedWebEvent,
+  trackingPageUrl, trackChatHistoryAuthClick, trackOpenContactWidget, trackProductInteraction, type DispatchedWebEvent,
 } from '../src/lib/tracking/index.ts'
 
 const origin = 'https://www.365d4u.com'
@@ -44,6 +44,14 @@ beforeEach(() => {
   resetAttributionSyncCacheForTests()
   resetMetaPixelStateForTests()
   setTrackingAdaptersForTests([{ name: 'ga4', isEnabled: () => true, track(event) { sent.push(event) } }])
+})
+
+test('chat history auth is silent on preview and private routes', () => {
+  for (const path of ['/preview/landing', '/account/preview-orders', '/pay/private', '/account/chat-history']) {
+    location.pathname = path
+    assert.equal(trackChatHistoryAuthClick('google'), null)
+  }
+  assert.deepEqual(sent, [])
 })
 
 test('PDP contact and open inherit through all placements, including the unchanged desktop conversion keys', t => {

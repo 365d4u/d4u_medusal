@@ -17,7 +17,9 @@ import {
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
+  CHAT_HISTORY_AUTH,
   GA4_ONLY_EVENTS,
+  isChatHistoryAuthProperties,
   isContactWidgetMetadata,
   trackingMetadataValue,
   type DispatchedWebEvent,
@@ -27,6 +29,7 @@ import {
   type WebTrackingAdapter,
   type WebTrackingAdapterName,
 } from './types.ts'
+import { isSensitivePrivacyRoute } from './clarity.ts'
 import { currentProductView } from './pdp-context.ts'
 import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 
@@ -218,18 +221,22 @@ export function track(
   options: TrackDispatchOptions = {}
 ): DispatchedWebEvent | null {
   try {
+    const props: Record<string, unknown> | undefined = input?.properties
     const propPagePath =
-      typeof input?.properties?.page_path === 'string'
-        ? input.properties.page_path
-        : typeof input?.properties?.pathname === 'string'
-          ? input.properties.pathname
-          : null
+      typeof props?.page_path === 'string' ? props.page_path :
+      typeof props?.pathname === 'string' ? props.pathname : null
     if (
       (typeof window !== 'undefined' &&
         isStorefrontPreviewPath(window.location?.pathname)) ||
       isStorefrontPreviewPath(propPagePath)
     ) {
       return null
+    }
+    if (input.event_name === 'chat_history_auth_click') {
+      if (typeof window !== 'undefined' && isSensitivePrivacyRoute(window.location?.pathname)) return null
+      if (!isChatHistoryAuthProperties(input.properties)) return null
+      // Rebuild from literals so untyped callers cannot attach form values or identifiers.
+      input = { event_name: 'chat_history_auth_click', properties: CHAT_HISTORY_AUTH[input.properties.action] }
     }
     const rawName = input?.event_name
     const ga4Only = GA4_ONLY_EVENTS.some(name => name === rawName)
@@ -279,7 +286,7 @@ export function track(
     const cleanMetadata = sanitizeStoreMetadata(input.metadata)
     if (rawName === 'contact' && (!cleanMetadata.channel || !cleanMetadata.placement)) return null
     const properties = sanitizeProperties(input.properties)
-    if (rawName === 'contact' || rawName === 'open_contact_widget') {
+    if (rawName === 'contact' || rawName === 'open_contact_widget' || rawName === 'chat_history_auth_click') {
       const product = currentProductView()?.product
       if (product && (!cleanMetadata.product_id || cleanMetadata.product_id === product.item_id)) {
         cleanMetadata.product_id ??= product.item_id

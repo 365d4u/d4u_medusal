@@ -87,7 +87,7 @@ import {
   trackBeginCheckout,
   trackLead,
   trackContact,
-  trackOpenContactWidget,
+  registerProductContext, trackChatHistoryAuthClick, trackOpenContactWidget,
   trackNewsletterSignup,
   trackPageView,
   trackPaymentCardViewed,
@@ -442,6 +442,42 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       return [name, params.placement, params.action, params.page_path]
     }), ['widget_open','more_options'].map(action => ['open_contact_widget','floating_contact_widget',action,'/shop']))
     assert.doesNotMatch(JSON.stringify(calls), /@|secret-token/)
+  })
+
+  it('keeps chat history auth GA4-only and discards injected credentials before dispatch', t => {
+    const browser = createFakeBrowserEnv('https://www.365d4u.com/product/ring?email=buyer@example.test&token=private-key',
+      'Ring', 'https://www.365d4u.com/pay/private-key')
+    const unexpected: string[] = []
+    setTrackingAdaptersForTests([
+      createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
+        getWindow: () => browser.win, getDocument: () => browser.doc,
+      }),
+      ...['meta_pixel', 'first_party_store', 'clarity', 'zernio_web', 'debug_console', 'posthog'].map(name => ({
+        name, isEnabled: () => true, track() { unexpected.push(name) },
+      })),
+    ])
+    const product = { item_id: 'prod_ring', item_name: 'Ring', pricing_mode: 'standard', page_type: 'product' } as const
+    t.after(registerProductContext(product))
+    const placement = 'mobile_chat_drawer'
+    const secrets = { email: 'buyer@example.test', password: 'Secret123!', otp: '645321', token: 'private-key' }
+    const properties = { placement, action: 'send_code', method: 'email_otp', ...secrets } as const
+    const event = track({ event_name: 'chat_history_auth_click', properties })
+    assert.ok(event)
+    assert.doesNotMatch(JSON.stringify(event), /@|private-key|Secret123|645321/)
+    trackChatHistoryAuthClick('google')
+    trackChatHistoryAuthClick('password')
+    const calls = browser.readDataLayerCalls()
+    assert.doesNotMatch(JSON.stringify(calls), /@|private-key|Secret123|645321/)
+    assert.deepEqual(unexpected, [])
+    const events = calls.filter(c => c[0] === 'event')
+    assert.equal(events.length, 3)
+    for (const [i, [action, method]] of [['send_code', 'email_otp'], ['google', 'google'], ['password', 'password']].entries()) {
+      assert.deepEqual(events[i].slice(1), ['chat_history_auth_click', {
+        ...product, placement, action, method, page_path: '/product/ring',
+        page_location: 'https://www.365d4u.com/product/ring', page_title: 'Ring', page_referrer: '',
+      }])
+    }
+    assert.equal(mapWebEventToGa4({ ...event, properties: { ...properties, method: secrets.password } }), null)
   })
 
   it('routes cart funnel events exclusively to GA4 with isolated attribution and sanitized page context', () => {

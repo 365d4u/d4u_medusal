@@ -4,7 +4,7 @@ import {
 } from './attribution.ts'
 import {
   GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, isGaClientId, isGaSessionId,
-  isContactWidgetMetadata,
+  isChatHistoryAuthProperties, isContactWidgetMetadata,
   metaProductContentId,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
@@ -904,6 +904,11 @@ export function mapWebEventToGa4(
         ...(event.metadata.placement && { placement: event.metadata.placement }),
         ...(event.properties.action && { action: event.properties.action }),
       } }
+    case 'chat_history_auth_click': {
+      if (loc.isPrivateRoute || !isChatHistoryAuthProperties(event.properties)) return null
+      const { placement, action, method } = event.properties
+      return { name: 'chat_history_auth_click', params: { ...baseParams, ...productParams(), placement, action, method } }
+    }
     case 'open_contact_widget': {
       if (!isContactWidgetMetadata(event.metadata)) return null
       const { placement, action } = event.metadata

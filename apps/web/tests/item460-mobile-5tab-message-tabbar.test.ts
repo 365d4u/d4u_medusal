@@ -1042,6 +1042,48 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.deepEqual(state.errors, [])
   })
 
+  it('tracks only valid Send Code attempts and one event per Google or Password click', async t => {
+    const { page, state } = await setupSessionPage(t, { width: 390, height: 844 })
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.getByTestId('mobile-tab-message').click()
+    const email = page.getByTestId('mobile-message-email-input')
+    const send = page.getByTestId('mobile-message-email-continue')
+    const calls = () => page.evaluate(() =>
+      ((window as Window & { dataLayer?: ArrayLike<unknown>[] }).dataLayer ?? []).map(row => Array.from(row))
+    )
+    const clicks = async () => (await calls()).filter(row => row[1] === 'chat_history_auth_click')
+      .map(([, , raw]) => {
+        const params = raw as Record<string, unknown>
+        return [params.placement, params.action, params.method]
+      })
+    for (const value of ['', 'invalid']) {
+      await email.fill(value)
+      await send.click()
+      assert.deepEqual(await clicks(), [])
+      assert.equal(state.otpRequests.length, 0)
+    }
+    await email.fill('buyer@example.com')
+    await send.click()
+    await page.getByTestId('mobile-message-otp-input').waitFor()
+    assert.equal(state.otpRequests.length, 1)
+    await page.getByTestId('mobile-message-change-email').click()
+    await page.getByTestId('mobile-message-switch-password').click()
+    await page.getByTestId('mobile-message-password-input').fill('Secret123!')
+    await page.getByTestId('mobile-message-change-email').click()
+    const google = page.getByTestId('mobile-message-google-link')
+    await google.evaluate(el => el.addEventListener('click', e => e.preventDefault(), { once: true }))
+    await google.click()
+    assert.doesNotMatch(JSON.stringify(await calls()), /buyer@example|Secret123!/)
+    assert.doesNotMatch(JSON.stringify(state.trackingEvents), /chat_history_auth_click/)
+    // GA4 is disabled by default. Build and run with NEXT_PUBLIC_GA4_MEASUREMENT_ID=G-TESTAUTH01.
+    const enabled = process.env.NEXT_PUBLIC_GA4_MEASUREMENT_ID || (await calls()).some(row => row[0] === 'config')
+    assert.deepEqual(await clicks(), enabled ? [
+      ['mobile_chat_drawer', 'send_code', 'email_otp'],
+      ['mobile_chat_drawer', 'password', 'password'],
+      ['mobile_chat_drawer', 'google', 'google'],
+    ] : [])
+  })
+
   it('Mobile 390x844 Guest Message Layout 2: opens Contact us + direct email sign-in sheet (no dual tabs), fires OpenContactWidget + Contact tracking, honors Item 419 Email Support, and completes 2-step in-place OTP login -> /account/chat-history', async (t: TestContext) => {
     currentPublicSettings = makePublicSettings({
       crispEnabled: false,
