@@ -258,6 +258,9 @@ export interface PolicyFaqItem {
 export interface GlobalPoliciesView {
   processStandard: StructuredContentBlock[]
   processCustom: StructuredContentBlock[]
+  processFlashSale?: StructuredContentBlock[]
+  processSemiDeposit?: StructuredContentBlock[]
+  faqDescription?: StructuredContentBlock[]
   shipping: StructuredContentBlock[]
   refundReturns: StructuredContentBlock[]
   faqs: PolicyFaqItem[]
@@ -2740,7 +2743,45 @@ export type GlobalPoliciesFetchResult =
   | { ok: true; policies: GlobalPoliciesView }
   | { ok: false; policies: GlobalPoliciesView; status: number; message?: string }
 
-function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
+// Woo uses nested shipping lists, Lark divs and standalone em/strong
+// refund headings. Keep their text in source order, never HTML attributes.
+function policyBlocks(raw: unknown): StructuredContentBlock[] {
+  if (typeof raw !== 'string') return []
+  const blocks: StructuredContentBlock[] = []
+  let list: string[] | undefined
+  let depth = 0
+  let heading = false
+  const tokens = raw
+    .replace(/<(script|style|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .split(/(<\/?(?:h[1-6]|div|section|p|li|ol|ul|br)\b[^>]*>)/gi)
+  for (const token of tokens) {
+    const boundary = /^<(\/?)(\w+)/.exec(token)
+    if (boundary && /^<[^>]+>$/.test(token)) {
+      const tag = boundary[2].toLowerCase()
+      if (tag === 'ol' || tag === 'ul') {
+        depth = Math.max(0, depth + (boundary[1] ? -1 : 1))
+        list = undefined
+      }
+      if (/^h[1-6]$/.test(tag)) heading = !boundary[1]
+      continue
+    }
+    const text = stripTagsToPlainText(token).replace(/\s+/g, ' ')
+    if (!text) continue
+    if (depth) {
+      if (!list) {
+        list = []
+        blocks.push({ type: 'list', items: list })
+      }
+      list.push(text)
+    } else {
+      const isHeading = heading || /^\s*<(em|strong)\b/i.test(token)
+      blocks.push({ type: isHeading ? 'heading' : 'paragraph', text })
+    }
+  }
+  return blocks
+}
+
+export function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
   const rec = asRecord(raw) ?? {}
 
   const parseFaqList = (list: unknown): PolicyFaqItem[] => {
@@ -2761,10 +2802,13 @@ function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
   const readyRec = asRecord(rec.ready_to_ship)
 
   return {
-    processStandard: sanitizeLegacyHtmlToBlocks(rec.process_details),
+    processStandard: policyBlocks(rec.process_details),
+    processFlashSale: policyBlocks(rec.process_details_for_flash_sale),
+    processSemiDeposit: policyBlocks(rec.process_details_for_semi_deposit),
+    faqDescription: sanitizeLegacyHtmlToBlocks(faqsRec?.description),
     processCustom: sanitizeLegacyHtmlToBlocks(rec.process_details_for_full_custom),
-    shipping: sanitizeLegacyHtmlToBlocks(rec.shipping_policy),
-    refundReturns: sanitizeLegacyHtmlToBlocks(rec.refund_returns),
+    shipping: policyBlocks(rec.shipping_policy),
+    refundReturns: policyBlocks(rec.refund_returns),
     faqs: parseFaqList(faqsRec?.items ?? rec.faqs),
     readyToShipFaqs: parseFaqList(readyRec?.faqs),
   }
