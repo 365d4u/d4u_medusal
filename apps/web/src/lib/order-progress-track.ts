@@ -1,11 +1,19 @@
 import type { Metadata } from 'next'
 import {
   orderProgressFocusStages,
+  progressMilestoneLabels,
   studioOrderNumber,
   studioStages,
+  type OrderProgressConfirmRequest,
+  type OrderProgressConfirmResponse,
   type OrderProgressFocusStage,
+  type OrderProgressStatus,
+  type OrderProgressSummary,
+  type OrderProgressTrackItem,
   type OrderProgressTrackOrder,
   type OrderProgressTrackPayload,
+  type OrderProgressTrackResponse,
+  type ProgressMilestoneLabel,
   type StudioMedia,
   type StudioStage,
 } from '../../../../packages/contracts/src/studio-order.ts'
@@ -18,15 +26,47 @@ import {
   SITE_ORIGIN,
 } from './seo-metadata.ts'
 
+export {
+  orderProgressFocusStages,
+  progressMilestoneLabels,
+  studioStages,
+  type OrderProgressConfirmRequest,
+  type OrderProgressConfirmResponse,
+  type OrderProgressFocusStage,
+  type OrderProgressStatus,
+  type OrderProgressSummary,
+  type OrderProgressTrackItem,
+  type OrderProgressTrackPayload,
+  type OrderProgressTrackResponse,
+  type ProgressMilestoneLabel,
+  type StudioMedia,
+  type StudioStage,
+}
+
 export const ORDER_PROGRESS_TOKEN_PATTERN = /^pt_[A-Za-z0-9_-]{43}$/
 export const ORDER_TRACK_SIGN_IN_HREF = '/account/login?next=/account/products' as const
 export const ORDER_TRACK_TITLE = 'Custom Order Progress | 365D4U'
 export const ORDER_TRACK_DESCRIPTION =
   'View your bespoke 365D4U jewelry crafting milestones and studio previews.'
 
+export const ORDER_TRACK_MAX_RESPONSE_BYTES = 1024 * 1024 // 1 MiB for up to 20 pieces with media
+export const ORDER_TRACK_CONFIRM_MAX_REQUEST_BYTES = 2 * 1024 // 2 KiB matching backend
+export const ORDER_TRACK_CONFIRM_MAX_RESPONSE_BYTES = 64 * 1024 // 64 KiB
+export const ORDER_TRACK_MAX_ITEMS = 20
+const ORDER_TRACK_MAX_AMOUNT_CENTS = 100_000_000
 const ORDER_TRACK_CDN_PREFIX = 'https://img.3654u.top/'
 const ORDER_TRACK_TIMEOUT_MS = 8_000
-const ORDER_TRACK_MAX_RESPONSE_BYTES = 256 * 1024
+const ORDER_TRACK_CONFIRM_TIMEOUT_MS = 10_000
+
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/
+const SAFE_PAYMENT_PATH_PATTERN = /^\/pay\/[A-Za-z0-9._-]{8,160}$/
+const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9_]{2,64}$/
+const ORDER_PROGRESS_STATUSES: readonly OrderProgressStatus[] = [
+  'pending',
+  'confirmed_unpaid',
+  'confirmed_no_payment',
+  'paid',
+] as const
 
 export type OrderTrackGalleryKind = 'sketch' | 'cad' | 'wax' | 'casting'
 
@@ -122,6 +162,20 @@ function isFocusStage(value: unknown): value is OrderProgressFocusStage {
   )
 }
 
+function isProgressMilestoneLabel(value: unknown): value is ProgressMilestoneLabel {
+  return (
+    typeof value === 'string' &&
+    (progressMilestoneLabels as readonly string[]).includes(value)
+  )
+}
+
+function isOrderProgressStatus(value: unknown): value is OrderProgressStatus {
+  return (
+    typeof value === 'string' &&
+    (ORDER_PROGRESS_STATUSES as readonly string[]).includes(value)
+  )
+}
+
 function isTrackGalleryKind(value: unknown): value is OrderTrackGalleryKind {
   return (
     typeof value === 'string' &&
@@ -129,15 +183,21 @@ function isTrackGalleryKind(value: unknown): value is OrderTrackGalleryKind {
   )
 }
 
+function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_ID_PATTERN.test(value)
+}
+
 function sanitizeTrackImageUrl(raw: unknown): string | null {
   const safe = toSafeImageUrl(raw)
   if (!safe || !safe.startsWith(ORDER_TRACK_CDN_PREFIX)) return null
+  if (/@|%40|%25/i.test(safe)) return null
   return safe
 }
 
 function sanitizeTrackVideoUrl(raw: unknown): string | null {
   const safe = toSafeVideoUrl(raw)
   if (!safe || !safe.startsWith(ORDER_TRACK_CDN_PREFIX)) return null
+  if (/@|%40|%25/i.test(safe)) return null
   return safe
 }
 
@@ -145,7 +205,11 @@ function sanitizeStageDate(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 64) return null
-  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(trimmed)) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+      trimmed
+    )
+  ) {
     return null
   }
   const timestamp = Date.parse(trimmed)
@@ -153,41 +217,18 @@ function sanitizeStageDate(raw: unknown): string | null {
   return trimmed
 }
 
-function sanitizeTrackOrder(raw: unknown): OrderProgressTrackOrder | null {
-  if (!isPlainRecord(raw)) return null
+export function sanitizeTrackPaymentUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!SAFE_PAYMENT_PATH_PATTERN.test(trimmed)) return null
+  if (trimmed.includes('..') || trimmed.includes('//')) return null
+  return trimmed
+}
 
-  const orderNo =
-    typeof raw.order_no === 'string' && studioOrderNumber.test(raw.order_no.trim())
-      ? raw.order_no.trim()
-      : ''
-
-  const title =
-    typeof raw.title === 'string' && raw.title.trim().length > 0 && raw.title.trim().length <= 120
-      ? raw.title.trim()
-      : 'Custom jewelry'
-
-  const status =
-    typeof raw.status === 'string' && raw.status.trim().length <= 80
-      ? raw.status.trim()
-      : ''
-
-  const currentStage = isStudioStage(raw.current_stage) ? raw.current_stage : null
-
-  const stageUpdates: Partial<Record<StudioStage, string>> = {}
-  if (isPlainRecord(raw.stage_updates)) {
-    for (const stage of studioStages) {
-      const cleanDate = sanitizeStageDate(raw.stage_updates[stage])
-      if (cleanDate) {
-        stageUpdates[stage] = cleanDate
-      }
-    }
-  }
-
-  const previewUrl = sanitizeTrackImageUrl(raw.preview_url)
-
+function sanitizeMediaGroups(raw: unknown): OrderProgressTrackOrder['galleries'] {
   const galleriesByKind = new Map<OrderTrackGalleryKind, StudioMedia[]>()
-  if (Array.isArray(raw.galleries)) {
-    for (const entry of raw.galleries) {
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
       if (!isPlainRecord(entry) || !isTrackGalleryKind(entry.kind) || !Array.isArray(entry.media)) {
         continue
       }
@@ -212,22 +253,119 @@ function sanitizeTrackOrder(raw: unknown): OrderProgressTrackOrder | null {
     }
   }
 
-  const galleries: OrderProgressTrackOrder['galleries'] = []
+  const groups: OrderProgressTrackOrder['galleries'] = []
   for (const kind of ORDER_TRACK_GALLERY_KINDS) {
     const media = galleriesByKind.get(kind)
     if (media && media.length > 0) {
-      galleries.push({ kind, media })
+      groups.push({ kind, media })
+    }
+  }
+  return groups
+}
+
+function sanitizeTimeline(
+  raw: unknown
+): { stage: StudioStage; updated_at: string | null }[] {
+  const byStage = new Map<StudioStage, string | null>()
+  if (Array.isArray(raw)) {
+    for (const step of raw) {
+      if (!isPlainRecord(step) || !isStudioStage(step.stage)) continue
+      byStage.set(step.stage, sanitizeStageDate(step.updated_at))
+    }
+  }
+  return studioStages.map((stage) => ({
+    stage,
+    updated_at: byStage.get(stage) ?? null,
+  }))
+}
+
+function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
+  if (!isPlainRecord(raw)) return null
+  if (!isSafeId(raw.item_id)) return null
+  if (!isOrderProgressStatus(raw.status)) return null
+  if (
+    typeof raw.next_amount_cents !== 'number' ||
+    !Number.isSafeInteger(raw.next_amount_cents) ||
+    raw.next_amount_cents < 0 ||
+    raw.next_amount_cents > ORDER_TRACK_MAX_AMOUNT_CENTS
+  ) {
+    return null
+  }
+
+  const orderNo =
+    typeof raw.order_no === 'string' && studioOrderNumber.test(raw.order_no.trim())
+      ? raw.order_no.trim()
+      : ''
+
+  const productTitle =
+    typeof raw.product_title === 'string' &&
+    raw.product_title.trim().length > 0 &&
+    raw.product_title.trim().length <= 120
+      ? raw.product_title.trim()
+      : 'Custom jewelry'
+
+  const thumbnailUrl = sanitizeTrackImageUrl(raw.thumbnail_url)
+  const currentStage = isStudioStage(raw.current_stage) ? raw.current_stage : null
+  const focusStage = isFocusStage(raw.focus_stage) ? raw.focus_stage : null
+  const milestoneLabel = isProgressMilestoneLabel(raw.milestone_label)
+    ? raw.milestone_label
+    : null
+  const confirmedAt = sanitizeStageDate(raw.confirmed_at)
+  const paidAt = sanitizeStageDate(raw.paid_at)
+  const paymentUrl =
+    raw.status === 'confirmed_unpaid' ? sanitizeTrackPaymentUrl(raw.payment_url) : null
+
+  return {
+    item_id: raw.item_id,
+    order_no: orderNo,
+    product_title: productTitle,
+    thumbnail_url: thumbnailUrl,
+    current_stage: currentStage,
+    focus_stage: focusStage,
+    milestone_label: milestoneLabel,
+    next_amount_cents: raw.next_amount_cents,
+    status: raw.status,
+    confirmed_at: confirmedAt,
+    paid_at: paidAt,
+    payment_url: paymentUrl,
+    timeline: sanitizeTimeline(raw.timeline),
+    media_groups: sanitizeMediaGroups(raw.media_groups),
+  }
+}
+
+export function computeTrackSummary(
+  items: readonly Pick<OrderProgressTrackItem, 'status' | 'next_amount_cents'>[]
+): OrderProgressSummary {
+  let pendingCount = 0
+  let confirmedUnpaidCount = 0
+  let confirmedNoPaymentCount = 0
+  let paidCount = 0
+  let totalAmountCents = 0
+  let remainingAmountCents = 0
+
+  for (const item of items) {
+    totalAmountCents += item.next_amount_cents
+    if (item.status === 'pending') {
+      pendingCount += 1
+      remainingAmountCents += item.next_amount_cents
+    } else if (item.status === 'confirmed_unpaid') {
+      confirmedUnpaidCount += 1
+      remainingAmountCents += item.next_amount_cents
+    } else if (item.status === 'confirmed_no_payment') {
+      confirmedNoPaymentCount += 1
+    } else if (item.status === 'paid') {
+      paidCount += 1
     }
   }
 
   return {
-    order_no: orderNo,
-    title,
-    status,
-    current_stage: currentStage,
-    stage_updates: stageUpdates,
-    preview_url: previewUrl,
-    galleries,
+    total_items: items.length,
+    pending_count: pendingCount,
+    confirmed_unpaid_count: confirmedUnpaidCount,
+    confirmed_no_payment_count: confirmedNoPaymentCount,
+    paid_count: paidCount,
+    total_amount_cents: totalAmountCents,
+    remaining_amount_cents: remainingAmountCents,
   }
 }
 
@@ -235,34 +373,128 @@ function sanitizeTrackOrder(raw: unknown): OrderProgressTrackOrder | null {
  * Strictly validates and whitelists the JSON body from `POST /store/track/resolve`.
  * Drops all non-whitelisted fields so zero PII can ever cross into rendered UI props.
  */
-// Temporary compatibility projection for the single-piece view.
-type OrderProgressTrackResponse =
-  | {status:'not_found'} | {status:'expired'}
-  | {status:'active'; order:OrderProgressTrackOrder; focus_stage:OrderProgressFocusStage|null; expires_at:OrderProgressTrackPayload['expires_at']}
-
 export function sanitizeTrackResponse(raw: unknown): OrderProgressTrackResponse | null {
   if (!isPlainRecord(raw) || typeof raw.status !== 'string') return null
   if (raw.status === 'not_found') return { status: 'not_found' }
   if (raw.status === 'expired') return { status: 'expired' }
   if (raw.status === 'active') {
+    if (!isSafeId(raw.link_id)) return null
     const expiresAt = sanitizeStageDate(raw.expires_at)
-    const first = Array.isArray(raw.items) && isPlainRecord(raw.items[0]) ? raw.items[0] : null
-    const order = sanitizeTrackOrder(first ? {
-      order_no:first.order_no,title:first.product_title,preview_url:first.thumbnail_url,current_stage:first.current_stage,
-      galleries:first.media_groups,stage_updates:Object.fromEntries((Array.isArray(first.timeline)?first.timeline:[])
-        .filter(isPlainRecord).filter(step=>isStudioStage(step.stage)).map(step=>[step.stage,step.updated_at])),
-    } : raw.order)
-    if (!expiresAt || !order) return null
-    const focus = first ? first.focus_stage : raw.focus_stage
-    const focusStage = isFocusStage(focus) ? focus : null
+    if (!expiresAt) return null
+    const currencyCode =
+      typeof raw.currency_code === 'string' && /^[a-z]{3}$/i.test(raw.currency_code.trim())
+        ? raw.currency_code.trim().toLowerCase()
+        : 'usd'
+
+    if (!Array.isArray(raw.items) || raw.items.length === 0 || raw.items.length > ORDER_TRACK_MAX_ITEMS) {
+      return null
+    }
+
+    const items: OrderProgressTrackItem[] = []
+    const seenIds = new Set<string>()
+    for (const rawItem of raw.items) {
+      const sanitized = sanitizeTrackItem(rawItem)
+      if (!sanitized || seenIds.has(sanitized.item_id)) {
+        return null
+      }
+      seenIds.add(sanitized.item_id)
+      items.push(sanitized)
+    }
+
     return {
       status: 'active',
-      focus_stage: focusStage,
+      link_id: raw.link_id,
+      currency_code: currencyCode,
       expires_at: expiresAt,
-      order,
+      summary: computeTrackSummary(items),
+      items,
     }
   }
   return null
+}
+
+export function sanitizeConfirmRequest(raw: unknown): OrderProgressConfirmRequest | null {
+  if (!isPlainRecord(raw)) return null
+  const allowedKeys = new Set(['token', 'mode', 'item_ids'])
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.has(key)) return null
+  }
+  if (!isValidOrderProgressToken(raw.token)) return null
+  if (raw.mode !== 'single' && raw.mode !== 'all') return null
+
+  if (raw.mode === 'single') {
+    if (!Array.isArray(raw.item_ids) || raw.item_ids.length !== 1 || !isSafeId(raw.item_ids[0])) {
+      return null
+    }
+    return {
+      token: raw.token,
+      mode: 'single',
+      item_ids: [raw.item_ids[0]],
+    }
+  }
+
+  if (raw.item_ids !== undefined) {
+    if (
+      !Array.isArray(raw.item_ids) ||
+      raw.item_ids.length > ORDER_TRACK_MAX_ITEMS ||
+      !raw.item_ids.every(isSafeId)
+    ) {
+      return null
+    }
+    return {
+      token: raw.token,
+      mode: 'all',
+      item_ids: [...raw.item_ids],
+    }
+  }
+
+  return {
+    token: raw.token,
+    mode: 'all',
+  }
+}
+
+export function sanitizeConfirmResponse(raw: unknown): OrderProgressConfirmResponse | null {
+  if (!isPlainRecord(raw)) return null
+  const status = raw.status
+  if (
+    status !== 'confirmed_no_payment' &&
+    status !== 'confirmed_unpaid' &&
+    status !== 'paid'
+  ) {
+    return null
+  }
+  if (
+    !Array.isArray(raw.item_ids) ||
+    raw.item_ids.length > ORDER_TRACK_MAX_ITEMS ||
+    !raw.item_ids.every(isSafeId)
+  ) {
+    return null
+  }
+  if (
+    typeof raw.total_amount_cents !== 'number' ||
+    !Number.isSafeInteger(raw.total_amount_cents) ||
+    raw.total_amount_cents < 0 ||
+    raw.total_amount_cents > ORDER_TRACK_MAX_AMOUNT_CENTS * ORDER_TRACK_MAX_ITEMS
+  ) {
+    return null
+  }
+  let paymentUrl: string | null = null
+  if (raw.payment_url !== null && raw.payment_url !== undefined) {
+    const safeUrl = sanitizeTrackPaymentUrl(raw.payment_url)
+    if (!safeUrl) return null
+    paymentUrl = safeUrl
+  }
+  if (status === 'confirmed_unpaid' && !paymentUrl) {
+    return null
+  }
+
+  return {
+    status,
+    item_ids: [...raw.item_ids],
+    total_amount_cents: raw.total_amount_cents,
+    payment_url: paymentUrl,
+  }
 }
 
 export interface OrderedTrackGallery {
@@ -295,20 +527,39 @@ export function orderGalleriesWithFocus(
 }
 
 /**
- * Returns `preview_url` only when it is present and does not duplicate an
- * image already shown in the stage galleries.
+ * Returns `thumbnail_url` / `preview_url` only when it is present and does not
+ * duplicate an image already shown in the stage galleries.
  */
 export function selectDistinctHeaderPreview(
-  order: Pick<OrderProgressTrackOrder, 'preview_url' | 'galleries'>
+  order:
+    | Pick<OrderProgressTrackOrder, 'preview_url' | 'galleries'>
+    | Pick<OrderProgressTrackItem, 'thumbnail_url' | 'media_groups'>
 ): string | null {
-  if (!order.preview_url) return null
+  const previewUrl = 'preview_url' in order ? order.preview_url : order.thumbnail_url
+  const galleries = 'galleries' in order ? order.galleries : order.media_groups
+  if (!previewUrl) return null
   const galleryUrls = new Set<string>()
-  for (const group of order.galleries) {
+  for (const group of galleries) {
     for (const item of group.media) {
       galleryUrls.add(item.url)
     }
   }
-  return galleryUrls.has(order.preview_url) ? null : order.preview_url
+  return galleryUrls.has(previewUrl) ? null : previewUrl
+}
+
+/**
+ * Pure-integer USD currency formatter (`$300.00` or `$0`) without float drift.
+ */
+export function formatTrackUsd(
+  cents: number,
+  options: { compactZero?: boolean } = {}
+): string {
+  const safe = Number.isSafeInteger(cents) && cents >= 0 ? cents : 0
+  if (safe === 0 && options.compactZero) return '$0'
+  const whole = Math.floor(safe / 100)
+  const frac = String(safe % 100).padStart(2, '0')
+  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `$${grouped}.${frac}`
 }
 
 /**
@@ -342,20 +593,10 @@ export interface ResolveOrderProgressTrackOptions {
   timeoutMs?: number
 }
 
-/**
- * Server-side anonymous lookup against `POST /store/track/resolve`.
- * - Pre-validates token format before touching the network.
- * - Never logs the token, never reads or mutates cookies, never forwards auth.
- */
-export async function resolveOrderProgressTrack(
-  token: string,
-  options: ResolveOrderProgressTrackOptions = {}
-): Promise<ResolveOrderProgressTrackResult> {
-  if (!isValidOrderProgressToken(token)) {
-    return { kind: 'expired', reason: 'invalid_format' }
-  }
-
-  const env = options.env ?? process.env
+function readTrackBackendConfig(env: Record<string, string | undefined>): {
+  backendUrl: string
+  publishableKey: string
+} {
   const backendUrl = (
     env.MEDUSA_BACKEND_URL ||
     env.NEXT_PUBLIC_MEDUSA_BACKEND_URL ||
@@ -369,6 +610,26 @@ export async function resolveOrderProgressTrack(
     env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY ||
     ''
   ).trim()
+
+  return { backendUrl, publishableKey }
+}
+
+/**
+ * Server-side anonymous lookup against `POST /store/track/resolve`.
+ * - Pre-validates token format before touching the network.
+ * - Never logs the token, never reads or mutates cookies, never forwards auth.
+ */
+export async function resolveOrderProgressTrack(
+  token: string,
+  options: ResolveOrderProgressTrackOptions = {}
+): Promise<ResolveOrderProgressTrackResult> {
+  if (!isValidOrderProgressToken(token)) {
+    return { kind: 'expired', reason: 'invalid_format' }
+  }
+
+  const { backendUrl, publishableKey } = readTrackBackendConfig(
+    options.env ?? process.env
+  )
 
   if (!backendUrl || !publishableKey) {
     return { kind: 'unavailable' }
@@ -414,6 +675,110 @@ export async function resolveOrderProgressTrack(
     return { kind: 'expired', reason: parsed.status }
   } catch {
     return { kind: 'unavailable' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export type ConfirmOrderProgressTrackResult =
+  | { status: 200; body: OrderProgressConfirmResponse }
+  | {
+      status: 400 | 404 | 409 | 410 | 429 | 502 | 503
+      body: { code: string }
+      retryAfter?: string
+    }
+
+/**
+ * Server-side anonymous confirmation proxy against `POST /store/track/confirm`.
+ * Never reads or writes cookies, never forwards auth, strictly sanitizes payloads.
+ */
+export async function confirmOrderProgressTrack(
+  payload: OrderProgressConfirmRequest,
+  options: ResolveOrderProgressTrackOptions = {}
+): Promise<ConfirmOrderProgressTrackResult> {
+  const { backendUrl, publishableKey } = readTrackBackendConfig(
+    options.env ?? process.env
+  )
+  if (!backendUrl || !publishableKey) {
+    return { status: 503, body: { code: 'PROGRESS_UNAVAILABLE' } }
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch
+  const timeoutMs = options.timeoutMs ?? ORDER_TRACK_CONFIRM_TIMEOUT_MS
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+  try {
+    const response = await fetchImpl(`${backendUrl}/store/track/confirm`, {
+      method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-publishable-api-key': publishableKey,
+      },
+      body: JSON.stringify(payload),
+    })
+
+    if (response.status === 200) {
+      const raw = await readBoundedJson<unknown>(
+        response,
+        ORDER_TRACK_CONFIRM_MAX_RESPONSE_BYTES
+      )
+      const sanitized = sanitizeConfirmResponse(raw)
+      if (!sanitized) {
+        return { status: 502, body: { code: 'PROGRESS_UNAVAILABLE' } }
+      }
+      return { status: 200, body: sanitized }
+    }
+
+    const rawError = await readBoundedJson<unknown>(response, 8 * 1024).catch(() => null)
+    const upstreamCode =
+      isPlainRecord(rawError) &&
+      typeof rawError.code === 'string' &&
+      SAFE_ERROR_CODE_PATTERN.test(rawError.code.trim())
+        ? rawError.code.trim()
+        : null
+
+    if (response.status === 409) {
+      return {
+        status: 409,
+        body: { code: upstreamCode || 'PAYMENT_PENDING' },
+      }
+    }
+    if (response.status === 410) {
+      return {
+        status: 410,
+        body: { code: upstreamCode || 'EXPIRED' },
+      }
+    }
+    if (response.status === 404) {
+      return {
+        status: 404,
+        body: { code: upstreamCode || 'NOT_FOUND' },
+      }
+    }
+    if (response.status === 400) {
+      return {
+        status: 400,
+        body: { code: upstreamCode || 'INVALID_REQUEST' },
+      }
+    }
+    if (response.status === 429) {
+      const rawRetry = response.headers.get('retry-after')?.trim()
+      const retryAfter = rawRetry && /^\d{1,5}$/.test(rawRetry) ? rawRetry : undefined
+      return {
+        status: 429,
+        body: { code: upstreamCode || 'RATE_LIMITED' },
+        ...(retryAfter ? { retryAfter } : {}),
+      }
+    }
+
+    return { status: 503, body: { code: upstreamCode || 'PROGRESS_UNAVAILABLE' } }
+  } catch {
+    return { status: 503, body: { code: 'PROGRESS_UNAVAILABLE' } }
   } finally {
     clearTimeout(timer)
   }

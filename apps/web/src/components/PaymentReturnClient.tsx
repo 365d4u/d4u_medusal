@@ -29,6 +29,7 @@ import {
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
   isCombinedCardCaptureReceipt,
+  isFlowMilestoneItem,
   isPaymentCardReceiptResponse,
   isSelfServeDepositReceipt,
   isSingleOrderCaptureReceipt,
@@ -638,6 +639,34 @@ export function PaymentReturnClient() {
                             />
                           </p>
                         </div>
+                      ) : isFlowMilestoneItem(item) ? (
+                        <div
+                          key={`${item.progress_link_item_id}-${idx}`}
+                          className="p-4 flex items-center justify-between gap-4"
+                          data-testid={`return-flow-item-${item.progress_link_item_id}`}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-sm font-semibold text-[#0B0B0B]">
+                                {item.title || item.flow_product_no}
+                              </p>
+                              {item.milestone_label ? (
+                                <Badge variant="neutral">
+                                  {item.milestone_label}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p className="text-xs text-[#595959] tabular-nums">
+                              Order {item.flow_product_no || item.order_no} · Insured Physical Delivery
+                            </p>
+                          </div>
+                          <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                            <MoneyText
+                              cents={item.amount_cents}
+                              currencyCode={statelessReceipt.currency_code}
+                            />
+                          </p>
+                        </div>
                       ) : (
                         <div
                           key={`${item.order_no}-${idx}`}
@@ -685,6 +714,9 @@ export function PaymentReturnClient() {
                         if (!matched) return id
                         if (isShippingFeeBillItem(matched)) {
                           return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
+                        }
+                        if (isFlowMilestoneItem(matched)) {
+                          return `Order ${matched.flow_product_no}`
                         }
                         return `Order ${matched.custom_order_no}`
                       })

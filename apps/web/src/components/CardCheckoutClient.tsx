@@ -25,7 +25,7 @@ import {
   type SelfServeDepositBriefField,
   type SelfServeDepositBriefInput,
 } from '@/lib/self-serve-deposit'
-import { Truck } from 'lucide-react'
+import { Lock, Truck } from 'lucide-react'
 import { formatCentsToMajorString } from '@d4u/contracts/money'
 import type {
   CardPaymentAddress,
@@ -66,6 +66,7 @@ import {
   isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
+  isFlowMilestoneItem,
   isInternalCustomOrderNo,
   isOceanInstallmentProvider,
   isOceanProvider,
@@ -1263,17 +1264,21 @@ export function CardCheckoutClient({
   const cardComposition = useMemo(() => {
     const items = card?.items ?? []
     const shippingItems = items.filter(isShippingFeeBillItem)
+    const flowMilestoneItems = items.filter(isFlowMilestoneItem)
     const hasShipping = shippingItems.length > 0
+    const hasFlowMilestone = flowMilestoneItems.length > 0
     const hasCustom = items.length > shippingItems.length
     const allShippingUpgrades =
       hasShipping && shippingItems.every((item) => isShippingUpgrade(item))
     const isSingleCustomDeposit =
       items.length === 1 &&
       !hasShipping &&
+      !hasFlowMilestone &&
       (items[0]?.item_kind === 'new_draft_deposit' ||
         (items[0]?.item_kind as string | undefined) === 'draft_deposit')
     return {
       hasShipping,
+      hasFlowMilestone,
       hasCustom,
       isShippingOnly: hasShipping && !hasCustom,
       isMixed: hasShipping && hasCustom,
@@ -2853,6 +2858,24 @@ export function CardCheckoutClient({
                       amount_cents: item.allocated_amount_cents,
                     }
                   }
+                  if (isFlowMilestoneItem(item)) {
+                    const matchedItem = itemById.get(item.progress_link_item_id)
+                    return {
+                      item_type: 'flow_order_milestone' as const,
+                      progress_link_item_id: item.progress_link_item_id,
+                      staging_id: item.staging_id,
+                      flow_product_no: item.flow_product_no,
+                      focus_stage: item.focus_stage,
+                      milestone_label: item.milestone_label,
+                      order_no: item.flow_product_no,
+                      title: matchedItem
+                        ? resolvePaymentCardItemTitle(matchedItem)
+                        : item.milestone_label
+                          ? `${item.flow_product_no} · ${item.milestone_label}`
+                          : item.flow_product_no,
+                      amount_cents: item.allocated_amount_cents,
+                    }
+                  }
                   const matchedItem = itemById.get(item.custom_order_id)
                   return {
                     item_type: 'custom_order' as const,
@@ -2957,6 +2980,57 @@ export function CardCheckoutClient({
                               />
                             </p>
                           </div>
+                        ) : isFlowMilestoneItem(item) ? (
+                          (() => {
+                            const matchedFlow = itemById.get(item.progress_link_item_id)
+                            const receiptThumb =
+                              matchedFlow && isFlowMilestoneItem(matchedFlow)
+                                ? toSafeImageUrl(matchedFlow.thumbnail_url)
+                                : null
+                            return (
+                              <div
+                                key={`${item.progress_link_item_id}-${idx}`}
+                                className="p-4 flex items-center justify-between gap-4"
+                                data-testid={`receipt-flow-item-${item.progress_link_item_id}`}
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  {receiptThumb ? (
+                                    <img
+                                      loading="lazy"
+                                      decoding="async"
+                                      src={receiptThumb}
+                                      alt=""
+                                      width={48}
+                                      height={48}
+                                      referrerPolicy="no-referrer"
+                                      className="size-12 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                                    />
+                                  ) : null}
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
+                                        {item.title || item.flow_product_no}
+                                      </p>
+                                      {item.milestone_label ? (
+                                        <Badge variant="neutral">
+                                          {item.milestone_label}
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-xs text-[#595959] tabular-nums">
+                                      Order {item.flow_product_no || item.order_no} · Insured Physical Delivery
+                                    </p>
+                                  </div>
+                                </div>
+                                <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                                  <MoneyText
+                                    cents={item.amount_cents}
+                                    currencyCode={paidCurrency}
+                                  />
+                                </p>
+                              </div>
+                            )
+                          })()
                         ) : (
                           <div
                             key={`${item.order_no}-${idx}`}
@@ -3006,6 +3080,9 @@ export function CardCheckoutClient({
                           if (!matched) return id
                           if (isShippingFeeBillItem(matched)) {
                             return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
+                          }
+                          if (isFlowMilestoneItem(matched)) {
+                            return `Order ${matched.flow_product_no}`
                           }
                           return `Order ${matched.custom_order_no}`
                         })
@@ -3492,6 +3569,93 @@ export function CardCheckoutClient({
                                       {item.allow_customer_deselect
                                         ? ' You may uncheck this item to proceed with the remaining items.'
                                         : ' Contact your advisor for an updated payment card.'}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        }
+
+                        if (isFlowMilestoneItem(item)) {
+                          const flowThumbnail = toSafeImageUrl(item.thumbnail_url)
+                          const milestoneBadge =
+                            item.milestone_label ||
+                            formatPaymentCardItemKind(item.item_kind)
+                          return (
+                            <div
+                              key={targetId}
+                              data-testid={`card-item-${targetId}`}
+                              data-item-type="flow_order_milestone"
+                              className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                                itemConflict
+                                  ? 'border-[#B45309] bg-[#FFFBEB]'
+                                  : 'border-[#E5E2DC] bg-white'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3">
+                                {showCheckbox ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    disabled
+                                    onChange={() => {}}
+                                    aria-label={`Locked milestone item ${item.flow_product_no}`}
+                                    className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-not-allowed opacity-70 shrink-0"
+                                  />
+                                ) : null}
+
+                                {flowThumbnail ? (
+                                  <img
+                                    loading="lazy"
+                                    decoding="async"
+                                    key={flowThumbnail}
+                                    src={flowThumbnail}
+                                    alt=""
+                                    width={64}
+                                    height={64}
+                                    referrerPolicy="no-referrer"
+                                    onError={(event) => {
+                                      event.currentTarget.hidden = true
+                                    }}
+                                    className="size-12 sm:size-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                                  />
+                                ) : null}
+
+                                <div className="flex-1 min-w-0 space-y-1.5">
+                                  <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-2.5 gap-y-1">
+                                    <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-1">
+                                      <p className="text-sm font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
+                                        {resolvePaymentCardItemTitle(item)}
+                                      </p>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <Badge variant="neutral">
+                                          {milestoneBadge}
+                                        </Badge>
+                                        <span className="inline-flex items-center gap-1 text-[11px] text-[#595959]">
+                                          <Lock
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                          Locked
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-[#737373] tabular-nums">
+                                        Order {item.flow_product_no}
+                                      </p>
+                                    </div>
+                                    <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                                      <MoneyText
+                                        cents={lockedAmountCents}
+                                        currencyCode={card.currency_code}
+                                      />
+                                    </p>
+                                  </div>
+
+                                  {itemConflict ? (
+                                    <p className="text-xs font-medium text-[#B45309]">
+                                      {describeConflictReason(itemConflict.reason)}{' '}
+                                      Contact your advisor for an updated payment link.
                                     </p>
                                   ) : null}
                                 </div>

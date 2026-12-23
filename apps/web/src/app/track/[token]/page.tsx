@@ -19,7 +19,7 @@ export default async function OrderTrackPage({
   const result = await resolveOrderProgressTrack(token)
 
   if (result.kind === 'active') {
-    return <OrderTrackView data={result.data} />
+    return <OrderTrackView trackKey={token} data={result.data} />
   }
 
   if (result.kind === 'unavailable') {

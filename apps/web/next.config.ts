@@ -385,6 +385,18 @@ const nextConfig: NextConfig = {
         source: '/share-collection',
         headers: privateStorefrontHeaders,
       },
+      {
+        source: '/track',
+        headers: privateTrackHeaders,
+      },
+      {
+        source: '/track/:path*',
+        headers: privateTrackHeaders,
+      },
+      {
+        source: '/api/track/:path*',
+        headers: privateTrackHeaders,
+      },
     ]
   },
 }

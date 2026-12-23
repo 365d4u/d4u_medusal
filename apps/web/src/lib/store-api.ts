@@ -10,6 +10,8 @@ import type {
   CardOceanMode,
   CardOceanSession,
   CardPaymentIntentRequest,
+  FlowMilestoneDisplay,
+  FlowMilestoneMetadata,
 } from '../../../../packages/contracts/src/combined-payment.ts'
 import { ContractValidationError } from '../../../../packages/contracts/src/errors.ts'
 import { clearCheckoutDraft } from './checkout-draft.ts'
@@ -31,6 +33,8 @@ export {
   type CardPaymentContactInput,
   type CardPaymentContactV1,
   type CardPaymentIntentRequest,
+  type FlowMilestoneDisplay,
+  type FlowMilestoneMetadata,
 }
 
 export type PaymentCardChannel =
@@ -138,6 +142,7 @@ export type PaymentCardTargetType =
   | 'custom_draft'
   | 'custom_order'
   | 'shipping_fee_bill'
+  | 'flow_order_milestone'
   | 'standard_draft'
   | 'standard_order'
 
@@ -381,9 +386,12 @@ export interface PublicShippingFeeBillCardItem extends ShippingFeeBillCardMetada
   label?: string
 }
 
+export type PublicFlowMilestoneCardItem = FlowMilestoneDisplay
+
 export type PublicPaymentCardItem =
   | PublicCustomOrderCardItem
   | PublicShippingFeeBillCardItem
+  | PublicFlowMilestoneCardItem
 
 export function isShippingFeeBillItem<T extends { item_type?: string }>(
   item: T
@@ -391,11 +399,21 @@ export function isShippingFeeBillItem<T extends { item_type?: string }>(
   return item.item_type === 'shipping_fee_bill'
 }
 
+export function isFlowMilestoneItem<T extends { item_type?: string }>(
+  item: T
+): item is Extract<T, { item_type: 'flow_order_milestone' }> {
+  return item.item_type === 'flow_order_milestone'
+}
+
 export function paymentTargetId(
   item:
     | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_id'>
     | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'shipping_fee_bill_id'>
+    | Pick<PublicFlowMilestoneCardItem, 'item_type' | 'progress_link_item_id'>
 ): string {
+  if (item.item_type === 'flow_order_milestone') {
+    return item.progress_link_item_id
+  }
   return item.item_type === 'shipping_fee_bill'
     ? item.shipping_fee_bill_id
     : item.custom_order_id
@@ -435,7 +453,11 @@ export function resolvePaymentCardItemReference(
   item:
     | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_no'>
     | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'bill_no'>
+    | Pick<PublicFlowMilestoneCardItem, 'item_type' | 'flow_product_no'>
 ): string {
+  if (item.item_type === 'flow_order_milestone') {
+    return item.flow_product_no
+  }
   return item.item_type === 'shipping_fee_bill'
     ? item.bill_no
     : item.custom_order_no
@@ -452,6 +474,10 @@ export function resolvePaymentCardItemTitle(
         | 'original_shipping_method'
         | 'requested_shipping_method'
       >
+    | Pick<
+        PublicFlowMilestoneCardItem,
+        'item_type' | 'label' | 'flow_product_no' | 'milestone_label'
+      >
 ): string {
   const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : ''
   if (trimmedLabel) return trimmedLabel
@@ -459,6 +485,11 @@ export function resolvePaymentCardItemTitle(
     const badge = formatShippingFeeBillBadge(item)
     const method = item.requested_shipping_method?.trim()
     return method ? `${badge} · ${method}` : item.bill_no
+  }
+  if (item.item_type === 'flow_order_milestone') {
+    return item.milestone_label
+      ? `${item.flow_product_no} · ${item.milestone_label}`
+      : item.flow_product_no
   }
   return item.custom_order_no
 }
@@ -481,6 +512,8 @@ export function formatPaymentCardItemKind(
   switch (kind) {
     case 'shipping_fee_bill':
       return 'Shipping Fee'
+    case 'flow_order_milestone':
+      return 'Milestone Payment'
     case 'new_draft_deposit':
     case 'draft_deposit':
       return 'Design Deposit'
@@ -503,6 +536,9 @@ export type PublicSettledItem =
   | (ShippingFeeBillCardMetadata & {
       allocated_amount_cents: number
     })
+  | (FlowMilestoneMetadata & {
+      allocated_amount_cents: number
+    })
 
 export type PaymentCardReceiptItem =
   | {
@@ -512,6 +548,11 @@ export type PaymentCardReceiptItem =
       amount_cents: number
     }
   | (ShippingFeeBillCardMetadata & {
+      order_no: string
+      title: string
+      amount_cents: number
+    })
+  | (FlowMilestoneMetadata & {
       order_no: string
       title: string
       amount_cents: number
@@ -722,7 +763,10 @@ export function isSelfServeDepositReceipt(
   if (!receipt || receipt.is_self_serve_deposit !== true) return false
   if (deselectedCount > 0) return false
   if (!Array.isArray(receipt.items) || receipt.items.length !== 1) return false
-  return !isShippingFeeBillItem(receipt.items[0])
+  return (
+    !isShippingFeeBillItem(receipt.items[0]) &&
+    !isFlowMilestoneItem(receipt.items[0])
+  )
 }
 
 /**

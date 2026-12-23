@@ -11,6 +11,7 @@ import { formatDateTime } from '@/lib/format'
 import {
   formatPaymentMethodLabel,
   formatSelfServeDisplayOrderNo,
+  isFlowMilestoneItem,
   isShippingFeeBillItem,
   type PaymentCardReceipt,
 } from '@/lib/store-api'
@@ -37,7 +38,10 @@ export function SelfServeOrderConfirmedCard({
   fallbackMaskedEmail,
 }: SelfServeOrderConfirmedCardProps) {
   const rawItem = receipt.items[0]
-  const customItem = rawItem && !isShippingFeeBillItem(rawItem) ? rawItem : null
+  const customItem =
+    rawItem && !isShippingFeeBillItem(rawItem) && !isFlowMilestoneItem(rawItem)
+      ? rawItem
+      : null
   const displayOrderNo = formatSelfServeDisplayOrderNo(customItem?.order_no)
   const rawTitle = customItem?.title?.trim() || ''
   const pieceTitle =
