@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import type { ExecArgs } from '@medusajs/framework/types'
 import { accountDatabase } from '../modules/customer-account/database'
 import type { Connection } from '../modules/customization/store'
-import { legacyFavorites } from '../modules/legacy-content/product-favorites'
+import { favoriteTotal, legacyFavorites } from '../modules/legacy-content/product-favorites'
 import { database } from '../modules/payment-shared/security'
 
 export function backfillOptions(args: string[]) {
@@ -20,6 +20,7 @@ type Product = {
   live_wishlist_count: number
   historical_offset: number | null
   wishlist_count: number | null
+  guest_count: number | null
 }
 
 // Run in one transaction. Writers insert/verify their stat before changing membership,
@@ -36,7 +37,7 @@ export async function backfillProductFavorites(tx: Connection, apply = false) {
     GROUP BY item.id
   )
   SELECT p.id AS product_id,p.metadata#>'{legacy,favorites_count}' AS legacy,
-    coalesce(live.n,0) AS live_wishlist_count,s.historical_offset,s.wishlist_count
+    coalesce(live.n,0) AS live_wishlist_count,s.historical_offset,s.wishlist_count,s.guest_count
   FROM product p LEFT JOIN live ON live.product_id=p.id
     LEFT JOIN d4u_product_favorite_stat s ON s.product_id=p.id
   WHERE p.deleted_at IS NULL`)
@@ -47,7 +48,7 @@ export async function backfillProductFavorites(tx: Connection, apply = false) {
     const {product_id,live_wishlist_count} = row
     const legacy_favorites_count = legacyFavorites(row.legacy)
     const historical_offset = row.historical_offset ?? Math.max(0,legacy_favorites_count-live_wishlist_count)
-    const favorites_count = historical_offset+live_wishlist_count
+    const favorites_count = favoriteTotal({historical_offset,wishlist_count:live_wishlist_count,guest_count:row.guest_count ?? 0})
     if (legacy_favorites_count) counts.with_legacy++
     if (live_wishlist_count) counts.with_wishlist++
     const create = row.wishlist_count === null && favorites_count > 0

@@ -1,5 +1,6 @@
 import { Migration20261223110000 as ReturnTokens } from '../src/modules/storefront-checkout/migrations/Migration20261223110000'
 import { Migration20261215133000 as Favorites } from '../src/modules/legacy-content/migrations/Migration20261215133000'
+import { Migration20261224010000 as GuestFavorites } from '../src/modules/legacy-content/migrations/Migration20261224010000'
 import { productSpecSchema } from '../src/modules/customization/schema-product-spec'
 import { Migration20261213000000 as V11 } from '../src/modules/storefront-checkout/migrations/Migration20261213000000'
 import type { AccountWork } from '../src/modules/customer-account/database'
@@ -14,9 +15,11 @@ export const importedHighCustomSku = {
 }
 
 export async function migrateFavorites(db: Connection, direction: 'up'|'down' = 'up') {
-  const migration = new Favorites(null!,null!)
-  await migration[direction]()
-  for (const sql of migration.getQueries()) await db.query(String(sql))
+  for (const Migration of direction==='up' ? [Favorites,GuestFavorites] : [GuestFavorites,Favorites]) {
+    const migration = new Migration(null!,null!)
+    await migration[direction]()
+    for (const sql of migration.getQueries()) await db.query(String(sql))
+  }
 }
 
 export async function migrateV9(db: Connection, direction: 'up'|'down') {

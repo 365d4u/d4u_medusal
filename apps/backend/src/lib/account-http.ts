@@ -5,7 +5,7 @@ import { limitPassword, requestLimiter } from './account-rate-limit'
 import { AccountInputError, accountInvalidCredentials, type AccountRateLimited } from '../shared/contracts'
 export { accountLimiter, limitAccountIp, limitPassword } from './account-rate-limit'
 
-function accountError(res: MedusaResponse,error: AccountError) {
+export function accountError(res: MedusaResponse,error: AccountError) {
   if (error.code === accountInvalidCredentials.code) return res.status(401).json(accountInvalidCredentials)
   if (error.status === 429) {
     const body: AccountRateLimited = {code:'RATE_LIMITED',retry_after_seconds:error.retryAfter ?? 60}

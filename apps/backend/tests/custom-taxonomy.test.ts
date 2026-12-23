@@ -192,7 +192,7 @@ test('legacy product filters and both trees share snapshot IDs and nested URLs w
         true AS is_active,false AS is_internal,null AS deleted_at
       FROM (VALUES ('hc','high-custom',null),('pcat_ring','ring','hc')) c(id,handle,parent_category_id);
     CREATE TEMP VIEW product_category_product AS SELECT 'p' AS product_id,'pcat_ring' AS product_category_id;
-    CREATE TEMP VIEW d4u_product_favorite_stat AS SELECT 'p' AS product_id,0 AS historical_offset,0 AS wishlist_count`)
+    CREATE TEMP VIEW d4u_product_favorite_stat AS SELECT 'p' AS product_id,0 AS historical_offset,0 AS wishlist_count,0 AS guest_count`)
   const ring = {slug:'ring',id:37,url:'/product-category/high-custom/ring/'}
   const content = {listContentRecords:async({key})=>{
     assert.equal(key,'category_tree_all')

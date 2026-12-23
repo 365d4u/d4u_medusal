@@ -182,6 +182,9 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/dispatch', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
+  { matcher: /^\/store\/guest-favorites(?:\/.*)?$/i, bodyParser: { sizeLimit: '2kb' }, middlewares: [privateAccountHeaders] },
+  { matcher: '/store/customers/me/wishlist/merge-guest', method: 'POST', bodyParser: { sizeLimit: '2kb' },
+    middlewares: [privateAccountHeaders,authenticate('customer',['session','bearer'])] },
   // Prefix middleware runs before the native /customers/me authentication
   // guard, so even an unauthenticated response stays private.
   { matcher: '/store/customers/me/active-cart', middlewares: [

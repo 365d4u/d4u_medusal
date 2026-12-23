@@ -310,8 +310,8 @@ test('favorites use one live batch for search, feeds and popularity with the sam
     UPDATE product SET metadata='{"legacy":{"total_sales":15}}' WHERE id='p3';
     UPDATE product SET metadata='{"legacy":{"favorites_count":-4}}' WHERE id='p4';
     UPDATE product SET metadata='{"legacy":{"favorites_count":89}}' WHERE id='p5';
-    INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count)
-      VALUES ('p1',2,8),('p3',0,50),('p5',0,0)`)
+    INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count,guest_count)
+      VALUES ('p1',2,5,3),('p3',0,50,0),('p5',0,0,0)`)
   const expected = {p1:10,p2:7,p3:50,p4:0,p5:0}
   const batch = async (input,ids:string[])=>{
     const before = queries.callCount()
@@ -330,7 +330,7 @@ test('favorites use one live batch for search, feeds and popularity with the sam
   assert.deepEqual(await batch({sort:'popularity',limit:3},Object.keys(expected)),['p3','p1','p2'])
   for (const [id,count] of Object.entries(expected))
     assert.equal((await detail(id)).data.product.favorites_count,count)
-  await pg.exec("UPDATE d4u_product_favorite_stat SET wishlist_count=23 WHERE product_id='p1'")
+  await pg.exec("UPDATE d4u_product_favorite_stat SET guest_count=18 WHERE product_id='p1'")
   expected.p1=25
   assert.deepEqual(await batch({sort:'popularity',limit:1},Object.keys(expected)),['p1'])
   assert.equal((await detail('p1')).data.product.favorites_count,25)

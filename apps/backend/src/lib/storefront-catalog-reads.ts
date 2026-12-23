@@ -72,7 +72,7 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
 // nodes) to detect high-custom, using UNION to terminate on imported cycles.
 export async function productDetail(db: Pool, channels: string[], handle: string, preferred?: string) {
   const {rows:[product]} = await db.query(`SELECT ${cardColumns},
-    stat.historical_offset::bigint + stat.wishlist_count AS favorites_count,
+    stat.historical_offset::bigint + stat.wishlist_count + stat.guest_count AS favorites_count,
     CASE WHEN $3::text=ANY(visible.channel_ids) THEN $3 END AS preferred_channel_id,
     CASE WHEN $3::text=ANY(visible.channel_ids) THEN $3 ELSE visible.channel_ids[1] END AS sales_channel_id,
     p.description,coalesce(p.metadata->>'specifications',p.metadata#>>'{legacy,specifications}') AS specifications,
