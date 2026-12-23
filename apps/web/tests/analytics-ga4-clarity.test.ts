@@ -11,7 +11,11 @@ import * as contactChannelsLib from '../src/lib/contact-channels.ts'
 import * as mobileTabbar from '../src/lib/mobile-tabbar.ts'
 
 import nextConfig from '../next.config.ts'
-import { buildStorefrontPreviewCsp, resolveAllowedPreviewParentOrigins } from '../src/lib/preview-orders-path.ts'
+import {
+  buildLandingPreviewCsp,
+  buildStorefrontPreviewCsp,
+  resolveAllowedPreviewParentOrigins,
+} from '../src/lib/preview-orders-path.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
 import * as siteHeaderLayout from '../src/lib/site-header-layout.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
@@ -2117,12 +2121,14 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     const bySource = new Map(
       rules.map((r) => [r.source, new Map(r.headers.map((h) => [h.key, h.value]))])
     )
-    // Item 445 isolates only the preview iframe. The edge still owns global CSP.
+    // Item 445 & Landing V1 isolate only the preview routes. The edge still owns global CSP.
+    const landingCsp = buildLandingPreviewCsp()
     const previewCsp = buildStorefrontPreviewCsp(resolveAllowedPreviewParentOrigins())
     assert.deepEqual(
       rules.flatMap(r => r.headers.filter(h => h.key.toLowerCase() === 'content-security-policy')
         .map(h => [r.source, h.value])),
-      [['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp],
+      [['/preview/landing', landingCsp], ['/preview/landing/:path*', landingCsp],
+        ['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp],
         ['/account/preview-orders/:view/api/chat-history/media', "default-src 'none'; media-src 'self'; sandbox"]]
     )
     for (const paySource of ['/pay', '/pay/:path*', '/payit/:path*', '/checkout/order-pay/:path*']) {

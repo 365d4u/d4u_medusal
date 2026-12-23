@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "strict": true,
+    "paths": { "@d4u/contracts": ["../contracts/src/index.ts"] },
     "target": "ES2022",
     "module": "Node16",
     "moduleResolution": "Node16",

@@ -68,8 +68,8 @@ export function showConfig() {
 
 const loginHint = '请运行 d4u login 登录 365D IAM'
 const authPath = '/auth/staff/iam/cli/'
-class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
 
 async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal, readOnly = false): Promise<T> {
@@ -85,7 +85,8 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   if (path !== authPath + 'logout') checkApiVersion(response, payload)
   if (!response.ok || !payload) {
     const domain = path.split('/')[3]
-    const fallback = domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
+    const fallback = ['landing','storefront','catalog'].includes(domain) ? ''
+      : domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
     let message = readOnly ? '查询失败，请检查参数和服务端版本' : String(payload?.message || 'Invalid API response')
     if (response.status === 401) message = loginHint
     if (readOnly && response.status === 404) message = '未找到记录，请检查 ID、handle 或服务端版本'
@@ -95,7 +96,9 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
       if (permission && !message.includes(permission)) message += ' (缺少权限 ' + permission + ')'
     }
     if (token) message = message.replaceAll(token, '[redacted]')
-    throw new ApiError(response.status, path.split('?')[0] + ' HTTP ' + response.status + ' ' + message)
+    const details = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload), (_, value) =>
+      token && typeof value === 'string' ? value.replaceAll(token, '[redacted]') : value) : {}
+    throw new ApiError(response.status, path.split('?')[0] + ' HTTP ' + response.status + ' ' + message, details)
   }
   return payload as T
 }
@@ -138,7 +141,7 @@ function safeRead(raw: unknown, token: string) {
 
 export function api(optional = false) {
   const { url, token } = credentials()
-  if (!token && !optional) throw new Error(loginHint)
+  if (!token && !optional) throw new ApiError(401, loginHint)
   const batch = new AbortController()
   return {
     url, configured: Boolean(token), signal: batch.signal,

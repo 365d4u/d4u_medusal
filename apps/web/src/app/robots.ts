@@ -18,6 +18,7 @@ export default function robots(): MetadataRoute.Robots {
           '/pay',
           '/payit',
           '/account',
+          '/preview/landing',
           '/cart',
           '/checkout',
           '/share-collection',

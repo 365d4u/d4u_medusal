@@ -38,22 +38,41 @@ export interface WaterfallProductCardProps {
   aspect?: WaterfallAspectRatio
   mediaHeightPx?: number
   metaHeightPx?: number
+  previewMode?: boolean
+  hidePriceAndCta?: boolean
+  onProductNavigate?: (product: CatalogProductCard) => void
 }
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
-function QuoteLink({ title, secondary = false }: { title: string; secondary?: boolean }) {
+function QuoteLink({
+  title,
+  secondary = false,
+  previewMode = false,
+  productHref,
+  onPreviewNavigate,
+}: {
+  title: string
+  secondary?: boolean
+  previewMode?: boolean
+  productHref?: string
+  onPreviewNavigate?: () => void
+}) {
   return (
     <a
-      href="/contact"
+      href={previewMode && productHref ? productHref : '/contact'}
       aria-label={`Request a quote for ${title}`}
-      aria-haspopup="dialog"
-      data-floating-contact-external-trigger="true"
+      aria-haspopup={previewMode ? undefined : 'dialog'}
+      data-floating-contact-external-trigger={previewMode ? undefined : 'true'}
       data-card-price-primary={secondary ? undefined : 'true'}
       data-card-price-secondary={secondary ? 'true' : undefined}
       className="relative mt-1 flex h-6 w-fit max-w-full items-center gap-1 rounded-full border border-[#dfd4bf] bg-[#faf7f1] px-2 text-[11px] font-medium leading-none text-[#674d26] no-underline transition-colors hover:border-[#ad9369] hover:bg-[#f3ecdf] focus-visible:outline-2 focus-visible:outline-offset-1 sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
       onClick={(event) => {
+        if (previewMode) {
+          onPreviewNavigate?.()
+          return
+        }
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         // Keep the native Contact link if the floating menu isn't ready yet.
         if (openFloatingContactWidget({
@@ -71,12 +90,29 @@ function QuoteLink({ title, secondary = false }: { title: string; secondary?: bo
   )
 }
 
-function CustomCardPrice({ display, title }: { display: CustomProductPricingDisplay; title: string }) {
+function CustomCardPrice({
+  display,
+  title,
+  previewMode = false,
+  productHref,
+  onPreviewNavigate,
+}: {
+  display: CustomProductPricingDisplay
+  title: string
+  previewMode?: boolean
+  productHref?: string
+  onPreviewNavigate?: () => void
+}) {
   const quotePrimary = display.kind === 'quote_only' || display.kind === 'deposit_only'
   return (
     <div className="min-w-0 w-full tabular-nums" data-custom-pricing-kind={display.kind}>
       {quotePrimary ? (
-        <QuoteLink title={title} />
+        <QuoteLink
+          title={title}
+          previewMode={previewMode}
+          productHref={productHref}
+          onPreviewNavigate={onPreviewNavigate}
+        />
       ) : (
         <span
           data-card-price-primary="true"
@@ -86,7 +122,13 @@ function CustomCardPrice({ display, title }: { display: CustomProductPricingDisp
         </span>
       )}
       {!quotePrimary && !display.deposit_label ? (
-        <QuoteLink title={title} secondary />
+        <QuoteLink
+          title={title}
+          secondary
+          previewMode={previewMode}
+          productHref={productHref}
+          onPreviewNavigate={onPreviewNavigate}
+        />
       ) : (
         <span
           data-card-price-secondary="true"
@@ -148,6 +190,9 @@ export function WaterfallProductCard({
   aspect: providedAspect,
   mediaHeightPx,
   metaHeightPx,
+  previewMode = false,
+  hidePriceAndCta = false,
+  onProductNavigate,
 }: WaterfallProductCardProps) {
   const coordinator = useWaterfallVideoCoordinator()
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -416,6 +461,10 @@ export function WaterfallProductCard({
     product.href
   )
 
+  const handlePreviewNavigate = useCallback(() => {
+    onProductNavigate?.(product)
+  }, [onProductNavigate, product])
+
   const activateHover = useCallback(() => {
     setHoveredProductId(product.id)
     if (hoverImageUrl) {
@@ -424,8 +473,10 @@ export function WaterfallProductCard({
     if (hasLegacyVideo && coordinator) {
       coordinator.setCardHovered(product.id, true)
     }
-    onHoverStart()
-  }, [product.id, hoverImageUrl, hasLegacyVideo, coordinator, onHoverStart])
+    if (!previewMode) {
+      onHoverStart()
+    }
+  }, [product.id, hoverImageUrl, hasLegacyVideo, coordinator, onHoverStart, previewMode])
 
   const isQuoteOnly = product.requiresQuote
   const customPricingDisplay = isQuoteOnly
@@ -477,17 +528,149 @@ export function WaterfallProductCard({
         if (hasLegacyVideo && coordinator) {
           coordinator.setCardHovered(product.id, false)
         }
-        onHoverEnd()
+        if (!previewMode) {
+          onHoverEnd()
+        }
       }}
       onFocus={() => {
         if (hoverImageUrl) {
           setWarmedHoverSrc(hoverImageUrl)
         }
-        onFocusPrefetch()
+        if (!previewMode) {
+          onFocusPrefetch()
+        }
       }}
       className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100"
     >
       {/* Stretch the product link behind the footer, keeping the quote link independent. */}
+      {hidePriceAndCta ? (
+        <div
+          aria-label={product.title}
+          data-preview-cta-hidden="true"
+          className="block"
+        >
+          <div
+            style={mediaFrameStyle}
+            className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+          >
+            {pillLabel ? (
+              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+                {pillLabel}
+              </span>
+            ) : null}
+            <div className="relative w-full h-full">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                ref={posterImgRef}
+                sizes={WATERFALL_SIZES}
+                srcSet={thumbnailSrcSet(resolvedPosterSrc)}
+                src={resolvedPosterSrc}
+                alt={product.title}
+                loading="lazy"
+                decoding="async"
+                onLoad={handlePosterLoad}
+                onError={handlePosterError}
+                className={posterClassName}
+              />
+            </div>
+          </div>
+        </div>
+      ) : previewMode ? (
+        <a
+          href={product.href}
+          aria-label={product.title}
+          data-preview-full-nav="true"
+          onClick={handlePreviewNavigate}
+          className="block before:absolute before:inset-0 before:rounded-[12px] focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]"
+        >
+          <div
+            style={mediaFrameStyle}
+            className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+          >
+            {pillLabel ? (
+              <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+                {pillLabel}
+              </span>
+            ) : null}
+
+            {hasVideo && !isVideoFailed ? (
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+                  isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
+                }`}
+              >
+                {isPlaying ? (
+                  <>
+                    <span className="h-[5px] w-[5px] rounded-full bg-[#e6c88a]" />
+                    <svg viewBox="0 0 12 12" fill="currentColor" className="h-[9px] w-[9px]">
+                      <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
+                    </svg>
+                  </>
+                ) : (
+                  <svg viewBox="0 0 12 12" fill="currentColor" className="h-[10px] w-[10px] translate-x-[0.5px]">
+                    <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
+                  </svg>
+                )}
+              </span>
+            ) : null}
+
+            <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+              {hasCoverVideo && coverVideoUrl ? (
+                <CardCoverVideo
+                  productId={product.id}
+                  coverVideoUrl={coverVideoUrl}
+                  posterUrl={product.image}
+                  alt={product.title}
+                  order={index}
+                  hovered={isCardHovered}
+                  onPlaybackStateChange={handleCoverPlaybackStateChange}
+                />
+              ) : (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    ref={posterImgRef}
+                    sizes={WATERFALL_SIZES}
+                    srcSet={thumbnailSrcSet(resolvedPosterSrc)}
+                    src={resolvedPosterSrc}
+                    alt={product.title}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={handlePosterLoad}
+                    onError={handlePosterError}
+                    className={posterClassName}
+                  />
+                  {shouldMountHover && hoverImageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      ref={hoverImgRef}
+                      sizes={WATERFALL_SIZES}
+                      srcSet={thumbnailSrcSet(hoverImageUrl)}
+                      src={hoverImageUrl}
+                      alt=""
+                      aria-hidden="true"
+                      loading="lazy"
+                      decoding="async"
+                      data-hover-image="true"
+                      onLoad={(event) => {
+                        markHoverReady(hoverImageUrl, event.currentTarget)
+                      }}
+                      onError={(event) => {
+                        if (retryOriginalImage(event.currentTarget)) return
+                        setFailedHoverSrc(hoverImageUrl)
+                      }}
+                      className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                        isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
+        </a>
+      ) : (
       <Link
         href={product.href}
         prefetch={false}
@@ -629,6 +812,7 @@ export function WaterfallProductCard({
           </div>
         </div>
       </Link>
+      )}
 
       {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}
       <div
@@ -639,7 +823,19 @@ export function WaterfallProductCard({
             : 'pt-[8px] pb-[4px]'
         } ${metaHeightPx === undefined ? 'h-[74px] sm:h-[78px]' : ''}`}
       >
-        {customPricingDisplay ? (
+        {hidePriceAndCta ? (
+          <>
+            <h3 className="m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] line-clamp-2">
+              {product.title}
+            </h3>
+            <div
+              data-card-stale-hidden="true"
+              className="text-[12px] leading-[1.35] font-medium text-[#737373]"
+            >
+              商品信息更新中
+            </div>
+          </>
+        ) : customPricingDisplay ? (
           <>
             <div className="mb-[2px] sm:mb-[3px] flex items-center justify-between gap-1.5">
               <h3 className="m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] line-clamp-1 transition-colors duration-200 group-hover:text-[#000000]">
@@ -682,7 +878,13 @@ export function WaterfallProductCard({
               ) : null}
             </div>
 
-            <CustomCardPrice display={customPricingDisplay} title={product.title} />
+            <CustomCardPrice
+              display={customPricingDisplay}
+              title={product.title}
+              previewMode={previewMode}
+              productHref={product.href}
+              onPreviewNavigate={handlePreviewNavigate}
+            />
           </>
         ) : hasFavorites ? (
           <>
@@ -749,7 +951,12 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <QuoteLink title={product.title} />
+                <QuoteLink
+                  title={product.title}
+                  previewMode={previewMode}
+                  productHref={product.href}
+                  onPreviewNavigate={handlePreviewNavigate}
+                />
               ) : (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable
@@ -782,7 +989,12 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <QuoteLink title={product.title} />
+                <QuoteLink
+                  title={product.title}
+                  previewMode={previewMode}
+                  productHref={product.href}
+                  onPreviewNavigate={handlePreviewNavigate}
+                />
               ) : (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable

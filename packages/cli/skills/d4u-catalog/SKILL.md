@@ -9,7 +9,7 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 
 登录 365D IAM 后使用以下 GET 命令。只查阅时，得到结果即停止。列表默认每页 20 条，`--limit` 为 1–100，`--offset` 从 0 开始。脚本使用 `--json`，按 `count` 判断是否继续，下一页 offset 加 limit。
 
-商品可用 `product` 或 `catalog`。用 ID 或完整 handle 查详情，核对分类、变体美元价、定金（美分）、图片及封面和详情视频。列表的 `--q` 与 `--search` 二选一，状态可选 all、draft、proposed、published、rejected。分类和父分类参数接受 ID 或 handle。
+管理查询使用 `product`，也可用 `catalog list --management` 或 `catalog get <handle> --management`。0.6.0 的 `catalog list/get` 默认读取当前渠道公开商品，每页默认 24 条。旧版 `catalog list` 使用 `--search`、`--category` 或 `--status` 时，以及 `catalog get prod_…` 按商品 ID 查询时，仍走管理接口，允许 `products` 或 `content-read` 查询。`content-read` 仅限旧版 CLI 内容查询，公开商品需另授 `catalog-read` 或 `products`，落地页需独立授权。用 ID 或完整 handle 查详情，核对分类、变体美元价、定金（美分）、图片及封面和详情视频。列表的 `--q` 与 `--search` 二选一，状态可选 all、draft、proposed、published、rejected。分类和父分类参数接受 ID 或 handle。
 
 ```sh
 d4u product list --q ring --category rings --status published --limit 20 --offset 0 --json

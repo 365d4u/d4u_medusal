@@ -66,10 +66,13 @@ test('product and catalog use exact encoded lookup, filters, default and explici
   assert.equal(page.products[0].id, 'prod_1')
   assert.deepEqual(requests[0], { pathname: '/admin/catalog-cli/products/list',
     query: { q: 'A & B', status: 'draft', category: 'rings', limit: '100', offset: '2' } })
-  assert.match(await run(['catalog','list','--q','ring'], 0, false), /Ring[\s\S]*32.*--offset 20/)
+  assert.match(await run(['catalog','list','--q','ring','--management'], 0, false), /Ring[\s\S]*32.*--offset 20/)
   assert.deepEqual(requests[1].query, { q: 'ring', limit: '20' })
-  for (const [command, lookup] of [['product','prod_1'], ['catalog','ring']]) {
-    const { product } = await run([command,'get',lookup])
+  await run(['catalog','list','--search','silver','--category','rings','--status','draft'])
+  assert.deepEqual(requests.at(-1),{ pathname:'/admin/catalog-cli/products/list',
+    query:{ q:'silver',category:'rings',status:'draft',limit:'20' } })
+  for (const [command, lookup] of [['product','prod_1'], ['catalog','prod_1'], ['catalog','ring']]) {
+    const { product } = await run([command,'get',lookup,...(lookup === 'ring' ? ['--management'] : [])])
     assert.deepEqual(requests.at(-1).query, { lookup })
     assert.equal(product.variants[0].price_usd, 10)
     assert.equal(product.deposit_cents, 200)

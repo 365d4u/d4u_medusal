@@ -25,6 +25,9 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.admin',
   'contact-channels-edit',
   'content-read',
+  'catalog-read',
+  'landing-edit',
+  'landing-preview',
 ] as const
 
 export type StaffPermission = (typeof STAFF_PERMISSION_CODES)[number]
@@ -597,6 +600,30 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Invoices & Billing',
     zhDesc: '查看收款账单、手工发票及支付记录',
     enDesc: 'View billing records, manual invoices and payment links',
+  },
+  'catalog-read': {
+    code: 'catalog-read',
+    group: 'catalog_customers',
+    zh: '商品目录只读',
+    en: 'Catalog Read-Only',
+    zhDesc: '只读查询当前渠道的公开商品与目录信息',
+    enDesc: 'Read-only access to public catalog products in the current sales channel',
+  },
+  'landing-edit': {
+    code: 'landing-edit',
+    group: 'catalog_customers',
+    zh: '落地页草稿编辑',
+    en: 'Landing Draft Edit',
+    zhDesc: '读取站点配置，创建、编辑、刷新及撤销落地页草稿与预览链接',
+    enDesc: 'Read storefront settings and create, edit, refresh, or revoke landing drafts and preview links',
+  },
+  'landing-preview': {
+    code: 'landing-preview',
+    group: 'catalog_customers',
+    zh: '落地页草稿预览',
+    en: 'Landing Draft Preview',
+    zhDesc: '只读查看落地页草稿内容及受保护预览页面',
+    enDesc: 'View landing drafts and protected landing preview pages (read-only)',
   },
   products: {
     code: 'products',

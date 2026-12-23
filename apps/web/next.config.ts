@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { NextConfig } from 'next'
 import {
+  buildLandingPreviewCsp,
   buildStorefrontPreviewCsp,
   resolveAllowedPreviewParentOrigins,
 } from './src/lib/preview-orders-path.ts'
@@ -63,6 +64,29 @@ const privateInvoicePayHeaders = [
   {
     key: 'X-Robots-Tag',
     value: 'noindex, nofollow',
+  },
+]
+
+const landingPreviewHeaders = [
+  {
+    key: 'Content-Security-Policy',
+    value: buildLandingPreviewCsp(),
+  },
+  {
+    key: 'Cache-Control',
+    value: 'private, no-store',
+  },
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer',
+  },
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
   },
 ]
 
@@ -285,6 +309,14 @@ const nextConfig: NextConfig = {
       {
         source: '/account/:path*',
         headers: securityHeaders,
+      },
+      {
+        source: '/preview/landing',
+        headers: landingPreviewHeaders,
+      },
+      {
+        source: '/preview/landing/:path*',
+        headers: landingPreviewHeaders,
       },
       {
         source: '/account/preview-orders',

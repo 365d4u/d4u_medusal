@@ -261,6 +261,9 @@ export const STAFF_PAGE_IDS = [
   'custom-orders',
   'orders',
   'products',
+  'catalog-read',
+  'landing-edit',
+  'landing-preview',
   'customers',
   'inventory',
 ] as const
@@ -1632,6 +1635,9 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
   orders: { zh: '全部订单与履约', en: 'Orders' },
   products: { zh: '商品与分类管理', en: 'Products' },
+  'catalog-read': { zh: '商品目录只读', en: 'Catalog Read-Only' },
+  'landing-edit': { zh: '落地页草稿编辑', en: 'Landing Draft Edit' },
+  'landing-preview': { zh: '落地页草稿预览', en: 'Landing Draft Preview' },
   customers: { zh: '客户档案管理', en: 'Customers' },
   inventory: { zh: '库存与仓库', en: 'Inventory' },
 }

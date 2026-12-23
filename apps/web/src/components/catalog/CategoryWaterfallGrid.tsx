@@ -43,6 +43,17 @@ export interface CategoryWaterfallGridProps {
   initialPage: number
   pageSize: number
   totalCount: number
+  previewMode?: boolean
+  hidePriceAndCta?: boolean
+  onProductNavigate?: (product: CatalogProductCard) => void
+  onLoadedPageCountChange?: (loadedPages: number) => void
+  fetchPage?: (input: {
+    page: number
+    limit: number
+    offset: number
+    signal: AbortSignal
+  }) => Promise<{ products: CatalogProductCard[]; count: number }>
+  syncKey?: string
 }
 
 const useIsomorphicLayoutEffect =
@@ -69,6 +80,9 @@ interface RecycledWaterfallSlotProps {
   slotId: number
   item: CatalogProductCard | null
   rect: VirtualMasonryRect | null
+  previewMode?: boolean
+  hidePriceAndCta?: boolean
+  onProductNavigate?: (product: CatalogProductCard) => void
 }
 
 /**
@@ -82,6 +96,9 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
   slotId,
   item,
   rect,
+  previewMode = false,
+  hidePriceAndCta = false,
+  onProductNavigate,
 }: RecycledWaterfallSlotProps) {
   const isAssigned = item !== null && rect !== null
 
@@ -129,6 +146,9 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
         aspect={rect.aspect}
         mediaHeightPx={rect.mediaHeightPx}
         metaHeightPx={rect.metaHeightPx}
+        previewMode={previewMode}
+        hidePriceAndCta={hidePriceAndCta}
+        onProductNavigate={onProductNavigate}
       />
     </div>
   )
@@ -154,10 +174,16 @@ export function CategoryWaterfallGrid({
   initialPage,
   pageSize,
   totalCount: initialTotalCount,
+  previewMode = false,
+  hidePriceAndCta = false,
+  onProductNavigate,
+  onLoadedPageCountChange,
+  fetchPage,
+  syncKey,
 }: CategoryWaterfallGridProps) {
   const initialOffset = (Math.max(1, initialPage) - 1) * pageSize
   const normalizedCategoryId = categoryId?.trim() || ''
-  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}`
+  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}|${syncKey ?? ''}`
 
   const [products, setProducts] = useState<CatalogProductCard[]>(initialProducts)
   const [totalCount, setTotalCount] = useState<number>(initialTotalCount)
@@ -370,33 +396,45 @@ export function CategoryWaterfallGrid({
     let shouldCheckSentinelAfterCommit = false
 
     try {
-      const qs = new URLSearchParams()
-      if (normalizedCategoryId) {
-        qs.set('category_id', normalizedCategoryId)
-      }
-      if (params.sort && params.sort !== 'menu_order') {
-        qs.set('sort', params.sort)
-      }
-      if (params.tag) qs.set('tag', params.tag)
-      if (params.collection) qs.set('collection', params.collection)
-      if (params.feed) qs.set('feed', params.feed)
-      if (params.q) qs.set('q', params.q)
-      qs.set('limit', String(pageSize))
-      qs.set('offset', String(requestOffset))
+      let payload: { products?: CatalogProductCard[]; count?: number }
 
-      const response = await fetch(`/shop/api/catalog-products?${qs.toString()}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      })
+      if (fetchPage) {
+        const requestPage = Math.floor(requestOffset / pageSize) + 1
+        payload = await fetchPage({
+          page: requestPage,
+          limit: pageSize,
+          offset: requestOffset,
+          signal: controller.signal,
+        })
+      } else {
+        const qs = new URLSearchParams()
+        if (normalizedCategoryId) {
+          qs.set('category_id', normalizedCategoryId)
+        }
+        if (params.sort && params.sort !== 'menu_order') {
+          qs.set('sort', params.sort)
+        }
+        if (params.tag) qs.set('tag', params.tag)
+        if (params.collection) qs.set('collection', params.collection)
+        if (params.feed) qs.set('feed', params.feed)
+        if (params.q) qs.set('q', params.q)
+        qs.set('limit', String(pageSize))
+        qs.set('offset', String(requestOffset))
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`)
-      }
+        const response = await fetch(`/shop/api/catalog-products?${qs.toString()}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        })
 
-      const payload = (await response.json()) as {
-        products?: CatalogProductCard[]
-        count?: number
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`)
+        }
+
+        payload = (await response.json()) as {
+          products?: CatalogProductCard[]
+          count?: number
+        }
       }
 
       if (controller.signal.aborted) return
@@ -411,6 +449,7 @@ export function CategoryWaterfallGrid({
         const nextEndOffset = requestOffset + incoming.length
         loadedEndOffsetRef.current = nextEndOffset
         setLoadedEndOffset(nextEndOffset)
+        onLoadedPageCountChange?.(Math.max(1, Math.ceil(nextEndOffset / pageSize)))
 
         totalCountRef.current = nextTotal
         setTotalCount(nextTotal)
@@ -481,7 +520,9 @@ export function CategoryWaterfallGrid({
       }
     }
   }, [
+    fetchPage,
     normalizedCategoryId,
+    onLoadedPageCountChange,
     pageSize,
     params.collection,
     params.feed,
@@ -562,6 +603,9 @@ export function CategoryWaterfallGrid({
                     product={product}
                     index={index}
                     aspect={computeWaterfallAspectRatio(product)}
+                    previewMode={previewMode}
+                    hidePriceAndCta={hidePriceAndCta}
+                    onProductNavigate={onProductNavigate}
                   />
                 </div>
               ))}
@@ -592,6 +636,9 @@ export function CategoryWaterfallGrid({
                     slotId={slot.slotId}
                     item={item}
                     rect={rect}
+                    previewMode={previewMode}
+                    hidePriceAndCta={hidePriceAndCta}
+                    onProductNavigate={onProductNavigate}
                   />
                 )
               })}

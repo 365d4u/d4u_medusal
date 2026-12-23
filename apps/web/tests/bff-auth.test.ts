@@ -68,6 +68,19 @@ const TEST_ENV: Record<string, string> = {
   NODE_ENV: 'production',
 }
 
+// Item 498 also clears both checkout drafts when the account changes.
+// TEST_ENV has no draft signing secret, so there is no generation cookie.
+function sessionCookiesAfterDraftClear(response: Response): string[] {
+  const cookies = response.headers.getSetCookie()
+  for (const name of ['__Secure-d4u_checkout_draft_v1', '__Secure-d4u_cart_draft_v1']) {
+    const index = cookies.findIndex(cookie => cookie.startsWith(name + '='))
+    assert.notEqual(index, -1, 'missing draft reset for ' + name)
+    const [reset] = cookies.splice(index, 1)
+    assert.equal(reset, name + '=; Path=/pay/api/checkout-draft; Max-Age=0; HttpOnly; Secure; SameSite=Lax')
+  }
+  return cookies
+}
+
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>()
   return {
@@ -877,7 +890,7 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
       }
     )
     assert.equal(leapRes.status, 200)
-    assert.equal(leapRes.headers.getSetCookie().length, 3)
+    assert.equal(sessionCookiesAfterDraftClear(leapRes).length, 3)
   })
 
   it('P1-C: deduplicates only genuinely in-flight concurrent refreshes and delegates all post-completion retries directly to backend DB', async () => {
@@ -1321,7 +1334,7 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
     assert.equal(rawText.includes('access_token'), false)
     assert.equal(rawText.includes('refresh_token'), false)
 
-    const cookies = res.headers.getSetCookie()
+    const cookies = sessionCookiesAfterDraftClear(res)
     assert.equal(cookies.length, 3)
     assert.ok(cookies.some((c) => c.includes(`${ACCESS_COOKIE_NAME}=super_secret_access_jwt`)))
     assert.ok(cookies.some((c) => c.includes(`${REFRESH_COOKIE_NAME}=super_secret_refresh_tok`)))
@@ -1394,7 +1407,7 @@ describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, 
       assert.equal(googleRes.status, 200)
       assert.equal(googleUpstreamUrl, 'http://medusa.internal:9000/store/account/auth/google')
       assert.deepEqual(scheduledDelays, [15_000])
-      const googleCookies = googleRes.headers.getSetCookie()
+      const googleCookies = sessionCookiesAfterDraftClear(googleRes)
       assert.equal(googleCookies.length, 3)
       for (const c of googleCookies) {
         assert.match(c, /Path=\/account(?:;|$)/)
@@ -1492,7 +1505,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAll401.local_cleared, true)
     assert.equal(bodyAll401.remote_revoked, false)
     assert.equal(bodyAll401.code, 'SESSION_REVOKED')
-    const all401Cookies = resAll401.headers.getSetCookie()
+    const all401Cookies = sessionCookiesAfterDraftClear(resAll401)
     assert.equal(all401Cookies.length, 6)
     assert.ok(all401Cookies.some((c) => c.startsWith('d4u_web_cart_v1=') && c.includes('Max-Age=0')))
     assert.ok(all401Cookies.some((c) => c.startsWith('d4u_web_chk_v1=') && c.includes('Max-Age=0')))
@@ -1621,7 +1634,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodySingle503.local_cleared, true)
     assert.equal(bodySingle503.remote_revoked, false)
     assert.equal(bodySingle503.code, 'LOGOUT_REMOTE_FAILED')
-    assert.equal(resSingle503.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resSingle503).length, 6)
 
     // 4. Single-device logout when upstream succeeds -> 200 { ok: true, local_cleared: true, remote_revoked: true }
     const reqSingleOk = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1649,7 +1662,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: true,
       revoked_count: 1,
     })
-    assert.equal(resSingleOk.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resSingleOk).length, 6)
   })
 
   it('uses { current_device: true } Bearer revocation for AT-only single-device logout and returns already_signed_out when no auth cookies exist', async () => {
@@ -1686,7 +1699,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: true,
       revoked_count: 1,
     })
-    assert.equal(resAtOnlyOk.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resAtOnlyOk).length, 6)
 
     // 2. AT-only single-device logout when backend returns 401 -> clears local cookies but reports remote_revoked: false
     const reqAtOnly401 = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1711,7 +1724,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAtOnly401.ok, false)
     assert.equal(bodyAtOnly401.local_cleared, true)
     assert.equal(bodyAtOnly401.remote_revoked, false)
-    assert.equal(resAtOnly401.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resAtOnly401).length, 6)
 
     // 3. AT-only single-device logout when backend returns 503 -> clears local cookies and returns 503 remote_revoked: false
     const reqAtOnly503 = new Request('https://www.365d4u.com/account/api/auth/logout', {
@@ -1736,7 +1749,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
     assert.equal(bodyAtOnly503.ok, false)
     assert.equal(bodyAtOnly503.local_cleared, true)
     assert.equal(bodyAtOnly503.remote_revoked, false)
-    assert.equal(resAtOnly503.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resAtOnly503).length, 6)
 
     // 4. Neither RT nor AT present -> does NOT call upstream, clears local cookies, returns already_signed_out: true & remote_revoked: false
     let upstreamCalled = false
@@ -1765,7 +1778,7 @@ describe('Phase 4B Honest Logout Reporting & Cache Eviction', () => {
       remote_revoked: false,
       revoked_count: 0,
     })
-    assert.equal(resNoCookies.headers.getSetCookie().length, 6)
+    assert.equal(sessionCookiesAfterDraftClear(resNoCookies).length, 6)
 
     // 5. Client logoutAccount() preserves remote_revoked: false & already_signed_out: true faithfully
     const clientRes = await logoutAccount({ all_devices: false }, async () =>

@@ -24,6 +24,11 @@ import { Migration20261220180000 } from '../src/modules/staff-iam/migrations/Mig
 import { iamConfig } from '../src/modules/staff-iam/config'
 import { randomToken, seal } from '../src/modules/staff-iam/sessions'
 import { database, sha256 } from '../src/modules/payment-shared/security'
+import LandingService from '../src/modules/landing/service'
+import { Migration20261223180000 } from '../src/modules/landing/migrations/Migration20261223180000'
+import { landingCache } from '../src/lib/landing-preview-redis'
+import { LANDING_PREVIEW_HEADERS } from '../src/shared/contracts'
+import { cliBearer } from '../src/modules/staff-iam/cli'
 import { previewCache, previewKey } from '../src/lib/storefront-preview-redis'
 import { registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { PREVIEW_HEADERS, type StorefrontPreviewExchangeResponse } from '../src/shared/contracts'
@@ -892,5 +897,116 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.equal(response.status,200)
     }
     assert.fail('Expected a rate limit within the window')
+  })
+
+  await t.test('landing CLI, independent IAM handoffs, bounded sessions, conditional reads, permission loss and revocation',async t=>{
+    process.env.LANDING_PREVIEW_INTERNAL_SECRET='  '
+    process.env.STOREFRONT_PREVIEW_INTERNAL_SECRET=' '+secret+' '
+    t.after(()=>{
+      delete process.env.LANDING_PREVIEW_INTERNAL_SECRET
+      process.env.STOREFRONT_PREVIEW_INTERNAL_SECRET=secret
+    })
+    const migration = new Migration20261223180000(null!,null!)
+    await migration.up()
+    for (const statement of migration.getQueries()) await pg.query(String(statement))
+    const service = new LandingService()
+    scope.register('landing',asValue(service))
+    let channel='A'
+    scope.register('query',asValue({ graph:async ()=>({ data:[{ token:'pk_test',sales_channels_link:[{sales_channel_id:channel}] }] }) }))
+    scope.register('sales_channel',asValue({ listSalesChannels:async ()=>[{id:'A',name:'365D4U Storefront'}] }))
+    // Stub only the catalog reads. The catalog SQL is exercised by storefront-catalog.test.ts.
+    t.mock.method(db,'query',async (sql:string,values?:unknown[])=>{
+      if (sql.includes('FROM sales_channel')) return { rows:[{id:'A'}] }
+      if (sql.includes('FROM region ')) return { rows:[{id:'r',name:'USA',currency_code:'usd'}] }
+      if (sql.includes('FROM product p') || sql.includes('high_custom') || sql.includes('SELECT payload FROM d4u_content_record'))
+        return { rows:[] }
+      return pg.query(sql,values)
+    })
+    if (process.env.PREVIEW_TEST_REDIS_SERVER) t.after(()=>landingCache.disconnect())
+    else {
+      const store = new Map<string,string>()
+      t.mock.method(landingCache,'issue',async (key:string,data:object)=>{ store.set(key,JSON.stringify(data)) })
+      t.mock.method(landingCache,'consume',async (key:string)=>{
+        const raw=store.get(key)
+        store.delete(key)
+        return raw ?? null
+      })
+      t.mock.method(landingCache,'read',async (key:string)=>store.get(key) ?? null)
+      t.mock.method(landingCache,'save',async (key:string,data:object,renew:boolean)=>{
+        if (renew && !store.has(key)) return false
+        store.set(key,JSON.stringify(data))
+        return true
+      })
+      t.mock.method(landingCache,'revoke',async ()=>{ store.clear() })
+    }
+    const cli = { authorization:'Bearer '+cliBearer(config,sid),'x-d4u-cli-version':'0.3.0' }
+    const path='/admin/catalog-cli/landing/'
+    const internalRoot='/store/internal/landing-preview/'
+    const auth = { 'x-publishable-api-key':'pk_test',[LANDING_PREVIEW_HEADERS.internal]:secret }
+    const input = { key:'test',blocks:[{type:'waterfall'}] }
+    await permissions('landing-edit')
+    const schema = await expect(path+'schema',200,cli)
+    assert.equal(schema.components.length,2)
+    await expect(path+'validate',413,cli,{...input,title:'a'.repeat(129*1024)})
+    assert.equal((await expect(path+'validate',200,cli,input)).valid,true)
+    assert.equal((await pg.query('SELECT * FROM d4u_landing_draft')).rows.length,0)
+    const first = await expect(path+'preview',200,cli,{draft:input})
+    const id=first.draft_id
+    assert.match(first.preview_url,/^https:\/\/[^/?]+\/preview\/landing\/ld_[\w-]+$/)
+    assert.equal((await expect(path+'preview',409,cli,input)).current_revision,1)
+    assert.deepEqual((await expect(path+id,200,cli)).draft,input)
+    assert.equal((await expect(path+id+'/status',200,cli)).status,'active')
+    const ticket = async () => expect('/admin/landing-preview/handoff',200,admin,{ draft_id:id })
+    const exchange = async (code:string,status=200)=>expect(internalRoot+'exchange',status,auth,{code})
+    const a=await ticket(), b=await ticket()
+    const expiredCode=await ticket()
+    const later=Date.now()+61000
+    const advanced=t.mock.method(Date,'now',()=>later)
+    try { await exchange(expiredCode.code,401) } finally { advanced.mock.restore() }
+    assert.equal(a.expires_in_seconds,60)
+    assert.notEqual(a.code,b.code)
+    await expect(internalRoot+'exchange',403,{'x-publishable-api-key':'pk_test'},{code:a.code})
+    const deviceA=await exchange(a.code), deviceB=await exchange(b.code)
+    await exchange(a.code,401)
+    assert.notEqual(deviceA.preview_token,deviceB.preview_token)
+    const headers={...auth,[LANDING_PREVIEW_HEADERS.session]:deviceA.preview_token}
+    const other={...auth,[LANDING_PREVIEW_HEADERS.session]:deviceB.preview_token}
+    const url=internalRoot+id
+    const page=await expect(url,200,headers)
+    assert.equal(page.etag,'"1:1"')
+    const conditional={...headers,'if-none-match':page.etag}
+    await expect(url,304,conditional)
+    channel='B'
+    await expect(url,403,conditional)
+    channel='A'
+    await expect(url+'?waterfall_page=2',200,conditional)
+    await expect(url+'?waterfall_page=2',304,conditional)
+    await expect(url+'?waterfall_page=100000&waterfall_limit=48',200,conditional)
+    await expect(url+'?waterfall_page=100001',400,conditional)
+    await expect(url,200,other)
+    const refreshed=await expect(path+id+'/refresh',200,cli,{})
+    assert.deepEqual([refreshed.revision,refreshed.product_revision],[1,2])
+    await permissions('tracking')
+    await expect(url,403,other)
+    await expect('/admin/landing-preview/handoff',403,admin,{draft_id:id})
+    await permissions('landing-preview')
+    assert.equal((await expect(url,200,headers)).etag,'"1:2"')
+    const afterSession=Date.now()+301000
+    const timeout=t.mock.method(Date,'now',()=>afterSession)
+    try { await expect(url,401,headers) } finally { timeout.mock.restore() }
+    await expect(path+id+'/revoke',403,cli,{})
+    await permissions('landing-edit')
+    await pg.exec("UPDATE d4u_landing_draft SET expires_at=now()+interval '30 seconds'")
+    await expect(url,200,other)
+    const record=JSON.parse((await landingCache.read(deviceB.preview_token))!)
+    assert(record.expires<=Date.now()+30000)
+    await pg.exec("UPDATE d4u_landing_draft SET expires_at=now()-interval '1 second'")
+    await expect(url,410,headers)
+    await pg.exec("UPDATE d4u_landing_draft SET expires_at=now()+interval '1 hour'")
+    await expect(path+id+'/revoke',200,cli,{})
+    assert.equal(await landingCache.read(deviceA.preview_token),null)
+    assert.equal(await landingCache.read(deviceB.preview_token),null)
+    await expect(url,410,other)
+    assert.equal((await expect(path+id+'/status',200,cli)).status,'revoked')
   })
 })

@@ -1103,3 +1103,54 @@ test('standard and custom detail projections exclude catalog_cover_video even wh
     }
   }
 })
+
+import { catalogList, parseSelection, storefrontConfig } from '../src/lib/catalog-cli/landing-catalog'
+import { resolveBlocks, waterfallQuery } from '../src/lib/catalog-cli/landing-snapshot'
+
+test('landing catalog keeps requested order and placeholders, scopes facets, sanitizes media and deduplicates before paging',async t=>{
+  const {pg,scope} = await catalogFixture(t,10)
+  const ctx = { scope,channel:'A',region:'r',regionName:'United States',currency:'usd' }
+  await pg.exec(`CREATE TABLE product_collection(id text,title text,handle text,deleted_at timestamptz);
+    INSERT INTO product_collection VALUES ('c','Summer','summer',null);
+    UPDATE product SET thumbnail='https://img.3654u.top/test/1.jpg',
+      metadata='{"image_width":400,"image_height":500,"internal_note":"secret","catalog_cover_video":"https://img.3654u.top/test/a.mp4"}';
+    UPDATE product SET status='draft',title='private' WHERE id='p2';
+    UPDATE product_sales_channel SET sales_channel_id='B' WHERE product_id='p3';
+    UPDATE product_variant SET manage_inventory=false WHERE product_id<>'p1';
+    INSERT INTO product_category VALUES('cat',null,true,false,null,'rings','Rings',1);
+    INSERT INTO product_tag VALUES('tag','Gold');
+    INSERT INTO product_category_product SELECT id,'cat' FROM product;
+    INSERT INTO product_tags SELECT id,'tag' FROM product;
+    INSERT INTO image VALUES ('a','p1','https://other.test/private.jpg',0,null);
+    INSERT INTO d4u_content_record VALUES ('a','homepage_settings',
+      '{"data":{"top_ads":[{"text":"New","link_url":"//other.test"},{"text":"Sale","link_url":"/shop"}],"internal_note":"secret"}}',null)`)
+  const config = await storefrontConfig(ctx)
+  assert.deepEqual(config.navigation.announcements,[{text:'New',href:null},{text:'Sale',href:'/shop'}])
+  assert.doesNotMatch(JSON.stringify(config),/secret|other.test/)
+  for (const key of ['handles','ids']) {
+    const page = await catalogList(ctx,parseSelection({ [key]:'p3,p2,p4,p0,p1,p4' }))
+    assert.deepEqual(page.products.map(p=>p.availability_status),['channel_unavailable','unpublished','available','not_found','out_of_stock','available'])
+    assert.equal(page.unavailable_items.length,4)
+    assert.doesNotMatch(JSON.stringify(page),/secret|private|other.test/)
+    const item = page.products[4]
+    assert('href' in item)
+    assert.equal(item.href,'/product/p1')
+    assert.equal(item.price_cents,2500)
+    assert.equal(item.image_width,400)
+    assert.equal(item.cover_video_url,'https://img.3654u.top/test/a.mp4')
+    assert.equal(item.collections[0].handle,'summer')
+  }
+  const blocks = await resolveBlocks(ctx,{ key:'ab',blocks:[
+    { type:'stories',handles:['p1','p4'] }, { type:'waterfall',category_handle:'rings',tag_ids:['tag'],limit:4 },
+  ] },waterfallQuery({ waterfall_page:'2',waterfall_sort:'price_asc',waterfall_category_id:'cat',waterfall_tag_id:'tag' }))
+  const grid=blocks[1]
+  assert(grid.type==='waterfall')
+  assert.deepEqual(grid.excluded_ids,['p1','p4'])
+  assert.equal(grid.total_count,6)
+  assert.equal(grid.products.length,2)
+  assert(grid.products.every(p=>!grid.excluded_ids.includes(p.id)))
+  assert.equal(grid.filters.categories[0].name,'Rings')
+  assert.equal(grid.filters.tags[0].value,'Gold')
+  assert.throws(()=>parseSelection({ handles:'a,b',ids:'c' }))
+  assert.throws(()=>parseSelection({ limit:'101' }))
+})

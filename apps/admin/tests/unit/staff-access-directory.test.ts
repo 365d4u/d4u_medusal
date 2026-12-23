@@ -98,7 +98,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 18)
+  assert.equal(STAFF_PERMISSION_CODES.length, 21)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),

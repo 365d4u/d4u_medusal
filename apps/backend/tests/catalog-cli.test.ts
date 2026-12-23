@@ -161,7 +161,7 @@ test('catalog rejects old or missing versions before IAM and reports the configu
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.4.0',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.6.0',
       message: '当前 d4u CLI 版本过低（需 >= 0.3.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
@@ -234,7 +234,7 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   const { access_token: token, user, expires_at } = pair.find(x => x.status === 'approved')
   assert.ok(Date.parse(expires_at) > Date.now())
   assert.deepEqual(user, { user_id: 'staff-1', open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
-    is_super_admin: false, permissions: ['orders','products'], cli_domains: ['catalog','daily'] })
+    is_super_admin: false, permissions: ['orders','products','catalog-read'], cli_domains: ['catalog','daily'] })
   assert.equal(await validateSession(config, token, false, true), null)
   const me = () => call('whoami', {}, {}, token)
   assert.deepEqual((await me()).data.cli_domains, ['catalog','daily'])
@@ -597,7 +597,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.4.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.6.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -781,6 +781,50 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await contentRecord(key)).data.data.items.length, 1)
   assert.ok((await contentRecord(drafts)).items.every((r: any) => r.status === 'draft'))
   assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'=$1", [drafts])).rows.length, 6)
+})
+
+test('landing and public catalog enforce exact methods, live grants and no write escalation',async t=>{
+  setup(t)
+  t.after(()=>grant(['products']))
+  const rules = {
+    'GET storefront/config':['store-settings','landing-edit'],
+    'GET catalog/list':['products','catalog-read'],
+    'GET catalog/products/ring':['products','catalog-read'],
+    'GET landing/schema':['store-settings','landing-edit','landing-preview'],
+    'GET landing/ld_1':['landing-edit','landing-preview'],
+    'GET landing/ld_1/status':['landing-edit','landing-preview'],
+    'POST landing/validate':['landing-edit'],
+    'POST landing/preview':['landing-edit'],
+    'POST landing/ld_1/refresh':['landing-edit'],
+    'POST landing/ld_1/revoke':['landing-edit'],
+    'POST products/publish':['products'],
+    'GET products/list':['products','content-read'],
+    'GET products/status':['products','content-read'],
+  }
+  for (const p of ['store-settings','products','catalog-read','landing-edit','landing-preview','super_admin','tracking',
+    'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
+    const grants = p==='super_admin' ? [] : p.split('+')
+    await grant(grants,p==='super_admin')
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.3.0' }
+    await requireCliStaffAuth(req,response() as any,()=>{})
+    if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
+    for (const [key,permissions] of Object.entries(rules)) {
+      const [method,path] = key.split(' ')
+      Object.assign(req,{method,originalUrl:'/admin/catalog-cli/'+path+'?offset=0'})
+      const res = response()
+      let allowed = false
+      catalogAccess(req,res as any,()=>{ allowed=true })
+      assert.equal(allowed,p==='super_admin' || grants.some(code=>permissions.includes(code)),p+' '+key)
+      if (!allowed) assert.equal(res.code,403)
+    }
+    for (const [method,path] of [['GET','landing/preview'],['HEAD','landing/schema'],['POST','catalog/list'],
+      ['GET','landing/ld_1/revoke'],['POST','landing/ld_1/refresh/'],['GET','catalog/products/a/b']]) {
+      Object.assign(req,{method,originalUrl:'/admin/catalog-cli/'+path})
+      const res = response()
+      catalogAccess(req,res as any,()=>assert.fail('unexpected route'))
+      assert.equal(res.code,403)
+    }
+  }
 })
 
 async function productTables(t: TestContext) {

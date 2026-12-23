@@ -6,7 +6,7 @@ import { Migration20261214210000 } from '../src/modules/staff-iam/migrations/Mig
 import { Migration20261216210000 } from '../src/modules/staff-iam/migrations/Migration20261216210000'
 import { Migration20261220180000 } from '../src/modules/staff-iam/migrations/Migration20261220180000'
 import { iamConfig } from '../src/modules/staff-iam/config'
-import { departmentTree, effective, readDirectory } from '../src/modules/staff-iam/access'
+import { departmentTree, effective, hasAdminAccess, readDirectory } from '../src/modules/staff-iam/access'
 import { parseSnapshot, syncDirectory } from '../src/modules/staff-iam/directory'
 import { AccessError, changeAccess, changeInput } from '../src/modules/staff-iam/management'
 import { login, validateSession } from '../src/modules/staff-iam/sessions'
@@ -14,6 +14,13 @@ import { pool } from '../src/modules/staff-iam/store'
 import { currentStaffGrant, STAFF_PAGES } from '../src/lib/staff-access'
 import { bootstrap } from '../src/scripts/bootstrap-staff-iam-admins'
 import { STAFF_PERMISSION_CODES, type StaffChange, type StaffPreview } from '../src/shared/contracts'
+
+test('content and catalog CLI grants do not enable browser login without a browser permission', () => {
+  const access = { enabled:true, isSuperAdmin:false, sources:{} }
+  assert.equal(hasAdminAccess({...access,permissions:['content-read','catalog-read']}),false)
+  assert.equal(hasAdminAccess({...access,permissions:['content-read','landing-preview']}),true)
+  assert.equal(hasAdminAccess({...access,permissions:['content-read','landing-edit']}),true)
+})
 
 const env = {
   STAFF_IAM_ENABLED:'true',IAM_CLIENT_ID:'client',IAM_CLIENT_SECRET:'local:fixture', IAM_SCOPES:'profile',
@@ -205,7 +212,7 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
       role:{name:'A',description:'',permissions:['products'],subjects:[{type:'department',id:'0'}]}}
     const delta=await save(changed,true) as StaffPreview
     assert.deepEqual(delta.affected[0].removed,[])
-    assert.deepEqual(delta.affected[0].added,['products'])
+    assert.deepEqual(delta.affected[0].added,['products','catalog-read'])
     await save(changed)
     assert.deepEqual((await currentStaffGrant(personId))?.pages,['orders','products'])
     assert(await validateSession(config,sid,false,true))
@@ -302,7 +309,7 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.equal(preview.totalLost,112)
     assert.equal(preview.totalGained,112)
     assert.equal(preview.affected.length,100)
-    assert.deepEqual(preview.affected[0].removed,['products'])
+    assert.deepEqual(preview.affected[0].removed,['products','catalog-read'])
     assert.deepEqual(preview.affected[0].added,['inventory'])
   })
   await t.test('legacy shared accounts stay untouched, explicit grants and department roles union safely',async()=>{

@@ -1,7 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
-  type CliStaffUser, type CliDomain, DEFAULT_CLI_LATEST_VERSION,
+  type CliStaffUser, type CliDomain, type StaffPermission, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
@@ -64,8 +64,25 @@ const routes = new Map<string, 'staff' | readonly [CliDomain] | readonly [CliDom
   ['POST /admin/catalog-cli/daily/unpublish', ['daily']],
 ])
 
+function landingPermissions(key: string): StaffPermission[] | undefined {
+  if (key === 'GET /admin/catalog-cli/storefront/config') return ['store-settings','landing-edit']
+  if (key === 'GET /admin/catalog-cli/catalog/list' || /^GET \/admin\/catalog-cli\/catalog\/products\/(?:[\w.-]|%[\da-fA-F]{2})+$/.test(key))
+    return ['catalog-read','products']
+  if (key === 'GET /admin/catalog-cli/landing/schema') return ['store-settings','landing-edit','landing-preview']
+  if (/^POST \/admin\/catalog-cli\/landing\/(?:validate|preview|[\w-]+\/(?:refresh|revoke))$/.test(key)) return ['landing-edit']
+  if (/^GET \/admin\/catalog-cli\/landing\/(?!validate$|preview$)[\w-]+(?:\/status)?$/.test(key)) return ['landing-edit','landing-preview']
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
-  const scope = routes.get(req.method + ' ' + req.originalUrl.split('?')[0])
+  const key = req.method + ' ' + req.originalUrl.split('?')[0]
+  const required = landingPermissions(key)
+  if (required) {
+    const actor = cliActor(req)
+    if (!actor) return unauthorized(res)
+    if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    return res.status(403).json({ permission: required.join(' or '), message: 'Missing CLI permission' })
+  }
+  const scope = routes.get(key)
   if (!scope) return res.status(403).json({ message: 'Outside CLI scope' })
   const actor = cliActor(req)
   if (!actor) return unauthorized(res)

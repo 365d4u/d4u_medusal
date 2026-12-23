@@ -9,8 +9,16 @@ import { catalog } from './commands/catalog'
 import { skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
+import { landingCommand, landingFlags, landingError } from './commands/landing'
 
 const usage = [
+  'd4u storefront config',
+  'd4u catalog list [--ids <csv> | --handles <csv>] [--q <keyword>] [--category-id <id>] [--category-handle <handle>] [--tag-ids <csv>] [--collection-id <id>] [--new-arrivals] [--sort featured|date|price_asc|price_desc] [--limit <1..100>] [--offset <n>]',
+  'd4u catalog get <handle>',
+  'd4u landing schema',
+  'd4u landing validate <file>',
+  'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
+  'd4u landing get|status|refresh|revoke <id>',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
   'd4u skill sync [--target <dir>]',
@@ -22,7 +30,7 @@ const usage = [
   'd4u media compress <inputs...> --profile catalog|reviews|daily [--slot cover|detail] [--out <dir>] [--recursive] [--force] [--dry-run]',
   'd4u media compress --manifest <product.json|review.json|daily.json> [--profile <name>] [--out <dir>] [--force] [--dry-run]',
   'd4u product list [--q <text> | --search <text>] [--category <id-or-handle>] [--status <status>] [--limit <n>] [--offset <n>]',
-  'd4u product get <id-or-handle> (alias: d4u catalog get/list)',
+  'd4u product get <id-or-handle> (management aliases: d4u catalog get/list --management)',
   'd4u category list [--q <text>] [--parent <id-or-handle>] [--tree] [--limit <n>] [--offset <n>]',
   'd4u category get <id-or-handle>',
   'd4u catalog taxonomy',
@@ -48,11 +56,19 @@ const usage = [
   'All commands support --json.',
 ]
 
+// Keep parseArgs failures machine-readable even before command dispatch.
+const raw = process.argv.slice(2).filter(arg => arg !== '--json')
+let landingMode = ['landing','storefront'].includes(raw[0]) || Object.hasOwn(landingFlags, raw.slice(0,2).join(' '))
+
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
     options: {
+      ids: { type: 'string' }, handles: { type: 'string' }, sort: { type: 'string' },
+      'category-id': { type: 'string' }, 'category-handle': { type: 'string' },
+      'tag-ids': { type: 'string' }, 'collection-id': { type: 'string' }, 'new-arrivals': { type: 'boolean' },
+      management: { type: 'boolean' }, watch: { type: 'boolean' }, 'draft-id': { type: 'string' }, revision: { type: 'string' },
       json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' }, target: { type: 'string' },
       check: { type: 'boolean' }, force: { type: 'boolean' },
@@ -71,7 +87,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'catalog validate': ['offline'], 'catalog push': pushFlags,
@@ -85,12 +101,20 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = Object.keys(readFilters)
-  for (const domain of domains) {
-    allowed[domain + ' list'] = ['q', 'limit', 'offset', ...readFilters[domain]]
-    allowed[domain + ' get'] = []
+  const domains = ['storefront','landing',...Object.keys(readFilters)]
+  // Explicit management filters and native product IDs keep the 0.5.1 aliases.
+  // Unqualified catalog reads use public projections and never retry with a broader scope.
+  const management = command === 'catalog' && (values.management ||
+    (args[0] === 'list' && [values.search,values.status,values.category].some(v => v !== undefined)) ||
+    (args[0] === 'get' && /^prod_[a-zA-Z0-9_-]+$/.test(args[1] ?? '')))
+  for (const [domain,filters] of Object.entries(readFilters)) {
+    if (domain === 'catalog' && !management) continue
+    const extra = domain === 'catalog' ? ['management'] : []
+    allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
+    allowed[domain + ' get'] = extra
   }
   const key = ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
+  landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
   for (const flag of Object.keys(values)) {
     if (flag !== 'json' && !allowed[key].includes(flag)) throw new Error('Unsupported flag for ' + key + ': --' + flag)
@@ -103,9 +127,10 @@ async function main() {
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
   if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
-  if (domains.includes(command) && ['list', 'get'].includes(args[0]))
+  if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (landingMode) return landingCommand(key, args.slice(1), values)
   if (command === 'skill') return skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
   if (command === 'catalog') return catalog(args, values)
@@ -117,6 +142,13 @@ async function main() {
 }
 
 main().catch(error => {
+  if (landingMode) {
+    process.exitCode = error instanceof UpgradeRequired ? 42 : 1
+    const details = { ...(process.argv.includes('--watch') && { event: 'error' }), ...landingError(error) }
+    if (asJson) output(details)
+    else console.error(JSON.stringify(details))
+    return
+  }
   if (error instanceof UpgradeRequired) {
     process.exitCode = 42
     if (asJson) console.log(JSON.stringify(error.details))

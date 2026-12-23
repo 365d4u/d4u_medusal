@@ -43,7 +43,7 @@ const CLARITY_STOPPED_SYMBOL = Symbol.for('d4u.web.tracking.clarity.stopped')
  * - `/invoices/*`, `/payment-cards/*`, `/auth/*`, `/reset-password*`
  */
 const SENSITIVE_PRIVACY_ROUTE_PATTERN =
-  /^\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+  /^\/(?:pay|payit|account|preview\/landing|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 
 const SENSITIVE_QUERY_KEY_PATTERN =
   /(?:token|key|code|email|mail|phone|tel|secret|password|passwd|pwd|auth|session|nonce|challenge)/i

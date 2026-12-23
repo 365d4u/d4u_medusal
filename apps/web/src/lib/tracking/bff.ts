@@ -26,10 +26,106 @@ import {
   hasReservedServerEventIdPrefix,
   isPaymentCardIsolatedEvent,
 } from './adapters.ts'
+import { isStorefrontPreviewPath } from '../preview-orders-path.ts'
 import type { StoreTrackingEventName } from './types.ts'
 
 const SERVER_ONLY_EVENTS = new Set<string>(SERVER_TRACKING_EVENTS)
 const MAX_TRACKING_UPSTREAM_RESPONSE_BYTES = 64 * 1024
+
+function extractPathnameFromUrlOrPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/')) {
+    return trimmed.split(/[?#]/, 1)[0] ?? null
+  }
+  try {
+    return new URL(trimmed).pathname
+  } catch {
+    return null
+  }
+}
+
+function isPreviewUrlOrPath(raw: unknown): boolean {
+  const pathname = extractPathnameFromUrlOrPath(raw)
+  return pathname !== null && isStorefrontPreviewPath(pathname)
+}
+
+function isPreviewRequestSignal(request: Request): boolean {
+  if (request.headers.get('x-d4u-preview-mode')?.trim() === '1') {
+    return true
+  }
+  const referer = request.headers.get('referer')
+  if (isPreviewUrlOrPath(referer)) {
+    return true
+  }
+  return false
+}
+
+function isPreviewBodySignal(body: Record<string, unknown>): boolean {
+  if (isPreviewUrlOrPath(body.page_url)) return true
+
+  const checkTouch = (touch: unknown): boolean => {
+    if (!touch || typeof touch !== 'object' || Array.isArray(touch)) return false
+    const record = touch as Record<string, unknown>
+    return isPreviewUrlOrPath(record.landing_page) || isPreviewUrlOrPath(record.referrer)
+  }
+
+  if (checkTouch(body.first_touch) || checkTouch(body.last_touch)) {
+    return true
+  }
+
+  if (
+    body.attribution &&
+    typeof body.attribution === 'object' &&
+    !Array.isArray(body.attribution)
+  ) {
+    const attr = body.attribution as Record<string, unknown>
+    if (checkTouch(attr.first_touch) || checkTouch(attr.last_touch)) {
+      return true
+    }
+  }
+
+  if (
+    body.metadata &&
+    typeof body.metadata === 'object' &&
+    !Array.isArray(body.metadata)
+  ) {
+    const meta = body.metadata as Record<string, unknown>
+    if (isPreviewUrlOrPath(meta.page_path) || isPreviewUrlOrPath(meta.page_url)) {
+      return true
+    }
+  }
+
+  if (
+    body.properties &&
+    typeof body.properties === 'object' &&
+    !Array.isArray(body.properties)
+  ) {
+    const props = body.properties as Record<string, unknown>
+    if (isPreviewUrlOrPath(props.page_path) || isPreviewUrlOrPath(props.pathname)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+export function isPreviewTrackingSignal(
+  request: Request,
+  body?: Record<string, unknown> | null
+): boolean {
+  if (isPreviewRequestSignal(request)) return true
+  if (body && isPreviewBodySignal(body)) return true
+  return false
+}
+
+function previewIgnoredTrackingResponse(): Response {
+  return jsonBffResponse(
+    { ok: true, ignored: true, code: 'PREVIEW_IGNORED' },
+    { status: 202 }
+  )
+}
 
 function validateTrackingMutationRequest(
   request: Request,
@@ -249,8 +345,16 @@ export async function handleTrackingAttributionPost(
   const csrfRejection = validateTrackingMutationRequest(request, options.env)
   if (csrfRejection) return csrfRejection
 
+  if (isPreviewRequestSignal(request)) {
+    return previewIgnoredTrackingResponse()
+  }
+
   const bodyResult = await readJsonObjectBody(request)
   if (!bodyResult.ok) return bodyResult.response
+
+  if (isPreviewBodySignal(bodyResult.body)) {
+    return previewIgnoredTrackingResponse()
+  }
 
   let validated: Record<string, unknown>
   try {
@@ -293,8 +397,16 @@ export async function handleTrackingEventsPost(
   const csrfRejection = validateTrackingMutationRequest(request, options.env)
   if (csrfRejection) return csrfRejection
 
+  if (isPreviewRequestSignal(request)) {
+    return previewIgnoredTrackingResponse()
+  }
+
   const bodyResult = await readJsonObjectBody(request)
   if (!bodyResult.ok) return bodyResult.response
+
+  if (isPreviewBodySignal(bodyResult.body)) {
+    return previewIgnoredTrackingResponse()
+  }
 
   const rawBody = bodyResult.body
   const rawEventName = typeof rawBody.event_name === 'string' ? rawBody.event_name.trim() : ''

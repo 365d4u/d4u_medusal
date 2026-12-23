@@ -7,6 +7,8 @@ import { ORDER_FILTERS, type OrderKind } from '../shared/contracts/order-center'
 import type { StorefrontPreviewPermissions } from '../shared/contracts/customer-tools'
 
 export const STAFF_PAGES = [
+  {id:'landing-edit',label:'Edit landing drafts',paths:[],api:[]},
+  {id:'landing-preview',label:'Preview landing drafts',paths:[],api:[]},
   {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
   {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
@@ -123,6 +125,9 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return (method === 'GET' && resource === '/admin/customer-tools/search') ||
       (method === 'POST' && resource === '/admin/customer-tools/preview-codes' && authorizedOrderKinds(grant).length > 0)
   }
+  if (resource.startsWith('/admin/landing-preview/'))
+    return method==='POST' && resource==='/admin/landing-preview/handoff' &&
+      (grant.super_admin || grant.pages.some(p=>p==='landing-preview' || p==='landing-edit'))
   if(grant.super_admin)return true
   if (resource==='/admin/store-management/contact-channels') {
     const edit=grant.pages.includes('contact-channels-edit')

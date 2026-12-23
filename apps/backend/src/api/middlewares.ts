@@ -19,6 +19,7 @@ import { allowReviewMediaRelay } from '../lib/media-storage'
 import { storeReviewScope } from '../lib/feedback-access'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { guardLanding } from '../lib/landing-preview'
 import { guardPreview } from '../lib/storefront-preview'
 
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
@@ -63,6 +64,9 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
+  { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
+    middlewares: [express.json({ limit: '2kb', inflate: false })] },
   { matcher: '/internal/croper/stage-media/sync', method: 'POST', bodyParser: { sizeLimit:'512kb' } },
   { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
@@ -145,6 +149,8 @@ export default defineMiddlewares({ routes: [
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/landing/*', method: 'POST', bodyParser: { sizeLimit: '128kb' } },
+  { matcher: '/admin/landing-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/reviews/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },

@@ -26,7 +26,7 @@ export interface StorefrontProvidersProps {
  * Lightweight pathname gate mounted inside RootLayout without calling `headers()`,
  * preserving 100% static SSG across all storefront routes while completely skipping
  * tracking, Crisp chat, cart, contact channels, SMS rotation, and floating widgets
- * on `/account/preview-orders` and `/account/preview-orders/*`.
+ * on `/account/preview-orders*` and `/preview/landing*`.
  *
  * On authenticated preview views (`/account/preview-orders/<view_id>...`), renders
  * the real `SiteHeader` and `SiteFooter` in strict read-only `previewMode` so the
