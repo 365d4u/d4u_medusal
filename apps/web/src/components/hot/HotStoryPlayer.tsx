@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   type TouchEvent,
@@ -46,6 +45,23 @@ const STALL_RECOVERY_DELAY_MS = 3500
 const MAX_STALL_RECOVERIES_PER_SLIDE = 2
 const STORY_CONTACT_MENU_OWNER = 'hot_story_contact' as const
 
+function releaseStoryVideoElement(video: HTMLVideoElement | null): void {
+  if (!video) return
+  try {
+    video.pause()
+  } catch {
+    // ignore
+  }
+  if (video.hasAttribute('src')) {
+    video.removeAttribute('src')
+    try {
+      video.load()
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function HotStoryPlayer({
   stories,
   byId,
@@ -58,16 +74,6 @@ export function HotStoryPlayer({
   const currentId = story?.slides[slideIndex] ?? null
   const currentItem = currentId ? byId[currentId] ?? null : null
   const contactMenuId = useId()
-
-  const nextSlideItem = useMemo(() => {
-    if (!story) return null
-    if (slideIndex + 1 < story.slides.length) {
-      const nextId = story.slides[slideIndex + 1]
-      return nextId ? byId[nextId] ?? null : null
-    }
-    const nextStoryFirst = stories[storyIndex + 1]?.slides[0]
-    return nextStoryFirst ? byId[nextStoryFirst] ?? null : null
-  }, [byId, slideIndex, stories, story, storyIndex])
 
   const [mounted, setMounted] = useState(false)
   const [paused, setPaused] = useState(false)
@@ -82,6 +88,7 @@ export function HotStoryPlayer({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const effectivePausedRef = useRef(false)
   const bufferingRef = useRef(true)
+  const mutedRef = useRef(true)
   const contactMenuOpenRef = useRef(false)
   const videoFailedRef = useRef(false)
   const elapsedRef = useRef(0)
@@ -95,6 +102,7 @@ export function HotStoryPlayer({
   const effectivePaused = paused || contactMenuOpen
   effectivePausedRef.current = effectivePaused
   bufferingRef.current = buffering
+  mutedRef.current = muted
   contactMenuOpenRef.current = contactMenuOpen
   videoFailedRef.current = videoFailed
 
@@ -102,8 +110,8 @@ export function HotStoryPlayer({
     setMounted(true)
   }, [])
 
-  // Pause any ambient background videos outside the fullscreen Story player
-  // (e.g. StatementVideo floating pill) so 100% of bandwidth & decoders serve the Story.
+  // Pause & release any ambient background videos outside the fullscreen Story player
+  // so Chromium's per-origin media connection pool on img.3654u.top is 100% free.
   useEffect(() => {
     if (!mounted || typeof document === 'undefined') return
     const pausedExternalVideos: HTMLVideoElement[] = []
@@ -127,6 +135,13 @@ export function HotStoryPlayer({
       }
     }
   }, [mounted])
+
+  // Always explicitly release the single <video> media pipeline on player unmount
+  useEffect(() => {
+    return () => {
+      releaseStoryVideoElement(videoRef.current)
+    }
+  }, [])
 
   const clearStallTimer = useCallback(() => {
     if (stallTimerRef.current !== null) {
@@ -200,15 +215,17 @@ export function HotStoryPlayer({
     })
   }, [])
 
-  // Keep mutually exclusive with other storefront contact menus
   useEffect(() => {
     return subscribeContactMenuOpened(STORY_CONTACT_MENU_OWNER, () => {
       setContactMenuOpen(false)
     })
   }, [])
 
-  // Reset per-slide media state cleanly when slide changes
+  // Reuse ONE single <video> element across all slides and stories:
+  // swapping `src` + calling `load()` synchronously aborts the previous HTTP/2 range
+  // stream and reuses the single hardware decoder slot without leaking Chromium streams.
   useEffect(() => {
+    if (!mounted || !currentItem) return
     clearStallTimer()
     stallRecoveryCountRef.current = 0
     setPaused(false)
@@ -221,7 +238,35 @@ export function HotStoryPlayer({
     if (activeBarRef.current) {
       activeBarRef.current.style.setProperty('--hc-progress', '0')
     }
-  }, [clearStallTimer, storyIndex, slideIndex])
+
+    const el = videoRef.current
+    if (!el) return
+    try {
+      el.pause()
+      el.poster = currentItem.posterUrl
+      el.src = currentItem.videoUrl
+      el.muted = mutedRef.current
+      el.load()
+      const playPromise = el.play()
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((err: unknown) => {
+          const name =
+            typeof err === 'object' && err !== null && 'name' in err
+              ? String((err as { name?: unknown }).name)
+              : ''
+          if (
+            name === 'NotAllowedError' &&
+            !effectivePausedRef.current &&
+            videoRef.current === el
+          ) {
+            setPaused(true)
+          }
+        })
+      }
+    } catch {
+      // ignore load errors
+    }
+  }, [clearStallTimer, currentItem, mounted, storyIndex, slideIndex])
 
   useEffect(() => {
     return () => clearStallTimer()
@@ -238,17 +283,17 @@ export function HotStoryPlayer({
     }
   }, [mounted])
 
-  // Sync mute attribute directly without disturbing playback or recreating <video>
+  // Sync mute attribute directly without disturbing playback or reloading <video>
   useEffect(() => {
     const el = videoRef.current
     if (!el) return
     el.muted = muted
-  }, [muted, currentId, mounted])
+  }, [muted])
 
-  // Safe play/pause sync: never trap AbortError into paused=true
+  // Pause/resume sync when user toggles pause or opens/closes Contact menu
   useEffect(() => {
     const el = videoRef.current
-    if (!el || videoFailed) return
+    if (!el || videoFailed || !el.hasAttribute('src')) return
     if (effectivePaused) {
       clearStallTimer()
       if (!el.paused) {
@@ -264,7 +309,6 @@ export function HotStoryPlayer({
             typeof err === 'object' && err !== null && 'name' in err
               ? String((err as { name?: unknown }).name)
               : ''
-          // Only fall back to manual pause on genuine browser autoplay denial
           if (
             name === 'NotAllowedError' &&
             !effectivePausedRef.current &&
@@ -275,7 +319,7 @@ export function HotStoryPlayer({
         })
       }
     }
-  }, [clearStallTimer, currentId, effectivePaused, mounted, videoFailed])
+  }, [clearStallTimer, effectivePaused, videoFailed])
 
   const scheduleStallRecovery = useCallback(() => {
     clearStallTimer()
@@ -289,7 +333,9 @@ export function HotStoryPlayer({
     stallTimerRef.current = setTimeout(() => {
       stallTimerRef.current = null
       const el = videoRef.current
-      if (!el || effectivePausedRef.current || videoFailedRef.current) return
+      if (!el || effectivePausedRef.current || videoFailedRef.current || !currentItem) {
+        return
+      }
       if (el.readyState >= 3 && !el.paused) {
         setBuffering(false)
         return
@@ -297,17 +343,19 @@ export function HotStoryPlayer({
       stallRecoveryCountRef.current += 1
       const resumeAt = Number.isFinite(el.currentTime) ? el.currentTime : 0
       try {
+        el.pause()
+        el.src = currentItem.videoUrl
+        el.muted = mutedRef.current
         el.load()
         if (resumeAt > 0.25) {
           el.currentTime = resumeAt
         }
-        el.muted = muted
         el.play().catch(() => {})
       } catch {
         // ignore recovery failure
       }
     }, STALL_RECOVERY_DELAY_MS)
-  }, [clearStallTimer, muted])
+  }, [clearStallTimer, currentItem])
 
   // Zero-re-render GPU progress bar animation via direct ref CSS variable updates
   useEffect(() => {
@@ -385,7 +433,7 @@ export function HotStoryPlayer({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [advance, closeContactMenu, onClose, togglePause])
 
-  // Preload adjacent slide posters for crisp instant frame swap
+  // Preload adjacent slide WebP posters (tiny ~40KB images, zero media stream pool impact)
   useEffect(() => {
     if (!story || typeof Image === 'undefined') return
     const neighborIds: string[] = []
@@ -470,67 +518,63 @@ export function HotStoryPlayer({
             src={currentItem.posterUrl}
             alt={currentItem.name}
           />
-          {!videoFailed ? (
-            <video
-              key={currentItem.id}
-              ref={videoRef}
-              className="hc-motion-video"
-              src={currentItem.videoUrl}
-              poster={currentItem.posterUrl}
-              playsInline
-              autoPlay
-              muted={muted}
-              preload="auto"
-              style={{ opacity: videoReady ? 1 : 0 }}
-              onLoadedData={() => {
-                setVideoReady(true)
-              }}
-              onCanPlay={() => {
-                clearStallTimer()
-                setVideoReady(true)
-                setBuffering(false)
-                const el = videoRef.current
-                if (el && el.paused && !effectivePausedRef.current) {
-                  el.play().catch(() => {})
-                }
-              }}
-              onPlaying={() => {
-                clearStallTimer()
-                setVideoReady(true)
-                setBuffering(false)
-              }}
-              onTimeUpdate={() => {
-                const el = videoRef.current
-                if (el && el.readyState >= 3 && bufferingRef.current) {
-                  clearStallTimer()
-                  setBuffering(false)
-                }
-              }}
-              onWaiting={() => {
-                if (!effectivePausedRef.current) {
-                  setBuffering(true)
-                  scheduleStallRecovery()
-                }
-              }}
-              onStalled={() => {
-                if (!effectivePausedRef.current) {
-                  setBuffering(true)
-                  scheduleStallRecovery()
-                }
-              }}
-              onEnded={() => {
-                clearStallTimer()
-                advanceRef.current(1)
-              }}
-              onError={() => {
+          <video
+            ref={videoRef}
+            className="hc-motion-video"
+            playsInline
+            muted={muted}
+            preload="auto"
+            style={{ opacity: !videoFailed && videoReady ? 1 : 0 }}
+            onLoadedData={() => {
+              setVideoReady(true)
+            }}
+            onCanPlay={() => {
+              clearStallTimer()
+              setVideoReady(true)
+              setBuffering(false)
+              const el = videoRef.current
+              if (el && el.paused && !effectivePausedRef.current) {
+                el.play().catch(() => {})
+              }
+            }}
+            onPlaying={() => {
+              clearStallTimer()
+              setVideoReady(true)
+              setBuffering(false)
+            }}
+            onTimeUpdate={() => {
+              const el = videoRef.current
+              if (el && el.readyState >= 3 && bufferingRef.current) {
                 clearStallTimer()
                 setBuffering(false)
-                setVideoFailed(true)
-                elapsedRef.current = 0
-                setPaused(false)
-              }}
-            />
-          ) : null}
+              }
+            }}
+            onWaiting={() => {
+              if (!effectivePausedRef.current) {
+                setBuffering(true)
+                scheduleStallRecovery()
+              }
+            }}
+            onStalled={() => {
+              if (!effectivePausedRef.current) {
+                setBuffering(true)
+                scheduleStallRecovery()
+              }
+            }}
+            onEnded={() => {
+              clearStallTimer()
+              advanceRef.current(1)
+            }}
+            onError={() => {
+              const el = videoRef.current
+              if (!el || !el.hasAttribute('src')) return
+              clearStallTimer()
+              setBuffering(false)
+              setVideoFailed(true)
+              elapsedRef.current = 0
+              setPaused(false)
+            }}
+          />
 
           {buffering && !effectivePaused && !videoFailed ? (
             <div
@@ -541,19 +585,6 @@ export function HotStoryPlayer({
             >
               <span className="hc-buffering-spinner" aria-hidden="true" />
             </div>
-          ) : null}
-
-          {/* Warm next slide metadata without competing for full media bandwidth */}
-          {nextSlideItem && nextSlideItem.id !== currentItem.id ? (
-            <video
-              key={`preload-${nextSlideItem.id}`}
-              aria-hidden="true"
-              muted
-              playsInline
-              preload="metadata"
-              src={nextSlideItem.videoUrl}
-              style={{ display: 'none' }}
-            />
           ) : null}
         </div>
 
@@ -627,6 +658,7 @@ export function HotStoryPlayer({
               data-testid="hot-story-close"
               onClick={() => {
                 clearStallTimer()
+                releaseStoryVideoElement(videoRef.current)
                 setContactMenuOpen(false)
                 onClose()
               }}
@@ -690,6 +722,7 @@ export function HotStoryPlayer({
                   }
                   onNavigateLinkClick={() => {
                     clearStallTimer()
+                    releaseStoryVideoElement(videoRef.current)
                     setContactMenuOpen(false)
                     onClose()
                   }}

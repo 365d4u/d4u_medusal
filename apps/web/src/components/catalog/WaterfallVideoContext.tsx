@@ -125,7 +125,7 @@ export function WaterfallVideoProvider({
   })
 
   const notifyCardIfChanged = (record: RegisteredCard) => {
-    const shouldMount = record.mounted
+    const shouldMount = !stateRef.current.suspended && record.mounted
     const shouldPlay =
       shouldMount && stateRef.current.activeIds.has(record.id)
     if (
@@ -482,15 +482,23 @@ export function WaterfallVideoProvider({
     }
   }, [])
 
-  // Suspend or resume all background waterfall videos cleanly when a fullscreen overlay (e.g. Story player) toggles
+  // Suspend or resume all background waterfall videos cleanly when a fullscreen overlay (e.g. Story player) toggles.
+  // Unmounting background <video> tags (`shouldMount = false`) immediately calls `removeAttribute('src'); load()`,
+  // releasing Chromium's per-origin media stream pool on img.3654u.top for the active Story video.
   useEffect(() => {
     const st = stateRef.current
     st.suspended = Boolean(suspended)
     if (st.suspended) {
       clearPromoteTimer()
-      applyActiveSet(new Set(), true)
+      st.activeIds.clear()
+      for (const record of st.recordsById.values()) {
+        notifyCardIfChanged(record)
+      }
     } else if (!st.pageHidden && !st.saveData) {
       refreshMountedGeometry()
+      for (const record of st.recordsById.values()) {
+        notifyCardIfChanged(record)
+      }
       scheduleRecompute({ immediatePromote: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
