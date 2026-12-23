@@ -355,11 +355,14 @@ async function proxyRequest(
   }
 
   const { path } = await context.params
-  const validation = validateAdminProxySegments(path)
+  const validation = validateAdminProxySegments(path, method)
   if (!validation.ok) {
     return NextResponse.json(
       { code: validation.code, message: validation.message },
-      { status: validation.status, headers: privateNoStoreHeaders() }
+      {
+        status: validation.status,
+        headers: privateNoStoreHeaders(validation.allow ? { Allow: validation.allow } : undefined),
+      }
     )
   }
 
@@ -394,6 +397,16 @@ async function proxyRequest(
         message: '仅支持 POST 请求 / Only POST is allowed.',
       },
       { status: 405, headers: privateNoStoreHeaders({ Allow: 'POST' }) }
+    )
+  }
+
+  if (validation.adminPath === '/admin/staff/audit-logs' && method !== 'GET') {
+    return NextResponse.json(
+      {
+        code: 'METHOD_NOT_ALLOWED',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      },
+      { status: 405, headers: privateNoStoreHeaders({ Allow: 'GET' }) }
     )
   }
 

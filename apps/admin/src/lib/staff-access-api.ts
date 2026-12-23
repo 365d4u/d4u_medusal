@@ -264,6 +264,10 @@ export function registerStaffAccessUnauthorizedHandler(handler: UnauthorizedHand
   staffAccessUnauthorizedHandler = handler
 }
 
+export function notifyStaffAccessUnauthorized() {
+  staffAccessUnauthorizedHandler?.()
+}
+
 function parseRetryAfterSeconds(
   bodyValue: unknown,
   headerValue: string | null

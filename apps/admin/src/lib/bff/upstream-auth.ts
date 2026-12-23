@@ -60,8 +60,11 @@ export function resolveUpstreamStaffAuth(request: {
 
 /**
  * Builds upstream Medusa headers for authenticated staff requests.
- * CRITICAL CONTRACT: In `staff_iam` mode, NEVER attach `Authorization: Bearer`,
- * because Medusa's `authenticateStaffIam` skips IAM Cookie verification when Bearer is present!
+ * CRITICAL CONTRACT: In `staff_iam` mode:
+ * - Attach `Origin` (`STAFF_CONSOLE_ORIGIN`) + `x-d4u-console-bff-secret` (`STAFF_CONSOLE_BFF_SECRET`)
+ *   so backend `isTrustedConsoleBff` verifies the trusted console BFF and records `source_channel = 'admin_web'`.
+ * - NEVER attach `Authorization` or `x-d4u-integration-key`, because Medusa's `authenticateStaffIam`
+ *   and `GET /admin/staff/audit-logs` reject conflicting auth/integration headers!
  */
 export function buildUpstreamStaffHeaders(
   auth: UpstreamStaffAuth,
@@ -82,8 +85,12 @@ export function buildUpstreamStaffHeaders(
   if (extraHeaders) {
     for (const [key, value] of Object.entries(extraHeaders)) {
       if (!value) continue
-      // Enforce strict invariant: never allow Authorization header to leak in staff_iam mode
-      if (auth.mode === 'staff_iam' && key.toLowerCase() === 'authorization') {
+      const lower = key.toLowerCase()
+      // Enforce strict invariant: never allow Authorization or CRM integration key to leak in staff_iam mode
+      if (
+        auth.mode === 'staff_iam' &&
+        (lower === 'authorization' || lower === 'x-d4u-integration-key')
+      ) {
         continue
       }
       headers.set(key, value)

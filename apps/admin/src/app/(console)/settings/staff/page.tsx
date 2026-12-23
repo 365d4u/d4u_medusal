@@ -60,5 +60,5 @@ export default function StaffSettingsPage() {
     )
   }
 
-  return <StaffAccessPanel />
+  return <StaffAccessPanel isSuperAdmin={permissions.isSuperAdmin === true} />
 }

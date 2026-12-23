@@ -28,6 +28,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'r2-video-upload',
   'r2-media-upload',
   'staff-access',
+  'staff',
   'users',
   'stores',
   'regions',
@@ -42,7 +43,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
 
 export type ProxyPathValidationResult =
   | { ok: true; adminPath: string; prefix: string }
-  | { ok: false; status: number; code: string; message: string }
+  | { ok: false; status: number; code: string; message: string; allow?: string }
 
 const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i
@@ -50,7 +51,8 @@ const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
 const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
 
 export function validateAdminProxySegments(
-  segments: readonly string[] | undefined | null
+  segments: readonly string[] | undefined | null,
+  method?: string
 ): ProxyPathValidationResult {
   if (!Array.isArray(segments) || segments.length === 0) {
     return {
@@ -145,6 +147,26 @@ export function validateAdminProxySegments(
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message: 'Only GET customer-tools/search and POST customer-tools/preview-codes are allowlisted.',
+      }
+    }
+  }
+
+  if (prefix === 'staff') {
+    if (normalized.length !== 2 || normalized[1] !== 'audit-logs') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only GET staff/audit-logs is allowlisted.',
+      }
+    }
+    if (method !== undefined && method.trim().toUpperCase() !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        message: 'Only GET staff/audit-logs is allowlisted.',
+        allow: 'GET',
       }
     }
   }
