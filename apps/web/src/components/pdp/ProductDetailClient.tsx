@@ -29,7 +29,9 @@ import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksVi
 import {
   beginInFlightWishlistMutation,
   clearPendingWishlistIntent,
+  describeAccountError,
   endInFlightWishlistMutation,
+  ensureFavoritesHydrated,
   executePdpWishlistClick,
   getWishlistSessionEpoch,
   invalidateWishlistSessionState,
@@ -268,8 +270,12 @@ export function ProductDetailClient({
         setFavoritesCount(snapshot.confirmed.favoritesCount)
         return
       }
-      setSavedInWishlist(false)
-      setFavoritesCount(normalizeFavoritesCount(fallbackFavoritesCount))
+      setSavedInWishlist(snapshot.hydratedSaved)
+      setFavoritesCount(
+        snapshot.hydratedCount !== null
+          ? snapshot.hydratedCount
+          : normalizeFavoritesCount(fallbackFavoritesCount)
+      )
     },
     []
   )
@@ -285,6 +291,7 @@ export function ProductDetailClient({
     resumedIntentRef.current = false
     setWishlistMessage(null)
     syncProductWishlistFromStore(product.id, product.favoritesCount)
+    void ensureFavoritesHydrated()
     return subscribeWishlistProductState(product.id, () => {
       syncProductWishlistFromStore(
         product.id,
@@ -304,6 +311,7 @@ export function ProductDetailClient({
         normalizeFavoritesCount(activeProductRef.current.favoritesCount)
       )
       setWishlistMessage(null)
+      void ensureFavoritesHydrated()
     })
   }, [])
 
@@ -790,7 +798,16 @@ export function ProductDetailClient({
       if (!isWishlistSessionEpochCurrent(reqEpoch)) {
         return
       }
-      if (err instanceof StoreApiError && err.status === 401) {
+      const isGuestInvalidToken =
+        err instanceof StoreApiError &&
+        err.status === 401 &&
+        err.code === 'INVALID_GUEST_TOKEN'
+      const isMemberSessionExpired =
+        err instanceof StoreApiError &&
+        err.status === 401 &&
+        !isGuestInvalidToken
+
+      if (isMemberSessionExpired) {
         invalidateWishlistSessionState()
       } else {
         endInFlightWishlistMutation(requestProductId, reqEpoch)
@@ -800,7 +817,11 @@ export function ProductDetailClient({
       }
       setSavedInWishlist(previousSaved)
       setFavoritesCount(previousCount)
-      if (err instanceof StoreApiError && err.status === 401) {
+      if (isGuestInvalidToken) {
+        setWishlistMessage(describeAccountError(err))
+        return
+      }
+      if (isMemberSessionExpired) {
         if (clickAction === 'remove') {
           clearPendingWishlistIntent(requestProductId)
           const returnTo = `/product/${encodeURIComponent(requestHandle)}`
@@ -826,6 +847,16 @@ export function ProductDetailClient({
         } else {
           router.push(loginHref)
         }
+        return
+      }
+      if (
+        err instanceof StoreApiError &&
+        (err.status === 429 ||
+          err.status === 409 ||
+          err.status === 404 ||
+          err.status === 503)
+      ) {
+        setWishlistMessage(describeAccountError(err))
         return
       }
       setWishlistMessage(

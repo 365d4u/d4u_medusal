@@ -10,13 +10,16 @@ import {
 } from '@/content/pages/hot'
 import {
   beginInFlightWishlistMutation,
+  describeAccountError,
   endInFlightWishlistMutation,
+  ensureFavoritesHydrated,
   getWishlistSessionEpoch,
+  invalidateWishlistSessionState,
   isWishlistSessionEpochCurrent,
   readWishlistProductState,
   savePendingWishlistIntent,
   subscribeWishlistProductState,
-  toggleAccountWishlist,
+  updateStorefrontFavorite,
   writeConfirmedWishlistState,
 } from '@/lib/account-api'
 import {
@@ -48,12 +51,13 @@ export interface HighCustomProductCardProps {
   ratio: number
 }
 
-function isUnauthorizedError(error: unknown): boolean {
+function isMemberSessionUnauthorizedError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
     error !== null &&
     'status' in error &&
-    (error as { status?: unknown }).status === 401
+    (error as { status?: unknown }).status === 401 &&
+    (error as { code?: unknown }).code !== 'INVALID_GUEST_TOKEN'
   )
 }
 
@@ -225,6 +229,7 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
     normalizeFavoritesCount(product.favoritesCount)
   )
   const [busy, setBusy] = useState(false)
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null)
 
   const coverVideoUrl = toSafeCoverVideoUrl(
     product.cover_video_url || product.video_url || product.video
@@ -235,32 +240,42 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
     product.customPricing
   )
 
-  // Subscribe to shared client wishlist store without triggering idle session probes
+  // Subscribe to shared client wishlist store and hydrate active guest/member saved IDs once
   useEffect(() => {
     const sync = () => {
       const snap = readWishlistProductState(product.id)
       if (snap.inFlight) {
+        setBusy(true)
         setSaved(snap.inFlight.pendingSaved)
         setFavoritesCount(normalizeFavoritesCount(snap.inFlight.pendingCount))
       } else if (snap.confirmed) {
+        setBusy(false)
         setSaved(snap.confirmed.saved)
         setFavoritesCount(normalizeFavoritesCount(snap.confirmed.favoritesCount))
       } else {
-        setFavoritesCount(normalizeFavoritesCount(product.favoritesCount))
+        setBusy(false)
+        setSaved(snap.hydratedSaved)
+        setFavoritesCount(
+          snap.hydratedCount !== null
+            ? snap.hydratedCount
+            : normalizeFavoritesCount(product.favoritesCount)
+        )
       }
     }
     sync()
+    void ensureFavoritesHydrated()
     return subscribeWishlistProductState(product.id, sync)
   }, [product.id, product.favoritesCount])
 
   const handleToggleWishlist = useCallback(async () => {
-    if (busy) return
+    if (busy || readWishlistProductState(product.id).inFlight) return
     const reqEpoch = getWishlistSessionEpoch()
     const previousSaved = saved
     const previousCount = favoritesCount
     const nextSaved = !previousSaved
     const nextCount = computeOptimisticFavoritesCount(previousCount, nextSaved)
     setBusy(true)
+    setStatusFeedback(null)
     setSaved(nextSaved)
     setFavoritesCount(nextCount)
     beginInFlightWishlistMutation(product.id, {
@@ -270,8 +285,10 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
     })
 
     try {
-      const res = await toggleAccountWishlist(product.id, {
+      const res = await updateStorefrontFavorite({
+        productId: product.id,
         action: nextSaved ? 'save' : 'remove',
+        expectedSaved: previousSaved,
       })
       if (!isWishlistSessionEpochCurrent(reqEpoch)) return
       const confirmedSaved =
@@ -291,10 +308,15 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
       setSaved(confirmedSaved)
       setFavoritesCount(resolvedCount)
     } catch (error) {
-      endInFlightWishlistMutation(product.id, reqEpoch)
+      if (!isWishlistSessionEpochCurrent(reqEpoch)) return
+      if (isMemberSessionUnauthorizedError(error)) {
+        invalidateWishlistSessionState()
+      } else {
+        endInFlightWishlistMutation(product.id, reqEpoch)
+      }
       setSaved(previousSaved)
       setFavoritesCount(previousCount)
-      if (isUnauthorizedError(error)) {
+      if (isMemberSessionUnauthorizedError(error)) {
         const returnTo = `${product.href}?wishlist=pending`
         savePendingWishlistIntent({
           productId: product.id,
@@ -304,8 +326,13 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
           `/account/login?next=${encodeURIComponent(returnTo)}`,
           (href) => router.push(href)
         )
+        return
       }
+      setStatusFeedback(describeAccountError(error))
     } finally {
+      if (isWishlistSessionEpochCurrent(reqEpoch)) {
+        endInFlightWishlistMutation(product.id, reqEpoch)
+      }
       setBusy(false)
     }
   }, [busy, favoritesCount, product.href, product.id, router, saved])
@@ -471,11 +498,17 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
         disabled={busy}
         aria-pressed={saved}
         aria-label={`${saved ? 'Remove ' : 'Save '}${product.title}`}
+        title={statusFeedback ?? undefined}
         data-testid="high-custom-wishlist-btn"
         onClick={handleToggleWishlist}
       >
         <HotHeartIcon filled={saved} className="hc-icon-svg" />
       </button>
+      {statusFeedback ? (
+        <span role="status" className="sr-only">
+          {statusFeedback}
+        </span>
+      ) : null}
     </article>
   )
 })

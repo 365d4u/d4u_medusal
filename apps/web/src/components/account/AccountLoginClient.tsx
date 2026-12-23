@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   fetchAccountSession,
+  mergeGuestFavoritesAfterAuth,
   readLoginReturnParam,
   sanitizeAccountNextPath,
   type AccountCustomerProfile,
@@ -76,6 +77,7 @@ export function AccountLoginClient({
         const session = await fetchAccountSession()
         if (!active || epoch !== getSessionEpoch()) return
         if (session.authenticated && session.customer) {
+          void mergeGuestFavoritesAfterAuth({ customerId: session.customer.id })
           redirectedRef.current = true
           router.replace(safeNext)
           return
@@ -93,11 +95,12 @@ export function AccountLoginClient({
     }
   }, [getSessionEpoch, router, safeNext])
 
-  const handleAuthenticated = async (_customer: AccountCustomerProfile) => {
+  const handleAuthenticated = async (customer: AccountCustomerProfile) => {
     if (redirectedRef.current) return
     redirectedRef.current = true
     const epoch = beginCartWrite()
     const sessionChanged = () => getSessionEpoch() !== epoch
+    void mergeGuestFavoritesAfterAuth({ customerId: customer.id })
     await attachLocalCartAfterLogin({
       nextPath: safeNext,
       sessionChanged,

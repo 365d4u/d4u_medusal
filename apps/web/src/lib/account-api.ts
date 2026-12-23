@@ -607,6 +607,16 @@ export function describeAccountError(error: unknown): string {
         return 'Please check your search or filter selection and try again.'
       case 'INVALID_ORDER_ACTION':
         return 'Please check your submission details and try again.'
+      case 'INVALID_GUEST_TOKEN':
+        return 'Your saved session expired. Please tap the heart again to save.'
+      case 'PRODUCT_NOT_FOUND':
+        return 'This piece is currently unavailable.'
+      case 'GUEST_FAVORITE_LIMIT':
+        return 'You have reached the 200-item guest saved limit. Sign in to save more or remove an item first.'
+      case 'FAVORITES_UNAVAILABLE':
+        return 'Unable to update saved items right now. Please try again shortly.'
+      case 'SALES_CHANNEL_REQUIRED':
+        return 'This piece is currently unavailable in your region.'
       default:
         return describeStoreError(error)
     }
@@ -793,6 +803,12 @@ export async function fetchAccountSession(
         accountSessionActive = true
         accountSessionCustomerId = resolvedId
       }
+      if (typeof window !== 'undefined') {
+        void mergeGuestFavoritesAfterAuth({
+          customerId: resolvedId,
+          ...(fetchImpl ? { fetchImpl } : {}),
+        })
+      }
     } else if (!res.authenticated) {
       if (accountSessionActive === true || accountSessionCustomerId !== null) {
         bumpAccountAuthEpoch(false, null)
@@ -850,6 +866,15 @@ function onAccountAuthSuccess(
   void bindCustomerAttributionOnAuth(customerId, {
     ...(fetchImpl ? { fetchImpl } : {}),
   })
+
+  // Item 583: Silently merge any guest favorite cookie into the newly authenticated member
+  // wishlist without ever blocking login.
+  if (typeof window !== 'undefined') {
+    void mergeGuestFavoritesAfterAuth({
+      customerId,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    })
+  }
 }
 
 /**
@@ -1749,7 +1774,7 @@ export function consumePendingWishlistIntent(
 
 export function isWishlistSaveConfirmed(
   productId: string,
-  res: Pick<AccountWishlistMutationResponse, 'saved' | 'ids'>
+  res: { saved?: boolean; ids?: string[] }
 ): boolean {
   return (
     res.saved === true ||
@@ -1791,6 +1816,46 @@ export interface InFlightWishlistProductState {
 export interface WishlistProductStoreSnapshot {
   confirmed: ConfirmedWishlistProductState | null
   inFlight: InFlightWishlistProductState | null
+  hydratedSaved: boolean
+  hydratedCount: number | null
+}
+
+export type FavoritesSessionMode = 'unknown' | 'guest' | 'member'
+
+export interface StorefrontFavoritesGetResponse {
+  mode: 'guest' | 'member'
+  product_ids: string[]
+  counts?: Record<string, number>
+  has_guest_session?: boolean
+  has_guest_cookie?: boolean
+  cleared_invalid_token?: boolean
+  session_revoked?: boolean
+  degraded?: boolean
+}
+
+export interface StorefrontFavoriteMutationResponse {
+  mode?: 'guest' | 'member'
+  saved: boolean
+  favorites_count: number
+  ids?: string[]
+  session_established?: boolean
+  has_guest_cookie?: boolean
+  skipped?: boolean
+}
+
+export interface GuestFavoritesMergeBffResponse {
+  merged: boolean
+  merged_count: number
+  product_ids: string[] | null
+  counts: Array<{ product_id: string; favorites_count: number }>
+}
+
+export interface GuestFavoritesMergeClientResult {
+  status: 'merged' | 'noop' | 'invalid_guest_token' | 'skipped' | 'deferred'
+  mergedCount: number
+  productIds: string[] | null
+  counts: Array<{ product_id: string; favorites_count: number }>
+  retryAfterSeconds?: number
 }
 
 interface InternalInFlightWishlistEntry extends InFlightWishlistProductState {
@@ -1800,8 +1865,22 @@ interface InternalInFlightWishlistEntry extends InFlightWishlistProductState {
 const confirmedWishlistStateByProduct = new Map<string, ConfirmedWishlistProductState>()
 const inFlightWishlistStateByProduct = new Map<string, InternalInFlightWishlistEntry>()
 const wishlistListenersByProduct = new Map<string, Set<() => void>>()
+const hydratedSavedProductIds = new Set<string>()
+const hydratedFavoritesCountByProduct = new Map<string, number>()
+const productFavoriteQueueTail = new Map<string, Promise<void>>()
+const activeFavoriteMutations = new Set<Promise<void>>()
 let wishlistSessionEpoch = 0
 let cachedSessionSyncToken: string | null = null
+let favoritesSessionMode: FavoritesSessionMode = 'unknown'
+let hasEstablishedGuestFavoriteSession = false
+let hydratedFavoritesEpoch: number | null = null
+let favoritesHydrationInFlight: { epoch: number; promise: Promise<void> } | null = null
+let guestSessionBootstrapInFlight: Promise<void> | null = null
+const guestMergeInFlightByKey = new Map<string, Promise<GuestFavoritesMergeClientResult>>()
+let guestMergeSettledCustomerId: string | null = null
+let guestMergeSettledEpoch: number | null = null
+let guestMergeRetryNotBeforeMs = 0
+let guestMergeRetryCustomerId: string | null = null
 
 function readSessionSyncToken(): string | null {
   if (typeof window === 'undefined') return null
@@ -1830,13 +1909,30 @@ function notifyAllWishlistListeners(): void {
   }
 }
 
+function resetWishlistEpochCaches(options: { resetGuestSession?: boolean } = {}): void {
+  confirmedWishlistStateByProduct.clear()
+  inFlightWishlistStateByProduct.clear()
+  hydratedSavedProductIds.clear()
+  hydratedFavoritesCountByProduct.clear()
+  favoritesSessionMode = 'unknown'
+  hydratedFavoritesEpoch = null
+  favoritesHydrationInFlight = null
+  guestMergeSettledCustomerId = null
+  guestMergeSettledEpoch = null
+  guestMergeRetryNotBeforeMs = 0
+  guestMergeRetryCustomerId = null
+  if (options.resetGuestSession) {
+    hasEstablishedGuestFavoriteSession = false
+    guestSessionBootstrapInFlight = null
+  }
+}
+
 function syncWishlistSessionEpoch(): number {
   const currentToken = readSessionSyncToken()
   if (currentToken !== cachedSessionSyncToken) {
     cachedSessionSyncToken = currentToken
     wishlistSessionEpoch += 1
-    confirmedWishlistStateByProduct.clear()
-    inFlightWishlistStateByProduct.clear()
+    resetWishlistEpochCaches()
     notifyAllWishlistListeners()
   }
   return wishlistSessionEpoch
@@ -1853,13 +1949,22 @@ export function isWishlistSessionEpochCurrent(reqEpoch: number): boolean {
 export function invalidateWishlistSessionState(): void {
   cachedSessionSyncToken = readSessionSyncToken()
   wishlistSessionEpoch += 1
-  confirmedWishlistStateByProduct.clear()
-  inFlightWishlistStateByProduct.clear()
+  resetWishlistEpochCaches()
   notifyAllWishlistListeners()
 }
 
 export function clearConfirmedWishlistState(): void {
   invalidateWishlistSessionState()
+}
+
+export function resetFavoritesClientStateForTests(): void {
+  wishlistSessionEpoch = 0
+  cachedSessionSyncToken = readSessionSyncToken()
+  resetWishlistEpochCaches({ resetGuestSession: true })
+  wishlistListenersByProduct.clear()
+  productFavoriteQueueTail.clear()
+  activeFavoriteMutations.clear()
+  guestMergeInFlightByKey.clear()
 }
 
 export function readConfirmedWishlistState(
@@ -1876,15 +1981,18 @@ export function readWishlistProductState(
   productId: string
 ): WishlistProductStoreSnapshot {
   if (typeof window === 'undefined') {
-    return { confirmed: null, inFlight: null }
+    return { confirmed: null, inFlight: null, hydratedSaved: false, hydratedCount: null }
   }
   syncWishlistSessionEpoch()
   const key = productId.trim()
   if (!key) {
-    return { confirmed: null, inFlight: null }
+    return { confirmed: null, inFlight: null, hydratedSaved: false, hydratedCount: null }
   }
   const confirmed = confirmedWishlistStateByProduct.get(key) ?? null
   const inFlightEntry = inFlightWishlistStateByProduct.get(key)
+  const hydratedCount = hydratedFavoritesCountByProduct.has(key)
+    ? hydratedFavoritesCountByProduct.get(key)!
+    : null
   return {
     confirmed,
     inFlight: inFlightEntry
@@ -1893,7 +2001,574 @@ export function readWishlistProductState(
           pendingCount: inFlightEntry.pendingCount,
         }
       : null,
+    hydratedSaved: hydratedSavedProductIds.has(key),
+    hydratedCount,
   }
+}
+
+/**
+ * Seeds the shared hydrated saved set (e.g. after `AccountWishlistClient` loads
+ * `/account/api/wishlist`) without fabricating per-product counts.
+ */
+export function seedHydratedWishlistProductIds(
+  ids: readonly string[],
+  options: { mode?: FavoritesSessionMode; reqEpoch?: number } = {}
+): void {
+  const currentEpoch = syncWishlistSessionEpoch()
+  if (options.reqEpoch !== undefined && options.reqEpoch !== currentEpoch) {
+    return
+  }
+  hydratedSavedProductIds.clear()
+  for (const raw of ids) {
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (trimmed) hydratedSavedProductIds.add(trimmed)
+    }
+  }
+  if (options.mode) {
+    favoritesSessionMode = options.mode
+  }
+  hydratedFavoritesEpoch = currentEpoch
+  notifyAllWishlistListeners()
+}
+
+/**
+ * Hydrates saved product IDs once per session epoch via `GET /account/api/favorites`.
+ * - Single-flight deduplicated across all mounted cards and PDP components.
+ * - Never issues a guest token when no cookie is present (BFF returns `{ product_ids: [] }`).
+ * - If an already-logged-in member still carries a guest cookie (`has_guest_cookie: true`),
+ *   triggers silent merge automatically.
+ */
+export async function ensureFavoritesHydrated(
+  options: { force?: boolean; fetchImpl?: typeof fetch } = {}
+): Promise<void> {
+  if (typeof window === 'undefined' && !options.fetchImpl) {
+    return
+  }
+  const reqEpoch = syncWishlistSessionEpoch()
+  if (!options.force && hydratedFavoritesEpoch === reqEpoch) {
+    return
+  }
+  if (
+    !options.force &&
+    favoritesHydrationInFlight &&
+    favoritesHydrationInFlight.epoch === reqEpoch
+  ) {
+    return favoritesHydrationInFlight.promise
+  }
+
+  let hydrationEntry!: { epoch: number; promise: Promise<void> }
+  const promise = (async () => {
+    try {
+      const res = await bffRequest<StorefrontFavoritesGetResponse>(
+        '/account/api/favorites',
+        {
+          method: 'GET',
+          fetchImpl: options.fetchImpl,
+        }
+      )
+      if (!isWishlistSessionEpochCurrent(reqEpoch)) {
+        return
+      }
+      favoritesSessionMode = res.mode === 'member' ? 'member' : 'guest'
+      if (res.mode === 'guest') {
+        hasEstablishedGuestFavoriteSession = Boolean(res.has_guest_session)
+      } else {
+        hasEstablishedGuestFavoriteSession = Boolean(res.has_guest_cookie)
+      }
+
+      if (!res.degraded) {
+        const nextIds = Array.isArray(res.product_ids) ? res.product_ids : []
+        hydratedSavedProductIds.clear()
+        hydratedFavoritesCountByProduct.clear()
+        for (const raw of nextIds) {
+          if (typeof raw === 'string' && raw.trim()) {
+            hydratedSavedProductIds.add(raw.trim())
+          }
+        }
+        if (res.counts && typeof res.counts === 'object' && !Array.isArray(res.counts)) {
+          for (const [rawId, rawCount] of Object.entries(res.counts)) {
+            const cleanId = rawId.trim()
+            if (cleanId) {
+              hydratedFavoritesCountByProduct.set(
+                cleanId,
+                normalizeFavoritesCount(rawCount)
+              )
+            }
+          }
+        }
+        hydratedFavoritesEpoch = reqEpoch
+        notifyAllWishlistListeners()
+      }
+
+      if (res.mode === 'member' && res.has_guest_cookie) {
+        void mergeGuestFavoritesAfterAuth({
+          customerId: accountSessionCustomerId,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+      }
+    } catch {
+      // Passive hydration must never disrupt storefront rendering.
+    } finally {
+      if (favoritesHydrationInFlight === hydrationEntry) {
+        favoritesHydrationInFlight = null
+      }
+    }
+  })()
+
+  hydrationEntry = { epoch: reqEpoch, promise }
+  favoritesHydrationInFlight = hydrationEntry
+  return promise
+}
+
+/**
+ * Serializes mutations for the same product strictly in FIFO order so earlier requests
+ * never overwrite newer user intent, while tracking all active mutations so login merge
+ * can wait for them to finish before merging.
+ */
+export function enqueueProductFavoriteMutation<T>(
+  productId: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const key = productId.trim()
+  const prev = key
+    ? (productFavoriteQueueTail.get(key) ?? Promise.resolve())
+    : Promise.resolve()
+
+  const run = prev.catch(() => undefined).then(() => task())
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  )
+  activeFavoriteMutations.add(tail)
+  if (key) {
+    productFavoriteQueueTail.set(key, tail)
+  }
+  void tail.finally(() => {
+    activeFavoriteMutations.delete(tail)
+    if (key && productFavoriteQueueTail.get(key) === tail) {
+      productFavoriteQueueTail.delete(key)
+    }
+  })
+  return run
+}
+
+export async function waitForInFlightFavoriteMutations(): Promise<void> {
+  while (activeFavoriteMutations.size > 0) {
+    await Promise.allSettled([...activeFavoriteMutations])
+  }
+}
+
+function isGuestSaveIntent(
+  action: WishlistAction,
+  expectedSaved?: boolean
+): boolean {
+  if (action === 'save' || action === 'add') return true
+  if (action === 'toggle') return expectedSaved === false
+  return false
+}
+
+function needsGuestSessionBootstrap(): boolean {
+  return favoritesSessionMode !== 'member' && !hasEstablishedGuestFavoriteSession
+}
+
+/**
+ * Submits a storefront favorite mutation through `POST /account/api/favorites` with:
+ * - Per-product sequential queuing (prevents out-of-order writes for the same product).
+ * - Single-flight initial guest session coalescing (prevents concurrent first-click writes
+ *   across different products from minting multiple guest tokens that overwrite each other).
+ * - Strict 429 cookie preservation and 401 `INVALID_GUEST_TOKEN` local state reset.
+ */
+export async function updateStorefrontFavorite(params: {
+  productId: string
+  action: WishlistAction
+  expectedSaved?: boolean
+  fetchImpl?: typeof fetch
+}): Promise<StorefrontFavoriteMutationResponse> {
+  const cleanProductId = params.productId.trim()
+  const normalizedAction: 'save' | 'remove' | 'toggle' =
+    params.action === 'add' ? 'save' : params.action
+
+  // Capture session version BEFORE enqueuing so queued mutations from a prior
+  // session/account are dropped and NEVER written into a switched account.
+  const enqueuedWishlistEpoch = syncWishlistSessionEpoch()
+  const enqueuedAuthEpoch = accountAuthEpoch
+  const enqueuedCustomerId = accountSessionCustomerId
+  const isEnqueuedSessionCurrent = (): boolean =>
+    isWishlistSessionEpochCurrent(enqueuedWishlistEpoch) &&
+    accountAuthEpoch === enqueuedAuthEpoch &&
+    accountSessionCustomerId === enqueuedCustomerId
+
+  return enqueueProductFavoriteMutation(cleanProductId, async () => {
+    if (!isEnqueuedSessionCurrent()) {
+      return {
+        skipped: true,
+        saved: Boolean(params.expectedSaved),
+        favorites_count: 0,
+      }
+    }
+
+    const wantsSave = isGuestSaveIntent(normalizedAction, params.expectedSaved)
+    let isBootstrapLeader = false
+    let releaseBootstrap: () => void = () => {}
+
+    if (wantsSave && needsGuestSessionBootstrap()) {
+      while (guestSessionBootstrapInFlight && needsGuestSessionBootstrap()) {
+        await guestSessionBootstrapInFlight
+        if (!isEnqueuedSessionCurrent()) {
+          return {
+            skipped: true,
+            saved: Boolean(params.expectedSaved),
+            favorites_count: 0,
+          }
+        }
+      }
+      if (!isEnqueuedSessionCurrent()) {
+        return {
+          skipped: true,
+          saved: Boolean(params.expectedSaved),
+          favorites_count: 0,
+        }
+      }
+      if (needsGuestSessionBootstrap()) {
+        isBootstrapLeader = true
+        guestSessionBootstrapInFlight = new Promise<void>((resolve) => {
+          releaseBootstrap = resolve
+        })
+      }
+    }
+
+    const body: Record<string, unknown> =
+      normalizedAction === 'toggle'
+        ? {
+            product_id: cleanProductId,
+            action: 'toggle',
+            expected_saved: Boolean(params.expectedSaved),
+          }
+        : {
+            product_id: cleanProductId,
+            action: normalizedAction,
+          }
+
+    try {
+      // Re-verify session version right before issuing POST.
+      if (!isEnqueuedSessionCurrent()) {
+        return {
+          skipped: true,
+          saved: Boolean(params.expectedSaved),
+          favorites_count: 0,
+        }
+      }
+
+      const res = await bffRequest<StorefrontFavoriteMutationResponse>(
+        '/account/api/favorites',
+        {
+          method: 'POST',
+          body,
+          fetchImpl: params.fetchImpl,
+        }
+      )
+
+      const saved =
+        typeof res.saved === 'boolean'
+          ? res.saved
+          : Array.isArray(res.ids)
+            ? res.ids.includes(cleanProductId)
+            : normalizedAction === 'save'
+
+      const normalizedCount = normalizeFavoritesCount(res.favorites_count)
+
+      // Guard against stale responses resolving after a cross-tab logout or account switch.
+      if (isEnqueuedSessionCurrent()) {
+        if (res.mode === 'member') {
+          favoritesSessionMode = 'member'
+        } else if (res.mode === 'guest') {
+          favoritesSessionMode = 'guest'
+          hasEstablishedGuestFavoriteSession = true
+        } else if (res.session_established) {
+          hasEstablishedGuestFavoriteSession = true
+        }
+
+        if (saved) {
+          hydratedSavedProductIds.add(cleanProductId)
+        } else {
+          hydratedSavedProductIds.delete(cleanProductId)
+        }
+        hydratedFavoritesCountByProduct.set(cleanProductId, normalizedCount)
+
+        if (res.mode === 'member' && res.has_guest_cookie) {
+          void mergeGuestFavoritesAfterAuth({
+            customerId: accountSessionCustomerId,
+            ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
+          })
+        }
+      }
+
+      return {
+        ...res,
+        saved,
+        favorites_count: normalizedCount,
+      }
+    } catch (err) {
+      if (isEnqueuedSessionCurrent() && err instanceof StoreApiError) {
+        if (err.status === 401 && err.code === 'INVALID_GUEST_TOKEN') {
+          hasEstablishedGuestFavoriteSession = false
+          if (favoritesSessionMode !== 'member') {
+            hydratedSavedProductIds.clear()
+            hydratedFavoritesCountByProduct.clear()
+            confirmedWishlistStateByProduct.clear()
+            notifyAllWishlistListeners()
+          }
+        } else if (
+          isBootstrapLeader &&
+          (err.status === 404 || err.status === 409)
+        ) {
+          // BFF minted and attached the guest cookie before product validation failed.
+          hasEstablishedGuestFavoriteSession = true
+        }
+      }
+      throw err
+    } finally {
+      if (isBootstrapLeader) {
+        guestSessionBootstrapInFlight = null
+        releaseBootstrap()
+      }
+    }
+  })
+}
+
+/**
+ * Silently merges the browser's HttpOnly guest favorites cookie into the authenticated
+ * member wishlist after login or authenticated session initialization.
+ * - Always waits for any in-flight favorite clicks to finish before merging.
+ * - Never throws or blocks login (429 / 503 / network failures keep the guest cookie for retry).
+ * - On 200 or `401 INVALID_GUEST_TOKEN` (already consumed on retry), updates the shared
+ *   member wishlist IDs and authoritative per-product counts.
+ * - Isolates in-flight deduplication strictly per `(sessionEpoch, authEpoch, customerId)` and
+ *   cleans up the exact same Promise reference in `finally`.
+ */
+export async function mergeGuestFavoritesAfterAuth(
+  options: {
+    customerId?: string | null
+    fetchImpl?: typeof fetch
+    force?: boolean
+    nowMs?: () => number
+  } = {}
+): Promise<GuestFavoritesMergeClientResult> {
+  const nowFn = options.nowMs ?? Date.now
+  const initialWishlistEpoch = syncWishlistSessionEpoch()
+  const initialAuthEpoch = accountAuthEpoch
+  const targetCustomerId =
+    options.customerId?.trim() || accountSessionCustomerId || null
+  const mergeKey = `${initialWishlistEpoch}:${initialAuthEpoch}:${targetCustomerId ?? ''}`
+
+  if (!options.force) {
+    const existing = guestMergeInFlightByKey.get(mergeKey)
+    if (existing) {
+      return existing
+    }
+    if (
+      nowFn() < guestMergeRetryNotBeforeMs &&
+      guestMergeRetryCustomerId === targetCustomerId
+    ) {
+      return {
+        status: 'deferred',
+        mergedCount: 0,
+        productIds: null,
+        counts: [],
+      }
+    }
+    if (
+      targetCustomerId &&
+      guestMergeSettledCustomerId === targetCustomerId &&
+      guestMergeSettledEpoch === initialWishlistEpoch &&
+      !hasEstablishedGuestFavoriteSession
+    ) {
+      return {
+        status: 'skipped',
+        mergedCount: 0,
+        productIds: null,
+        counts: [],
+      }
+    }
+  }
+
+  const isMergeSessionCurrent = (mergeCustomerId: string | null): boolean =>
+    isWishlistSessionEpochCurrent(initialWishlistEpoch) &&
+    accountAuthEpoch === initialAuthEpoch &&
+    (!mergeCustomerId ||
+      !accountSessionCustomerId ||
+      accountSessionCustomerId === mergeCustomerId)
+
+  let mergePromise!: Promise<GuestFavoritesMergeClientResult>
+  mergePromise = (async (): Promise<GuestFavoritesMergeClientResult> => {
+    try {
+      // Wait for any in-flight guest favorite clicks to finish before merging.
+      await waitForInFlightFavoriteMutations()
+
+      const mergeCustomerId = targetCustomerId ?? accountSessionCustomerId ?? null
+
+      // Re-verify session version after queue drain; never send stale merge POST after logout/account switch.
+      if (!isMergeSessionCurrent(mergeCustomerId)) {
+        return {
+          status: 'skipped',
+          mergedCount: 0,
+          productIds: null,
+          counts: [],
+        }
+      }
+
+      const res = await bffRequest<GuestFavoritesMergeBffResponse>(
+        '/account/api/wishlist/merge-guest',
+        {
+          method: 'POST',
+          body: {},
+          fetchImpl: options.fetchImpl,
+        }
+      )
+
+      // Drop stale merge responses if user logged out or switched accounts mid-flight.
+      if (!isMergeSessionCurrent(mergeCustomerId)) {
+        return {
+          status: 'skipped',
+          mergedCount: 0,
+          productIds: null,
+          counts: [],
+        }
+      }
+
+      hasEstablishedGuestFavoriteSession = false
+      favoritesSessionMode = 'member'
+      guestMergeRetryNotBeforeMs = 0
+      guestMergeRetryCustomerId = null
+      guestMergeSettledCustomerId = mergeCustomerId
+      guestMergeSettledEpoch = initialWishlistEpoch
+
+      if (res.merged === true && Array.isArray(res.product_ids)) {
+        const nextIds = res.product_ids
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+        hydratedSavedProductIds.clear()
+        for (const id of nextIds) {
+          hydratedSavedProductIds.add(id)
+        }
+
+        const counts = Array.isArray(res.counts)
+          ? res.counts
+              .filter(
+                (entry) =>
+                  entry &&
+                  typeof entry.product_id === 'string' &&
+                  entry.product_id.trim().length > 0
+              )
+              .map((entry) => ({
+                product_id: entry.product_id.trim(),
+                favorites_count: normalizeFavoritesCount(entry.favorites_count),
+              }))
+          : []
+
+        for (const entry of counts) {
+          confirmedWishlistStateByProduct.set(entry.product_id, {
+            saved: hydratedSavedProductIds.has(entry.product_id),
+            favoritesCount: entry.favorites_count,
+          })
+        }
+
+        // Align any other cached confirmed entries with the authoritative member wishlist set.
+        for (const [productId, state] of confirmedWishlistStateByProduct.entries()) {
+          const isSaved = hydratedSavedProductIds.has(productId)
+          if (state.saved !== isSaved) {
+            confirmedWishlistStateByProduct.set(productId, {
+              ...state,
+              saved: isSaved,
+            })
+          }
+        }
+
+        hydratedFavoritesEpoch = initialWishlistEpoch
+        notifyAllWishlistListeners()
+
+        return {
+          status: 'merged',
+          mergedCount: normalizeFavoritesCount(res.merged_count),
+          productIds: nextIds,
+          counts,
+        }
+      }
+
+      return {
+        status: 'noop',
+        mergedCount: 0,
+        productIds: null,
+        counts: [],
+      }
+    } catch (err) {
+      const mergeCustomerId = targetCustomerId ?? accountSessionCustomerId ?? null
+      if (!isMergeSessionCurrent(mergeCustomerId)) {
+        return {
+          status: 'skipped',
+          mergedCount: 0,
+          productIds: null,
+          counts: [],
+        }
+      }
+
+      if (
+        err instanceof StoreApiError &&
+        err.status === 401 &&
+        err.code === 'INVALID_GUEST_TOKEN'
+      ) {
+        // Guest token was already consumed (e.g. lost response on first attempt) or expired.
+        // BFF cleared the guest cookie; re-read authoritative member wishlist state.
+        hasEstablishedGuestFavoriteSession = false
+        guestMergeSettledCustomerId = mergeCustomerId
+        guestMergeSettledEpoch = initialWishlistEpoch
+        guestMergeRetryNotBeforeMs = 0
+        guestMergeRetryCustomerId = null
+        await ensureFavoritesHydrated({
+          force: true,
+          fetchImpl: options.fetchImpl,
+        })
+        return {
+          status: 'invalid_guest_token',
+          mergedCount: 0,
+          productIds: [...hydratedSavedProductIds],
+          counts: [],
+        }
+      }
+
+      if (err instanceof StoreApiError && err.status === 429) {
+        const waitSec =
+          typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+            ? err.retryAfterSeconds
+            : 10
+        guestMergeRetryNotBeforeMs = nowFn() + waitSec * 1000
+        guestMergeRetryCustomerId = mergeCustomerId
+        return {
+          status: 'deferred',
+          mergedCount: 0,
+          productIds: null,
+          counts: [],
+          retryAfterSeconds: err.retryAfterSeconds,
+        }
+      }
+
+      // 503, 502, 504, member 401, or network failure: preserve guest cookie for later retry.
+      return {
+        status: 'deferred',
+        mergedCount: 0,
+        productIds: null,
+        counts: [],
+      }
+    } finally {
+      if (guestMergeInFlightByKey.get(mergeKey) === mergePromise) {
+        guestMergeInFlightByKey.delete(mergeKey)
+      }
+    }
+  })()
+
+  guestMergeInFlightByKey.set(mergeKey, mergePromise)
+  return mergePromise
 }
 
 export function beginInFlightWishlistMutation(
@@ -1949,8 +2624,14 @@ export function writeConfirmedWishlistState(
   if (existingInFlight && (reqEpoch === undefined || existingInFlight.epoch === reqEpoch)) {
     inFlightWishlistStateByProduct.delete(key)
   }
+  const saved = Boolean(state.saved)
+  if (saved) {
+    hydratedSavedProductIds.add(key)
+  } else {
+    hydratedSavedProductIds.delete(key)
+  }
   confirmedWishlistStateByProduct.set(key, {
-    saved: Boolean(state.saved),
+    saved,
     favoritesCount: normalizeFavoritesCount(state.favoritesCount),
   })
   notifyWishlistProductListeners(key)
@@ -1997,15 +2678,29 @@ export async function executePdpWishlistClick(params: {
   saved: boolean
   ids: string[]
   favoritesCount: number
+  mode?: 'guest' | 'member'
+  skipped?: boolean
   confirmedSaveClearedIntent: boolean
   shouldStripPendingUrl: boolean
 }> {
   const { action } = resolvePdpWishlistClickAction(params)
-  const res = await updateAccountWishlist(
-    params.productId,
+  const res = await updateStorefrontFavorite({
+    productId: params.productId,
     action,
-    params.fetchImpl
-  )
+    expectedSaved: params.savedInWishlist,
+    fetchImpl: params.fetchImpl,
+  })
+  if (res.skipped) {
+    return {
+      action,
+      saved: Boolean(params.savedInWishlist),
+      ids: [],
+      favoritesCount: 0,
+      skipped: true,
+      confirmedSaveClearedIntent: false,
+      shouldStripPendingUrl: false,
+    }
+  }
   const ids = Array.isArray(res.ids) ? res.ids : []
   const confirmedSaved = isWishlistSaveConfirmed(params.productId, res)
   const favoritesCount = extractAuthoritativeFavoritesCount(res)
@@ -2017,6 +2712,7 @@ export async function executePdpWishlistClick(params: {
         saved: false,
         ids,
         favoritesCount,
+        ...(res.mode ? { mode: res.mode } : {}),
         confirmedSaveClearedIntent: false,
         shouldStripPendingUrl: false,
       }
@@ -2027,6 +2723,7 @@ export async function executePdpWishlistClick(params: {
       saved: true,
       ids,
       favoritesCount,
+      ...(res.mode ? { mode: res.mode } : {}),
       confirmedSaveClearedIntent: true,
       shouldStripPendingUrl: Boolean(params.wishlistPending),
     }
@@ -2040,6 +2737,7 @@ export async function executePdpWishlistClick(params: {
     saved: confirmedSaved,
     ids,
     favoritesCount,
+    ...(res.mode ? { mode: res.mode } : {}),
     confirmedSaveClearedIntent: confirmedSaved,
     shouldStripPendingUrl: confirmedSaved && Boolean(params.wishlistPending),
   }
