@@ -153,6 +153,11 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
   return { enabled:!!permissions.length,isSuperAdmin,permissions,sources }
 }
 
+// CLI-only grants remain visible in role previews but cannot enable browser access.
+export function hasAdminAccess(access: StaffEffectiveAccess) {
+  return access.isSuperAdmin || access.permissions.some(code => code !== 'content-read')
+}
+
 export function employee(directory: Directory, p: Person): StaffEmployee {
   return { ...p,roleIds:directory.roles.filter(r => assigned(r,p.openId)).map(r => r.id),
     effective:effective(directory,p) }

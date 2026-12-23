@@ -591,7 +591,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
   t.after(() => grant(['products']))
   for (const [permission, expected] of [
     ['super_admin', ['catalog','reviews','daily']], ['products', ['catalog','daily']],
-    ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
+    ['content-read', ['content_read']], ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
   ] as [string, string[]][]) {
     await grant(permission && permission !== 'super_admin' ? [permission] : [], permission === 'super_admin')
     const me = await call('whoami')
@@ -783,12 +783,51 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'=$1", [drafts])).rows.length, 6)
 })
 
-test('product list filters before pagination, orders ties, and keeps the total on empty pages', async t => {
-  setup(t)
+async function productTables(t: TestContext) {
   await pg.exec(`
     CREATE TABLE product(id text, handle text, title text, status text, created_at timestamp DEFAULT now(), deleted_at timestamp);
     CREATE TABLE product_category(id text, handle text, deleted_at timestamp);
     CREATE TABLE product_category_product(product_id text, product_category_id text);
+  `)
+  t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
+}
+
+test('content-read role allows only the eight CLI reads with d4u 0.5.1', async t => {
+  const { scope } = catalog(t)
+  await productTables(t)
+  await grant([])
+  t.after(async () => {
+    await pg.exec(`
+      DELETE FROM d4u_staff_role_subject WHERE role_id='reader';
+      DELETE FROM d4u_staff_role_permission WHERE role_id='reader';
+      DELETE FROM d4u_staff_role WHERE id='reader';
+    `)
+    await grant(['products'])
+  })
+  await pg.exec(`
+    INSERT INTO d4u_staff_role VALUES ('feishu','app','reader','内容','');
+    INSERT INTO d4u_staff_role_subject VALUES ('feishu','app','reader','person','alice');
+    INSERT INTO d4u_staff_role_permission VALUES ('feishu','app','reader','content-read');
+  `)
+  const reads = new Map<keyof typeof routes, object>([
+    ['whoami', {}], ['taxonomy', {}], ['products/list', {}], ['products/status', { handles: 'absent' }],
+    ['daily/list', {}], ['daily/status', { ids: 'absent' }],
+    ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
+  ])
+  for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
+    const res = await call(path, reads.get(path), scope, one, '0.5.1')
+    assert.equal(res.code, reads.has(path) ? 200 : 403, path)
+    if (path === 'whoami') {
+      assert.deepEqual(res.data.permissions, ['content-read'])
+      assert.deepEqual(res.data.cli_domains, ['content_read'])
+    }
+  }
+})
+
+test('product list filters before pagination, orders ties, and keeps the total on empty pages', async t => {
+  setup(t)
+  await productTables(t)
+  await pg.exec(`
     INSERT INTO product(id,handle,title,status) VALUES
       ('b','rose','Rose ring','draft'), ('a','blue','Blue ring','draft'), ('c','other','Other','published');
     INSERT INTO product_category VALUES ('cat1','rings',null);

@@ -24,6 +24,7 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.finance',
   'custom_order.admin',
   'contact-channels-edit',
+  'content-read',
 ] as const
 
 export type StaffPermission = (typeof STAFF_PERMISSION_CODES)[number]
@@ -620,6 +621,14 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Customers',
     zhDesc: '查看与维护客户档案及历史订单',
     enDesc: 'View and maintain customer profiles and order history',
+  },
+  'content-read': {
+    code: 'content-read',
+    group: 'catalog_customers',
+    zh: '内容只读查阅（CLI）',
+    en: 'Read-only content access (CLI)',
+    zhDesc: '仅允许通过 d4u CLI 只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
+    enDesc: 'View products, categories, Daily and Customer Say through the d4u CLI only. No writing or publishing.',
   },
   reviews: {
     code: 'reviews',

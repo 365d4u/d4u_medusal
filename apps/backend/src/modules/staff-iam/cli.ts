@@ -49,6 +49,7 @@ export async function cliIdentity(config: IamConfig, token?: string) {
   if (products) domains.push('catalog')
   if (access.isSuperAdmin || access.permissions.includes('reviews')) domains.push('reviews')
   if (products || access.permissions.includes('store-settings')) domains.push('daily')
+  if (!access.isSuperAdmin && access.permissions.includes('content-read')) domains.push('content_read')
   const user: CliStaffUser = {
     user_id: person.userId, name: person.name, open_id: person.openId,
     department_names: person.departmentIds.flatMap(id => directory.departments.get(id)?.name ?? []),

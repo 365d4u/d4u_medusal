@@ -1,5 +1,5 @@
 import { iamConfig, iamEnabled } from '../modules/staff-iam/config'
-import { effective, readDirectory } from '../modules/staff-iam/access'
+import { effective, hasAdminAccess, readDirectory } from '../modules/staff-iam/access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
@@ -51,9 +51,10 @@ export async function currentStaffGrant(id:string):Promise<StaffGrant|null>{
     const directory=await readDirectory(db,config,binding.upstream_subject)
     const p=directory.people.get(binding.upstream_subject)
     if (!p || p.userId!==id) return null
-    const { enabled,isSuperAdmin,permissions }=effective(directory,p)
+    const access=effective(directory,p)
+    const { isSuperAdmin,permissions }=access
     const has=(code:string)=>permissions.some(c=>c===code)
-    return { enabled,super_admin:isSuperAdmin,pages:STAFF_PAGES.filter(p=>has(p.id)).map(p=>p.id),
+    return { enabled:hasAdminAccess(access),super_admin:isSuperAdmin,pages:STAFF_PAGES.filter(p=>has(p.id)).map(p=>p.id),
       create_invoices:has('create_invoices'),manage_payment_limit:has('manage_payment_limit'),
       can_supervise:has('custom_order.supervisor'),custom_order_role:has('custom_order.admin')?'admin':
         has('custom_order.finance')?'finance':has('custom_order.supervisor')?'supervisor':'staff' }

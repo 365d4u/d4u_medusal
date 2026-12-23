@@ -11,7 +11,7 @@ export interface CliStaffUser {
   department_names: string[]
   is_super_admin: boolean
   permissions: StaffPermission[]
-  cli_domains: CliDomain[]
+  cli_domains: (CliDomain | 'content_read')[]
 }
 export interface CliWhoami extends CliStaffUser {
   environment: string

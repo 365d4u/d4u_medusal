@@ -40,36 +40,37 @@ export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaRespons
   next()
 }
 
-const routes = new Map<string, CliDomain | 'staff'>([
+const routes = new Map<string, 'staff' | readonly [CliDomain] | readonly [CliDomain, 'content_read']>([
   ['GET /admin/catalog-cli/whoami', 'staff'],
-  ['GET /admin/catalog-cli/taxonomy', 'catalog'],
-  ['POST /admin/catalog-cli/media/prepare', 'catalog'],
-  ['POST /admin/catalog-cli/media/complete', 'catalog'],
-  ['GET /admin/catalog-cli/products/list', 'catalog'],
-  ['GET /admin/catalog-cli/products/status', 'catalog'],
-  ['POST /admin/catalog-cli/products/upsert', 'catalog'],
-  ['POST /admin/catalog-cli/products/publish', 'catalog'],
-  ['POST /admin/catalog-cli/reviews/media/prepare', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/media/complete', 'reviews'],
-  ['GET /admin/catalog-cli/reviews/list', 'reviews'],
-  ['GET /admin/catalog-cli/reviews/status', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/upsert', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/moderate', 'reviews'],
-  ['POST /admin/catalog-cli/daily/media/prepare', 'daily'],
-  ['POST /admin/catalog-cli/daily/media/complete', 'daily'],
-  ['GET /admin/catalog-cli/daily/list', 'daily'],
-  ['GET /admin/catalog-cli/daily/status', 'daily'],
-  ['POST /admin/catalog-cli/daily/upsert', 'daily'],
-  ['POST /admin/catalog-cli/daily/publish', 'daily'],
-  ['POST /admin/catalog-cli/daily/unpublish', 'daily'],
+  ['GET /admin/catalog-cli/taxonomy', ['catalog', 'content_read']],
+  ['POST /admin/catalog-cli/media/prepare', ['catalog']],
+  ['POST /admin/catalog-cli/media/complete', ['catalog']],
+  ['GET /admin/catalog-cli/products/list', ['catalog', 'content_read']],
+  ['GET /admin/catalog-cli/products/status', ['catalog', 'content_read']],
+  ['POST /admin/catalog-cli/products/upsert', ['catalog']],
+  ['POST /admin/catalog-cli/products/publish', ['catalog']],
+  ['POST /admin/catalog-cli/reviews/media/prepare', ['reviews']],
+  ['POST /admin/catalog-cli/reviews/media/complete', ['reviews']],
+  ['GET /admin/catalog-cli/reviews/list', ['reviews', 'content_read']],
+  ['GET /admin/catalog-cli/reviews/status', ['reviews', 'content_read']],
+  ['POST /admin/catalog-cli/reviews/upsert', ['reviews']],
+  ['POST /admin/catalog-cli/reviews/moderate', ['reviews']],
+  ['POST /admin/catalog-cli/daily/media/prepare', ['daily']],
+  ['POST /admin/catalog-cli/daily/media/complete', ['daily']],
+  ['GET /admin/catalog-cli/daily/list', ['daily', 'content_read']],
+  ['GET /admin/catalog-cli/daily/status', ['daily', 'content_read']],
+  ['POST /admin/catalog-cli/daily/upsert', ['daily']],
+  ['POST /admin/catalog-cli/daily/publish', ['daily']],
+  ['POST /admin/catalog-cli/daily/unpublish', ['daily']],
 ])
 
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
-  const domain = routes.get(req.method + ' ' + req.originalUrl.split('?')[0])
-  if (!domain) return res.status(403).json({ message: 'Outside CLI scope' })
+  const scope = routes.get(req.method + ' ' + req.originalUrl.split('?')[0])
+  if (!scope) return res.status(403).json({ message: 'Outside CLI scope' })
   const actor = cliActor(req)
   if (!actor) return unauthorized(res)
-  if (domain !== 'staff' && !actor.cli_domains.includes(domain)) {
+  if (scope !== 'staff' && !scope.some(domain => actor.cli_domains.includes(domain))) {
+    const [domain] = scope
     const permission = domain === 'catalog' ? 'products' : domain === 'reviews' ? 'reviews' : 'products or store-settings'
     return res.status(403).json({ permission, message: 'Missing permission: ' + permission })
   }

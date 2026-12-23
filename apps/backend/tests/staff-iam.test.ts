@@ -554,9 +554,29 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await request(contacts,403,second)
     await request(contacts,403,second,{},same)
     const originalSettings = (await request(contacts,200,root)).data
+    const readerRole = { ...role,permissions:['content-read'] }
+    const reader = (await request(admin+'/roles/'+saved.role.id,200,root,
+      {revision:current.revision,role:readerRole},same,'PUT')).data
+    const browser = await begin()
+    assert.equal((await request(browser.path,302,browser.tx)).location,'/app/login?iam_error=access_denied')
+    for (const path of ['/admin/orders','/admin/customers','/admin/payment-bills','/admin/products',admin+'/roles']) {
+      await request(path,403,second)
+      await request(path,403,second,{},same)
+    }
+    const cli = prefix+'/cli'
+    const { poll_id,poll_secret,authorize_url } = (await request(cli+'/start',200,'',{})).data
+    const flow = await begin(new URL(authorize_url).search.slice(1),'d4u_staff_iam_cli_tx')
+    assert.equal(sidHeader((await request(flow.path,200,flow.tx)).res),'')
+    const { access_token,user } = (await request(cli+'/poll',200,'',{poll_id,poll_secret})).data
+    assert.deepEqual(user.cli_domains,['content_read'])
+    const bearer = {authorization:'Bearer '+access_token,'x-d4u-cli-version':'0.5.1'}
+    await request('/admin/catalog-cli/whoami',200,'',undefined,bearer)
+    await request('/admin/catalog-cli/products/upsert',403,'',{},bearer)
+    await request('/admin/orders',401,'',{},bearer)
+    await request(cli+'/logout',200,'',{},bearer)
     const editorRole = { ...role,permissions:['contact-channels-edit'] }
     let revision = (await request(admin+'/roles/'+saved.role.id,200,root,
-      {revision:current.revision,role:editorRole},same,'PUT')).data.revision
+      {revision:reader.revision,role:editorRole},same,'PUT')).data.revision
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['contact-channels-edit'])
     const inherited = (await request(contacts,200,second)).data
     assert.deepEqual(inherited,originalSettings)
