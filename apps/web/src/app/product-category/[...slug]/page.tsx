@@ -3,6 +3,8 @@ import type { Metadata } from 'next'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
 import { CategoryPageRenderer } from '@/components/catalog/CategoryPageRenderer'
+import { HighCustomHotCatalogView } from '@/components/hot/HighCustomHotCatalogView'
+import { isHighCustomRootCategory } from '@/content/pages/hot'
 import {
   DEFAULT_SHOP_PAGE_SIZE,
   fetchCatalogBrowse,
@@ -137,10 +139,23 @@ export default async function ProductCategoryPage({
   )
   const hasExplicitSort = rawSearchParams.sort !== undefined
   const hasExplicitLimit = rawSearchParams.limit !== undefined
+  const isHighCustomHotView =
+    !liveConfig && isHighCustomRootCategory(slug, node.handle)
+  const rawSubParam = Array.isArray(rawSearchParams.sub)
+    ? rawSearchParams.sub[0]
+    : rawSearchParams.sub
+  const matchedInitialSub =
+    isHighCustomHotView && rawSubParam
+      ? node.children.find(
+          (child) =>
+            child.handle.toLowerCase() === rawSubParam.trim().toLowerCase()
+        ) ?? null
+      : null
+  const queryCategoryId = matchedInitialSub?.id ?? node.id
 
   const effectiveParams = {
     ...browseParams,
-    category: node.id,
+    category: queryCategoryId,
     sort:
       !hasExplicitSort && liveConfig?.filters.default_sort
         ? liveConfig.filters.default_sort
@@ -152,6 +167,7 @@ export default async function ProductCategoryPage({
   }
 
   const isDefaultCategoryBrowse =
+    !matchedInitialSub &&
     !effectiveParams.q &&
     !effectiveParams.tag &&
     !effectiveParams.collection &&
@@ -190,6 +206,21 @@ export default async function ProductCategoryPage({
         activeCategoryHandle={node.handle}
         categoryId={node.id}
         featuredCarousels={livePage?.featured_carousels ?? {}}
+      />
+    )
+  }
+
+  if (isHighCustomHotView) {
+    return (
+      <HighCustomHotCatalogView
+        basePath={node.href}
+        categoryId={node.id}
+        breadcrumbs={crumbItems}
+        params={effectiveParams}
+        result={result}
+        facets={facets}
+        subcategories={node.children}
+        initialSubcategoryHandle={matchedInitialSub?.handle ?? null}
       />
     )
   }
