@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation'
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   Contact,
   Eye,
   MonitorSmartphone,
@@ -25,6 +26,7 @@ import {
   type AdminCustomerProfileSummary,
   type CustomerProfileStatus,
 } from '@/lib/customer-profiles-api'
+import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
 import type { CustomerSearchItem } from '@/lib/admin-types'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
@@ -492,18 +494,34 @@ function CustomerProfilesPageContent() {
                   >
                     {p.order_count === null || p.order_count === undefined ? (
                       <span className="text-muted-foreground">—</span>
-                    ) : p.order_count === 0 ? (
-                      <span className="text-muted-foreground">0</span>
                     ) : permissions.canAccessUnifiedOrders ? (
                       <Link
-                        href={`/unified-orders?q=${encodeURIComponent(p.customer_no)}`}
+                        href={buildCustomerOrdersHref(p.customer_no)}
                         onClick={e => e.stopPropagation()}
-                        className="font-semibold text-foreground underline-offset-2 hover:underline"
+                        title={t(
+                          `查看 ${p.customer_no} 的产品订单`,
+                          `View product orders for ${p.customer_no}`
+                        )}
+                        data-testid={`customer-profile-order-count-btn-${p.customer_no}`}
+                        className={
+                          p.order_count > 0
+                            ? 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#0B0B0B]/20 bg-[#F7F6F3] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white cursor-pointer dark:border-border dark:bg-muted dark:text-foreground dark:hover:bg-primary dark:hover:text-primary-foreground'
+                            : 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2.5 py-1 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:border-[#0B0B0B]/40 hover:bg-[#F7F6F3] hover:text-foreground cursor-pointer dark:border-border dark:hover:bg-muted'
+                        }
                       >
-                        {p.order_count}
+                        <span>{p.order_count}</span>
+                        <ArrowUpRight className="h-3 w-3 shrink-0 opacity-65" aria-hidden="true" />
                       </Link>
                     ) : (
-                      <span className="font-semibold text-foreground">{p.order_count}</span>
+                      <span
+                        className={
+                          p.order_count > 0
+                            ? 'font-semibold text-foreground'
+                            : 'text-muted-foreground'
+                        }
+                      >
+                        {p.order_count}
+                      </span>
                     )}
                   </TableCell>
                   <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">

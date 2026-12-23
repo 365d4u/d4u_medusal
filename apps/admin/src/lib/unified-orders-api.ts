@@ -1838,6 +1838,48 @@ export function resolveStableClaimIdempotencyKey(
   }
 }
 
+export function buildCustomerOrdersHref(customerNo: string): string {
+  const code = customerNo.trim().toUpperCase()
+  const params = new URLSearchParams({
+    customer_profile_id: code,
+    customer_code: code,
+  })
+  return `/unified-orders?${params.toString()}`
+}
+
+export interface UnifiedOrdersCustomerFilter {
+  customerProfileId: string | null
+  customerCode: string | null
+}
+
+export function parseUnifiedOrdersCustomerFilter(
+  params: Pick<URLSearchParams, 'get'>
+): UnifiedOrdersCustomerFilter {
+  const rawProfileId = (params.get('customer_profile_id') || '').trim().toUpperCase()
+  const customerProfileId = CUSTOMER_NO_RE.test(rawProfileId) ? rawProfileId : null
+  const rawCode = (params.get('customer_code') || '').trim().toUpperCase()
+  const customerCode = customerProfileId
+    ? CUSTOMER_NO_RE.test(rawCode)
+      ? rawCode
+      : customerProfileId
+    : null
+  return { customerProfileId, customerCode }
+}
+
+export function buildUnifiedOrdersClearCustomerUrl(
+  params: Pick<URLSearchParams, 'entries'>
+): string {
+  const next = new URLSearchParams()
+  for (const [k, v] of params.entries()) {
+    if (k === 'customer_profile_id' || k === 'customer_code' || k === 'customer_no') {
+      continue
+    }
+    next.append(k, v)
+  }
+  const qs = next.toString()
+  return qs ? `/unified-orders?${qs}` : '/unified-orders'
+}
+
 export const unifiedOrdersApi = {
   list(
     params: AdminUnifiedOrderQuery = {},

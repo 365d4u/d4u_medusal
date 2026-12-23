@@ -108,3 +108,30 @@ export async function hasFormalDecision(db:Connection,id:string) {
       OR ${deniedLegacyMailbox('lower(btrim(c.email,$2))')})`,[id,mailboxWhitespace])
   return rows.length>0
 }
+
+/**
+ * Resolves the exact set of customer_no values belonging to a customer profile for
+ * d4u_order counting and filtering. Matches `listCustomerProfiles` order_count CTE:
+ * - Non-merged profiles (`active`, `hold`): includes self + all recursively merged descendants.
+ * - Merged profiles (`merged`): includes self only (their orders are already aggregated on the root).
+ * - Unknown profiles: returns empty array.
+ */
+export async function resolveCustomerProfileOrderNos(db:Connection,customerNo:string): Promise<string[]> {
+  const normalized = customerNo.trim().toUpperCase()
+  if (!normalized) return []
+  const { rows: [row] } = await db.query<{ member_nos: string[] | null }>(`
+    WITH RECURSIVE target AS (
+      SELECT customer_no, status FROM public.d4u_customer_profile WHERE customer_no = $1
+    ),
+    family AS (
+      SELECT customer_no AS member_no, (status <> 'merged') AS expand, ARRAY[customer_no] AS visited
+      FROM target
+      UNION ALL
+      SELECT child.customer_no, f.expand, f.visited || child.customer_no
+      FROM family f
+      JOIN public.d4u_customer_profile child ON child.merged_into_customer_no = f.member_no
+      WHERE f.expand AND cardinality(f.visited) < 64 AND NOT child.customer_no = ANY(f.visited)
+    )
+    SELECT ARRAY(SELECT member_no FROM family ORDER BY member_no) AS member_nos`, [normalized])
+  return Array.isArray(row?.member_nos) ? row.member_nos : []
+}

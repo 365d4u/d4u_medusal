@@ -4,6 +4,7 @@ import type { Connection } from '../modules/customization/store'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { addCustomerIdentity, mergeCustomerProfiles, resolveRootCustomer, revokeCustomerIdentity } from '../modules/customer-account/customer-master'
+import { resolveCustomerProfileOrderNos } from '../modules/customer-account/customer-root'
 import { familyOrderGrant, validFlowOrder } from '../modules/customer-account/flow-products-read'
 import { staffIam } from '../modules/staff-iam/http'
 import { pool } from '../modules/staff-iam/store'
@@ -128,7 +129,7 @@ async function detail(db:Connection,no:string,grant:StaffGrant):Promise<AdminCus
     ? (await hasUnifiedOrderTable(db)
       ? (await db.query<{n:number}>(
         'SELECT count(*)::int AS n FROM public.d4u_order WHERE deleted_at IS NULL AND customer_no=ANY($1)',
-        [profile.status==='merged' ? [no] : family]
+        [await resolveCustomerProfileOrderNos(db,no)]
       )).rows[0].n
       : 0)
     : null

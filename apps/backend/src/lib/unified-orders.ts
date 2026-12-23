@@ -20,7 +20,8 @@ const timestamp = z.string().datetime({offset:true}).refine(value=>Number.isFini
 const page = z.string().regex(/^\d+$/).transform(Number)
 const search = z.object({
   q:field.optional(),order_no:field.optional(),legacy_order_no:field.optional(),
-  customer_no:customer.optional(),email:field.email().optional(),status:field.optional(),
+  customer_no:customer.optional(),customer_profile_id:customer.optional(),
+  email:field.email().optional(),status:field.optional(),
   origin:z.enum(unifiedOrderOrigins).optional(),fulfillment_mode:mode.optional(),
   limit:page.pipe(z.number().min(1).max(100)).optional(),
   offset:page.pipe(z.number().max(2147483647)).optional(),

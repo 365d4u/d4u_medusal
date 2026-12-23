@@ -926,6 +926,7 @@ export const adminApi = {
         order_no: params.order_no,
         legacy_order_no: params.legacy_order_no,
         customer_no: params.customer_no,
+        customer_profile_id: params.customer_profile_id,
         email: params.email,
         status: params.status,
         origin: params.origin,

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   AlertTriangle,
   Eye,
@@ -15,10 +15,12 @@ import {
   X,
 } from 'lucide-react'
 import {
+  buildUnifiedOrdersClearCustomerUrl,
   computeOrderPaymentProgress,
   formatBespokeProgressHeadline,
   formatBigIntUsd,
   formatUnifiedOrderError,
+  parseUnifiedOrdersCustomerFilter,
   shouldShowPaymentProgressBar,
   translateFulfillmentMode,
   translateStudioStage,
@@ -84,13 +86,21 @@ function statusBadgeVariant(
 function UnifiedOrdersPageContent() {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
+  const router = useRouter()
   const searchParams = useSearchParams()
 
   const initialQ = (searchParams.get('q') || '').trim()
   const initialOpenId = (searchParams.get('openId') || '').trim()
+  const initialCustomerFilter = parseUnifiedOrdersCustomerFilter(searchParams)
 
   const [searchInput, setSearchInput] = React.useState(initialQ)
   const [submittedQ, setSubmittedQ] = React.useState(initialQ)
+  const [customerProfileId, setCustomerProfileId] = React.useState<string | null>(
+    initialCustomerFilter.customerProfileId
+  )
+  const [customerCode, setCustomerCode] = React.useState<string | null>(
+    initialCustomerFilter.customerCode
+  )
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all')
   const [modeFilter, setModeFilter] = React.useState<ModeFilter>('all')
   const [offset, setOffset] = React.useState(0)
@@ -137,10 +147,18 @@ function UnifiedOrdersPageContent() {
   React.useEffect(() => {
     const qParam = (searchParams.get('q') || '').trim()
     const openIdParam = (searchParams.get('openId') || '').trim()
+    const nextCustomer = parseUnifiedOrdersCustomerFilter(searchParams)
     if (qParam && qParam !== submittedQ) {
       setSearchInput(qParam)
       setSubmittedQ(qParam)
       setOffset(0)
+    }
+    if (nextCustomer.customerProfileId !== customerProfileId) {
+      setCustomerProfileId(nextCustomer.customerProfileId)
+      setCustomerCode(nextCustomer.customerCode)
+      setOffset(0)
+    } else if (nextCustomer.customerCode !== customerCode) {
+      setCustomerCode(nextCustomer.customerCode)
     }
     if (openIdParam) {
       setSelectedOrderId(openIdParam)
@@ -162,6 +180,7 @@ function UnifiedOrdersPageContent() {
       const res = await unifiedOrdersApi.list(
         {
           q: submittedQ.trim() || undefined,
+          customer_profile_id: customerProfileId || undefined,
           status: statusFilter === 'all' ? undefined : statusFilter,
           fulfillment_mode: modeFilter === 'all' ? undefined : modeFilter,
           limit: PAGE_SIZE,
@@ -184,6 +203,7 @@ function UnifiedOrdersPageContent() {
   }, [
     permissions.canAccessUnifiedOrders,
     submittedQ,
+    customerProfileId,
     statusFilter,
     modeFilter,
     offset,
@@ -268,17 +288,32 @@ function UnifiedOrdersPageContent() {
     setSubmittedQ(searchInput)
   }
 
+  const handleClearCustomerFilter = () => {
+    setCustomerProfileId(null)
+    setCustomerCode(null)
+    setOffset(0)
+    router.replace(buildUnifiedOrdersClearCustomerUrl(searchParams))
+  }
+
   const handleClearFilters = () => {
     cancelPendingDebounce()
     setSearchInput('')
     setSubmittedQ('')
+    setCustomerProfileId(null)
+    setCustomerCode(null)
     setStatusFilter('all')
     setModeFilter('all')
     setOffset(0)
+    if (customerProfileId || searchParams.get('customer_profile_id') || searchParams.get('q')) {
+      router.replace('/unified-orders')
+    }
   }
 
   const hasActiveFilters =
-    Boolean(submittedQ.trim()) || statusFilter !== 'all' || modeFilter !== 'all'
+    Boolean(submittedQ.trim()) ||
+    Boolean(customerProfileId) ||
+    statusFilter !== 'all' ||
+    modeFilter !== 'all'
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
@@ -436,6 +471,29 @@ function UnifiedOrdersPageContent() {
               {t('刷新', 'Refresh')}
             </Button>
           </form>
+
+          {customerProfileId ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span
+                data-testid="unified-orders-customer-filter-pill"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#0B0B0B]/20 bg-[#F7F6F3] py-1 pl-3 pr-2 text-xs font-medium text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+              >
+                <span className="text-muted-foreground">{t('客户', 'Customer')}</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {customerCode || customerProfileId}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearCustomerFilter}
+                  aria-label={t('清除客户筛选', 'Clear customer filter')}
+                  data-testid="unified-orders-customer-filter-clear"
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[#0B0B0B] hover:text-white cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 

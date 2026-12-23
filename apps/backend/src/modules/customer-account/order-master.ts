@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
-import { resolveRootCustomer } from './customer-root'
+import { resolveCustomerProfileOrderNos, resolveRootCustomer } from './customer-root'
 import { evaluateUnifiedOrderStagePaymentGate, studioStages, unifiedOrderStatuses, type AdminUnifiedOrderCreateRequest,
   type AdminUnifiedOrderMilestonesRequest, type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery, type AdminUnifiedOrderListResponse, type UnifiedOrder,
@@ -217,6 +217,10 @@ export async function listUnifiedOrders(db:Connection,input:AdminUnifiedOrderQue
     return 'customer_no=ANY('+bind(root?.all_customer_nos??[])+'::text[])'
   }
   if (input.customer_no) filters.push(await family(input.customer_no,false))
+  if (input.customer_profile_id) {
+    const memberNos = await resolveCustomerProfileOrderNos(db,input.customer_profile_id)
+    filters.push('customer_no=ANY('+bind(memberNos)+'::text[])')
+  }
   if (input.email) filters.push(await family(input.email,true))
   if (input.q) {
     const q = input.q.trim().toUpperCase(), term = bind(q)

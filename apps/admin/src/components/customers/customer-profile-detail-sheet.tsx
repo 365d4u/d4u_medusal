@@ -1,10 +1,12 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   Ban,
   CheckCircle2,
   GitMerge,
@@ -35,6 +37,7 @@ import {
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
+import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -462,9 +465,28 @@ export function CustomerProfileDetailSheet({
 
                   {/* Order Stats (Independent, Permission-Gated, Never Summed) */}
                   <section className="space-y-2.5">
-                    <h3 className="text-sm font-semibold text-foreground">
-                      {t('关联订单', 'Linked Orders')}
-                    </h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('关联订单', 'Linked Orders')}
+                      </h3>
+                      {permissions.canAccessUnifiedOrders &&
+                      profile.order_count !== null &&
+                      profile.order_count !== undefined ? (
+                        <Link
+                          href={buildCustomerOrdersHref(profile.customer_no)}
+                          data-testid="profile-detail-orders-link-btn"
+                          className={
+                            profile.order_count > 0
+                              ? 'inline-flex items-center gap-1.5 rounded-md border border-[#0B0B0B]/20 bg-[#F7F6F3] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white cursor-pointer dark:border-border dark:bg-muted dark:text-foreground dark:hover:bg-primary dark:hover:text-primary-foreground'
+                              : 'inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-background px-2.5 py-1 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:border-[#0B0B0B]/40 hover:bg-[#F7F6F3] hover:text-foreground cursor-pointer dark:border-border dark:hover:bg-muted'
+                          }
+                        >
+                          <span>{t('产品订单', 'Product Orders')}</span>
+                          <span className="font-mono">{profile.order_count}</span>
+                          <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                        </Link>
+                      ) : null}
+                    </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div
                         className="rounded-xl border border-border bg-card p-3.5"

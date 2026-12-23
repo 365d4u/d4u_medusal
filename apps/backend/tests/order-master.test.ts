@@ -123,6 +123,31 @@ test('milestone payment gates enforce full settlement for delivery and explicit 
   assert.equal(delivered.version,3)
 })
 
+test('listUnifiedOrders customer_profile_id filter uses exact same recursive merged-family rule as customer-profiles order_count',async()=>{
+  const queries:Array<{sql:string,params:unknown[]|undefined}> = []
+  const db = {
+    query: async (sql:string,params?:unknown[])=>{
+      queries.push({sql,params:params?[...params]:undefined})
+      if (sql.includes('merged_into_customer_no = f.member_no')) {
+        return {rows:[{member_nos:['CUS1','CUS2']}]}
+      }
+      if (sql.startsWith('SELECT count(*)::int AS count')) {
+        return {rows:[{count:3}]}
+      }
+      return {rows:[{id:'ORD_1',order_no:'CD26DEC0001',customer_no:'CUS1'}]}
+    },
+  }
+  const res = await listUnifiedOrders(db as any,{customer_profile_id:'cus2',limit:20,offset:0})
+  assert.equal(res.count,3)
+  assert.equal(res.orders.length,1)
+  assert.equal(queries.length,3)
+  assert.match(queries[0].sql,/status <> 'merged'/)
+  assert.match(queries[0].sql,/merged_into_customer_no = f\.member_no/)
+  assert.deepEqual(queries[0].params,['CUS2'])
+  assert.match(queries[1].sql,/customer_no=ANY\(\$1::text\[\]\)/)
+  assert.deepEqual(queries[1].params,[['CUS1','CUS2']])
+})
+
 // Run against an independent copy of an empty locally migrated PG17 cluster.
 if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
   const url = new URL(process.env.DATABASE_URL!)

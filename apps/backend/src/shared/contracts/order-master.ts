@@ -41,6 +41,8 @@ export interface AdminUnifiedOrderQuery {
   order_no?: string
   legacy_order_no?: string
   customer_no?: string
+  /** Filter by customer profile key (CUS...) using the exact same merged-family rule as customer-profiles order_count. */
+  customer_profile_id?: string
   email?: string
   status?: string
   origin?: UnifiedOrderOrigin

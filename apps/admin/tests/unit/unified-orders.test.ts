@@ -15,8 +15,10 @@ import {
   buildAdvanceStagePayload,
   buildCancelOrderPayload,
   buildCreateUnifiedOrderPayload,
+  buildCustomerOrdersHref,
   buildLogisticsUpdatePayload,
   buildStageAdvancePopoverModel,
+  buildUnifiedOrdersClearCustomerUrl,
   buildUpdateMilestonesPayload,
   buildUpdatePricingPayload,
   calculatePaidRatioBps,
@@ -39,6 +41,7 @@ import {
   isFullPaymentRequiredError,
   isStandardOrder,
   isUnifiedOrderVersionConflict,
+  parseUnifiedOrdersCustomerFilter,
   parseUsdInputToCentsString,
   resolveStableClaimIdempotencyKey,
   shouldShowPaymentProgressBar,
@@ -1252,4 +1255,63 @@ test('anchored stage progression popover covers all 4 payment-gate states and de
   assert.equal(detailSrc.includes('stage-popover-delivery-blocked'), true)
   assert.equal(detailSrc.includes('stage-popover-delivery-met'), true)
   assert.equal(detailSrc.includes('stage-popover-confirm-btn'), true)
+})
+
+test('customer-profiles order count button links to /unified-orders with customer_profile_id filter and removable pill', () => {
+  assert.equal(
+    buildCustomerOrdersHref('cus6290'),
+    '/unified-orders?customer_profile_id=CUS6290&customer_code=CUS6290'
+  )
+
+  assert.deepEqual(
+    parseUnifiedOrdersCustomerFilter(
+      new URLSearchParams('customer_profile_id=cus6290&customer_code=cus6290')
+    ),
+    { customerProfileId: 'CUS6290', customerCode: 'CUS6290' }
+  )
+  assert.deepEqual(
+    parseUnifiedOrdersCustomerFilter(new URLSearchParams('customer_profile_id=CUS6290')),
+    { customerProfileId: 'CUS6290', customerCode: 'CUS6290' }
+  )
+  assert.deepEqual(
+    parseUnifiedOrdersCustomerFilter(new URLSearchParams('customer_profile_id=bad_id')),
+    { customerProfileId: null, customerCode: null }
+  )
+
+  assert.equal(
+    buildUnifiedOrdersClearCustomerUrl(
+      new URLSearchParams('customer_profile_id=CUS6290&customer_code=CUS6290')
+    ),
+    '/unified-orders'
+  )
+  assert.equal(
+    buildUnifiedOrdersClearCustomerUrl(
+      new URLSearchParams('customer_profile_id=CUS6290&customer_code=CUS6290&q=CD26DEC')
+    ),
+    '/unified-orders?q=CD26DEC'
+  )
+
+  const cusPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/customer-profiles/page.tsx'),
+    'utf8'
+  )
+  assert.equal(cusPageSrc.includes('customer-profile-order-count-btn-'), true)
+  assert.equal(cusPageSrc.includes('buildCustomerOrdersHref(p.customer_no)'), true)
+  assert.equal(cusPageSrc.includes('onClick={e => e.stopPropagation()}'), true)
+
+  const cusDetailSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/customers/customer-profile-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.equal(cusDetailSrc.includes('profile-detail-orders-link-btn'), true)
+  assert.equal(cusDetailSrc.includes('buildCustomerOrdersHref(profile.customer_no)'), true)
+
+  const ordersPageSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/unified-orders/page.tsx'),
+    'utf8'
+  )
+  assert.equal(ordersPageSrc.includes('customer_profile_id: customerProfileId || undefined'), true)
+  assert.equal(ordersPageSrc.includes('unified-orders-customer-filter-pill'), true)
+  assert.equal(ordersPageSrc.includes('unified-orders-customer-filter-clear'), true)
+  assert.equal(ordersPageSrc.includes('buildUnifiedOrdersClearCustomerUrl'), true)
 })
