@@ -709,15 +709,16 @@
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
 }
 
-.hc-story-cta {
+.hc-cta.hc-story-cta {
   background: #ffffff;
   color: #111111;
   gap: 8px;
   padding: 0 22px;
 }
 
-.hc-story-cta:hover {
-  background: #ececec;
+.hc-cta.hc-story-cta:hover:not(:disabled) {
+  background: #f2f2f2;
+  color: #111111;
 }
 
 .hc-tap {
