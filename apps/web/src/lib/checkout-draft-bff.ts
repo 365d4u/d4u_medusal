@@ -968,6 +968,26 @@ function decryptDraftCookie(
   return parsed as unknown as DecryptedDraftPayload
 }
 
+function normalizeHostForProtocol(rawHost: string, protocol: string): string | null {
+  const trimmed = rawHost.trim().toLowerCase()
+  if (!trimmed || /[\s,/@\\]/.test(trimmed)) return null
+  try {
+    const parsed = new URL(`${protocol}//${trimmed}`)
+    if (
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null
+    }
+    return parsed.host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
 function hasExactTrustedHost(
   request: Request,
   originUrl: URL,
@@ -984,29 +1004,39 @@ function hasExactTrustedHost(
     return false
   }
   const host = (rawHost || requestUrlHost).toLowerCase()
+  const normalizedHost = normalizeHostForProtocol(host, originUrl.protocol)
+  if (!normalizedHost) {
+    return false
+  }
   const rawForwardedHost = request.headers.get('x-forwarded-host')
   const runtimeEnv = env ?? process.env
   const hasCanonicalOriginEnv = Boolean(
     runtimeEnv.APP_ORIGIN?.trim() || runtimeEnv.NEXT_PUBLIC_SITE_URL?.trim()
   )
+  const hostMatchesOrLoopback =
+    normalizedHost === originUrl.host || (hasCanonicalOriginEnv && LOOPBACK_HOST_RE.test(host))
 
   // Tighten proxy trust boundary (P2-4):
-  // - Reject multi-value / ambiguous X-Forwarded-Host headers.
-  // - Reject any X-Forwarded-Host that disagrees with the validated Origin host.
-  // - Only allow X-Forwarded-Host to bridge Host when Host is a local loopback reverse proxy
-  //   AND canonical APP_ORIGIN / NEXT_PUBLIC_SITE_URL was explicitly validated.
+  // - Reject any X-Forwarded-Host containing an ambiguous/disagreeing host (e.g. `www.365d4u.com, evil.test`).
+  // - Normalize explicit default ports (`:443` for https, `:80` for http) and accept identical multi-hop
+  //   canonical proxy entries (e.g. CDN + Nginx both appending `www.365d4u.com`).
+  // - Allow loopback reverse-proxy Host (127.0.0.1/localhost/[::1]) when canonical APP_ORIGIN /
+  //   NEXT_PUBLIC_SITE_URL was already strictly validated by validateMutationRequest.
   if (rawForwardedHost !== null) {
-    const trimmedForwarded = rawForwardedHost.trim().toLowerCase()
-    if (!trimmedForwarded || /[,\s/@\\]/.test(trimmedForwarded)) {
+    const hops = rawForwardedHost.split(',').map((h) => h.trim())
+    if (hops.length === 0 || hops.some((h) => !h)) {
       return false
     }
-    if (trimmedForwarded !== originUrl.host) {
-      return false
+    for (const hop of hops) {
+      const normalizedHop = normalizeHostForProtocol(hop, originUrl.protocol)
+      if (!normalizedHop || normalizedHop !== originUrl.host) {
+        return false
+      }
     }
-    return host === originUrl.host || (hasCanonicalOriginEnv && LOOPBACK_HOST_RE.test(host))
+    return hostMatchesOrLoopback
   }
 
-  return host === originUrl.host
+  return hostMatchesOrLoopback
 }
 
 export async function handleCheckoutDraft(request: Request, options: BffRuntimeOptions = {}) {
@@ -1387,7 +1417,10 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
         markRevokedNonce(saved.nonce, secret, exp, nowMs),
       ]
       await persistRevocations(secret, revEntries, nowMs, options.env)
-      return reply(null, { cookies: [clearCookieHeader] })
+      return reply(null, {
+        cookies: [clearCookieHeader],
+        extraHeaders: { 'X-D4U-Draft-Gen-Changed': '1' },
+      })
     }
     if (!equal(saved.nonce, nonce)) {
       // Mismatched nonce (different tab or guessed request): never leak and never destroy owner's cookie.

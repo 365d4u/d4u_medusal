@@ -70,6 +70,7 @@ type NonceIndex = {
   minRev?: number
   genTag?: string
   noteOffRev?: number
+  pendingSaveAt?: number
 }
 
 const LEGACY_INDEX_KEY = 'd4u_checkout_draft_v1'
@@ -79,6 +80,8 @@ const LEGACY_PLAINTEXT_PREFIX = 'd4u_form_draft_v2:'
 // Must stay 100% identical to SESSION_SYNC_STORAGE_KEY in store-api.ts (P0-1).
 const SESSION_SYNC_STORAGE_KEY = 'd4u_auth_session_signal_v1'
 const DRAFT_TTL_MS = 900_000
+const KEEPALIVE_GRACE_MS = 3_000
+const KEEPALIVE_RETRY_DELAYS_MS = [150, 300, 500] as const
 const MAX_STORED_NONCES = 12
 const NONCE_RE = /^[A-Za-z0-9_-]{43}$/
 const GEN_TAG_RE = /^[0-9a-f]{16}$/
@@ -399,6 +402,12 @@ function parseNonceIndex(raw: string | null): NonceIndex | null {
         parsed.noteOffRev > 0
           ? parsed.noteOffRev
           : undefined
+      const pendingSaveAt =
+        typeof parsed.pendingSaveAt === 'number' &&
+        Number.isSafeInteger(parsed.pendingSaveAt) &&
+        parsed.pendingSaveAt > 0
+          ? parsed.pendingSaveAt
+          : undefined
       return {
         nonce: parsed.nonce,
         exp: parsed.exp,
@@ -406,6 +415,7 @@ function parseNonceIndex(raw: string | null): NonceIndex | null {
         ...(minRev !== undefined ? { minRev } : {}),
         ...(genTag !== undefined ? { genTag } : {}),
         ...(noteOffRev !== undefined ? { noteOffRev } : {}),
+        ...(pendingSaveAt !== undefined ? { pendingSaveAt } : {}),
       }
     }
   } catch {
@@ -414,11 +424,23 @@ function parseNonceIndex(raw: string | null): NonceIndex | null {
   return null
 }
 
+function safeRemoveItem(storage: Storage, key: string): void {
+  try {
+    storage.removeItem(key)
+  } catch {
+    // Ignore restricted WebView / private mode storage errors.
+  }
+}
+
 function collectStorageKeys(storage: Storage): string[] {
   const keys: string[] = []
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i)
-    if (key) keys.push(key)
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)
+      if (key) keys.push(key)
+    }
+  } catch {
+    // Ignore restricted storage errors.
   }
   return keys
 }
@@ -557,6 +579,11 @@ function serializeScopedIndex(index: NonceIndex): string {
     index.noteOffRev > 0
       ? { noteOffRev: index.noteOffRev }
       : {}),
+    ...(typeof index.pendingSaveAt === 'number' &&
+    Number.isSafeInteger(index.pendingSaveAt) &&
+    index.pendingSaveAt > 0
+      ? { pendingSaveAt: index.pendingSaveAt }
+      : {}),
   })
 }
 
@@ -621,7 +648,8 @@ function extractGenTag(body: unknown, headerGenTag: string | null): string | und
 async function postWithStatus(
   body: object,
   timeout: number,
-  externalSignal?: AbortSignal
+  externalSignal?: AbortSignal,
+  keepalive = true
 ): Promise<{
   status: number
   body: unknown
@@ -646,7 +674,7 @@ async function postWithStatus(
       cache: 'no-store',
       body: JSON.stringify(body),
       signal: controller.signal,
-      keepalive: true,
+      ...(keepalive ? { keepalive: true } : {}),
     })
     const preserved = res.headers?.get?.('x-d4u-draft-preserved') === '1'
     const genChanged = res.headers?.get?.('x-d4u-draft-gen-changed') === '1'
@@ -743,7 +771,9 @@ export async function verifyCheckoutDraftGeneration(
   if (!GEN_TAG_RE.test(expectedGenTag)) return true
   const res = await postWithStatus(
     { action: 'verify_gen', expected_gen_tag: expectedGenTag },
-    2500
+    2500,
+    undefined,
+    false
   )
   if (res?.genChanged) {
     handleGenChangedSignal(options?.onGenChanged)
@@ -1087,6 +1117,7 @@ export function saveCheckoutDraftKeepalive(
         ...(liveExisting?.minRev ? { minRev: liveExisting.minRev } : {}),
         ...(expectedGenTag ? { genTag: expectedGenTag } : {}),
         ...(optimisticNoteOffRev ? { noteOffRev: optimisticNoteOffRev } : {}),
+        pendingSaveAt: nowMs,
       },
       nowMs
     )
@@ -1094,7 +1125,10 @@ export function saveCheckoutDraftKeepalive(
     return false
   }
 
-  abortPendingSave(key)
+  // Do NOT abort an already-dispatched debounced save on pagehide: if it already reached the
+  // server and replaced the prior ciphertext, aborting it in the browser would discard its
+  // Set-Cookie while this keepalive save is still in-flight. Server monotonic rev + client
+  // scopeSaveSeq guarantee newer edits always win cleanly.
   const startEpoch = draftEpoch
   const seq = (scopeSaveSeq.get(key) ?? 0) + 1
   scopeSaveSeq.set(key, seq)
@@ -1132,7 +1166,7 @@ export function saveCheckoutDraftKeepalive(
       if (currentStorage) {
         const stored = readScopedIndex(currentStorage, key)
         if (stored?.nonce === body.nonce) {
-          currentStorage.removeItem(key)
+          safeRemoveItem(currentStorage, key)
         }
         removeLegacyIfMatchingOrOrphan(currentStorage, new Set([body.nonce]))
       }
@@ -1216,7 +1250,7 @@ export async function restoreCheckoutDraft(
 
   if (index) {
     if (index.exp <= nowMs) {
-      storage.removeItem(key)
+      safeRemoveItem(storage, key)
       removeLegacyIfMatchingOrOrphan(storage, new Set([index.nonce]))
       void postWithStatus({ action: 'discard', kind, nonce: index.nonce }, 3000)
       return null
@@ -1240,7 +1274,7 @@ export async function restoreCheckoutDraft(
       return null
     }
     if (legacy.exp <= nowMs) {
-      storage.removeItem(legacySource === 'primary' ? LEGACY_INDEX_KEY : PRESERVED_LEGACY_INDEX_KEY)
+      safeRemoveItem(storage, legacySource === 'primary' ? LEGACY_INDEX_KEY : PRESERVED_LEGACY_INDEX_KEY)
       void postWithStatus({ action: 'discard', kind, nonce: legacy.nonce }, 3000)
       return null
     }
@@ -1253,16 +1287,21 @@ export async function restoreCheckoutDraft(
 
   // P0-1: Verify creation-time auth signal BEFORE reading from server.
   if (index.authSignal !== undefined && startSessionSignal !== index.authSignal) {
-    storage.removeItem(key)
+    safeRemoveItem(storage, key)
     removeLegacyIfMatchingOrOrphan(storage, new Set([index.nonce]))
     void postWithStatus({ action: 'discard', kind, nonce: index.nonce }, 3000)
     return null
   }
 
-  const res = await postWithStatus(
-    { action: 'read', kind, target: normalizedTarget, nonce: index.nonce },
-    3500
-  )
+  const readOnce = () =>
+    postWithStatus(
+      { action: 'read', kind, target: normalizedTarget, nonce: index.nonce },
+      3500,
+      undefined,
+      false
+    )
+
+  let res = await readOnce()
 
   if (res?.genChanged) {
     handleGenChangedSignal()
@@ -1270,15 +1309,58 @@ export async function restoreCheckoutDraft(
   }
 
   // Re-verify session signal and clear epoch AFTER awaiting network response (P0-1).
-  const afterSessionSignal = readSessionSignal()
-  if (
-    draftEpoch !== startEpoch ||
-    afterSessionSignal !== startSessionSignal ||
-    (index.authSignal !== undefined && afterSessionSignal !== index.authSignal)
-  ) {
+  const isStaleReadContext = () => {
+    const sig = readSessionSignal()
+    return (
+      draftEpoch !== startEpoch ||
+      sig !== startSessionSignal ||
+      (index.authSignal !== undefined && sig !== index.authSignal)
+    )
+  }
+
+  if (isStaleReadContext()) {
     return null
   }
   if (!res) return null
+
+  // When an unloading tab just dispatched a keepalive save (`pendingSaveAt` within grace window),
+  // the reloaded page's initial `read` can race ahead of the browser committing the keepalive
+  // response's Set-Cookie header. Retry briefly while keeping all epoch/session/gen guards intact
+  // so immediate refresh recovers 100% of form fields instead of wiping the nonce on a transient 204.
+  if (
+    res.status === 204 &&
+    !legacySource &&
+    (scopeSaveSeq.get(key) ?? 0) === startSaveSeq &&
+    typeof index.pendingSaveAt === 'number' &&
+    Date.now() - index.pendingSaveAt >= 0 &&
+    Date.now() - index.pendingSaveAt <= KEEPALIVE_GRACE_MS
+  ) {
+    for (const delayMs of KEEPALIVE_RETRY_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+      if (
+        isStaleReadContext() ||
+        (scopeSaveSeq.get(key) ?? 0) !== startSaveSeq ||
+        Date.now() >= index.exp
+      ) {
+        return null
+      }
+      const retryRes = await readOnce()
+      if (retryRes?.genChanged) {
+        handleGenChangedSignal()
+        return null
+      }
+      if (isStaleReadContext()) {
+        return null
+      }
+      if (!retryRes) {
+        return null
+      }
+      res = retryRes
+      if (res.status !== 204) {
+        break
+      }
+    }
+  }
 
   if (res.status === 204) {
     // P1-1: Never wipe a newer live scoped index if a save occurred while this read was in flight,
@@ -1304,7 +1386,7 @@ export async function restoreCheckoutDraft(
             if (legacySource === 'primary') {
               const currentLegacy = readLegacyIndex(currentStorage)
               if (currentLegacy?.nonce === index.nonce) {
-                currentStorage.removeItem(LEGACY_INDEX_KEY)
+                safeRemoveItem(currentStorage, LEGACY_INDEX_KEY)
               }
             }
             scheduleNextExpiryCleanup(currentStorage)
@@ -1315,19 +1397,19 @@ export async function restoreCheckoutDraft(
           if (legacySource === 'primary') {
             const currentLegacy = readLegacyIndex(currentStorage)
             if (currentLegacy?.nonce === index.nonce) {
-              currentStorage.removeItem(LEGACY_INDEX_KEY)
+              safeRemoveItem(currentStorage, LEGACY_INDEX_KEY)
             }
           } else {
             const currentPreserved = readPreservedLegacyIndex(currentStorage)
             if (currentPreserved?.nonce === index.nonce) {
-              currentStorage.removeItem(PRESERVED_LEGACY_INDEX_KEY)
+              safeRemoveItem(currentStorage, PRESERVED_LEGACY_INDEX_KEY)
             }
           }
         }
       } else if (!res.preserved) {
         const currentScoped = readScopedIndex(currentStorage, key)
         if (currentScoped?.nonce === index.nonce) {
-          currentStorage.removeItem(key)
+          safeRemoveItem(currentStorage, key)
         }
         removeLegacyIfMatchingOrOrphan(currentStorage, new Set([index.nonce]))
       }
@@ -1379,13 +1461,16 @@ export async function restoreCheckoutDraft(
     scopeGenTag.set(key, resolvedGenTag)
   }
 
-  // Promote orphan legacy index or persist newly learned genTag onto the scoped index without extending TTL.
+  // Promote orphan legacy index, clear settled pendingSaveAt, or persist newly learned genTag
+  // onto the scoped index without extending TTL.
   if (
     currentStorageAfter &&
     draftEpoch === startEpoch &&
     readSessionSignal() === startSessionSignal &&
     (scopeSaveSeq.get(key) ?? 0) === startSaveSeq &&
-    (legacySource || (resolvedGenTag && latestIndex.genTag !== resolvedGenTag))
+    (legacySource ||
+      latestIndex.pendingSaveAt !== undefined ||
+      (resolvedGenTag && latestIndex.genTag !== resolvedGenTag))
   ) {
     try {
       currentStorageAfter.setItem(
