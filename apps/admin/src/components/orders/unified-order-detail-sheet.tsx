@@ -156,7 +156,10 @@ export function UnifiedOrderDetailSheet({
   onOrderChanged,
 }: UnifiedOrderDetailSheetProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const progressPaymentEnabled = transitionCapabilities.order_progress_payment_enabled
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
   const router = useRouter()
 
   const [loading, setLoading] = React.useState(false)
@@ -288,7 +291,7 @@ export function UnifiedOrderDetailSheet({
 
   const handleSavePricing = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!detail) return
+    if (!detail || (!isStandardOrder(detail) && !customOrderMutationsEnabled)) return
     setPricingError(null)
     setPricingVersionConflict(false)
 
@@ -379,7 +382,7 @@ export function UnifiedOrderDetailSheet({
   }
 
   const openStageAdvancePopover = (targetStage: StudioStage, anchorEl: HTMLElement) => {
-    if (!detail) return
+    if (!detail || (!isStandardOrder(detail) && !customOrderMutationsEnabled)) return
     setMilestonesError(null)
     setMilestonesVersionConflict(false)
     setMilestonesPaymentBlocked(false)
@@ -400,7 +403,7 @@ export function UnifiedOrderDetailSheet({
 
   const handleConfirmPopoverAdvance = async (e?: React.FormEvent) => {
     e?.preventDefault()
-    if (!detail || !stagePopover) return
+    if (!detail || !stagePopover || (!isStandardOrder(detail) && !customOrderMutationsEnabled)) return
     const model = buildStageAdvancePopoverModel(detail, stagePopover.targetStage, locale)
     if (!model.canSubmit) return
 
@@ -488,7 +491,7 @@ export function UnifiedOrderDetailSheet({
   }
 
   const handleConfirmCancelOrder = async () => {
-    if (!detail) return
+    if (!detail || (!isStandardOrder(detail) && !customOrderMutationsEnabled)) return
     let payload
     try {
       payload = buildCancelOrderPayload(detail, locale)
@@ -518,16 +521,34 @@ export function UnifiedOrderDetailSheet({
   )
 
   const isStandard = isStandardOrder(detail)
+  const canMutateThisOrder = isStandard || customOrderMutationsEnabled
   const isCancelled = detail?.status === 'cancelled'
+
+  React.useEffect(() => {
+    if (!customOrderMutationsEnabled) {
+      setCreateBillOpen(false)
+      setManualRefundOpen(false)
+      if (!isStandard) {
+        setPricingOpen(false)
+        setStagePopover(null)
+        setCancelConfirmOpen(false)
+      }
+    }
+  }, [customOrderMutationsEnabled, isStandard])
+
   const isEligibleForQuickProgress = permissions.canAccessCustomOrders && detail
     ? isOrderEligibleForQuickProgressLink(detail)
     : false
   const quickProgressPreset = React.useMemo(
     () =>
       detail
-        ? computeQuickProgressPresetFromOrder(detail, quickProgressCanCollect)
+        ? computeQuickProgressPresetFromOrder(
+            detail,
+            quickProgressCanCollect,
+            progressPaymentEnabled
+          )
         : null,
-    [detail, quickProgressCanCollect]
+    [detail, quickProgressCanCollect, progressPaymentEnabled]
   )
 
   const handleToggleQuickProgress = () => {
@@ -538,7 +559,7 @@ export function UnifiedOrderDetailSheet({
       quickProgressCheckAbortRef.current?.abort()
       return
     }
-    const preset = computeQuickProgressPresetFromOrder(detail, true)
+    const preset = computeQuickProgressPresetFromOrder(detail, true, progressPaymentEnabled)
     setQuickProgressCanCollect(true)
     setQuickProgressAmountInput(preset.draft.amount_input)
     setQuickProgressDirty(false)
@@ -546,7 +567,7 @@ export function UnifiedOrderDetailSheet({
     setQuickProgressResult(null)
     setQuickProgressOpen(true)
 
-    if (detail.customer_no) {
+    if (progressPaymentEnabled && detail.customer_no) {
       quickProgressCheckAbortRef.current?.abort()
       const controller = new AbortController()
       quickProgressCheckAbortRef.current = controller
@@ -572,11 +593,12 @@ export function UnifiedOrderDetailSheet({
 
     const draft = {
       ...quickProgressPreset.draft,
-      amount_input: quickProgressAmountInput,
+      amount_input: progressPaymentEnabled ? quickProgressAmountInput : '0',
     }
     const built = buildProgressLinkCreatePayload({
       drafts: [draft],
       canCollect: quickProgressCanCollect,
+      paymentEnabled: progressPaymentEnabled,
       ttlDays: PROGRESS_LINK_DEFAULT_TTL_DAYS,
       createShortLink: true,
     })
@@ -637,9 +659,12 @@ export function UnifiedOrderDetailSheet({
     [paymentLinks]
   )
   const canRecordManualRefund =
+    customOrderMutationsEnabled &&
     permissions.canRecordManualRefund &&
     Boolean(detail) &&
     (parseCentsBigInt(detail?.total_paid_cents) ?? 0n) > 0n
+  const canInitiateOrderPayment =
+    customOrderMutationsEnabled && permissions.canCreateManualInvoices && !isCancelled
   const orderCoverUrl = detail?.preview_url || detail?.product_thumbnail || null
   const orderLineItems = React.useMemo(() => detail?.line_items ?? [], [detail?.line_items])
   const hasLogistics = Boolean(
@@ -1072,7 +1097,8 @@ export function UnifiedOrderDetailSheet({
                         quickProgressPreset ? (() => {
                           const lockedZero = isOrderCollectionLocked(
                             quickProgressCanCollect,
-                            detail.grand_total_cents
+                            detail.grand_total_cents,
+                            progressPaymentEnabled
                           )
                           const isUnpriced = detail.grand_total_cents === null
                           const effectiveInput = lockedZero ? '0' : quickProgressAmountInput
@@ -1120,68 +1146,77 @@ export function UnifiedOrderDetailSheet({
                               ) : null}
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-[11px] font-medium text-muted-foreground">
-                                    {t('本次金额 (USD)', 'Amount (USD)')}
-                                  </span>
-                                  <div className="relative w-28">
-                                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                                      $
+                                {progressPaymentEnabled ? (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] font-medium text-muted-foreground">
+                                      {t('本次金额 (USD)', 'Amount (USD)')}
                                     </span>
-                                    <Input
-                                      type="text"
-                                      inputMode="decimal"
-                                      disabled={lockedZero || quickProgressSubmitting}
-                                      value={effectiveInput}
-                                      onChange={(e) => {
-                                        setQuickProgressDirty(true)
-                                        setQuickProgressError(null)
-                                        setQuickProgressAmountInput(e.target.value)
-                                      }}
-                                      aria-label={t('本次收款金额', 'Payment amount')}
-                                      data-testid="detail-quick-progress-amount-input"
-                                      className={`h-8 bg-background pl-6 font-mono text-xs tabular-nums ${
-                                        parsedCents === null || isOverRemaining
-                                          ? 'border-red-500'
-                                          : 'border-[#E5E2DC]'
-                                      }`}
-                                    />
-                                  </div>
+                                    <div className="relative w-28">
+                                      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                                        $
+                                      </span>
+                                      <Input
+                                        type="text"
+                                        inputMode="decimal"
+                                        disabled={lockedZero || quickProgressSubmitting}
+                                        value={effectiveInput}
+                                        onChange={(e) => {
+                                          setQuickProgressDirty(true)
+                                          setQuickProgressError(null)
+                                          setQuickProgressAmountInput(e.target.value)
+                                        }}
+                                        aria-label={t('本次收款金额', 'Payment amount')}
+                                        data-testid="detail-quick-progress-amount-input"
+                                        className={`h-8 bg-background pl-6 font-mono text-xs tabular-nums ${
+                                          parsedCents === null || isOverRemaining
+                                            ? 'border-red-500'
+                                            : 'border-[#E5E2DC]'
+                                        }`}
+                                      />
+                                    </div>
 
-                                  {!lockedZero ? (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant={parsedCents === 0 ? 'default' : 'outline'}
-                                      disabled={quickProgressSubmitting}
-                                      onClick={() => {
-                                        setQuickProgressDirty(true)
-                                        setQuickProgressError(null)
-                                        setQuickProgressAmountInput(
-                                          parsedCents === 0 && suggestedInput !== '0'
-                                            ? suggestedInput
-                                            : '0'
-                                        )
-                                      }}
-                                      className={
-                                        parsedCents === 0
-                                          ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                                          : 'h-8 border-[#E5E2DC] bg-background px-2.5 text-xs'
-                                      }
-                                      data-testid="detail-quick-progress-zero-toggle"
-                                    >
-                                      {t('$0 仅确认', '$0 Confirm Only')}
-                                    </Button>
-                                  ) : null}
-                                </div>
+                                    {!lockedZero ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={parsedCents === 0 ? 'default' : 'outline'}
+                                        disabled={quickProgressSubmitting}
+                                        onClick={() => {
+                                          setQuickProgressDirty(true)
+                                          setQuickProgressError(null)
+                                          setQuickProgressAmountInput(
+                                            parsedCents === 0 && suggestedInput !== '0'
+                                              ? suggestedInput
+                                              : '0'
+                                          )
+                                        }}
+                                        className={
+                                          parsedCents === 0
+                                            ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
+                                            : 'h-8 border-[#E5E2DC] bg-background px-2.5 text-xs'
+                                        }
+                                        data-testid="detail-quick-progress-zero-toggle"
+                                      >
+                                        {t('$0 仅确认', '$0 Confirm Only')}
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    {t(
+                                      '生成客户进度查看与设计确认通知短链',
+                                      'Create a customer progress preview & design confirmation link'
+                                    )}
+                                  </span>
+                                )}
 
                                 <Button
                                   type="button"
                                   size="sm"
                                   disabled={
                                     quickProgressSubmitting ||
-                                    parsedCents === null ||
-                                    isOverRemaining
+                                    (progressPaymentEnabled &&
+                                      (parsedCents === null || isOverRemaining))
                                   }
                                   onClick={() => void handleSubmitQuickProgress()}
                                   className="h-8 bg-[#0B0B0B] px-3 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
@@ -1198,42 +1233,44 @@ export function UnifiedOrderDetailSheet({
                                 </Button>
                               </div>
 
-                              {/* Inline validation / lock hints */}
-                              {isUnpriced ? (
-                                <p
-                                  data-testid="detail-quick-progress-unpriced-hint"
-                                  className="text-[11px] text-amber-800 dark:text-amber-300"
-                                >
-                                  {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
-                                </p>
-                              ) : !quickProgressCanCollect ? (
-                                <p
-                                  data-testid="detail-quick-progress-no-email-hint"
-                                  className="text-[11px] text-amber-800 dark:text-amber-300"
-                                >
-                                  {t(
-                                    '该客户暂无收款邮箱，仅支持 $0 确认',
-                                    'Customer has no billing email · $0 confirmation only'
-                                  )}
-                                </p>
-                              ) : parsedCents === null ? (
-                                <p className="text-[11px] text-red-600">
-                                  {t('金额格式无效', 'Invalid amount format')}
-                                </p>
-                              ) : isOverRemaining ? (
-                                <p className="text-[11px] text-red-600">
-                                  {t('超出剩余待付金额', 'Exceeds remaining balance')}
-                                </p>
-                              ) : !quickProgressDirty &&
-                                suggestedInput !== '0' &&
-                                parsedCents !== null &&
-                                parsedCents > 0 ? (
-                                <p className="text-[11px] text-muted-foreground tabular-nums">
-                                  {t(
-                                    `已按阶段门槛自动预填建议金额 $${suggestedInput}`,
-                                    `Pre-filled suggested amount $${suggestedInput}`
-                                  )}
-                                </p>
+                              {/* Inline validation / lock hints (only shown when progress payment collection is enabled) */}
+                              {progressPaymentEnabled ? (
+                                isUnpriced ? (
+                                  <p
+                                    data-testid="detail-quick-progress-unpriced-hint"
+                                    className="text-[11px] text-amber-800 dark:text-amber-300"
+                                  >
+                                    {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
+                                  </p>
+                                ) : !quickProgressCanCollect ? (
+                                  <p
+                                    data-testid="detail-quick-progress-no-email-hint"
+                                    className="text-[11px] text-amber-800 dark:text-amber-300"
+                                  >
+                                    {t(
+                                      '该客户暂无收款邮箱，仅支持 $0 确认',
+                                      'Customer has no billing email · $0 confirmation only'
+                                    )}
+                                  </p>
+                                ) : parsedCents === null ? (
+                                  <p className="text-[11px] text-red-600">
+                                    {t('金额格式无效', 'Invalid amount format')}
+                                  </p>
+                                ) : isOverRemaining ? (
+                                  <p className="text-[11px] text-red-600">
+                                    {t('超出剩余待付金额', 'Exceeds remaining balance')}
+                                  </p>
+                                ) : !quickProgressDirty &&
+                                  suggestedInput !== '0' &&
+                                  parsedCents !== null &&
+                                  parsedCents > 0 ? (
+                                  <p className="text-[11px] text-muted-foreground tabular-nums">
+                                    {t(
+                                      `已按阶段门槛自动预填建议金额 $${suggestedInput}`,
+                                      `Pre-filled suggested amount $${suggestedInput}`
+                                    )}
+                                  </p>
+                                ) : null
                               ) : null}
 
                               {quickProgressError ? (
@@ -1261,7 +1298,9 @@ export function UnifiedOrderDetailSheet({
                                     <span className="text-[11px] text-emerald-700 font-medium tabular-nums">
                                       {quickProgressResult.amountCents > 0
                                         ? formatMoney(quickProgressResult.amountCents, 'usd')
-                                        : t('$0 确认', '$0 Confirm')}
+                                        : progressPaymentEnabled
+                                          ? t('$0 确认', '$0 Confirm')
+                                          : t('纯进度通知', 'Progress Notice')}
                                     </span>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1344,21 +1383,23 @@ export function UnifiedOrderDetailSheet({
                           ? t('金额与支付状态', 'Pricing & Payment Status')
                           : t('金额与实付进度', 'Pricing & Payment')}
                       </h3>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={pricingOpen ? 'secondary' : 'outline'}
-                        onClick={() => {
-                          setPricingOpen(prev => !prev)
-                          setPricingError(null)
-                          setPricingVersionConflict(false)
-                          syncFormsFromOrder(detail)
-                        }}
-                        data-testid="toggle-edit-pricing-btn"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        {pricingOpen ? t('收起', 'Close') : t('修改价格', 'Edit Pricing')}
-                      </Button>
+                      {canMutateThisOrder ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={pricingOpen ? 'secondary' : 'outline'}
+                          onClick={() => {
+                            setPricingOpen(prev => !prev)
+                            setPricingError(null)
+                            setPricingVersionConflict(false)
+                            syncFormsFromOrder(detail)
+                          }}
+                          data-testid="toggle-edit-pricing-btn"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {pricingOpen ? t('收起', 'Close') : t('修改价格', 'Edit Pricing')}
+                        </Button>
+                      ) : null}
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -1565,7 +1606,7 @@ export function UnifiedOrderDetailSheet({
                     )}
 
                     {/* Inline Pricing Form */}
-                    {pricingOpen ? (
+                    {canMutateThisOrder && pricingOpen ? (
                       <form
                         onSubmit={handleSavePricing}
                         className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 space-y-3 dark:border-border dark:bg-muted/40"
@@ -1695,7 +1736,7 @@ export function UnifiedOrderDetailSheet({
                             {t('登记人工退款', 'Record Manual Refund')}
                           </Button>
                         ) : null}
-                        {permissions.canCreateManualInvoices && !isCancelled ? (
+                        {canInitiateOrderPayment ? (
                           <Button
                             type="button"
                             size="sm"
@@ -1856,25 +1897,27 @@ export function UnifiedOrderDetailSheet({
                           {t('已取消', 'Cancelled')}
                         </Badge>
                       ) : nextAction ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={savingMilestones}
-                          onClick={e =>
-                            openStageAdvancePopover(nextAction.targetStage, e.currentTarget)
-                          }
-                          className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
-                          data-testid="smart-advance-stage-btn"
-                        >
-                          {savingMilestones ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : nextAction.kind === 'open_logistics' ? (
-                            <Truck className="h-3.5 w-3.5" />
-                          ) : (
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          )}
-                          {locale === 'en' ? nextAction.labelEn : nextAction.labelZh}
-                        </Button>
+                        canMutateThisOrder ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={savingMilestones}
+                            onClick={e =>
+                              openStageAdvancePopover(nextAction.targetStage, e.currentTarget)
+                            }
+                            className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                            data-testid="smart-advance-stage-btn"
+                          >
+                            {savingMilestones ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : nextAction.kind === 'open_logistics' ? (
+                              <Truck className="h-3.5 w-3.5" />
+                            ) : (
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            )}
+                            {locale === 'en' ? nextAction.labelEn : nextAction.labelZh}
+                          </Button>
+                        ) : null
                       ) : (
                         <Badge variant="success" data-testid="detail-delivered-badge">
                           <CheckCircle2 className="h-3 w-3" />
@@ -1899,7 +1942,8 @@ export function UnifiedOrderDetailSheet({
                           Boolean(timestamp) ||
                           (currentStageIndex >= 0 && idx < currentStageIndex)
                         const isSelectedJump = stagePopover?.targetStage === stage
-                        const canClickStage = !isCancelled && !savingMilestones && !isCurrent
+                        const canClickStage =
+                          canMutateThisOrder && !isCancelled && !savingMilestones && !isCurrent
 
                         return (
                           <li key={stage}>
@@ -2134,7 +2178,7 @@ export function UnifiedOrderDetailSheet({
                   ) : null}
 
                   {/* Discreet Cancel Order Footer */}
-                  {!isCancelled ? (
+                  {canMutateThisOrder && !isCancelled ? (
                     <div className="pt-2 border-t border-border">
                       {!cancelConfirmOpen ? (
                         <div className="flex justify-end">
@@ -2206,7 +2250,7 @@ export function UnifiedOrderDetailSheet({
           />
 
           <AnchoredPopover
-            open={Boolean(detail && stagePopover && stagePopoverModel)}
+            open={Boolean(canMutateThisOrder && detail && stagePopover && stagePopoverModel)}
             onOpenChange={nextOpen => {
               if (!nextOpen) {
                 setStagePopover(null)
@@ -2489,7 +2533,7 @@ export function UnifiedOrderDetailSheet({
       </Sheet>
 
       {/* Create Fixed-Amount Payment Bill Sheet (Prefilled from Current Order with target_order_id) */}
-      {detail && permissions.canCreateManualInvoices ? (
+      {detail && customOrderMutationsEnabled && permissions.canCreateManualInvoices ? (
         <CreatePaymentBillSheet
           key={`order-bill-${detail.id}`}
           open={createBillOpen}

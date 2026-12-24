@@ -138,7 +138,9 @@ function getCardStatusBadge(
 function PaymentCardsContent() {
   const searchParams = useSearchParams()
   const { locale, t } = useAdminI18n()
-  const { permissions, publicStorefrontUrl } = useStaffSession()
+  const { permissions, transitionCapabilities, publicStorefrontUrl } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const canCustomCards = permissions.canAccessCustomOrders
   const canShippingBills = permissions.canAccessShippingBills
@@ -806,6 +808,7 @@ function PaymentCardsContent() {
 
   const handleCreateDraft = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!customOrderMutationsEnabled) return
     const targetEmail = (selectedCustomerEmail || customerInput).trim().toLowerCase()
     if (!targetEmail || !targetEmail.includes('@')) {
       toast.error(t('请先选择或输入有效的客户邮箱', 'Select or enter a valid customer email first'))
@@ -1509,134 +1512,136 @@ function PaymentCardsContent() {
                   </CardContent>
                 </Card>
 
-                {/* Step 3: Inline Lightweight Custom Draft (Shipping input removed) */}
-                <Card>
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="text-sm flex items-center gap-1.5">
-                        <Sparkles className="h-4 w-4 text-foreground" />
-                        <span>{t('新建定制草稿', 'New Custom Draft')}</span>
-                      </CardTitle>
-                      {contextError && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11px]"
-                          disabled={contextLoading}
-                          onClick={() => void loadContext()}
-                        >
-                          {t('重试', 'Retry')}
-                        </Button>
-                      )}
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <form
-                      onSubmit={handleCreateDraft}
-                      className="space-y-3.5"
-                      data-testid="inline-draft-form"
-                    >
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1.5">
-                          <Label>{t('参考定制商品（选填）', 'Reference Product (Optional)')}</Label>
-                          <Select
-                            value={refProductId}
-                            onValueChange={v => void handleRefProductChange(v)}
+                {/* Step 3: Inline Lightweight Custom Draft (hidden when custom mutations disabled) */}
+                {customOrderMutationsEnabled ? (
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <CardTitle className="text-sm flex items-center gap-1.5">
+                          <Sparkles className="h-4 w-4 text-foreground" />
+                          <span>{t('新建定制草稿', 'New Custom Draft')}</span>
+                        </CardTitle>
+                        {contextError && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={contextLoading}
+                            onClick={() => void loadContext()}
                           >
-                            <SelectTrigger data-testid="draft-ref-product-select">
-                              <SelectValue
-                                placeholder={t('选择参考款自动带价...', 'Select reference product...')}
-                              />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="none">
-                                {t('不关联参考款（手工填写）', 'None (manual)')}
-                              </SelectItem>
-                              {products.map(p => (
-                                <SelectItem key={p.id} value={p.id}>
-                                  {p.title}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label>{t('定制项目标题 *', 'Custom Item Title *')}</Label>
-                          <Input
-                            value={draftTitle}
-                            onChange={e => {
-                              draftDirtyRef.current.title = e.target.value.trim() !== ''
-                              setDraftTitle(e.target.value)
-                            }}
-                            placeholder={t('例如：14K 白金定制名字吊坠', 'e.g. 14K Custom Name Pendant')}
-                            data-testid="draft-title-input"
-                          />
-                        </div>
+                            {t('重试', 'Retry')}
+                          </Button>
+                        )}
                       </div>
-
-                      {pricingHint && (
-                        <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
-                          {t('参考定价：', 'Reference pricing: ')}
-                          {pricingHint}
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1.5">
-                          <Label>{t('首付 / 定金 (USD)', 'Deposit (USD)')}</Label>
-                          <Input
-                            value={draftDepositMajor}
-                            onChange={e => {
-                              draftDirtyRef.current.deposit = e.target.value.trim() !== ''
-                              setDraftDepositMajor(e.target.value)
-                            }}
-                            placeholder="100.00"
-                            className="tabular-nums"
-                            data-testid="draft-deposit-input"
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label>{t('预估总价 (USD) *', 'Est. Total (USD) *')}</Label>
-                          <Input
-                            value={draftTotalMajor}
-                            onChange={e => {
-                              draftDirtyRef.current.total = e.target.value.trim() !== ''
-                              setDraftTotalMajor(e.target.value)
-                            }}
-                            placeholder="1200.00"
-                            className="tabular-nums"
-                            data-testid="draft-total-input"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <Label>{t('草稿备注（选填）', 'Draft Note (Optional)')}</Label>
-                        <Textarea
-                          value={draftNote}
-                          onChange={e => setDraftNote(e.target.value)}
-                          placeholder={t('客户 WhatsApp / IG 沟通要点...', 'Customer chat notes...')}
-                          className="min-h-[60px]"
-                        />
-                      </div>
-
-                      <Button
-                        type="submit"
-                        variant="outline"
-                        disabled={creatingDraft}
-                        data-testid="draft-create-submit"
+                    </CardHeader>
+                    <CardContent>
+                      <form
+                        onSubmit={handleCreateDraft}
+                        className="space-y-3.5"
+                        data-testid="inline-draft-form"
                       >
-                        <Plus className="h-4 w-4" />
-                        <span>
-                          {creatingDraft
-                            ? t('正在创建草稿...', 'Creating draft...')
-                            : t('创建草稿并自动加入勾选', 'Create Draft & Select')}
-                        </span>
-                      </Button>
-                    </form>
-                  </CardContent>
-                </Card>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <Label>{t('参考定制商品（选填）', 'Reference Product (Optional)')}</Label>
+                            <Select
+                              value={refProductId}
+                              onValueChange={v => void handleRefProductChange(v)}
+                            >
+                              <SelectTrigger data-testid="draft-ref-product-select">
+                                <SelectValue
+                                  placeholder={t('选择参考款自动带价...', 'Select reference product...')}
+                                />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="none">
+                                  {t('不关联参考款（手工填写）', 'None (manual)')}
+                                </SelectItem>
+                                {products.map(p => (
+                                  <SelectItem key={p.id} value={p.id}>
+                                    {p.title}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>{t('定制项目标题 *', 'Custom Item Title *')}</Label>
+                            <Input
+                              value={draftTitle}
+                              onChange={e => {
+                                draftDirtyRef.current.title = e.target.value.trim() !== ''
+                                setDraftTitle(e.target.value)
+                              }}
+                              placeholder={t('例如：14K 白金定制名字吊坠', 'e.g. 14K Custom Name Pendant')}
+                              data-testid="draft-title-input"
+                            />
+                          </div>
+                        </div>
+
+                        {pricingHint && (
+                          <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
+                            {t('参考定价：', 'Reference pricing: ')}
+                            {pricingHint}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <Label>{t('首付 / 定金 (USD)', 'Deposit (USD)')}</Label>
+                            <Input
+                              value={draftDepositMajor}
+                              onChange={e => {
+                                draftDirtyRef.current.deposit = e.target.value.trim() !== ''
+                                setDraftDepositMajor(e.target.value)
+                              }}
+                              placeholder="100.00"
+                              className="tabular-nums"
+                              data-testid="draft-deposit-input"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>{t('预估总价 (USD) *', 'Est. Total (USD) *')}</Label>
+                            <Input
+                              value={draftTotalMajor}
+                              onChange={e => {
+                                draftDirtyRef.current.total = e.target.value.trim() !== ''
+                                setDraftTotalMajor(e.target.value)
+                              }}
+                              placeholder="1200.00"
+                              className="tabular-nums"
+                              data-testid="draft-total-input"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <Label>{t('草稿备注（选填）', 'Draft Note (Optional)')}</Label>
+                          <Textarea
+                            value={draftNote}
+                            onChange={e => setDraftNote(e.target.value)}
+                            placeholder={t('客户 WhatsApp / IG 沟通要点...', 'Customer chat notes...')}
+                            className="min-h-[60px]"
+                          />
+                        </div>
+
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          disabled={creatingDraft}
+                          data-testid="draft-create-submit"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>
+                            {creatingDraft
+                              ? t('正在创建草稿...', 'Creating draft...')
+                              : t('创建草稿并自动加入勾选', 'Create Draft & Select')}
+                          </span>
+                        </Button>
+                      </form>
+                    </CardContent>
+                  </Card>
+                ) : null}
               </div>
 
               {/* Right 5 Cols: Summary & Issue Card */}

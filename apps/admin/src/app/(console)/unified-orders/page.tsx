@@ -85,7 +85,9 @@ function statusBadgeVariant(
 
 function UnifiedOrdersPageContent() {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
   const router = useRouter()
   const searchParams = useSearchParams()
 
@@ -166,6 +168,12 @@ function UnifiedOrdersPageContent() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
+
+  React.useEffect(() => {
+    if (!customOrderMutationsEnabled && createOpen) {
+      setCreateOpen(false)
+    }
+  }, [customOrderMutationsEnabled, createOpen])
 
   const loadOrders = React.useCallback(async () => {
     if (!permissions.canAccessUnifiedOrders) return
@@ -347,15 +355,17 @@ function UnifiedOrdersPageContent() {
           ) : null}
         </div>
 
-        <Button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="h-9 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 px-4 dark:bg-primary dark:text-primary-foreground"
-          data-testid="new-unified-order-btn"
-        >
-          <Plus className="h-4 w-4" />
-          {t('新建订单', 'New Order')}
-        </Button>
+        {customOrderMutationsEnabled ? (
+          <Button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="h-9 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 px-4 dark:bg-primary dark:text-primary-foreground"
+            data-testid="new-unified-order-btn"
+          >
+            <Plus className="h-4 w-4" />
+            {t('新建订单', 'New Order')}
+          </Button>
+        ) : null}
       </div>
 
       {/* Search & Filters */}
@@ -839,11 +849,13 @@ function UnifiedOrdersPageContent() {
       </Card>
 
       {/* Create CD Order Dialog */}
-      <UnifiedOrderCreateDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        onCreated={handleOrderCreated}
-      />
+      {customOrderMutationsEnabled ? (
+        <UnifiedOrderCreateDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          onCreated={handleOrderCreated}
+        />
+      ) : null}
 
       {/* Right-side Detail Sheet (keyed by selectedOrderId to prevent cross-order state leaks) */}
       <UnifiedOrderDetailSheet

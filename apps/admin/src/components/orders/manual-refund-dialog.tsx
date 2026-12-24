@@ -23,6 +23,7 @@ import {
 } from '@/lib/unified-orders-api'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -64,6 +65,9 @@ export function ManualRefundDialog({
   onRefreshOrder,
 }: ManualRefundDialogProps) {
   const { locale, t } = useAdminI18n()
+  const { transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const netPaidCents = React.useMemo(
     () => parseCentsBigInt(order.total_paid_cents) ?? 0n,
@@ -142,7 +146,7 @@ export function ManualRefundDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || !customOrderMutationsEnabled) return
     setSubmitError(null)
     setIsConflictError(false)
 
@@ -179,6 +183,8 @@ export function ManualRefundDialog({
       setSubmitting(false)
     }
   }
+
+  if (!customOrderMutationsEnabled) return null
 
   return (
     <Dialog

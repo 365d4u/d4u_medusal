@@ -95,7 +95,9 @@ export function CustomFulfillmentSheet({
   onMutated: () => void
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const [loading, setLoading] = React.useState(false)
   const [detail, setDetail] = React.useState<CustomOrderDetailResponse | null>(null)
@@ -315,7 +317,7 @@ export function CustomFulfillmentSheet({
   )
 
   const handleAdvanceStage = async () => {
-    if (!isDetailBound || !detail || !nextStageNo || !nextStageGate) return
+    if (!customOrderMutationsEnabled || !isDetailBound || !detail || !nextStageNo || !nextStageGate) return
     if (!prevArtifactApproved) {
       toast.error(
         t(
@@ -497,7 +499,7 @@ export function CustomFulfillmentSheet({
   // P1-03: Strict draft / acknowledged+crm_message_ref / pending proposal semantics
   const handleReviseQuote = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!isDetailBound || !detail) return
+    if (!customOrderMutationsEnabled || !isDetailBound || !detail) return
     if (hasPendingQuoteProposal) {
       toast.error(
         t(
@@ -570,7 +572,7 @@ export function CustomFulfillmentSheet({
 
   const handleShip = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!isDetailBound || !detail || !canShipNow) return
+    if (!customOrderMutationsEnabled || !isDetailBound || !detail || !canShipNow) return
     if (!carrier.trim() || !trackingNo.trim()) {
       toast.error(t('请填写承运商和物流单号', 'Carrier and tracking number are required'))
       return
@@ -611,7 +613,7 @@ export function CustomFulfillmentSheet({
 
   const handleConfirmForceShip = async (reason: string) => {
     const pending = pendingShipPayloadRef.current
-    if (!pending || activeOrderIdRef.current !== pending.orderId) return
+    if (!customOrderMutationsEnabled || !pending || activeOrderIdRef.current !== pending.orderId) return
     setSubmitting(true)
     setUnpaidOverrideError(null)
     try {
@@ -823,7 +825,7 @@ export function CustomFulfillmentSheet({
                     ))}
                   </div>
 
-                  {nextStageNo && nextStageGate && detail.order.status === 'active' && (
+                  {customOrderMutationsEnabled && nextStageNo && nextStageGate && detail.order.status === 'active' && (
                     <div className="rounded-xl border border-border p-4 space-y-3 bg-card">
                       <div className="flex items-center justify-between">
                         <div className="text-xs font-semibold">
@@ -935,7 +937,8 @@ export function CustomFulfillmentSheet({
                   )}
 
                   {/* Stage 4 Shipment Gate (strictly enforces can_ship & ship_blocked_reason) */}
-                  {detail.order.status === 'active' &&
+                  {customOrderMutationsEnabled &&
+                    detail.order.status === 'active' &&
                     detail.order.stage_started &&
                     detail.order.current_stage === 4 && (
                       <form
@@ -1252,84 +1255,86 @@ export function CustomFulfillmentSheet({
                     </Alert>
                   )}
 
-                  <form
-                    onSubmit={handleReviseQuote}
-                    className="rounded-xl border border-border p-4 space-y-3"
-                    data-testid="quote-revision-form"
-                  >
-                    <div className="text-xs font-semibold">
-                      {t('修订报价', 'Revise Quote')}
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <Label>{t('新商品总价 (USD)', 'New Product Total (USD)')}</Label>
-                        <Input
-                          value={newProductMajor}
-                          onChange={e => setNewProductMajor(e.target.value)}
-                          className="tabular-nums"
-                          data-testid="quote-product-input"
-                        />
+                  {customOrderMutationsEnabled && (
+                    <form
+                      onSubmit={handleReviseQuote}
+                      className="rounded-xl border border-border p-4 space-y-3"
+                      data-testid="quote-revision-form"
+                    >
+                      <div className="text-xs font-semibold">
+                        {t('修订报价', 'Revise Quote')}
                       </div>
-                      <div className="space-y-1">
-                        <Label>{t('新运费 (USD)', 'New Shipping (USD)')}</Label>
-                        <Input
-                          value={newShippingMajor}
-                          onChange={e => setNewShippingMajor(e.target.value)}
-                          className="tabular-nums"
-                          data-testid="quote-shipping-input"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <Label>{t('改价原因 *', 'Revision Reason *')}</Label>
-                      <Input
-                        value={quoteReason}
-                        onChange={e => setQuoteReason(e.target.value)}
-                        placeholder={t('如：客户升级 18K 金 + 加重克数', 'e.g. Upgraded to 18K gold')}
-                        data-testid="quote-reason-input"
-                      />
-                    </div>
-                    <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-                      <label className="flex items-center gap-2 text-xs cursor-pointer">
-                        <Checkbox
-                          checked={quoteAgreed}
-                          onCheckedChange={c => setQuoteAgreed(c === true)}
-                          data-testid="quote-agreed-checkbox"
-                        />
-                        <span>
-                          {t(
-                            '客户已书面确认（需填 CRM 凭据，立即生效）',
-                            'Customer confirmed (CRM ref required, applies immediately)'
-                          )}
-                        </span>
-                      </label>
-                      {quoteAgreed && (
-                        <div className="space-y-1 pt-1">
-                          <Label>
-                            {t('CRM 沟通凭据 (crm_message_ref) *', 'CRM Message Reference *')}
-                          </Label>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label>{t('新商品总价 (USD)', 'New Product Total (USD)')}</Label>
                           <Input
-                            value={crmRef}
-                            onChange={e => setCrmRef(e.target.value)}
-                            placeholder={t('如：WA-MSG-20261216-998', 'e.g. WA-MSG-20261216-998')}
-                            data-testid="quote-crm-ref-input"
+                            value={newProductMajor}
+                            onChange={e => setNewProductMajor(e.target.value)}
+                            className="tabular-nums"
+                            data-testid="quote-product-input"
                           />
                         </div>
-                      )}
-                    </div>
-                    <div className="flex justify-end">
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={submitting || !isDetailBound || hasPendingQuoteProposal}
-                        data-testid="quote-revision-submit"
-                      >
-                        {quoteAgreed
-                          ? t('提交并立即生效改价', 'Apply Confirmed Quote')
-                          : t('保存为待确认提案', 'Save Pending Proposal')}
-                      </Button>
-                    </div>
-                  </form>
+                        <div className="space-y-1">
+                          <Label>{t('新运费 (USD)', 'New Shipping (USD)')}</Label>
+                          <Input
+                            value={newShippingMajor}
+                            onChange={e => setNewShippingMajor(e.target.value)}
+                            className="tabular-nums"
+                            data-testid="quote-shipping-input"
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>{t('改价原因 *', 'Revision Reason *')}</Label>
+                        <Input
+                          value={quoteReason}
+                          onChange={e => setQuoteReason(e.target.value)}
+                          placeholder={t('如：客户升级 18K 金 + 加重克数', 'e.g. Upgraded to 18K gold')}
+                          data-testid="quote-reason-input"
+                        />
+                      </div>
+                      <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                        <label className="flex items-center gap-2 text-xs cursor-pointer">
+                          <Checkbox
+                            checked={quoteAgreed}
+                            onCheckedChange={c => setQuoteAgreed(c === true)}
+                            data-testid="quote-agreed-checkbox"
+                          />
+                          <span>
+                            {t(
+                              '客户已书面确认（需填 CRM 凭据，立即生效）',
+                              'Customer confirmed (CRM ref required, applies immediately)'
+                            )}
+                          </span>
+                        </label>
+                        {quoteAgreed && (
+                          <div className="space-y-1 pt-1">
+                            <Label>
+                              {t('CRM 沟通凭据 (crm_message_ref) *', 'CRM Message Reference *')}
+                            </Label>
+                            <Input
+                              value={crmRef}
+                              onChange={e => setCrmRef(e.target.value)}
+                              placeholder={t('如：WA-MSG-20261216-998', 'e.g. WA-MSG-20261216-998')}
+                              data-testid="quote-crm-ref-input"
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex justify-end">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={submitting || !isDetailBound || hasPendingQuoteProposal}
+                          data-testid="quote-revision-submit"
+                        >
+                          {quoteAgreed
+                            ? t('提交并立即生效改价', 'Apply Confirmed Quote')
+                            : t('保存为待确认提案', 'Save Pending Proposal')}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
 
                   <div className="space-y-2">
                     <h4 className="text-xs font-semibold">

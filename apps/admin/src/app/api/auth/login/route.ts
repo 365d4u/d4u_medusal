@@ -6,7 +6,13 @@ import {
 } from '@/lib/bff/config'
 import { buildPasswordLoginCookieHeaders, shouldSetSecureCookie } from '@/lib/bff/cookies'
 import { createCsrfForbiddenResponse, validateCsrfSameOrigin } from '@/lib/bff/csrf'
-import type { StaffGrant, StaffIamProfile, StaffPageDefinition } from '@/lib/admin-types'
+import type {
+  FlowTransitionCapabilities,
+  StaffGrant,
+  StaffIamProfile,
+  StaffPageDefinition,
+} from '@/lib/admin-types'
+import { normalizeTransitionCapabilities } from '@/lib/transition-capabilities'
 
 export const dynamic = 'force-dynamic'
 
@@ -121,6 +127,7 @@ export async function POST(request: Request) {
     auth_provider?: string | null
     iam_profile?: StaffIamProfile | null
     pages?: StaffPageDefinition[]
+    transition_capabilities?: FlowTransitionCapabilities | null
   } | null
 
   if (!meRes.ok || !meJson) {
@@ -180,6 +187,7 @@ export async function POST(request: Request) {
     iam_profile: meJson.iam_profile ?? null,
     user: userInfo,
     pages: meJson.pages ?? [],
+    transition_capabilities: normalizeTransitionCapabilities(meJson.transition_capabilities),
     public_config: {
       medusa_admin_url: getPublicMedusaAdminUrl(),
       storefront_url: getPublicStorefrontUrl(),

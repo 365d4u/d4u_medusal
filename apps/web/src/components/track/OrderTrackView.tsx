@@ -27,6 +27,7 @@ import {
   formatTrackMilestoneDate,
   formatTrackUsd,
   getTrackItemAmountCents,
+  isPureNotificationTrack,
   orderGalleriesWithFocus,
   sanitizeConfirmResponse,
   sanitizeTrackPaymentUrl,
@@ -43,6 +44,7 @@ export interface OrderTrackViewProps {
 type BannerState =
   | null
   | { kind: 'payment_pending'; message: string }
+  | { kind: 'payment_disabled'; message: string }
   | { kind: 'error'; message: string }
 
 function formatCompactTabUsd(cents: number): string {
@@ -57,8 +59,11 @@ function formatCompactTabUsd(cents: number): string {
   return formatTrackUsd(safe)
 }
 
-function getTabStatusMeta(item: OrderProgressTrackItem): {
-  label: string
+function getTabStatusMeta(
+  item: OrderProgressTrackItem,
+  pureNotificationOnly: boolean
+): {
+  label: string | null
   tone: 'done' | 'unpaid' | 'pending'
 } {
   const amountCents = getTrackItemAmountCents(item)
@@ -67,6 +72,9 @@ function getTabStatusMeta(item: OrderProgressTrackItem): {
   }
   if (item.status === 'confirmed_no_payment') {
     return { label: 'Approved ✓', tone: 'done' }
+  }
+  if (pureNotificationOnly) {
+    return { label: null, tone: 'pending' }
   }
   if (item.status === 'confirmed_unpaid') {
     if (amountCents === 0) {
@@ -166,6 +174,10 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     () => computeTrackSummary(trackData.items),
     [trackData.items]
   )
+  const isPureNotice = useMemo(
+    () => isPureNotificationTrack(trackData.items),
+    [trackData.items]
+  )
   const isMulti = trackData.items.length > 1
   const allCompleted = useMemo(
     () =>
@@ -256,6 +268,21 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
         if (response.status === 410 || response.status === 404) {
           router.replace('/track/expired')
           return
+        }
+
+        if (response.status === 403) {
+          const errBody = (await response.json().catch(() => null)) as {
+            code?: string
+          } | null
+          if (errBody?.code === 'PROGRESS_PAYMENT_DISABLED') {
+            setBanner({
+              kind: 'payment_disabled',
+              message:
+                'Online payment through this progress link is currently unavailable. Please contact your jewelry consultant to send you an updated confirmation or payment link.',
+            })
+            setBusyScope(null)
+            return
+          }
         }
 
         if (response.status === 409) {
@@ -463,16 +490,18 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     ? `${summary.total_items} pieces · ${
         summary.paid_count > 0 ? 'All approved & paid' : 'All designs approved'
       }`
-    : [
-        `${summary.total_items} pieces`,
-        `${remainingActionCount} awaiting action`,
-        summary.remaining_amount_cents > 0
-          ? `${formatTrackUsd(summary.remaining_amount_cents)} due`
-          : 'No payment due · Confirmation only',
-        summary.paid_count > 0 ? `${summary.paid_count} paid` : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
+    : isPureNotice
+      ? `${summary.total_items} pieces · ${remainingActionCount} awaiting approval`
+      : [
+          `${summary.total_items} pieces`,
+          `${remainingActionCount} awaiting action`,
+          summary.remaining_amount_cents > 0
+            ? `${formatTrackUsd(summary.remaining_amount_cents)} due`
+            : 'No payment due · Confirmation only',
+          summary.paid_count > 0 ? `${summary.paid_count} paid` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
 
   return (
     <main
@@ -555,7 +584,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               >
                 {trackData.items.map((item, idx) => {
                   const isSelected = item.item_id === activeItem.item_id
-                  const statusMeta = getTabStatusMeta(item)
+                  const statusMeta = getTabStatusMeta(item, isPureNotice)
                   const primaryLabel =
                     item.order_no || item.product_title || `Piece ${idx + 1}`
 
@@ -616,22 +645,24 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                           >
                             {item.product_title || `Piece ${idx + 1}`}
                           </span>
-                          <span
-                            data-testid={`track-tab-badge-${item.item_id}`}
-                            className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums ${
-                              isSelected
-                                ? statusMeta.tone === 'done'
-                                  ? 'bg-[#15803D] text-white'
-                                  : 'bg-white/15 text-white'
-                                : statusMeta.tone === 'done'
-                                  ? 'bg-[#F0FDF4] text-[#15803D]'
-                                  : statusMeta.tone === 'unpaid'
-                                    ? 'bg-[#FFFBEB] text-[#B45309]'
-                                    : 'bg-[#F7F6F3] text-[#111111]'
-                            }`}
-                          >
-                            {statusMeta.label}
-                          </span>
+                          {statusMeta.label ? (
+                            <span
+                              data-testid={`track-tab-badge-${item.item_id}`}
+                              className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums ${
+                                isSelected
+                                  ? statusMeta.tone === 'done'
+                                    ? 'bg-[#15803D] text-white'
+                                    : 'bg-white/15 text-white'
+                                  : statusMeta.tone === 'done'
+                                    ? 'bg-[#F0FDF4] text-[#15803D]'
+                                    : statusMeta.tone === 'unpaid'
+                                      ? 'bg-[#FFFBEB] text-[#B45309]'
+                                      : 'bg-[#F7F6F3] text-[#111111]'
+                              }`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          ) : null}
                         </span>
                       </span>
                     </button>
@@ -642,17 +673,19 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
           </>
         ) : null}
 
-        {/* 409 PAYMENT_PENDING or transient error alert */}
+        {/* 409 PAYMENT_PENDING, 403 PROGRESS_PAYMENT_DISABLED, or transient error alert */}
         {banner ? (
           <div
             role="alert"
             data-testid={
               banner.kind === 'payment_pending'
                 ? 'track-payment-pending-banner'
-                : 'track-error-banner'
+                : banner.kind === 'payment_disabled'
+                  ? 'track-payment-disabled-banner'
+                  : 'track-error-banner'
             }
             className={
-              banner.kind === 'payment_pending'
+              banner.kind === 'payment_pending' || banner.kind === 'payment_disabled'
                 ? 'rounded-xl border border-[#B45309]/35 bg-[#FFFBEB] p-4 sm:p-5 text-[#111111]'
                 : 'rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] p-4 sm:p-5 text-[#111111]'
             }
@@ -663,29 +696,50 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   size={18}
                   aria-hidden
                   className={
-                    banner.kind === 'payment_pending'
+                    banner.kind === 'payment_pending' || banner.kind === 'payment_disabled'
                       ? 'mt-0.5 shrink-0 text-[#B45309]'
                       : 'mt-0.5 shrink-0 text-[#B91C1C]'
                   }
                 />
                 <p className="text-sm leading-6 text-[#111111]">{banner.message}</p>
               </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={refreshing}
-                onClick={handleRefreshStatus}
-                data-testid="track-refresh-status-btn"
-                className="shrink-0 self-start sm:self-center"
-              >
-                <RefreshCw
-                  size={14}
-                  aria-hidden
-                  className={refreshing ? 'animate-spin' : ''}
-                />
-                {refreshing ? 'Refreshing...' : 'Refresh Status'}
-              </Button>
+              {banner.kind === 'payment_disabled' ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-floating-contact-external-trigger="true"
+                  onClick={(event) =>
+                    handleOpenContactWidget(
+                      event,
+                      activeItem.order_no,
+                      'order_progress_track_payment_disabled'
+                    )
+                  }
+                  data-testid="track-payment-disabled-contact-btn"
+                  className="shrink-0 self-start sm:self-center"
+                >
+                  <MessageSquare size={14} aria-hidden />
+                  Contact Consultant
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={refreshing}
+                  onClick={handleRefreshStatus}
+                  data-testid="track-refresh-status-btn"
+                  className="shrink-0 self-start sm:self-center"
+                >
+                  <RefreshCw
+                    size={14}
+                    aria-hidden
+                    className={refreshing ? 'animate-spin' : ''}
+                  />
+                  {refreshing ? 'Refreshing...' : 'Refresh Status'}
+                </Button>
+              )}
             </div>
           </div>
         ) : null}
@@ -751,9 +805,9 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   Current Step
                 </p>
                 <p className="mt-0.5 text-sm font-semibold text-[#0B0B0B] tabular-nums">
-                  {milestoneText} · {amountText}
+                  {isPureNotice ? milestoneText : `${milestoneText} · ${amountText}`}
                 </p>
-                {activeAmountCents === 0 ? (
+                {!isPureNotice && activeAmountCents === 0 ? (
                   <p
                     data-testid={`track-item-no-payment-hint-${activeItem.item_id}`}
                     className="mt-0.5 text-xs text-[#595959]"
@@ -1144,8 +1198,9 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               View full order details in your account
             </h2>
             <p className="text-sm leading-6 text-[#595959]">
-              Sign in with the email address from your order to review payment milestones,
-              shipping updates, and your complete custom jewelry collection anytime.
+              {isPureNotice
+                ? 'Sign in with the email address from your order to review crafting updates, shipping details, and your complete custom jewelry collection anytime.'
+                : 'Sign in with the email address from your order to review payment milestones, shipping updates, and your complete custom jewelry collection anytime.'}
             </p>
           </div>
 
@@ -1204,12 +1259,18 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
         >
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
             <p className="min-w-0 truncate text-xs font-medium text-[#595959] tabular-nums">
-              {remainingActionCount} left ·{' '}
-              <span className="font-semibold text-[#0B0B0B]">
-                {formatTrackUsd(summary.remaining_amount_cents, {
-                  compactZero: true,
-                })}
-              </span>
+              {isPureNotice || summary.remaining_amount_cents === 0 ? (
+                `${remainingActionCount} awaiting approval`
+              ) : (
+                <>
+                  {remainingActionCount} left ·{' '}
+                  <span className="font-semibold text-[#0B0B0B]">
+                    {formatTrackUsd(summary.remaining_amount_cents, {
+                      compactZero: true,
+                    })}
+                  </span>
+                </>
+              )}
             </p>
             <Button
               type="button"

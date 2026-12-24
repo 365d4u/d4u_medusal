@@ -2,6 +2,7 @@ import type {
   CardPaymentAddress,
   CardPaymentChannel,
   CardPaymentSubmittedContact,
+  FlowTransitionCapabilities,
   PaymentBillAddress,
 } from '@d4u/contracts'
 import type {
@@ -21,6 +22,7 @@ export type {
   CustomerSearchItem,
   CustomerSearchQuery,
   CustomerSearchResponse,
+  FlowTransitionCapabilities,
   OrderKind,
   PaymentBillAddress,
   PreviewCustomerSummary,
@@ -79,6 +81,7 @@ export interface StaffSession {
     last_name?: string | null
   } | null
   pages: StaffPageDefinition[]
+  transition_capabilities?: FlowTransitionCapabilities | null
   public_config?: {
     medusa_admin_url: string | null
     storefront_url: string | null

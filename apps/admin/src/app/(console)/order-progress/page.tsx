@@ -130,7 +130,8 @@ function computeThresholdShortfallCents(item: AdminOrderProgressQueueItem): bigi
 
 function OrderProgressWorkbenchInner() {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities, syncTransitionCapabilities } = useStaffSession()
+  const progressPaymentEnabled = transitionCapabilities.order_progress_payment_enabled
   const searchParams = useSearchParams()
 
   const initialCustomerNo = (searchParams.get('customer_no') || '').trim().toUpperCase()
@@ -257,7 +258,11 @@ function OrderProgressWorkbenchInner() {
           const matched = data.orders.find((o) => o.order_id === preselectOrderId)
           if (matched) {
             setManualDrafts({
-              [matched.order_id]: createInitialOrderDraft(matched, data.can_collect),
+              [matched.order_id]: createInitialOrderDraft(
+                matched,
+                data.can_collect,
+                progressPaymentEnabled
+              ),
             })
           }
         }
@@ -273,7 +278,7 @@ function OrderProgressWorkbenchInner() {
         if (!controller.signal.aborted) setManualOrdersLoading(false)
       }
     },
-    [t]
+    [progressPaymentEnabled, t]
   )
 
   const loadQueue = React.useCallback(
@@ -301,6 +306,13 @@ function OrderProgressWorkbenchInner() {
           signal
         )
         if (signal?.aborted) return
+        if (res.transition_capabilities) {
+          syncTransitionCapabilities(res.transition_capabilities)
+        }
+        const effectivePaymentEnabled =
+          res.transition_capabilities !== undefined
+            ? res.transition_capabilities.order_progress_payment_enabled === true
+            : progressPaymentEnabled
         setGroups(res.groups || [])
         setCounts(res.counts || EMPTY_COUNTS)
         setTotalQueueCustomers(typeof res.total_customers === 'number' ? res.total_customers : 0)
@@ -322,7 +334,11 @@ function OrderProgressWorkbenchInner() {
             setSelectedCustomerNo(foundGroup.customer_no)
             setSelectedCustomerCanCollect(foundGroup.can_collect)
             setDraftByOrderId({
-              [foundOrder.order_id]: createDraftFromQueueItem(foundOrder, foundGroup.can_collect),
+              [foundOrder.order_id]: createDraftFromQueueItem(
+                foundOrder,
+                foundGroup.can_collect,
+                effectivePaymentEnabled
+              ),
             })
           } else if (initialCustomerNo) {
             // Order is not currently in pending queue -> open manual launch preloaded with that customer & order
@@ -343,7 +359,15 @@ function OrderProgressWorkbenchInner() {
         if (!signal?.aborted) setQueueLoading(false)
       }
     },
-    [initialCustomerNo, initialOrderId, loadManualCustomerOrders, permissions.canAccessCustomOrders, t]
+    [
+      initialCustomerNo,
+      initialOrderId,
+      loadManualCustomerOrders,
+      permissions.canAccessCustomOrders,
+      progressPaymentEnabled,
+      syncTransitionCapabilities,
+      t,
+    ]
   )
 
   React.useEffect(() => {
@@ -448,7 +472,11 @@ function OrderProgressWorkbenchInner() {
       setSelectedCustomerNo(group.customer_no)
       setSelectedCustomerCanCollect(group.can_collect)
       setDraftByOrderId({
-        [order.order_id]: createDraftFromQueueItem(order, group.can_collect),
+        [order.order_id]: createDraftFromQueueItem(
+          order,
+          group.can_collect,
+          progressPaymentEnabled
+        ),
       })
       toast.info(
         t(
@@ -481,7 +509,11 @@ function OrderProgressWorkbenchInner() {
       setSelectedCustomerCanCollect(group.can_collect)
       return {
         ...prev,
-        [order.order_id]: createDraftFromQueueItem(order, group.can_collect),
+        [order.order_id]: createDraftFromQueueItem(
+          order,
+          group.can_collect,
+          progressPaymentEnabled
+        ),
       }
     })
   }
@@ -507,7 +539,8 @@ function OrderProgressWorkbenchInner() {
     const nextDrafts: Record<string, ProgressLinkOrderDraft> = {}
     for (const order of capOrders) {
       nextDrafts[order.order_id] =
-        draftByOrderId[order.order_id] ?? createDraftFromQueueItem(order, group.can_collect)
+        draftByOrderId[order.order_id] ??
+        createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
     }
     setSelectedCustomerNo(group.customer_no)
     setSelectedCustomerCanCollect(group.can_collect)
@@ -542,7 +575,7 @@ function OrderProgressWorkbenchInner() {
       Object.keys(draftByOrderId).length > 0
 
     if (isSwitchingCustomer) {
-      const base = createDraftFromQueueItem(order, group.can_collect)
+      const base = createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
       setSelectedCustomerNo(group.customer_no)
       setSelectedCustomerCanCollect(group.can_collect)
       setDraftByOrderId({ [order.order_id]: { ...base, ...patch } })
@@ -558,7 +591,9 @@ function OrderProgressWorkbenchInner() {
     setSelectedCustomerNo(group.customer_no)
     setSelectedCustomerCanCollect(group.can_collect)
     setDraftByOrderId((prev) => {
-      const base = prev[order.order_id] ?? createDraftFromQueueItem(order, group.can_collect)
+      const base =
+        prev[order.order_id] ??
+        createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
       return {
         ...prev,
         [order.order_id]: { ...base, ...patch },
@@ -628,8 +663,13 @@ function OrderProgressWorkbenchInner() {
   }, [groups, selectedCustomerNo, draftByOrderId])
 
   const selectionSummary = React.useMemo(
-    () => summarizeProgressDraft(orderedSelectedDrafts, selectedCustomerCanCollect),
-    [orderedSelectedDrafts, selectedCustomerCanCollect]
+    () =>
+      summarizeProgressDraft(
+        orderedSelectedDrafts,
+        selectedCustomerCanCollect,
+        progressPaymentEnabled
+      ),
+    [orderedSelectedDrafts, selectedCustomerCanCollect, progressPaymentEnabled]
   )
 
   const handleGenerateFromQueue = async () => {
@@ -638,6 +678,7 @@ function OrderProgressWorkbenchInner() {
     const built = buildProgressLinkCreatePayload({
       drafts: orderedSelectedDrafts,
       canCollect: selectedCustomerCanCollect,
+      paymentEnabled: progressPaymentEnabled,
       ttlDays: PROGRESS_LINK_DEFAULT_TTL_DAYS,
       createShortLink: true,
     })
@@ -749,7 +790,11 @@ function OrderProgressWorkbenchInner() {
       }
       return {
         ...prev,
-        [order.order_id]: createInitialOrderDraft(order, manualOrdersData.can_collect),
+        [order.order_id]: createInitialOrderDraft(
+          order,
+          manualOrdersData.can_collect,
+          progressPaymentEnabled
+        ),
       }
     })
   }
@@ -761,7 +806,9 @@ function OrderProgressWorkbenchInner() {
     if (!manualOrdersData) return
     setManualCreateError(null)
     setManualDrafts((prev) => {
-      const base = prev[order.order_id] ?? createInitialOrderDraft(order, manualOrdersData.can_collect)
+      const base =
+        prev[order.order_id] ??
+        createInitialOrderDraft(order, manualOrdersData.can_collect, progressPaymentEnabled)
       return {
         ...prev,
         [order.order_id]: { ...base, ...patch },
@@ -780,8 +827,13 @@ function OrderProgressWorkbenchInner() {
   }, [manualOrdersData, manualDrafts])
 
   const manualSummary = React.useMemo(
-    () => summarizeProgressDraft(orderedManualDrafts, manualOrdersData?.can_collect ?? false),
-    [orderedManualDrafts, manualOrdersData?.can_collect]
+    () =>
+      summarizeProgressDraft(
+        orderedManualDrafts,
+        manualOrdersData?.can_collect ?? false,
+        progressPaymentEnabled
+      ),
+    [orderedManualDrafts, manualOrdersData?.can_collect, progressPaymentEnabled]
   )
 
   const handleGenerateFromManual = async () => {
@@ -790,6 +842,7 @@ function OrderProgressWorkbenchInner() {
     const built = buildProgressLinkCreatePayload({
       drafts: orderedManualDrafts,
       canCollect: manualOrdersData.can_collect,
+      paymentEnabled: progressPaymentEnabled,
       ttlDays: PROGRESS_LINK_DEFAULT_TTL_DAYS,
       createShortLink: true,
     })
@@ -976,10 +1029,12 @@ function OrderProgressWorkbenchInner() {
               <CheckCircle2 className="h-4 w-4 text-emerald-700" />
               <span>{t('推进短链已生成', 'Progress Short Link Ready')}</span>
               <span className="font-mono text-xs font-normal text-muted-foreground">
-                {generated.customerNo} · {generated.itemCount} {t('单', 'orders')} ·{' '}
+                {generated.customerNo} · {generated.itemCount} {t('单', 'orders')}
                 {generated.totalAmountCents > 0
-                  ? formatMoney(generated.totalAmountCents, 'usd')
-                  : t('$0 确认', '$0 Confirm')}
+                  ? ` · ${formatMoney(generated.totalAmountCents, 'usd')}`
+                  : progressPaymentEnabled
+                    ? ` · ${t('$0 确认', '$0 Confirm')}`
+                    : ` · ${t('纯进度通知', 'Progress Notice')}`}
               </span>
             </div>
             <button
@@ -1276,7 +1331,7 @@ function OrderProgressWorkbenchInner() {
                             {group.customer_email}
                           </span>
                         ) : null}
-                        {!group.can_collect ? (
+                        {progressPaymentEnabled && !group.can_collect ? (
                           <Badge
                             variant="warning"
                             className="text-[11px]"
@@ -1312,10 +1367,11 @@ function OrderProgressWorkbenchInner() {
                         const selected = Boolean(draftByOrderId[order.order_id])
                         const activeDraft =
                           draftByOrderId[order.order_id] ??
-                          createDraftFromQueueItem(order, group.can_collect)
+                          createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
                         const lockedZero = isOrderCollectionLocked(
                           group.can_collect,
-                          order.grand_total_cents
+                          order.grand_total_cents,
+                          progressPaymentEnabled
                         )
                         const isUnpriced = order.grand_total_cents === null
                         const parsedCents = lockedZero
@@ -1334,7 +1390,8 @@ function OrderProgressWorkbenchInner() {
                         const thresholdGap = computeThresholdShortfallCents(order)
                         const suggestedInput =
                           activeDraft.suggested_amount_input ??
-                          createDraftFromQueueItem(order, group.can_collect).suggested_amount_input ??
+                          createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
+                            .suggested_amount_input ??
                           '0'
 
                         return (
@@ -1406,7 +1463,8 @@ function OrderProgressWorkbenchInner() {
                                       {formatBigIntUsd(order.total_paid_cents)}
                                     </strong>
                                   </span>
-                                  {order.threshold_status === 'below_threshold' &&
+                                  {progressPaymentEnabled &&
+                                  order.threshold_status === 'below_threshold' &&
                                   thresholdGap !== null &&
                                   thresholdGap > 0n ? (
                                     <span className="text-amber-800 dark:text-amber-300 font-medium">
@@ -1469,98 +1527,106 @@ function OrderProgressWorkbenchInner() {
                               </div>
                             </div>
 
-                            {/* Right: Suggested Amount Input + $0 Toggle + Optional Label Micro-Adjust + Dismiss */}
-                            <div className="flex flex-col items-start gap-1.5 pl-7 lg:items-end lg:pl-0 shrink-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <div className="relative w-28">
-                                  <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                                    $
-                                  </span>
-                                  <Input
-                                    type="text"
-                                    inputMode="decimal"
-                                    disabled={lockedZero}
-                                    value={lockedZero ? '0' : activeDraft.amount_input}
-                                    onChange={(e) =>
-                                      updateQueueDraft(group, order, {
-                                        amount_input: e.target.value,
-                                      })
-                                    }
-                                    aria-label={t(
-                                      `订单 ${order.order_no} 本次收款金额`,
-                                      `Amount for ${order.order_no}`
-                                    )}
-                                    data-testid={`queue-amount-input-${order.order_id}`}
-                                    className={`h-8 bg-[#FFFFFF] pl-6 text-xs font-mono tabular-nums ${
-                                      parsedCents === null || isOverRemaining
-                                        ? 'border-red-500 focus-visible:ring-red-500'
-                                        : 'border-[#E5E2DC]'
-                                    }`}
-                                  />
+                            {/* Right: Suggested Amount Input + $0 Toggle + Dismiss (amount controls hidden when payment disabled) */}
+                            {progressPaymentEnabled || activeTab === 'pending' ? (
+                              <div className="flex flex-col items-start gap-1.5 pl-7 lg:items-end lg:pl-0 shrink-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {progressPaymentEnabled ? (
+                                    <>
+                                      <div className="relative w-28">
+                                        <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                                          $
+                                        </span>
+                                        <Input
+                                          type="text"
+                                          inputMode="decimal"
+                                          disabled={lockedZero}
+                                          value={lockedZero ? '0' : activeDraft.amount_input}
+                                          onChange={(e) =>
+                                            updateQueueDraft(group, order, {
+                                              amount_input: e.target.value,
+                                            })
+                                          }
+                                          aria-label={t(
+                                            `订单 ${order.order_no} 本次收款金额`,
+                                            `Amount for ${order.order_no}`
+                                          )}
+                                          data-testid={`queue-amount-input-${order.order_id}`}
+                                          className={`h-8 bg-[#FFFFFF] pl-6 text-xs font-mono tabular-nums ${
+                                            parsedCents === null || isOverRemaining
+                                              ? 'border-red-500 focus-visible:ring-red-500'
+                                              : 'border-[#E5E2DC]'
+                                          }`}
+                                        />
+                                      </div>
+
+                                      {!lockedZero ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant={parsedCents === 0 ? 'default' : 'outline'}
+                                          onClick={() => {
+                                            const nextVal =
+                                              parsedCents === 0 && suggestedInput !== '0'
+                                                ? suggestedInput
+                                                : '0'
+                                            updateQueueDraft(group, order, { amount_input: nextVal })
+                                          }}
+                                          data-testid={`queue-zero-toggle-${order.order_id}`}
+                                          className={
+                                            parsedCents === 0
+                                              ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
+                                              : 'h-8 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs'
+                                          }
+                                        >
+                                          $0
+                                        </Button>
+                                      ) : null}
+                                    </>
+                                  ) : null}
+
+                                  {activeTab === 'pending' ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={dismissingOrderId !== null}
+                                      onClick={() => void handleDismissQueueItem(order)}
+                                      data-testid={`queue-dismiss-btn-${order.order_id}`}
+                                      className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                    >
+                                      {dismissingOrderId === order.order_id
+                                        ? t('忽略中...', 'Dismissing...')
+                                        : t('忽略', 'Dismiss')}
+                                    </Button>
+                                  ) : null}
                                 </div>
 
-                                {!lockedZero ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant={parsedCents === 0 ? 'default' : 'outline'}
-                                    onClick={() => {
-                                      const nextVal =
-                                        parsedCents === 0 && suggestedInput !== '0'
-                                          ? suggestedInput
-                                          : '0'
-                                      updateQueueDraft(group, order, { amount_input: nextVal })
-                                    }}
-                                    data-testid={`queue-zero-toggle-${order.order_id}`}
-                                    className={
-                                      parsedCents === 0
-                                        ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                                        : 'h-8 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs'
-                                    }
-                                  >
-                                    $0
-                                  </Button>
-                                ) : null}
-
-                                {activeTab === 'pending' ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={dismissingOrderId !== null}
-                                    onClick={() => void handleDismissQueueItem(order)}
-                                    data-testid={`queue-dismiss-btn-${order.order_id}`}
-                                    className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
-                                  >
-                                    {dismissingOrderId === order.order_id
-                                      ? t('忽略中...', 'Dismissing...')
-                                      : t('忽略', 'Dismiss')}
-                                  </Button>
+                                {/* Inline hints (only relevant when progress payment collection is enabled) */}
+                                {progressPaymentEnabled ? (
+                                  isUnpriced ? (
+                                    <span
+                                      data-testid={`queue-unpriced-hint-${order.order_id}`}
+                                      className="text-[11px] text-amber-800 dark:text-amber-300"
+                                    >
+                                      {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
+                                    </span>
+                                  ) : !group.can_collect ? (
+                                    <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                                      {t('缺收款邮箱，仅支持 $0 确认', 'No billing email · $0 only')}
+                                    </span>
+                                  ) : parsedCents === null ? (
+                                    <span className="text-[11px] text-red-600">
+                                      {t('金额格式无效', 'Invalid amount')}
+                                    </span>
+                                  ) : isOverRemaining ? (
+                                    <span className="text-[11px] text-red-600">
+                                      {t('超出剩余待付金额', 'Exceeds remaining balance')}
+                                    </span>
+                                  ) : null
                                 ) : null}
                               </div>
-
-                              {/* Inline hints */}
-                              {isUnpriced ? (
-                                <span
-                                  data-testid={`queue-unpriced-hint-${order.order_id}`}
-                                  className="text-[11px] text-amber-800 dark:text-amber-300"
-                                >
-                                  {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
-                                </span>
-                              ) : !group.can_collect ? (
-                                <span className="text-[11px] text-amber-800 dark:text-amber-300">
-                                  {t('缺收款邮箱，仅支持 $0 确认', 'No billing email · $0 only')}
-                                </span>
-                              ) : parsedCents === null ? (
-                                <span className="text-[11px] text-red-600">
-                                  {t('金额格式无效', 'Invalid amount')}
-                                </span>
-                              ) : isOverRemaining ? (
-                                <span className="text-[11px] text-red-600">
-                                  {t('超出剩余待付金额', 'Exceeds remaining balance')}
-                                </span>
-                              ) : null}
-                            </div>
+                            ) : null}
                           </div>
                         )
                       })}
@@ -1620,22 +1686,26 @@ function OrderProgressWorkbenchInner() {
                       `${selectionSummary.selectedCount} selected`
                     )}
                   </span>
-                  <span className="text-muted-foreground tabular-nums">
-                    {t('本次合计', 'Total')}{' '}
-                    <strong className="text-base font-semibold text-[#0B0B0B] dark:text-foreground">
-                      {selectionSummary.totalAmountCents > 0
-                        ? formatMoney(selectionSummary.totalAmountCents, 'usd')
-                        : '$0'}
-                    </strong>
-                  </span>
-                  {selectionSummary.hasInvalidAmount ? (
-                    <span className="text-xs font-medium text-red-600">
-                      {t('请修正无效金额', 'Fix invalid amount')}
-                    </span>
-                  ) : selectionSummary.overRemainingCount > 0 ? (
-                    <span className="text-xs font-medium text-red-600">
-                      {t('有订单超出剩余待付金额', 'Amount exceeds remaining balance')}
-                    </span>
+                  {progressPaymentEnabled ? (
+                    <>
+                      <span className="text-muted-foreground tabular-nums">
+                        {t('本次合计', 'Total')}{' '}
+                        <strong className="text-base font-semibold text-[#0B0B0B] dark:text-foreground">
+                          {selectionSummary.totalAmountCents > 0
+                            ? formatMoney(selectionSummary.totalAmountCents, 'usd')
+                            : '$0'}
+                        </strong>
+                      </span>
+                      {selectionSummary.hasInvalidAmount ? (
+                        <span className="text-xs font-medium text-red-600">
+                          {t('请修正无效金额', 'Fix invalid amount')}
+                        </span>
+                      ) : selectionSummary.overRemainingCount > 0 ? (
+                        <span className="text-xs font-medium text-red-600">
+                          {t('有订单超出剩余待付金额', 'Amount exceeds remaining balance')}
+                        </span>
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
 
@@ -2165,7 +2235,7 @@ function OrderProgressWorkbenchInner() {
                     {manualOrdersData.customer_email ? (
                       <span>{manualOrdersData.customer_email}</span>
                     ) : null}
-                    {!manualOrdersData.can_collect ? (
+                    {progressPaymentEnabled && !manualOrdersData.can_collect ? (
                       <Badge variant="warning" className="text-[11px]">
                         {t('仅支持 $0 确认', '$0 Confirm Only')}
                       </Badge>
@@ -2186,10 +2256,15 @@ function OrderProgressWorkbenchInner() {
                       const selected = Boolean(manualDrafts[order.order_id])
                       const draft =
                         manualDrafts[order.order_id] ??
-                        createInitialOrderDraft(order, manualOrdersData.can_collect)
+                        createInitialOrderDraft(
+                          order,
+                          manualOrdersData.can_collect,
+                          progressPaymentEnabled
+                        )
                       const lockedZero = isOrderCollectionLocked(
                         manualOrdersData.can_collect,
-                        order.grand_total_cents
+                        order.grand_total_cents,
+                        progressPaymentEnabled
                       )
                       const isUnpriced = order.grand_total_cents === null
                       const parsedCents = lockedZero
@@ -2200,8 +2275,11 @@ function OrderProgressWorkbenchInner() {
                         checkDraftExceedsRemaining(parsedCents, order.remaining_cents)
                       const suggested =
                         draft.suggested_amount_input ??
-                        createInitialOrderDraft(order, manualOrdersData.can_collect)
-                          .suggested_amount_input ??
+                        createInitialOrderDraft(
+                          order,
+                          manualOrdersData.can_collect,
+                          progressPaymentEnabled
+                        ).suggested_amount_input ??
                         '0'
 
                       return (
@@ -2248,59 +2326,61 @@ function OrderProgressWorkbenchInner() {
                             </div>
                           </div>
 
-                          <div className="flex flex-col items-start gap-1 pl-6 sm:items-end sm:pl-0 shrink-0">
-                            <div className="flex items-center gap-1.5">
-                              <div className="relative w-24">
-                                <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                                  $
-                                </span>
-                                <Input
-                                  type="text"
-                                  inputMode="decimal"
-                                  disabled={lockedZero}
-                                  value={lockedZero ? '0' : draft.amount_input}
-                                  onChange={(e) =>
-                                    updateManualDraft(order, { amount_input: e.target.value })
-                                  }
-                                  className={`h-7 bg-[#FFFFFF] pl-5 text-xs font-mono tabular-nums ${
-                                    parsedCents === null || isOver
-                                      ? 'border-red-500'
-                                      : 'border-[#E5E2DC]'
-                                  }`}
-                                />
+                          {progressPaymentEnabled ? (
+                            <div className="flex flex-col items-start gap-1 pl-6 sm:items-end sm:pl-0 shrink-0">
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative w-24">
+                                  <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                                    $
+                                  </span>
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    disabled={lockedZero}
+                                    value={lockedZero ? '0' : draft.amount_input}
+                                    onChange={(e) =>
+                                      updateManualDraft(order, { amount_input: e.target.value })
+                                    }
+                                    className={`h-7 bg-[#FFFFFF] pl-5 text-xs font-mono tabular-nums ${
+                                      parsedCents === null || isOver
+                                        ? 'border-red-500'
+                                        : 'border-[#E5E2DC]'
+                                    }`}
+                                  />
+                                </div>
+                                {!lockedZero ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={parsedCents === 0 ? 'default' : 'outline'}
+                                    onClick={() =>
+                                      updateManualDraft(order, {
+                                        amount_input:
+                                          parsedCents === 0 && suggested !== '0' ? suggested : '0',
+                                      })
+                                    }
+                                    className={
+                                      parsedCents === 0
+                                        ? 'h-7 bg-[#0B0B0B] px-2 text-xs text-white'
+                                        : 'h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2 text-xs'
+                                    }
+                                  >
+                                    $0
+                                  </Button>
+                                ) : null}
                               </div>
-                              {!lockedZero ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant={parsedCents === 0 ? 'default' : 'outline'}
-                                  onClick={() =>
-                                    updateManualDraft(order, {
-                                      amount_input:
-                                        parsedCents === 0 && suggested !== '0' ? suggested : '0',
-                                    })
-                                  }
-                                  className={
-                                    parsedCents === 0
-                                      ? 'h-7 bg-[#0B0B0B] px-2 text-xs text-white'
-                                      : 'h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2 text-xs'
-                                  }
-                                >
-                                  $0
-                                </Button>
+
+                              {isUnpriced ? (
+                                <span className="text-[11px] text-amber-800">
+                                  {t('未定价仅支持 $0 确认', 'Unpriced · $0 only')}
+                                </span>
+                              ) : isOver ? (
+                                <span className="text-[11px] text-red-600">
+                                  {t('超出余款', 'Exceeds remaining')}
+                                </span>
                               ) : null}
                             </div>
-
-                            {isUnpriced ? (
-                              <span className="text-[11px] text-amber-800">
-                                {t('未定价仅支持 $0 确认', 'Unpriced · $0 only')}
-                              </span>
-                            ) : isOver ? (
-                              <span className="text-[11px] text-red-600">
-                                {t('超出余款', 'Exceeds remaining')}
-                              </span>
-                            ) : null}
-                          </div>
+                          ) : null}
                         </div>
                       )
                     })}
@@ -2322,12 +2402,17 @@ function OrderProgressWorkbenchInner() {
               <div className="text-xs text-muted-foreground tabular-nums">
                 {orderedManualDrafts.length > 0 ? (
                   <>
-                    {t(`已选 ${manualSummary.selectedCount} 单`, `${manualSummary.selectedCount} selected`)} ·{' '}
-                    <strong className="text-[#0B0B0B]">
-                      {manualSummary.totalAmountCents > 0
-                        ? formatMoney(manualSummary.totalAmountCents, 'usd')
-                        : '$0'}
-                    </strong>
+                    {t(`已选 ${manualSummary.selectedCount} 单`, `${manualSummary.selectedCount} selected`)}
+                    {progressPaymentEnabled ? (
+                      <>
+                        {' · '}
+                        <strong className="text-[#0B0B0B]">
+                          {manualSummary.totalAmountCents > 0
+                            ? formatMoney(manualSummary.totalAmountCents, 'usd')
+                            : '$0'}
+                        </strong>
+                      </>
+                    ) : null}
                   </>
                 ) : null}
               </div>

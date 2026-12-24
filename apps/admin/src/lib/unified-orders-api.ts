@@ -304,6 +304,14 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
     zh: '登录会话已失效，请重新登录后重试。',
     en: 'Staff session expired. Please sign in again.',
   },
+  PROGRESS_PAYMENT_DISABLED: {
+    zh: '当前已关闭推进链接收款，仅支持发送纯进度确认通知，请刷新后重试。',
+    en: 'Progress link payment collection is currently turned off. Only progress confirmation notices can be sent.',
+  },
+  TRANSITION_MANAGED_BY_FLOW: {
+    zh: '当前暂不支持在此新建或修改定制订单，请前往原订单管理系统处理；查看与阶段素材管理不受影响。',
+    en: 'Custom order edits and creation are currently managed in the external order system. Viewing and stage media management remain available here.',
+  },
   UNAUTHORIZED: {
     zh: '登录会话已失效，请重新登录后重试。',
     en: 'Staff session expired. Please sign in again.',

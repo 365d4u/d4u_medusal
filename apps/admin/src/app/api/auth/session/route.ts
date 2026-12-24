@@ -13,11 +13,13 @@ import {
   resolveUpstreamStaffAuth,
 } from '@/lib/bff/upstream-auth'
 import type {
+  FlowTransitionCapabilities,
   StaffApplicationEntry,
   StaffGrant,
   StaffIamProfile,
   StaffPageDefinition,
 } from '@/lib/admin-types'
+import { normalizeTransitionCapabilities } from '@/lib/transition-capabilities'
 
 export const dynamic = 'force-dynamic'
 
@@ -105,6 +107,7 @@ export async function GET(request: Request) {
     iam_profile?: StaffIamProfile | null
     applications?: StaffApplicationEntry[]
     pages?: StaffPageDefinition[]
+    transition_capabilities?: FlowTransitionCapabilities | null
   } | null
 
   if (!meRes.ok || !meJson) {
@@ -176,6 +179,7 @@ export async function GET(request: Request) {
       ...(Array.isArray(meJson.applications) ? { applications: meJson.applications } : {}),
       user: userInfo,
       pages: meJson.pages ?? [],
+      transition_capabilities: normalizeTransitionCapabilities(meJson.transition_capabilities),
       public_config: {
         medusa_admin_url: getPublicMedusaAdminUrl(),
         storefront_url: getPublicStorefrontUrl(),

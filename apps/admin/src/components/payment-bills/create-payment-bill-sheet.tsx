@@ -139,7 +139,9 @@ export function CreatePaymentBillSheet({
   initialTargetOrder = null,
 }: CreatePaymentBillSheetProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const [items, setItems] = React.useState<ManualInvoiceDraftItem[]>([
     makeDefaultItem(initialTitle, initialAmountUsd),
@@ -148,7 +150,9 @@ export function CreatePaymentBillSheet({
   const [email, setEmail] = React.useState(initialEmail ?? '')
   const [note, setNote] = React.useState(initialNote ?? '')
   const [selectedTargetOrder, setSelectedTargetOrder] =
-    React.useState<CreatePaymentBillTargetOrder | null>(initialTargetOrder)
+    React.useState<CreatePaymentBillTargetOrder | null>(
+      customOrderMutationsEnabled ? initialTargetOrder : null
+    )
   const [targetOrderQuery, setTargetOrderQuery] = React.useState('')
   const [targetOrderResults, setTargetOrderResults] = React.useState<UnifiedOrderSummary[]>([])
   const [searchingTargetOrders, setSearchingTargetOrders] = React.useState(false)
@@ -195,7 +199,7 @@ export function CreatePaymentBillSheet({
       setEmail(initialEmail ?? '')
       setNote(initialNote ?? '')
       setSelectedTargetOrder(
-        initialTargetOrderId && initialTargetOrderNo
+        customOrderMutationsEnabled && initialTargetOrderId && initialTargetOrderNo
           ? {
               id: initialTargetOrderId,
               order_no: initialTargetOrderNo,
@@ -225,6 +229,7 @@ export function CreatePaymentBillSheet({
       initialAmountUsd,
       initialEmail,
       initialNote,
+      customOrderMutationsEnabled,
       initialTargetOrderId,
       initialTargetOrderNo,
       initialTargetOrderTitle,
@@ -303,6 +308,7 @@ export function CreatePaymentBillSheet({
   React.useEffect(() => {
     if (
       !open ||
+      !customOrderMutationsEnabled ||
       !targetOrderPickerOpen ||
       !permissions.canAccessUnifiedOrders ||
       Boolean(receipt)
@@ -348,6 +354,7 @@ export function CreatePaymentBillSheet({
     }
   }, [
     open,
+    customOrderMutationsEnabled,
     targetOrderPickerOpen,
     permissions.canAccessUnifiedOrders,
     receipt,
@@ -465,12 +472,31 @@ export function CreatePaymentBillSheet({
     return total
   }, [items])
 
+  const hasBlockedStaleTargetDraft =
+    !customOrderMutationsEnabled &&
+    Boolean(selectedTargetOrder || pendingRecovery?.targetOrder)
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (submitting) return
+    if (hasBlockedStaleTargetDraft) {
+      setError(
+        t(
+          '当前暂不支持关联产品订单创建账单，请点击「放弃并新建常规账单」重新创建。',
+          'Linking a payment bill to a product order is currently unavailable. Discard this draft and start a fresh bill.'
+        )
+      )
+      return
+    }
     const check = validateManualInvoiceDraft(
-      { items, email, note, target_order_id: selectedTargetOrder?.id ?? null },
-      locale
+      {
+        items,
+        email,
+        note,
+        target_order_id: customOrderMutationsEnabled ? (selectedTargetOrder?.id ?? null) : null,
+      },
+      locale,
+      { allowTargetOrder: customOrderMutationsEnabled }
     )
     if (!check.ok) {
       setError(check.error)
@@ -893,6 +919,35 @@ export function CreatePaymentBillSheet({
                   </Alert>
                 )}
 
+                {hasBlockedStaleTargetDraft && (
+                  <Alert variant="warning" data-testid="create-bill-target-order-disabled-notice">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>
+                      {t('该草稿包含已停用的关联订单设置', 'Linked Order Draft Requires Fresh Bill')}
+                    </AlertTitle>
+                    <AlertDescription className="space-y-2 text-xs">
+                      <div>
+                        {t(
+                          `原草稿关联了产品订单 ${(selectedTargetOrder ?? pendingRecovery?.targetOrder)?.order_no || ''}，当前过渡期暂不支持创建指定订单账单。为避免误建为无目标账单，请放弃原草稿后重新创建常规账单。`,
+                          `This draft targeted order ${(selectedTargetOrder ?? pendingRecovery?.targetOrder)?.order_no || ''}, but linked-order bills are currently unavailable. Discard this draft to create a regular standalone bill.`
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 bg-background text-xs"
+                        disabled={submitting}
+                        onClick={() => resetToFreshForm(true)}
+                        data-testid="create-bill-discard-stale-target"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t('放弃并新建常规账单', 'Discard & Start Regular Bill')}</span>
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
                 {error && (
                   <Alert variant="destructive" data-testid="create-bill-error">
                     <AlertDescription>{error}</AlertDescription>
@@ -1057,8 +1112,8 @@ export function CreatePaymentBillSheet({
 
                 <Separator />
 
-                {/* Optional Target Product Order Selector */}
-                {permissions.canAccessUnifiedOrders || selectedTargetOrder ? (
+                {/* Optional Target Product Order Selector (hidden when custom order mutations disabled) */}
+                {customOrderMutationsEnabled && (permissions.canAccessUnifiedOrders || selectedTargetOrder) ? (
                   <div className="space-y-2" data-testid="create-bill-target-order-section">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="create-bill-target-order-search">
@@ -1299,7 +1354,7 @@ export function CreatePaymentBillSheet({
             <Button
               type="submit"
               form="create-payment-bill-form"
-              disabled={submitting}
+              disabled={submitting || hasBlockedStaleTargetDraft}
               className="bg-primary text-primary-foreground hover:bg-primary/90"
               data-testid="create-bill-submit"
             >

@@ -513,6 +513,16 @@ export function formatPaymentBillsError(
       ? 'PDF export is unavailable.'
       : '暂不支持导出 PDF'
   }
+  if (code === 'PROGRESS_PAYMENT_DISABLED') {
+    return isEn
+      ? 'Progress link payment collection is currently turned off. Only progress confirmation notices can be sent.'
+      : '当前已关闭推进链接收款，仅支持发送纯进度确认通知，请刷新后重试。'
+  }
+  if (code === 'TRANSITION_MANAGED_BY_FLOW') {
+    return isEn
+      ? 'Custom order edits and bill linking are currently managed in the external order system.'
+      : '当前暂不支持关联或修改定制订单，请前往原订单管理系统处理；常规无目标账单创建与查看不受影响。'
+  }
   if (code === 'UNAUTHORIZED' || status === 401) {
     return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'
   }

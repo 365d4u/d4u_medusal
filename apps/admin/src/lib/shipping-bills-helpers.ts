@@ -293,7 +293,8 @@ export function validateManualInvoiceDraft(
     note: string
     target_order_id?: string | null
   },
-  locale: AdminLocale = 'zh-CN'
+  locale: AdminLocale = 'zh-CN',
+  options: { allowTargetOrder?: boolean } = {}
 ):
   | {
       ok: true
@@ -389,6 +390,14 @@ export function validateManualInvoiceDraft(
   }
 
   const targetOrderId = typeof draft.target_order_id === 'string' ? draft.target_order_id.trim() : ''
+  if (options.allowTargetOrder === false && targetOrderId) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Linking a payment bill to a product order is currently unavailable. Please start a fresh bill without a linked order.'
+        : '当前暂不支持关联产品订单创建账单，请放弃原草稿并重新创建常规账单。',
+    }
+  }
 
   return {
     ok: true,
@@ -398,7 +407,9 @@ export function validateManualInvoiceDraft(
       ...(email ? { email } : {}),
       ...(note ? { note } : {}),
       currency_code: 'usd',
-      ...(targetOrderId ? { target_order_id: targetOrderId } : {}),
+      ...(targetOrderId && options.allowTargetOrder !== false
+        ? { target_order_id: targetOrderId }
+        : {}),
     },
   }
 }

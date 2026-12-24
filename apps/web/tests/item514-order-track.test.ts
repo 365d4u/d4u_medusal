@@ -29,6 +29,7 @@ import {
   formatTrackUsd,
   getTrackItemAmountCents,
   isOrderTrackPath,
+  isPureNotificationTrack,
   isValidOrderProgressToken,
   orderGalleriesWithFocus,
   resolveOrderProgressTrack,
@@ -69,6 +70,7 @@ const HOST = '127.0.0.1'
 const MULTI_TOKEN = `pt_${'M'.repeat(43)}`
 const ALL_ZERO_TOKEN = `pt_${'Z'.repeat(43)}`
 const CONFLICT_TOKEN = `pt_${'C'.repeat(43)}`
+const PAYMENT_DISABLED_TOKEN = `pt_${'D'.repeat(43)}`
 const EXPIRE_ON_CONFIRM_TOKEN = `pt_${'G'.repeat(43)}`
 const EMPTY_GALLERIES_TOKEN = `pt_${'E'.repeat(43)}`
 const EXPIRED_TOKEN = `pt_${'X'.repeat(43)}`
@@ -663,7 +665,7 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     }
   })
 
-  it('supports 5th finished bucket (Finished Piece), real product titles, and platform-neutral expired copy', () => {
+  it('supports 5th finished bucket (Finished Piece), real product titles, and platform-neutral expired copy', async () => {
     assert.deepEqual(ORDER_TRACK_GALLERY_KINDS, ['sketch', 'cad', 'wax', 'casting', 'finished'])
     assert.equal(ORDER_TRACK_GALLERY_LABELS.finished, 'Finished Piece')
 
@@ -727,6 +729,43 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     assert.equal(ordered[0]?.isLatestUpdate, true)
     assert.equal(ordered[0]?.media.length, 2)
 
+    assert.equal(isPureNotificationTrack([]), false)
+    assert.equal(isPureNotificationTrack(MULTI_ITEMS), false)
+    assert.equal(
+      isPureNotificationTrack(
+        MULTI_ITEMS.map((item) => ({ ...item, amount_cents: 0, next_amount_cents: 0 }))
+      ),
+      true
+    )
+    // Paid positive-amount link has remaining_amount_cents=0, NOT pure notification
+    const paidPositiveItem: OrderProgressTrackItem = {
+      ...MULTI_ITEMS[1]!,
+      amount_cents: 30000,
+      next_amount_cents: 30000,
+      status: 'paid',
+    }
+    assert.equal(isPureNotificationTrack([paidPositiveItem]), false)
+
+    // confirmOrderProgressTrack preserves 403 PROGRESS_PAYMENT_DISABLED verbatim
+    const disabledConfirm = await confirmOrderProgressTrack(
+      { token: PAYMENT_DISABLED_TOKEN, mode: 'single', item_ids: ['opi_cad_300'] },
+      {
+        env: {
+          MEDUSA_BACKEND_URL: 'http://backend.local',
+          MEDUSA_PUBLISHABLE_KEY: 'pk_test',
+        },
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ code: 'PROGRESS_PAYMENT_DISABLED' }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      }
+    )
+    assert.deepEqual(disabledConfirm, {
+      status: 403,
+      body: { code: 'PROGRESS_PAYMENT_DISABLED' },
+    })
+
     const expiredViewSrc = readFileSync(
       join(WEB_ROOT, 'src/components/track/OrderTrackExpiredView.tsx'),
       'utf8'
@@ -783,6 +822,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
         if (
           parsed.token === MULTI_TOKEN ||
           parsed.token === CONFLICT_TOKEN ||
+          parsed.token === PAYMENT_DISABLED_TOKEN ||
           parsed.token === EXPIRE_ON_CONFIRM_TOKEN
         ) {
           res.writeHead(200).end(JSON.stringify(MULTI_ACTIVE_PAYLOAD))
@@ -885,6 +925,15 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
 
         if (parsed.token === CONFLICT_TOKEN) {
           res.writeHead(409).end(JSON.stringify({ code: 'PAYMENT_PENDING' }))
+          return
+        }
+        if (parsed.token === PAYMENT_DISABLED_TOKEN) {
+          res.writeHead(403).end(
+            JSON.stringify({
+              code: 'PROGRESS_PAYMENT_DISABLED',
+              message: 'Progress payment disabled.',
+            })
+          )
           return
         }
         if (parsed.token === EXPIRE_ON_CONFIRM_TOKEN) {
@@ -1377,6 +1426,29 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.ok((await pendingBanner.innerText()).includes('in progress'))
     await page!.getByTestId('track-refresh-status-btn').waitFor({ state: 'visible' })
 
+    // 403 PROGRESS_PAYMENT_DISABLED on historical positive-amount link shows calm consultant banner
+    // without pretending item is paid/approved or exposing internal jargon
+    await page!.goto(`/track/${PAYMENT_DISABLED_TOKEN}`, { waitUntil: 'networkidle' })
+    await page!.getByTestId('track-piece-tab-opi_cad_300').click()
+    await page!.getByTestId('track-item-action-opi_cad_300').click()
+    const disabledBanner = page!.getByTestId('track-payment-disabled-banner')
+    await disabledBanner.waitFor({ state: 'visible' })
+    const disabledText = await disabledBanner.innerText()
+    assert.ok(disabledText.toLowerCase().includes('consultant'))
+    assert.doesNotMatch(disabledText, /\b(?:Flow|BFF|R2|PROGRESS_PAYMENT_DISABLED)\b/i)
+    assert.equal(new URL(page!.url()).pathname, `/track/${PAYMENT_DISABLED_TOKEN}`)
+    assert.equal(await page!.getByTestId('track-item-status-opi_cad_300').count(), 0)
+    await page!.getByTestId('track-item-action-opi_cad_300').waitFor({ state: 'visible' })
+    await page!.getByTestId('track-payment-disabled-contact-btn').click()
+    const disabledContactPanel = page!.getByTestId('floating-contact-panel')
+    await disabledContactPanel.waitFor({ state: 'visible' })
+    assert.equal(
+      await disabledContactPanel.evaluate((el, tok) => el.innerHTML.includes(tok), PAYMENT_DISABLED_TOKEN),
+      false
+    )
+    await page!.keyboard.press('Escape')
+    await disabledContactPanel.waitFor({ state: 'hidden' })
+
     await page!.goto(`/track/${EXPIRE_ON_CONFIRM_TOKEN}`, { waitUntil: 'networkidle' })
     await Promise.all([
       page!.waitForURL('**/track/expired'),
@@ -1399,14 +1471,27 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       'Studio previews will appear here as each crafting stage completes.'
     )
 
-    // All-$0 multi-order link shows confirmation-only summary and Approve All Designs (never Pay)
+    // All-$0 multi-order link (pure notification mode) hides all $0/$0.00 amounts and payment guidance
     const zeroRes = await page!.goto(`/track/${ALL_ZERO_TOKEN}`, { waitUntil: 'networkidle' })
     assert.equal(zeroRes?.status(), 200)
+    const zeroMainText = await page!.getByTestId('track-order-view').innerText()
+    assert.doesNotMatch(zeroMainText, /\$0(?:\.00)?/)
+    assert.equal(zeroMainText.toLowerCase().includes('no payment'), false)
     assert.ok(
       (await page!.getByTestId('track-summary-meta').innerText()).includes(
-        'No payment due · Confirmation only'
+        '2 awaiting approval'
       )
     )
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_sketch_free').count(), 0)
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_cad_300').count(), 0)
+    assert.equal(
+      (await page!.getByTestId('track-item-milestone-opi_sketch_free').innerText()).includes('·'),
+      false
+    )
+    assert.equal(await page!.getByTestId('track-item-no-payment-hint-opi_sketch_free').count(), 0)
+    const zeroMobileBar = page!.getByTestId('track-mobile-summary-bar')
+    await zeroMobileBar.waitFor({ state: 'visible' })
+    assert.doesNotMatch(await zeroMobileBar.innerText(), /\$0/)
     assert.equal(
       await page!.getByTestId('track-approve-all-btn').innerText(),
       'Approve All Designs'
@@ -1415,6 +1500,15 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       await page!.getByTestId('track-item-action-opi_sketch_free').innerText(),
       'Approve Design'
     )
+    // Approving piece 1 in pure-notification mode updates tab badge to Approved ✓ without redirecting
+    await page!.getByTestId('track-item-action-opi_sketch_free').click()
+    await page!.getByTestId('track-item-status-opi_sketch_free').waitFor({ state: 'visible' })
+    assert.equal(
+      await page!.getByTestId('track-tab-badge-opi_sketch_free').innerText(),
+      'Approved ✓'
+    )
+    assert.equal(await page!.getByTestId('track-tab-badge-opi_cad_300').count(), 0)
+    assert.equal(new URL(page!.url()).pathname, `/track/${ALL_ZERO_TOKEN}`)
 
     for (const tc of [
       { path: `/track/${EXPIRED_TOKEN}`, expectBackendCall: true },

@@ -149,7 +149,9 @@ function formatAnomalyAmount(
 
 export default function FinanceReconciliationPage() {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   // P1-16: Strict authoritative actor.can_admin === true (NEVER fallback to local role when context fails!)
   // Custom-order finance sub-resources (/custom-orders/context, /refunds, /outbox) require BOTH finance role AND custom-orders page access.
@@ -370,12 +372,23 @@ export default function FinanceReconciliationPage() {
         setRefundOfflineRef(persisted.offlineRef)
         setRefundIdemKey(persisted.idempotencyKey)
         setRefundKeyLocked(true)
-        toast.info(
-          t(
-            '已恢复该订单未完成的退款记录，可直接安全重试。',
-            'Restored unfinished refund request for safe retry.'
+        if (!customOrderMutationsEnabled && persisted.offlineRef.trim()) {
+          setRefundReceiptNotice({
+            tone: 'warning',
+            title: t('原草稿包含已停用的线下退款登记', 'Restored Draft Includes Disabled Offline Refund'),
+            message: t(
+              '当前过渡期暂不支持登记线下退款凭据，请点击「放弃并重新发起」清理原草稿；原路网关退款不受影响。',
+              'Offline refund recording is currently disabled. Discard this draft to start a gateway refund instead.'
+            ),
+          })
+        } else {
+          toast.info(
+            t(
+              '已恢复该订单未完成的退款记录，可直接安全重试。',
+              'Restored unfinished refund request for safe retry.'
+            )
           )
-        )
+        }
       } else {
         const firstCaptured = detail.payments.find(p => p.status === 'captured')
         if (firstCaptured) updateRefundTrancheId(firstCaptured.id)
@@ -423,6 +436,17 @@ export default function FinanceReconciliationPage() {
 
     if (!inputClean || !trancheClean || !cents || !reasonClean) {
       toast.error(t('请完整填写定制单 ID、支付流水 ID、退款金额与原因', 'Fill all required refund fields'))
+      return
+    }
+    if (!customOrderMutationsEnabled && offlineClean) {
+      setRefundReceiptNotice({
+        tone: 'warning',
+        title: t('当前暂不支持登记线下退款', 'Offline Refund Recording Disabled'),
+        message: t(
+          '当前过渡期暂不支持提交线下退款凭据，请点击「放弃并重新发起」清理草稿后再发起原路网关退款。',
+          'Offline refund recording is disabled right now. Discard the restored draft before submitting a gateway refund.'
+        ),
+      })
       return
     }
 
@@ -1331,17 +1355,19 @@ export default function FinanceReconciliationPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>{t('线下退款凭据 (非网关流水必填)', 'Offline Reference (Non-Gateway)')}</Label>
-                <Input
-                  value={refundOfflineRef}
-                  onChange={e => setRefundOfflineRef(e.target.value)}
-                  disabled={refundKeyLocked || refundSubmitting}
-                  placeholder="WIRE-REF-20261216"
-                  data-testid="refund-offline-ref-input"
-                />
-              </div>
+            <div className={customOrderMutationsEnabled ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
+              {customOrderMutationsEnabled ? (
+                <div className="space-y-1.5">
+                  <Label>{t('线下退款凭据 (非网关流水必填)', 'Offline Reference (Non-Gateway)')}</Label>
+                  <Input
+                    value={refundOfflineRef}
+                    onChange={e => setRefundOfflineRef(e.target.value)}
+                    disabled={refundKeyLocked || refundSubmitting}
+                    placeholder="WIRE-REF-20261216"
+                    data-testid="refund-offline-ref-input"
+                  />
+                </div>
+              ) : null}
               <div className="space-y-1.5">
                 <Label>
                   {t('渠道退款单号（挂起核对选填）', 'Provider Refund ID (Pending Reconcile)')}
@@ -1392,7 +1418,11 @@ export default function FinanceReconciliationPage() {
               <Button type="button" variant="outline" onClick={() => setRefundDialogOpen(false)}>
                 {t('关闭', 'Close')}
               </Button>
-              <Button type="submit" disabled={refundSubmitting} data-testid="refund-submit-btn">
+              <Button
+                type="submit"
+                disabled={refundSubmitting || (!customOrderMutationsEnabled && Boolean(refundOfflineRef.trim()))}
+                data-testid="refund-submit-btn"
+              >
                 {refundSubmitting
                   ? t('提交中...', 'Submitting...')
                   : refundKeyLocked

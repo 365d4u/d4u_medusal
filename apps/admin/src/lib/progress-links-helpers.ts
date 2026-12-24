@@ -196,9 +196,10 @@ export function centsStringToUsdInput(raw: string | null | undefined): string {
 
 export function isOrderCollectionLocked(
   canCollect: boolean,
-  grandTotalCents: string | null | undefined
+  grandTotalCents: string | null | undefined,
+  paymentEnabled = true
 ): boolean {
-  return !canCollect || grandTotalCents === null || grandTotalCents === undefined
+  return !paymentEnabled || !canCollect || grandTotalCents === null || grandTotalCents === undefined
 }
 
 export function isOrderEligibleForQuickProgressLink(
@@ -264,8 +265,10 @@ export function computeQuickProgressPresetFromOrder(
     stage_media_groups?: readonly OrderStageMediaGroup[]
     latest_progress_status?: LatestProgressStatus | null
   },
-  canCollect: boolean
+  canCollect: boolean,
+  paymentEnabled = true
 ): QuickOrderProgressPreset {
+  const effectiveCanCollect = paymentEnabled && canCollect
   const counts: Record<OrderProgressFocusStage, number> = {
     sketch: 0,
     cad: 0,
@@ -318,7 +321,7 @@ export function computeQuickProgressPresetFromOrder(
 
   let suggestedBig = 0n
   if (
-    canCollect &&
+    effectiveCanCollect &&
     remainingBig !== null &&
     order.currency_code === 'usd' &&
     order.minor_digits === 2 &&
@@ -351,7 +354,11 @@ export function computeQuickProgressPresetFromOrder(
   }
 
   const suggestedAmountCents = suggestedBig.toString()
-  const suggestedInput = isOrderCollectionLocked(canCollect, order.grand_total_cents)
+  const suggestedInput = isOrderCollectionLocked(
+    canCollect,
+    order.grand_total_cents,
+    paymentEnabled
+  )
     ? '0'
     : centsStringToUsdInput(suggestedAmountCents)
 
@@ -382,10 +389,11 @@ export function createDraftFromQueueItem(
     | 'remaining_cents'
     | 'suggested_amount_cents'
   >,
-  canCollect: boolean
+  canCollect: boolean,
+  paymentEnabled = true
 ): ProgressLinkOrderDraft {
   const isUnpriced = item.grand_total_cents === null
-  const locked = isOrderCollectionLocked(canCollect, item.grand_total_cents)
+  const locked = isOrderCollectionLocked(canCollect, item.grand_total_cents, paymentEnabled)
   const suggested = locked ? '0' : centsStringToUsdInput(item.suggested_amount_cents)
   return {
     order_id: item.order_id,
@@ -408,11 +416,12 @@ export function createInitialOrderDraft(
     | 'remaining_cents'
     | 'suggested_payment_cents'
   >,
-  canCollect: boolean
+  canCollect: boolean,
+  paymentEnabled = true
 ): ProgressLinkOrderDraft {
   const inferredBucket = inferDefaultFocusStage(order.media_counts)
   const isUnpriced = order.grand_total_cents === null
-  const locked = isOrderCollectionLocked(canCollect, order.grand_total_cents)
+  const locked = isOrderCollectionLocked(canCollect, order.grand_total_cents, paymentEnabled)
   const suggested = locked ? '0' : centsStringToUsdInput(order.suggested_payment_cents)
   return {
     order_id: order.order_id,
@@ -527,7 +536,8 @@ export interface ProgressDraftSummary {
 
 export function summarizeProgressDraft(
   drafts: readonly ProgressLinkOrderDraft[],
-  canCollect: boolean
+  canCollect: boolean,
+  paymentEnabled = true
 ): ProgressDraftSummary {
   let paidItemsCount = 0
   let zeroItemsCount = 0
@@ -536,7 +546,7 @@ export function summarizeProgressDraft(
   let overRemainingCount = 0
 
   for (const draft of drafts) {
-    if (!canCollect || draft.is_unpriced) {
+    if (!paymentEnabled || !canCollect || draft.is_unpriced) {
       zeroItemsCount += 1
       continue
     }
@@ -570,12 +580,14 @@ export type BuildProgressLinkPayloadResult =
 export function buildProgressLinkCreatePayload(params: {
   drafts: readonly ProgressLinkOrderDraft[]
   canCollect: boolean
+  paymentEnabled?: boolean
   ttlDays?: number
   createShortLink?: boolean
 }): BuildProgressLinkPayloadResult {
   const {
     drafts,
     canCollect,
+    paymentEnabled = true,
     ttlDays = PROGRESS_LINK_DEFAULT_TTL_DAYS,
     createShortLink = true,
   } = params
@@ -621,8 +633,8 @@ export function buildProgressLinkCreatePayload(params: {
     }
     seenOrderIds.add(draft.order_id)
 
-    const lockedZero = !canCollect || draft.is_unpriced === true
-    const rawCents = parseProgressAmountCents(draft.amount_input)
+    const lockedZero = !paymentEnabled || !canCollect || draft.is_unpriced === true
+    const rawCents = lockedZero ? 0 : parseProgressAmountCents(draft.amount_input)
 
     if (!lockedZero && rawCents === null) {
       return {
@@ -634,7 +646,10 @@ export function buildProgressLinkCreatePayload(params: {
 
     const cents = lockedZero ? 0 : (rawCents ?? 0)
 
-    if (canCollect && !draft.is_unpriced && checkDraftExceedsRemaining(cents, draft.remaining_cents)) {
+    if (
+      !lockedZero &&
+      checkDraftExceedsRemaining(cents, draft.remaining_cents)
+    ) {
       return {
         ok: false,
         errorZh: `订单 ${draft.order_no || draft.order_id} 的本次收款金额超过了剩余待付金额`,

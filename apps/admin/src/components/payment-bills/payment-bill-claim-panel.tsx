@@ -70,7 +70,9 @@ export function PaymentBillClaimPanel({
   onRefreshBill,
 }: PaymentBillClaimPanelProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const orderLinks = React.useMemo(
     () => (bill.payment_links || []).filter(l => l.target_kind === 'order' && Boolean(l.order_id)),
@@ -83,6 +85,7 @@ export function PaymentBillClaimPanel({
 
   const canClaim =
     !disabled &&
+    customOrderMutationsEnabled &&
     bill.source === 'medusa_invoice' &&
     claimableCents > 0n &&
     permissions.canClaimPaymentLinks &&

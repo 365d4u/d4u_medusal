@@ -205,7 +205,9 @@ export function PaymentBillDetailSheet({
   onMutated,
 }: PaymentBillDetailSheetProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
   const allowedSourcesRef = React.useRef<readonly PaymentBillSource[] | undefined>(allowedSources)
   allowedSourcesRef.current = allowedSources
   const allowedSourcesKey = allowedSources ? allowedSources.join(',') : '__all__'
@@ -1914,10 +1916,15 @@ export function PaymentBillDetailSheet({
                     )}
                   </div>
 
-                  {/* Linked Orders & Claim Allocation Panel (read-only for standard_checkout) */}
+                  {/* Linked Orders & Claim Allocation Panel (read-only for standard_checkout or when custom mutations disabled) */}
                   <PaymentBillClaimPanel
                     bill={matchedDetail}
-                    disabled={isPathD || actionsLockedByStale || anyWriteInFlight}
+                    disabled={
+                      isPathD ||
+                      actionsLockedByStale ||
+                      anyWriteInFlight ||
+                      !customOrderMutationsEnabled
+                    }
                     onClaimed={() => {
                       if (billRef) {
                         void loadDetail(billRef, { expectedToken: sessionTokenRef.current })

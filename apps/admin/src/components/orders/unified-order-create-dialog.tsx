@@ -58,7 +58,9 @@ export function UnifiedOrderCreateDialog({
   onCreated,
 }: UnifiedOrderCreateDialogProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, transitionCapabilities } = useStaffSession()
+  const customOrderMutationsEnabled =
+    transitionCapabilities.custom_order_admin_mutations_enabled
 
   const [customerQuery, setCustomerQuery] = React.useState('')
   const [customerResults, setCustomerResults] = React.useState<AdminCustomerProfileSummary[]>([])
@@ -234,6 +236,7 @@ export function UnifiedOrderCreateDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!customOrderMutationsEnabled) return
     setSubmitError(null)
 
     let payload
@@ -272,6 +275,8 @@ export function UnifiedOrderCreateDialog({
       setSubmitting(false)
     }
   }
+
+  if (!customOrderMutationsEnabled) return null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

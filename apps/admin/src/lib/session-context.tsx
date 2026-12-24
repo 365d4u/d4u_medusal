@@ -2,9 +2,18 @@
 
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
-import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-client'
-import type { StaffSession } from './admin-types'
+import {
+  adminApi,
+  AdminApiError,
+  registerTransitionDeniedHandler,
+  registerUnauthorizedHandler,
+} from './api-client'
+import type { FlowTransitionCapabilities, StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
+import {
+  areTransitionCapabilitiesEqual,
+  normalizeTransitionCapabilities,
+} from './transition-capabilities'
 import { isPaymentCardsWorkbenchEnabled } from './feature-flags'
 import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
 import { buildLoginRedirectTarget, isSafeEndSessionUrl } from './bff/cookies'
@@ -12,6 +21,8 @@ import { buildLoginRedirectTarget, isSafeEndSessionUrl } from './bff/cookies'
 interface StaffSessionContextValue {
   session: StaffSession | null
   permissions: NavPermissions
+  transitionCapabilities: FlowTransitionCapabilities
+  syncTransitionCapabilities: (raw: unknown) => void
   loading: boolean
   pendingAccess: boolean
   error: string | null
@@ -63,6 +74,20 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
   const reauthInFlightRef = React.useRef(false)
   const loggingOutRef = React.useRef(false)
   const sessionAbortRef = React.useRef<AbortController | null>(null)
+  const lastBackgroundSyncAtRef = React.useRef(0)
+
+  const syncTransitionCapabilities = React.useCallback((raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const normalized = normalizeTransitionCapabilities(raw)
+    setSession(prev => {
+      if (!prev) return prev
+      const current = normalizeTransitionCapabilities(prev.transition_capabilities)
+      if (areTransitionCapabilitiesEqual(current, normalized)) return prev
+      const updated = { ...prev, transition_capabilities: normalized }
+      sessionRef.current = updated
+      return updated
+    })
+  }, [])
 
   const refreshSession = React.useCallback(async () => {
     if (loggingOutRef.current) return
@@ -86,8 +111,12 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
         setSession(null)
         return
       }
-      sessionRef.current = data
-      setSession(data)
+      const normalizedSession: StaffSession = {
+        ...data,
+        transition_capabilities: normalizeTransitionCapabilities(data.transition_capabilities),
+      }
+      sessionRef.current = normalizedSession
+      setSession(normalizedSession)
       setPendingAccess(false)
     } catch (err) {
       if (loggingOutRef.current || controller.signal.aborted) return
@@ -140,6 +169,32 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     return () => registerUnauthorizedHandler(null)
   }, [refreshSession])
 
+  // Re-sync transition capabilities when a 403 transition guard fires (preserves session, throttled to prevent loops).
+  React.useEffect(() => {
+    registerTransitionDeniedHandler(() => {
+      if (loggingOutRef.current || !sessionRef.current) return
+      const now = Date.now()
+      if (now - lastBackgroundSyncAtRef.current < 3000) return
+      lastBackgroundSyncAtRef.current = now
+      void refreshSession()
+    })
+    return () => registerTransitionDeniedHandler(null)
+  }, [refreshSession])
+
+  // Re-sync transition capabilities gently when window regains focus (throttled to avoid refresh loops).
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleFocus = () => {
+      if (loggingOutRef.current || !sessionRef.current) return
+      const now = Date.now()
+      if (now - lastBackgroundSyncAtRef.current < 30_000) return
+      lastBackgroundSyncAtRef.current = now
+      void refreshSession()
+    }
+    window.addEventListener('focus', handleFocus)
+    return () => window.removeEventListener('focus', handleFocus)
+  }, [refreshSession])
+
   React.useEffect(() => {
     void refreshSession()
     return () => {
@@ -180,6 +235,11 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     [session?.grant]
   )
 
+  const transitionCapabilities = React.useMemo(
+    () => normalizeTransitionCapabilities(session?.transition_capabilities),
+    [session?.transition_capabilities]
+  )
+
   const publicMedusaAdminUrl =
     session?.public_config?.medusa_admin_url || getPublicMedusaAdminUrl()
   const publicStorefrontUrl =
@@ -192,6 +252,8 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     () => ({
       session,
       permissions,
+      transitionCapabilities,
+      syncTransitionCapabilities,
       loading,
       pendingAccess,
       error,
@@ -206,6 +268,8 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     [
       session,
       permissions,
+      transitionCapabilities,
+      syncTransitionCapabilities,
       loading,
       pendingAccess,
       error,

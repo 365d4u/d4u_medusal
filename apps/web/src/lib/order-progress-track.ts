@@ -283,6 +283,18 @@ export function getTrackItemAmountCents(
   return item.amount_cents ?? item.next_amount_cents
 }
 
+/**
+ * Returns true only when every item in the progress link has a $0 amount
+ * (pure progress notification mode). Note that `remaining_amount_cents === 0`
+ * alone does NOT mean pure notification, since a paid positive-amount link
+ * also has zero remaining balance.
+ */
+export function isPureNotificationTrack(
+  items: readonly Pick<OrderProgressTrackItem, 'amount_cents' | 'next_amount_cents'>[]
+): boolean {
+  return items.length > 0 && items.every((item) => getTrackItemAmountCents(item) === 0)
+}
+
 function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
   if (!isPlainRecord(raw)) return null
   if (!isSafeId(raw.item_id)) return null
@@ -698,7 +710,7 @@ export async function resolveOrderProgressTrack(
 export type ConfirmOrderProgressTrackResult =
   | { status: 200; body: OrderProgressConfirmResponse }
   | {
-      status: 400 | 404 | 409 | 410 | 429 | 502 | 503
+      status: 400 | 403 | 404 | 409 | 410 | 429 | 502 | 503
       body: { code: string }
       retryAfter?: string
     }
@@ -757,6 +769,12 @@ export async function confirmOrderProgressTrack(
         ? rawError.code.trim()
         : null
 
+    if (response.status === 403) {
+      return {
+        status: 403,
+        body: { code: upstreamCode || 'FORBIDDEN' },
+      }
+    }
     if (response.status === 409) {
       return {
         status: 409,

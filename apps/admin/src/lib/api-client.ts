@@ -70,6 +70,11 @@ export type {
 }
 import { stripBasePath, withBasePath } from './base-path'
 import {
+  getTransitionDeniedMessage,
+  isTransitionDeniedErrorCode,
+  type TransitionDeniedErrorCode,
+} from './transition-capabilities'
+import {
   ADMIN_IMAGE_MAX_EDGE_PX,
   ImagePreprocessError,
   preprocessImageForDirectUpload,
@@ -286,6 +291,8 @@ const CODE_MESSAGES: Record<string, string> = {
   SHORTLINK_CREATE_FAILED: '短链生成失败，请稍后重试 / Short link unavailable.',
   SHORTLINK_REVOKE_FAILED: '进度链接已失效，但短链回收暂未完成，请重试吊销 / Progress link revoked; retry to finish revoking the short link.',
   INVALID_SEARCH: '请输入邮箱、CRM ID、CUS 编号或订单号 / Enter an email, CRM ID, CUS ID, or order number.',
+  PROGRESS_PAYMENT_DISABLED: getTransitionDeniedMessage('PROGRESS_PAYMENT_DISABLED', 'zh-CN'),
+  TRANSITION_MANAGED_BY_FLOW: getTransitionDeniedMessage('TRANSITION_MANAGED_BY_FLOW', 'zh-CN'),
   [SELF_SERVE_PDF_ERROR]:
     '暂不支持导出 PDF / PDF export is unavailable.',
 }
@@ -322,6 +329,13 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   unauthorizedHandler = handler
 }
 
+type TransitionDeniedHandler = (code: TransitionDeniedErrorCode) => void
+let transitionDeniedHandler: TransitionDeniedHandler | null = null
+
+export function registerTransitionDeniedHandler(handler: TransitionDeniedHandler | null) {
+  transitionDeniedHandler = handler
+}
+
 function qs(
   params: Record<string, string | number | boolean | string[] | undefined | null>
 ): string {
@@ -352,6 +366,9 @@ function formatErrorMessage(
     Array.isArray(conflicts) && conflicts.length > 0
       ? ` (${conflicts.map(c => c.message || c.reason).join('; ')})`
       : ''
+  if (code && isTransitionDeniedErrorCode(code)) {
+    return `${CODE_MESSAGES[code]}${conflictSuffix}`
+  }
   if (rawMessage && rawMessage.trim()) {
     return `${rawMessage.trim()}${conflictSuffix}`
   }
@@ -451,6 +468,9 @@ async function requestJson<T>(
     const retryAfter = res.headers.get('retry-after')?.trim() || null
     if (res.status === 401 && !skipAuthRedirect && stripBasePath(url).startsWith('/api/admin/')) {
       unauthorizedHandler?.()
+    }
+    if (res.status === 403 && isTransitionDeniedErrorCode(code)) {
+      transitionDeniedHandler?.(code)
     }
     throw new AdminApiError(
       res.status,
