@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useWaterfallVideoCoordinator } from '@/components/catalog/WaterfallVideoContext'
+import { WATERFALL_SIZES } from '@/lib/responsive-images'
 import { SafeMediaImage } from './SafeMediaImage'
 
 export interface CardCoverVideoProps {
   productId: string
   coverVideoUrl: string
   posterUrl: string | null
+  posterLoading?: 'eager' | 'lazy'
+  sizes?: string
   alt?: string
   order?: number
   hovered?: boolean
@@ -85,6 +88,8 @@ export function CardCoverVideo({
   productId,
   coverVideoUrl,
   posterUrl,
+  posterLoading = 'lazy',
+  sizes = WATERFALL_SIZES,
   alt = '',
   order = 0,
   hovered = false,
@@ -133,8 +138,6 @@ export function CardCoverVideo({
     probeAspectRatio && shouldMount && !isSaveDataEnabledLocally()
   const isFrameReady = shouldMount && readyVideoKey === activeVideoKey
   const isPlaying = shouldPlay && playingVideoKey === activeVideoKey
-
-  const resolvedPosterUrl = posterUrl || undefined
 
   const reportNaturalDimensionsIfValid = useCallback(
     (video: HTMLVideoElement | null) => {
@@ -396,15 +399,15 @@ export function CardCoverVideo({
       <SafeMediaImage
         key={posterKey}
         src={posterUrl}
+        sizes={sizes}
         alt={alt}
-        loading="lazy"
+        loading={posterLoading}
         data-cover-video-poster="true"
         className="relative z-0 block h-full w-full object-cover object-center opacity-100"
       />
       <video
         key={activeVideoKey}
         ref={bindVideoRef}
-        poster={resolvedPosterUrl}
         muted
         loop
         playsInline

@@ -1,6 +1,6 @@
 import { readStoreOrders, requireOrderMaster, type StoreOrderRead } from './store-orders'
 import { ensureWebsiteCustomerProfile } from './customer-master'
-import { hasFormalDecision } from './customer-root'
+import { hasFormalDecision, optionalCustomerNo } from './customer-root'
 import { bestEffort, registration, type RegistrationMethod } from '../../lib/tracking/authoritative'
 import { inheritRegistrationAttribution, type TrackingClient } from '../tracking/service'
 import { createHmac, randomUUID } from 'node:crypto'
@@ -103,15 +103,15 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     return !customer?.has_account
   }
   async function signIn(tx:Connection,id:string,input:{device_label?:string,device_id?:string},verifiedEmail?:string) {
-    const owner = await native.get(id)
-    const email = owner.email?.trim().toLowerCase()
-    // A returning Google subject can have a different mailbox. It remains
-    // authenticated under its original account and never binds the new email.
-    if (email && (!verifiedEmail || verifiedEmail===email)) {
-      await ensureWebsiteCustomerProfile(tx,{email,medusa_customer_id:id,verified:!!verifiedEmail,
+    const no = await optionalCustomerNo(tx,async()=>{
+      const owner = await native.get(id)
+      const email = owner.email?.trim().toLowerCase()
+      // A returning Google subject may have changed mailbox. Never attach the new address.
+      if (!email || (verifiedEmail && verifiedEmail!==email)) return null
+      return ensureWebsiteCustomerProfile(tx,{email,medusa_customer_id:id,verified:!!verifiedEmail,
         display_name:[owner.first_name,owner.last_name].filter(Boolean).join(' ') || null})
-    }
-    return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
+    },true)
+    return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id),no)
   }
   async function verifiedMailbox(id: string, family: unknown, code: string) {
     const verificationRequired = () => new AccountError(403,code)
@@ -181,7 +181,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return db.run(async work => {
         await work.lock('email:' + input.email)
         const first = await verify(work,input.email,'login',input.code,() => preflightMailbox(work,input.email))
-        const customer = await native.ensure(input.email,input)
+        const customer = await native.ensure(input.email)
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
         const session = await work.transaction(tx => signIn(tx,customer.id,input,input.email))
@@ -242,7 +242,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
             }
             first = await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
           } else first = await preflightMailbox(work,email)
-          if (!id) id = (await native.ensure(email)).id
+          if (!id) id = (await native.ensure(email,claims.name)).id
         }
         await work.lock('customer:' + id)
         if (rows.length) await native.assertNoMfa(id)
@@ -329,7 +329,10 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       const media = await chatMedia({ id, email, family, secret, audience:'customer' }, key)
       chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
-      return media
+      return {...media,recheck:async () => {
+        if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+        await media.recheck()
+      }}
     },
     async chats(id: string, family: unknown, query: ChatQuery) {
       chatStep('verify_account')
@@ -350,13 +353,13 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return result
     },
     async studioOrders(id: string, family: unknown) {
-      const mode = await db.run(work=>hasFormalDecision(work,id)) ? 'mirror' : productsMode()
+      const mode = await db.run(work=>hasFormalDecision(work,id,true)) ? 'mirror' : productsMode()
       if (mode === 'mirror')
         return readMirror(id, family, (work, email) => mirrorProducts(work, id, email, ['standard', 'custom']))
       return { orders: await readStudio(id, family, studioOrders, mode === 'shadow') }
     },
     async studioOrder(id: string, family: unknown, orderNo: string) {
-      const mode = await db.run(work=>hasFormalDecision(work,id)) ? 'mirror' : productsMode()
+      const mode = await db.run(work=>hasFormalDecision(work,id,true)) ? 'mirror' : productsMode()
       const order = mode === 'mirror'
         ? await readMirror(id, family, (work, email) => mirrorDetail(work, id, email, orderNo))
         : (await readStudio(id, family, async email => {

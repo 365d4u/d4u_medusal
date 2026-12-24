@@ -13,7 +13,6 @@ import {
   type ContactChannelsPublicSettings,
   type StorefrontContactChannelsResponse,
 } from './contact-channels.ts'
-import { parseCrispWebsiteId } from './crisp.ts'
 
 export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 3_000
 // 1 MiB safely covers backend's 300,000-character settings limit including multi-byte UTF-8.
@@ -49,7 +48,7 @@ interface UpstreamContactChannelsFetchResult {
 
 // Coalesce ONLY concurrently in-flight upstream fetches per (fetchImpl, upstream key).
 // Entries are deleted in `.finally()` immediately on settlement: ZERO cross-request caching,
-// NEVER caches a positive Crisp ON grant across sequential requests, ZERO stale-while-revalidate.
+// ZERO stale-while-revalidate.
 const inflightContactChannelsByFetch = new WeakMap<
   typeof fetch,
   Map<string, Promise<UpstreamContactChannelsFetchResult>>
@@ -64,48 +63,6 @@ function getInflightMap(
     inflightContactChannelsByFetch.set(fetchImpl, map)
   }
   return map
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * Strictly extracts `crisp_enabled` from `GET /store/legacy?action=homepage_settings`.
- * Retained for legacy unit/migration compatibility checks.
- */
-export function extractCrispEnabledFromHomepageSettings(raw: unknown): boolean {
-  if (!isPlainObject(raw)) {
-    return false
-  }
-  if (Object.prototype.hasOwnProperty.call(raw, 'data')) {
-    if (!isPlainObject(raw.data)) {
-      return false
-    }
-    return raw.data.crisp_enabled === true
-  }
-  return raw.crisp_enabled === true
-}
-
-/**
- * Resolves the runtime Crisp Website ID from server environment variables.
- * Uses dynamic property access on `env` so Next.js does not freeze `NEXT_PUBLIC_*`
- * at build time, allowing runtime changes without rebuilding.
- * - Trimmed case-insensitive `CRISP_ENABLED=false` hard-kills Crisp (`null`).
- * - Nonempty `CRISP_WEBSITE_ID` takes precedence; if invalid, fails closed even when
- *   `NEXT_PUBLIC_CRISP_WEBSITE_ID` is valid.
- */
-export function resolveRuntimeCrispWebsiteId(
-  env: Record<string, string | undefined> = process.env
-): string | null {
-  const killSwitch = (env['CRISP_ENABLED'] ?? '').trim().toLowerCase()
-  if (killSwitch === 'false') {
-    return null
-  }
-  const serverId = (env['CRISP_WEBSITE_ID'] ?? '').trim()
-  const publicFallbackId = (env['NEXT_PUBLIC_CRISP_WEBSITE_ID'] ?? '').trim()
-  const candidate = serverId || publicFallbackId
-  return parseCrispWebsiteId(candidate)
 }
 
 function disabledConfigResponse(): Response {
@@ -199,7 +156,6 @@ export async function resolveStorefrontContactChannels(
   options: RuntimeConfigBffOptions = {}
 ): Promise<StorefrontContactChannelsResponse> {
   const env = options.env ?? process.env
-  const websiteId = resolveRuntimeCrispWebsiteId(env)
 
   const upstream = resolveBffUpstreamConfig(env)
   if (!upstream.ok) {
@@ -232,16 +188,14 @@ export async function resolveStorefrontContactChannels(
     return buildFallbackContactChannelsResponse({ degraded: true })
   }
 
-  const effectiveOn = result.settings.crisp_enabled === true && websiteId !== null
   return {
     schema_version: 1,
-    crisp_enabled: effectiveOn,
-    crisp_website_id: effectiveOn ? websiteId : null,
+    crisp_enabled: false,
+    crisp_website_id: null,
     channels: result.settings.channels,
     surfaces: filterSurfacesByAvailability(
       result.settings.surfaces,
-      result.settings.channels,
-      effectiveOn
+      result.settings.channels
     ),
     support: result.settings.support,
   }
@@ -251,8 +205,8 @@ export async function resolveStorefrontContactChannels(
  * Unified public contact-channels endpoint (`GET /shop/api/contact-channels`).
  * - Always HTTP 200 with `Cache-Control: no-store, max-age=0`, `Referrer-Policy: no-referrer`,
  *   `X-Content-Type-Options: nosniff`, and zero `Set-Cookie`.
- * - Fails closed on Crisp (`crisp_enabled: false, crisp_website_id: null`) and returns
- *   a safe fallback operational payload with `degraded: true` on upstream/parse failure.
+ * - Live Chat (Crisp) has been retired; always returns `crisp_enabled: false, crisp_website_id: null`
+ *   and returns a safe fallback operational payload with `degraded: true` on upstream/parse failure.
  */
 export async function handleContactChannelsQuery(
   _request: Request,
@@ -266,34 +220,15 @@ export async function handleContactChannelsQuery(
 }
 
 /**
- * Thin compatibility projection (`GET /shop/api/runtime-config`) backed by the
- * unified contact-channels resolver.
- * - Preserves exact `{ crisp_enabled, crisp_website_id }` shape.
- * - Preserves early zero-upstream-call short-circuit when `CRISP_ENABLED=false`
- *   or Crisp Website ID is missing/invalid.
+ * Retired compatibility endpoint (`GET /shop/api/runtime-config`).
+ * Crisp Live Chat has been removed from the storefront; always returns disabled
+ * with zero upstream calls.
  */
 export async function handleRuntimeConfigQuery(
   _request: Request,
-  options: RuntimeConfigBffOptions = {}
+  _options: RuntimeConfigBffOptions = {}
 ): Promise<Response> {
-  const env = options.env ?? process.env
-  const websiteId = resolveRuntimeCrispWebsiteId(env)
-  if (!websiteId) {
-    return disabledConfigResponse()
-  }
-
-  const resolved = await resolveStorefrontContactChannels(options)
-  if (!resolved.crisp_enabled || !resolved.crisp_website_id) {
-    return disabledConfigResponse()
-  }
-
-  return jsonBffResponse(
-    {
-      crisp_enabled: true,
-      crisp_website_id: resolved.crisp_website_id,
-    } satisfies StorefrontRuntimeConfig,
-    { status: 200 }
-  )
+  return disabledConfigResponse()
 }
 
 /**

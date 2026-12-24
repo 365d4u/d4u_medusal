@@ -198,6 +198,17 @@ function isSaveDataEnabled(): boolean {
   return Boolean(conn?.saveData)
 }
 
+const INACTIVE_VIDEO_RELEASE_DELAY_MS = 1200
+
+function hasDecodedVideoFrame(video: HTMLVideoElement | null): boolean {
+  return Boolean(
+    video &&
+      video.hasAttribute('src') &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0
+  )
+}
+
 function releaseVideoElement(video: HTMLVideoElement | null): void {
   if (!video) return
   try {
@@ -501,12 +512,17 @@ export function WaterfallProductCard({
       needsLegacyVideoAspectProbe && !isSaveDataEnabled()
     video.preload = shouldPreloadMetadata ? 'metadata' : 'none'
 
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null
+
     if (shouldPlayVideo) {
       video.muted = true
       video.playsInline = true
       video.loop = true
       if (video.getAttribute('src') !== videoUrl) {
         video.setAttribute('src', videoUrl)
+      }
+      if (hasDecodedVideoFrame(video)) {
+        setReadyVideoKey((prev) => (prev === activeVideoKey ? prev : activeVideoKey))
       }
       const playPromise = video.play()
       if (playPromise && typeof playPromise.catch === 'function') {
@@ -540,10 +556,25 @@ export function WaterfallProductCard({
         // Ignore
       }
       setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+
+      if (video.hasAttribute('src') && !shouldPreloadMetadata) {
+        releaseTimer = setTimeout(() => {
+          if (videoElRef.current !== video) return
+          setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+          setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+          releaseVideoElement(video)
+        }, INACTIVE_VIDEO_RELEASE_DELAY_MS)
+      }
     }
 
     if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
       reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
+    }
+
+    return () => {
+      if (releaseTimer !== null) {
+        clearTimeout(releaseTimer)
+      }
     }
   }, [
     shouldMountVideo,
@@ -644,6 +675,7 @@ export function WaterfallProductCard({
   const showPriceBlock = visibility.show_price || visibility.show_quote_cta
   const showFooter = hidePriceAndCta || visibility.show_title || showPriceBlock
   const mountCoverVideoNow = hasCoverVideo && coverVideoUrl && (!coverVideoHoverOnly || isCardHovered)
+  const posterLoading: 'eager' | 'lazy' = index < 4 ? 'eager' : 'lazy'
 
   const mediaFrameStyle =
     mediaHeightPx !== undefined
@@ -722,7 +754,7 @@ export function WaterfallProductCard({
                   srcSet={thumbnailSrcSet(resolvedPosterSrc)}
                   src={resolvedPosterSrc}
                   alt={product.title}
-                  loading="lazy"
+                  loading={posterLoading}
                   decoding="async"
                   onLoad={handlePosterLoad}
                   onError={handlePosterError}
@@ -779,6 +811,7 @@ export function WaterfallProductCard({
                   productId={product.id}
                   coverVideoUrl={coverVideoUrl}
                   posterUrl={product.image}
+                  posterLoading={posterLoading}
                   alt={product.title}
                   order={index}
                   hovered={isCardHovered}
@@ -798,7 +831,7 @@ export function WaterfallProductCard({
                       srcSet={thumbnailSrcSet(resolvedPosterSrc)}
                       src={resolvedPosterSrc}
                       alt={product.title}
-                      loading="lazy"
+                      loading={posterLoading}
                       decoding="async"
                       onLoad={handlePosterLoad}
                       onError={handlePosterError}
@@ -890,6 +923,7 @@ export function WaterfallProductCard({
                 productId={product.id}
                 coverVideoUrl={coverVideoUrl}
                 posterUrl={product.image}
+                posterLoading={posterLoading}
                 alt={product.title}
                 order={index}
                 hovered={isCardHovered}
@@ -910,7 +944,7 @@ export function WaterfallProductCard({
                     srcSet={thumbnailSrcSet(resolvedPosterSrc)}
                     src={resolvedPosterSrc}
                     alt={product.title}
-                    loading="lazy"
+                    loading={posterLoading}
                     decoding="async"
                     onLoad={handlePosterLoad}
                     onError={handlePosterError}
@@ -962,8 +996,19 @@ export function WaterfallProductCard({
                         reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
                       }
                     }}
-                    onPlaying={() => {
-                      setReadyVideoKey(activeVideoKey)
+                    onLoadedData={(event) => {
+                      const video = event.currentTarget
+                      if (video.videoWidth > 0 && video.videoHeight > 0) {
+                        reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
+                      }
+                      if (hasDecodedVideoFrame(video)) {
+                        setReadyVideoKey((prev) => (prev === activeVideoKey ? prev : activeVideoKey))
+                      }
+                    }}
+                    onPlaying={(event) => {
+                      if (hasDecodedVideoFrame(event.currentTarget)) {
+                        setReadyVideoKey((prev) => (prev === activeVideoKey ? prev : activeVideoKey))
+                      }
                       setPlayingVideoKey(activeVideoKey)
                     }}
                     onPause={() => {

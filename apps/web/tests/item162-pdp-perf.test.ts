@@ -245,7 +245,7 @@ describe('Item 162 P0: Streaming Suspense structure, loading.tsx Proposal C alig
     // Module-level React.cache() used in loader, SSR status layout, generateMetadata, and Page
     assert.ok(loaderSrc.includes("import { cache } from 'react'"))
     assert.ok(layoutSrc.includes('loadCachedProductDetail(handle, cartSalesChannelId)'))
-    assert.ok(layoutSrc.includes('permanentRedirect(resolution.destination)'))
+    assert.ok(layoutSrc.includes("permanentRedirect(withCampaign(resolution.destination, new URLSearchParams(reqHeaders.get(PDP_CAMPAIGN_HEADER) ?? '')))"))
     assert.ok(layoutSrc.includes('notFound()'))
     assert.ok(layoutSrc.includes("reqHeaders.get('next-router-prefetch')"))
     assert.ok(pageSrc.includes('loadCachedProductDetail(handle, null)'))
@@ -267,7 +267,7 @@ describe('Item 162 P0: Streaming Suspense structure, loading.tsx Proposal C alig
     // Policies start early; 308 permanentRedirect & 404 notFound happen before returning JSX
     const policiesStartIdx = pageSrc.indexOf('const policiesPromise = fetchGlobalPoliciesDetailed(')
     const detailAwaitIdx = pageSrc.indexOf('const resolution = await loadCachedProductDetail(handle, cartSalesChannelId)')
-    const redirectIdx = pageSrc.indexOf('permanentRedirect(resolution.destination)')
+    const redirectIdx = pageSrc.indexOf('permanentRedirect(withCampaign(resolution.destination, rawSearch))')
     const notFoundIdx = pageSrc.indexOf('notFound()')
     const discussionStartIdx = pageSrc.indexOf('const discussionPromise = fetchProductDiscussionDetailed(')
     assert.ok(policiesStartIdx > 0 && policiesStartIdx < detailAwaitIdx)

@@ -22,6 +22,7 @@ import {
   resolveStableMergeRequestId,
   translateCustomerIdentityStatus,
   translateCustomerProfileStatus,
+  type AdminCustomerMergePreviewResponse,
   type AdminCustomerMergeResponse,
   type AdminCustomerProfileDetail,
   type AdminCustomerProfileSummary,
@@ -95,6 +96,12 @@ export function CustomerProfileMergeDialog({
   const [counterpartDetail, setCounterpartDetail] =
     React.useState<AdminCustomerProfileDetail | null>(null)
 
+  const [serverPreview, setServerPreview] =
+    React.useState<AdminCustomerMergePreviewResponse | null>(null)
+  const [previewLoading, setPreviewLoading] = React.useState(false)
+  const [previewError, setPreviewError] = React.useState<string | null>(null)
+  const [previewVersionConflict, setPreviewVersionConflict] = React.useState(false)
+
   const [reason, setReason] = React.useState('')
   const [evidenceRef, setEvidenceRef] = React.useState('')
   const [confirmed, setConfirmed] = React.useState(false)
@@ -108,6 +115,7 @@ export function CustomerProfileMergeDialog({
   const attemptRef = React.useRef<StableMergeRequestState | null>(null)
   const searchAbortRef = React.useRef<AbortController | null>(null)
   const detailAbortRef = React.useRef<AbortController | null>(null)
+  const previewAbortRef = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
     if (!open) return
@@ -118,6 +126,7 @@ export function CustomerProfileMergeDialog({
     if (!open) {
       searchAbortRef.current?.abort()
       detailAbortRef.current?.abort()
+      previewAbortRef.current?.abort()
       return
     }
     const controller = new AbortController()
@@ -166,6 +175,9 @@ export function CustomerProfileMergeDialog({
       setCounterpartError(null)
       setSubmitError(null)
       setVersionConflict(false)
+      setServerPreview(null)
+      setPreviewError(null)
+      setPreviewVersionConflict(false)
       try {
         const res = await customerProfilesApi.getDetail(customerNo, controller.signal)
         if (controller.signal.aborted) return
@@ -189,9 +201,76 @@ export function CustomerProfileMergeDialog({
     [sourceProfile, targetProfile, locale]
   )
 
+  // Server-side read-only merge preview (POST /admin/customer-profiles/merge/preview)
+  React.useEffect(() => {
+    previewAbortRef.current?.abort()
+    if (!open || mergeResult || !sourceProfile || !targetProfile || !precheck.canSubmit) {
+      setServerPreview(null)
+      setPreviewLoading(false)
+      setPreviewError(null)
+      setPreviewVersionConflict(false)
+      return
+    }
+
+    const controller = new AbortController()
+    previewAbortRef.current = controller
+    setPreviewLoading(true)
+    setPreviewError(null)
+    setPreviewVersionConflict(false)
+    setServerPreview(null)
+
+    void customerProfilesApi
+      .previewMerge(
+        {
+          from_customer_no: sourceProfile.customer_no,
+          to_customer_no: targetProfile.customer_no,
+          from_version: sourceProfile.version,
+          to_version: targetProfile.version,
+        },
+        controller.signal
+      )
+      .then(res => {
+        if (controller.signal.aborted) return
+        setServerPreview(res)
+      })
+      .catch(err => {
+        if (controller.signal.aborted) return
+        setServerPreview(null)
+        setPreviewError(formatCustomerProfileError(err, locale))
+        setPreviewVersionConflict(isCustomerProfileVersionConflict(err))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPreviewLoading(false)
+      })
+
+    return () => {
+      controller.abort()
+    }
+  }, [
+    open,
+    mergeResult,
+    sourceProfile,
+    targetProfile,
+    precheck.canSubmit,
+    locale,
+  ])
+
+  const previewMatchesCurrent = Boolean(
+    serverPreview &&
+      sourceProfile &&
+      targetProfile &&
+      serverPreview.from_customer_no === sourceProfile.customer_no &&
+      serverPreview.to_customer_no === targetProfile.customer_no &&
+      serverPreview.from_version === sourceProfile.version &&
+      serverPreview.to_version === targetProfile.version
+  )
+
   const canSubmit =
     Boolean(sourceProfile && targetProfile) &&
     precheck.canSubmit &&
+    previewMatchesCurrent &&
+    !previewLoading &&
+    !previewError &&
     reason.trim().length > 0 &&
     confirmed &&
     !submitting &&
@@ -202,12 +281,14 @@ export function CustomerProfileMergeDialog({
     setRefreshingVersions(true)
     setSubmitError(null)
     setVersionConflict(false)
+    setPreviewError(null)
+    setPreviewVersionConflict(false)
     try {
       await onRefreshCurrentProfile()
       if (counterpartNo) {
         await loadCounterpartDetail(counterpartNo)
       }
-      toast.success(t('已刷新双方最新客户主档版本', 'Refreshed latest versions for both profiles'))
+      toast.success(t('已刷新双方最新资料', 'Refreshed latest profiles'))
     } catch (err) {
       setSubmitError(formatCustomerProfileError(err, locale))
     } finally {
@@ -248,7 +329,7 @@ export function CustomerProfileMergeDialog({
       setMergeResult(result)
       toast.success(
         t(
-          `已完成客户合并：${result.from_customer_no} → ${result.to_customer_no}（迁移 ${result.moved_identities_count} 个邮箱）`,
+          `已合并客户：${result.from_customer_no} → ${result.to_customer_no}（迁移 ${result.moved_identities_count} 个邮箱）`,
           `Merged ${result.from_customer_no} → ${result.to_customer_no} (${result.moved_identities_count} email(s) moved)`
         )
       )
@@ -283,20 +364,28 @@ export function CustomerProfileMergeDialog({
           <div className="flex items-center gap-2 min-w-0">
             <Badge
               variant={isSource ? 'warning' : 'default'}
-              className={isSource ? '' : 'bg-[#0B0B0B] text-white dark:bg-primary dark:text-primary-foreground'}
+              className={
+                isSource
+                  ? ''
+                  : 'bg-[#0B0B0B] text-white dark:bg-primary dark:text-primary-foreground'
+              }
             >
-              {isSource ? t('源客户（将被合并）', 'Source (Merged Away)') : t('目标客户（最终保留）', 'Target (Surviving)')}
+              {isSource
+                ? t('源客户（将被合并）', 'Source (Merged Away)')
+                : t('目标客户（最终保留）', 'Target (Surviving)')}
             </Badge>
           </div>
           {profile ? (
-            <span className="font-mono text-[11px] text-muted-foreground">v{profile.version}</span>
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              v{profile.version}
+            </span>
           ) : null}
         </div>
 
         {!profile ? (
           <div className="py-8 text-center text-xs text-muted-foreground">
             {counterpartLoading
-              ? t('正在加载客户主档...', 'Loading customer profile...')
+              ? t('正在加载客户资料...', 'Loading customer...')
               : t('请在上方搜索并选择另一位活跃客户', 'Search and pick another active customer above')}
           </div>
         ) : (
@@ -309,7 +398,7 @@ export function CustomerProfileMergeDialog({
                 {translateCustomerProfileStatus(profile.status, locale)}
               </Badge>
               {profile.customer_no === currentProfile.customer_no ? (
-                <Badge variant="outline">{t('当前主档', 'Current')}</Badge>
+                <Badge variant="outline">{t('当前客户', 'Current')}</Badge>
               ) : null}
             </div>
 
@@ -341,7 +430,7 @@ export function CustomerProfileMergeDialog({
                   {t(`邮箱清单（${directIdentities.length}）`, `Emails (${directIdentities.length})`)}
                 </span>
                 {isSource ? (
-                  <span>
+                  <span className="tabular-nums">
                     {t(
                       `将迁移 ${precheck.movableIdentities.length} 个`,
                       `${precheck.movableIdentities.length} will move`
@@ -391,7 +480,7 @@ export function CustomerProfileMergeDialog({
                                 : 'shrink-0 text-[10px] text-muted-foreground'
                             }
                           >
-                            {willMove ? t('迁移 →', 'Moves →') : t('留痕', 'Archived')}
+                            {willMove ? t('迁移 →', 'Moves →') : t('保留记录', 'Archived')}
                           </span>
                         ) : null}
                       </li>
@@ -409,7 +498,7 @@ export function CustomerProfileMergeDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-4xl max-h-[90vh] overflow-y-auto bg-background"
+        className="max-w-4xl max-h-[90vh] overflow-y-auto bg-background border-[#E5E2DC] dark:border-border"
         data-testid="customer-merge-dialog"
       >
         <DialogHeader>
@@ -419,8 +508,8 @@ export function CustomerProfileMergeDialog({
           </DialogTitle>
           <DialogDescription>
             {t(
-              '合并后源客户将永久归并至目标客户并刷新双方登录会话，操作不可撤销。',
-              'The source customer will be permanently merged into the target and sign-in sessions will be refreshed. This cannot be undone.'
+              '源客户将永久归并至目标客户，合并后双方账号需重新登录，操作不可撤销。',
+              'The source customer will be permanently merged into the target and both accounts will need to sign in again. This cannot be undone.'
             )}
           </DialogDescription>
         </DialogHeader>
@@ -429,7 +518,7 @@ export function CustomerProfileMergeDialog({
           <div className="space-y-4 py-2" data-testid="customer-merge-success">
             <Alert variant="success">
               <CheckCircle2 className="h-4 w-4" />
-              <AlertTitle>{t('客户主档合并成功', 'Customer Profiles Merged')}</AlertTitle>
+              <AlertTitle>{t('客户合并完成', 'Customers Merged')}</AlertTitle>
               <AlertDescription className="mt-2 space-y-1.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2 font-mono">
                   <span className="rounded bg-background px-2 py-0.5 border border-border">
@@ -442,8 +531,8 @@ export function CustomerProfileMergeDialog({
                 </div>
                 <div>
                   {t(
-                    `本次共迁移 ${mergeResult.moved_identities_count} 个邮箱记录，双方登录会话已刷新生效。`,
-                    `Migrated ${mergeResult.moved_identities_count} email record(s) and refreshed sign-in sessions for both profiles.`
+                    `本次共迁移 ${mergeResult.moved_identities_count} 个邮箱，双方账号需重新登录。`,
+                    `Migrated ${mergeResult.moved_identities_count} email(s). Both accounts must sign in again.`
                   )}
                 </div>
               </AlertDescription>
@@ -454,7 +543,10 @@ export function CustomerProfileMergeDialog({
                 onClick={() => onOpenChange(false)}
                 data-testid="merge-success-close-btn"
               >
-                {t(`查看保留主档 (${mergeResult.to_customer_no})`, `View Surviving (${mergeResult.to_customer_no})`)}
+                {t(
+                  `查看保留客户 (${mergeResult.to_customer_no})`,
+                  `View Surviving (${mergeResult.to_customer_no})`
+                )}
               </Button>
             </DialogFooter>
           </div>
@@ -483,7 +575,13 @@ export function CustomerProfileMergeDialog({
                   <div className="font-semibold">
                     {t('将另一客户合并进来', 'Merge another customer into current')}
                   </div>
-                  <div className={direction === 'absorb_other' ? 'mt-0.5 text-[11px] opacity-80' : 'mt-0.5 text-[11px] text-muted-foreground'}>
+                  <div
+                    className={
+                      direction === 'absorb_other'
+                        ? 'mt-0.5 text-[11px] opacity-80'
+                        : 'mt-0.5 text-[11px] text-muted-foreground'
+                    }
+                  >
                     {t(
                       `保留当前编号 ${currentProfile.customer_no}`,
                       `Keep ${currentProfile.customer_no} as surviving target`
@@ -507,7 +605,13 @@ export function CustomerProfileMergeDialog({
                   <div className="font-semibold">
                     {t('将当前客户合并到目标客户', 'Merge current customer into target')}
                   </div>
-                  <div className={direction === 'merge_into_other' ? 'mt-0.5 text-[11px] opacity-80' : 'mt-0.5 text-[11px] text-muted-foreground'}>
+                  <div
+                    className={
+                      direction === 'merge_into_other'
+                        ? 'mt-0.5 text-[11px] opacity-80'
+                        : 'mt-0.5 text-[11px] text-muted-foreground'
+                    }
+                  >
                     {t(
                       `当前编号 ${currentProfile.customer_no} 将标记为已合并`,
                       `${currentProfile.customer_no} will become merged`
@@ -530,7 +634,7 @@ export function CustomerProfileMergeDialog({
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
                   placeholder={t(
-                    '搜索客户编号、CRM ID、邮箱、姓名或电话',
+                    '搜索客户号、CRM ID、邮箱、姓名或电话',
                     'Search customer no, CRM ID, email, name, or phone'
                   )}
                   className="pl-8 pr-8"
@@ -630,14 +734,49 @@ export function CustomerProfileMergeDialog({
                 {renderProfilePreviewCard('target', targetProfile)}
               </div>
 
-              {/* Merge Outcome Summary */}
+              {/* Server-Verified Merge Impact Summary */}
               {sourceProfile && targetProfile && precheck.canSubmit ? (
-                <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40">
-                  {t(
-                    `保留 ${targetProfile.customer_no} · 迁移 ${precheck.movableIdentities.length} 个邮箱 · CRM ID：${precheck.resultingCrmId || '—'}`,
-                    `Keep ${targetProfile.customer_no} · Move ${precheck.movableIdentities.length} email(s) · CRM ID: ${precheck.resultingCrmId || '—'}`
-                  )}
-                </div>
+                previewLoading ? (
+                  <div
+                    className="flex items-center gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2 text-xs text-muted-foreground dark:border-border dark:bg-muted/40"
+                    data-testid="merge-preview-loading"
+                  >
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t('正在核验合并影响...', 'Checking merge impact...')}</span>
+                  </div>
+                ) : previewError ? (
+                  <Alert variant="destructive" data-testid="merge-preview-error">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>{t('合并预览未通过', 'Merge Preview Failed')}</AlertTitle>
+                    <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span>{previewError}</span>
+                      {previewVersionConflict ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={refreshingVersions}
+                          onClick={() => void handleRefreshBothVersions()}
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${refreshingVersions ? 'animate-spin' : ''}`}
+                          />
+                          {t('刷新双方最新资料', 'Refresh Latest Profiles')}
+                        </Button>
+                      ) : null}
+                    </AlertDescription>
+                  </Alert>
+                ) : serverPreview ? (
+                  <div
+                    className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 text-xs text-foreground tabular-nums dark:border-border dark:bg-muted/40"
+                    data-testid="merge-preview-summary"
+                  >
+                    {t(
+                      `保留 ${targetProfile.customer_no} · 将迁移 ${serverPreview.moved_identities_count} 个邮箱 · 影响 ${serverPreview.affected_accounts_count} 个登录账号 · CRM ID：${precheck.resultingCrmId || '—'}`,
+                      `Keep ${targetProfile.customer_no} · Move ${serverPreview.moved_identities_count} email(s) · Affect ${serverPreview.affected_accounts_count} account(s) · CRM ID: ${precheck.resultingCrmId || '—'}`
+                    )}
+                  </div>
+                ) : null
               ) : null}
 
               {/* Blocking Pre-check Error (CRM ID Conflict, Self Merge, Not Active) */}
@@ -717,8 +856,8 @@ export function CustomerProfileMergeDialog({
               />
               <span className="leading-relaxed">
                 {t(
-                  '确认合并后源客户编号将永久标记为已合并并立即刷新双方登录会话',
-                  'I confirm that the source customer number will be permanently marked as merged and sign-in sessions for both profiles will be refreshed immediately.'
+                  '确认合并后源客户编号将永久标记为已合并，双方账号需重新登录',
+                  'I confirm that the source customer number will be permanently marked as merged and both accounts will need to sign in again.'
                 )}
               </span>
             </label>
@@ -742,7 +881,7 @@ export function CustomerProfileMergeDialog({
                       <RefreshCw
                         className={`h-3.5 w-3.5 ${refreshingVersions ? 'animate-spin' : ''}`}
                       />
-                      {t('刷新双方最新档案', 'Refresh Latest Profiles')}
+                      {t('刷新双方最新资料', 'Refresh Latest Profiles')}
                     </Button>
                   ) : null}
                 </AlertDescription>
@@ -772,7 +911,7 @@ export function CustomerProfileMergeDialog({
                 ) : (
                   <>
                     <GitMerge className="h-3.5 w-3.5" />
-                    {t('确认执行客户合并', 'Confirm Customer Merge')}
+                    {t('确认合并', 'Confirm Merge')}
                   </>
                 )}
               </Button>

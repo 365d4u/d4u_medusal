@@ -85,9 +85,24 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 ### 投递和重试
 
-通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约和指数退避。SMTP 必须确认接收，发送结果不明确时标记为 uncertain，留待人工核对。队列转发服务须返回 `routed=true` 和对应的 `message_id`。日志不输出订单地址或通道密钥。
+通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取和两分钟租约。队列保留原有的指数退避，邮件按下一节的规则重试。SMTP 必须确认接收，发送结果不明确时标记为 uncertain，留待人工核对。队列转发服务须返回 `routed=true` 和对应的 `message_id`。日志不输出订单地址或通道密钥。
 
 队列在远端已接收后断开仍可能重试。消息属性 `message_id` 和邮件 Message-ID 固定。队列消费者应使用 message_id 或订单号去重。RabbitMQ 的确认只证明消息已路由，下游处理结果需要另行核实。
+
+### 内部收款邮件核实和补发
+
+后台邮件日志可按原邮件或补发邮件的 64 位标识检索，也支持带域名的 SMTP Message-ID。发信服务器接受邮件后显示为“发信服务器已接受”。经人工核实收件服务器的投递回执后可登记为“对方服务器已接收”。这两种状态均不证明收件人已读。
+
+收款和账单邮件首次遇到发送前的网络故障或明确拒收时，等待满 1 小时，在下一轮任务中仅自动重试 1 次。再次失败即停止，旧任务已尝试两次及以上的也不会继续发送。邮件正文开始发送后丢失确认、返回结果缺少收件人确认、发送租约过期均进入“待核实”。工作者不会自动重投。查看 `smtp_delivery` 日志和邮件详情中的错误码、SMTP 命令、状态码、超时类型、正文读取状态、耗时和尝试次数。诊断信息排除 SMTP 原文、收件人、正文与登录凭据。
+
+单笔操作在授权环境使用 Medusa 的 `exec` 命令。源码环境使用 `medusa exec ./src/scripts/reconcile-internal-mail.ts ORDER ORIGINAL preview`。正式站使用正在运行的后端服务账号，在 `apps/backend/.medusa/server` 下通过生产 Node 执行 `NODE_ENV=production node --env-file=../../.env ../../node_modules/.bin/medusa exec ./src/scripts/reconcile-internal-mail.js ORDER ORIGINAL preview`。ORDER 为订单号，ORIGINAL 为原始邮件标识。预览只返回原始和预留补发标识、通道及当前状态。核对飞书管理后台的“邮件收发记录”，按收件人、主题、订单号和两个标识查找，同时查看不限定发件人的结果，核对相邻成功邮件和替代通知。日志有延迟、范围不全、存在排队或投递记录时禁止补发。
+
+以下两种操作都要在授权后将预览命令的末尾替换为相应动作和私有 JSON 文件路径。该文件由核查人根据邮件服务器记录填写，工具不自动登录飞书。文件不要提交到仓库。公共字段为 `provider`（feishu）、`order_no`（字符串）、`original`、`recipient`、`subject`、`checked_at`。时间用含时区的 ISO 8601 格式，核查结果在 15 分钟内有效。
+
+- `record-delivery FILE` 仅登记已确认的投递。填写 `result=delivered_to_recipient_server`、`delivered_id` 和 `delivered_at`。允许登记原邮件或已在站外补发的对应邮件。不会发信。
+- `send-confirmed-missing FILE` 限已核实缺失的内部收款邮件。等待原尝试结束至少 30 分钟以避开日志延迟。填写 `result=confirmed_missing`、最终收款主题 `success_subject`、相邻成功投递时间 `before` 和 `after`，以及 `controls_matched=true`。核实原主题、原标识、补发标识及替代邮件均无匹配后，将 `subject_matches`、`original_matches`、`replacement_matches`、`alternative_matches` 分别填写为数字 0。
+
+命令复核交易、实收、退款和原始内部收件人。高定按付款批次独立核实。分期批准邮件不明且后来足额入账时，仅允许使用同会话因批准提醒而被抑制的最终成功邮件。发送前原子写入原记录的 `recovery`，保留原始投递状态。重复、并发或中断后再次执行都不会自动重发。发送后复查飞书投递详情，使用新的核查结果登记回执。无论结果如何都不重置订单、队列、客户收据或其他付款记录。
 
 ## 验证
 
@@ -105,7 +120,7 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 客户邮件包含旧站品牌模板、明细、金额、Note 和短付款链接。内部副本在客户邮件发送成功后才处理：测试地址 `zsc@365d4u.com`，生产规则保留原账单插件的 `salted_fish@foxmail.com`（本次未部署生产，且与付款成功通知的 QQ 邮箱是不同规则）。
 
-队列存于 `d4u_content_record` 的 `invoice-mail:` 记录，每分钟处理和补漏；只处理新功能明确启用的账单，不向历史订单自动补发。复用 `PAID_SMTP_*` 配置，SMTP 接受才标记 sent，最多六次尝试并退避。客户邮件与内部副本独立记录，失败不影响账单创建或收款。使用固定 Message-ID，但 SMTP 接收后连接断开等不确定结果仍可能重试，不能承诺外部邮箱绝对只收到一次。
+队列存于 `d4u_content_record` 的 `invoice-mail:` 记录，每分钟处理和补漏。只处理新功能明确启用的账单，不向历史订单自动补发。复用 `PAID_SMTP_*` 配置，SMTP 接受才标记 sent，明确失败后间隔 1 小时仅自动重试 1 次。客户邮件与内部副本独立记录，失败不影响账单创建或收款。使用固定 Message-ID。投递结果不确定时停止自动重试，内部收款补发工具不处理账单邀请或客户邮件。
 
 Email、Note 修改以及邮件状态变化进入账单审计；详情页显示收件人、通道、尝试次数、发送时间和状态。数据库回滚验证覆盖 Email 唯一触发、Note 不发信、不重复排队、重试、客户先于副本、改邮箱以及已付账单抑制；SMTP 连接及认证已验证，本次未实际向客户发信。
 

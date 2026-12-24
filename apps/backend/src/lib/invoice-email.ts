@@ -1,7 +1,6 @@
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { Quarantine, scanNotifications } from './notification-scan'
-import { drainMailOutbox, sendMail } from './mail-outbox'
-import { paidSmtpSettings } from './paid-smtp'
+import { drainMailOutbox, sendOutboxMail } from './mail-outbox'
 import {customizedMail} from './email-management'
 import { randomUUID,createHash } from 'node:crypto'
 import { database } from '../modules/payment-shared/security'
@@ -53,14 +52,9 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
 export async function deliverInvoiceEmail(envelope:any){
  const settings=invoiceEmailSettings()
  if(envelope.environment!==settings.environment||!validInvoiceEmail(envelope.recipient)||!['customer','admin_copy'].includes(envelope.channel)||envelope.channel==='admin_copy'&&envelope.recipient!==settings.copy_to)throw Error('Invoice email target mismatch')
- const smtp=paidSmtpSettings()
- if(!smtp)throw Error('Invoice SMTP is not configured')
- const transport=require('nodemailer').createTransport(smtp.options)
- try{
-  const {subject,html,text}=envelope.mail
-  return await sendMail(transport,{subject,html,text,from:smtp.from,to:envelope.recipient,
-    messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`},envelope.recipient)
- }finally{transport.close()}
+ const {subject,html,text}=envelope.mail
+ return sendOutboxMail({subject,html,text,
+   messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`},envelope.recipient)
 }
 export async function drainInvoiceEmails(deliver:(p:any)=>Promise<unknown>=deliverInvoiceEmail,onlyInvoice?:string,logger?:any) {
   if (process.env.INVOICE_EMAIL_ENABLED!=='true') return

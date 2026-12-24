@@ -43,19 +43,11 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
         'lucide-react': lucideStub,
         '@/content/pages/contact-config': contactConfig,
         '@/lib/contact-channels': contactChannelsLib,
-        '@/lib/crisp': {},
         '@/lib/tracking': {},
       }
     )
     if (spec === '@/components/contact/ContactChannelsProvider' && !(spec in mocks)) return {
       useContactChannels: () => contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW,
-    }
-    if (spec === '@/components/chat/CrispChatProvider') return {
-      useIsCrispEnabled: () => false,
-      useCrispUiState: () => ({ unreadCount: 0, chatOpen: false, loadFailed: false, canRetryLoad: true }),
-    }
-    if (spec === '@/components/chat/ContactLiveChatCard') return {
-      ContactLiveChatCard: () => null,
     }
     if (spec === '@/components/contact/DynamicContactSurfaces') return loadTsxModule(
       'src/components/contact/DynamicContactSurfaces.tsx',

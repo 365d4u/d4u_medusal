@@ -19,9 +19,10 @@ export async function hasCustomerMaster(db: Connection) {
 type Lookup = { customer_no: string } | { email: string, medusa_customer_id?: string } | { medusa_customer_id: string }
 const allowed = `i.status='active'
   AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity deny
-    WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','revoked'))
-  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
-    WHERE e.email_normalized=i.email_normalized AND e.email_status<>'active')`
+    WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','hold'))
+  AND NOT (${deniedLegacyMailbox('i.email_normalized',true)})
+  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
+    WHERE s.flow_email_normalized=i.email_normalized AND s.audit_bucket='C1_MULTI_CUS')`
 
 // Traverse upwards first, then walk all branches from that root. A cycle,
 // missing node, excessive depth or frozen parent cannot yield an active root.
@@ -60,11 +61,16 @@ export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promi
         ON p.merged_into_customer_no=f.customer_no WHERE f.depth<64
     ), members AS (
       SELECT i.email_normalized,i.medusa_customer_id FROM public.d4u_customer_identity i
-      JOIN family USING(customer_no) WHERE ${allowed}
+      WHERE i.customer_no=ANY(ARRAY(SELECT customer_no FROM family)) AND ${allowed}
+        AND NOT EXISTS (SELECT 1 FROM public.customer owner WHERE owner.id=$3
+          AND owner.metadata->>'source'='flow_import'
+          AND owner.metadata->>'flow_cus_id' NOT IN (SELECT customer_no FROM family))
         AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
           LEFT JOIN public.d4u_flow_customer_staging s ON s.flow_cus_id=e.flow_cus_id
           WHERE e.email_normalized=i.email_normalized AND e.email_status='active'
-            AND (e.flow_cus_id NOT IN (SELECT customer_no FROM family)
+            AND ((e.linked_customer_id IS NOT NULL AND $3::text IS NOT NULL AND i.email_normalized=$2
+                   AND e.linked_customer_id<>$3)
+              OR e.flow_cus_id NOT IN (SELECT customer_no FROM family)
               OR (e.crm_id IS NOT NULL AND e.crm_id IS DISTINCT FROM s.crm_id)))
     )
     SELECT customer_no AS root_customer_no,version,
@@ -80,9 +86,13 @@ export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promi
 
 // Probe each legacy partial index separately. A manual grant may collide
 // with another active row without having been tagged by the importer.
-function deniedLegacyMailbox(key:string) {
+function deniedLegacyMailbox(key:string,masterGrant=false) {
   return `EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
-      WHERE e.email_normalized=${key} AND e.email_status<>'active')
+      WHERE e.email_normalized=${key} AND e.email_status<>'active'
+        ${masterGrant ? `AND (e.email_status<>'revoked' OR
+          (e.flow_cus_id IN (SELECT customer_no FROM family) AND NOT EXISTS (
+            SELECT 1 FROM public.d4u_flow_customer_email live
+            WHERE live.email_normalized=e.email_normalized AND live.email_status='active')))` : ''})
     OR EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
       WHERE e.email_normalized=${key} AND e.email_status='active' OFFSET 1)`
 }
@@ -100,13 +110,37 @@ export async function customerOrderAccess(db: Connection, id: string, email: str
   return email ? resolveRootCustomer(db, { email, medusa_customer_id:id }) : null
 }
 
-export async function hasFormalDecision(db:Connection,id:string) {
+// An ambiguous staging mailbox must not be sent to the direct email lookup.
+// Independent Item 517 grants still run on the legacy mirror path.
+export async function hasFormalDecision(db:Connection,id:string,guardDirect=false) {
   if (!await hasCustomerMaster(db)) return false
   const {rows} = await db.query(`SELECT 1 FROM public.customer c WHERE c.id=$1 AND c.deleted_at IS NULL
     AND (EXISTS (SELECT 1 FROM public.d4u_customer_identity i
         WHERE i.medusa_customer_id=c.id OR i.email_normalized=lower(btrim(c.email,$2)))
-      OR ${deniedLegacyMailbox('lower(btrim(c.email,$2))')})`,[id,mailboxWhitespace])
+      OR ${deniedLegacyMailbox('lower(btrim(c.email,$2))')}
+      OR ($3 AND EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
+        WHERE s.flow_email_normalized=lower(btrim(c.email,$2)) AND s.audit_bucket='C1_MULTI_CUS')))`,
+    [id,mailboxWhitespace,guardDirect])
   return rows.length>0
+}
+
+// Profile enrichment must never abort a session transaction. Bound waits on
+// the optional tables and roll back partial writes before issuing a session.
+export async function optionalCustomerNo(db:Connection, read:()=>Promise<string|null>, transaction:boolean) {
+  if (transaction) await db.query('SAVEPOINT customer_enrichment')
+  try {
+    const previous = transaction ? (await db.query(`SELECT current_setting('lock_timeout') AS timeout`)).rows[0].timeout : null
+    if (transaction) await db.query("SET LOCAL lock_timeout = '100ms'")
+    const no = await read()
+    if (transaction) await db.query("SELECT set_config('lock_timeout',$1,true)",[previous])
+    return no
+  } catch {
+    if (transaction) await db.query('ROLLBACK TO SAVEPOINT customer_enrichment')
+    console.warn('Customer profile enrichment unavailable')
+    return null
+  } finally {
+    if (transaction) await db.query('RELEASE SAVEPOINT customer_enrichment')
+  }
 }
 
 /**

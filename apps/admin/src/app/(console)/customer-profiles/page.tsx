@@ -1,7 +1,8 @@
 'use client'
 
-import * as React from 'react'
 import Link from 'next/link'
+import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
+import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   Contact,
   Eye,
   MonitorSmartphone,
+  Plus,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -23,10 +25,10 @@ import {
   toStorefrontPreviewCustomerItem,
   translateCustomerProfileStatus,
   type AdminCustomerProfileDetail,
+  type AdminCustomerProfileMutationResponse,
   type AdminCustomerProfileSummary,
   type CustomerProfileStatus,
 } from '@/lib/customer-profiles-api'
-import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
 import type { CustomerSearchItem } from '@/lib/admin-types'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
@@ -45,6 +47,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { CustomerProfileCreateDialog } from '@/components/customers/customer-profile-create-dialog'
 import { CustomerProfileDetailSheet } from '@/components/customers/customer-profile-detail-sheet'
 import { StorefrontOrdersDialog } from '@/components/customers/storefront-orders-dialog'
 
@@ -77,11 +80,15 @@ function CustomerProfilesPageContent() {
   const [profiles, setProfiles] = React.useState<AdminCustomerProfileSummary[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
 
+  const [createOpen, setCreateOpen] = React.useState(false)
   const [selectedCustomerNo, setSelectedCustomerNo] = React.useState<string | null>(
     initialCus || null
   )
   const [sheetOpen, setSheetOpen] = React.useState(Boolean(initialCus))
-  const [previewCustomer, setPreviewCustomer] = React.useState<CustomerSearchItem | null>(null)
+  const [previewState, setPreviewState] = React.useState<{
+    customer: CustomerSearchItem
+    version: number
+  } | null>(null)
   const [previewOpen, setPreviewOpen] = React.useState(false)
 
   const previewAccess = React.useMemo(
@@ -186,6 +193,9 @@ function CustomerProfilesPageContent() {
                   primary_medusa_customer_id: detail.primary_medusa_customer_id,
                   preview_medusa_customer_id: detail.preview_medusa_customer_id,
                   primary_email: detail.primary_email,
+                  display_name: detail.display_name,
+                  phone: detail.phone,
+                  contact_channel: detail.contact_channel,
                   status: detail.status,
                   merged_into_customer_no: detail.merged_into_customer_no,
                   order_count: detail.order_count ?? item.order_count,
@@ -202,12 +212,22 @@ function CustomerProfilesPageContent() {
     [loadProfiles]
   )
 
+  const handleCustomerCreated = React.useCallback(
+    (result: AdminCustomerProfileMutationResponse) => {
+      setOffset(0)
+      void loadProfiles()
+      setSelectedCustomerNo(result.customer_no)
+      setSheetOpen(true)
+    },
+    [loadProfiles]
+  )
+
   if (!permissions.canAccessCustomers) {
     return (
       <div className="mx-auto max-w-2xl py-8">
         <Alert variant="warning" data-testid="customer-profiles-no-permission">
           <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>{t('无权访问客户档案', 'Customer Profiles Access Required')}</AlertTitle>
+          <AlertTitle>{t('无权访问客户模块', 'Customers Access Required')}</AlertTitle>
           <AlertDescription>
             {t(
               '当前账号未分配客户权限，请联系超级管理员开通。',
@@ -271,7 +291,7 @@ function CustomerProfilesPageContent() {
     if (!previewAccess.canPreview) return
     const item = toStorefrontPreviewCustomerItem(profile)
     if (!item) return
-    setPreviewCustomer(item)
+    setPreviewState({ customer: item, version: profile.version })
     setPreviewOpen(true)
   }
 
@@ -291,7 +311,7 @@ function CustomerProfilesPageContent() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('客户档案', 'Customer Profiles')}
+            {t('客户', 'Customers')}
           </h1>
           {!loadError ? (
             <Badge variant="muted" className="tabular-nums">
@@ -299,6 +319,16 @@ function CustomerProfilesPageContent() {
             </Badge>
           ) : null}
         </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => setCreateOpen(true)}
+          className="h-9 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+          data-testid="customer-profiles-create-btn"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          {t('新建客户', 'New Customer')}
+        </Button>
       </div>
 
       {/* Search & Status Filter Toolbar */}
@@ -313,7 +343,7 @@ function CustomerProfilesPageContent() {
                 onCompositionStart={handleCompositionStart}
                 onCompositionEnd={handleCompositionEnd}
                 placeholder={t(
-                  '搜索客户编号、CRM ID、邮箱、姓名或电话',
+                  '搜索客户号、CRM ID、邮箱、姓名或电话',
                   'Search customer no, CRM ID, email, name, or phone'
                 )}
                 maxLength={254}
@@ -385,7 +415,7 @@ function CustomerProfilesPageContent() {
       {loadError ? (
         <Alert variant="destructive" data-testid="customer-profiles-load-error">
           <AlertTriangle className="h-4 w-4" />
-          <AlertTitle>{t('加载客户档案失败', 'Failed to Load Customer Profiles')}</AlertTitle>
+          <AlertTitle>{t('加载客户列表失败', 'Failed to Load Customers')}</AlertTitle>
           <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>{loadError}</span>
             <Button
@@ -413,157 +443,150 @@ function CustomerProfilesPageContent() {
         ) : !loadError && profiles.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center text-sm text-muted-foreground">
             <Contact className="h-6 w-6 text-muted-foreground/60" />
-            <span>{t('暂无客户档案', 'No customer profiles')}</span>
+            <span>{t('暂无客户记录', 'No customers')}</span>
           </div>
         ) : !loadError ? (
           <Table>
             <TableHeader>
-              <TableRow className="bg-[#F7F6F3]/80 dark:bg-muted/30">
-                <TableHead>{t('客户编号', 'Customer No')}</TableHead>
+              <TableRow className="bg-[#F7F6F3] dark:bg-muted/30">
+                <TableHead>{t('客户号', 'Customer No')}</TableHead>
                 <TableHead>CRM ID</TableHead>
                 <TableHead>{t('姓名 / 邮箱', 'Name / Email')}</TableHead>
                 <TableHead>{t('状态', 'Status')}</TableHead>
                 <TableHead className="text-right whitespace-nowrap">
                   {t('订单数', 'Orders')}
                 </TableHead>
-                <TableHead>{t('创建时间', 'Created At')}</TableHead>
+                <TableHead>{t('更新时间', 'Updated At')}</TableHead>
                 <TableHead className="text-right">{t('操作', 'Actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {profiles.map(p => (
-                <TableRow
-                  key={p.customer_no}
-                  className="cursor-pointer"
-                  data-testid={`customer-profile-row-${p.customer_no}`}
-                  onClick={() => openProfile(p.customer_no)}
-                >
-                  <TableCell className="whitespace-nowrap">
-                    <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                      {p.customer_no}
-                    </span>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs text-foreground whitespace-nowrap">
-                    {p.crm_id || <span className="text-muted-foreground">—</span>}
-                  </TableCell>
-                  <TableCell>
-                    {p.display_name ? (
-                      <div className="font-medium text-foreground">{p.display_name}</div>
-                    ) : null}
-                    {p.primary_email ? (
-                      <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
-                          title={t('主邮箱', 'Primary email')}
-                        />
-                        <span>{p.primary_email}</span>
-                      </div>
-                    ) : !p.display_name ? (
-                      <span className="text-xs text-muted-foreground">—</span>
-                    ) : null}
-                    {p.phone ? (
-                      <div className="tabular-nums text-[11px] text-muted-foreground">
-                        {p.phone}
-                      </div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant={statusBadgeVariant(p.status)}>
-                        {translateCustomerProfileStatus(p.status, locale)}
-                      </Badge>
-                      {p.status === 'merged' && p.merged_into_customer_no ? (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation()
-                            openProfile(p.merged_into_customer_no!)
-                          }}
-                          data-testid={`merged-target-jump-${p.customer_no}`}
-                          className="inline-flex items-center gap-1 rounded-full border border-border bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer dark:bg-muted"
-                        >
-                          <ArrowRight className="h-3 w-3 text-muted-foreground" />
-                          {p.merged_into_customer_no}
-                        </button>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell
-                    className="text-right tabular-nums text-xs whitespace-nowrap"
-                    data-testid={`customer-profile-order-count-${p.customer_no}`}
-                  >
-                    {p.order_count === null || p.order_count === undefined ? (
-                      <span className="text-muted-foreground">—</span>
-                    ) : permissions.canAccessUnifiedOrders ? (
-                      <Link
-                        href={buildCustomerOrdersHref(p.customer_no)}
-                        onClick={e => e.stopPropagation()}
-                        title={t(
-                          `查看 ${p.customer_no} 的产品订单`,
-                          `View product orders for ${p.customer_no}`
-                        )}
-                        data-testid={`customer-profile-order-count-btn-${p.customer_no}`}
-                        className={
-                          p.order_count > 0
-                            ? 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#0B0B0B]/20 bg-[#F7F6F3] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white cursor-pointer dark:border-border dark:bg-muted dark:text-foreground dark:hover:bg-primary dark:hover:text-primary-foreground'
-                            : 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2.5 py-1 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:border-[#0B0B0B]/40 hover:bg-[#F7F6F3] hover:text-foreground cursor-pointer dark:border-border dark:hover:bg-muted'
-                        }
-                      >
-                        <span>{p.order_count}</span>
-                        <ArrowUpRight className="h-3 w-3 shrink-0 opacity-65" aria-hidden="true" />
-                      </Link>
-                    ) : (
-                      <span
-                        className={
-                          p.order_count > 0
-                            ? 'font-semibold text-foreground'
-                            : 'text-muted-foreground'
-                        }
-                      >
-                        {p.order_count}
-                      </span>
-                    )}
-                  </TableCell>
-                  <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
-                    {formatDateTime(p.created_at, locale)}
-                  </TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    {(() => {
-                      const previewCustomerId = resolveCustomerProfilePreviewCustomerId(p)
-                      const previewEnabled = previewAccess.canPreview && Boolean(previewCustomerId)
-                      const disabledReason = !previewAccess.canPreview
-                        ? t('当前账号无订单权限，不可使用前台客户视角', 'Order permission required')
-                        : p.status === 'merged'
-                          ? t('已合并客户请前往主档案查看', 'Merged profile — open root customer')
-                          : p.status !== 'active'
-                            ? t('仅活跃客户支持前台客户视角', 'Active profile required')
-                            : t('该客户尚未关联前台账号', 'No storefront account linked')
+              {profiles.map(p => {
+                const previewCustomerId = resolveCustomerProfilePreviewCustomerId(p)
+                const previewEnabled = previewAccess.canPreview && Boolean(previewCustomerId)
 
-                      return (
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <Button
+                return (
+                  <TableRow
+                    key={p.customer_no}
+                    className="cursor-pointer"
+                    data-testid={`customer-profile-row-${p.customer_no}`}
+                    onClick={() => openProfile(p.customer_no)}
+                  >
+                    <TableCell className="whitespace-nowrap">
+                      <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                        {p.customer_no}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs text-foreground whitespace-nowrap">
+                      {p.crm_id || <span className="text-muted-foreground">—</span>}
+                    </TableCell>
+                    <TableCell>
+                      {p.display_name ? (
+                        <div
+                          className="max-w-[260px] truncate font-medium text-foreground"
+                          title={p.display_name}
+                        >
+                          {p.display_name}
+                        </div>
+                      ) : null}
+                      {p.primary_email ? (
+                        <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
+                            title={t('主邮箱', 'Primary email')}
+                          />
+                          <span>{p.primary_email}</span>
+                        </div>
+                      ) : !p.display_name ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : null}
+                      {p.phone ? (
+                        <div className="tabular-nums text-[11px] text-muted-foreground">
+                          {p.phone}
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={statusBadgeVariant(p.status)}>
+                          {translateCustomerProfileStatus(p.status, locale)}
+                        </Badge>
+                        {p.status === 'merged' && p.merged_into_customer_no ? (
+                          <button
                             type="button"
-                            size="sm"
-                            variant="outline"
                             onClick={e => {
                               e.stopPropagation()
-                              openProfile(p.customer_no)
+                              openProfile(p.merged_into_customer_no!)
                             }}
-                            data-testid={`open-customer-profile-${p.customer_no}`}
+                            data-testid={`merged-target-jump-${p.customer_no}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-border bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer dark:bg-muted"
                           >
-                            <Eye className="h-3.5 w-3.5" />
-                            {t('查看', 'View')}
-                          </Button>
+                            <ArrowRight className="h-3 w-3 text-muted-foreground" />
+                            {p.merged_into_customer_no}
+                          </button>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell
+                      className="text-right tabular-nums text-xs whitespace-nowrap"
+                      data-testid={`customer-profile-order-count-${p.customer_no}`}
+                    >
+                      {p.order_count === null || p.order_count === undefined ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : permissions.canAccessUnifiedOrders ? (
+                        <Link
+                          href={buildCustomerOrdersHref(p.customer_no)}
+                          onClick={e => e.stopPropagation()}
+                          title={t(
+                            `查看 ${p.customer_no} 的产品订单`,
+                            `View product orders for ${p.customer_no}`
+                          )}
+                          data-testid={`customer-profile-order-count-btn-${p.customer_no}`}
+                          className={
+                            p.order_count > 0
+                              ? 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#0B0B0B]/20 bg-[#F7F6F3] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white cursor-pointer dark:border-border dark:bg-muted dark:text-foreground dark:hover:bg-primary dark:hover:text-primary-foreground'
+                              : 'inline-flex min-w-[2.5rem] items-center justify-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2.5 py-1 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:border-[#0B0B0B]/40 hover:bg-[#F7F6F3] hover:text-foreground cursor-pointer dark:border-border dark:hover:bg-muted'
+                          }
+                        >
+                          <span>{p.order_count}</span>
+                          <ArrowUpRight className="h-3 w-3 shrink-0 opacity-65" aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <span
+                          className={
+                            p.order_count > 0
+                              ? 'font-semibold text-foreground'
+                              : 'text-muted-foreground'
+                          }
+                        >
+                          {p.order_count}
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="tabular-nums text-xs text-muted-foreground whitespace-nowrap">
+                      {formatDateTime(p.updated_at, locale)}
+                    </TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openProfile(p.customer_no)
+                          }}
+                          data-testid={`open-customer-profile-${p.customer_no}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          {t('查看', 'View')}
+                        </Button>
+                        {previewEnabled ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="secondary"
-                            disabled={!previewEnabled}
-                            title={
-                              previewEnabled
-                                ? t('以客户视角查看前台', 'View storefront as customer')
-                                : disabledReason
-                            }
+                            title={t('以客户视角查看前台', 'View storefront as customer')}
                             onClick={e => {
                               e.stopPropagation()
                               openStorefrontPreview(p)
@@ -573,22 +596,22 @@ function CustomerProfilesPageContent() {
                             <MonitorSmartphone className="h-3.5 w-3.5" />
                             {t('前台客户视角', 'Storefront View')}
                           </Button>
-                        </div>
-                      )
-                    })()}
-                  </TableCell>
-                </TableRow>
-              ))}
+                        ) : null}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         ) : null}
 
         {/* Pagination Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-[#F7F6F3]/70 px-4 py-3 text-xs text-muted-foreground dark:bg-muted/40">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-[#F7F6F3] px-4 py-3 text-xs text-muted-foreground dark:bg-muted/40">
           <span className="tabular-nums">
             {t(
               `共 ${totalCount} 位客户 · 第 ${currentPage} / ${totalPages} 页`,
-              `${totalCount} profiles · Page ${currentPage} of ${totalPages}`
+              `${totalCount} customers · Page ${currentPage} of ${totalPages}`
             )}
           </span>
           <div className="flex items-center gap-2">
@@ -616,6 +639,13 @@ function CustomerProfilesPageContent() {
         </div>
       </Card>
 
+      {/* Create Customer Dialog */}
+      <CustomerProfileCreateDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={handleCustomerCreated}
+      />
+
       {/* Right-side Detail Sheet (keyed by selectedCustomerNo to prevent cross-customer leaks) */}
       <CustomerProfileDetailSheet
         key={selectedCustomerNo || 'none'}
@@ -634,17 +664,17 @@ function CustomerProfilesPageContent() {
         onProfileChanged={handleProfileChanged}
       />
 
-      {/* Storefront Customer View Dialog (strictly reuses existing backend preview-codes IAM gate) */}
+      {/* Storefront Customer View Dialog (keyed by customer ID + version) */}
       <StorefrontOrdersDialog
-        key={previewCustomer?.id || 'none'}
-        customer={previewCustomer}
+        key={`${previewState?.customer.id || 'none'}-v${previewState?.version ?? 0}`}
+        customer={previewState?.customer ?? null}
         authorizedOrderKinds={previewAccess.authorizedOrderKinds}
         allowedStudioOrders={previewAccess.allowedStudioOrders}
         allowedChatHistory={previewAccess.allowedChatHistory}
         open={previewOpen}
         onOpenChange={nextOpen => {
           setPreviewOpen(nextOpen)
-          if (!nextOpen) setPreviewCustomer(null)
+          if (!nextOpen) setPreviewState(null)
         }}
       />
     </div>

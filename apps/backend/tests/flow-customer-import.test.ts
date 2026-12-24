@@ -1,3 +1,6 @@
+import importHistory from '../src/scripts/import-history'
+import { asValue } from '@medusajs/framework/awilix'
+import { createCustomerProfile } from '../src/modules/customer-account/customer-master'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { execFile } from 'node:child_process'
@@ -123,7 +126,7 @@ async function checkLinked(db:Connection) {
     assert.ok(!s.issue_flags.includes('bad_email'))
     if (index===2) { assert.equal(s.id,'existing'); continue }
     assert.match(s.id,/^cus_[A-Z0-9]{26}$/)
-    assert.equal(s.first_name,index===0 ? 'Example Person' : null)
+    assert.equal(s.first_name,mailbox(index).split('@')[0])
     assert.equal(s.last_name,null)
     assert.equal(s.phone,null)
     assert.deepEqual(Object.keys(s.metadata).sort(),['batch_id','flow_cus_id','imported_at','rule_version','source'])
@@ -268,7 +271,8 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
   const service = accountService({
     db:accountDatabase(pool), native, secret:'local-auth',
     mailer:()=>async (_email,purpose,code)=>{codes.set(purpose,code)},
-    google:async()=>({email:mailbox(10),subject:'local-google',email_authoritative:true,
+    google:async token=>({email:token==='new-google'?'new-google@example.test':mailbox(10),
+      name:'Signed Google Name',subject:token,email_authoritative:true,
       allow_nonce_less_native:true,hosted_domain:'example.test'}),
     onRegistered:async()=>{registrations++},
   })
@@ -336,6 +340,73 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
         AND NOT s.issue_flags ? 'bad_email' AND s.audit_bucket='A1_LINKED'`)).rows[0].n,53)
     assert.equal((await importFlowCustomers(db,candidates,apply)).linked,0)
     assert.deepEqual(await noise(),prior)
+  })
+
+  await t.test('real OTP, password guest promotion and named Google registrations initialize both names once',async()=>{
+    const check = async (id:string,name:string)=>{
+      const {rows} = await db.query(`SELECT c.first_name,c.last_name,p.display_name FROM customer c
+        JOIN d4u_customer_profile p ON p.primary_medusa_customer_id=c.id WHERE c.id=$1 AND c.has_account`,[id])
+      assert.deepEqual(rows,[{first_name:name,last_name:null,display_name:name}])
+    }
+    const email = 'otp+42@example.test'
+    await service.requestOtp({email},'local')
+    const session = await service.verifyOtp({email,code:codes.get('login')!,first_name:'Wrong',last_name:'Name'})
+    await check(session.customer.id,'otp+42')
+    await service.updateProfile(session.customer.id,{first_name:'Edited'})
+    await service.passwordOtp(session.customer.id,'local')
+    await service.changePassword(session.customer.id,{code:codes.get('set_password')!,new_password:'FirstPass123'})
+    assert.equal((await service.login({email,password:'FirstPass123'})).customer.first_name,'Edited')
+    const guest = mailbox(3)
+    await db.query("UPDATE customer SET first_name='Billing',last_name='Guest' WHERE id='guest'")
+    await service.requestOtp({email:guest,purpose:'password_reset'},'local')
+    await service.drainAuthMailOutbox()
+    const promoted = await service.reset({email:guest,code:codes.get('password_reset')!,new_password:'GuestPass123'})
+    assert.equal(promoted.customer.id,'guest')
+    await check('guest','fixture003')
+    const google = await service.google({id_token:'new-google'})
+    await check(google.customer.id,'Signed Google Name')
+  })
+
+  await t.test('admin binding reuses a real password account without changing its credential or name',async()=>{
+    const email = 'private+member@example.test'
+    const member = await native.ensure(email)
+    await native.update(member.id,{first_name:'Chosen'})
+    await native.writePassword(member.id,email,'MyOwnPass123')
+    const providers = await native.passwordProviders(member.id)
+    const before = await noise()
+    const created = await accountDatabase(pool).run(work=>createCustomerProfile(work,{email},'staff'))
+    assert.deepEqual(await noise(),before)
+    assert.deepEqual(await native.passwordProviders(member.id),providers)
+    const logged = await service.login({email,password:'MyOwnPass123'})
+    assert.equal(logged.customer.customer_no,created.customer_no)
+    assert.equal(logged.customer.first_name,'Chosen')
+    assert.equal(logged.customer.id,member.id)
+  })
+
+  await t.test('WordPress archive uses the normalized prefix, ignores old names and respects denials',async t=>{
+    const previous = process.env.WORDPRESS_HISTORY_DIR
+    t.after(()=>{ if (previous===undefined) delete process.env.WORDPRESS_HISTORY_DIR
+      else process.env.WORDPRESS_HISTORY_DIR=previous })
+    process.env.WORDPRESS_HISTORY_DIR=dir
+    app.container.register('legacyContent',asValue({listContentRecords:async()=>[],createContentRecords:async()=>{}}))
+    for (const file of ['order_itemmeta','order_addresses','order_items','orders','review_media','reviews'])
+      await writeFile(join(dir,file+'.json'),'[]')
+    await writeFile(join(dir,'customer_meta.json'),JSON.stringify([{user_id:101,key:'first_name',value:'Ignored'}]))
+    const run = async (email:string)=>{
+      await writeFile(join(dir,'customers.json'),JSON.stringify([{id:101,email}]))
+      return importHistory({container:app.container,args:[]})
+    }
+    const before = await noise()
+    await run('Archive+Test@Example.Test')
+    const {rows} = await db.query(`SELECT c.first_name,c.last_name,p.display_name FROM customer c
+      JOIN d4u_customer_profile p ON p.primary_medusa_customer_id=c.id WHERE c.email='archive+test@example.test'`)
+    assert.deepEqual(rows,[{first_name:'archive+test',last_name:null,display_name:'archive+test'}])
+    await db.query(`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status)
+      SELECT 'CID_'||upper(md5('denied')),customer_no,'denied@example.test','hold'
+      FROM d4u_customer_profile WHERE display_name='archive+test'`)
+    await assert.rejects(run('denied@example.test'),/Historical mailbox conflict/)
+    assert.equal((await db.query("SELECT id FROM customer WHERE email='denied@example.test'")).rows.length,0)
+    assert.deepEqual(await noise(),before)
   })
 
   await t.test('a guest committed during an advisory lock wait is visible to the following statement',async()=>{

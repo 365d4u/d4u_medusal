@@ -73,7 +73,7 @@ export async function resendKlarnaSuccess(db:Connection, number:string, mode:'pr
   try {
     receipt=await deliverNotification({...targets,channel:'email',message_id,email_body:{subject,html}})
   } catch (error) {
-    if (error instanceof Error && error.message==='SMTP_RECIPIENT_REJECTED')
+    if (error instanceof Error && ['SMTP_RECIPIENT_REJECTED','SMTP_NOT_SUBMITTED'].includes(error.message))
       await update({state:'rejected',last_rejection_at:new Date().toISOString()})
     else await update({state:'unconfirmed'})
     throw error

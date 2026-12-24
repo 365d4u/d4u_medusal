@@ -5,6 +5,28 @@ import {database} from '../src/modules/payment-shared/security'
 import {CustomerEmailPass,resolveEmailPassAuthService} from '../src/modules/customer-emailpass'
 
 const viewer:StaffGrant={enabled:true,super_admin:false,pages:['invoices'],create_invoices:false,manage_payment_limit:false}
+test('product publication grants exactly one write and no native or CLI editor privileges',()=>{
+ const path='/admin/products/prod_1/status'
+ const publisher={...viewer,pages:['products-publish']}
+ for(const grant of [null,{...publisher,enabled:false},{...publisher,super_admin:true,enabled:false},
+  {...viewer,pages:['products']},{...viewer,pages:['catalog-read']},{...viewer,pages:['category-publish']}])
+  assert.equal(allowsStaffRequest(grant,'POST',path),false)
+ for(const grant of [publisher,{...publisher,pages:['products','products-publish']}]) {
+  assert.equal(allowsStaffRequest(grant,'POST',path),true)
+  for(const method of ['GET','DELETE','PATCH','PUT'])
+   assert.equal(allowsStaffRequest(grant,method,path),false)
+  for(const other of [path+'/extra',path+'-other','/admin/products','/admin/products/batch',
+   '/admin/products/prod_1','/admin/products/prod_1/variants','/admin/products/prod_1/variants/variant_1',
+   '/admin/inventory-items','/admin/catalog-cli/products/publish','/admin/catalog-cli/products/upsert',
+   '/admin/products/prod_1%2Fvariants/status','/admin/products/prod_1/variants/status'])
+   for(const method of ['POST','DELETE','PATCH','PUT'])
+    assert.equal(allowsStaffRequest(grant,method,other),false,method+' '+other)
+ }
+ for(const other of ['/admin/store-management/product-attributes','/admin/r2-video-upload','/admin/r2-media-upload/prepare'])
+  assert.equal(allowsStaffRequest(publisher,'POST',other),false)
+ assert.equal(allowsStaffRequest(publisher,'GET','/admin/products'),false)
+ assert.equal(allowsStaffRequest({...viewer,super_admin:true},'POST','/admin/products/prod_1'),true)
+})
 test('contact editor grants only the contact resource, and store settings is read-only', () => {
  const path='/admin/store-management/contact-channels'
  const editor={...viewer,pages:['contact-channels-edit']}

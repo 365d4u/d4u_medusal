@@ -4,7 +4,11 @@ import { PGlite } from '@electric-sql/pglite'
 export async function chatFixture(t: TestContext) {
   const db = new PGlite()
   t.after(()=>db.close())
-  await db.exec(`
+  await db.exec(chatFixtureSql)
+  return db
+}
+
+export const chatFixtureSql = `
     CREATE TABLE customers(id bigint,status text,merged_into_customer_id bigint);
     INSERT INTO customers VALUES (84001,'active',NULL),(84002,'active',NULL);
     CREATE TABLE channel_accounts(id bigint,workspace_id bigint,channel text);
@@ -42,6 +46,4 @@ export async function chatFixture(t: TestContext) {
     UPDATE messages SET customer_suppressed=true WHERE id=43;
     UPDATE messages SET system_event='event' WHERE id=44;
     UPDATE messages SET kind='note' WHERE id=45;
-  `)
-  return db
-}
+  `

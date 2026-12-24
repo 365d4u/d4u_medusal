@@ -4,13 +4,19 @@ import type {
   AdminCustomerIdentityResponse,
   AdminCustomerIdentityRevokeRequest,
   AdminCustomerMergeLog,
+  AdminCustomerMergePreviewRequest,
+  AdminCustomerMergePreviewResponse,
   AdminCustomerMergeRequest,
   AdminCustomerMergeResponse,
+  AdminCustomerProfileCreateRequest,
   AdminCustomerProfileDetail,
   AdminCustomerProfileDetailResponse,
+  AdminCustomerProfileFields,
   AdminCustomerProfileListResponse,
+  AdminCustomerProfileMutationResponse,
   AdminCustomerProfileQuery,
   AdminCustomerProfileSummary,
+  AdminCustomerProfileUpdateRequest,
   CustomerIdentityStatus,
   CustomerProfileStatus,
 } from '@d4u/contracts'
@@ -29,13 +35,19 @@ export type {
   AdminCustomerIdentityResponse,
   AdminCustomerIdentityRevokeRequest,
   AdminCustomerMergeLog,
+  AdminCustomerMergePreviewRequest,
+  AdminCustomerMergePreviewResponse,
   AdminCustomerMergeRequest,
   AdminCustomerMergeResponse,
+  AdminCustomerProfileCreateRequest,
   AdminCustomerProfileDetail,
   AdminCustomerProfileDetailResponse,
+  AdminCustomerProfileFields,
   AdminCustomerProfileListResponse,
+  AdminCustomerProfileMutationResponse,
   AdminCustomerProfileQuery,
   AdminCustomerProfileSummary,
+  AdminCustomerProfileUpdateRequest,
   CustomerIdentityStatus,
   CustomerProfileStatus,
 }
@@ -47,51 +59,51 @@ export interface LocalizedErrorMessage {
 
 export const CUSTOMER_PROFILE_ERROR_MESSAGES: Record<string, LocalizedErrorMessage> = {
   CRM_ID_CONFLICT: {
-    zh: '双方客户绑定了不同的 CRM 编号，无法直接合并，请先核实 CRM 归属。',
-    en: 'Cannot merge customers linked to different CRM IDs. Verify CRM ownership first.',
+    zh: '双方客户绑定了不同的 CRM 编号，无法直接合并，请先核实归属。',
+    en: 'Cannot merge customers linked to different CRM IDs. Verify ownership first.',
   },
   CUSTOMER_VERSION_CONFLICT: {
-    zh: '客户主档已被他人修改（版本已过期），请刷新最新档案后重新提交。',
-    en: 'Customer profile was modified elsewhere (version conflict). Refresh and try again.',
+    zh: '客户资料已被他人更新，请刷新最新资料后重新提交。',
+    en: 'Customer profile was modified elsewhere. Refresh and try again.',
   },
   VERSION_CONFLICT: {
-    zh: '客户主档已被他人修改（版本已过期），请刷新最新档案后重新提交。',
-    en: 'Customer profile was modified elsewhere (version conflict). Refresh and try again.',
+    zh: '客户资料已被他人更新，请刷新最新资料后重新提交。',
+    en: 'Customer profile was modified elsewhere. Refresh and try again.',
   },
   CUSTOMER_IDENTITY_CONFLICT: {
-    zh: '该邮箱已归属其他客户或存在账号冲突，无法直接绑定或迁移。',
+    zh: '该邮箱已归属其他客户或存在账号冲突，无法绑定或迁移。',
     en: 'This email belongs to another customer or has an account conflict.',
   },
   EMAIL_CONFLICT: {
-    zh: '该邮箱已归属其他客户或存在账号冲突，无法直接绑定或迁移。',
+    zh: '该邮箱已归属其他客户或存在账号冲突，无法绑定或迁移。',
     en: 'This email belongs to another customer or has an account conflict.',
   },
   CUSTOMER_SELF_MERGE: {
-    zh: '不能将客户编号合并到自身，请选择另一位活跃客户。',
-    en: 'Cannot merge a customer profile into itself.',
+    zh: '不能将客户合并到自身，请选择另一位活跃客户。',
+    en: 'Cannot merge a customer into itself.',
   },
   SELF_MERGE: {
-    zh: '不能将客户编号合并到自身，请选择另一位活跃客户。',
-    en: 'Cannot merge a customer profile into itself.',
+    zh: '不能将客户合并到自身，请选择另一位活跃客户。',
+    en: 'Cannot merge a customer into itself.',
   },
   CYCLE_DETECTED: {
-    zh: '检测到合并链循环，系统已阻止操作，请核查双方历史合并关系。',
-    en: 'Merge cycle detected. Operation blocked to protect customer hierarchy.',
+    zh: '检测到合并循环，操作已阻止，请核查双方合并记录。',
+    en: 'Merge cycle detected. Operation blocked.',
   },
   CUSTOMER_NOT_ACTIVE: {
-    zh: '客户主档当前不是活跃状态（已合并或待核），仅活跃主档可执行该操作。',
-    en: 'Only active customer profiles support this operation.',
+    zh: '当前客户不是活跃状态，仅活跃客户可执行该操作。',
+    en: 'Only active customers support this operation.',
   },
   ALREADY_MERGED: {
-    zh: '该客户主档已完成合并，请前往目标主档继续操作。',
-    en: 'This customer profile is already merged. Continue on the target profile.',
+    zh: '该客户已完成合并，请前往目标客户继续操作。',
+    en: 'This customer is already merged. Continue on the target customer.',
   },
   IDENTITY_ALREADY_REVOKED: {
-    zh: '该邮箱授权已撤销，无需重复操作。',
-    en: 'This email authorization is already revoked.',
+    zh: '该邮箱已撤销，无需重复操作。',
+    en: 'This email is already revoked.',
   },
   MERGE_REQUEST_CONFLICT: {
-    zh: '相同的合并请求编号已被用于其他参数，请刷新后重新发起合并。',
+    zh: '本次合并请求已被用于其他参数，请刷新后重新发起合并。',
     en: 'This merge request ID was already used with different parameters. Refresh and retry.',
   },
   INVALID_MERGE: {
@@ -99,20 +111,20 @@ export const CUSTOMER_PROFILE_ERROR_MESSAGES: Record<string, LocalizedErrorMessa
     en: 'Invalid merge payload. Check source, target, and merge reason.',
   },
   INVALID_CUSTOMER_REQUEST: {
-    zh: '请求参数格式无效，请检查邮箱、版本号与填写内容后重试。',
+    zh: '填写内容格式无效，请检查邮箱与必填项后重试。',
     en: 'Invalid request parameters. Check email format and required fields.',
   },
   CUSTOMER_NOT_FOUND: {
-    zh: '未找到对应的客户主档或邮箱记录。',
-    en: 'Customer profile or email record not found.',
+    zh: '未找到对应的客户或邮箱记录。',
+    en: 'Customer or email record not found.',
   },
   CUSTOMER_ACCESS_DENIED: {
-    zh: '当前账号无权操作客户主档，请联系超级管理员开通「客户」页面权限。',
-    en: 'You do not have permission to manage customer profiles.',
+    zh: '当前账号无权操作客户，请联系超级管理员开通「客户」权限。',
+    en: 'You do not have permission to manage customers.',
   },
   CUSTOMER_MASTER_UNAVAILABLE: {
-    zh: '客户主档服务暂时不可用，请稍后重试。',
-    en: 'Customer master service is temporarily unavailable. Please try again.',
+    zh: '客户服务暂时不可用，请稍后重试。',
+    en: 'Customer service is temporarily unavailable. Please try again.',
   },
   IAM_LOGIN_REQUIRED: {
     zh: '登录会话已失效，请重新登录后重试。',
@@ -120,12 +132,13 @@ export const CUSTOMER_PROFILE_ERROR_MESSAGES: Record<string, LocalizedErrorMessa
   },
   NETWORK_ERROR: {
     zh: '网络连接异常，重试将自动复用本次请求编号以避免重复执行。',
-    en: 'Network error. Retrying will reuse the same request ID safely.',
+    en: 'Network error. Retrying will safely reuse the same request ID.',
   },
 }
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 export function getCustomerProfileErrorMessage(
   code: string | undefined,
@@ -236,17 +249,99 @@ export function resolveStableMergeRequestId(
   }
 }
 
+function normalizeOptionalProfileField(
+  raw: string | null | undefined,
+  maxLength: number,
+  label: string
+): string | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.length > maxLength || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error(`${label}长度不能超过 ${maxLength} 个字符且不能包含控制字符 / ${label} must be <= ${maxLength} chars.`)
+  }
+  return trimmed
+}
+
+export function buildCreateProfilePayload(input: {
+  display_name?: string | null
+  phone?: string | null
+  contact_channel?: string | null
+  email?: string | null
+}): AdminCustomerProfileCreateRequest {
+  const payload: AdminCustomerProfileCreateRequest = {}
+  const displayName = normalizeOptionalProfileField(input.display_name, 200, '客户姓名')
+  const phone = normalizeOptionalProfileField(input.phone, 64, '联系电话')
+  const contactChannel = normalizeOptionalProfileField(input.contact_channel, 128, '联系渠道')
+
+  if (displayName) payload.display_name = displayName
+  if (phone) payload.phone = phone
+  if (contactChannel) payload.contact_channel = contactChannel
+
+  const rawEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
+  if (rawEmail) {
+    if (rawEmail.length > 254 || CONTROL_CHAR_RE.test(rawEmail) || !EMAIL_BASIC_RE.test(rawEmail)) {
+      throw new Error('请输入有效的邮箱地址 / Please enter a valid email address.')
+    }
+    payload.email = rawEmail
+  }
+
+  if (Object.keys(payload).length === 0) {
+    throw new Error('请至少填写姓名、邮箱、电话或联系渠道中的一项 / Provide at least one field.')
+  }
+
+  return payload
+}
+
+export function buildUpdateProfilePayload(input: {
+  version: number
+  display_name?: string | null
+  phone?: string | null
+  contact_channel?: string | null
+}): AdminCustomerProfileUpdateRequest {
+  if (!Number.isSafeInteger(input.version) || input.version < 1) {
+    throw new Error('当前版本号无效，请刷新后重试 / Invalid version.')
+  }
+
+  const payload: AdminCustomerProfileUpdateRequest = { version: input.version }
+  let hasField = false
+
+  if (Object.prototype.hasOwnProperty.call(input, 'display_name') && input.display_name !== undefined) {
+    payload.display_name = normalizeOptionalProfileField(input.display_name, 200, '客户姓名') ?? null
+    hasField = true
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'phone') && input.phone !== undefined) {
+    payload.phone = normalizeOptionalProfileField(input.phone, 64, '联系电话') ?? null
+    hasField = true
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(input, 'contact_channel') &&
+    input.contact_channel !== undefined
+  ) {
+    payload.contact_channel =
+      normalizeOptionalProfileField(input.contact_channel, 128, '联系渠道') ?? null
+    hasField = true
+  }
+
+  if (!hasField) {
+    throw new Error('请至少修改一项客户资料 / Modify at least one profile field.')
+  }
+
+  return payload
+}
+
 export function buildAddIdentityPayload(input: {
   email: string
   version: number
   is_primary?: boolean
 }): AdminCustomerIdentityAddRequest {
   const email = input.email.trim().toLowerCase()
-  if (!email || email.length > 254 || !EMAIL_BASIC_RE.test(email)) {
+  if (!email || email.length > 254 || CONTROL_CHAR_RE.test(email) || !EMAIL_BASIC_RE.test(email)) {
     throw new Error('请输入有效的邮箱地址 / Please enter a valid email address.')
   }
   if (!Number.isSafeInteger(input.version) || input.version < 1) {
-    throw new Error('当前客户主档版本号无效，请刷新后重试 / Invalid profile version.')
+    throw new Error('当前版本号无效，请刷新后重试 / Invalid version.')
   }
   const payload: AdminCustomerIdentityAddRequest = {
     email,
@@ -260,9 +355,39 @@ export function buildAddIdentityPayload(input: {
 
 export function buildRevokeIdentityPayload(version: number): AdminCustomerIdentityRevokeRequest {
   if (!Number.isSafeInteger(version) || version < 1) {
-    throw new Error('当前客户主档版本号无效，请刷新后重试 / Invalid profile version.')
+    throw new Error('当前版本号无效，请刷新后重试 / Invalid version.')
   }
   return { version }
+}
+
+export function buildMergePreviewPayload(input: {
+  from_customer_no: string
+  to_customer_no: string
+  from_version: number
+  to_version: number
+}): AdminCustomerMergePreviewRequest {
+  const from_customer_no = input.from_customer_no.trim().toUpperCase()
+  const to_customer_no = input.to_customer_no.trim().toUpperCase()
+
+  if (!from_customer_no || !to_customer_no) {
+    throw new Error('请选择源客户与目标客户 / Source and target customers are required.')
+  }
+  if (from_customer_no === to_customer_no) {
+    throw new Error(getCustomerProfileErrorMessage('CUSTOMER_SELF_MERGE', 'zh-CN'))
+  }
+  if (!Number.isSafeInteger(input.from_version) || input.from_version < 1) {
+    throw new Error('源客户版本号无效，请刷新后重试 / Invalid source version.')
+  }
+  if (!Number.isSafeInteger(input.to_version) || input.to_version < 1) {
+    throw new Error('目标客户版本号无效，请刷新后重试 / Invalid target version.')
+  }
+
+  return {
+    from_customer_no,
+    to_customer_no,
+    from_version: input.from_version,
+    to_version: input.to_version,
+  }
 }
 
 export function buildMergeCustomersPayload(input: {
@@ -274,43 +399,27 @@ export function buildMergeCustomersPayload(input: {
   reason: string
   evidence_ref?: string | null
 }): AdminCustomerMergeRequest {
+  const base = buildMergePreviewPayload(input)
   const request_id = input.request_id.trim()
-  const from_customer_no = input.from_customer_no.trim().toUpperCase()
-  const to_customer_no = input.to_customer_no.trim().toUpperCase()
   const reason = input.reason.trim()
   const evidence = input.evidence_ref?.trim() || null
 
-  if (!request_id || request_id.length > 128) {
+  if (!request_id || request_id.length > 128 || CONTROL_CHAR_RE.test(request_id)) {
     throw new Error('缺少合法的合并请求编号 / Missing merge request ID.')
-  }
-  if (!from_customer_no || !to_customer_no) {
-    throw new Error('请选择源客户与目标客户 / Source and target customer numbers are required.')
-  }
-  if (from_customer_no === to_customer_no) {
-    throw new Error(getCustomerProfileErrorMessage('SELF_MERGE', 'zh-CN'))
-  }
-  if (!Number.isSafeInteger(input.from_version) || input.from_version < 1) {
-    throw new Error('源客户版本号无效，请刷新后重试 / Invalid source profile version.')
-  }
-  if (!Number.isSafeInteger(input.to_version) || input.to_version < 1) {
-    throw new Error('目标客户版本号无效，请刷新后重试 / Invalid target profile version.')
   }
   if (!reason) {
     throw new Error('请填写合并原因 / Merge reason is required.')
   }
-  if (reason.length > 1000) {
+  if (reason.length > 1000 || CONTROL_CHAR_RE.test(reason)) {
     throw new Error('合并原因不能超过 1000 个字符 / Merge reason must be at most 1000 characters.')
   }
-  if (evidence && evidence.length > 500) {
-    throw new Error('工单或凭证备注不能超过 500 个字符 / Evidence reference must be at most 500 characters.')
+  if (evidence && (evidence.length > 500 || CONTROL_CHAR_RE.test(evidence))) {
+    throw new Error('凭证备注不能超过 500 个字符 / Evidence reference must be at most 500 characters.')
   }
 
   return {
+    ...base,
     request_id,
-    from_customer_no,
-    to_customer_no,
-    from_version: input.from_version,
-    to_version: input.to_version,
     reason,
     evidence_ref: evidence,
   }
@@ -366,7 +475,7 @@ export function evaluateCustomerMergePrecheck(
     return {
       canSubmit: false,
       blockingCode: 'SELF_MERGE',
-      blockingMessage: getCustomerProfileErrorMessage('SELF_MERGE', locale),
+      blockingMessage: getCustomerProfileErrorMessage('CUSTOMER_SELF_MERGE', locale),
       warnings,
       movableIdentities,
       unmovedIdentities,
@@ -426,15 +535,15 @@ export function evaluateCustomerMergePrecheck(
     warnings.push(
       locale === 'en'
         ? `${overlappingEmails.length} overlapping email(s) detected; stricter status will be preserved.`
-        : `检测到 ${overlappingEmails.length} 个重复邮箱，合并时将保留目标记录并优先沿用更严格的限制状态。`
+        : `检测到 ${overlappingEmails.length} 个重复邮箱，合并时将保留目标记录并沿用更严格状态。`
     )
   }
 
   if (unmovedIdentities.length > 0) {
     warnings.push(
       locale === 'en'
-        ? `${unmovedIdentities.length} conflict/revoked email record(s) on source will stay archived on ${source.customer_no}.`
-        : `源客户存在 ${unmovedIdentities.length} 条冲突/已撤销邮箱记录，不会迁移至目标主档，仅作为历史留痕保留。`
+        ? `${unmovedIdentities.length} conflict/revoked email record(s) on source will remain archived on ${source.customer_no}.`
+        : `源客户存在 ${unmovedIdentities.length} 条冲突/已撤销邮箱记录，不会迁移至目标客户，仅保留历史记录。`
     )
   }
 
@@ -490,13 +599,13 @@ export function translateCustomerProfileSource(
 ): string {
   switch (source) {
     case 'website':
-      return locale === 'en' ? 'Website' : '官网建档'
+      return locale === 'en' ? 'Website' : '官网'
     case 'website_auth':
-      return locale === 'en' ? 'Website Sign-in' : '官网登录'
+      return locale === 'en' ? 'Website' : '官网'
     case 'legacy_flow_migration':
-      return locale === 'en' ? 'Legacy Migration' : '历史数据迁移'
+      return locale === 'en' ? 'Imported' : '历史导入'
     case 'admin_manual':
-      return locale === 'en' ? 'Manual Entry' : '运营手动维护'
+      return locale === 'en' ? 'Manual' : '手动创建'
     default:
       return source || '—'
   }
@@ -544,7 +653,7 @@ export function resolveStorefrontPreviewAccess(
 }
 
 /**
- * Resolves the active Medusa storefront customer ID for a CUS profile.
+ * Resolves the active storefront customer ID for a customer profile.
  * Returns null for non-active (merged / hold) profiles or profiles without any linked storefront account.
  */
 export function resolveCustomerProfilePreviewCustomerId(
@@ -574,7 +683,7 @@ export function resolveCustomerProfilePreviewCustomerId(
 }
 
 /**
- * Adapts a CUS profile into the CustomerSearchItem shape expected by StorefrontOrdersDialog.
+ * Adapts a customer profile into the CustomerSearchItem shape expected by StorefrontOrdersDialog.
  */
 export function toStorefrontPreviewCustomerItem(
   profile:
@@ -613,6 +722,27 @@ export const customerProfilesApi = {
   ): Promise<AdminCustomerProfileDetailResponse> {
     return adminApi.getCustomerProfileDetail(customerNo, signal)
   },
+  create(input: {
+    display_name?: string | null
+    phone?: string | null
+    contact_channel?: string | null
+    email?: string | null
+  }): Promise<AdminCustomerProfileMutationResponse> {
+    const payload = buildCreateProfilePayload(input)
+    return adminApi.createCustomerProfile(payload)
+  },
+  update(
+    customerNo: string,
+    input: {
+      version: number
+      display_name?: string | null
+      phone?: string | null
+      contact_channel?: string | null
+    }
+  ): Promise<AdminCustomerProfileMutationResponse> {
+    const payload = buildUpdateProfilePayload(input)
+    return adminApi.updateCustomerProfile(customerNo, payload)
+  },
   addIdentity(
     customerNo: string,
     input: { email: string; version: number; is_primary?: boolean }
@@ -627,6 +757,18 @@ export const customerProfilesApi = {
   ): Promise<AdminCustomerIdentityResponse> {
     const payload = buildRevokeIdentityPayload(version)
     return adminApi.revokeCustomerProfileIdentity(customerNo, identityId, payload)
+  },
+  previewMerge(
+    input: {
+      from_customer_no: string
+      to_customer_no: string
+      from_version: number
+      to_version: number
+    },
+    signal?: AbortSignal
+  ): Promise<AdminCustomerMergePreviewResponse> {
+    const payload = buildMergePreviewPayload(input)
+    return adminApi.previewCustomerProfilesMerge(payload, signal)
   },
   merge(input: {
     request_id: string

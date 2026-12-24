@@ -92,23 +92,22 @@ if (process.env.FLOW_MIRROR_TEST_PG_DIR) test('PG17 directory, CLI, verified acc
     (SELECT count(*) FROM d4u_custom_outbox_event) AS events,
     (SELECT count(*) FROM d4u_tracking_outbox_event) AS tracking`)).rows[0]
   const before = await noise()
-  await t.test('opt-in, guest and C2 protection, silent inserts, coverage and idempotent replay',async()=>{
+  await t.test('automatic provisioning, guest and C2 protection, silent inserts, coverage and idempotent replay',async()=>{
     const dry = await run(ensure)
     assert.equal(dry.mode,'dry-run')
     assert.equal(dry.planned_accounts,6)
     assert.equal((await db.query('SELECT count(*)::int AS n FROM d4u_flow_customer_staging')).rows[0].n,0)
     const first = await run('--apply')
-    assert.equal(first.accounts_created,0)
     assert.deepEqual(first.email_status,{active:9,conflict_multi_cus:2,hold_overflow:6,revoked:0})
     assert.equal(first.orders_backfilled,8)
-    assert.equal(first.after.visible,2)
-    const second = await run('--apply',ensure)
-    assert.deepEqual([second.accounts_created,second.accounts_linked,second.skipped_guest,second.blocked_conflict],[6,7,1,1])
-    assert.deepEqual(second.after,{total:10,visible:4,percent:40})
-    assert.doesNotMatch(JSON.stringify(second),/CUS|@|example|mirror[0-9]/)
+    assert.deepEqual([first.accounts_created,first.accounts_linked,first.skipped_guest,first.blocked_conflict],[6,7,1,1])
+    assert.deepEqual(first.after,{total:10,visible:4,percent:40})
+    assert.doesNotMatch(JSON.stringify(first),/CUS|@|example|mirror[0-9]/)
     const replay = await run('--apply',ensure)
     assert.deepEqual([replay.inserted,replay.updated,replay.accounts_created,replay.accounts_linked,replay.orders_backfilled],[0,0,0,0,0])
     assert.deepEqual(await noise(),before)
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM customer WHERE metadata->>'source'='flow_import'
+      AND first_name=split_part(email,'@',1) AND last_name IS NULL`)).rows[0].n,6)
     assert.equal((await db.query("SELECT has_account FROM customer WHERE id='guest'")).rows[0].has_account,false)
     const down = new Migration20261223051700(null!,null!)
     await down.down()

@@ -24,6 +24,8 @@ test('Google RS256 verifies signature, issuer, audience, expiry, verified email 
   await assert.rejects(verify(token(),''),{code:'GOOGLE_AUTH_UNAVAILABLE'})
   assert.equal(calls,0)
   assert.deepEqual(await verify(token(),'ios,web'),{email:'a@b.test',subject:'subject',hosted_domain:null,email_authoritative:false})
+  assert.equal((await verify(token({name:'  Signed Name  '}),'web')).name,'Signed Name')
+  assert.equal((await verify(token({name:' ',given_name:'Ada',family_name:'Lee'}),'web')).name,'Ada Lee')
   for (const [email,hd,expected] of [['a@gmail.com',null,true],['a@googlemail.com',null,true],['a@corp.test','CORP.TEST',true],
     ['a@outlook.com',null,false],['a@corp.test','other.test',false]] as const) {
     const claims = await verify(token({email,hd}),'web')

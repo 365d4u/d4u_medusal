@@ -121,7 +121,8 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     session=await auth('otp/verify',200,{email,code:code('login'),first_name:'First',device_label:'phone'})
     await auth('otp/verify',401,{email,code:code('login')})
     assert.equal(session.customer.id,'cus_account')
-    assert.equal(session.customer.first_name,'First')
+    assert.equal(session.customer.first_name,'pre')
+    assert.equal(session.customer.last_name,null)
     assert.equal(session.customer.has_password,false)
     assert.equal(session.customer.active_session_count,1)
     assert.deepEqual((await request('/store/custom-orders',200,undefined,session.access_token)).orders.map(o=>o.id),[order.id])
@@ -172,7 +173,8 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     const delivered = f.messages.find(m=>m.email===fresh)!
     const created = await auth('otp/verify',200,{email:fresh,code:delivered.code,last_name:'New'})
     assert.equal(created.customer.email,fresh)
-    assert.equal(created.customer.last_name,'New')
+    assert.equal(created.customer.first_name,fresh.split('@')[0])
+    assert.equal(created.customer.last_name,null)
     assert.deepEqual(created.customer.custom_orders_summary,{active_count:0,pending_review_count:0,unpaid_balance_cents:0,unpaid_balances_by_currency:[]})
     const configured = f.deps.mailer
     f.deps.mailer = () => { throw new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE') }

@@ -19,12 +19,13 @@ import {
   Tag,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import {
   adminApi,
   AdminApiError,
+  formatAdminVideoUploadProgress,
   mapAdminMediaUploadError,
-  putBlobToPresignedR2Url,
   type AdminMediaUploadStage,
 } from '@/lib/api-client'
 import type {
@@ -64,12 +65,17 @@ import {
   updateProductPricingMode,
   updateProductPricingSelfServe,
   validateProductPricingForm,
-  validateR2PresignedPutUrl,
-  validateVideoFileForR2,
+  validateVideoFileForBrowserPreprocess,
   type ProductPricingFormState,
   type ProductVideoBaseline,
 } from '@/lib/phase2-domains'
-import { extractSingleR2ContentType, validatePublishedAdminCdnUrl } from '@/lib/r2-upload-url'
+import {
+  formatProductPublishStatusError,
+  getProductPublishToggleTarget,
+  updateProductPublishStatus,
+  type ProductPublishStatus,
+  type ProductPublishStatusResult,
+} from '@/lib/phase3-api'
 import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
@@ -133,6 +139,7 @@ const inFlightPricingSaves = new Map<
 >()
 const inFlightAttrSaves = new Map<string, Promise<unknown>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
+const inFlightPublishStatusSaves = new Map<string, Promise<ProductPublishStatusResult>>()
 // P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
 const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
 
@@ -182,29 +189,10 @@ interface ProductEditorSheetProps {
     sheetInstanceId: number
   ) => void
   onPricingSaved: (productId: string, spec: CustomProductPricingSpec) => void
+  onPublishStatusChanged?: (productId: string, status: ProductPublishStatus) => void
 }
 
 type VideoSlotKey = 'catalog_cover_video' | 'video'
-
-function putFileToPresignedUrl(
-  url: string,
-  file: Blob,
-  headers: Record<string, string> | undefined,
-  signal: AbortSignal,
-  expectedContentType?: string
-): Promise<void> {
-  const resolvedContentType =
-    extractSingleR2ContentType(headers, expectedContentType) ||
-    (expectedContentType ? expectedContentType.trim().toLowerCase() : null) ||
-    (file.type ? file.type.trim().toLowerCase() : null)
-  if (!resolvedContentType) {
-    return Promise.reject(new Error('Missing verified file format for upload'))
-  }
-  return putBlobToPresignedR2Url(url, file, resolvedContentType, {
-    signal,
-    timeoutMs: 5 * 60 * 1000,
-  })
-}
 
 function normalizeStatus(raw: string | null | undefined): ProductStatusValue {
   if (raw && KNOWN_PRODUCT_STATUSES.has(raw)) {
@@ -255,11 +243,13 @@ export function ProductEditorSheet({
   lastDeletedTagId,
   onProductSaved,
   onPricingSaved,
+  onPublishStatusChanged,
 }: ProductEditorSheetProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
 
   const canWriteNative = permissions.canWriteNativeProducts
+  const canPublishProducts = permissions.canPublishProducts
   const canWritePricing = permissions.canWriteProductPricingSpec
   const canWriteAttrs = permissions.canWriteProductAttributesAndVideo
 
@@ -324,6 +314,9 @@ export function ProductEditorSheet({
   const [createInitialSku, setCreateInitialSku] = React.useState('')
   const [createInitialUsd, setCreateInitialUsd] = React.useState('')
   const [savingBasic, setSavingBasic] = React.useState(false)
+  const [togglingPublish, setTogglingPublish] = React.useState(false)
+  const [publishStatusError, setPublishStatusError] = React.useState<string | null>(null)
+  const togglingPublishRef = React.useRef(false)
 
   // Section 2: Pricing Spec load state (P0-3 hard lock) + Variant prices (P0-1)
   const [pricingLoadState, setPricingLoadState] = React.useState<SectionLoadState>({
@@ -501,21 +494,25 @@ export function ProductEditorSheet({
 
       const pendingBasic = inFlightBasicSaves.get(targetId)
       const pendingMedia = inFlightMediaSaves.get(targetId)
+      const pendingPublish = inFlightPublishStatusSaves.get(targetId)
       const pendingVariants = getInFlightVariantSavesForProduct(targetId)
-      if (pendingBasic || pendingMedia || pendingVariants.length > 0) {
+      if (pendingBasic || pendingMedia || pendingPublish || pendingVariants.length > 0) {
         if (pendingBasic) setSavingBasic(true)
         if (pendingMedia) setSavingMedia(true)
+        if (pendingPublish) setTogglingPublish(true)
         if (pendingVariants.length > 0) {
           setSavingVariantIds(new Set(pendingVariants.map(v => v.variantId)))
         }
         await Promise.allSettled([
           pendingBasic,
           pendingMedia,
+          pendingPublish,
           ...pendingVariants.map(v => v.promise),
         ])
         if (mountedRef.current && seq === reqSeqRef.current) {
           setSavingBasic(inFlightBasicSaves.has(targetId))
           setSavingMedia(inFlightMediaSaves.has(targetId))
+          setTogglingPublish(inFlightPublishStatusSaves.has(targetId))
           setSavingVariantIds(
             new Set(getInFlightVariantSavesForProduct(targetId).map(v => v.variantId))
           )
@@ -576,6 +573,9 @@ export function ProductEditorSheet({
     setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
     setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
     setVideoConflictMessage(null)
+    setPublishStatusError(null)
+    togglingPublishRef.current = false
+    setTogglingPublish(productId ? inFlightPublishStatusSaves.has(productId) : false)
     if (!open) return
     if (productId) {
       void loadAll(productId)
@@ -1296,6 +1296,16 @@ export function ProductEditorSheet({
     }
   }
 
+  const handleCancelProductVideoUpload = (slot: VideoSlotKey) => {
+    const controller = uploadAbortRefs.current[slot]
+    if (!controller) return
+    controller.abort()
+    uploadAbortRefs.current[slot] = null
+    uploadingVideoSlotsRef.current[slot] = false
+    setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
+    setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: null }))
+  }
+
   const handleUploadProductVideo = async (
     slot: VideoSlotKey,
     e: React.ChangeEvent<HTMLInputElement>
@@ -1313,7 +1323,7 @@ export function ProductEditorSheet({
       return
     }
 
-    const fileErr = validateVideoFileForR2(file, locale)
+    const fileErr = validateVideoFileForBrowserPreprocess(file, locale)
     if (fileErr) {
       setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: fileErr }))
       toast.error(fileErr)
@@ -1325,59 +1335,117 @@ export function ProductEditorSheet({
     uploadAbortRefs.current[slot] = controller
     const seq = reqSeqRef.current
 
+    const shouldDeriveCover =
+      slot === 'video' && !attrs?.catalog_cover_video?.trim()
+    const shouldDerivePoster =
+      slot === 'video' &&
+      Boolean(
+        canWriteNative &&
+          isProductLoaded &&
+          !thumbnail.trim() &&
+          !uploadingImageRef.current &&
+          !savingMediaRef.current
+      )
+
     uploadingVideoSlotsRef.current[slot] = true
     setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: null }))
     setVideoUploadStatusBySlot(prev => ({
       ...prev,
-      [slot]: t('正在准备视频上传…', 'Preparing video upload…'),
+      [slot]: formatAdminVideoUploadProgress(
+        { stage: 'optimizing_primary', percent: 0 },
+        locale
+      ),
     }))
 
-    let stage: AdminMediaUploadStage = 'prepare'
+    let stage: AdminMediaUploadStage = 'preprocess'
     try {
-      const prep = await adminApi.prepareR2VideoUpload(file.size, controller.signal)
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url, 'video')) {
-        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
-      }
-
-      stage = 'upload'
-      setVideoUploadStatusBySlot(prev => ({
-        ...prev,
-        [slot]: t('视频上传中，请勿关闭窗口…', 'Uploading video…'),
-      }))
-      await putFileToPresignedUrl(
-        prep.url,
-        file,
-        prep.headers,
-        controller.signal,
-        'video/mp4'
-      )
-
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      stage = 'complete'
-      setVideoUploadStatusBySlot(prev => ({
-        ...prev,
-        [slot]: t('正在完成视频处理…', 'Finalizing video…'),
-      }))
-      const completed = await adminApi.completeR2VideoUpload(prep.receipt, controller.signal)
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return
-
-      const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video', {
-        stagingPrefix: process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX,
-        expectedContentType: 'video/mp4',
+      const uploaded = await adminApi.uploadAdminVideo(file, {
+        slot,
+        deriveCoverVideo: shouldDeriveCover,
+        derivePosterImage: shouldDerivePoster,
+        signal: controller.signal,
+        onProgress: event => {
+          if (controller.signal.aborted || seq !== reqSeqRef.current || !mountedRef.current) {
+            return
+          }
+          if (
+            event.stage === 'uploading_primary' ||
+            event.stage === 'uploading_cover' ||
+            event.stage === 'uploading_poster'
+          ) {
+            stage = 'upload'
+          } else if (event.stage === 'finalizing') {
+            stage = 'complete'
+          } else {
+            stage = 'preprocess'
+          }
+          setVideoUploadStatusBySlot(prev => ({
+            ...prev,
+            [slot]: formatAdminVideoUploadProgress(event, locale),
+          }))
+        },
       })
-      if (!verifiedVideoUrl) {
-        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
+      if (controller.signal.aborted || seq !== reqSeqRef.current || !mountedRef.current) return
+
+      const autoFilledCover = Boolean(
+        slot === 'video' && uploaded.coverVideoUrl && !attrs?.catalog_cover_video?.trim()
+      )
+      setAttrs(prev => {
+        if (!prev) return prev
+        const next: ProductAttributesRecord = { ...prev, [slot]: uploaded.url }
+        if (
+          slot === 'video' &&
+          uploaded.coverVideoUrl &&
+          !prev.catalog_cover_video.trim()
+        ) {
+          next.catalog_cover_video = uploaded.coverVideoUrl
+        }
+        return next
+      })
+      setAttrsDirty(true)
+
+      let autoFilledPoster = false
+      if (slot === 'video' && uploaded.posterImageUrl && canWriteNative) {
+        const posterUrl = uploaded.posterImageUrl
+        if (!thumbnail.trim()) {
+          mediaDraftVersionRef.current += 1
+          setImages(prev => (prev.some(i => i.url === posterUrl) ? prev : [...prev, { url: posterUrl }]))
+          setThumbnail(prev => prev || posterUrl)
+          autoFilledPoster = true
+        }
       }
 
-      setAttrs(prev => (prev ? { ...prev, [slot]: verifiedVideoUrl } : prev))
-      setAttrsDirty(true)
       setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
-      toast.success(
-        slot === 'catalog_cover_video'
-          ? t('封面视频已上传，请点击「保存视频」生效', 'Cover video uploaded — click Save Videos to apply.')
-          : t('详情展示视频已上传，请点击「保存视频」生效', 'Detail video uploaded — click Save Videos to apply.')
-      )
+      if (slot === 'catalog_cover_video') {
+        toast.success(
+          t('封面视频已优化上传，请点击「保存视频」生效', 'Cover video optimized and uploaded — click Save Videos to apply.')
+        )
+      } else if (autoFilledCover && autoFilledPoster) {
+        toast.success(
+          t(
+            '详情视频已优化上传，已自动生成动态封面与首帧封面图，请分别点击保存生效',
+            'Detail video uploaded with auto-generated cover clip and poster image — save Videos and Media to apply.'
+          )
+        )
+      } else if (autoFilledCover) {
+        toast.success(
+          t(
+            '详情视频已优化上传，已自动生成动态封面，请点击「保存视频」生效',
+            'Detail video uploaded with auto-generated cover clip — click Save Videos to apply.'
+          )
+        )
+      } else if (autoFilledPoster) {
+        toast.success(
+          t(
+            '详情视频已优化上传，已自动生成首帧封面图，请分别点击保存生效',
+            'Detail video uploaded with auto-generated poster image — save Videos and Media to apply.'
+          )
+        )
+      } else {
+        toast.success(
+          t('详情展示视频已优化上传，请点击「保存视频」生效', 'Detail video optimized and uploaded — click Save Videos to apply.')
+        )
+      }
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       const msg = mapAdminMediaUploadError(err, {
@@ -1385,11 +1453,14 @@ export function ProductEditorSheet({
         stage,
         locale,
       })
-      setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: msg }))
-      setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
-      toast.error(msg)
+      if (mountedRef.current) {
+        setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: msg }))
+        setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
+        toast.error(msg)
+      }
     } finally {
       if (uploadAbortRefs.current[slot] === controller) {
+        uploadAbortRefs.current[slot] = null
         uploadingVideoSlotsRef.current[slot] = false
       }
     }
@@ -1509,6 +1580,60 @@ export function ProductEditorSheet({
     await persistAttributes('attributes')
   }
 
+  const publishToggleTarget = React.useMemo(
+    () =>
+      activeId && isProductLoaded ? getProductPublishToggleTarget(product?.status) : null,
+    [activeId, isProductLoaded, product?.status]
+  )
+
+  const handleTogglePublishStatus = async () => {
+    if (!canPublishProducts || !activeId || !publishToggleTarget) return
+    if (togglingPublishRef.current || inFlightPublishStatusSaves.has(activeId)) return
+
+    const targetId = activeId
+    const nextStatus = publishToggleTarget
+    const seq = reqSeqRef.current
+    togglingPublishRef.current = true
+    setTogglingPublish(true)
+    setPublishStatusError(null)
+
+    const promise = updateProductPublishStatus(targetId, nextStatus).finally(() => {
+      if (inFlightPublishStatusSaves.get(targetId) === promise) {
+        inFlightPublishStatusSaves.delete(targetId)
+      }
+    })
+    inFlightPublishStatusSaves.set(targetId, promise)
+
+    try {
+      const res = await promise
+      const updatedStatus = res.product.status
+      onPublishStatusChanged?.(targetId, updatedStatus)
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setProduct(prev => (prev && prev.id === targetId ? { ...prev, status: updatedStatus } : prev))
+        setStatus(updatedStatus)
+        setInitialStatus(updatedStatus)
+        setPublishStatusError(null)
+        void loadProductDetail(targetId)
+      }
+      toast.success(
+        updatedStatus === 'published'
+          ? t('商品已上架', 'Product published')
+          : t('商品已下架为草稿', 'Product moved to draft')
+      )
+    } catch (err) {
+      const msg = formatProductPublishStatusError(err, locale)
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPublishStatusError(msg)
+      }
+      toast.error(msg)
+    } finally {
+      togglingPublishRef.current = false
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setTogglingPublish(inFlightPublishStatusSaves.has(targetId))
+      }
+    }
+  }
+
   // P2-3: Clean human-readable bilingual labels without raw internal keys
   const textFieldLabel = (key: (typeof PRODUCT_ATTRIBUTE_TEXT_KEYS)[number]): string => {
     switch (key) {
@@ -1558,23 +1683,82 @@ export function ProductEditorSheet({
         data-testid="product-editor-sheet"
       >
         <SheetHeader className="shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <SheetTitle data-testid="product-editor-title">
-              {activeId
-                ? product?.title || t('编辑商品', 'Edit Product')
-                : t('新建商品', 'New Product')}
-            </SheetTitle>
-            {activeId && product?.status && (
-              <Badge variant={product.status === 'published' ? 'success' : 'muted'}>
-                {translateProductStatus(product.status, locale)}
-              </Badge>
-            )}
-            {activeId && (
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {activeId}
-              </Badge>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <SheetTitle data-testid="product-editor-title">
+                {activeId
+                  ? product?.title || t('编辑商品', 'Edit Product')
+                  : t('新建商品', 'New Product')}
+              </SheetTitle>
+              {activeId && product?.status && (
+                <Badge
+                  variant={
+                    product.status === 'published'
+                      ? 'success'
+                      : product.status === 'rejected'
+                        ? 'destructive'
+                        : product.status === 'proposed'
+                          ? 'warning'
+                          : 'muted'
+                  }
+                  data-testid="product-editor-status-badge"
+                >
+                  {translateProductStatus(product.status, locale)}
+                </Badge>
+              )}
+              {activeId && (
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  {activeId}
+                </Badge>
+              )}
+            </div>
+
+            {canPublishProducts && publishToggleTarget && (
+              <Button
+                type="button"
+                size="sm"
+                variant={publishToggleTarget === 'published' ? 'default' : 'outline'}
+                disabled={togglingPublish}
+                onClick={() => void handleTogglePublishStatus()}
+                className={
+                  publishToggleTarget === 'published'
+                    ? 'shrink-0 border border-[#0B0B0B] bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#0B0B0B]/90 dark:border-zinc-100 dark:bg-zinc-100 dark:text-[#0B0B0B] dark:hover:bg-zinc-200'
+                    : 'shrink-0 border border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:hover:bg-zinc-900'
+                }
+                data-testid="product-editor-publish-toggle-btn"
+                data-target-status={publishToggleTarget}
+              >
+                {togglingPublish && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {publishToggleTarget === 'published'
+                  ? togglingPublish
+                    ? t('上架中...', 'Publishing...')
+                    : t('上架', 'Publish')
+                  : togglingPublish
+                    ? t('下架中...', 'Unpublishing...')
+                    : t('下架', 'Unpublish')}
+              </Button>
             )}
           </div>
+          {publishStatusError && (
+            <div
+              role="alert"
+              data-testid="product-editor-publish-error"
+              className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-[#FFFFFF] px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-300"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{publishStatusError}</span>
+              </div>
+              <button
+                type="button"
+                aria-label={t('关闭提示', 'Dismiss')}
+                onClick={() => setPublishStatusError(null)}
+                className="shrink-0 rounded p-0.5 text-red-600 hover:bg-red-50 cursor-pointer dark:text-red-300 dark:hover:bg-red-950/40"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </SheetHeader>
 
         <div className="border-b border-border px-6 py-2.5 bg-muted/50 shrink-0">
@@ -1656,10 +1840,15 @@ export function ProductEditorSheet({
                     <Alert variant="warning" className="mb-4" data-testid="product-basic-readonly-alert">
                       <Lock className="h-4 w-4" />
                       <AlertDescription>
-                        {t(
-                          '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
-                          'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
-                        )}
+                        {canPublishProducts
+                          ? t(
+                              '当前可操作商品上架或下架；基础信息、分类与图片仅超管可改，定制报价、扩展属性与视频仍可编辑。',
+                              'You can publish or unpublish this product. Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
+                            )
+                          : t(
+                              '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
+                              'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
+                            )}
                       </AlertDescription>
                     </Alert>
                   )}
@@ -3213,7 +3402,7 @@ export function ProductEditorSheet({
                                     <input
                                       ref={cfg.fileInputRef}
                                       type="file"
-                                      accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
+                                      accept="video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm"
                                       disabled={Boolean(slotStatus) || savingAttrs}
                                       className="sr-only"
                                       onChange={e => void handleUploadProductVideo(cfg.slot, e)}
@@ -3264,13 +3453,26 @@ export function ProductEditorSheet({
                               />
 
                               {slotStatus && (
-                                <p
-                                  className="text-xs text-foreground/85"
-                                  role="status"
-                                  data-testid={`${cfg.prefix}-status`}
-                                >
-                                  {slotStatus}
-                                </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p
+                                    className="text-xs text-foreground/85 tabular-nums"
+                                    role="status"
+                                    data-testid={`${cfg.prefix}-status`}
+                                  >
+                                    {slotStatus}
+                                  </p>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                    onClick={() => handleCancelProductVideoUpload(cfg.slot)}
+                                    data-testid={`${cfg.prefix}-cancel-btn`}
+                                  >
+                                    <X className="h-3 w-3" />
+                                    {t('取消', 'Cancel')}
+                                  </Button>
+                                </div>
                               )}
                               {slotError && (
                                 <p

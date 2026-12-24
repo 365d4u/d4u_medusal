@@ -26,9 +26,9 @@ async function issueSession(db: Connection, native: Native, customer: string, la
     refresh_expires_at: new Date(row.expires_at).toISOString() }
 }
 
-export async function newSession(db: Connection,native: Native,customer: string,label?: string,device: string | null = null): Promise<AccountAuthResponse> {
+export async function newSession(db: Connection,native: Native,customer: string,label?: string,device: string | null = null, customerNo?:string|null): Promise<AccountAuthResponse> {
   const receipt = await issueSession(db,native,customer,label,device)
-  return { ...receipt, customer: await profile(db,native,customer) }
+  return { ...receipt, customer: await profile(db,native,customer,{customerNo}) }
 }
 
 async function tokenOwner(db: AccountWork, hash: string) {
@@ -64,7 +64,7 @@ export async function rotate(db: AccountDatabase, native: Native, secret: string
         if (device && device === row.device_id_hash && row.in_grace && row.rotation_receipt_ciphertext) {
           if (await activeFamily(tx,row.customer_id,row.family_id)) {
             const receipt = open<Receipt>(secret,'rotation:'+row.id,row.rotation_receipt_ciphertext)
-            return { ...receipt, customer: await profile(tx,native,row.customer_id) }
+            return { ...receipt, customer: await profile(tx,native,row.customer_id,{transaction:true}) }
           }
         }
         await revokeFamily(tx,row.family_id,'reuse_detected')
@@ -82,7 +82,7 @@ export async function rotate(db: AccountDatabase, native: Native, secret: string
         extract(epoch FROM least(rotation_grace_until,expires_at)-clock_timestamp())*1000 AS delay`,
         [row.id,row.device_id_hash ? seal(secret,'rotation:'+row.id,receipt) : null])
       if (row.device_id_hash) cleanupAt = Date.now()+Number(deadline.delay)
-      return { ...receipt, customer: await profile(tx,native,row.customer_id) }
+      return { ...receipt, customer: await profile(tx,native,row.customer_id,{transaction:true}) }
     })
   })
   if (!result) throw revoked()

@@ -1,8 +1,12 @@
+import { generateEntityId } from '@medusajs/framework/utils'
+import { emailLocalPart } from './customer-name'
+import { insertSilentCustomers, lockAccountOwners, silentOwner } from './silent-accounts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import { accountEmail, type AdminCustomerIdentity, type AdminCustomerIdentityAddRequest,
   type AdminCustomerIdentityResponse, type AdminCustomerMergeRequest, type AdminCustomerMergeResponse,
-  type AdminCustomerProfileSummary } from '../../shared/contracts'
+  type AdminCustomerProfileMutationResponse, type AdminCustomerProfileCreateRequest, type AdminCustomerProfileUpdateRequest,
+  type AdminCustomerMergePreviewRequest, type AdminCustomerMergePreviewResponse, type AdminCustomerProfileSummary } from '../../shared/contracts'
 import type { AccountWork } from './database'
 import { hasCustomerMaster, resolveRootCustomer } from './customer-root'
 import { mailboxWhitespace } from './flow-customer-candidates'
@@ -72,7 +76,8 @@ export async function ensureWebsiteCustomerProfile(db: Connection, input: Websit
     WHERE email_normalized=$1 OR medusa_customer_id=$2`,[email,id])
   if (rows.length) {
     const identity = rows.find(i => i.status==='active' && i.email_normalized===email)
-    if (!identity || rows.some(i => i.medusa_customer_id===id && i.id!==identity.id)) return null
+    if (!identity || rows.some(i => i.medusa_customer_id===id && i.id!==identity.id &&
+        (i.status!=='revoked' || i.email_normalized!==email))) return null
     const root = await resolveRootCustomer(db,{email,medusa_customer_id:id})
     if (!root) return null
     if (!identity.medusa_customer_id || (input.verified && !identity.verified_at)) {
@@ -89,24 +94,26 @@ export async function ensureWebsiteCustomerProfile(db: Connection, input: Websit
   }
   // Never split out an owner or override a denial while the legacy batch is pending.
   if ((await db.query(`SELECT 1 FROM public.d4u_flow_customer_email
-    WHERE email_normalized=$1 OR linked_customer_id=$2 LIMIT 1`,[email,id])).rows.length) return null
+    WHERE email_normalized=$1 OR linked_customer_id=$2
+    UNION ALL SELECT 1 FROM public.d4u_flow_order_staging
+    WHERE flow_email_normalized=$1 AND audit_bucket='C1_MULTI_CUS' LIMIT 1`,[email,id])).rows.length) return null
   const no = await allocateNextCustomerNo(db)
   await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,primary_medusa_customer_id,display_name)
-    VALUES($1,$2,$3)`,[no,id,input.display_name ?? null])
+    VALUES($1,$2,$3)`,[no,id,input.display_name?.trim() || emailLocalPart(email)])
   await db.query(`INSERT INTO public.d4u_customer_identity
     (id,customer_no,email_normalized,medusa_customer_id,is_primary,verified_at)
     VALUES($1,$2,$3,$4,true,CASE WHEN $5 THEN now() END)`,[cid(),no,email,id,!!input.verified])
   return no
 }
 
-type Profile = Omit<AdminCustomerProfileSummary,'primary_email'>
+type Profile = Omit<AdminCustomerProfileSummary,'primary_email'|'order_count'|'preview_medusa_customer_id'>
 type Snapshot = { profiles:Profile[], identities:AdminCustomerIdentity[] }
 
-async function snapshot(db:Connection, numbers:string[]): Promise<Snapshot> {
+async function snapshot(db:Connection, numbers:string[],lock=true): Promise<Snapshot> {
   const profiles = (await db.query<Profile>(`SELECT * FROM public.d4u_customer_profile
-    WHERE customer_no=ANY($1) ORDER BY customer_no FOR UPDATE`,[numbers])).rows
+    WHERE customer_no=ANY($1) ORDER BY customer_no ${lock?'FOR UPDATE':''}`,[numbers])).rows
   const identities = (await db.query<AdminCustomerIdentity>(`SELECT * FROM public.d4u_customer_identity
-    WHERE customer_no=ANY($1) ORDER BY customer_no,id FOR UPDATE`,[numbers])).rows
+    WHERE customer_no=ANY($1) ORDER BY customer_no,id ${lock?'FOR UPDATE':''}`,[numbers])).rows
   return { profiles,identities }
 }
 
@@ -145,7 +152,8 @@ async function promote(db:Connection,no:string,preferred?:string) {
       ORDER BY is_primary DESC,(id=$2) DESC,created_at,id LIMIT 1) AND NOT is_primary`,[no,preferred ?? null])
   await db.query(`UPDATE public.d4u_customer_profile SET version=version+1,updated_at=now(),
     primary_medusa_customer_id=(SELECT medusa_customer_id FROM public.d4u_customer_identity
-      WHERE customer_no=$1 AND is_primary AND status='active') WHERE customer_no=$1`,[no])
+      WHERE customer_no=$1 AND status='active' AND medusa_customer_id IS NOT NULL
+      ORDER BY is_primary DESC,created_at,id LIMIT 1) WHERE customer_no=$1`,[no])
 }
 
 async function write<T>(work:AccountWork,fn:(db:Connection)=>Promise<T>) {
@@ -163,31 +171,68 @@ async function write<T>(work:AccountWork,fn:(db:Connection)=>Promise<T>) {
   }
 }
 
-export async function addCustomerIdentity(work:AccountWork,input:AdminCustomerIdentityAddRequest & {customer_no:string,actor_id:string}):
-  Promise<AdminCustomerIdentityResponse> {
-  const email = accountEmail(input.email), no = input.customer_no
+export async function createCustomerProfile(work:AccountWork,input:AdminCustomerProfileCreateRequest,actor_id:string):Promise<AdminCustomerProfileMutationResponse> {
   return write(work,async db=>{
-    await lockAccount(db,'email:'+email)
-    const native = await owners(db,email)
-    if (native.length>1) conflict('CUSTOMER_IDENTITY_CONFLICT')
-    const id = native[0]?.has_account ? native[0].id : null
-    const {before} = await locked(db,[no],id ?? undefined)
-    const profile = active(before,no,input.version)
-    const { rows } = await db.query(`SELECT 1 FROM public.d4u_customer_identity
-      WHERE email_normalized=$1 OR medusa_customer_id=$2
-      UNION ALL SELECT 1 FROM public.d4u_flow_customer_email
-      WHERE email_normalized=$1 OR linked_customer_id=$2 LIMIT 1`,[email,id])
-    if (rows.length) conflict('CUSTOMER_IDENTITY_CONFLICT')
-    if (input.is_primary) await db.query(`UPDATE public.d4u_customer_identity SET is_primary=false,updated_at=now()
-      WHERE customer_no=$1 AND status='active' AND is_primary`,[no])
-    const primary = input.is_primary || !before.identities.some(i=>i.status==='active' && i.is_primary)
-    const { rows:[identity] } = await db.query<AdminCustomerIdentity>(`INSERT INTO public.d4u_customer_identity
-      (id,customer_no,email_normalized,medusa_customer_id,is_primary,source,source_id)
-      VALUES($1,$2,$3,$4,$5,'admin_manual',$6) RETURNING *`,[cid(),no,email,id,primary,input.actor_id])
-    await promote(db,no)
-    if (id) await revokeCustomer(db,id,'customer_identity_added')
-    return {identity,version:profile.version+1}
+    const customer_no = await allocateNextCustomerNo(db)
+    await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,display_name,phone,contact_channel,source)
+      VALUES($1,$2,$3,$4,'admin_manual')`,[customer_no,input.display_name,input.phone,input.contact_channel])
+    const bound = input.email && await bindIdentity(db,{customer_no,actor_id,email:input.email,version:1})
+    return {customer_no,version:bound ? bound.version : 1}
   })
+}
+
+export async function updateCustomerProfile(work:AccountWork,no:string,input:AdminCustomerProfileUpdateRequest):Promise<AdminCustomerProfileMutationResponse> {
+  return write(work,async db=>{
+    const {before} = await locked(db,[no])
+    const current = active(before,no,input.version)
+    const { display_name=current.display_name,phone=current.phone,contact_channel=current.contact_channel } = input
+    await db.query(`UPDATE public.d4u_customer_profile SET display_name=$2,phone=$3,contact_channel=$4,
+      updated_at=now(),version=version+1 WHERE customer_no=$1`,[no,display_name,phone,contact_channel])
+    return {customer_no:no,version:current.version+1}
+  })
+}
+
+type BindIdentity = AdminCustomerIdentityAddRequest & {customer_no:string,actor_id:string}
+export async function addCustomerIdentity(work:AccountWork,input:BindIdentity) {
+  return write(work,db=>bindIdentity(db,input))
+}
+
+async function bindIdentity(db:Connection,input:BindIdentity):Promise<AdminCustomerIdentityResponse> {
+  const email = accountEmail(input.email), no = input.customer_no
+  if (email.includes('/')) throw new AccountError(400,'INVALID_CUSTOMER_REQUEST')
+  await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('d4u-flow:customer-mirror',0))")
+  await lockAccount(db,'email:'+email)
+  const native = await owners(db,email)
+  if (native.length>1) conflict('CUSTOMER_IDENTITY_CONFLICT')
+  const existing = native[0]?.id
+  const {before} = await locked(db,[no],existing)
+  const profile = active(before,no,input.version)
+  const owner = silentOwner(await lockAccountOwners(db,[email],[],true),email)
+  if (owner.status==='conflict' || (owner.status==='ok' && (owner.member?.id!==existing ||
+      (owner.member?.prior_cus && owner.member.prior_cus!==no)))) conflict('CUSTOMER_IDENTITY_CONFLICT')
+  const { rows } = await db.query(`SELECT 1 FROM public.d4u_customer_identity
+    WHERE email_normalized=$1 OR medusa_customer_id=$2
+    UNION ALL SELECT 1 FROM public.d4u_customer_profile WHERE primary_medusa_customer_id=$2 AND customer_no<>$3
+    UNION ALL SELECT 1 FROM public.d4u_flow_customer_email
+    WHERE email_normalized=$1 OR linked_customer_id=$2
+    UNION ALL SELECT 1 FROM public.d4u_flow_order_staging
+    WHERE flow_email_normalized=$1 AND (audit_bucket='C1_MULTI_CUS' OR flow_cus_id<>$3)
+    LIMIT 1`,[email,existing ?? null,no])
+  if (rows.length) conflict('CUSTOMER_IDENTITY_CONFLICT')
+  const id = owner.status==='guest' ? null : existing ?? generateEntityId(undefined,'cus')
+  if (id && !existing)
+    await insertSilentCustomers(db,[{id,email,cus:no,source:'admin_manual'}],randomUUID(),'customer-master-v1')
+  if (!before.identities.some(i=>i.status==='active'))
+    await db.query('UPDATE public.d4u_customer_profile SET display_name=$2 WHERE customer_no=$1',[no,emailLocalPart(email)])
+  if (input.is_primary) await db.query(`UPDATE public.d4u_customer_identity SET is_primary=false,updated_at=now()
+    WHERE customer_no=$1 AND status='active' AND is_primary`,[no])
+  const primary = input.is_primary || !before.identities.some(i=>i.status==='active' && i.is_primary)
+  const { rows:[identity] } = await db.query<AdminCustomerIdentity>(`INSERT INTO public.d4u_customer_identity
+    (id,customer_no,email_normalized,medusa_customer_id,is_primary,source,source_id)
+    VALUES($1,$2,$3,$4,$5,'admin_manual',$6) RETURNING *`,[cid(),no,email,id,primary,input.actor_id])
+  await promote(db,no)
+  if (id && existing) await revokeCustomer(db,id,'customer_identity_added')
+  return {identity,version:profile.version+1}
 }
 
 export async function revokeCustomerIdentity(work:AccountWork,input:{customer_no:string,id:string,version:number}):
@@ -218,14 +263,36 @@ async function moveIdentity(db:Connection,source:AdminCustomerIdentity,target:st
   }
   // Retain the target row, never relax a negative decision, and never attach
   // an unrelated native ID to an active email. Both originals are in the log.
-  if (source.medusa_customer_id && existing.medusa_customer_id &&
-      source.medusa_customer_id!==existing.medusa_customer_id) conflict('CUSTOMER_IDENTITY_CONFLICT')
   const priority = ['pending','active','hold','conflict','revoked']
   const winner = priority.indexOf(source.status)>priority.indexOf(existing.status) ? source : existing
   await db.query('DELETE FROM public.d4u_customer_identity WHERE id=$1',[source.id])
   await db.query(`UPDATE public.d4u_customer_identity SET status=$2,is_primary=is_primary AND status='active' AND $2='active',
     medusa_customer_id=coalesce(medusa_customer_id,$3),verified_at=coalesce(verified_at,$4),
     updated_at=now() WHERE id=$1`,[existing.id,winner.status,source.medusa_customer_id,source.verified_at])
+}
+
+function mergePlan(before:Snapshot,input:AdminCustomerMergePreviewRequest) {
+  const {from_customer_no:from,to_customer_no:to} = input
+  if (from===to) conflict('CUSTOMER_SELF_MERGE')
+  const source = active(before,from,input.from_version), target = active(before,to,input.to_version)
+  if (source.crm_id && target.crm_id && source.crm_id!==target.crm_id) conflict('CRM_ID_CONFLICT')
+  const moving = before.identities.filter(i=>i.customer_no===from && ['active','pending','hold'].includes(i.status))
+  for (const identity of moving) {
+    const other = before.identities.find(i=>i.customer_no===to && i.email_normalized===identity.email_normalized)
+    if (identity.medusa_customer_id && other?.medusa_customer_id && identity.medusa_customer_id!==other.medusa_customer_id)
+      conflict('CUSTOMER_IDENTITY_CONFLICT')
+  }
+  return {source,target,moving}
+}
+
+export async function previewCustomerMerge(work:AccountWork,input:AdminCustomerMergePreviewRequest):
+  Promise<AdminCustomerMergePreviewResponse> {
+  return work.transaction(async db=>{
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const numbers = [input.from_customer_no,input.to_customer_no]
+    const {moving} = mergePlan(await snapshot(db,numbers,false),input)
+    return {...input,moved_identities_count:moving.length,affected_accounts_count:(await affected(db,numbers)).length}
+  })
 }
 
 export async function mergeCustomerProfiles(work:AccountWork,input:Merge): Promise<AdminCustomerMergeResponse> {
@@ -246,9 +313,7 @@ export async function mergeCustomerProfiles(work:AccountWork,input:Merge): Promi
     }
     const numbers = [from,to].sort()
     const {before,ids} = await locked(db,numbers)
-    const source = active(before,from,input.from_version), target = active(before,to,input.to_version)
-    if (source.crm_id && target.crm_id && source.crm_id!==target.crm_id) conflict('CRM_ID_CONFLICT')
-    const moving = before.identities.filter(i=>i.customer_no===from && ['active','pending','hold'].includes(i.status))
+    const {source,target,moving} = mergePlan(before,input)
     for (const identity of moving) {
       const existing = before.identities.find(i=>i.customer_no===to && i.email_normalized===identity.email_normalized)
       await moveIdentity(db,identity,to,existing)

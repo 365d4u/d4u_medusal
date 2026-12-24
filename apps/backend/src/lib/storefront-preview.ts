@@ -255,7 +255,7 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
   if (mode === 'list' ? fields.length !== 0 :
       fields.length !== 1 || typeof number !== 'string' || !studioOrderNumber.test(number)) invalid()
 
-  const source = await hasFormalDecision(pool(),customerId) ? 'mirror' : productsMode()
+  const source = await hasFormalDecision(pool(),customerId,true) ? 'mirror' : productsMode()
   if (source === 'mirror') {
     // Preview stays entirely on the read path. A shared mailbox cannot grant
     // access to a different customer, even when reading by an old order number.
@@ -334,7 +334,7 @@ export function previewChat(resource: 'history' | 'media') {
       if (typeof query === 'string') {
         const file = await chatMedia(account, query)
         await recheck()
-        return await streamChatMedia(file, req.headers.range, res, fetch, recheck)
+        return await streamChatMedia(file, req.headers.range, res, fetch, async () => { await recheck(); await file.recheck() })
       }
       const page: PreviewChatHistoryResponse = await chatHistory(account, query)
       chatStep('recheck_account')

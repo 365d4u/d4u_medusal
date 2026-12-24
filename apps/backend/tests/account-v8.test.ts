@@ -382,11 +382,11 @@ test('a separate Node process recovers the committed same-device response nine s
   let retry: string
   try {
     await initializeCustomizationSchema(pg)
-    const { deps } = await accountFixture(pg,'local-only')
+    const { deps,users } = await accountFixture(pg,'local-only')
     const service = accountService(deps)
     const original = await service.google({id_token:'first',device_id:'phone'})
     const input = {refresh_token:original.refresh_token,device_id:'phone'}
-    retry = JSON.stringify({directory,input,expected:await service.refresh(input)})
+    retry = JSON.stringify({directory,input,users,expected:await service.refresh(input)})
   } finally { await pg.close() }
   execFileSync(process.execPath,['--require','ts-node/register',require.resolve('./account-refresh-retry')],{input:retry,timeout:30_000})
 })

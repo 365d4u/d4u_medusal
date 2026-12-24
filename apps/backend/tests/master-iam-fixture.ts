@@ -76,12 +76,18 @@ export async function masterRouter(t:TestContext,base:string,
     const issued = await fetch(origin+'/admin/customer-tools/preview-codes',{method:'POST',
       headers:{origin,'content-type':'application/json',cookie:'d4u_staff_iam_sid='+sid},body:JSON.stringify({customer_id})})
     assert.equal(issued.status,200)
-    const {code} = await issued.json()
+    const issuedBody = await issued.json()
+    assert.equal(issuedBody.allowed_studio_orders,true)
+    assert.equal(issuedBody.allowed_chat_history,true)
+    const {code} = issuedBody
     const url = origin+'/api/internal/storefront-preview'
     const exchange = await fetch(url+'/exchange',{method:'POST',headers:{'content-type':'application/json',
       [PREVIEW_HEADERS.internal]:secret},body:JSON.stringify({code})})
     assert.equal(exchange.status,200)
-    const {preview_token,view_id} = await exchange.json()
+    const sessionBody = await exchange.json()
+    assert.equal(sessionBody.allowed_studio_orders,true)
+    assert.equal(sessionBody.allowed_chat_history,true)
+    const {preview_token,view_id} = sessionBody
     return (path='/studio-orders')=>fetch(url+path,{headers:{[PREVIEW_HEADERS.internal]:secret,
       [PREVIEW_HEADERS.session]:preview_token,[PREVIEW_HEADERS.view]:view_id}})
   }

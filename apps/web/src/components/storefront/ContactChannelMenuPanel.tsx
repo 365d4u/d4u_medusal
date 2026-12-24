@@ -11,11 +11,7 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight, Mail, MessageSquare } from 'lucide-react'
-import {
-  useCrispUiState,
-  useIsCrispEnabled,
-} from '@/components/chat/CrispChatProvider'
+import { ChevronRight, Mail } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
@@ -26,8 +22,6 @@ import {
   getResolvedChannelDefinition,
   type ContactChannelId,
 } from '@/lib/contact-channels'
-import { openCrispChat } from '@/lib/crisp'
-import { trackContact } from '@/lib/tracking'
 
 export function ChatBubbleDotsGlyph({
   className,
@@ -116,20 +110,11 @@ export function getChannelDisplayLabel(channel: ContactChannelDefinition): strin
   return channel.label
 }
 
-function formatFallbackMethodNames(names: string[]): string {
-  if (names.length === 0) return ''
-  if (names.length === 1) return names[0]!
-  if (names.length === 2) return `${names[0]} or ${names[1]}`
-  return `${names.slice(0, -1).join(', ')}, or ${names[names.length - 1]}`
+type QuickPanelEntry = {
+  kind: 'direct'
+  id: 'sms' | 'whatsapp' | 'phone' | 'email'
+  channel: ContactChannelDefinition
 }
-
-type QuickPanelEntry =
-  | { kind: 'live_chat'; id: 'live_chat' }
-  | {
-      kind: 'direct'
-      id: 'sms' | 'whatsapp' | 'phone' | 'email'
-      channel: ContactChannelDefinition
-    }
 
 export interface ContactChannelMenuPanelProps {
   id: string
@@ -183,8 +168,6 @@ export function ContactChannelMenuPanel({
 }: ContactChannelMenuPanelProps) {
   const titleId = useId()
   const optInUrl = PROTECTED_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
-  const showLiveChat = useIsCrispEnabled()
-  const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
   const contactChannels = useContactChannels()
   const localPanelRef = useRef<HTMLDivElement | null>(null)
   const initialFocusAppliedRef = useRef(false)
@@ -193,12 +176,6 @@ export function ContactChannelMenuPanel({
     const out: QuickPanelEntry[] = []
     for (const rawId of contactChannels.surfaces.quick) {
       const channelId = rawId as ContactChannelId
-      if (channelId === 'live_chat') {
-        if (showLiveChat) {
-          out.push({ kind: 'live_chat', id: 'live_chat' })
-        }
-        continue
-      }
       if (
         channelId === 'sms' ||
         channelId === 'whatsapp' ||
@@ -212,19 +189,7 @@ export function ContactChannelMenuPanel({
       }
     }
     return out
-  }, [contactChannels, showLiveChat])
-
-  const liveChatFallbackList = useMemo(() => {
-    const names: string[] = []
-    for (const entry of quickEntries) {
-      if (entry.kind !== 'direct') continue
-      if (entry.id === 'sms') names.push('SMS')
-      else if (entry.id === 'whatsapp') names.push('WhatsApp')
-      else if (entry.id === 'phone') names.push('phone')
-      else if (entry.id === 'email') names.push('email')
-    }
-    return formatFallbackMethodNames(names)
-  }, [quickEntries])
+  }, [contactChannels])
 
   const setMergedPanelRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -294,7 +259,7 @@ export function ContactChannelMenuPanel({
       window.removeEventListener('keydown', markInteracted, true)
       window.removeEventListener('pointerdown', markInteracted, true)
     }
-  }, [quickEntries.length, showLiveChat])
+  }, [quickEntries.length])
 
   return (
     <div
@@ -330,84 +295,6 @@ export function ContactChannelMenuPanel({
         {quickEntries.length > 0 ? (
           <div className="flex flex-col">
             {quickEntries.map((entry, index) => {
-              if (entry.kind === 'live_chat') {
-                return (
-                  <div key="live_chat">
-                    {index > 0 ? (
-                      <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
-                    ) : null}
-                    <button
-                      type="button"
-                      tabIndex={tabIndex}
-                      onClick={() => {
-                        const opened = openCrispChat()
-                        if (opened) {
-                          trackContact({
-                            placement: trackingPlacement,
-                            productHandle,
-                            channel: 'live_chat',
-                            productId,
-                            pageType,
-                          })
-                          onNavigateLinkClick?.()
-                        }
-                      }}
-                      data-contact-channel-action="true"
-                      data-contact-channel-id="live_chat"
-                      data-testid={`${testIdPrefix}-channel-live-chat`}
-                      className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
-                    >
-                      <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
-                        <MessageSquare
-                          aria-hidden="true"
-                          className="h-[20px] w-[20px]"
-                          strokeWidth={1.9}
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
-                            Live Chat
-                          </span>
-                          {unreadCount > 0 ? (
-                            <span
-                              data-testid={`${testIdPrefix}-live-chat-unread`}
-                              aria-label={`${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}`}
-                              className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#111111] px-1.5 text-[10.5px] font-semibold leading-none text-white tabular-nums"
-                            >
-                              {unreadCount > 9 ? '9+' : unreadCount}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555]">
-                          Instant concierge reply
-                        </span>
-                      </span>
-                      <ChevronRight
-                        aria-hidden="true"
-                        className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
-                        strokeWidth={2}
-                      />
-                    </button>
-                    {loadFailed ? (
-                      <p
-                        role="status"
-                        data-testid={`${testIdPrefix}-live-chat-fallback`}
-                        className="m-0 mx-5 mb-2.5 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-[12px] leading-[1.45] text-[#555555]"
-                      >
-                        {liveChatFallbackList
-                          ? canRetryLoad
-                            ? `Unable to connect. Tap Live Chat to retry, or reach us via ${liveChatFallbackList} below.`
-                            : `Live chat is unavailable right now. Please reach us via ${liveChatFallbackList} below.`
-                          : canRetryLoad
-                            ? 'Unable to connect. Tap Live Chat to retry, or visit our Contact page below.'
-                            : 'Live chat is unavailable right now. Please visit our Contact page below.'}
-                      </p>
-                    ) : null}
-                  </div>
-                )
-              }
-
               const resolvedChannel = entry.channel
               return (
                 <div key={resolvedChannel.id}>

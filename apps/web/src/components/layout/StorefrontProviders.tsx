@@ -3,7 +3,6 @@
 import type { ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import { CartProvider } from '@/components/cart/CartProvider'
-import { CrispChatProvider } from '@/components/chat/CrispChatProvider'
 import { ContactChannelsProvider } from '@/components/contact/ContactChannelsProvider'
 import { SmsContactProvider } from '@/components/contact/SmsContactProvider'
 import { SiteFooter } from '@/components/layout/SiteFooter'
@@ -25,7 +24,7 @@ export interface StorefrontProvidersProps {
 /**
  * Lightweight pathname gate mounted inside RootLayout without calling `headers()`,
  * preserving 100% static SSG across all storefront routes while completely skipping
- * tracking, Crisp chat, cart, contact channels, SMS rotation, and floating widgets
+ * tracking, cart, contact channels, SMS rotation, and floating widgets
  * on `/account/preview-orders*` and `/preview/landing*`.
  *
  * On authenticated preview views (`/account/preview-orders/<view_id>...`), renders
@@ -64,17 +63,15 @@ export function StorefrontProviders({
     <ContactChannelsProvider>
       <CartProvider>
         <TrackingProvider />
-        <CrispChatProvider>
-          <SmsContactProvider>
-            <StorefrontChrome
-              announcement={announcements[0]}
-              announcements={announcements}
-              navItems={navItems}
-            >
-              {children}
-            </StorefrontChrome>
-          </SmsContactProvider>
-        </CrispChatProvider>
+        <SmsContactProvider>
+          <StorefrontChrome
+            announcement={announcements[0]}
+            announcements={announcements}
+            navItems={navItems}
+          >
+            {children}
+          </StorefrontChrome>
+        </SmsContactProvider>
       </CartProvider>
     </ContactChannelsProvider>
   )

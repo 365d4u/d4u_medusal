@@ -69,7 +69,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
  current.payment_collections[0].id='pc_fixture'
  Object.assign(current.payment_collections[0].payments[0],{payment_session_id:'session_fixture',amount:12.5})
  const sent:any[]=[],nodemailer=require('nodemailer');let accept=false
- t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{sent.push(options);return {accepted:accept?[options.to]:[],messageId:options.messageId}},close:()=>{}}))
+ t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{sent.push(options);return {accepted:accept?[options.to]:[],rejected:accept?[]:[options.to],messageId:options.messageId}},close:()=>{}}))
  try{
   const metadata = current.metadata
   current.metadata = {custom_order_id:'co_early'}
@@ -86,7 +86,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
   const customer=rows.rows.find(r=>r.payload.channel==='customer_email')!.payload
   assert.equal(customer.recipient,'payer@example.com');assert.equal(customer.state,'pending')
   assert.equal(customer.email_body.attachments[0].filename,'invoice-200099.pdf');assert.equal(Buffer.from(customer.email_body.attachments[0].content,'base64').subarray(0,4).toString(),'%PDF')
-  await assert.rejects(deliverNotification(customer),/did not accept/);accept=true;await deliverNotification(customer)
+  await assert.rejects(deliverNotification(customer),/SMTP_RECIPIENT_REJECTED/);accept=true;await deliverNotification(customer)
   assert.equal(sent[0].to,'payer@example.com');assert.equal(sent[0].messageId,sent[1].messageId)
   await assert.rejects(deliverNotification({...customer,recipient:'a@b.com\nBcc:bad@example.com'}),/Invalid payment email recipient/)
   await assert.rejects(deliverNotification({...customer,environment:'production'}),/environment mismatch/)
@@ -97,7 +97,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
   accept=false;await reconcilePaidNotifications(scope)
   rows=await pg.query<any>(`SELECT payload FROM d4u_content_record WHERE payload->>'channel'='customer_email'`)
   assert.equal(rows.rows[0].payload.state,'retry');assert.equal(rows.rows[0].payload.attempts,1)
-  accept=true;await pg.exec(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE payload->>'channel'='customer_email'`)
+  accept=true;await pg.exec(`UPDATE d4u_content_record SET updated_at=now()-interval '61 minutes',payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE payload->>'channel'='customer_email'`)
   await reconcilePaidNotifications(scope);rows=await pg.query<any>(`SELECT payload FROM d4u_content_record WHERE payload->>'channel'='customer_email'`)
   assert.equal(rows.rows[0].payload.state,'sent');assert.equal(rows.rows[0].payload.attempts,2)
   const deliveries=sent.length;await reconcilePaidNotifications(scope);assert.equal(sent.length,deliveries)

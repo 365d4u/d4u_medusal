@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import type { StorefrontPreviewSession } from '@d4u/contracts/customer-tools'
+import { canPreviewUnifiedOrders, type StorefrontPreviewSession } from '@d4u/contracts/customer-tools'
 import { setPreviewSessionMetadata } from '@/lib/preview-orders-client'
 import {
   PREVIEW_HANDSHAKE_MESSAGE_TYPES,
@@ -175,7 +175,10 @@ export function PreviewOrdersHandshakeClient({
             nonce,
             parentOrigin: isEmbedded && !isPopup ? verifiedParentOrigin : null,
           })
-          router.replace(`${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(session.view_id)}`)
+          const section = canPreviewUnifiedOrders(session.authorized_order_kinds, session.allowed_studio_orders)
+            ? 'orders'
+            : session.allowed_chat_history === true ? 'chat-history' : 'orders'
+          router.replace(`${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(session.view_id)}/${section}`)
         })
         .catch(() => {
           if (unmounted) return

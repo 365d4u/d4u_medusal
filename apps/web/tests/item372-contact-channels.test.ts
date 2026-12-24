@@ -26,20 +26,7 @@ import {
   validatePublicContactChannelsSettings,
   type ContactChannelsPublicSettings,
 } from '../src/lib/contact-channels.ts'
-import {
-  CRISP_REVOCATION_RELOAD_GUARD_KEY,
-  CRISP_SCRIPT_URL,
-  bootstrapCrisp,
-  injectCrispScript,
-  isCrispExcludedRoute,
-  openCrispChat,
-  resetCrispRuntimeForTests,
-  revokeCrispRuntime,
-  setCrispRuntimeConfig,
-  type CrispBrowserWindow,
-  type CrispDocumentLike,
-  type CrispScriptElementLike,
-} from '../src/lib/crisp.ts'
+import { isContactChannelsExcludedRoute } from '../src/lib/contact-channels-routes.ts'
 import {
   handleContactChannelsQuery,
   handleRuntimeConfigQuery,
@@ -54,139 +41,31 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
 const SRC_ROOT = path.join(WEB_ROOT, 'src')
 
-const CANARY_CRISP_ID = '11111111-2222-4333-8444-555555555555'
-const ALT_CRISP_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-
-const MOCK_CRISP_SDK = `
-(() => {
-  const existing = Array.isArray(window.$crisp) ? window.$crisp.slice() : [];
-  const log = [];
-  const handlers = {};
-  function pushCmd(cmd) {
-    if (!Array.isArray(cmd)) return;
-    log.push(cmd[0] === 'on' ? [cmd[0], cmd[1], '[fn]'] : cmd);
-    if (cmd[0] === 'on' && typeof cmd[1] === 'string' && typeof cmd[2] === 'function') {
-      (handlers[cmd[1]] ||= []).push(cmd[2]);
-    }
-  }
-  window.__crispLog = log;
-  window.__crispLoadedCount = (window.__crispLoadedCount || 0) + 1;
-  window.__crispEmit = (ev) => { (handlers[ev] || []).slice().forEach((fn) => fn()); };
-  window.$crisp = {
-    push: function () {
-      for (let i = 0; i < arguments.length; i++) pushCmd(arguments[i]);
-      return log.length;
-    },
-  };
-  existing.forEach(pushCmd);
-  queueMicrotask(() => window.__crispEmit('session:loaded'));
-})();
-`
-
 function makePublicSettings(
   overrides: Partial<ContactChannelsPublicSettings> = {}
 ): ContactChannelsPublicSettings {
   const base = buildFallbackContactChannelsResponse()
   const channels = overrides.channels ?? base.channels
-  const crispEnabled = overrides.crisp_enabled ?? false
   const rawSurfaces = overrides.surfaces ?? {
     floating_enabled: true,
-    quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+    quick: ['sms', 'whatsapp', 'phone'],
     header: ['email', 'sms', 'phone'],
     footer_social: ['instagram', 'tiktok', 'facebook', 'youtube'],
-    contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
+    contact: ['sms', 'whatsapp', 'phone', 'email', 'instagram'],
     custom365d: ['email', 'sms', 'whatsapp', 'phone'],
   }
   return {
     schema_version: 1,
-    crisp_enabled: crispEnabled,
+    crisp_enabled: false,
     channels,
-    surfaces: filterSurfacesByAvailability(rawSurfaces, channels, crispEnabled),
+    surfaces: filterSurfacesByAvailability(rawSurfaces, channels, false),
     support: overrides.support ?? base.support,
   }
 }
 
-function createFakeCrispEnv(pathname = '/contact') {
-  const scripts: CrispScriptElementLike[] = []
-  const localStore = new Map<string, string>()
-  const sessionStore = new Map<string, string>()
-  let reloadCount = 0
-
-  const win: CrispBrowserWindow = {
-    location: {
-      origin: 'https://www.365d4u.com',
-      pathname,
-      reload() {
-        reloadCount += 1
-      },
-    },
-    localStorage: {
-      getItem: (k) => localStore.get(k) ?? null,
-      setItem: (k, v) => {
-        localStore.set(k, String(v))
-      },
-      removeItem: (k) => {
-        localStore.delete(k)
-      },
-    },
-    sessionStorage: {
-      getItem: (k) => sessionStore.get(k) ?? null,
-      setItem: (k, v) => {
-        sessionStore.set(k, String(v))
-      },
-      removeItem: (k) => {
-        sessionStore.delete(k)
-      },
-    },
-  }
-
-  const doc: CrispDocumentLike = {
-    head: {
-      appendChild(node: unknown) {
-        scripts.push(node as CrispScriptElementLike)
-        return node
-      },
-    },
-    documentElement: null,
-    getElementById(id: string) {
-      return scripts.find((s) => s.id === id) ?? null
-    },
-    querySelector() {
-      return scripts[0] ?? null
-    },
-    querySelectorAll() {
-      return scripts.slice()
-    },
-    createElement() {
-      const el: CrispScriptElementLike = {
-        id: '',
-        src: '',
-        async: false,
-        referrerPolicy: '',
-        onload: null,
-        onerror: null,
-        setAttribute() {},
-        remove() {
-          const idx = scripts.indexOf(el)
-          if (idx >= 0) scripts.splice(idx, 1)
-        },
-      }
-      return el
-    },
-  }
-
-  return {
-    win,
-    doc,
-    scripts,
-    sessionStore,
-    getReloadCount: () => reloadCount,
-  }
-}
-
-describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revocation & Source Guards', () => {
+describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools & Source Guards', () => {
   it('strictly validates narrow public contact-channels JSON and rejects corrupt/unknown/leaked fields', () => {
-    const valid = makePublicSettings({ crisp_enabled: true })
+    const valid = makePublicSettings()
     assert.deepEqual(validatePublicContactChannelsSettings(valid), valid)
 
     // Unknown root key rejected
@@ -271,15 +150,15 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
     })
     const validatedOptIn = validatePublicContactChannelsSettings(optedInPublic)
     assert.ok(validatedOptIn)
-    assert.deepEqual(validatedOptIn.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(validatedOptIn.surfaces.quick, ['email', 'sms', 'whatsapp', 'phone'])
     assert.deepEqual(validatedOptIn.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
 
     const parsedOptIn = parseStorefrontContactChannelsResponse({
       ...optedInPublic,
-      crisp_website_id: CANARY_CRISP_ID,
+      crisp_website_id: null,
     })
     assert.ok(parsedOptIn)
-    assert.deepEqual(parsedOptIn.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(parsedOptIn.surfaces.quick, ['email', 'sms', 'whatsapp', 'phone'])
     assert.deepEqual(parsedOptIn.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
 
     // Duplicates or unsupported IDs in quick/header are still strictly rejected
@@ -330,22 +209,20 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
       loaded: true,
       waPinCookie: 'wa_2',
     })
-    assert.deepEqual(resolvedView.surfaces.quick, ['email', 'live_chat', 'sms', 'whatsapp', 'phone'])
+    assert.deepEqual(resolvedView.surfaces.quick, ['email', 'sms', 'whatsapp', 'phone'])
     assert.deepEqual(resolvedView.surfaces.header, ['whatsapp', 'phone', 'email', 'sms'])
     assert.equal(resolvedView.whatsapp?.href, 'https://wa.me/13105550122?text=Header%20hello!')
   })
 
-  it('serves unified /shop/api/contact-channels with in-flight coalescing only, zero cross-request cache, kill switch, and degraded fallback', async () => {
+  it('serves unified /shop/api/contact-channels with in-flight coalescing only, zero cross-request cache, retired Crisp always OFF, and degraded fallback', async () => {
     const env = {
       MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
       MEDUSA_PUBLISHABLE_KEY: 'pk_372_unit',
-      CRISP_WEBSITE_ID: CANARY_CRISP_ID,
     }
     const req = new Request('https://www.365d4u.com/shop/api/contact-channels')
 
-    // 1. Concurrent in-flight requests coalesce into 1 upstream call; sequential call makes a fresh upstream call (NEVER caches Crisp ON!)
+    // 1. Concurrent in-flight requests coalesce into 1 upstream call; sequential call makes a fresh upstream call
     let upstreamCalls = 0
-    let crispToggle = true
     let releaseBatch!: () => void
     const batchGate = new Promise<void>((resolve) => {
       releaseBatch = resolve
@@ -358,7 +235,13 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
       if (upstreamCalls === 1) {
         await batchGate
       }
-      return Response.json(makePublicSettings({ crisp_enabled: crispToggle }), { status: 200 })
+      return Response.json(
+        {
+          ...makePublicSettings(),
+          crisp_enabled: true,
+        },
+        { status: 200 }
+      )
     }
 
     const p1 = handleContactChannelsQuery(req, { env, fetchImpl: controlledFetch })
@@ -372,40 +255,22 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
     assert.equal(r1.headers.getSetCookie().length, 0)
     const b1 = await r1.json()
     const b2 = await r2.json()
-    assert.equal(b1.crisp_enabled, true)
-    assert.equal(b1.crisp_website_id, CANARY_CRISP_ID)
-    assert.equal(b2.crisp_website_id, CANARY_CRISP_ID)
+    assert.equal(b1.crisp_enabled, false)
+    assert.equal(b1.crisp_website_id, null)
+    assert.equal(b1.surfaces.quick.includes('live_chat'), false)
+    assert.equal(b2.crisp_website_id, null)
 
-    // Flip OFF -> next request MUST hit upstream immediately and return OFF!
-    crispToggle = false
+    // Sequential request MUST hit upstream fresh (zero cross-request cache)
     const r3 = await handleContactChannelsQuery(req, { env, fetchImpl: controlledFetch })
-    assert.equal(upstreamCalls, 2, 'Must NEVER cache a positive Crisp ON grant across sequential requests')
+    assert.equal(upstreamCalls, 2, 'Must NEVER cache across sequential requests')
     const b3 = await r3.json()
     assert.equal(b3.crisp_enabled, false)
     assert.equal(b3.crisp_website_id, null)
     assert.equal(b3.surfaces.quick.includes('live_chat'), false)
+    assert.ok(b3.channels.sms)
+    assert.ok(b3.channels.whatsapp)
 
-    // 2. Trimmed case-insensitive CRISP_ENABLED=false kills Crisp while preserving operational channels
-    const rKill = await handleContactChannelsQuery(req, {
-      env: { ...env, CRISP_ENABLED: '  FaLsE  ' },
-      fetchImpl: async () => Response.json(makePublicSettings({ crisp_enabled: true })),
-    })
-    const bKill = await rKill.json()
-    assert.equal(bKill.crisp_enabled, false)
-    assert.equal(bKill.crisp_website_id, null)
-    assert.ok(bKill.channels.sms)
-    assert.ok(bKill.channels.whatsapp)
-
-    // 3. Nonempty invalid CRISP_WEBSITE_ID fails closed even if NEXT_PUBLIC_CRISP_WEBSITE_ID is valid
-    const rBadId = await handleContactChannelsQuery(req, {
-      env: { ...env, CRISP_WEBSITE_ID: 'invalid-uuid', NEXT_PUBLIC_CRISP_WEBSITE_ID: ALT_CRISP_ID },
-      fetchImpl: async () => Response.json(makePublicSettings({ crisp_enabled: true })),
-    })
-    const bBadId = await rBadId.json()
-    assert.equal(bBadId.crisp_enabled, false)
-    assert.equal(bBadId.crisp_website_id, null)
-
-    // 4. Backend 503 INVALID_CONTACT_CHANNELS -> HTTP 200 degraded fallback with Crisp OFF
+    // 2. Backend 503 INVALID_CONTACT_CHANNELS -> HTTP 200 degraded fallback with Crisp OFF
     const r503 = await handleContactChannelsQuery(req, {
       env,
       fetchImpl: async () =>
@@ -419,17 +284,17 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
     assert.equal(b503.crisp_website_id, null)
     assert.ok(b503.channels.email)
 
-    // 5. Thin compat aliases: /shop/api/runtime-config & /shop/api/sms-rotation
-    let killCalls = 0
-    const rtKill = await handleRuntimeConfigQuery(req, {
-      env: { ...env, CRISP_ENABLED: 'false' },
+    // 3. Retired /shop/api/runtime-config & compat /shop/api/sms-rotation
+    let rtCalls = 0
+    const rtDisabled = await handleRuntimeConfigQuery(req, {
+      env,
       fetchImpl: async () => {
-        killCalls += 1
-        return Response.json(makePublicSettings({ crisp_enabled: true }))
+        rtCalls += 1
+        return Response.json(makePublicSettings())
       },
     })
-    assert.equal(killCalls, 0)
-    assert.deepEqual(await rtKill.json(), { crisp_enabled: false, crisp_website_id: null })
+    assert.equal(rtCalls, 0)
+    assert.deepEqual(await rtDisabled.json(), { crisp_enabled: false, crisp_website_id: null })
 
     const smsHiddenRes = await handleSmsRotationQuery(req, {
       env,
@@ -560,7 +425,7 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
     assert.equal(managedSingleSms?.shouldUpdatePin, true)
   })
 
-  it('enforces expanded hard-isolated route predicates, single guarded ON->OFF reload, and strict source guardrails', () => {
+  it('enforces expanded hard-isolated route predicates and strict source guardrails', () => {
     for (const isolated of [
       '/pay',
       '/pay/inv_123',
@@ -579,39 +444,8 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
       '/tracking',
       '/tracking/meta-payment',
     ]) {
-      assert.equal(isCrispExcludedRoute(isolated), true, `Expected excluded: ${isolated}`)
+      assert.equal(isContactChannelsExcludedRoute(isolated), true, `Expected excluded: ${isolated}`)
       assert.equal(shouldSetSmsSeedForRequest(isolated, 'GET'), false, `Expected no seed: ${isolated}`)
-    }
-
-    // Revocation unit test: OFF doc does not reload; active SDK doc reloads ONCE and cooldown prevents loops
-    const env = createFakeCrispEnv('/contact')
-    const overrides = { getWindow: () => env.win, getDocument: () => env.doc }
-    try {
-      const noOp = revokeCrispRuntime({ nowMs: 1_000 }, overrides)
-      assert.deepEqual(noOp, { wasSdkActive: false, triggeredReload: false })
-      assert.equal(env.getReloadCount(), 0)
-
-      setCrispRuntimeConfig({ enabled: true, websiteId: CANARY_CRISP_ID }, overrides)
-      bootstrapCrisp(CANARY_CRISP_ID, overrides)
-      injectCrispScript(CANARY_CRISP_ID, overrides)
-      assert.equal(env.scripts.length, 1)
-
-      const firstRevoke = revokeCrispRuntime({ nowMs: 2_000 }, overrides)
-      assert.deepEqual(firstRevoke, { wasSdkActive: true, triggeredReload: true })
-      assert.equal(env.getReloadCount(), 1)
-      assert.equal(env.scripts.length, 0)
-      assert.equal(env.win.CRISP_WEBSITE_ID, undefined)
-      assert.equal(openCrispChat(overrides), false)
-      assert.ok(env.sessionStore.get(CRISP_REVOCATION_RELOAD_GUARD_KEY))
-
-      // Even if a fresh doc somehow bootstrapped and revoked 1s later, session cooldown stops reload loop!
-      delete env.win[Symbol.for('d4u.web.crisp.boundaryNav.v1') as unknown as keyof CrispBrowserWindow]
-      bootstrapCrisp(CANARY_CRISP_ID, overrides)
-      const secondRevoke = revokeCrispRuntime({ nowMs: 3_000 }, overrides)
-      assert.deepEqual(secondRevoke, { wasSdkActive: true, triggeredReload: false })
-      assert.equal(env.getReloadCount(), 1)
-    } finally {
-      resetCrispRuntimeForTests(overrides)
     }
 
     // Source guardrails: zero backdrop-blur/filter, zero cookies()/headers()/force-dynamic in static pages, protected bindings intact
@@ -621,8 +455,6 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools, Revoc
       'components/contact/ContactChannelsProvider.tsx',
       'components/contact/DynamicContactSurfaces.tsx',
       'components/contact/SmsContactProvider.tsx',
-      'components/chat/CrispChatProvider.tsx',
-      'components/chat/ContactLiveChatCard.tsx',
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
       'app/custom365d/QuickContacts.tsx',
@@ -773,7 +605,6 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
         NODE_ENV: 'production',
         MEDUSA_BACKEND_URL: medusaUrl,
         MEDUSA_PUBLISHABLE_KEY: 'pk_item372_e2e',
-        CRISP_WEBSITE_ID: CANARY_CRISP_ID,
       },
     })
 
@@ -1167,8 +998,8 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     assert.deepEqual(errors, [])
   })
 
-  it('enforces active-tab Crisp OFF -> ON -> OFF revocation (single guarded reload) and /checkout + /pay + /tracking hard isolation', async (t: TestContext) => {
-    currentPublicSettings = makePublicSettings({ crisp_enabled: false })
+  it('never loads Crisp even if backend sends crisp_enabled=true and enforces /checkout + /pay + /tracking hard isolation', async (t: TestContext) => {
+    currentPublicSettings = { ...makePublicSettings(), crisp_enabled: true }
 
     const context = await browser.newContext({
       baseURL: origin,
@@ -1180,10 +1011,6 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     const contactApiRequests: string[] = []
     const livestreamRequests: string[] = []
     const sessionProbes: string[] = []
-    let docLoads = 0
-    page.on('load', () => {
-      docLoads += 1
-    })
 
     await page.route('**/*', (route) => {
       const u = new URL(route.request().url())
@@ -1192,7 +1019,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
         return route.fulfill({
           status: 200,
           contentType: 'application/javascript; charset=utf-8',
-          body: MOCK_CRISP_SDK,
+          body: '',
         })
       }
       if (u.origin === origin) {
@@ -1207,7 +1034,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
     })
 
-    // 1. Start OFF -> 0 Crisp requests, 0 scripts, 0 Live Chat buttons
+    // 1. Even with backend crisp_enabled=true -> 0 Crisp requests, 0 scripts, 0 Live Chat buttons
     await page.goto('/contact', { waitUntil: 'networkidle' })
     assert.equal(crispRequests.length, 0)
     assert.equal(await page.getByTestId('contact-live-chat-card').count(), 0)
@@ -1216,35 +1043,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'undefined'
     )
 
-    // 2. Flip ON without rebuilding -> focus triggers active-tab refresh -> Crisp boots!
-    currentPublicSettings = makePublicSettings({ crisp_enabled: true })
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await page.waitForFunction(
-      () => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1
-    )
-    await page.getByTestId('contact-live-chat-card').waitFor({ state: 'visible' })
-    assert.deepEqual(crispRequests, [CRISP_SCRIPT_URL])
-
-    // 3. Flip OFF on the SAME active tab -> focus triggers revocation + ONE clean full-document reload!
-    currentPublicSettings = makePublicSettings({ crisp_enabled: false })
-    crispRequests.length = 0
-    const loadsBeforeRevoke = docLoads
-    const reloadPromise = page.waitForEvent('load')
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await reloadPromise
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(250)
-
-    assert.equal(docLoads, loadsBeforeRevoke + 1, 'Same-tab ON->OFF revocation must reload exactly once (no reload loop)')
-    assert.equal(crispRequests.length, 0, 'Reloaded OFF document must make 0 Crisp requests')
-    assert.equal(await page.getByTestId('contact-live-chat-card').count(), 0)
-    assert.equal(
-      await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
-      'undefined'
-    )
-
-    // 4. Hard isolation with backend Crisp ON across /checkout*, /account/checkout-resume, /pay*, /tracking*
-    currentPublicSettings = makePublicSettings({ crisp_enabled: true })
+    // 2. Hard isolation across /checkout*, /account/checkout-resume, /pay*, /tracking*
     for (const isolatedPath of [
       '/checkout',
       '/checkout/success',
@@ -1269,7 +1068,9 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       assert.equal(contactApiRequests.length, 0, `${isolatedPath} must make 0 contact-channels fetches`)
       assert.equal(livestreamRequests.length, 0, `${isolatedPath} must make 0 livestream fetches`)
       assert.equal(crispRequests.length, 0, `${isolatedPath} must load 0 Crisp scripts`)
-      assert.equal(sessionProbes.length, 0, `${isolatedPath} must make 0 Crisp session probes`)
+      if (isolatedPath.startsWith('/pay')) {
+        assert.equal(sessionProbes.length, 0, `${isolatedPath} must make 0 session probes`)
+      }
       assert.equal(
         await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
         'undefined'
@@ -1319,7 +1120,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     await page.route('**/*', (route) => {
       const u = new URL(route.request().url())
       if (u.href.startsWith('https://client.crisp.chat/')) {
-        return route.fulfill({ status: 200, contentType: 'application/javascript', body: MOCK_CRISP_SDK })
+        throw new Error(`Unexpected Crisp network request: ${u.href}`)
       }
       if (u.origin === origin) {
         if (u.pathname === '/api/tracking/events' && route.request().method() === 'POST') {
@@ -1396,7 +1197,8 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
 
     // Load /contact -> 0 Contact events on render or menu open!
     await page.goto('/contact', { waitUntil: 'networkidle' })
-    await page.getByTestId('contact-live-chat-card').waitFor({ state: 'visible' })
+    await page.getByTestId('contact-page-card-whatsapp').waitFor({ state: 'visible' })
+    assert.equal(await page.getByTestId('contact-live-chat-card').count(), 0)
     await installPreventOutboundNav(page)
     assert.equal(contactPosts.length, 0, 'Render must emit 0 Contact events')
 
@@ -1441,11 +1243,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'phone',
       'floating_contact_widget'
     )
-    await expectSingleContact(
-      () => page.getByTestId('floating-contact-channel-live-chat').click(),
-      'live_chat',
-      'floating_contact_widget'
-    )
+    assert.equal(await page.getByTestId('floating-contact-channel-live-chat').count(), 0)
 
     // /contact page cards & Footer
     await expectSingleContact(

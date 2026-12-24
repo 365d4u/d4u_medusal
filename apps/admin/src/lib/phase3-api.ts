@@ -1,4 +1,5 @@
-import { AdminApiError } from './api-client'
+import type { StaffProductStatus, StaffProductStatusResult } from '@d4u/contracts'
+import { adminApi, AdminApiError } from './api-client'
 import { stripBasePath, withBasePath } from './base-path'
 import type { StaffGrant, StaffPageDefinition, StaffRole } from './admin-types'
 import type { AdminLocale } from './i18n'
@@ -261,6 +262,7 @@ export const STAFF_PAGE_IDS = [
   'custom-orders',
   'orders',
   'products',
+  'products-publish',
   'catalog-read',
   'category-preview',
   'category-edit',
@@ -439,6 +441,10 @@ export const EMAIL_LOG_STATES = [
   'pending',
   'sending',
   'sent',
+  'uncertain',
+  'delivered',
+  'suppressed',
+  'quarantined',
   'retry',
   'failed',
   'canceled',
@@ -446,6 +452,17 @@ export const EMAIL_LOG_STATES = [
 ] as const
 
 export type EmailLogState = (typeof EMAIL_LOG_STATES)[number]
+
+interface SmtpError {
+  code: string
+  command?: string | null
+  timeout?: string | null
+  response_code?: number | null
+  body_read?: boolean | null
+  at?: string
+  elapsed_ms?: number
+  attempt?: number
+}
 
 export interface EmailLogEntry {
   id: string
@@ -462,6 +479,11 @@ export interface EmailLogEntry {
   sent_at?: string | null
   last_error?: string | null
   message_id?: string | null
+  smtp_error?: SmtpError | null
+  recovery_id?: string | null
+  recovery_state?: string | null
+  recovery_error?: SmtpError | null
+  delivered_at?: string | null
   mail?: {
     subject?: string
     html?: string
@@ -908,6 +930,22 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
     zh: '在线聊天与 SMS 号码配置已迁移至「联系渠道」，请刷新官网配置后再保存其他站点项。',
     en: 'Live chat and SMS settings moved to Contact Channels. Reload website settings before saving unrelated site fields.',
   },
+  INTERNAL_PRODUCT: {
+    zh: '内部草稿商品不可上架或调整公开状态',
+    en: 'Internal draft products cannot be published.',
+  },
+  PRODUCT_STATUS_CONFLICT: {
+    zh: '当前商品状态不支持直接上下架，仅草稿与已上架商品可切换',
+    en: 'Only draft and published products can be switched here.',
+  },
+  PRODUCT_NOT_FOUND: {
+    zh: '未找到该商品，请刷新列表后重试',
+    en: 'Product not found. Refresh the list and try again.',
+  },
+  INVALID_PRODUCT_STATUS_REQUEST: {
+    zh: '商品状态切换请求无效，请刷新页面后重试',
+    en: 'Invalid product status change request. Refresh and try again.',
+  },
 }
 
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -1019,7 +1057,67 @@ export interface DailySyncStatus {
   } | null
 }
 
+export type ProductPublishStatus = StaffProductStatus
+export type ProductPublishStatusResult = StaffProductStatusResult
+
+export function getProductPublishToggleTarget(
+  status: string | null | undefined
+): ProductPublishStatus | null {
+  if (status === 'draft') return 'published'
+  if (status === 'published') return 'draft'
+  return null
+}
+
+export function updateProductPublishStatus(
+  productId: string,
+  status: ProductPublishStatus,
+  options?: { signal?: AbortSignal; fetchImpl?: typeof fetch }
+): Promise<ProductPublishStatusResult> {
+  return adminApi.updateProductPublishStatus(productId, status, options)
+}
+
+export function formatProductPublishStatusError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  if (err instanceof AdminApiError) {
+    if (err.code === 'INTERNAL_PRODUCT') {
+      return isEn
+        ? 'Internal draft products cannot be published.'
+        : '内部草稿商品不可上架或调整公开状态。'
+    }
+    if (err.code === 'PRODUCT_STATUS_CONFLICT' || err.status === 409) {
+      return isEn
+        ? 'Only draft and published products can be switched here.'
+        : '当前商品状态不支持直接上下架，仅草稿与已上架商品可切换。'
+    }
+    if (err.code === 'PRODUCT_NOT_FOUND' || err.status === 404) {
+      return isEn
+        ? 'Product not found. Refresh the list and try again.'
+        : '未找到该商品，请刷新列表后重试。'
+    }
+    if (err.code === 'INVALID_PRODUCT_STATUS_REQUEST' || err.status === 400) {
+      return isEn
+        ? 'Invalid status change request. Refresh and try again.'
+        : '状态切换请求无效，请刷新页面后重试。'
+    }
+    if (err.status === 403) {
+      return isEn
+        ? 'You do not have permission to publish or unpublish products.'
+        : '当前账号暂无商品上架或下架权限。'
+    }
+    if (err.status === 401) {
+      return isEn ? 'Session expired. Please sign in again.' : '登录状态已失效，请重新登录。'
+    }
+  }
+  return isEn
+    ? 'Could not update product status. Please try again.'
+    : '商品状态更新失败，请稍后重试。'
+}
+
 export const phase3Api = {
+  updateProductPublishStatus,
   dailySyncStatus(signal?: AbortSignal) {
     return phase3Request<DailySyncStatus>('/api/admin/store-management/daily-sync', { signal })
   },
@@ -1638,6 +1736,7 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
   orders: { zh: '全部订单与履约', en: 'Orders' },
   products: { zh: '商品与分类管理', en: 'Products' },
+  'products-publish': { zh: '商品上架/下架', en: 'Product Publish / Unpublish' },
   'catalog-read': { zh: '商品目录只读', en: 'Catalog Read-Only' },
   'category-preview': { zh: '分类页预览', en: 'Category Page Preview' },
   'category-edit': { zh: '分类页编辑', en: 'Category Page Edit' },
@@ -1878,7 +1977,11 @@ export function translateWebsiteSectionKey(key: string, locale: AdminLocale): st
 const EMAIL_STATE_LABELS: Record<EmailLogState, { zh: string; en: string }> = {
   pending: { zh: '待发送', en: 'Pending' },
   sending: { zh: '发送中', en: 'Sending' },
-  sent: { zh: '已送达', en: 'Sent' },
+  sent: { zh: '发信服务器已接受', en: 'SMTP accepted' },
+  uncertain: { zh: '待核实', en: 'Needs verification' },
+  delivered: { zh: '对方服务器已接收', en: 'Recipient server accepted' },
+  suppressed: { zh: '已阻止发送', en: 'Suppressed' },
+  quarantined: { zh: '已隔离', en: 'Quarantined' },
   retry: { zh: '等待重试', en: 'Retrying' },
   failed: { zh: '发送失败', en: 'Failed' },
   canceled: { zh: '已取消', en: 'Canceled' },

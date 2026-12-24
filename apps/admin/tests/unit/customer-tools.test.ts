@@ -1,3 +1,4 @@
+import { canPreviewUnifiedOrders } from '@d4u/contracts/customer-tools'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import {
   defaultPreviewRouteForAccess,
   formatAuthorizedOrderKindsScope,
   formatStorefrontPreviewRouteLabel,
+  formatStorefrontPreviewSectionsScope,
   isValidPreviewHandshakeNonce,
   isValidSyncedStorefrontPath,
   parseStorefrontPreviewAckMessage,
@@ -304,33 +306,71 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     resolveStorefrontDisplayOrigin('https://www.365d4u.com'),
     'https://www.365d4u.com'
   )
+  assert.equal(canPreviewUnifiedOrders(['standard'], false), true)
+  assert.equal(canPreviewUnifiedOrders(['custom'], true), true)
+  assert.equal(canPreviewUnifiedOrders(['custom']), false)
+  assert.equal(canPreviewUnifiedOrders(['invoice'], true), false)
+  assert.equal(isValidSyncedStorefrontPath('orders', '/account/orders/ORD_1'), true)
+  assert.equal(isValidSyncedStorefrontPath('orders', '/account/orders/ORD_1/extra'), false)
   assert.deepEqual(defaultPreviewRouteForAccess(true), {
-    routeKind: 'products',
-    storefrontPath: '/account/products',
+    routeKind: 'orders',
+    storefrontPath: '/account/orders',
   })
-  assert.deepEqual(defaultPreviewRouteForAccess(false), {
+  assert.deepEqual(defaultPreviewRouteForAccess(false, true), {
+    routeKind: 'chat-history',
+    storefrontPath: '/account/chat-history',
+  })
+  assert.deepEqual(defaultPreviewRouteForAccess(false, false), {
     routeKind: 'orders',
     storefrontPath: '/account/orders',
   })
   assert.equal(
     formatStorefrontPreviewRouteLabel('products', 'zh-CN'),
-    '个人中心 → Products（Flow 作品）'
+    '个人中心 → Product Orders'
   )
   assert.equal(
     formatStorefrontPreviewRouteLabel('studio-detail', 'zh-CN'),
-    'Flow 作品六阶段详情'
+    '产品订单详情'
   )
   assert.equal(
     formatStorefrontPreviewRouteLabel('orders', 'zh-CN'),
-    '本地订单中心 → All Orders'
+    '个人中心 → Product Orders'
   )
   assert.equal(
     formatStorefrontPreviewRouteLabel('chat-history', 'zh-CN'),
-    '个人中心 → Chat History（聊天记录）'
+    '个人中心 → Chat History'
   )
   assert.equal(
     formatStorefrontPreviewRouteLabel('chat-history', 'en'),
     'Account → Chat History'
+  )
+  assert.equal(
+    formatStorefrontPreviewSectionsScope({
+      allowedUnifiedOrders: true,
+      allowedChatHistory: true,
+    }),
+    'Product Orders / Chat History'
+  )
+  assert.equal(
+    formatStorefrontPreviewSectionsScope({
+      allowedUnifiedOrders: true,
+      allowedChatHistory: false,
+    }),
+    'Product Orders'
+  )
+  assert.equal(
+    formatStorefrontPreviewSectionsScope({
+      allowedUnifiedOrders: false,
+      allowedChatHistory: true,
+    }),
+    'Chat History'
+  )
+  assert.equal(
+    formatStorefrontPreviewSectionsScope({
+      allowedUnifiedOrders: false,
+      allowedChatHistory: false,
+    }),
+    ''
   )
   assert.deepEqual(
     buildStorefrontPreviewNavigateMessage({
@@ -409,8 +449,11 @@ test('Admin customer search & preview dialog enforce Customer View rename, Chat 
   assert.equal(dialogSrc.includes('前台客户视角'), true)
   assert.equal(dialogSrc.includes('res.allowed_chat_history === true'), true)
   assert.equal(dialogSrc.includes('preview-locator-bar'), true)
-  assert.equal(dialogSrc.includes('preview-switch-products'), true)
+  assert.equal(dialogSrc.includes('preview-switch-products'), false)
+  assert.equal(dialogSrc.includes('Product Orders'), true)
   assert.equal(dialogSrc.includes('preview-switch-orders'), true)
+  assert.equal(dialogSrc.includes('All Orders'), false)
+  assert.equal(dialogSrc.includes('/account/orders'), true)
   assert.equal(dialogSrc.includes('preview-switch-chat-history'), true)
   assert.equal(dialogSrc.includes('Chat History'), true)
 

@@ -1,3 +1,4 @@
+import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { studioOrderNumber } from '@d4u/contracts/studio-order'
 import { storeUnifiedOrderId } from '@d4u/contracts/store-unified-orders'
@@ -32,9 +33,6 @@ function decodeStudioOrderNoSegment(raw: string): string | null {
 function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView {
   if (!segments || segments.length === 0) {
     return { kind: 'default' }
-  }
-  if (segments.length === 1 && segments[0] === 'products') {
-    return { kind: 'products' }
   }
   if (segments.length === 1 && segments[0] === 'orders') {
     return { kind: 'orders' }
@@ -92,6 +90,10 @@ export default async function PreviewOrdersViewPage({
         </div>
       </main>
     )
+  }
+
+  if (path?.length === 1 && path[0] === 'products') {
+    redirect(`/account/preview-orders/${view}/orders`)
   }
 
   return (

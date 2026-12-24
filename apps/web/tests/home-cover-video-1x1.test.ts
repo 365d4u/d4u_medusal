@@ -92,6 +92,7 @@ function loadStorefrontCardComponents() {
   }>('components/storefront/CardCoverVideo.tsx', {
     react: React,
     '@/lib/media-url': mediaUrlLib,
+    '@/lib/responsive-images': responsiveImagesLib,
     '@/components/catalog/WaterfallVideoContext': {
       useWaterfallVideoCoordinator: () => null,
     },

@@ -32,6 +32,10 @@ export interface StorefrontPreviewPermissions {
   allowed_chat_history: boolean
 }
 
+export function canPreviewUnifiedOrders(kinds: readonly OrderKind[], allowedStudioOrders?: boolean): boolean {
+  return kinds.includes('standard') || (kinds.includes('custom') && allowedStudioOrders === true)
+}
+
 export interface CustomerSearchResponse extends StorefrontPreviewPermissions {
   customers: CustomerSearchItem[]
   count: number

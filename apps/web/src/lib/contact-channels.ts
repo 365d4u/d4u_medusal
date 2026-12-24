@@ -22,10 +22,7 @@ import {
   CONTACT_CHANNEL_DEFAULT_HELPERS,
   type ContactChannelDefinition,
 } from '../content/pages/contact-config.ts'
-import {
-  isCrispExcludedRoute,
-  parseCrispWebsiteId,
-} from './crisp.ts'
+import { isContactChannelsExcludedRoute } from './contact-channels-routes.ts'
 import {
   SMS_DEFAULT_COOKIE_DAYS,
   SMS_MAX_COOKIE_DAYS,
@@ -65,7 +62,6 @@ export const CONTACT_CHANNELS_API_PATH = '/shop/api/contact-channels'
 export const WA_PIN_COOKIE_NAME = '_d4u_wa_pin'
 export const CONTACT_CHANNELS_POLL_INTERVAL_MS = 30_000
 export const CONTACT_CHANNELS_FETCH_TIMEOUT_MS = 5_000
-export const CONTACT_CHANNELS_CRISP_MAX_AGE_MS = 45_000
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 const UNSAFE_TEXT_RE = /[<>]|\bon\w+\s*=|(?:java|vb)script\s*:|data\s*:\s*text\/html/i
@@ -327,10 +323,10 @@ function parsePublicSupport(raw: unknown): ContactSupport | null {
 export function filterSurfacesByAvailability(
   surfaces: ContactSurfaces,
   channels: ContactChannelsPublicSettings['channels'],
-  effectiveCrispEnabled: boolean
+  _effectiveCrispEnabled = false
 ): ContactSurfaces {
   const isAvailable = (id: ContactChannelId): boolean =>
-    id === 'live_chat' ? effectiveCrispEnabled : Boolean(channels[id])
+    id === 'live_chat' ? false : Boolean(channels[id])
 
   return {
     floating_enabled: surfaces.floating_enabled,
@@ -450,12 +446,12 @@ export function validatePublicContactChannelsSettings(
   const surfaces = filterSurfacesByAvailability(
     parsedSurfaces,
     channels,
-    raw.crisp_enabled
+    false
   )
 
   return {
     schema_version: 1,
-    crisp_enabled: raw.crisp_enabled,
+    crisp_enabled: false,
     channels,
     surfaces,
     support,
@@ -464,8 +460,8 @@ export function validatePublicContactChannelsSettings(
 
 /**
  * Strictly validates the JSON returned by web BFF `GET /shop/api/contact-channels`.
- * Enforces fail-closed Crisp semantics: `crisp_enabled` is `true` ONLY when
- * `crisp_enabled === true` AND `crisp_website_id` is a valid lowercase UUID.
+ * Crisp Live Chat has been retired from the storefront: always forces
+ * `crisp_enabled: false`, `crisp_website_id: null`, and strips `live_chat` from surfaces.
  */
 export function parseStorefrontContactChannelsResponse(
   raw: unknown
@@ -497,21 +493,14 @@ export function parseStorefrontContactChannelsResponse(
   })
   if (!publicPart) return null
 
-  const validWebsiteId =
-    publicPart.crisp_enabled === true
-      ? parseCrispWebsiteId(raw.crisp_website_id)
-      : null
-  const effectiveCrispEnabled =
-    publicPart.crisp_enabled === true && validWebsiteId !== null
-
   return {
     ...publicPart,
-    crisp_enabled: effectiveCrispEnabled,
-    crisp_website_id: effectiveCrispEnabled ? validWebsiteId : null,
+    crisp_enabled: false,
+    crisp_website_id: null,
     surfaces: filterSurfacesByAvailability(
       publicPart.surfaces,
       publicPart.channels,
-      effectiveCrispEnabled
+      false
     ),
     ...(raw.degraded === true ? { degraded: true } : {}),
   }
@@ -787,12 +776,8 @@ export function resolveContactChannelsView(input: {
   smsRandomIndex?: (length: number) => number
   waRandomIndex?: (length: number) => number
 }): ResolvedContactChannelsView {
-  const { payload, loaded, pathname } = input
-  const pathExcluded = pathname ? isCrispExcludedRoute(pathname) : false
-  const effectiveCrisp =
-    !pathExcluded &&
-    payload.crisp_enabled === true &&
-    parseCrispWebsiteId(payload.crisp_website_id) !== null
+  const { payload, loaded } = input
+  const effectiveCrisp = false
 
   const sms = resolveStickySmsChannel({
     channel: payload.channels.sms,
@@ -1030,4 +1015,4 @@ export function persistClientContactPin(
   }
 }
 
-export { SMS_PIN_COOKIE_NAME, SMS_SEED_COOKIE_NAME }
+export { SMS_PIN_COOKIE_NAME, SMS_SEED_COOKIE_NAME, isContactChannelsExcludedRoute }

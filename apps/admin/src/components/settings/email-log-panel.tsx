@@ -59,13 +59,16 @@ type LogFetchStatus = 'loading' | 'loaded' | 'error'
 function emailStateVariant(state: string): BadgeProps['variant'] {
   switch (state) {
     case 'sent':
+    case 'delivered':
       return 'success'
     case 'pending':
+    case 'uncertain':
     case 'retry':
       return 'warning'
     case 'sending':
       return 'info'
     case 'failed':
+    case 'quarantined':
       return 'destructive'
     default:
       return 'muted'
@@ -167,7 +170,7 @@ export function EmailLogPanel() {
                 <Input
                   value={queryInput}
                   onChange={e => setQueryInput(e.target.value)}
-                  placeholder={t('搜索收件人邮箱、订单号或邮件主题...', 'Search recipient, order #, or subject...')}
+                  placeholder={t('搜索收件人、订单号、主题或邮件 ID', 'Recipient, order #, subject or Message-ID')}
                   className="pl-8"
                   data-testid="email-log-search-input"
                 />
@@ -433,15 +436,36 @@ export function EmailLogPanel() {
           {selectedEmail && (
             <ScrollArea className="flex-1 px-6 py-5">
               <div className="space-y-5 pb-4">
+                {selectedEmail.state === 'uncertain' && (
+                  <Alert>
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>{t('投递结果待核实', 'Delivery needs verification')}</AlertTitle>
+                    <AlertDescription>
+                      {t('系统已暂停自动重试。请按收件人、邮件 ID 和主题核对发信服务器记录，确认缺失后才能补发。',
+                        'Automatic retries are paused. Check the mail server by recipient, Message-ID and subject before authorizing a replacement.')}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {selectedEmail.last_error && (
                   <Alert variant="destructive" data-testid="email-detail-error-alert">
                     <AlertTriangle className="h-4 w-4" />
-                    <AlertTitle className="text-xs">{t('发送失败错误详情', 'Delivery Failure Detail')}</AlertTitle>
+                    <AlertTitle className="text-xs">{t('发送记录', 'Delivery status')}</AlertTitle>
                     <AlertDescription className="font-mono text-[11px] break-words">
                       {selectedEmail.last_error}
                     </AlertDescription>
                   </Alert>
                 )}
+
+                {[selectedEmail.smtp_error, selectedEmail.recovery_error].map((detail, index) => detail && (
+                  <div key={index} className="space-y-1 text-xs">
+                    <p className="font-medium">{index ? t('补发异常', 'Replacement error') : t('原邮件异常', 'Original delivery error')}</p>
+                    <p className="font-mono break-all">{[detail.at, detail.attempt && '#' + detail.attempt, detail.code, detail.command,
+                      detail.timeout, detail.response_code, detail.elapsed_ms != null && detail.elapsed_ms + ' ms'].filter(Boolean).join(' · ')}</p>
+                    {typeof detail.body_read === 'boolean' && <p>{detail.body_read
+                      ? t('已开始读取邮件正文', 'Message stream started')
+                      : t('尚未读取邮件正文', 'Message stream not started')}</p>}
+                  </div>
+                ))}
 
                 <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/50 p-4 sm:grid-cols-2">
                   <div>
@@ -480,6 +504,15 @@ export function EmailLogPanel() {
                       {selectedEmail.message_id || '—'}
                     </div>
                   </div>
+                  {selectedEmail.recovery_id && selectedEmail.recovery_id !== selectedEmail.message_id && (
+                    <div className="sm:col-span-2">
+                      <div className="text-[11px] text-muted-foreground">{t('补发邮件 ID', 'Replacement Message-ID')}</div>
+                      <div className="mt-0.5 break-all font-mono text-[11px]">{selectedEmail.recovery_id}</div>
+                    </div>
+                  )}
+                  {selectedEmail.delivered_at && (
+                    <div className="sm:col-span-2 text-xs">{t('对方服务器接收时间', 'Recipient server accepted at')} {selectedEmail.delivered_at}</div>
+                  )}
                 </div>
 
                 <div className="space-y-2">

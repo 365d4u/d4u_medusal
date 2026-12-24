@@ -170,14 +170,35 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     assert.equal(coverOnlyNoDetail.video, null)
   })
 
-  it('never applies legacy display video dimensions to cover_video_url cards in waterfall layout', () => {
-    const withCover = computeWaterfallAspectRatio({
+  it('uses explicit cover_video dimensions first and falls back to server video_width/height for zero-jump SSR', () => {
+    const withExplicitCoverDims = computeWaterfallAspectRatio({
+      cover_video_url: COVER_VIDEO_A,
+      cover_video_width: 720,
+      cover_video_height: 720,
+      video_url: DETAIL_VIDEO_B,
+      video_width: 1080,
+      video_height: 1920,
+    })
+    assert.deepEqual(withExplicitCoverDims, { ratio: 1, cssAspectRatio: '720 / 720' })
+
+    const withFallbackVideoDims = computeWaterfallAspectRatio({
       cover_video_url: COVER_VIDEO_A,
       video_url: DETAIL_VIDEO_B,
       video_width: 1080,
       video_height: 1920,
     })
-    assert.deepEqual(withCover, { ratio: 1, cssAspectRatio: '1 / 1' })
+    assert.deepEqual(withFallbackVideoDims, {
+      ratio: 1080 / 1920,
+      cssAspectRatio: '1080 / 1920',
+    })
+
+    const withoutAnyDims = computeWaterfallAspectRatio({
+      cover_video_url: COVER_VIDEO_A,
+      video_url: DETAIL_VIDEO_B,
+      video_width: null,
+      video_height: null,
+    })
+    assert.deepEqual(withoutAnyDims, { ratio: 1, cssAspectRatio: '1 / 1' })
 
     const withoutCover = computeWaterfallAspectRatio({
       cover_video_url: null,
@@ -820,7 +841,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     )
     assert.equal(
       await liveCoverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-      THUMB_A
+      null
     )
 
     const livePhotoCard = page.locator(`[data-live-sale-card="${CARD_PHOTO_ONLY.id}"]`)
@@ -859,7 +880,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       assert.equal(videoAttrs.muted, true)
       assert.equal(videoAttrs.loop, true)
       assert.equal(videoAttrs.playsInline, true)
-      assert.equal(videoAttrs.poster, THUMB_A)
+      assert.equal(videoAttrs.poster, null)
       assert.equal(videoAttrs.coverUrl, COVER_VIDEO_A)
       assert.equal(videoAttrs.ready, 'false')
       assert.equal(videoAttrs.opacity, '0')
@@ -949,7 +970,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-        THUMB_A
+        null
       )
 
       // Card without cover_video_url + WITH legacy video_url: preserves existing waterfall video + poster <img>
@@ -1029,7 +1050,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-        THUMB_A
+        null
       )
 
       const photoCard = page.locator(`[data-product-card="${CARD_PHOTO_ONLY.id}"]`)

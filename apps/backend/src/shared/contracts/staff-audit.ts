@@ -20,7 +20,10 @@ export interface StaffAuditLog {
   status_code: number
   outcome: typeof auditOutcomes[number]
   duration_ms: number
-  safe_summary_json: { body_keys: string[], query_keys: string[], error_code?: string }
+  safe_summary_json: {
+    body_keys: string[], query_keys: string[], error_code?: string
+    product_id?: string, before_status?: string, after_status?: string
+  }
   ip_hash: string | null
   user_agent: string | null
 }

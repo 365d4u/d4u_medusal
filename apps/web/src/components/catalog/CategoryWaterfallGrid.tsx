@@ -26,6 +26,7 @@ import {
   resolveProductCardStyle,
   resolveWaterfallActiveMediaTarget,
   sharedWaterfallAspectCache,
+  shouldAcceptRuntimeWaterfallAspectRatio,
   type CollectionColumns,
   type CollectionDensity,
   type CollectionLayoutMode,
@@ -444,7 +445,7 @@ export function CategoryWaterfallGrid({
       const target = resolveWaterfallActiveMediaTarget(product)
       if (
         target.kind === 'none' ||
-        target.hasKnownServerDimensions ||
+        (target.hasKnownServerDimensions && !target.usesFallbackVideoDimensions) ||
         !target.url ||
         !target.aspectKey ||
         target.url !== mediaUrl
@@ -452,15 +453,27 @@ export function CategoryWaterfallGrid({
         return
       }
 
-      const clamped = sharedWaterfallAspectCache.set(target.aspectKey, rawRatio)
+      const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
+        product,
+        mediaUrl,
+        rawRatio
+      )
+      if (!accepted) {
+        return
+      }
+
+      const clamped = sharedWaterfallAspectCache.set(
+        accepted.aspectKey,
+        accepted.clampedRatio
+      )
       if (clamped === null) return
 
-      const prevMeasured = measuredRatiosRef.current.get(target.aspectKey)
+      const prevMeasured = measuredRatiosRef.current.get(accepted.aspectKey)
       if (prevMeasured !== undefined && Math.abs(prevMeasured - clamped) <= 1e-4) {
         return
       }
 
-      aspectBatcherRef.current?.enqueue(target.aspectKey, clamped)
+      aspectBatcherRef.current?.enqueue(accepted.aspectKey, clamped)
     },
     [layoutMode, resolvedCardStyle.aspect_ratio]
   )

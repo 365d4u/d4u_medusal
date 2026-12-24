@@ -9,12 +9,36 @@ import { crmPrincipal } from './crm-integration-auth'
 import { auditActor } from '../modules/staff-iam/audit-actor'
 
 const seen = new WeakSet<object>()
+type ProductStatusChange = { product_id:string, before_status:string, after_status:string }
+const nativeProductChanges = new WeakMap<object,ProductStatusChange>()
+const committed = new WeakSet<object>()
+
+export function noteNativeProductStatus(req: MedusaRequest, change: ProductStatusChange) {
+  nativeProductChanges.set(req,change)
+}
+
+// The dedicated endpoint commits this row alongside the product, bypassing the best-effort queue.
+export function productStatusAudit(req: MedusaRequest, change: ProductStatusChange, start: number): StaffAuditLog {
+  const route = '/admin/products/:id/status'
+  return {
+    id:randomUUID(), request_id:randomUUID(), occurred_at:new Date().toISOString(),
+    ...identity(req,false), http_method:'POST', route_template:route, action:'POST '+route,
+    resource_type:'products', resource_id:change.product_id, status_code:200, outcome:'success',
+    cli_version:null, cli_command:null, ip_hash:null, user_agent:null,
+    duration_ms:Math.round(performance.now()-start),
+    safe_summary_json:{ body_keys:['status'], query_keys:keys(req.query), ...change },
+  }
+}
+
+export function markAuditCommitted(req: MedusaRequest) {
+  committed.add(req)
+}
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
 const command = /^(?:login|logout|whoami|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash))$/
 const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
 const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
   const parts = path.split('/').filter(Boolean).slice(0,12)
@@ -55,13 +79,13 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
   const cli = cliPath.test(path)
   const lookup = path === '/admin/staff/audit-logs'
   if (lookup) res.setHeader('Cache-Control','private, no-store')
-  const sensitive = /(?:preview|customer-tools|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
+  const sensitive = /(?:preview|customer-tools|customer-profiles|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
     ['export','preview','download'].some(k => Object.hasOwn(req.query ?? {},k))
   if (cli || ['POST','PATCH','PUT','DELETE'].includes(req.method) || (sensitive && !lookup)) {
     const start = performance.now()
     let done = false
     const record = (closed: boolean) => {
-      if (done) return
+      if (done || committed.has(req)) return
       done = true
       try {
         const status = closed && !res.writableFinished ? 499 : res.statusCode
@@ -76,6 +100,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
           duration_ms:Math.round(performance.now()-start), status_code:status,
           outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
           safe_summary_json:{ body_keys:keys(req.body), query_keys:keys(req.query),
+            ...(status < 400 && nativeProductChanges.get(req)),
             ...(status >= 400 && {error_code:status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status}) },
         })
       } catch { console.error('staff audit capture failed') }

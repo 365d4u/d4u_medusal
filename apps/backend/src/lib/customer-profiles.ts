@@ -3,7 +3,8 @@ import { customerOrderAttribution } from '../adapters/order-center-query'
 import type { Connection } from '../modules/customization/store'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
-import { addCustomerIdentity, mergeCustomerProfiles, resolveRootCustomer, revokeCustomerIdentity } from '../modules/customer-account/customer-master'
+import { createCustomerProfile, updateCustomerProfile, previewCustomerMerge,
+  addCustomerIdentity, mergeCustomerProfiles, resolveRootCustomer, revokeCustomerIdentity } from '../modules/customer-account/customer-master'
 import { resolveCustomerProfileOrderNos } from '../modules/customer-account/customer-root'
 import { familyOrderGrant, validFlowOrder } from '../modules/customer-account/flow-products-read'
 import { staffIam } from '../modules/staff-iam/http'
@@ -121,7 +122,7 @@ async function detail(db:Connection,no:string,grant:StaffGrant):Promise<AdminCus
     WHERE from_customer_no=ANY($1) OR to_customer_no=ANY($1) ORDER BY created_at DESC,id`,[family])).rows
   const kinds = authorizedOrderKinds(grant)
   const flow_count = kinds.includes('custom') ? (await db.query(`SELECT count(*)::int AS n
-    FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder} AND ${familyOrderGrant}`,[family])).rows[0].n : null
+    FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder} AND ${familyOrderGrant('$1::text[]')}`,[family])).rows[0].n : null
   const native_count = kinds.length ? (await db.query(`SELECT count(*)::int AS n FROM (${customerOrderAttribution}) v
     WHERE customer_id=ANY($2)`,[kinds,root?.active_medusa_customer_ids ?? []])).rows[0].n : null
   const includeOrderCount = canReadUnifiedOrders(grant)
@@ -137,7 +138,7 @@ async function detail(db:Connection,no:string,grant:StaffGrant):Promise<AdminCus
     merged_from_customer_nos:family.filter(n=>n!==(root?.root_customer_no ?? no)),order_stats:{flow_count,native_count}}}
 }
 
-export function customerProfiles(action:'list'|'detail'|'add'|'revoke'|'merge') {
+export function customerProfiles(action:'list'|'detail'|'create'|'edit'|'add'|'revoke'|'preview'|'merge') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
     try {
@@ -148,12 +149,28 @@ export function customerProfiles(action:'list'|'detail'|'add'|'revoke'|'merge') 
       const result = await accountDatabase(pool()).run(async work=>{
         if (action==='list') return listCustomerProfiles(work,req.query,grant)
         fields(req.query,[])
-        if (action==='merge') {
-          const b = fields(req.body,['request_id','from_customer_no','to_customer_no','from_version','to_version','reason','evidence_ref'])
-          return mergeCustomerProfiles(work,{actor_id,request_id:field(b.request_id),
-            from_customer_no:field(b.from_customer_no),to_customer_no:field(b.to_customer_no),
-            from_version:version(b.from_version),to_version:version(b.to_version),
+        if (action==='merge' || action==='preview') {
+          const keys = ['from_customer_no','to_customer_no','from_version','to_version']
+          const b = fields(req.body,action==='preview' ? keys : [...keys,'request_id','reason','evidence_ref'])
+          const pair = {from_customer_no:field(b.from_customer_no),to_customer_no:field(b.to_customer_no),
+            from_version:version(b.from_version),to_version:version(b.to_version)}
+          if (action==='preview') return previewCustomerMerge(work,pair)
+          return mergeCustomerProfiles(work,{...pair,actor_id,request_id:field(b.request_id),
             reason:field(b.reason,1000),evidence_ref:b.evidence_ref==null ? null : field(b.evidence_ref,500)})
+        }
+        if (action==='create' || action==='edit') {
+          const keys = ['display_name','phone','contact_channel']
+          const b = fields(req.body,[...keys,action==='create'?'email':'version'])
+          const optional = (key:string,max:number)=>b[key]===null ? null : b[key]===undefined ? undefined : field(b[key],max)
+          const values = {display_name:optional('display_name',200),phone:optional('phone',64),
+            contact_channel:optional('contact_channel',128)}
+          if (action==='create') {
+            const email = b.email===undefined ? undefined : field(b.email,254)
+            if (!email && !Object.values(values).some(Boolean)) invalid()
+            return createCustomerProfile(work,{...values,email},actor_id)
+          }
+          if (!keys.some(key=>Object.hasOwn(b,key))) invalid()
+          return updateCustomerProfile(work,field(req.params.customerNo),{...values,version:version(b.version)})
         }
         const customer_no = field(req.params.customerNo)
         if (action==='detail') return work.transaction(db=>detail(db,customer_no,grant))
@@ -166,7 +183,7 @@ export function customerProfiles(action:'list'|'detail'|'add'|'revoke'|'merge') 
         const b = fields(req.body,['version'])
         return revokeCustomerIdentity(work,{customer_no,id:field(req.params.id),version:version(b.version)})
       })
-      return res.status(action==='add'?201:200).json(result)
+      return res.status(action==='add'||action==='create'?201:200).json(result)
     } catch (error) {
       if (error instanceof AccountError) return res.status(error.status).json({code:error.code})
       if (error instanceof AccountInputError) return res.status(400).json({code:'INVALID_CUSTOMER_REQUEST'})

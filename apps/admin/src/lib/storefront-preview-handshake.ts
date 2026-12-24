@@ -22,12 +22,13 @@ export type StorefrontPreviewRouteKind =
   | 'custom-detail'
   | 'chat-history'
 
-export type StorefrontPreviewNavigateTarget = 'products' | 'orders' | 'chat-history'
+export type StorefrontPreviewNavigateTarget = 'orders' | 'products' | 'chat-history'
 
 export interface StorefrontPreviewRoutePayload {
   viewId: string
   routeKind: StorefrontPreviewRouteKind
   storefrontPath: string
+  allowedUnifiedOrders?: boolean
   allowedStudioOrders?: boolean
   allowedChatHistory?: boolean
 }
@@ -114,7 +115,7 @@ export function isValidSyncedStorefrontPath(
     return false
   }
   if (routeKind === 'products') return value === '/account/products'
-  if (routeKind === 'orders') return value === '/account/orders'
+  if (routeKind === 'orders') return /^\/account\/orders(?:\/[A-Za-z0-9_-]{1,128})?$/.test(value)
   if (routeKind === 'chat-history') return value === '/account/chat-history'
   if (routeKind === 'custom-orders') return value === '/account/custom-orders'
   if (routeKind === 'custom-detail') return CUSTOM_DETAIL_PATH_PATTERN.test(value)
@@ -201,6 +202,9 @@ export function parseStorefrontPreviewRouteMessage(
     viewId: data.viewId,
     routeKind,
     storefrontPath: data.storefrontPath,
+    ...(typeof data.allowedUnifiedOrders === 'boolean'
+      ? { allowedUnifiedOrders: data.allowedUnifiedOrders }
+      : {}),
     ...(typeof data.allowedStudioOrders === 'boolean'
       ? { allowedStudioOrders: data.allowedStudioOrders }
       : {}),
@@ -223,43 +227,55 @@ export function buildStorefrontPreviewNavigateMessage(params: {
   } as const
 }
 
-export function defaultPreviewRouteForAccess(allowedStudioOrders: boolean): {
+export function defaultPreviewRouteForAccess(
+  allowedUnifiedOrders: boolean,
+  allowedChatHistory = false
+): {
   routeKind: StorefrontPreviewRouteKind
   storefrontPath: string
 } {
-  return allowedStudioOrders
-    ? { routeKind: 'products', storefrontPath: '/account/products' }
-    : { routeKind: 'orders', storefrontPath: '/account/orders' }
+  if (allowedUnifiedOrders) {
+    return { routeKind: 'orders', storefrontPath: '/account/orders' }
+  }
+  if (allowedChatHistory) {
+    return { routeKind: 'chat-history', storefrontPath: '/account/chat-history' }
+  }
+  return { routeKind: 'orders', storefrontPath: '/account/orders' }
 }
 
 export function formatStorefrontPreviewRouteLabel(
   routeKind: StorefrontPreviewRouteKind,
   locale: 'zh-CN' | 'en'
 ): string {
-  if (routeKind === 'products') {
+  if (routeKind === 'products' || routeKind === 'orders') {
     return locale === 'en'
-      ? 'Account → Products (Flow)'
-      : '个人中心 → Products（Flow 作品）'
+      ? 'Account → Product Orders'
+      : '个人中心 → Product Orders'
   }
   if (routeKind === 'studio-detail') {
     return locale === 'en'
-      ? 'Flow 6-Stage Detail'
-      : 'Flow 作品六阶段详情'
-  }
-  if (routeKind === 'orders') {
-    return locale === 'en'
-      ? 'Order Center → All Orders'
-      : '本地订单中心 → All Orders'
+      ? 'Product Order Detail'
+      : '产品订单详情'
   }
   if (routeKind === 'chat-history') {
     return locale === 'en'
       ? 'Account → Chat History'
-      : '个人中心 → Chat History（聊天记录）'
+      : '个人中心 → Chat History'
   }
   if (routeKind === 'custom-orders') {
-    return locale === 'en' ? 'Local Custom Orders' : '本地定制单列表'
+    return locale === 'en' ? 'Custom Orders' : '定制订单'
   }
-  return locale === 'en' ? 'Local Custom Order Detail' : '本地定制单详情'
+  return locale === 'en' ? 'Custom Order Detail' : '定制订单详情'
+}
+
+export function formatStorefrontPreviewSectionsScope(params: {
+  allowedUnifiedOrders: boolean
+  allowedChatHistory: boolean
+}): string {
+  const sections: string[] = []
+  if (params.allowedUnifiedOrders) sections.push('Product Orders')
+  if (params.allowedChatHistory) sections.push('Chat History')
+  return sections.join(' / ')
 }
 
 export function formatAuthorizedOrderKindsScope(

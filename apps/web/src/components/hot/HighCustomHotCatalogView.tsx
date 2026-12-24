@@ -566,15 +566,21 @@ export function HighCustomHotCatalogView({
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   {selectedSubHandle ? (
                     <button
+                      key="show-all"
                       type="button"
                       className="hc-cta"
                       onClick={() => void handleSelectSubcategory(null)}
                     >
-                      Show all custom pieces
+                      <span>Show all custom pieces</span>
                     </button>
                   ) : (
-                    <Link href="/shop" prefetch={false} className="hc-cta">
-                      Explore the shop
+                    <Link
+                      key="explore-empty"
+                      href="/shop"
+                      prefetch={false}
+                      className="hc-cta"
+                    >
+                      <span>Explore the shop</span>
                       <HotOutIcon className="hc-icon-svg" />
                     </Link>
                   )}
@@ -588,20 +594,24 @@ export function HighCustomHotCatalogView({
           <div className="hc-footer-actions">
             {totalCount > 0 ? (
               <p className="hc-count-note">
-                Showing {products.length} of {totalCount} custom pieces
+                <span key={`${products.length}-${totalCount}`}>
+                  {`Showing ${products.length} of ${totalCount} custom pieces`}
+                </span>
               </p>
             ) : null}
 
             {loadError ? (
               <button
+                key="retry"
                 type="button"
                 className="hc-cta"
                 onClick={() => void loadMore()}
               >
-                Retry loading more
+                <span>Retry loading more</span>
               </button>
             ) : hasMore ? (
               <button
+                key="load-more"
                 type="button"
                 className="hc-cta"
                 disabled={loadingMore}
@@ -609,20 +619,28 @@ export function HighCustomHotCatalogView({
                 onClick={() => void loadMore()}
               >
                 {loadingMore ? (
-                  <>
+                  <span
+                    key="loading"
+                    className="inline-flex items-center gap-[10px]"
+                  >
                     <Loader2
                       aria-hidden="true"
                       className="h-4 w-4 animate-spin"
                     />
-                    Loading more…
-                  </>
+                    <span>Loading more…</span>
+                  </span>
                 ) : (
-                  'Load more designs'
+                  <span key="idle">Load more designs</span>
                 )}
               </button>
             ) : (
-              <Link href="/shop" prefetch={false} className="hc-cta">
-                Explore the shop
+              <Link
+                key="explore-shop"
+                href="/shop"
+                prefetch={false}
+                className="hc-cta"
+              >
+                <span>Explore the shop</span>
                 <HotOutIcon className="hc-icon-svg" />
               </Link>
             )}

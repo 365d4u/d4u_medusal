@@ -1,0 +1,97 @@
+import type { Connection } from '../customization/store'
+import type { AccountDatabase } from './database'
+import { customerOrderAccess } from './customer-root'
+
+type Actor = { id:string; email:string }
+
+export function validCrmId(id:unknown): id is string {
+  return typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n
+}
+
+// null is a denial. Only a positive decision with no local ID may use Flow.
+async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
+  const root = await customerOrderAccess(db,id,email)
+  if (root === null) return null
+  const family = root?.all_customer_nos ?? []
+  // A resolved C1 conflict leaves same-mailbox tombstones on the losing CUS.
+  // Never ignore a revocation inside the family or a reused ID on another email.
+  const {rows:[guard]} = await db.query(`
+    SELECT EXISTS (SELECT 1 FROM public.d4u_customer_identity
+      WHERE (email_normalized=$1 OR medusa_customer_id=$2)
+        AND (status<>'active' OR NOT customer_no=ANY($3) OR email_normalized<>$1)
+        AND NOT (cardinality($3)>0 AND status='revoked' AND email_normalized=$1
+          AND NOT customer_no=ANY($3))) OR
+      EXISTS (SELECT 1 FROM public.d4u_customer_profile
+        WHERE primary_medusa_customer_id=$2 AND NOT customer_no=ANY($3)) OR
+      EXISTS (SELECT 1 FROM public.d4u_flow_order_staging
+        WHERE flow_email_normalized=$1 AND audit_bucket='C1_MULTI_CUS') OR
+      EXISTS (SELECT 1 FROM public.d4u_flow_customer_email
+        WHERE linked_customer_id=$2 AND email_normalized<>$1) OR
+      EXISTS (SELECT 1 FROM public.d4u_flow_customer_email
+        WHERE email_normalized=$1
+          AND NOT (cardinality($3)>0 AND email_status='revoked' AND NOT flow_cus_id=ANY($3))
+          AND (email_status<>'active' OR
+          (linked_customer_id IS NOT NULL AND linked_customer_id<>$2))) AS denied`,[email,id,family])
+  if (guard.denied) return null
+
+  // mergeCustomerProfiles rejects differing IDs and transfers the sole ID to
+  // the root. Accept a retained child ID only if the entire family agrees.
+  const {rows:profiles} = await db.query(`
+    SELECT p.customer_no,p.crm_id,p.status,p.audit_status,p.merged_into_customer_no,
+      EXISTS (SELECT 1 FROM public.d4u_customer_profile child
+        WHERE child.merged_into_customer_no=p.customer_no AND NOT child.customer_no=ANY($1)) AS truncated,
+      EXISTS (SELECT 1 FROM public.d4u_customer_identity i WHERE i.customer_no=p.customer_no
+        AND (i.status IN ('conflict','hold','pending') OR
+          (i.status='active' AND NOT i.email_normalized=ANY($2)))) AS unsafe
+    FROM public.d4u_customer_profile p WHERE p.customer_no=ANY($1)`,[family,root?.active_emails ?? []])
+  if (profiles.length!==family.length || profiles.some(p=>p.truncated || p.unsafe || !['ok','clean','no_email','bad_email'].includes(p.audit_status) ||
+    (p.customer_no===root?.root_customer_no ? p.status!=='active' || p.merged_into_customer_no!==null
+      : p.status!=='merged' || !family.includes(p.merged_into_customer_no)))) return null
+  const ids = new Set(profiles.map(p=>p.crm_id).filter(value=>value!==null))
+  const [local] = ids
+  if (ids.size>1 || (ids.size && !validCrmId(local))) return null
+  const crm = local ?? candidate ?? null
+  // Restrict the mirror read to indexed lookups. A Flow result must not
+  // grant an ID already assigned to a different local family.
+  const {rows:[mirror]} = await db.query(`
+    WITH mailbox AS (
+      SELECT flow_cus_id,crm_id FROM public.d4u_flow_customer_email WHERE email_normalized=$2 AND email_status<>'revoked'
+    ), relevant AS (
+      SELECT unnest($1::text[]) AS flow_cus_id
+      UNION SELECT flow_cus_id FROM mailbox
+      UNION SELECT flow_cus_id FROM public.d4u_flow_customer_staging WHERE crm_id=$3
+    )
+    SELECT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY($1)) AS has_staging,
+      ARRAY(SELECT DISTINCT s.crm_id FROM relevant
+      JOIN public.d4u_flow_customer_staging s USING(flow_cus_id) WHERE s.crm_id IS NOT NULL) AS ids,
+      EXISTS (SELECT 1 FROM public.d4u_customer_profile
+      WHERE (crm_id=$3 OR customer_no IN (SELECT flow_cus_id FROM mailbox))
+        AND NOT customer_no=ANY($1)) OR
+      EXISTS (SELECT 1 FROM relevant JOIN public.d4u_flow_customer_staging s USING(flow_cus_id)
+        LEFT JOIN mailbox m USING(flow_cus_id)
+        WHERE s.audit_status NOT IN ('ok','no_email','bad_email')
+          OR (s.merged_into_cus_id IS NOT NULL AND NOT s.merged_into_cus_id=ANY($1))
+          OR ($3 IS NOT NULL AND s.crm_id IS NOT NULL AND s.crm_id<>$3)
+          OR (m.crm_id IS NOT NULL AND m.crm_id IS DISTINCT FROM s.crm_id)
+          OR (NOT s.flow_cus_id=ANY($1) AND (cardinality($1)>0 OR m.flow_cus_id IS NULL)))
+      AS denied`,[family,email,crm])
+  // A live directory row takes precedence even when Flow has cleared its ID.
+  if (local && mirror.has_staging && !mirror.ids.includes(local)) return null
+  if (mirror.denied || mirror.ids.length>1 || mirror.ids.some((value:string)=>!validCrmId(value))) return null
+  return {local:local ?? null, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
+}
+
+export async function chatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>) {
+  // Never keep a database connection across the remote lookup or CRM read.
+  const check = (candidate?:string) => db.run(work=>work.transaction(async tx=>{
+    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    return decision(tx,actor,candidate)
+  }))
+  const initial = await check()
+  if (!initial) return null
+  const crm_id = initial.local ?? await flow(actor.email).catch(()=>null)
+  if (!validCrmId(crm_id)) return null
+  const current = async () => (await check(crm_id))?.scope===initial.scope
+  if (!initial.local && !await current()) return null
+  return {crm_id,current}
+}

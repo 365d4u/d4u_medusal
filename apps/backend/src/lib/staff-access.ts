@@ -23,6 +23,7 @@ export const STAFF_PAGES = [
   {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
+  {id:'products-publish',label:'商品上架/下架',paths:[],api:[]},
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
@@ -120,6 +121,10 @@ export function previewPermissions(grant: StaffGrant | null, issued?: Storefront
   }
 }
 
+export function canPublishProducts(grant?: StaffGrant | null) {
+  return grant?.enabled === true && (grant.super_admin === true || grant.pages.includes('products-publish'))
+}
+
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
@@ -132,11 +137,14 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
       (method==='POST' && path==='') ||
       (method==='PATCH' && /^\/[^/]+\/(?:pricing|milestones)$/.test(path))
   }
+  if (/^\/admin\/products\/prod_[\w-]{1,80}\/status$/.test(resource))
+    return method === 'POST' && canPublishProducts(grant)
   if (/^\/admin\/customer-profiles(?:\/|$)/.test(resource)) {
     if (!hasCustomerAccess(grant)) return false
-    const path = resource.slice('/admin/customer-profiles'.length).replace(/\/$/,'')
-    return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
-      (method==='POST' && /^\/(?:merge|[^/]+\/identities(?:\/CID_[0-9A-F]{32}\/revoke)?)$/.test(path))
+    const suffix = resource.slice('/admin/customer-profiles'.length).replace(/\/$/,'')
+    return (method==='GET' && /^(?:\/[^/]+)?$/.test(suffix)) ||
+      (method==='PATCH' && /^\/[^/]+$/.test(suffix)) ||
+      (method==='POST' && /^(?:\/merge(?:\/preview)?|\/[^/]+\/identities(?:\/CID_[0-9A-F]{32}\/revoke)?)?$/.test(suffix))
   }
   if (resource.startsWith('/admin/customer-tools/')) {
     if (!hasCustomerAccess(grant)) return false

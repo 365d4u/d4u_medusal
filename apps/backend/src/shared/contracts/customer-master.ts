@@ -7,7 +7,7 @@ export interface AdminCustomerProfileSummary {
   crm_id: string | null
   primary_medusa_customer_id: string | null
   /** Active Medusa customer ID usable for Storefront Customer View (falls back to active non-primary identity when primary has none). */
-  preview_medusa_customer_id?: string | null
+  preview_medusa_customer_id: string | null
   primary_email: string | null
   merged_into_customer_no: string | null
   status: CustomerProfileStatus
@@ -16,8 +16,8 @@ export interface AdminCustomerProfileSummary {
   contact_channel: string | null
   audit_status: string
   source: 'website' | 'legacy_flow_migration' | 'admin_manual'
-  /** Aggregated active d4u_order count for this customer (active roots include merged source profiles); null without order grant. */
-  order_count?: number | null
+  /** Active d4u_order count including recursively merged descendants on roots. Null without order access. */
+  order_count: number | null
   version: number
   created_at: string
   updated_at: string
@@ -97,5 +97,27 @@ export interface AdminCustomerIdentityAddRequest {
 export interface AdminCustomerIdentityRevokeRequest { version: number }
 export interface AdminCustomerIdentityResponse {
   identity: AdminCustomerIdentity
+  version: number
+}
+
+export interface AdminCustomerProfileFields {
+  display_name?: string | null
+  phone?: string | null
+  contact_channel?: string | null
+}
+export interface AdminCustomerProfileCreateRequest extends AdminCustomerProfileFields {
+  email?: string
+}
+export interface AdminCustomerProfileUpdateRequest extends AdminCustomerProfileFields {
+  version: number
+}
+export type AdminCustomerMergePreviewRequest = Pick<AdminCustomerMergeRequest,
+  'from_customer_no' | 'to_customer_no' | 'from_version' | 'to_version'>
+export interface AdminCustomerMergePreviewResponse extends AdminCustomerMergePreviewRequest {
+  moved_identities_count: number
+  affected_accounts_count: number
+}
+export interface AdminCustomerProfileMutationResponse {
+  customer_no: string
   version: number
 }

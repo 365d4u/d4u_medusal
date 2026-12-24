@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
 import { AccountError } from '../modules/customer-account/errors'
 
-type Step = 'input' | 'verify_account' | 'configuration' | 'flow_lookup' | 'flow_response'
+type Step = 'input' | 'verify_account' | 'configuration' | 'local_owner' | 'flow_lookup' | 'flow_response'
   | 'archive_check' | 'threads' | 'select_thread' | 'cursor' | 'messages' | 'format_messages' | 'recheck_account'
   | 'media_ticket' | 'media_lookup' | 'media_origin' | 'media_stream'
 type Phase = 'connect' | 'begin' | 'query' | 'rollback'

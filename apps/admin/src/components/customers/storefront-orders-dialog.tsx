@@ -1,5 +1,6 @@
 'use client'
 
+import { canPreviewUnifiedOrders } from '@d4u/contracts/customer-tools'
 import * as React from 'react'
 import { toast } from 'sonner'
 import {
@@ -10,7 +11,6 @@ import {
   MessagesSquare,
   Monitor,
   Package,
-  ReceiptText,
   RefreshCw,
   Smartphone,
   X,
@@ -22,8 +22,8 @@ import { useStaffSession } from '@/lib/session-context'
 import {
   buildStorefrontPreviewNavigateMessage,
   defaultPreviewRouteForAccess,
-  formatAuthorizedOrderKindsScope,
   formatStorefrontPreviewRouteLabel,
+  formatStorefrontPreviewSectionsScope,
   parseStorefrontPreviewAckMessage,
   parseStorefrontPreviewExpiredMessage,
   parseStorefrontPreviewReadyMessage,
@@ -104,6 +104,7 @@ export function StorefrontOrdersDialog({
   const { locale, t } = useAdminI18n()
   const { publicStorefrontUrl } = useStaffSession()
 
+  const allowedUnifiedOrders = canPreviewUnifiedOrders(authorizedOrderKinds, allowedStudioOrders)
   const previewTarget = React.useMemo(
     () => resolveStorefrontPreviewTarget(publicStorefrontUrl),
     [publicStorefrontUrl]
@@ -117,11 +118,8 @@ export function StorefrontOrdersDialog({
   const [phase, setPhase] = React.useState<DialogPhase>('idle')
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [attemptId, setAttemptId] = React.useState(0)
-  const [effectiveKinds, setEffectiveKinds] = React.useState<readonly OrderKind[]>(
-    authorizedOrderKinds
-  )
-  const [effectiveAllowedStudio, setEffectiveAllowedStudio] = React.useState<boolean>(
-    allowedStudioOrders === true
+  const [effectiveAllowedOrders, setEffectiveAllowedOrders] = React.useState<boolean>(
+    allowedUnifiedOrders
   )
   const [effectiveAllowedChat, setEffectiveAllowedChat] = React.useState<boolean>(
     allowedChatHistory === true
@@ -129,7 +127,12 @@ export function StorefrontOrdersDialog({
   const [activeRoute, setActiveRoute] = React.useState<{
     routeKind: StorefrontPreviewRouteKind
     storefrontPath: string
-  }>(() => defaultPreviewRouteForAccess(allowedStudioOrders === true))
+  }>(() =>
+    defaultPreviewRouteForAccess(
+      allowedUnifiedOrders,
+      allowedChatHistory === true
+    )
+  )
   const [iframeSynced, setIframeSynced] = React.useState(false)
   const [openingNewTab, setOpeningNewTab] = React.useState(false)
 
@@ -164,10 +167,14 @@ export function StorefrontOrdersDialog({
 
       setPhase('issuing')
       setErrorMessage(null)
-      setEffectiveKinds(authorizedOrderKinds)
-      setEffectiveAllowedStudio(false)
+      setEffectiveAllowedOrders(false)
       setEffectiveAllowedChat(false)
-      setActiveRoute(defaultPreviewRouteForAccess(allowedStudioOrders === true))
+      setActiveRoute(
+        defaultPreviewRouteForAccess(
+          allowedUnifiedOrders,
+          allowedChatHistory === true
+        )
+      )
 
       try {
         const res = await adminApi.createStorefrontPreviewCode(
@@ -189,20 +196,17 @@ export function StorefrontOrdersDialog({
           return
         }
 
-        const nextAllowedStudio = res.allowed_studio_orders === true
+        const nextAllowedOrders = canPreviewUnifiedOrders(res.authorized_order_kinds, res.allowed_studio_orders)
         const nextAllowedChat = res.allowed_chat_history === true
         pendingIframeCodeRef.current = res.code
         iframeDeliveredRef.current = false
         iframeNonceRef.current = null
         iframeViewIdRef.current = null
-        setEffectiveKinds(
-          Array.isArray(res.authorized_order_kinds)
-            ? res.authorized_order_kinds
-            : []
-        )
-        setEffectiveAllowedStudio(nextAllowedStudio)
+        setEffectiveAllowedOrders(nextAllowedOrders)
         setEffectiveAllowedChat(nextAllowedChat)
-        setActiveRoute(defaultPreviewRouteForAccess(nextAllowedStudio))
+        setActiveRoute(
+          defaultPreviewRouteForAccess(nextAllowedOrders, nextAllowedChat)
+        )
         setAttemptId(prev => prev + 1)
         setPhase('mounting')
       } catch (err) {
@@ -217,31 +221,31 @@ export function StorefrontOrdersDialog({
         setErrorMessage(describePreviewError(err, t))
       }
     },
-    [allowedStudioOrders, authorizedOrderKinds, clearIframeHandshakeState, t]
+    [allowedChatHistory, allowedUnifiedOrders, clearIframeHandshakeState, t]
   )
 
   React.useEffect(() => {
-    setEffectiveKinds(authorizedOrderKinds)
-  }, [authorizedOrderKinds])
-
-  React.useEffect(() => {
-    const nextStudio = allowedStudioOrders === true
+    const nextOrders = allowedUnifiedOrders
     const nextChat = allowedChatHistory === true
     if (!open) {
-      setEffectiveAllowedStudio(nextStudio)
+      setEffectiveAllowedOrders(nextOrders)
       setEffectiveAllowedChat(nextChat)
-      setActiveRoute(defaultPreviewRouteForAccess(nextStudio))
+      setActiveRoute(defaultPreviewRouteForAccess(nextOrders, nextChat))
     }
-  }, [allowedStudioOrders, allowedChatHistory, open])
+  }, [allowedUnifiedOrders, allowedChatHistory, open])
 
   React.useEffect(() => {
     if (!open || !customer) {
       attemptSeqRef.current += 1
       clearIframeHandshakeState()
-      setEffectiveKinds(authorizedOrderKinds)
-      setEffectiveAllowedStudio(allowedStudioOrders === true)
+      setEffectiveAllowedOrders(allowedUnifiedOrders)
       setEffectiveAllowedChat(allowedChatHistory === true)
-      setActiveRoute(defaultPreviewRouteForAccess(allowedStudioOrders === true))
+      setActiveRoute(
+        defaultPreviewRouteForAccess(
+          allowedUnifiedOrders,
+          allowedChatHistory === true
+        )
+      )
       setPhase('idle')
       setErrorMessage(null)
       return
@@ -255,8 +259,7 @@ export function StorefrontOrdersDialog({
     open,
     customer,
     allowedChatHistory,
-    allowedStudioOrders,
-    authorizedOrderKinds,
+    allowedUnifiedOrders,
     startFreshIframePreview,
     clearIframeHandshakeState,
   ])
@@ -326,8 +329,8 @@ export function StorefrontOrdersDialog({
         }
         setIframeSynced(true)
         setPhase('active')
-        if (typeof routeUpdate.allowedStudioOrders === 'boolean') {
-          setEffectiveAllowedStudio(routeUpdate.allowedStudioOrders)
+        if (typeof routeUpdate.allowedUnifiedOrders === 'boolean') {
+          setEffectiveAllowedOrders(routeUpdate.allowedUnifiedOrders)
         }
         setEffectiveAllowedChat(routeUpdate.allowedChatHistory === true)
         setActiveRoute({
@@ -356,8 +359,7 @@ export function StorefrontOrdersDialog({
 
   const handleNavigateSection = (target: StorefrontPreviewNavigateTarget) => {
     if (phase !== 'active' || !iframeSynced) return
-    if (target === 'products' && !effectiveAllowedStudio) return
-    if (target === 'orders' && effectiveKinds.length === 0) return
+    if ((target === 'orders' || target === 'products') && !effectiveAllowedOrders) return
     if (target === 'chat-history' && !effectiveAllowedChat) return
     const frameWindow = iframeRef.current?.contentWindow ?? null
     const nonce = iframeNonceRef.current
@@ -494,21 +496,21 @@ export function StorefrontOrdersDialog({
     [customer?.first_name, customer?.last_name].filter(Boolean).join(' ').trim() ||
     t('未填写姓名', 'Unnamed Customer')
   const displayEmail = customer?.email || '—'
-  const scopeText = formatAuthorizedOrderKindsScope(effectiveKinds, locale)
+  const scopeText = formatStorefrontPreviewSectionsScope({
+    allowedUnifiedOrders: effectiveAllowedOrders,
+    allowedChatHistory: effectiveAllowedChat,
+  })
   const frameWidthPx =
     viewport === 'mobile' ? MOBILE_VIEWPORT_WIDTH_PX : DESKTOP_VIEWPORT_WIDTH_PX
   const showIframe = open && Boolean(customer) && (phase === 'mounting' || phase === 'active')
 
   const isProductsSectionActive =
-    activeRoute.routeKind === 'products' || activeRoute.routeKind === 'studio-detail'
+    activeRoute.routeKind === 'orders' || activeRoute.routeKind === 'products' || activeRoute.routeKind === 'studio-detail'
   const isChatHistorySectionActive = activeRoute.routeKind === 'chat-history'
-  const isOrdersSectionActive = !isProductsSectionActive && !isChatHistorySectionActive
   const fullStorefrontDisplayUrl = `${displayOrigin}${activeRoute.storefrontPath}`
   const activeRouteLabel = formatStorefrontPreviewRouteLabel(activeRoute.routeKind, locale)
   const canSwitchSection = phase === 'active' && iframeSynced
-  const hasVisibleOrderTab = effectiveKinds.length > 0
-  const hasAnySectionButton =
-    effectiveAllowedStudio || hasVisibleOrderTab || effectiveAllowedChat
+  const hasAnySectionButton = effectiveAllowedOrders || effectiveAllowedChat
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -649,7 +651,7 @@ export function StorefrontOrdersDialog({
             </span>
           </div>
 
-          {/* Right: 1-Click Products / All Orders / Chat History Segmented Switcher (strictly gated by grants) */}
+          {/* Right: 1-Click Product Orders / Chat History Segmented Switcher (strictly gated by grants) */}
           {hasAnySectionButton ? (
             <div className="flex items-center gap-2 shrink-0">
               <div
@@ -658,14 +660,14 @@ export function StorefrontOrdersDialog({
                 data-testid="preview-section-switcher"
                 className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5"
               >
-                {effectiveAllowedStudio ? (
+                {effectiveAllowedOrders ? (
                   <button
                     type="button"
                     aria-pressed={isProductsSectionActive}
                     disabled={!canSwitchSection}
-                    title="/account/products"
-                    data-testid="preview-switch-products"
-                    onClick={() => handleNavigateSection('products')}
+                    title="/account/orders"
+                    data-testid="preview-switch-orders"
+                    onClick={() => handleNavigateSection('orders')}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       isProductsSectionActive
                         ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
@@ -673,25 +675,7 @@ export function StorefrontOrdersDialog({
                     }`}
                   >
                     <Package className="h-3.5 w-3.5" />
-                    Products
-                  </button>
-                ) : null}
-                {hasVisibleOrderTab ? (
-                  <button
-                    type="button"
-                    aria-pressed={isOrdersSectionActive}
-                    disabled={!canSwitchSection}
-                    title="/account/orders"
-                    data-testid="preview-switch-orders"
-                    onClick={() => handleNavigateSection('orders')}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                      isOrdersSectionActive
-                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
-                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
-                    }`}
-                  >
-                    <ReceiptText className="h-3.5 w-3.5" />
-                    All Orders
+                    Product Orders
                   </button>
                 ) : null}
                 {effectiveAllowedChat ? (

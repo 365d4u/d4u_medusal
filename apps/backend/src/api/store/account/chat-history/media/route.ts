@@ -14,7 +14,7 @@ export async function GET(req:AuthenticatedMedusaRequest,res:MedusaResponse) {
       const key = parseChatMediaKey(req.query)
       const meta = req.auth_context.app_metadata
       const file = await accounts(req.scope).chatMedia(id,meta?.d4u_account_access === true ? meta.d4u_family_id : undefined,key)
-      await streamChatMedia(file,req.headers.range,res)
+      await streamChatMedia(file,req.headers.range,res,fetch,file.recheck)
     })
   } catch (err) {
     if (res.headersSent || res.destroyed) { res.destroy(); return }

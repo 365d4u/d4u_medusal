@@ -1,7 +1,8 @@
 'use client'
 
-import * as React from 'react'
 import Link from 'next/link'
+import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
+import * as React from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   Loader2,
   Mail,
   MonitorSmartphone,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -37,7 +39,6 @@ import {
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
-import { buildCustomerOrdersHref } from '@/lib/unified-orders-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -117,26 +118,14 @@ export function CustomerProfileDetailSheet({
   const [profile, setProfile] = React.useState<AdminCustomerProfileDetail | null>(null)
   const [previewOpen, setPreviewOpen] = React.useState(false)
 
-  const previewAccess = React.useMemo(
-    () => resolveStorefrontPreviewAccess(permissions),
-    [permissions]
-  )
-  const previewCustomerId = React.useMemo(
-    () => resolveCustomerProfilePreviewCustomerId(profile),
-    [profile]
-  )
-  const previewCustomerItem = React.useMemo(
-    () => toStorefrontPreviewCustomerItem(profile),
-    [profile]
-  )
-  const canOpenStorefrontPreview = previewAccess.canPreview && Boolean(previewCustomerId)
-  const previewDisabledReason = !previewAccess.canPreview
-    ? t('当前账号无订单权限，不可使用前台客户视角', 'Order permission required')
-    : profile?.status === 'merged'
-      ? t('已合并客户请前往主档案查看', 'Merged profile — open root customer')
-      : profile && profile.status !== 'active'
-        ? t('仅活跃客户支持前台客户视角', 'Active profile required')
-        : t('该客户尚未关联前台账号', 'No storefront account linked')
+  // Inline profile edit state
+  const [editingProfile, setEditingProfile] = React.useState(false)
+  const [editDisplayName, setEditDisplayName] = React.useState('')
+  const [editPhone, setEditPhone] = React.useState('')
+  const [editContactChannel, setEditContactChannel] = React.useState('')
+  const [savingProfile, setSavingProfile] = React.useState(false)
+  const [editError, setEditError] = React.useState<string | null>(null)
+  const [editVersionConflict, setEditVersionConflict] = React.useState(false)
 
   // Add identity state
   const [newEmail, setNewEmail] = React.useState('')
@@ -158,6 +147,20 @@ export function CustomerProfileDetailSheet({
 
   const abortRef = React.useRef<AbortController | null>(null)
   const reqSeqRef = React.useRef(0)
+
+  const previewAccess = React.useMemo(
+    () => resolveStorefrontPreviewAccess(permissions),
+    [permissions]
+  )
+  const previewCustomerId = React.useMemo(
+    () => resolveCustomerProfilePreviewCustomerId(profile),
+    [profile]
+  )
+  const previewCustomerItem = React.useMemo(
+    () => toStorefrontPreviewCustomerItem(profile),
+    [profile]
+  )
+  const canOpenStorefrontPreview = previewAccess.canPreview && Boolean(previewCustomerId)
 
   const loadDetail = React.useCallback(async (): Promise<AdminCustomerProfileDetail | null> => {
     if (!customerNo) return null
@@ -204,6 +207,67 @@ export function CustomerProfileDetailSheet({
       : null) ||
       profile.merged_into_customer_no)
 
+  const startEditingProfile = () => {
+    if (!profile || !isActiveEditable) return
+    setEditDisplayName(profile.display_name || '')
+    setEditPhone(profile.phone || '')
+    setEditContactChannel(profile.contact_channel || '')
+    setEditError(null)
+    setEditVersionConflict(false)
+    setEditingProfile(true)
+  }
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!profile || !isActiveEditable) return
+
+    const nextDisplayName = editDisplayName.trim() || null
+    const nextPhone = editPhone.trim() || null
+    const nextContactChannel = editContactChannel.trim() || null
+
+    const patch: {
+      version: number
+      display_name?: string | null
+      phone?: string | null
+      contact_channel?: string | null
+    } = { version: profile.version }
+
+    let hasChanges = false
+    if (nextDisplayName !== (profile.display_name ?? null)) {
+      patch.display_name = nextDisplayName
+      hasChanges = true
+    }
+    if (nextPhone !== (profile.phone ?? null)) {
+      patch.phone = nextPhone
+      hasChanges = true
+    }
+    if (nextContactChannel !== (profile.contact_channel ?? null)) {
+      patch.contact_channel = nextContactChannel
+      hasChanges = true
+    }
+
+    if (!hasChanges) {
+      setEditingProfile(false)
+      return
+    }
+
+    setSavingProfile(true)
+    setEditError(null)
+    setEditVersionConflict(false)
+    try {
+      await customerProfilesApi.update(profile.customer_no, patch)
+      toast.success(t('客户资料已更新', 'Customer profile updated'))
+      setEditingProfile(false)
+      await loadDetail()
+      onProfileChanged()
+    } catch (err) {
+      setEditError(formatCustomerProfileError(err, locale))
+      setEditVersionConflict(isCustomerProfileVersionConflict(err))
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
   const handleAddIdentity = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!profile || !isActiveEditable) return
@@ -217,11 +281,15 @@ export function CustomerProfileDetailSheet({
         is_primary: setAsPrimary || undefined,
       })
       toast.success(
-        t(`已绑定新邮箱：${newEmail.trim().toLowerCase()}`, `Bound email: ${newEmail.trim().toLowerCase()}`)
+        t(
+          `已绑定邮箱：${newEmail.trim().toLowerCase()}`,
+          `Bound email: ${newEmail.trim().toLowerCase()}`
+        )
       )
       setNewEmail('')
       setSetAsPrimary(false)
       await loadDetail()
+      onProfileChanged()
     } catch (err) {
       setAddError(formatCustomerProfileError(err, locale))
       setAddVersionConflict(isCustomerProfileVersionConflict(err))
@@ -243,12 +311,13 @@ export function CustomerProfileDetailSheet({
       )
       toast.success(
         t(
-          `已撤销邮箱授权：${revokeTarget.email_normalized}，关联登录会话已失效`,
-          `Revoked email: ${revokeTarget.email_normalized}. Related sign-in sessions invalidated.`
+          `已撤销邮箱：${revokeTarget.email_normalized}`,
+          `Revoked email: ${revokeTarget.email_normalized}`
         )
       )
       setRevokeTarget(null)
       await loadDetail()
+      onProfileChanged()
     } catch (err) {
       setRevokeError(formatCustomerProfileError(err, locale))
       setRevokeVersionConflict(isCustomerProfileVersionConflict(err))
@@ -296,24 +365,19 @@ export function CustomerProfileDetailSheet({
                     </Badge>
                   ) : null}
                   {profile ? (
-                    <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                    <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
                       v{profile.version}
                     </span>
                   ) : null}
                 </SheetTitle>
               </div>
               <div className="flex items-center gap-2">
-                {profile ? (
+                {profile && canOpenStorefrontPreview ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="secondary"
-                    disabled={!canOpenStorefrontPreview}
-                    title={
-                      canOpenStorefrontPreview
-                        ? t('以客户视角查看前台', 'View storefront as customer')
-                        : previewDisabledReason
-                    }
+                    title={t('以客户视角查看前台', 'View storefront as customer')}
                     onClick={() => setPreviewOpen(true)}
                     data-testid="profile-detail-storefront-preview-btn"
                   >
@@ -337,7 +401,7 @@ export function CustomerProfileDetailSheet({
             <SheetDescription>
               {profile
                 ? [profile.display_name, profile.primary_email].filter(Boolean).join(' · ') || '—'
-                : t('客户档案', 'Customer profile')}
+                : t('客户详情', 'Customer detail')}
             </SheetDescription>
           </SheetHeader>
 
@@ -352,7 +416,7 @@ export function CustomerProfileDetailSheet({
               ) : loadError ? (
                 <Alert variant="destructive" data-testid="profile-detail-error">
                   <AlertTriangle className="h-4 w-4" />
-                  <AlertTitle>{t('加载客户主档失败', 'Failed to Load Profile')}</AlertTitle>
+                  <AlertTitle>{t('加载客户详情失败', 'Failed to Load Customer')}</AlertTitle>
                   <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span>{loadError}</span>
                     <Button type="button" size="sm" variant="outline" onClick={() => void loadDetail()}>
@@ -384,67 +448,195 @@ export function CustomerProfileDetailSheet({
                     </Alert>
                   ) : null}
 
-                  {/* Basic Profile Information */}
+                  {/* Basic Profile Information & Inline Edit */}
                   <section className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 dark:border-border dark:bg-muted/30">
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-3">
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('根客户编号', 'Root CUS')}</div>
-                        <div className="mt-0.5 font-mono font-semibold text-foreground">
-                          {profile.root_customer_no || profile.customer_no}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">CRM ID</div>
-                        <div className="mt-0.5 font-mono font-medium text-foreground">
-                          {profile.crm_id || '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('建档来源', 'Source')}</div>
-                        <div className="mt-0.5 font-medium text-foreground">
-                          {translateCustomerProfileSource(profile.source, locale)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('客户姓名', 'Display Name')}</div>
-                        <div className="mt-0.5 font-medium text-foreground">
-                          {profile.display_name || '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('联系电话', 'Phone')}</div>
-                        <div className="mt-0.5 tabular-nums text-foreground">
-                          {profile.phone || '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('联系渠道', 'Contact Channel')}</div>
-                        <div className="mt-0.5 text-foreground">
-                          {profile.contact_channel || '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('创建时间', 'Created At')}</div>
-                        <div className="mt-0.5 tabular-nums text-muted-foreground">
-                          {formatDateTime(profile.created_at, locale)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('更新时间', 'Updated At')}</div>
-                        <div className="mt-0.5 tabular-nums text-muted-foreground">
-                          {formatDateTime(profile.updated_at, locale)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-muted-foreground">{t('核验状态', 'Audit Status')}</div>
-                        <div className="mt-0.5 text-foreground">{profile.audit_status || '—'}</div>
-                      </div>
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-foreground">
+                        {t('基本资料', 'Profile')}
+                      </h3>
+                      {isActiveEditable && !editingProfile ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={startEditingProfile}
+                          data-testid="profile-edit-btn"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          {t('编辑', 'Edit')}
+                        </Button>
+                      ) : null}
                     </div>
+
+                    {editingProfile && isActiveEditable ? (
+                      <form
+                        onSubmit={handleSaveProfile}
+                        className="space-y-3"
+                        data-testid="profile-edit-form"
+                      >
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label htmlFor="edit-display-name" className="text-[11px]">
+                              {t('客户姓名', 'Name')}
+                            </Label>
+                            <Input
+                              id="edit-display-name"
+                              value={editDisplayName}
+                              onChange={e => setEditDisplayName(e.target.value)}
+                              maxLength={200}
+                              placeholder={t('留空则清除', 'Empty to clear')}
+                              className="h-8 bg-background text-xs"
+                              data-testid="edit-display-name-input"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="edit-phone" className="text-[11px]">
+                              {t('联系电话', 'Phone')}
+                            </Label>
+                            <Input
+                              id="edit-phone"
+                              value={editPhone}
+                              onChange={e => setEditPhone(e.target.value)}
+                              maxLength={64}
+                              placeholder={t('留空则清除', 'Empty to clear')}
+                              className="h-8 bg-background text-xs"
+                              data-testid="edit-phone-input"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label htmlFor="edit-contact-channel" className="text-[11px]">
+                              {t('联系渠道', 'Contact Channel')}
+                            </Label>
+                            <Input
+                              id="edit-contact-channel"
+                              value={editContactChannel}
+                              onChange={e => setEditContactChannel(e.target.value)}
+                              maxLength={128}
+                              placeholder={t('留空则清除', 'Empty to clear')}
+                              className="h-8 bg-background text-xs"
+                              data-testid="edit-contact-channel-input"
+                            />
+                          </div>
+                        </div>
+
+                        {editError ? (
+                          <Alert variant="destructive" data-testid="profile-edit-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span>{editError}</span>
+                              {editVersionConflict ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setEditingProfile(false)
+                                    void loadDetail()
+                                  }}
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  {t('刷新最新资料', 'Refresh')}
+                                </Button>
+                              ) : null}
+                            </AlertDescription>
+                          </Alert>
+                        ) : null}
+
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={savingProfile}
+                            onClick={() => setEditingProfile(false)}
+                          >
+                            {t('取消', 'Cancel')}
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingProfile}
+                            className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                            data-testid="profile-edit-save-btn"
+                          >
+                            {savingProfile ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : null}
+                            {t('保存', 'Save')}
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-3">
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('根客户号', 'Root Customer')}
+                          </div>
+                          <div className="mt-0.5 font-mono font-semibold text-foreground">
+                            {profile.root_customer_no || profile.customer_no}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">CRM ID</div>
+                          <div className="mt-0.5 font-mono font-medium text-foreground">
+                            {profile.crm_id || '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('来源', 'Source')}
+                          </div>
+                          <div className="mt-0.5 font-medium text-foreground">
+                            {translateCustomerProfileSource(profile.source, locale)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('客户姓名', 'Name')}
+                          </div>
+                          <div className="mt-0.5 font-medium text-foreground">
+                            {profile.display_name || '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('联系电话', 'Phone')}
+                          </div>
+                          <div className="mt-0.5 tabular-nums text-foreground">
+                            {profile.phone || '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('联系渠道', 'Contact Channel')}
+                          </div>
+                          <div className="mt-0.5 text-foreground">
+                            {profile.contact_channel || '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('创建时间', 'Created At')}
+                          </div>
+                          <div className="mt-0.5 tabular-nums text-muted-foreground">
+                            {formatDateTime(profile.created_at, locale)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('更新时间', 'Updated At')}
+                          </div>
+                          <div className="mt-0.5 tabular-nums text-muted-foreground">
+                            {formatDateTime(profile.updated_at, locale)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {profile.merged_from_customer_nos.length > 0 ? (
                       <div className="mt-3.5 border-t border-[#E5E2DC] pt-3 dark:border-border">
                         <div className="mb-1.5 text-[11px] text-muted-foreground">
-                          {t('已并入的历史客户编号', 'Merged Source Customer Numbers')}
+                          {t('已并入客户号', 'Merged From')}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {profile.merged_from_customer_nos.map(fromNo => (
@@ -620,7 +812,7 @@ export function CustomerProfileDetailSheet({
                         data-testid="add-identity-form"
                       >
                         <div className="text-xs font-semibold text-foreground">
-                          {t('添加邮箱', 'Add Email')}
+                          {t('绑定新邮箱', 'Bind Email')}
                         </div>
                         <div className="flex flex-col gap-2.5 sm:flex-row">
                           <Input
@@ -645,7 +837,7 @@ export function CustomerProfileDetailSheet({
                             ) : (
                               <Plus className="h-3.5 w-3.5" />
                             )}
-                            {t('添加', 'Add')}
+                            {t('绑定', 'Bind')}
                           </Button>
                         </div>
 
@@ -671,7 +863,7 @@ export function CustomerProfileDetailSheet({
                                   onClick={() => void loadDetail()}
                                 >
                                   <RefreshCw className="h-3.5 w-3.5" />
-                                  {t('刷新最新档案', 'Refresh Profile')}
+                                  {t('刷新最新资料', 'Refresh')}
                                 </Button>
                               ) : null}
                             </AlertDescription>
@@ -782,7 +974,9 @@ export function CustomerProfileDetailSheet({
                             </div>
 
                             <div className="text-foreground leading-relaxed">
-                              <span className="text-muted-foreground">{t('合并原因：', 'Reason: ')}</span>
+                              <span className="text-muted-foreground">
+                                {t('合并原因：', 'Reason: ')}
+                              </span>
                               {log.reason}
                             </div>
 
@@ -821,7 +1015,10 @@ export function CustomerProfileDetailSheet({
           }
         }}
       >
-        <DialogContent className="max-w-md bg-background" data-testid="revoke-identity-dialog">
+        <DialogContent
+          className="max-w-md bg-background border-[#E5E2DC] dark:border-border"
+          data-testid="revoke-identity-dialog"
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
               <Ban className="h-4 w-4" />
@@ -829,8 +1026,8 @@ export function CustomerProfileDetailSheet({
             </DialogTitle>
             <DialogDescription>
               {t(
-                '撤销后该邮箱将失效，关联账号的登录会话会立即退出。',
-                'This email will lose access and linked sign-in sessions will be invalidated immediately.'
+                '撤销后该邮箱将失效，关联账号的登录会话会立即退出，且不可通过再次绑定恢复。',
+                'This email will lose access, linked sign-in sessions will be invalidated immediately, and it cannot be re-bound.'
               )}
             </DialogDescription>
           </DialogHeader>
@@ -844,8 +1041,8 @@ export function CustomerProfileDetailSheet({
               {revokeTarget.is_primary ? (
                 <div className="pt-1 text-amber-700 dark:text-amber-400">
                   {t(
-                    '提示：该邮箱当前为主邮箱，撤销后系统将自动尝试推选其他活跃邮箱为主邮箱。',
-                    'Note: This is currently the primary email; another active email will be promoted if available.'
+                    '提示：该邮箱当前为主邮箱，撤销后系统将自动递补其他正常邮箱为主邮箱。',
+                    'Note: This is currently the primary email; another active email will be promoted automatically if available.'
                   )}
                 </div>
               ) : null}
@@ -867,7 +1064,7 @@ export function CustomerProfileDetailSheet({
                       void loadDetail()
                     }}
                   >
-                    {t('刷新最新档案', 'Refresh')}
+                    {t('刷新最新资料', 'Refresh')}
                   </Button>
                 ) : null}
               </AlertDescription>
@@ -896,7 +1093,7 @@ export function CustomerProfileDetailSheet({
                   {t('撤销中...', 'Revoking...')}
                 </>
               ) : (
-                t('确认撤销授权', 'Confirm Revoke')
+                t('确认撤销', 'Confirm Revoke')
               )}
             </Button>
           </DialogFooter>
@@ -916,9 +1113,9 @@ export function CustomerProfileDetailSheet({
         />
       ) : null}
 
-      {/* Storefront Customer View Dialog */}
+      {/* Storefront Customer View Dialog (Keyed by customer ID + profile version to re-issue on version change) */}
       <StorefrontOrdersDialog
-        key={previewCustomerItem?.id || 'detail-preview-none'}
+        key={`${previewCustomerItem?.id || 'detail-preview-none'}-v${profile?.version ?? 0}`}
         customer={previewCustomerItem}
         authorizedOrderKinds={previewAccess.authorizedOrderKinds}
         allowedStudioOrders={previewAccess.allowedStudioOrders}

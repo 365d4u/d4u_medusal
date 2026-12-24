@@ -16,6 +16,7 @@ export const STAFF_PERMISSION_CODES = [
   'custom-orders',
   'orders',
   'products',
+  'products-publish',
   'customers',
   'inventory',
   'create_invoices',
@@ -663,6 +664,14 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Products & Categories',
     zhDesc: '查看与维护商品目录、分类与标签',
     enDesc: 'Manage catalog products, categories and tags',
+  },
+  'products-publish': {
+    code: 'products-publish',
+    group: 'catalog_customers',
+    zh: '商品上架/下架',
+    en: 'Product Publish / Unpublish',
+    zhDesc: '仅允许切换非内部商品的上架与草稿状态（不可修改标题、价格、规格或删除商品）',
+    enDesc: 'Toggle non-internal products between published and draft only (no title, price, variant, or delete edits)',
   },
   inventory: {
     code: 'inventory',

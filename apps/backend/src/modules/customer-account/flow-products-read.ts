@@ -74,12 +74,19 @@ function summary(row: SummaryRow): StudioOrder {
 
 // For migrated customers use the whole CUS family, without following a
 // recycled CRM key to a different CUS. Independent claims stay account-local.
-export const familyOrderGrant = `s.link_source<>'hold' AND (
-    (s.flow_cus_id=ANY($1::text[]) AND (s.crm_id IS NULL OR s.crm_id IN (
-      SELECT crm_id FROM public.d4u_customer_profile WHERE customer_no=ANY($1::text[]))))
-    OR (s.flow_cus_id IS NULL AND s.crm_id IN (
-      SELECT crm_id FROM public.d4u_customer_profile WHERE customer_no=ANY($1::text[]) AND status='active'))
+export function familyOrderGrant(nos:'$1::text[]'|'f.nos') {
+  // Prefer the live Item 517 directory. A CRM reassignment must also remove
+  // access via the historical copy on the profile or its merge target.
+  const crm = `SELECT crm_id FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY(${nos})
+    UNION ALL SELECT p.crm_id FROM public.d4u_customer_profile p
+      WHERE p.customer_no=ANY(${nos}) AND p.crm_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging c
+          WHERE c.crm_id=p.crm_id OR c.flow_cus_id=ANY(${nos}))`
+  return `s.link_source<>'hold' AND (
+    (s.flow_cus_id=ANY(${nos}) AND (s.crm_id IS NULL OR s.crm_id=ANY(ARRAY(${crm}))))
+    OR (s.flow_cus_id IS NULL AND s.crm_id=ANY(ARRAY(${crm})))
   )`
+}
 
 async function orderScope(db:Connection,id:string,email:string|null) {
   const root = await customerOrderAccess(db,id,email)
@@ -87,7 +94,7 @@ async function orderScope(db:Connection,id:string,email:string|null) {
   if (!root) return null
   return {
     sql:`FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder}
-      AND (${familyOrderGrant} OR (s.linked_customer_id=$2 AND ${directGrant}
+      AND (${familyOrderGrant('$1::text[]')} OR (s.linked_customer_id=$2 AND ${directGrant}
         AND (s.link_source<>'auto_email' OR (s.flow_email_normalized=$3 AND NOT EXISTS (
           SELECT 1 FROM public.d4u_customer_profile p WHERE p.customer_no=s.flow_cus_id)))))`,
     params:[root.all_customer_nos,id,email],

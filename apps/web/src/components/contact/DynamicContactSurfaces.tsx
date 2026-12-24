@@ -11,8 +11,6 @@ import {
   MessageSquare,
   Phone,
 } from 'lucide-react'
-import { ContactLiveChatCard } from '@/components/chat/ContactLiveChatCard'
-import { useIsCrispEnabled } from '@/components/chat/CrispChatProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { PROTECTED_CONTACT_CONFIG } from '@/content/pages/contact-config'
@@ -106,14 +104,10 @@ export function ContactConciergeEyebrow() {
  */
 export function ContactPageChannelGrid() {
   const contactChannels = useContactChannels()
-  const isCrispEnabled = useIsCrispEnabled()
 
   const cards: ReactNode[] = []
   for (const id of contactChannels.surfaces.contact) {
     if (id === 'live_chat') {
-      if (isCrispEnabled) {
-        cards.push(<ContactLiveChatCard key="live_chat" />)
-      }
       continue
     }
     const def = getResolvedChannelDefinition(contactChannels, id)

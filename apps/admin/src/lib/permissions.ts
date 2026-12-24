@@ -25,6 +25,7 @@ export interface NavPermissions {
   canAccessCustomers: boolean
   canAccessReviews: boolean
   canWriteNativeProducts: boolean
+  canPublishProducts: boolean
   canWriteProductPricingSpec: boolean
   canWriteProductAttributesAndVideo: boolean
   canWriteCustomers: boolean
@@ -84,6 +85,14 @@ export function canWriteContactChannels(input: StaffGrantOrSession): boolean {
   return pages.includes('contact-channels-edit')
 }
 
+export function canPublishProducts(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('products-publish')
+}
+
 export function canAccessSettings(grant: StaffGrant | null | undefined): boolean {
   if (!grant?.enabled) return false
   if (grant.super_admin) return true
@@ -118,6 +127,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessCustomers: false,
       canAccessReviews: false,
       canWriteNativeProducts: false,
+      canPublishProducts: false,
       canWriteProductPricingSpec: false,
       canWriteProductAttributesAndVideo: false,
       canWriteCustomers: false,
@@ -159,6 +169,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const paymentWorkbench = customOrders || shippingBills || legacyInvoices
   const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')
   const products = superAdmin || pages.has('products')
+  const publishProducts = superAdmin || pages.has('products-publish')
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
   const settingsStore = superAdmin || pages.has('store-settings') || pages.has('email-log')
@@ -188,8 +199,10 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessReviews: reviews,
     // Strictly aligned with apps/backend/src/lib/staff-access.ts allowsStaffRequest:
     // Non-superadmin page holders can PUT product-specs and POST product-attributes/r2-video-upload,
+    // `products-publish` unlocks ONLY status-only POST /admin/products/:id/status,
     // while native product/variant/category/upload/customer/review writes require super_admin.
     canWriteNativeProducts: superAdmin,
+    canPublishProducts: publishProducts,
     canWriteProductPricingSpec: superAdmin || pages.has('products') || (pages.has('custom-orders') && role === 'admin'),
     canWriteProductAttributesAndVideo: superAdmin || pages.has('products'),
     canWriteCustomers: superAdmin,

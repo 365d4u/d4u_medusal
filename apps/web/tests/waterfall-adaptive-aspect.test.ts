@@ -17,6 +17,7 @@ import {
   needsWaterfallAspectProbe,
   resolveProductCardStyle,
   resolveWaterfallActiveMediaTarget,
+  shouldAcceptRuntimeWaterfallAspectRatio,
   type WaterfallLayoutItem,
 } from '../src/lib/waterfall-layout.ts'
 import {
@@ -175,11 +176,69 @@ describe('Waterfall adaptive aspect ratio resolution & media priority isolation'
       video_width: 1080,
       video_height: 1080,
     }
+    const sizedTarget = resolveWaterfallActiveMediaTarget(serverSizedCover)
+    assert.equal(sizedTarget.hasKnownServerDimensions, true)
+    assert.equal(sizedTarget.usesFallbackVideoDimensions, undefined)
     assert.deepEqual(computeWaterfallAspectRatio(serverSizedCover), {
       ratio: 720 / 1280,
       cssAspectRatio: '720 / 1280',
     })
     assert.equal(needsWaterfallAspectProbe(serverSizedCover), false)
+    assert.equal(
+      shouldAcceptRuntimeWaterfallAspectRatio(
+        serverSizedCover,
+        serverSizedCover.cover_video_url!,
+        1
+      ),
+      null
+    )
+
+    // Item 631: Ready-to-Ship cover_video_url without cover_video_width/height falls back to server video_width/height (1080x1920)
+    // for zero-jump SSR 9:16 layout, suppresses sub-threshold encoding rounding noise (406x720 = 0.25% diff),
+    // and still self-corrects if an actual cover video diverges materially (e.g. 720x720 1:1).
+    const rtsCoverUrl = 'https://img.3654u.top/c365/medusa/money-baguette-cover.mp4'
+    const rtsCoverCard: WaterfallLayoutItem = {
+      id: 'prod_01MA8MJF31Z8ZKRSHJECX24MGZ',
+      image: 'https://img.3654u.top/c365/medusa/rts-poster-money.webp',
+      cover_video_url: rtsCoverUrl,
+      cover_video_width: null,
+      cover_video_height: null,
+      video_url: 'https://img.3654u.top/c365/r2/money-detail.mp4',
+      video_width: 1080,
+      video_height: 1920,
+    }
+    const rtsTarget = resolveWaterfallActiveMediaTarget(rtsCoverCard)
+    assert.equal(rtsTarget.kind, 'cover_video')
+    assert.equal(rtsTarget.hasKnownServerDimensions, true)
+    assert.equal(rtsTarget.usesFallbackVideoDimensions, true)
+    assert.deepEqual(computeWaterfallAspectRatio(rtsCoverCard), {
+      ratio: 1080 / 1920,
+      cssAspectRatio: '1080 / 1920',
+    })
+    assert.equal(needsWaterfallAspectProbe(rtsCoverCard), false)
+    // 406x720 cover video (0.5639 vs 0.5625 -> 0.25% diff) must NOT trigger reflow
+    assert.equal(
+      shouldAcceptRuntimeWaterfallAspectRatio(rtsCoverCard, rtsCoverUrl, 406 / 720),
+      null
+    )
+    // Material divergence (e.g. 720x720 square cover video vs 1080x1920 detail video) safely self-corrects
+    const selfCorrected = shouldAcceptRuntimeWaterfallAspectRatio(
+      rtsCoverCard,
+      rtsCoverUrl,
+      720 / 720
+    )
+    assert.deepEqual(selfCorrected, {
+      aspectKey: buildWaterfallAspectKey(rtsCoverCard.id, rtsCoverUrl),
+      clampedRatio: 1,
+    })
+    const correctedCache = createWaterfallAspectCache(10)
+    correctedCache.set(selfCorrected!.aspectKey, selfCorrected!.clampedRatio)
+    const seededMap = new Map<string, number>()
+    assert.equal(correctedCache.seedInto([rtsCoverCard], seededMap), 1)
+    assert.deepEqual(computeWaterfallAspectRatio(rtsCoverCard, seededMap), {
+      ratio: 1,
+      cssAspectRatio: '1 / 1',
+    })
 
     // Pure image 4:5 card (no video) probes onLoad and adapts cleanly to 0.8
     const purePortraitImgUrl = 'https://img.365d4u.com/c365/ring-4x5.jpg'
