@@ -86,16 +86,66 @@ test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'
   })
   const user = actor('main')
   const key = (await chatHistory(user,{},source)).messages.at(-1)!.media![0].key
+  for (const audit of ['clean','no_email','bad_email']) await t.test(audit+' allows verified family mailboxes',async()=>{
+    await seed()
+    await exec(`UPDATE d4u_customer_profile SET audit_status='${audit}';
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id,audit_status)
+        VALUES ('ROOT','84001','${audit==='clean'?'ok':audit}')`)
+    for (const id of ['main','alias','child']) {
+      const login = actor(id)
+      const page = await chatHistory(login,{},source)
+      assert.equal(page.messages.length,30)
+      assert.equal((await chatMedia(login,page.messages.at(-1)!.media![0].key,source)).type,'image')
+    }
+    assert.equal(calls,0)
+  })
+  await t.test('resolved C1 retains revoked rows on another CUS without granting that CUS',async()=>{
+    await seed()
+    await exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
+        VALUES ('CID_'||repeat('D',32),'OLD','main@example.test','main','revoked');
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');
+      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
+        VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','main','active','84001'),
+          ('FCE_'||repeat('B',32),'OLD','main@example.test','main','revoked','84002')`)
+    const page = await chatHistory(user,{},source)
+    assert.equal(page.messages.length,30)
+    assert.doesNotMatch(JSON.stringify(page),/private/)
+    assert.equal((await chatMedia(user,key,source)).type,'image')
+    await exec("UPDATE d4u_flow_customer_email SET email_status='revoked' WHERE flow_cus_id='ROOT'")
+    assert.deepEqual((await chatHistory(user,{},source)).threads,[])
+    await assert.rejects(chatMedia(user,key,source),{status:404})
+    assert.equal(calls,0)
+  })
+  await t.test('clearing the live family ID invalidates profile access and outstanding media',async()=>{
+    await seed()
+    await exec("INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('CHILD','84001')")
+    const file = await chatMedia(user,key,source)
+    await exec("UPDATE d4u_flow_customer_staging SET crm_id=null WHERE flow_cus_id='CHILD'")
+    await assert.rejects(file.recheck(),{status:404})
+    await assert.rejects(chatMedia(user,key,source),{status:404})
+    assert.deepEqual((await chatHistory(user,{},source)).threads,[])
+    assert.equal(calls,0)
+  })
   for (const [name,sql] of Object.entries({
     conflict:"UPDATE d4u_customer_identity SET status='conflict' WHERE is_primary",
     revoked:"UPDATE d4u_customer_identity SET status='revoked' WHERE is_primary",
     hold:"UPDATE d4u_customer_profile SET status='hold' WHERE customer_no='ROOT'",
-    audit:"UPDATE d4u_customer_profile SET audit_status='bad_email' WHERE customer_no='CHILD'",
+    audit:"UPDATE d4u_customer_profile SET audit_status='unknown' WHERE customer_no='CHILD'",
     cycle:"UPDATE d4u_customer_profile SET status='merged',merged_into_customer_no='CHILD' WHERE customer_no='ROOT'",
     divergent:"UPDATE d4u_customer_profile SET crm_id='84002' WHERE customer_no='CHILD'",
     invalid:"UPDATE d4u_customer_profile SET crm_id='0' WHERE customer_no='ROOT'",
     reassigned:"UPDATE d4u_customer_identity SET medusa_customer_id='old' WHERE is_primary",
-    legacyAudit:"UPDATE d4u_customer_profile SET audit_status='clean' WHERE customer_no='ROOT'",
+    profileConflict:"UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus'",
+    profileOverflow:"UPDATE d4u_customer_profile SET audit_status='multi_email_overflow'",
+    mirrorConflict:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,audit_status,crm_id) VALUES ('ROOT','conflict_multi_cus','84001')",
+    mirrorOverflow:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,audit_status,crm_id) VALUES ('ROOT','multi_email_overflow','84001')",
+    pending:"UPDATE d4u_customer_identity SET status='pending' WHERE is_primary",
+    familyRevocation:`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status)
+      VALUES ('CID_'||repeat('D',32),'CHILD','main@example.test','revoked')`,
+    reusedId:`INSERT INTO d4u_customer_profile(customer_no) VALUES ('OLD');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
+      VALUES ('CID_'||repeat('D',32),'OLD','old@example.test','main','revoked')`,
     mixedMirror:`UPDATE d4u_customer_profile SET crm_id=null;
       INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('CHILD','84002')`,
     mirror:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')",

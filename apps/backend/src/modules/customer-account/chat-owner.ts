@@ -13,10 +13,14 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   const root = await customerOrderAccess(db,id,email)
   if (root === null) return null
   const family = root?.all_customer_nos ?? []
+  // A resolved C1 conflict leaves same-mailbox tombstones on the losing CUS.
+  // Never ignore a revocation inside the family or a reused ID on another email.
   const {rows:[guard]} = await db.query(`
     SELECT EXISTS (SELECT 1 FROM public.d4u_customer_identity
       WHERE (email_normalized=$1 OR medusa_customer_id=$2)
-        AND (status<>'active' OR NOT customer_no=ANY($3))) OR
+        AND (status<>'active' OR NOT customer_no=ANY($3) OR email_normalized<>$1)
+        AND NOT (cardinality($3)>0 AND status='revoked' AND email_normalized=$1
+          AND NOT customer_no=ANY($3))) OR
       EXISTS (SELECT 1 FROM public.d4u_customer_profile
         WHERE primary_medusa_customer_id=$2 AND NOT customer_no=ANY($3)) OR
       EXISTS (SELECT 1 FROM public.d4u_flow_order_staging
@@ -24,7 +28,9 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
       EXISTS (SELECT 1 FROM public.d4u_flow_customer_email
         WHERE linked_customer_id=$2 AND email_normalized<>$1) OR
       EXISTS (SELECT 1 FROM public.d4u_flow_customer_email
-        WHERE email_normalized=$1 AND (email_status<>'active' OR
+        WHERE email_normalized=$1
+          AND NOT (cardinality($3)>0 AND email_status='revoked' AND NOT flow_cus_id=ANY($3))
+          AND (email_status<>'active' OR
           (linked_customer_id IS NOT NULL AND linked_customer_id<>$2))) AS denied`,[email,id,family])
   if (guard.denied) return null
 
@@ -35,10 +41,10 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
       EXISTS (SELECT 1 FROM public.d4u_customer_profile child
         WHERE child.merged_into_customer_no=p.customer_no AND NOT child.customer_no=ANY($1)) AS truncated,
       EXISTS (SELECT 1 FROM public.d4u_customer_identity i WHERE i.customer_no=p.customer_no
-        AND (i.status IN ('conflict','hold') OR
+        AND (i.status IN ('conflict','hold','pending') OR
           (i.status='active' AND NOT i.email_normalized=ANY($2)))) AS unsafe
     FROM public.d4u_customer_profile p WHERE p.customer_no=ANY($1)`,[family,root?.active_emails ?? []])
-  if (profiles.length!==family.length || profiles.some(p=>p.truncated || p.unsafe || p.audit_status!=='ok' ||
+  if (profiles.length!==family.length || profiles.some(p=>p.truncated || p.unsafe || !['ok','clean','no_email','bad_email'].includes(p.audit_status) ||
     (p.customer_no===root?.root_customer_no ? p.status!=='active' || p.merged_into_customer_no!==null
       : p.status!=='merged' || !family.includes(p.merged_into_customer_no)))) return null
   const ids = new Set(profiles.map(p=>p.crm_id).filter(value=>value!==null))
@@ -49,25 +55,28 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   // grant an ID already assigned to a different local family.
   const {rows:[mirror]} = await db.query(`
     WITH mailbox AS (
-      SELECT flow_cus_id,crm_id FROM public.d4u_flow_customer_email WHERE email_normalized=$2
+      SELECT flow_cus_id,crm_id FROM public.d4u_flow_customer_email WHERE email_normalized=$2 AND email_status<>'revoked'
     ), relevant AS (
       SELECT unnest($1::text[]) AS flow_cus_id
       UNION SELECT flow_cus_id FROM mailbox
       UNION SELECT flow_cus_id FROM public.d4u_flow_customer_staging WHERE crm_id=$3
     )
-    SELECT ARRAY(SELECT DISTINCT s.crm_id FROM relevant
+    SELECT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY($1)) AS has_staging,
+      ARRAY(SELECT DISTINCT s.crm_id FROM relevant
       JOIN public.d4u_flow_customer_staging s USING(flow_cus_id) WHERE s.crm_id IS NOT NULL) AS ids,
       EXISTS (SELECT 1 FROM public.d4u_customer_profile
       WHERE (crm_id=$3 OR customer_no IN (SELECT flow_cus_id FROM mailbox))
         AND NOT customer_no=ANY($1)) OR
       EXISTS (SELECT 1 FROM relevant JOIN public.d4u_flow_customer_staging s USING(flow_cus_id)
         LEFT JOIN mailbox m USING(flow_cus_id)
-        WHERE s.audit_status<>'ok'
+        WHERE s.audit_status NOT IN ('ok','no_email','bad_email')
           OR (s.merged_into_cus_id IS NOT NULL AND NOT s.merged_into_cus_id=ANY($1))
           OR ($3 IS NOT NULL AND s.crm_id IS NOT NULL AND s.crm_id<>$3)
           OR (m.crm_id IS NOT NULL AND m.crm_id IS DISTINCT FROM s.crm_id)
           OR (NOT s.flow_cus_id=ANY($1) AND (cardinality($1)>0 OR m.flow_cus_id IS NULL)))
       AS denied`,[family,email,crm])
+  // A live directory row takes precedence even when Flow has cleared its ID.
+  if (local && mirror.has_staging && !mirror.ids.includes(local)) return null
   if (mirror.denied || mirror.ids.length>1 || mirror.ids.some((value:string)=>!validCrmId(value))) return null
   return {local:local ?? null, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
 }
