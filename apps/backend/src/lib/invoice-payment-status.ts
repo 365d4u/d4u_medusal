@@ -1,9 +1,9 @@
 import { installmentProvider } from '../modules/oceanpayment/installments'
-import { KLARNA_PROVIDER, installmentApproved, oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { KLARNA_PROVIDER, installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../modules/payment-shared/ocean-finality'
 
 type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
-type Receipt = { payment_status?: string; payment_authType?: string; status?: string; reason?: string }
+type Receipt = { payment_details?: string; payment_status?: string; payment_authType?: string; status?: string; reason?: string }
 type InvoiceSelection = {
   amount: number
   payment_provider?: string
@@ -85,6 +85,8 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (held) return { status: 'on_hold', ...(held.reason === 'ECHECK' ? { payment_reason: 'echeck' } : {}) }
 
   const latest = latestInvoiceAttempt(record, sessions)
+  if (latest?.provider_id.startsWith('pp_oceanpayment') && isOceanCustomerCancellation(receipts[invoiceAttemptKey(latest)]))
+    return { status: 'unpaid' }
   return { status: latest && invoiceAttemptFailed(latest, receipts) ? 'failed' : 'unpaid' }
 }
 

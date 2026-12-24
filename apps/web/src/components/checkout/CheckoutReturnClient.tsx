@@ -159,8 +159,8 @@ export function CheckoutReturnClient() {
         return
       }
       if (isExplicitRetryableFailure(view)) {
-        if (cancelled && view.state === 'cancelled') {
-          redirectOnce('/checkout?cancelled=1')
+        if (view.state === 'cancelled') {
+          redirectOnce('/checkout')
         }
         return
       }
@@ -169,7 +169,7 @@ export function CheckoutReturnClient() {
         : validRefParam
       redirectOnce(buildReturnToCheckoutHref(nextRef))
     },
-    [attempt, cancelled, clearCartLocal, clearPollTimer, redirectOnce, validRefParam]
+    [attempt, clearCartLocal, clearPollTimer, redirectOnce, validRefParam]
   )
 
   const run = useCallback(async (complete: boolean) => {
@@ -190,8 +190,8 @@ export function CheckoutReturnClient() {
           result.state !== 'captured_order_pending') return
       setMissingSession(false)
       setAttempt(result)
-      if (cancelled && result.state === 'cancelled' && result.safe_to_retry) {
-        redirectOnce('/checkout?cancelled=1')
+      if (result.state === 'cancelled' && result.safe_to_retry) {
+        redirectOnce('/checkout')
         return
       }
       if (!isConfirmedPaidReturnView(result) && !isExplicitRetryableFailure(result)) {
@@ -483,18 +483,15 @@ export function CheckoutReturnClient() {
   }
 
   if (attempt && isExplicitRetryableFailure(attempt)) {
+    if (attempt.state === 'cancelled') return null
     const title =
       attempt.state === 'declined'
         ? 'Payment Declined'
-        : attempt.state === 'cancelled'
-          ? 'Payment Cancelled'
-          : 'Checkout Session Expired'
+        : 'Checkout Session Expired'
     const description =
       attempt.state === 'declined'
         ? 'Your provider declined this payment. You were not charged. You can try another method.'
-        : attempt.state === 'cancelled'
-          ? 'Payment was cancelled. You were not charged.'
-          : 'This payment expired without a charge. You can return to checkout.'
+        : 'This payment expired without a charge. You can return to checkout.'
 
     return (
       <PageContainer width="narrow">

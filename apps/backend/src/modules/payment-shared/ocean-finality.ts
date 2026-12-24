@@ -8,6 +8,19 @@ const saleCodes = { notification: ['0','2'], query: ['0','3'] }
 const preauthTypes = ['1','3']
 export const KLARNA_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
 
+export function isOceanCustomerCancelledDetails(paymentDetails: unknown) {
+  if (typeof paymentDetails !== 'string') return false
+  const details = paymentDetails.trim()
+  if (/^80010\b/.test(details)) return false
+  return /^(50008|80101|80005):/.test(details) ||
+    (/\bcancel\w*/i.test(details) && /\b(customer|user|buyer)\b/i.test(details))
+}
+
+// Presentation only. A verified failed trade stays terminal for settlement and retries.
+export function isOceanCustomerCancellation(receipt?: Record<string, unknown>) {
+  return receipt?.payment_status === '0' && isOceanCustomerCancelledDetails(receipt.payment_details)
+}
+
 // Only evaluate server-verified receipts. Approval lets the buyer finish
 // checkout, but must never satisfy a capture, allocation or payout check.
 export function installmentApproved(session: string, provider: string, binding?: Record<string,unknown>,

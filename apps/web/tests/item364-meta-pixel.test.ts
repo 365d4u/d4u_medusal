@@ -1070,6 +1070,7 @@ test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tra
     const imports: Record<string, unknown> = {
       react: hooks,
       'next/navigation': {
+        useRouter: () => ({ replace: noop }),
         useSearchParams: () => new URLSearchParams('target=order&intent_id=pi_direct_1&order_id=co_direct_1'),
       },
       '@/lib/tracking': {

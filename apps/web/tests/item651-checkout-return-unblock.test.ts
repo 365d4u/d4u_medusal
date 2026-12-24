@@ -231,12 +231,12 @@ const ALL_METHODS = [
 ]
 
 describe('Item 651: Editable checkout during unconfirmed returns and protection after capture', () => {
-  it('/checkout/return immediately redirects back to editable /checkout?return_ref=... on initiating, verifying, awaiting_provider, and transient errors without clearing cart or showing deadlock copy', async (t) => {
-    for (const unconfirmedState of ['initiating', 'verifying', 'awaiting_provider', 'network_error'] as const) {
+  it('/checkout/return preserves drafts, routes cancellations silently, shows real declines and resumes unconfirmed returns', async (t) => {
+    for (const returnState of ['initiating', 'verifying', 'awaiting_provider', 'network_error', 'cancelled', 'declined'] as const) {
       const replaced: string[] = []
       let cartCleared = 0
       let draftCleared = 0
-      const ref = `chk_651_${unconfirmedState}`
+      const ref = `chk_651_${returnState}`
 
       const render = component(t, 'checkout/CheckoutReturnClient', {
         'next/navigation': {
@@ -258,13 +258,13 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
         '@/lib/cart-api': {
           ...cartApi,
           completeCheckoutAttempt: async () => {
-            if (unconfirmedState === 'network_error') throw new Error('Timeout')
+            if (returnState === 'network_error') throw new Error('Timeout')
             return {
               attempt_ref: ref,
               cart_id: 'cart_651',
               provider_id: 'pp_paypal_paypal',
-              state: unconfirmedState,
-              safe_to_retry: false,
+              state: returnState,
+              safe_to_retry: returnState === 'cancelled' || returnState === 'declined',
               amount: '299.00',
               currency_code: 'usd',
             }
@@ -281,18 +281,22 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
         loadingTree,
         (n) => n.type === 'ButtonLink' && n.props?.href === `/checkout?return_ref=${ref}`
       )
-      assert.ok(loadingReturnLink, `${unconfirmedState}: loading screen must provide Return to Checkout link`)
+      assert.ok(loadingReturnLink, `${returnState}: loading screen must provide Return to Checkout link`)
 
       await flushMicrotasks()
       const postTree = render()
 
-      assert.deepEqual(
-        replaced,
-        [`/checkout?return_ref=${ref}`],
-        `${unconfirmedState}: must immediately redirect to /checkout?return_ref=...`
-      )
-      assert.equal(cartCleared, 0, `${unconfirmedState}: must NOT clear cart cookie/local state`)
-      assert.equal(draftCleared, 0, `${unconfirmedState}: must NOT clear user checkout draft`)
+      if (returnState === 'declined') {
+        assert.deepEqual(replaced, [])
+        assert.match(collectText(postTree), /Payment Declined/)
+      } else if (returnState === 'cancelled') {
+        assert.deepEqual(replaced, ['/checkout'])
+        assert.doesNotMatch(collectText(postTree), /Payment Declined|Payment Cancelled/)
+      } else {
+        assert.deepEqual(replaced, [`/checkout?return_ref=${ref}`])
+      }
+      assert.equal(cartCleared, 0, `${returnState}: must NOT clear cart cookie/local state`)
+      assert.equal(draftCleared, 0, `${returnState}: must NOT clear user checkout draft`)
       assert.equal(find(postTree, (n) => n.props?.['data-testid'] === 'checkout-return-verifying'), undefined)
       assert.equal(find(postTree, (n) => n.props?.['data-testid'] === 'checkout-return-awaiting'), undefined)
       const text = collectText(postTree)
@@ -792,6 +796,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     assert.equal(new URL(browserState.getHref()).searchParams.has('payment_return'), false)
     assert.equal(find(tree, (n) => n.props?.['data-testid'] === 'invoice-error-card'), undefined)
     assert.ok(find(tree, (n) => n.props?.['data-testid'] === 'invoice-unpaid-checkout'))
+    assert.equal(find(tree, n => n.props?.title === 'Payment Failed'), undefined)
     assert.doesNotMatch(collectText(tree), /Payment Confirmation Pending|do not pay twice/i)
 
     const payBtn = find(tree, (n) => n.props?.['data-testid'] === 'invoice-pay-button')

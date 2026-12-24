@@ -1,4 +1,4 @@
-import { installmentApproved, oceanFinality } from '../payment-shared/ocean-finality'
+import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnToken, storefrontReturnUrls, storefrontTokenPattern } from '../payment-shared/security'
 import { closePendingInstallment, installmentProvider, planCredentials } from '../oceanpayment/installments'
@@ -38,7 +38,7 @@ async function sessionEvidence(db: Connection, row: Row) {
   return evidence
 }
 
-type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; processing?: boolean; unapproved?: boolean; safeToRetry?: boolean; installmentApproved?: boolean}
+type Observation = {state: CheckoutState; customerCancelled?: boolean; order?: StorefrontCheckoutAttemptView['order']; approved?: boolean; processing?: boolean; unapproved?: boolean; safeToRetry?: boolean; installmentApproved?: boolean}
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
 const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
@@ -89,8 +89,10 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
   }
   if (row.state === 'captured_order_pending' || captured(session)) return {state:'captured_order_pending'}
   if (row.state==='completed') return {state:'verifying'}
-  if (rejected(row.state)) return {state:row.state}
-  if (oceanState(session) === 'declined') return {state:'declined'}
+  if (row.state === 'cancelled') return {state:'cancelled'}
+  // The webhook may already have persisted a terminal decline before the browser returns.
+  if (row.state === 'declined' || oceanState(session) === 'declined')
+    return {state:'declined', customerCancelled:isOceanCustomerCancellation(session?.ocean_receipt)}
   // Unlike PayPal's approval, this never initiates capture from the browser.
   if (session && !session.deleted_at && session.status==='pending' &&
       session.data?.binding?.attempt_ref===row.attempt_ref &&
@@ -126,7 +128,9 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
 
 function view(row: Row, result: Awaited<ReturnType<typeof observed>>, secret: string): StorefrontCheckoutAttemptView {
   const {state,order} = result
-  return {attempt_ref:row.attempt_ref,state,safe_to_retry:safeToRetry(result),
+  return {attempt_ref:row.attempt_ref,
+    state:state==='declined' && result.customerCancelled ? 'cancelled' : state,
+    safe_to_retry:safeToRetry(result),
     ...(result.installmentApproved && state==='verifying' && (row.provider_id==='pp_oceanpayment-afterpay_oceanpayment'
       ? {afterpay_approved:true as const} : {klarna_approved:true as const})),
     provider_id:row.provider_id,cart_id:row.cart_id,cart_revision:row.cart_revision,
