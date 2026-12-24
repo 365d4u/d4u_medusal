@@ -21,6 +21,7 @@ export const MAX_ESTIMATED_PRICE_NOTE_LENGTH = 240
 export const MAX_ORDER_CENTS = MAX_AMOUNT_CENTS
 export const OFFICIAL_CONCIERGE_NAME = '365D4U Concierge'
 export const MAX_R2_VIDEO_BYTES = 50 * 1024 * 1024 // 50 MiB matching apps/backend/src/lib/r2-video-upload.ts
+export const MAX_RAW_BROWSER_VIDEO_BYTES = 500 * 1024 * 1024 // 500 MiB raw input safety ceiling before browser optimization
 export const MIN_R2_VIDEO_BYTES = 12
 
 export type ProductPricingSavePayload = StoreCustomProductPricing & {
@@ -1013,6 +1014,33 @@ export function validateR2PresignedPutUrl(
   kind: AdminR2UploadKind = 'video'
 ): boolean {
   return validateClientAdminR2UploadUrl(rawUrl, kind) !== null
+}
+
+export function validateVideoFileForBrowserPreprocess(
+  file: Pick<File, 'name' | 'type' | 'size'>,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string | null {
+  const rawType = (file.type || '').trim().toLowerCase()
+  const isNonVideoMime =
+    rawType !== '' && /^(image|text|audio|font|application)\//i.test(rawType)
+  const isSupportedVideo =
+    !isNonVideoMime &&
+    (/\.(mp4|m4v|mov|webm)$/i.test(file.name) ||
+      /^video\/(mp4|quicktime|x-m4v|webm)$/i.test(rawType))
+  if (!isSupportedVideo) {
+    return locale === 'en'
+      ? 'Please choose an MP4, MOV, or WebM video file.'
+      : '请选择 MP4、MOV 或 WebM 格式的视频文件。'
+  }
+  if (!Number.isSafeInteger(file.size) || file.size < MIN_R2_VIDEO_BYTES) {
+    return locale === 'en' ? 'Video file is empty or corrupted.' : '视频文件为空或已损坏。'
+  }
+  if (file.size > MAX_RAW_BROWSER_VIDEO_BYTES) {
+    return locale === 'en'
+      ? 'Video file exceeds the 500 MB limit. Please trim it before uploading.'
+      : '视频文件超过 500 MB 上限，请先适当裁剪后再上传。'
+  }
+  return null
 }
 
 export function validateVideoFileForR2(

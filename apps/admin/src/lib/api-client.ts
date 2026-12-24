@@ -36,7 +36,13 @@ import {
   ImagePreprocessError,
   preprocessImageForDirectUpload,
   type PreprocessImageOptions,
+  type PreprocessedImageResult,
 } from './browser-image-preprocess'
+import {
+  VideoPreprocessError,
+  prepareProductVideoBundle,
+  type BrowserVideoPreprocessRuntime,
+} from './browser-video-preprocess'
 import {
   extractSingleR2ContentType,
   validateClientAdminR2UploadUrl,
@@ -1085,6 +1091,12 @@ export const adminApi = {
   async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
     return uploadAdminImageDirect(file, { signal })
   },
+  async uploadAdminVideo(
+    file: File,
+    options: UploadAdminVideoDirectOptions
+  ): Promise<UploadAdminVideoDirectResult> {
+    return uploadAdminVideoDirect(file, options)
+  },
   prepareR2VideoUpload(
     bytes: number,
     signal?: AbortSignal
@@ -1425,11 +1437,26 @@ export function mapAdminMediaUploadError(
   if (code === 'FILE_TOO_LARGE') {
     return isVideo
       ? isEn
-        ? 'Video file must be 50 MB or smaller.'
-        : '视频文件大小不能超过 50 MB。'
+        ? 'Video is too large and still exceeds the 50 MB limit after optimization. Please trim it and try again.'
+        : '视频体积过大，优化后仍超过 50 MB 上限，请适当缩短时长后重试。'
       : isEn
         ? 'Image file must be 10 MB or smaller.'
         : '图片文件大小不能超过 10 MB。'
+  }
+  if (code === 'UNSUPPORTED_VIDEO_TYPE') {
+    return isEn
+      ? 'Unsupported video format. Please choose an MP4, MOV, or WebM video file.'
+      : '不支持的视频格式，请选择 MP4、MOV 或 WebM 视频文件。'
+  }
+  if (code === 'BROWSER_UNSUPPORTED') {
+    return isEn
+      ? 'This browser cannot optimize videos automatically. Please use the latest Chrome, Edge, or Safari and try again.'
+      : '当前浏览器暂不支持自动优化视频，请使用最新版 Chrome、Edge 或 Safari 浏览器后重试。'
+  }
+  if (code === 'VIDEO_PROCESS_FAILED') {
+    return isEn
+      ? 'Could not process this video. Please verify the file is playable or try another video.'
+      : '无法处理该视频，请检查视频文件是否完整或更换文件后重试。'
   }
   if (code === 'UNSUPPORTED_IMAGE_TYPE') {
     return isEn
@@ -1682,4 +1709,387 @@ export async function uploadAdminImageDirect(
   }
 
   return { url: verifiedCdnUrl }
+}
+
+export type AdminVideoUploadProgressEvent =
+  | {
+      stage: 'optimizing_primary' | 'generating_cover' | 'extracting_poster'
+      percent: number
+    }
+  | {
+      stage: 'uploading_primary' | 'uploading_cover' | 'uploading_poster' | 'finalizing'
+    }
+
+export function formatAdminVideoUploadProgress(
+  event: AdminVideoUploadProgressEvent,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  if (event.stage === 'optimizing_primary') {
+    const pct = Math.max(0, Math.min(100, Math.round(event.percent)))
+    return isEn ? `Optimizing video ${pct}%…` : `正在优化视频 ${pct}%…`
+  }
+  if (event.stage === 'generating_cover') {
+    const pct = Math.max(0, Math.min(100, Math.round(event.percent)))
+    return isEn ? `Generating cover clip ${pct}%…` : `正在生成动态封面 ${pct}%…`
+  }
+  if (event.stage === 'extracting_poster') {
+    return isEn ? 'Generating cover image…' : '正在生成封面图…'
+  }
+  if (event.stage === 'uploading_primary') {
+    return isEn ? 'Uploading…' : '正在上传…'
+  }
+  if (event.stage === 'uploading_cover') {
+    return isEn ? 'Uploading cover clip…' : '正在上传动态封面…'
+  }
+  if (event.stage === 'uploading_poster') {
+    return isEn ? 'Uploading cover image…' : '正在上传封面图…'
+  }
+  return isEn ? 'Finalizing…' : '正在完成处理…'
+}
+
+export interface UploadAdminVideoDirectOptions {
+  slot: 'catalog_cover_video' | 'video'
+  deriveCoverVideo?: boolean
+  derivePosterImage?: boolean
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  preprocessRuntime?: BrowserVideoPreprocessRuntime
+  r2UrlOverrides?: { origin?: string; prefix?: string; bucket?: string; requirePin?: boolean }
+  onProgress?: (event: AdminVideoUploadProgressEvent) => void
+}
+
+export interface UploadAdminVideoDirectResult {
+  url: string
+  coverVideoUrl?: string
+  posterImageUrl?: string
+  primaryBytes: number
+  originalBytes: number
+  coverBytes?: number
+  posterBytes?: number
+}
+
+async function uploadPreparedVideoBlobToR2(
+  blob: Blob,
+  options: {
+    signal?: AbortSignal
+    fetchImpl: typeof fetch
+    r2UrlOverrides?: UploadAdminVideoDirectOptions['r2UrlOverrides']
+    onStage?: (stage: 'uploading' | 'finalizing') => void
+  }
+): Promise<string> {
+  const { signal, fetchImpl } = options
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  let prepared: { url: string; headers?: Record<string, string>; receipt: string }
+  try {
+    prepared = await requestJson('/api/admin/r2-video-upload', {
+      method: 'POST',
+      body: { action: 'prepare', bytes: blob.size },
+      signal,
+      fetchImpl,
+      strictJson: true,
+    })
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'video', 'prepare')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const verifiedUrl = validateClientAdminR2UploadUrl(
+    prepared.url,
+    'video',
+    options.r2UrlOverrides
+  )
+  const verifiedContentType = extractSingleR2ContentType(prepared.headers, 'video/mp4')
+  const receipt = typeof prepared.receipt === 'string' ? prepared.receipt.trim() : ''
+  if (!verifiedUrl || !verifiedContentType || !receipt) {
+    throw new AdminApiError(
+      502,
+      '视频上传初始化失败，请重试 / Unable to start video upload, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  options.onStage?.('uploading')
+  try {
+    await putBlobToPresignedR2Url(verifiedUrl, blob, verifiedContentType, {
+      signal,
+      timeoutMs: 5 * 60 * 1000,
+      fetchImpl,
+    })
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'video', 'upload')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  options.onStage?.('finalizing')
+  let completed: { url: string; type: 'video' }
+  try {
+    completed = await requestJson('/api/admin/r2-video-upload', {
+      method: 'POST',
+      body: { action: 'complete', receipt },
+      signal,
+      fetchImpl,
+      strictJson: true,
+    })
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'video', 'complete')
+  }
+
+  const production = process.env.NODE_ENV === 'production'
+  const stagingPrefix =
+    (production ? undefined : options.r2UrlOverrides?.prefix) ??
+    process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX
+  const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video', {
+    stagingPrefix,
+    expectedContentType: 'video/mp4',
+  })
+  if (!verifiedVideoUrl) {
+    throw new AdminApiError(
+      502,
+      '视频上传结果校验失败，请重试 / Could not verify uploaded video, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  return verifiedVideoUrl
+}
+
+async function uploadPreprocessedImageToR2(
+  processed: PreprocessedImageResult,
+  options: {
+    signal?: AbortSignal
+    fetchImpl: typeof fetch
+    r2UrlOverrides?: UploadAdminVideoDirectOptions['r2UrlOverrides']
+  }
+): Promise<string> {
+  const { signal, fetchImpl } = options
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const prepareBody: DirectImageUploadPrepareRequest = {
+    filename: processed.filename,
+    content_type: processed.contentType,
+    content_length: processed.sizeBytes,
+  }
+
+  let prepared: DirectImageUploadPrepareResponse
+  try {
+    prepared = await requestJson<DirectImageUploadPrepareResponse>(
+      '/api/admin/r2-media-upload/prepare',
+      {
+        method: 'POST',
+        body: prepareBody as unknown as Record<string, unknown>,
+        signal,
+        fetchImpl,
+        strictJson: true,
+      }
+    )
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'prepare')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const verifiedUrl = validateClientAdminR2UploadUrl(
+    prepared.upload_url,
+    'image',
+    options.r2UrlOverrides
+  )
+  const verifiedContentType = extractSingleR2ContentType(
+    prepared.headers,
+    processed.contentType
+  )
+  const uploadTicket =
+    typeof prepared.upload_ticket === 'string' ? prepared.upload_ticket.trim() : ''
+
+  if (
+    prepared.method !== 'PUT' ||
+    !verifiedUrl ||
+    !verifiedContentType ||
+    !isImageUploadMimeType(verifiedContentType) ||
+    !uploadTicket
+  ) {
+    throw new AdminApiError(
+      502,
+      '图片上传初始化失败，请重试 / Unable to start image upload, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  try {
+    await putBlobToPresignedR2Url(verifiedUrl, processed.blob, verifiedContentType, {
+      signal,
+      timeoutMs: 2 * 60 * 1000,
+      fetchImpl,
+    })
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'upload')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  let completed: DirectImageUploadCompleteResponse
+  try {
+    completed = await requestJson<DirectImageUploadCompleteResponse>(
+      '/api/admin/r2-media-upload/complete',
+      {
+        method: 'POST',
+        body: { upload_ticket: uploadTicket },
+        signal,
+        fetchImpl,
+        strictJson: true,
+      }
+    )
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'complete')
+  }
+
+  const production = process.env.NODE_ENV === 'production'
+  const stagingPrefix =
+    (production ? undefined : options.r2UrlOverrides?.prefix) ??
+    process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX
+  const verifiedCdnUrl = validatePublishedAdminCdnUrl(completed?.url, 'image', {
+    stagingPrefix,
+    expectedKey: typeof completed?.key === 'string' ? completed.key : '',
+    expectedContentType:
+      typeof completed?.content_type === 'string' ? completed.content_type : processed.contentType,
+  })
+  if (!verifiedCdnUrl) {
+    throw new AdminApiError(
+      502,
+      '图片上传结果校验失败，请重试 / Could not verify uploaded image, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  return verifiedCdnUrl
+}
+
+/**
+ * Pure browser-side video compression + direct storage PUT upload pipeline.
+ * - Compresses detail video (<=1080p H.264 + AAC MP4) or cover clip (6s muted 540p ~300-600 KB)
+ * - Auto-derives lightweight dynamic cover video and first-frame WebP poster when requested
+ * - Never sends video/image binary payloads through the application server
+ */
+export async function uploadAdminVideoDirect(
+  file: File,
+  options: UploadAdminVideoDirectOptions
+): Promise<UploadAdminVideoDirectResult> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const signal = options.signal
+
+  let bundle
+  try {
+    bundle = await prepareProductVideoBundle(file, {
+      slot: options.slot,
+      deriveCoverVideo: options.deriveCoverVideo,
+      derivePosterImage: options.derivePosterImage,
+      signal,
+      runtime: options.preprocessRuntime,
+      onProgress: update => {
+        options.onProgress?.({
+          stage: update.phase,
+          percent: update.percent,
+        })
+      },
+    })
+  } catch (err) {
+    if (err instanceof VideoPreprocessError) {
+      throw wrapAdminUploadStageError(
+        new AdminApiError(err.code === 'UPLOAD_ABORTED' ? 0 : 400, err.message, err.code),
+        'video',
+        'preprocess'
+      )
+    }
+    throw wrapAdminUploadStageError(err, 'video', 'preprocess')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const primaryUrl = await uploadPreparedVideoBlobToR2(bundle.primary.blob, {
+    signal,
+    fetchImpl,
+    r2UrlOverrides: options.r2UrlOverrides,
+    onStage: stage => {
+      options.onProgress?.({
+        stage: stage === 'uploading' ? 'uploading_primary' : 'finalizing',
+      })
+    },
+  })
+
+  let coverVideoUrl: string | undefined
+  if (bundle.derivedCoverVideo) {
+    if (signal?.aborted) {
+      throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+    }
+    try {
+      coverVideoUrl = await uploadPreparedVideoBlobToR2(bundle.derivedCoverVideo.blob, {
+        signal,
+        fetchImpl,
+        r2UrlOverrides: options.r2UrlOverrides,
+        onStage: stage => {
+          options.onProgress?.({
+            stage: stage === 'uploading' ? 'uploading_cover' : 'finalizing',
+          })
+        },
+      })
+    } catch (err) {
+      if (signal?.aborted || (err instanceof AdminApiError && err.code === 'UPLOAD_ABORTED')) {
+        throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+      }
+      // Best-effort derived cover upload: keep already-uploaded primary detail video
+    }
+  }
+
+  let posterImageUrl: string | undefined
+  if (bundle.derivedPosterImage) {
+    if (signal?.aborted) {
+      throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+    }
+    try {
+      options.onProgress?.({ stage: 'uploading_poster' })
+      posterImageUrl = await uploadPreprocessedImageToR2(bundle.derivedPosterImage, {
+        signal,
+        fetchImpl,
+        r2UrlOverrides: options.r2UrlOverrides,
+      })
+    } catch (err) {
+      if (signal?.aborted || (err instanceof AdminApiError && err.code === 'UPLOAD_ABORTED')) {
+        throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+      }
+      // Best-effort derived poster upload: keep already-uploaded primary video
+    }
+  }
+
+  return {
+    url: primaryUrl,
+    ...(coverVideoUrl ? { coverVideoUrl } : {}),
+    ...(posterImageUrl ? { posterImageUrl } : {}),
+    primaryBytes: bundle.primary.sizeBytes,
+    originalBytes: bundle.primary.originalSizeBytes,
+    ...(coverVideoUrl && bundle.derivedCoverVideo
+      ? { coverBytes: bundle.derivedCoverVideo.sizeBytes }
+      : {}),
+    ...(posterImageUrl && bundle.derivedPosterImage
+      ? { posterBytes: bundle.derivedPosterImage.sizeBytes }
+      : {}),
+  }
 }
