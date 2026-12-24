@@ -109,6 +109,12 @@ export interface UnifiedOrder extends UnifiedOrderSummary, Milestones, Tracking 
   spec_json: unknown
 }
 export const ORDER_STAGE_MEDIA_BUCKETS = ['sketch','cad','wax','casting','finished'] as const
+export const MAX_STAGE_MEDIA_PER_VERSION = 9
+
+/** Registered files occupy slots even when hidden. Older versions may already exceed the cap. */
+export function remainingStageMediaSlots(registered:number) {
+  return Math.max(0,MAX_STAGE_MEDIA_PER_VERSION-registered)
+}
 export type OrderStageMediaBucket = typeof ORDER_STAGE_MEDIA_BUCKETS[number]
 export type StageMediaOrder = Pick<UnifiedOrderSummary,'fulfillment_mode'|'current_stage'|'status'>
 export interface OrderStageMediaAccess {
@@ -118,6 +124,7 @@ export interface OrderStageMediaAccess {
   lock_reason_message: string | null
   latest_version_no: number
   can_create_version: boolean
+  max_items_per_version: typeof MAX_STAGE_MEDIA_PER_VERSION
   /** Visible, owned files across all versions. */
   media_count: number
 }
@@ -154,6 +161,7 @@ export function evaluateOrderStageMediaAccess(
       v.stage_bucket === bucket ? Math.max(n,v.version_no) : n,1)
     const unlocked = lock_reason_code === null
     return {bucket,unlocked,lock_reason_code,lock_reason_message,latest_version_no,
+      max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
       can_create_version:unlocked && media.some(m => m.gallery_kind === bucket &&
         m.version_no === latest_version_no && m.is_visible),media_count:counts.get(bucket) ?? 0}
   })
@@ -173,14 +181,22 @@ export const orderStageMediaVersionRequest = z.strictObject({
 })
 export const orderStageMediaPresignRequest = z.strictObject({
   ...uploadTarget, content_type:contentType, byte_size:z.int().positive(),
+  content_sha256:z.string().length(64).regex(/^[0-9a-f]{64}$/),
   filename:z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f\x7f]+$/),
 }).refine(v => v.content_type.startsWith(v.media_type+'/') && v.byte_size <= orderStageMediaMaxBytes[v.media_type])
 
 export const orderStageMediaOrigin = 'https://img.3654u.top'
-export const orderStageMediaPrefix = 'c365/order-media/stages/'
-const objectKey = z.string().max(160).refine(key => key.startsWith(orderStageMediaPrefix) &&
-  stageBucket.safeParse(key.slice(orderStageMediaPrefix.length).split('/')[0]).success &&
-  /^[a-z]+\/[0-9]{4}(?:0[1-9]|1[0-2])\/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|mp4|mov|webm)$/.test(key.slice(orderStageMediaPrefix.length)))
+export const orderStageMediaPrefix = 'c365/order-media/'
+export function orderStageMediaKey({stage_bucket,content_sha256,content_type}:
+  Pick<OrderStageMediaPresignRequest,'stage_bucket'|'content_sha256'|'content_type'>) {
+  return orderStageMediaPrefix+stage_bucket+'/'+content_sha256.slice(0,2)+'/'+content_sha256+'.'+orderStageMediaExtensions[content_type]
+}
+const objectKey = z.string().max(160).refine(key => {
+  if (!key.startsWith(orderStageMediaPrefix)) return false
+  const match = /^([a-z]+)\/([a-f0-9]{2})\/([a-f0-9]{64})\.(?:jpg|jpeg|png|webp|mp4|mov|webm)$/
+    .exec(key.slice(orderStageMediaPrefix.length))
+  return !!match && stageBucket.safeParse(match[1]).success && match[3].startsWith(match[2])
+})
 export const orderStageMediaCommitRequest = z.strictObject({
   ...uploadTarget, media_url:z.string().max(2048), r2_key:objectKey, is_visible:z.boolean(),
 }).refine(v => v.media_url === orderStageMediaOrigin+'/'+v.r2_key &&

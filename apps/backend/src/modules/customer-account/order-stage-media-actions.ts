@@ -1,6 +1,7 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import { signStageUpload, verifyStageUpload, type StageUploadVerifier } from '../../lib/order-stage-media-upload'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { signStageUpload, stageUploadBinding, verifyStageUpload, type StageUploadVerifier } from '../../lib/order-stage-media-upload'
 import {
+  MAX_STAGE_MEDIA_PER_VERSION, remainingStageMediaSlots,
   orderStageMediaCommitRequest, orderStageMediaPresignRequest, orderStageMediaVersionRequest,
   orderStageMediaVisibilityRequest, type OrderStageMediaBucket, type OrderStageMediaResponse,
   type OrderStageMediaVersion, type StageMediaOrder, type StaffAuditLog,
@@ -43,8 +44,22 @@ function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderSt
   return group
 }
 
+// Count registrations directly. Hiding a file or filtering a legacy owner from the
+// read model must never release a slot. Writers call this after locking the order.
+async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaBucket,version:number,lock=true) {
+  const current = await state(db,id,lock)
+  const group = requireAccess(current,bucket,version)
+  const {rows:[{registered}]} = await db.query(`SELECT count(*)::int AS registered
+    FROM public.d4u_order_stage_media WHERE order_id=$1 AND gallery_kind=$2 AND version_no=$3`,[id,bucket,version])
+  if (!remainingStageMediaSlots(registered)) throw new AccountError(409,'VERSION_MEDIA_LIMIT_REACHED',undefined,{
+    message:`单个版本最多支持 ${MAX_STAGE_MEDIA_PER_VERSION} 个素材，请新建版本`,
+    max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,stage_bucket:bucket,version_no:version,
+  })
+  return {order:current.order,version:group.versions.find(v=>v.version_no===version)!}
+}
+
 async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/presign'|'/:mediaId',
-  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean}) {
+  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string}) {
   const method = suffix==='/:mediaId'?'PATCH':'POST'
   const route = '/admin/unified-orders/:id/stage-media'+suffix
   await db.query(`INSERT INTO public.d4u_staff_audit_log
@@ -75,9 +90,10 @@ export async function presignOrderStageMediaUpload(work:AccountWork,id:string,bo
   const input = validate(orderStageMediaPresignRequest,body)
   const {stage_bucket,version_no} = input
   return work.transaction(async db=>{
-    requireAccess(await state(db,id),stage_bucket,version_no)
-    const signed = await signStageUpload(id,{...input,actor_id:actor.actor_id})
-    await audit(db,id,actor,'/presign',{stage_bucket,version_no})
+    await requireUploadSlot(db,id,stage_bucket,version_no)
+    const signed = await signStageUpload(input)
+    const upload_binding = stageUploadBinding(id,actor.actor_id,version_no,signed.r2_key,input.content_type,input.byte_size)
+    await audit(db,id,actor,'/presign',{stage_bucket,version_no,upload_binding})
     return signed
   })
 }
@@ -87,24 +103,31 @@ export async function commitOrderStageMedia(work:AccountWork,id:string,body:unkn
   const input = validate(orderStageMediaCommitRequest,body)
   const {stage_bucket,version_no,media_type,media_url,is_visible,r2_key} = input
   // Do not hold a row lock during R2 I/O. Recheck the gate under lock after HEAD.
-  requireAccess(await state(work,id,false),stage_bucket,version_no)
-  await verifyStageUpload(id,{...input,actor_id:actor.actor_id},verify)
+  await requireUploadSlot(work,id,stage_bucket,version_no,false)
+  const {mime,bytes} = await verifyStageUpload(input,verify)
+  const binding = stageUploadBinding(id,actor.actor_id,version_no,r2_key,mime,bytes)
+  // A 412 may reuse a global object, but it still needs a matching presign for this actor and order.
+  const proof = await work.query(`SELECT 1 FROM public.d4u_staff_audit_log
+    WHERE resource_type='unified-orders' AND resource_id=$1 AND actor_type='staff' AND actor_id=$2
+      AND route_template='/admin/unified-orders/:id/stage-media/presign' AND outcome='success'
+      AND safe_summary_json->>'upload_binding'=$3 LIMIT 1`,[id,actor.actor_id,binding])
+  if (!proof.rows.length) throw new AccountError(409,'INVALID_UPLOADED_MEDIA')
   return work.transaction(async db=>{
-    const current = await state(db,id)
-    const group = requireAccess(current,stage_bucket,version_no)
-    const version = group.versions.find(v=>v.version_no===version_no)!
+    const {order,version} = await requireUploadSlot(db,id,stage_bucket,version_no)
     let versionId = version.id
     if (!versionId) {
       versionId = newId('OSV')
       await db.query(`INSERT INTO public.d4u_order_stage_version (id,order_id,stage_bucket,version_no,created_by)
         VALUES ($1,$2,$3,1,$4)`,[versionId,id,stage_bucket,actor.actor_id])
     }
+    // source_report_id is unique across the entire source. Deduplicate only within this version.
+    const reportId = createHash('sha256').update(JSON.stringify([id,stage_bucket,version_no,r2_key])).digest('hex')
     const {rows:[media]} = await db.query<Media>(`INSERT INTO public.d4u_order_stage_media
       (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_role,media_url,
         version_no,stage_version_id,uploaded_by,is_visible,snapshot_at,sort_order)
       VALUES ($1,$2,$3,'website_admin',$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),$13)
       ON CONFLICT (source_system,source_report_id) DO NOTHING RETURNING ${mediaColumns}`,
-      [newId('OSM'),id,current.order.order_no,r2_key,stage_bucket,media_type,media_type==='video'?'video':'orig',
+      [newId('OSM'),id,order.order_no,reportId,stage_bucket,media_type,media_type==='video'?'video':'orig',
         media_url,version_no,versionId,actor.actor_id,is_visible,
         version.media.reduce((n,file)=>Math.max(n,file.sort_order),-1)+1])
     if (!media) throw new AccountError(409,'MEDIA_ALREADY_REGISTERED')

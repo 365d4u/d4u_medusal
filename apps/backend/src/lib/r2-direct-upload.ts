@@ -34,7 +34,7 @@ export function openStorage() {
 export type Storage = ReturnType<typeof openStorage>
 
 export function presignPut(storage: Storage, key: string, contentType: string, bytes: number, expiresIn: number,
-  immutable?: { binding:string }) {
+  immutable?: { content_sha256:string }) {
   // Browsers supply Host and Content-Length. Direct final objects must never be overwritten.
   const signableHeaders = new Set(['content-type','content-length'])
   if (immutable) {
@@ -47,7 +47,7 @@ export function presignPut(storage: Storage, key: string, contentType: string, b
     ContentType: contentType,
     ContentLength: bytes,
     ...(immutable && {CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,IfNoneMatch:'*',
-      Metadata:{binding:immutable.binding}}),
+      ChecksumSHA256:Buffer.from(immutable.content_sha256,'hex').toString('base64')}),
   }), { expiresIn, signableHeaders })
 }
 

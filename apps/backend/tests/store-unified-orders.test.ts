@@ -143,10 +143,12 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
       INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,gallery_kind,
         media_type,media_url,snapshot_at,is_visible,version_no,stage_version_id,uploaded_by)
       SELECT 'new'||version_no,'piece','CD26DEC0123','website_admin','file'||version_no,'sketch',
-        'image','https://img.3654u.top/c365/order-media/stages/sketch/202612/'||repeat(version_no::text,32)||'.webp',
+        'image','https://img.3654u.top/c365/order-media/sketch/'||repeat(version_no::text,2)||'/'||
+          repeat(version_no::text,64)||'.webp',
         now(),version_no=2,version_no,id,'staff-1' FROM d4u_order_stage_version WHERE version_no<4`)
     const {order}=await get('a','/piece')
     assert.deepEqual(order.stage_media_groups.map((g:any)=>g.bucket),['sketch','cad','wax','casting','finished'])
+    assert.ok(order.stage_media_groups.every((g:any)=>g.max_items_per_version===9))
     assert.deepEqual(order.stage_media_groups[0].versions.map((v:any)=>v.version_no),[2,1])
     assert.deepEqual(order.stage_media.sketch.map((m:any)=>m.version_no).sort(),[1,2])
     assert.equal(order.stage_media_groups[0].versions[0].media[0].version_no,2)

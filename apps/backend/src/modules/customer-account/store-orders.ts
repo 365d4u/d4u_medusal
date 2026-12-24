@@ -4,7 +4,8 @@ import {
   accountInput, computeUnifiedOrderStageThresholds, parseStoreUnifiedOrderQuery, storeUnifiedOrderId,
   studioStages, type StoreUnifiedOrderSummary, type StoreUnifiedOrderDetail, type StorePendingPayment,
   type StoreUnifiedOrderListResponse, type StoreUnifiedOrderDetailResponse, type UnifiedFulfillmentMode,
-  ORDER_STAGE_MEDIA_BUCKETS, type StoreMediaStage, type StoreStageMedia, type StoreUnifiedOrderQuery,
+  MAX_STAGE_MEDIA_PER_VERSION, ORDER_STAGE_MEDIA_BUCKETS, type StoreMediaStage, type StoreStageMedia,
+  type StoreStageMediaGroup, type StoreUnifiedOrderQuery,
 } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
 import { pendingIntent } from '../customization/card-recovery'
@@ -210,8 +211,9 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
       case 'finished': case 'additional': stage_media.finished.push(media)
     }
   }
-  const stage_media_groups=ORDER_STAGE_MEDIA_BUCKETS.map(bucket=>({
-    bucket,versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
+  const stage_media_groups=ORDER_STAGE_MEDIA_BUCKETS.map<StoreStageMediaGroup>(bucket=>({
+    bucket,max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
+    versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
       .sort((a,b)=>b.version_no-a.version_no),
   }))
   return {...base,...extras,stage_media,stage_media_groups}

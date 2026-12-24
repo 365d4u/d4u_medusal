@@ -24,11 +24,12 @@ const localR2 = {
   R2_SECRET_ACCESS_KEY:'local-signing-only',R2_BUCKET:'media-test',
 }
 const target = (stage_bucket:OrderStageMediaBucket,version_no=1)=>({stage_bucket,version_no,media_type:'image' as const})
-const prepare = (bucket:OrderStageMediaBucket,version=1)=>({...target(bucket,version),
+const digest = 'a1'+'b'.repeat(62)
+const prepare = (bucket:OrderStageMediaBucket,version=1)=>({...target(bucket,version),content_sha256:digest,
   content_type:'image/webp' as const,byte_size:101,filename:'private-customer.webp'})
 const head = (result:OrderStageMediaPresignResponse)=>({
   ContentType:result.headers['Content-Type'],ContentLength:101,CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,
-  Metadata:{binding:new URL(result.upload_url).searchParams.get('x-amz-meta-binding')!},
+  ChecksumSHA256:new URL(result.upload_url).searchParams.get('x-amz-checksum-sha256')!,
 })
 
 test('IAM allows only the four methods and paths for order staff',()=>{
@@ -45,27 +46,28 @@ test('IAM allows only the four methods and paths for order staff',()=>{
   }
 })
 
-test('real R2 PUT signature binds order, version, staff, cache, type, length and overwrite protection',async t=>{
+test('real R2 PUT signature binds the digest, cache, type, length and overwrite protection',async t=>{
   const saved = process.env
   process.env = {...saved,...localR2}
   t.after(()=>{process.env=saved})
-  const signed = orderStageMediaPresignResponse.parse(await signStageUpload('piece',{...prepare('wax'),...actor}))
+  const signed = orderStageMediaPresignResponse.parse(await signStageUpload(prepare('wax')))
   const url = new URL(signed.upload_url)
-  assert.match(signed.r2_key,/^c365\/order-media\/stages\/wax\/\d{6}\/[a-f0-9]{32}\.webp$/)
+  assert.equal(signed.r2_key,'c365/order-media/wax/a1/'+digest+'.webp')
+  assert.equal(signed.media_url,'https://img.3654u.top/'+signed.r2_key)
+  assert.equal(signed.headers['If-None-Match'],'*')
+  assert.equal((await signStageUpload(prepare('wax',2))).r2_key,signed.r2_key)
   assert.equal(url.pathname,'/media-test/'+signed.r2_key)
   assert.doesNotMatch(signed.upload_url,/private-customer|staff-1|piece/)
   assert.equal(url.searchParams.get('X-Amz-SignedHeaders'),'cache-control;content-length;content-type;host;if-none-match')
   assert.equal(signed.headers['Cache-Control'],DIRECT_UPLOAD_CACHE_CONTROL)
   const input = {...target('wax'),...actor,is_visible:true,r2_key:signed.r2_key,media_url:signed.media_url}
   const valid = head(signed)
-  assert.ok(valid.Metadata.binding)
-  await verifyStageUpload('piece',input,async()=>valid)
-  for (const change of [{ContentType:'image/jpeg'},{ContentLength:0},{ContentLength:99},{ContentLength:16*1024*1024},
-    {Metadata:{}},{CacheControl:'no-cache'}])
-    await assert.rejects(verifyStageUpload('piece',input,async()=>({...valid,...change})),{code:'INVALID_UPLOADED_MEDIA'})
-  for (const change of [{actor_id:'other'},{version_no:2}])
-    await assert.rejects(verifyStageUpload('piece',{...input,...change},async()=>valid),{code:'INVALID_UPLOADED_MEDIA'})
-  await assert.rejects(verifyStageUpload('other',input,async()=>valid),{code:'INVALID_UPLOADED_MEDIA'})
+  assert.equal(valid.ChecksumSHA256,Buffer.from(digest,'hex').toString('base64'))
+  await verifyStageUpload(input,async()=>valid)
+  await verifyStageUpload(input,async()=>({...valid,ChecksumSHA256:undefined}))
+  for (const change of [{ContentType:'image/jpeg'},{ContentLength:0},{ContentLength:16*1024*1024},
+    {ChecksumSHA256:'wrong'},{CacheControl:'no-cache'}])
+    await assert.rejects(verifyStageUpload(input,async()=>({...valid,...change})),{code:'INVALID_UPLOADED_MEDIA'})
 })
 
 // Use a disposable local PG17 clone of the empty backend schema, optionally before this migration.
@@ -124,7 +126,7 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
   const blocked = async(buckets:OrderStageMediaBucket[],code='STAGE_NOT_REACHED')=>{
     const before = heads
     for (const bucket of buckets) {
-      const key = 'c365/order-media/stages/'+bucket+'/202612/'+'a'.repeat(32)+'.webp'
+      const key = 'c365/order-media/'+bucket+'/a1/'+digest+'.webp'
       assert.equal((await api(path+'/presign',409,prepare(bucket))).code,code)
       assert.equal((await api(path+'/versions',409,{stage_bucket:bucket})).code,code)
       assert.equal((await api(path,409,{...target(bucket),r2_key:key,media_url:'https://img.3654u.top/'+key,is_visible:true})).code,code)
@@ -137,6 +139,8 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await api(path+'/presign',403,prepare('sketch'))
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{custom-orders}'")
     await api(path+'/presign',400,{...prepare('sketch'),...actor})
+    for (const content_sha256 of [undefined,digest.toUpperCase(),digest.slice(1),digest+'a','z'.repeat(64)])
+      assert.equal((await api(path+'/presign',400,{...prepare('sketch'),content_sha256})).code,'INVALID_STAGE_MEDIA_REQUEST')
     assert.equal((await api('/other/stage-media/presign',409,prepare('sketch'))).code,'STAGE_NOT_REACHED')
     const legacy = (await api('/old',200)).order
     assert.equal(legacy.stage_media.length,7)
@@ -151,7 +155,9 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await api(path+'/presign',409,prepare('sketch',2))).code,'STAGE_VERSION_NOT_FOUND')
     const first = await prepareFile('sketch')
     await api(path,400,{...first,media_url:'https://other.example/'+first.r2_key})
-    await api(path,400,{...first,r2_key:first.r2_key.replace('stages','legacy')})
+    for (const r2_key of [first.r2_key.replace('/a1/','/ff/'),first.r2_key.replace('sketch','stages/sketch'),
+      first.r2_key.replace('bbb','BBb'),first.r2_key.replace('bbb','bb')])
+      await api(path,400,{...first,r2_key,media_url:'https://img.3654u.top/'+r2_key})
     assert.equal((await api(path,409,{...first,version_no:2})).code,'STAGE_VERSION_NOT_FOUND')
     assert.equal(heads,0)
     const uploaded = files.get(first.r2_key)!
@@ -159,7 +165,11 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await api(path,409,first)).code,'UPLOAD_NOT_FOUND')
     files.set(first.r2_key,{...uploaded,ContentLength:0})
     assert.equal((await api(path,409,first)).code,'INVALID_UPLOADED_MEDIA')
+    files.set(first.r2_key,{...uploaded,ContentLength:99})
+    assert.equal((await api(path,409,first)).code,'INVALID_UPLOADED_MEDIA')
     files.set(first.r2_key,uploaded)
+    await assert.rejects(db.run(work=>commitOrderStageMedia(work,'piece',first,{actor_id:'other'})),
+      {code:'INVALID_UPLOADED_MEDIA'})
     const image = orderStageMediaResponse.parse(await api(path,200,first)).media
     assert.equal(image.uploaded_by,actor.actor_id)
     assert.match(image.stage_version_id!,/^OSV_[A-F0-9]{32}$/)
@@ -173,8 +183,44 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal(latest.revision_note,revision.revision_note)
     assert.equal(latest.created_by,actor.actor_id)
     assert.equal((await api(path+'/versions',409,revision)).code,'CURRENT_VERSION_EMPTY')
+    assert.equal((await api(path,409,{...first,version_no:2})).code,'INVALID_UPLOADED_MEDIA')
     assert.equal((await commit('sketch',2)).stage_version_id,latest.id)
     assert.equal(orderStageMediaVersionResponse.parse(await api(path+'/versions',200,revision)).version.version_no,3)
+  })
+  await t.test('same object on two orders, hidden slots count and concurrent commits stop at nine',async()=>{
+    const old = '/old/stage-media'
+    const existing = (await detail()).stage_media[0]
+    const shared = {...target('sketch'),media_url:existing.media_url,r2_key:existing.media_url.split('.top/')[1],is_visible:false}
+    assert.equal((await api(old,409,shared)).code,'INVALID_UPLOADED_MEDIA')
+    const signed = await api(old+'/presign',200,prepare('sketch'))
+    assert.equal(signed.media_url,existing.media_url)
+    assert.equal(signed.r2_key,shared.r2_key)
+    // Simulate PUT 412. Reuse the original HEAD result without a second write to storage.
+    assert.equal((await api(old,200,shared)).media.is_visible,false)
+    const candidates = await Promise.all(['d','e','f'].map(async hex=>{
+      const result = await api(old+'/presign',200,{...prepare('sketch'),content_sha256:hex.repeat(64)})
+      files.set(result.r2_key,head(result))
+      return {...target('sketch'),r2_key:result.r2_key,media_url:result.media_url,is_visible:true}
+    }))
+    const results = await Promise.allSettled(candidates.map(body=>db.run(work=>
+      commitOrderStageMedia(work,'old',body,actor))))
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+    for (const r of results) if (r.status==='rejected') {
+      assert.equal(r.reason.status,409)
+      assert.equal(r.reason.code,'VERSION_MEDIA_LIMIT_REACHED')
+    }
+    const group = (await api('/old',200)).order.stage_media_groups[0]
+    assert.equal(group.max_items_per_version,9)
+    assert.equal(group.versions.find((v:any)=>v.version_no===1).media.length,9)
+    assert.equal(group.media_count,8)
+    const before = heads
+    for (const error of [await api(old+'/presign',409,prepare('sketch')),await api(old,409,candidates[0])]) {
+      assert.equal(error.code,'VERSION_MEDIA_LIMIT_REACHED')
+      assert.match(error.message,/最多支持 9 个素材，请新建版本/)
+    }
+    assert.equal(heads,before)
+    await api(old+'/presign',200,prepare('sketch',2))
+    await api(old,200,{...shared,version_no:2,is_visible:true})
   })
   await t.test('confirmed advancement, production sequence and visibility rechecks even during HEAD',async()=>{
     const advance = (version:number,current_stage:string)=>api('/piece/milestones',200,
