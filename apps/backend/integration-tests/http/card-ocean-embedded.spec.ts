@@ -79,13 +79,19 @@ medusaIntegrationTestRunner({
         return api.post('/webhooks/oceanpayment',xml,{headers:{'content-type':'application/xml'},validateStatus:()=>true})
       }
       expect((await notify('invalid')).status).toBe(422)
-      expect((await confirm()).data).toEqual({status:'pending'})
+      expect((await confirm()).data).toEqual({
+        status:'pending',intent_id:intent.id,method:'ocean_card',status_classification:'incomplete_or_empty',
+        safe_to_retry:false,can_request_cancel:false,manual_review:false,retry_after_seconds:5,
+      })
       expect((await db.query('SELECT 1 FROM d4u_custom_payment_tranche')).rows).toHaveLength(0)
       psp.oceanOrders.set(intent.intent_no,{...queryRow(fields),payment_id:'op-winner',payment_results:'1'})
       const [browser,hook,returned] = await Promise.all([capture(intent.id),notify(),confirm()])
       expect([browser.status,hook.status,hook.data,returned.status]).toEqual([200,200,'receive-ok',200])
       expect(browser.data).toMatchObject({status:'settled',receipt:{amount_cents:15000,payment_method:'credit_card'}})
-      expect(returned.data).toEqual(browser.data)
+      expect(returned.data).toEqual({...browser.data,
+        intent_id:intent.id,method:'ocean_card',status_classification:'captured',
+        safe_to_retry:false,can_request_cancel:false,manual_review:false,retry_after_seconds:5,
+      })
       expect((await capture(intent.id)).data).toEqual(browser.data)
       expect((await notify()).data).toBe('receive-ok')
       const {rows:[order]} = await db.query('SELECT * FROM d4u_custom_order WHERE id=$1',[draft.id])

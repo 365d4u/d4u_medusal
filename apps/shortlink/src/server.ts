@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { authorized, type Config } from './config'
-import { classify, countClick, createLink, field, type Body } from './links'
+import { classify, countClick, createLink, listLinks, codePattern, statusSql, field, type Body } from './links'
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -28,17 +28,22 @@ async function readBody(req: IncomingMessage): Promise<Body> {
   return value
 }
 
-const publicPath = /^\/([a-z0-9]{1,12})\/([a-zA-Z0-9]{8})$/
-const linkPath = /^\/api\/links\/([a-z0-9]{1,12})\/([a-zA-Z0-9]{8})(\/revoke)?$/
+const segment = '/([a-z0-9]{1,12})/(' + codePattern + ')'
+const publicPath = new RegExp('^' + segment + '$')
+const linkPath = new RegExp('^/api/links' + segment + '(/revoke)?$')
 
 async function management(req: IncomingMessage, res: ServerResponse, path: string, db: Pool, config: Config) {
   if (!config.secret) return json(res, 503, { code: 'NOT_CONFIGURED' })
   if (!authorized(config.secret, req.headers['x-shortlink-api-token'])) return json(res, 401, { code: 'UNAUTHORIZED' })
+  if (req.method === 'GET' && path === '/api/links') {
+    const { status, data } = await listLinks(db, config, new URL(req.url!, config.base).searchParams)
+    return json(res, status, data)
+  }
   const match = linkPath.exec(path)
   if (req.method === 'GET' && match && !match[3]) {
     const { rows: [link] } = await db.query(`SELECT id,namespace,code,created_at,expires_at,revoked_at,
       click_count,bot_click_count,last_clicked_at,
-      CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at<=now() THEN 'expired' ELSE 'active' END AS status
+      ${statusSql} AS status
       FROM public.d4u_short_link WHERE namespace=$1 AND code=$2`, [match[1], match[2]])
     return link ? json(res, 200, link) : json(res, 404, { code: 'NOT_FOUND' })
   }

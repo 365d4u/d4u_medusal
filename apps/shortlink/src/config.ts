@@ -16,6 +16,11 @@ function origin(raw: string) {
 export function configuration(env: NodeJS.ProcessEnv) {
   const allowed = new Set((env.SHORTLINK_ALLOWED_ORIGINS ?? 'https://www.365d4u.com')
     .split(',').map(value => origin(value.trim())))
+  const hosts = new Set((env.SHORTLINK_ALLOWED_HOSTS ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean))
+  for (const host of hosts) {
+    if (!/^[a-z0-9.-]+$/.test(host) || new URL('https://' + host).hostname !== host)
+      throw new Error('Expected an exact shortlink hostname')
+  }
   const fallback = https(env.SHORTLINK_FALLBACK_URL ?? 'https://www.365d4u.com/track/expired')
   if (!fallback) throw new Error('Invalid fallback URL')
   return {
@@ -24,7 +29,9 @@ export function configuration(env: NodeJS.ProcessEnv) {
     secret: env.SHORTLINK_API_TOKEN?.trim(),
     target(raw: unknown) {
       const url = https(raw)
-      return url && allowed.has(url.origin) && url.href.length <= 4096 ? url.href : null
+      if (!url || url.href.length > 4096) return null
+      const trustedHost = !url.port && (url.hostname.endsWith('.365d4u.com') || hosts.has(url.hostname))
+      return trustedHost || allowed.has(url.origin) ? url.href : null
     },
   }
 }

@@ -227,9 +227,10 @@ async function projectFacts(db:Connection,source:Source,ref:string,mode:Mode,pos
       await ledger.verify()
       if (!mode.dryRun) {
         const changes=new Map<string,bigint>()
-        if (!flow && (c.kind==='invoice' || c.parts.some(p=>p.progressOrder))) for (const o of orders)
+        const progressIds=new Set(c.parts.flatMap(p=>p.progressOrder?[p.progressOrder]:[]))
+        if (!flow && (c.kind==='invoice' || progressIds.size)) for (const o of orders)
           changes.set(o.id,ledger.balance('order:'+o.id)-before.get(o.id)!)
-        await refreshPaid(db,orders,changes)
+        await refreshPaid(db,orders,changes,progressIds)
       }
     }
     return result??{state:'verified',inserted}

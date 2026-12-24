@@ -165,7 +165,7 @@ export async function allocationRoot(db:Connection,o:Row) {
   return null
 }
 
-export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<string,bigint>()) {
+export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<string,bigint>(),progressIds=new Set<string>()) {
   for (const o of orders) {
     const {rows:[{net}]}=await db.query(`SELECT coalesce(sum(delta_cents),0)::text net
       FROM d4u_order_payment_link WHERE business_env=$1 AND order_id=$2`,[businessEnvironment(),o.id])
@@ -175,10 +175,14 @@ export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<str
     // historical snapshot. Never erase its opening balance or add it twice.
     const expected=String(BigInt(o.total_paid_cents)+(changes.get(o.id)??0n))
     const basis=snapshot && net!==expected?'snapshot':'links'
+    // paid_ratio_bps is generated from total_paid_cents; paymentStatusSql reads the same balance.
+    const paid=basis==='links'?net:expected
+    const activate=progressIds.has(o.id) && o.status==='draft' && BigInt(paid)>0n
     await db.query(`UPDATE d4u_order SET total_paid_cents=$2,version=version+1,updated_at=now(),
+      status=CASE WHEN $4 THEN 'active' ELSE status END,
       detail_json=coalesce(detail_json,'{}')||jsonb_build_object('payment_basis',$3::text)
-      WHERE id=$1 AND (total_paid_cents<>$2 OR detail_json->>'payment_basis' IS DISTINCT FROM $3)`,
-      [o.id,basis==='links'?net:expected,basis])
+      WHERE id=$1 AND (total_paid_cents<>$2 OR detail_json->>'payment_basis' IS DISTINCT FROM $3 OR $4)`,
+      [o.id,paid,basis,activate])
   }
 }
 

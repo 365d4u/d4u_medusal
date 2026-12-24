@@ -20,6 +20,7 @@ export const STAFF_PAGES = [
   // No prefix grants. The two methods on this resource are matched exactly below.
   {id:'contact-channels-edit',label:'Edit contact channels',paths:['/settings/contact-channels'],api:[]},
   {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
+  {id:'short-links',label:'短链管理',paths:['/short-links'],api:[]},
   {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards','order-progress-links']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
@@ -128,6 +129,12 @@ export function canPublishProducts(grant?: StaffGrant | null) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/short-links(?:\/|$)/.test(resource)) {
+    const manage=grant.super_admin || grant.pages.includes('short-links')
+    if (/^\/admin\/short-links\/?$/.test(resource))
+      return (method==='GET' && (manage || grant.pages.includes('custom-orders'))) || (method==='POST' && manage)
+    return manage && method==='POST' && /^\/admin\/short-links\/(?:g|p|pay)\/[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}\/revoke\/?$/.test(resource)
+  }
   if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
     if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')

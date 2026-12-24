@@ -4,8 +4,8 @@ import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
 import { assertSameOwner, billingOwner, checkCharge, matchNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { computeUnifiedOrderStageThresholds, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse,
-  type AdminOrderProgressListResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
+import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse,
+  type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
 
 export interface Link extends AdminProgressOwner {
@@ -37,7 +37,7 @@ export async function readLink(db:Connection,token:string,lock=false) {
     FROM public.d4u_order_progress_link WHERE token_hash=$1 ${lock?'FOR UPDATE':''}`,[sha256(token)])).rows[0]
 }
 export async function readItems(db:Connection,ids:string[],lock=false) {
-  return (await db.query<LinkItem>(`SELECT i.*,coalesce(i.paid_at,c.paid_at) AS paid_at,
+  return (await db.query<LinkItem>(`SELECT i.*,i.paid_at_issue::text AS paid_at_issue,coalesce(i.paid_at,c.paid_at) AS paid_at,
     c.status='paid' OR i.paid_at IS NOT NULL AS settled,
     c.status='open' AND c.access_token=i.payment_card_token AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS payable
     FROM public.d4u_order_progress_link_item i
@@ -73,20 +73,24 @@ export function display(order:ProgressOrder) {
   }
 }
 async function mediaGroups(db:Connection,orders:ProgressOrder[]) {
+  const previews=new Map<string,{at:number;url:string}>()
   const groups=new Map(orders.map(o=>[o.order_id,orderProgressFocusStages.map(kind=>({
     kind,media:[] as OrderProgressTrackItem['media_groups'][number]['media'],
   }))]))
   for (const row of await visibleOrderMediaBatch(db,[...groups.keys()])) {
-    const group=groups.get(row.order_id)?.find(g=>g.kind===row.gallery_kind)
-    if (!group || !publicAsset(row.media_url)) continue
+    if (!publicAsset(row.media_url)) continue
     const media=studioMedia(row.media_url)
-    if (media?.type===row.media_type) group.media.push(media)
+    if (media?.type!==row.media_type) continue
+    groups.get(row.order_id)?.find(g=>g.kind===row.gallery_kind)?.media.push(media)
+    const at=new Date(row.captured_at ?? row.snapshot_at).getTime()
+    if (media.type==='image' && at>=(previews.get(row.order_id)?.at ?? -Infinity))
+      previews.set(row.order_id,{at,url:media.url})
   }
-  return groups
+  return {groups,previews}
 }
 function projection(i:LinkItem,order:ProgressOrder): OrderProgressItem {
   return {item_id:i.id,...display(order),focus_stage:i.focus_stage,milestone_label:i.milestone_label,
-    next_amount_cents:i.next_amount_cents,confirmed_at:i.confirmed_at?.toISOString() ?? null,paid_at:i.paid_at?.toISOString() ?? null,
+    amount_cents:i.next_amount_cents,next_amount_cents:i.next_amount_cents,confirmed_at:i.confirmed_at?.toISOString() ?? null,paid_at:i.paid_at?.toISOString() ?? null,
     status:i.settled ? 'paid' : !i.confirmed_at ? 'pending' : i.next_amount_cents ? 'confirmed_unpaid' : 'confirmed_no_payment'}
 }
 function summary(items:OrderProgressItem[]): OrderProgressSummary {
@@ -104,7 +108,7 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
   const rows = await readItems(db,[link.id])
   try {
     const orders = await currentOrders(db,link,rows)
-    const groups=await mediaGroups(db,[...orders.values()])
+    const {groups}=await mediaGroups(db,[...orders.values()])
     const items:OrderProgressTrackItem[] = rows.map(row=>{
       const order = orders.get(row.order_id)!
       const item = projection(row,order)
@@ -156,20 +160,42 @@ export async function searchProgressCustomers(db:Connection,q:string):Promise<Ad
   }
   const customers:AdminOrderProgressSearchResponse['customers']=[]
   for (const root of roots.values()) {
-    const owner=await billingOwner(db,root)
-    if (!owner) continue
-    const {rows}=await db.query<ProgressOrder>(progressOrders+
-      ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
-    if (!rows.length) continue
-    const groups=await mediaGroups(db,rows)
-    const orders=rows.map(o=>{
-      const media_counts={sketch:0,cad:0,wax:0,casting:0}
-      for (const g of groups.get(o.order_id)!) media_counts[g.kind]=g.media.length
-      return {...display(o),order_id:o.order_id,legacy_order_no:o.legacy_order_no,media_counts,
-        paid_ratio_bps:o.paid_ratio_bps,thresholds:o.currency_code==='usd' && o.minor_digits===2
-          ? computeUnifiedOrderStageThresholds(o):null}
-    })
-    customers.push({...owner,can_collect:!!owner.customer_email,orders})
+    const customer=await familyOrders(db,root)
+    if (customer?.orders.length) customers.push(customer)
   }
   return {customers}
+}
+
+async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderProgressOrdersResponse|null> {
+  const owner=await billingOwner(db,root)
+  if (!owner) return null
+  const {rows}=await db.query<ProgressOrder>(progressOrders+
+    ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
+  const {groups,previews}=await mediaGroups(db,rows)
+  const orders=rows.map(o=>{
+    const media_counts={sketch:0,cad:0,wax:0,casting:0}
+    for (const g of groups.get(o.order_id)!) media_counts[g.kind]=g.media.length
+    const view=display(o)
+    const thresholds=o.currency_code==='usd' && o.minor_digits===2 ? computeUnifiedOrderStageThresholds(o):null
+    const due=o.grand_total_cents===null ? null : BigInt(o.grand_total_cents)-BigInt(o.total_paid_cents)
+    const remaining=due===null ? null : due>0n ? due : 0n
+    // Suggest the next monetary milestone, including full settlement before shipping.
+    const next=view.current_stage ? Math.min(mapStudioStageToThresholdStageNo(view.current_stage),3) : 0
+    const shortfall=thresholds?.stages[next].shortfall_cents
+    const suggested=remaining===null || shortfall===undefined ? null :
+      BigInt(shortfall)>remaining ? remaining.toString() : shortfall
+    return {...view,order_id:o.order_id,legacy_order_no:o.legacy_order_no,media_counts,
+      title:o.title,fulfillment_mode:o.fulfillment_mode,preview_url:previews.get(o.order_id)?.url ?? view.thumbnail_url,
+      product_total_cents:o.product_total_cents,grand_total_cents:o.grand_total_cents,total_paid_cents:o.total_paid_cents,
+      remaining_cents:remaining?.toString() ?? null,suggested_payment_cents:suggested,
+      paid_ratio_bps:o.paid_ratio_bps,thresholds}
+  })
+  return {...owner,can_collect:!!owner.customer_email,orders}
+}
+
+export async function progressCustomerOrders(db:Connection,customer_no:string) {
+  const root=await resolveRootCustomer(db,{customer_no})
+  const customer=root && await familyOrders(db,root)
+  if (!customer) throw new CustomizationError(404,'CUSTOMER_NOT_FOUND','Customer unavailable')
+  return customer
 }
