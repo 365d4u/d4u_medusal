@@ -277,6 +277,18 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   const free=await post(confirmPath,{token,mode:'all',amount_cents:999})
   assert.equal((await free.json()).status,'confirmed_no_payment')
   assert.equal((await db.query('SELECT id FROM d4u_custom_payment_card')).rows.length,0)
+  await t.test('public progress titles hide phone numbers and embedded IDs but retain jewelry specifications',async()=>{
+    const hidden=['Ring 13800138000','+1 415-555-0199','(415) 555-0199','415.555.0199','Pendant 555-0199',
+      'Ring OPL_abc123','Chain ORD_01ABC','Pendant CUS1234 gold','Bracelet(CC_AB-12)','戒指ord_abc123']
+    const visible=['18K Gold Pendant 2.5ct','18K White Gold Diamond Cuban Link Chain',
+      'Custom Moissanite Ring 2.5ct','14K Ring 6.5mm 2026']
+    for (const title of [...hidden,...visible]) {
+      await db.query('UPDATE public.d4u_order SET title=$1 WHERE id=$2',[title,id])
+      const response=await track(token,'192.0.2.122')
+      assert.equal(response.status,200)
+      assert.equal((await response.json()).items[0].product_title,hidden.includes(title)?'Custom Jewelry':title,title)
+    }
+  })
   await db.query(`UPDATE public.d4u_order SET title='private@example.test',status='private',
     preview_url='https://img.365d4u.cn/private.png' WHERE order_no=$1`,[product])
   const protectedOrder = (await (await track(token)).json()).items[0]

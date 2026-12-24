@@ -76,7 +76,10 @@ export function repriceProgressItems(items:LinkItem[],orders:Map<string,Progress
 
 function productTitle(value:string) {
   const title=value.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu,' ').trim()
-  if (!title || /^(?:(?:ORD|OPL)_[\w-]+|CD\d[\w-]*)$/i.test(title) || /\S+@\S+\.\S+/.test(title))
+  const internalId=/(?:ORD|OPL|CC)_[\w-]+|CUS\d{4,}|^CD\d[\w-]*$/i
+  // Count seven digits across phone punctuation, stopping at jewelry units such as K, ct or mm.
+  const phone=/\p{Nd}(?:[\s().+/\p{Pd}]*\p{Nd}){6}/u
+  if (!title || internalId.test(title) || phone.test(title) || /\S+@\S+\.\S+/.test(title))
     return 'Custom Jewelry'
   return title.slice(0,120).replace(/[\ud800-\udbff]$/,'').trimEnd()
 }
