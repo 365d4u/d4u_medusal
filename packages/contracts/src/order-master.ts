@@ -1,4 +1,6 @@
-import type { StudioStage } from './studio-order'
+import { z } from 'zod'
+import { studioStages, type StudioStage } from './studio-order'
+import { DIRECT_UPLOAD_CACHE_CONTROL } from './media-upload'
 import { POLICY_A_CUMULATIVE, POLICY_B_DEFAULT } from './threshold-policy'
 
 export const unifiedOrderOrigins = ['website_checkout','website_admin','crm_api','legacy_flow','legacy_custom'] as const
@@ -105,7 +107,122 @@ export interface UnifiedOrder extends UnifiedOrderSummary, Milestones, Tracking 
   custom_stage_thresholds_json: unknown
   spec_json: unknown
 }
+export const ORDER_STAGE_MEDIA_BUCKETS = ['sketch','cad','wax','casting','finished'] as const
+export type OrderStageMediaBucket = typeof ORDER_STAGE_MEDIA_BUCKETS[number]
+export type StageMediaOrder = Pick<UnifiedOrderSummary,'fulfillment_mode'|'current_stage'|'status'>
+export interface OrderStageMediaAccess {
+  bucket: OrderStageMediaBucket
+  unlocked: boolean
+  lock_reason_code: 'STAGE_NOT_REACHED' | 'PREVIOUS_PRODUCTION_STEP_REQUIRED' | null
+  lock_reason_message: string | null
+  latest_version_no: number
+  can_create_version: boolean
+  /** Visible, owned files across all versions. */
+  media_count: number
+}
+
+type VersionRef = { stage_bucket: OrderStageMediaBucket, version_no: number }
+type MediaRef = { gallery_kind: string, version_no: number, is_visible: boolean }
+
+/** Call with all owned media and explicit versions. V1 exists even before the first upload. */
+export function evaluateOrderStageMediaAccess(
+  order: StageMediaOrder, media: readonly MediaRef[] = [], versions: readonly VersionRef[] = []
+): OrderStageMediaAccess[] {
+  const stage = studioStages.indexOf(order.current_stage || 'sketch')
+  const cancelled = order.status.trim().toLowerCase() === 'cancelled'
+  const counts = new Map<string,number>()
+  for (const file of media) if (file.is_visible)
+    counts.set(file.gallery_kind,(counts.get(file.gallery_kind) ?? 0)+1)
+  return ORDER_STAGE_MEDIA_BUCKETS.map(bucket => {
+    const production = bucket !== 'sketch' && bucket !== 'cad'
+    const required = production ? 'production' : bucket
+    const previous = bucket === 'casting' ? 'wax' : bucket === 'finished' ? 'casting' : null
+    let lock_reason_code: OrderStageMediaAccess['lock_reason_code'] = null
+    let lock_reason_message: string | null = null
+    if (order.fulfillment_mode !== 'bespoke' || cancelled || stage < studioStages.indexOf(required)) {
+      lock_reason_code = 'STAGE_NOT_REACHED'
+      lock_reason_message = order.fulfillment_mode !== 'bespoke' ? '仅定制订单可添加阶段素材'
+        : cancelled ? '订单已取消'
+        : required === 'production' ? '订单尚未进入生产阶段'
+        : required === 'cad' ? '订单尚未进入 3D 设计阶段' : '订单阶段无效'
+    } else if (previous && !counts.get(previous)) {
+      lock_reason_code = 'PREVIOUS_PRODUCTION_STEP_REQUIRED'
+      lock_reason_message = previous === 'wax' ? '请先添加可见的蜡模素材' : '请先添加可见的银模素材'
+    }
+    const latest_version_no = versions.reduce((n,v) =>
+      v.stage_bucket === bucket ? Math.max(n,v.version_no) : n,1)
+    const unlocked = lock_reason_code === null
+    return {bucket,unlocked,lock_reason_code,lock_reason_message,latest_version_no,
+      can_create_version:unlocked && media.some(m => m.gallery_kind === bucket &&
+        m.version_no === latest_version_no && m.is_visible),media_count:counts.get(bucket) ?? 0}
+  })
+}
+
+const stageBucket = z.enum(ORDER_STAGE_MEDIA_BUCKETS)
+const versionNo = z.int().positive().max(2147483647)
+export const orderStageMediaExtensions = {
+  'image/jpeg':'jpg','image/png':'png','image/webp':'webp',
+  'video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm',
+} as const
+export const orderStageMediaMaxBytes = { image:15*1024*1024, video:100*1024*1024 } as const
+const contentType = z.enum(Object.keys(orderStageMediaExtensions) as (keyof typeof orderStageMediaExtensions)[])
+const uploadTarget = {stage_bucket:stageBucket,version_no:versionNo,media_type:z.enum(['image','video'])}
+export const orderStageMediaVersionRequest = z.strictObject({
+  stage_bucket:stageBucket,revision_note:z.string().trim().min(1).max(2000).regex(/^[^\x00]+$/).nullish(),
+})
+export const orderStageMediaPresignRequest = z.strictObject({
+  ...uploadTarget, content_type:contentType, byte_size:z.int().positive(),
+  filename:z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f\x7f]+$/),
+}).refine(v => v.content_type.startsWith(v.media_type+'/') && v.byte_size <= orderStageMediaMaxBytes[v.media_type])
+
+export const orderStageMediaOrigin = 'https://img.3654u.top'
+export const orderStageMediaPrefix = 'c365/order-media/stages/'
+const objectKey = z.string().max(160).refine(key => key.startsWith(orderStageMediaPrefix) &&
+  stageBucket.safeParse(key.slice(orderStageMediaPrefix.length).split('/')[0]).success &&
+  /^[a-z]+\/[0-9]{4}(?:0[1-9]|1[0-2])\/[a-f0-9]{32}\.(?:jpg|jpeg|png|webp|mp4|mov|webm)$/.test(key.slice(orderStageMediaPrefix.length)))
+export const orderStageMediaCommitRequest = z.strictObject({
+  ...uploadTarget, media_url:z.string().max(2048), r2_key:objectKey, is_visible:z.boolean(),
+}).refine(v => v.media_url === orderStageMediaOrigin+'/'+v.r2_key &&
+  v.r2_key.startsWith(orderStageMediaPrefix+v.stage_bucket+'/') &&
+  (v.media_type === 'video') === /\.(mp4|mov|webm)$/.test(v.r2_key))
+export const orderStageMediaVisibilityRequest = z.strictObject({is_visible:z.boolean()})
+export const orderStageMediaPresignResponse = z.strictObject({
+  method:z.literal('PUT'), upload_url:z.url({protocol:/^https$/,hostname:/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/}),
+  expires_in_seconds:z.int().positive(),
+  headers:z.strictObject({'Content-Type':contentType,'Cache-Control':z.literal(DIRECT_UPLOAD_CACHE_CONTROL),
+    'If-None-Match':z.literal('*')}),
+  media_url:z.string(), r2_key:objectKey,
+}).refine(v => v.media_url === orderStageMediaOrigin+'/'+v.r2_key)
+
+const stageVersion = z.strictObject({
+  id:z.string().nullable(), stage_bucket:stageBucket, version_no:versionNo,
+  revision_note:z.string().nullable(), created_by:z.string().nullable(), created_at:z.string().nullable(),
+})
+export const orderStageMediaVersionResponse = z.strictObject({version:stageVersion})
+export const orderStageMediaResponse = z.strictObject({media:z.strictObject({
+  id:z.string(), gallery_kind:stageBucket, media_type:uploadTarget.media_type, media_role:z.string().nullable(),
+  media_url:z.string(), crop_index:z.int().nullable(), sort_order:z.int(), captured_at:z.string().nullable(),
+  snapshot_at:z.string(), version_no:versionNo, stage_version_id:z.string().nullable(),
+  is_visible:z.boolean(), uploaded_by:z.string().nullable(),
+})})
+export type OrderStageMediaVersionRequest = z.infer<typeof orderStageMediaVersionRequest>
+export type OrderStageMediaPresignRequest = z.infer<typeof orderStageMediaPresignRequest>
+export type OrderStageMediaCommitRequest = z.infer<typeof orderStageMediaCommitRequest>
+export type OrderStageMediaVisibilityRequest = z.infer<typeof orderStageMediaVisibilityRequest>
+export type OrderStageMediaPresignResponse = z.infer<typeof orderStageMediaPresignResponse>
+export type OrderStageMediaVersionResponse = z.infer<typeof orderStageMediaVersionResponse>
+export type OrderStageMediaResponse = z.infer<typeof orderStageMediaResponse>
+export type OrderStageMediaVersion = z.infer<typeof stageVersion>
+export interface OrderStageMediaGroup extends OrderStageMediaAccess {
+  /** Newest first, including implicit v1 and hidden media for staff correction. */
+  versions: (OrderStageMediaVersion & {media:OrderStageMediaResponse['media'][]})[]
+}
+
 export interface UnifiedOrderStageMedia {
+  version_no?: number
+  stage_version_id?: string | null
+  uploaded_by?: string | null
+  is_visible?: boolean
   id: string
   gallery_kind: string
   media_type: 'image' | 'video'
@@ -124,7 +241,7 @@ export interface AdminUnifiedOrderListResponse {
 }
 export interface AdminUnifiedOrderResponse { order: UnifiedOrder }
 export interface AdminUnifiedOrderDetailResponse {
-  order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[], payment_links?: OrderPaymentLink[] }
+  order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[], stage_media_groups: OrderStageMediaGroup[], payment_links?: OrderPaymentLink[] }
 }
 
 export const manualRefundChannels = ['paypal_manual','oceanpayment_manual','bank_transfer','other'] as const

@@ -1,0 +1,131 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { signStageUpload, verifyStageUpload, type StageUploadVerifier } from '../../lib/order-stage-media-upload'
+import {
+  orderStageMediaCommitRequest, orderStageMediaPresignRequest, orderStageMediaVersionRequest,
+  orderStageMediaVisibilityRequest, type OrderStageMediaBucket, type OrderStageMediaResponse,
+  type OrderStageMediaVersion, type StageMediaOrder, type StaffAuditLog,
+} from '../../shared/contracts'
+import type { Connection } from '../customization/store'
+import type { AccountWork } from './database'
+import { AccountError } from './errors'
+import { listOrderStageMediaGroups, mediaColumns, versionColumns } from './order-stage-media'
+
+type OrderRow = StageMediaOrder & {id:string,order_no:string}
+type Media = OrderStageMediaResponse['media']
+type Actor = {
+  actor_id:string
+  identity?:Pick<StaffAuditLog,'actor_open_id'|'actor_name'|'source_channel'>
+  started?:number
+}
+const newId = (prefix:string)=>prefix+'_'+randomBytes(16).toString('hex').toUpperCase()
+
+function validate<T>(schema:{safeParse:(value:unknown)=>{success:true,data:T}|{success:false}},body:unknown) {
+  const result = schema.safeParse(body)
+  if (!result.success) throw new AccountError(400,'INVALID_STAGE_MEDIA_REQUEST')
+  return result.data
+}
+
+// All writes serialize on the formal order with milestone changes and other media writes.
+// A separate statement after FOR UPDATE takes a fresh READ COMMITTED snapshot.
+async function state(db:Connection,id:string,lock=true) {
+  const {rows:[order]} = await db.query<OrderRow>(`SELECT id,order_no,status,fulfillment_mode,current_stage
+    FROM public.d4u_order WHERE id=$1 AND deleted_at IS NULL`+(lock?' FOR UPDATE':''),[id])
+  if (!order) throw new AccountError(404,'ORDER_NOT_FOUND')
+  return {order,groups:await listOrderStageMediaGroups(db,order)}
+}
+
+function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderStageMediaBucket,version?:number) {
+  const group = groups.find(g=>g.bucket===bucket)!
+  if (group.lock_reason_code) throw new AccountError(409,group.lock_reason_code,undefined,
+    {stage_bucket:bucket,message:group.lock_reason_message})
+  if (version!==undefined && !group.versions.some(v=>v.version_no===version))
+    throw new AccountError(409,'STAGE_VERSION_NOT_FOUND')
+  return group
+}
+
+async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/presign'|'/:mediaId',
+  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean}) {
+  const method = suffix==='/:mediaId'?'PATCH':'POST'
+  const route = '/admin/unified-orders/:id/stage-media'+suffix
+  await db.query(`INSERT INTO public.d4u_staff_audit_log
+    (id,request_id,actor_type,actor_id,source_channel,http_method,route_template,action,resource_type,
+      resource_id,status_code,outcome,duration_ms,safe_summary_json,actor_open_id,actor_name)
+    VALUES ($1,$2,'staff',$3,$4,$5,$6,$7,'unified-orders',$8,200,'success',$9,$10,$11,$12)`,
+    [randomUUID(),randomUUID(),actor.actor_id,actor.identity?.source_channel ?? 'unknown',method,route,method+' '+route,id,
+      actor.started===undefined ? 0 : Math.round(performance.now()-actor.started),
+      {body_keys:[],query_keys:[],...details},actor.identity?.actor_open_id,actor.identity?.actor_name])
+}
+
+export async function createOrderStageMediaVersion(work:AccountWork,id:string,body:unknown,actor:Actor) {
+  const {stage_bucket,revision_note} = validate(orderStageMediaVersionRequest,body)
+  return work.transaction(async db=>{
+    const group = requireAccess(await state(db,id),stage_bucket)
+    if (!group.can_create_version) throw new AccountError(409,'CURRENT_VERSION_EMPTY')
+    const version_no = group.latest_version_no+1
+    const {rows:[version]} = await db.query<OrderStageMediaVersion>(`INSERT INTO public.d4u_order_stage_version
+      (id,order_id,stage_bucket,version_no,revision_note,created_by)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${versionColumns}`,
+      [newId('OSV'),id,stage_bucket,version_no,revision_note ?? null,actor.actor_id])
+    await audit(db,id,actor,'/versions',{stage_bucket,version_no})
+    return {version}
+  })
+}
+
+export async function presignOrderStageMediaUpload(work:AccountWork,id:string,body:unknown,actor:Actor) {
+  const input = validate(orderStageMediaPresignRequest,body)
+  const {stage_bucket,version_no} = input
+  return work.transaction(async db=>{
+    requireAccess(await state(db,id),stage_bucket,version_no)
+    const signed = await signStageUpload(id,{...input,actor_id:actor.actor_id})
+    await audit(db,id,actor,'/presign',{stage_bucket,version_no})
+    return signed
+  })
+}
+
+export async function commitOrderStageMedia(work:AccountWork,id:string,body:unknown,actor:Actor,
+  verify?:StageUploadVerifier) {
+  const input = validate(orderStageMediaCommitRequest,body)
+  const {stage_bucket,version_no,media_type,media_url,is_visible,r2_key} = input
+  // Do not hold a row lock during R2 I/O. Recheck the gate under lock after HEAD.
+  requireAccess(await state(work,id,false),stage_bucket,version_no)
+  await verifyStageUpload(id,{...input,actor_id:actor.actor_id},verify)
+  return work.transaction(async db=>{
+    const current = await state(db,id)
+    const group = requireAccess(current,stage_bucket,version_no)
+    const version = group.versions.find(v=>v.version_no===version_no)!
+    let versionId = version.id
+    if (!versionId) {
+      versionId = newId('OSV')
+      await db.query(`INSERT INTO public.d4u_order_stage_version (id,order_id,stage_bucket,version_no,created_by)
+        VALUES ($1,$2,$3,1,$4)`,[versionId,id,stage_bucket,actor.actor_id])
+    }
+    const {rows:[media]} = await db.query<Media>(`INSERT INTO public.d4u_order_stage_media
+      (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_role,media_url,
+        version_no,stage_version_id,uploaded_by,is_visible,snapshot_at,sort_order)
+      VALUES ($1,$2,$3,'website_admin',$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),$13)
+      ON CONFLICT (source_system,source_report_id) DO NOTHING RETURNING ${mediaColumns}`,
+      [newId('OSM'),id,current.order.order_no,r2_key,stage_bucket,media_type,media_type==='video'?'video':'orig',
+        media_url,version_no,versionId,actor.actor_id,is_visible,
+        version.media.reduce((n,file)=>Math.max(n,file.sort_order),-1)+1])
+    if (!media) throw new AccountError(409,'MEDIA_ALREADY_REGISTERED')
+    await audit(db,id,actor,'',{stage_bucket,version_no,media_id:media.id,is_visible})
+    return {media}
+  })
+}
+
+export async function updateOrderStageMediaVisibility(work:AccountWork,id:string,mediaId:string,body:unknown,actor:Actor) {
+  const {is_visible} = validate(orderStageMediaVisibilityRequest,body)
+  return work.transaction(async db=>{
+    const current = await state(db,id)
+    const group = current.groups.find(g=>g.versions.some(v=>v.media.some(m=>m.id===mediaId)))
+    if (!group || current.order.fulfillment_mode!=='bespoke') throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    // Always permit hiding a mistaken upload, even after cancellation or an upstream hide.
+    if (is_visible) requireAccess(current,group.bucket)
+    const {rows:[media]} = await db.query<Media>(`UPDATE public.d4u_order_stage_media
+      SET is_visible=$3,updated_at=now() WHERE order_id=$1 AND id=$2 AND gallery_kind=$4
+      RETURNING ${mediaColumns}`,[id,mediaId,is_visible,group.bucket])
+    if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId,is_visible})
+    return {media}
+  })
+}

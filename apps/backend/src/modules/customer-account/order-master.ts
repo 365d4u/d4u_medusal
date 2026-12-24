@@ -11,7 +11,7 @@ import { evaluateUnifiedOrderStagePaymentGate, studioStages, unifiedOrderStatuse
   type AdminUnifiedOrderQuery, type AdminUnifiedOrderListResponse, type UnifiedOrder,
   type UnifiedOrderSummary } from '../../shared/contracts'
 import { assertPaymentCurrent, paymentLinks } from './order-payment-links'
-import { visibleOrderMedia } from './order-stage-media'
+import { listOrderStageMediaGroups, ownedOrderMedia } from './order-stage-media'
 
 type Cents = bigint | string | number
 const maxAmount = 9223372036854775807n
@@ -241,5 +241,7 @@ export async function listUnifiedOrders(db:Connection,input:AdminUnifiedOrderQue
 
 export async function getUnifiedOrderDetail(db:Connection,id:string) {
   const order = await readUnifiedOrder(db,id)
-  return {...order,stage_media:await visibleOrderMedia(db,id),payment_links:await paymentLinks(db,{order:id})}
+  const files = await ownedOrderMedia(db,id,true)
+  return {...order,stage_media:files.filter(m=>m.is_visible),
+    stage_media_groups:await listOrderStageMediaGroups(db,order,files),payment_links:await paymentLinks(db,{order:id})}
 }

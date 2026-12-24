@@ -1,5 +1,6 @@
 import type { Connection } from '../customization/store'
-import type { UnifiedOrderStageMedia } from '../../shared/contracts'
+import { evaluateOrderStageMediaAccess, type OrderStageMediaGroup, type OrderStageMediaResponse,
+  type OrderStageMediaVersion, type StageMediaOrder } from '../../shared/contracts'
 
 // Both queries supply a batch with legacy_staging_id and order_no. A staging
 // key is authoritative, even if the displayed number differs. An unresolved key
@@ -23,15 +24,44 @@ const owners = `unique_numbers AS MATERIALIZED (
     LEFT JOIN ambiguous a ON a.number=u.number
   )`
 
-// An additional historical duplicate may arrive after a live push. Require
-// both the persisted link and a unique current owner before returning a file.
-export async function visibleOrderMedia(db:Connection,id:string) {
-  const {rows} = await db.query<UnifiedOrderStageMedia>(`WITH batch AS (
-      SELECT * FROM public.d4u_order_stage_media WHERE order_id=$1 AND is_visible
+export const mediaColumns = `id,gallery_kind,media_type,media_role,media_url,crop_index,sort_order,
+  captured_at,snapshot_at,version_no,stage_version_id,uploaded_by,is_visible`
+export const versionColumns = 'id,stage_bucket,version_no,revision_note,created_by,created_at'
+
+type OwnedMedia = Omit<OrderStageMediaResponse['media'],'gallery_kind'> & {gallery_kind:string}
+
+// Only imported media need disambiguation by staging link or unique display number.
+// Staff uploads are bound directly to the formal order ID even if a display number is reused.
+export async function ownedOrderMedia(db:Connection,id:string,includeHidden=false) {
+  const {rows} = await db.query<OwnedMedia>(`WITH files AS (
+      SELECT * FROM public.d4u_order_stage_media WHERE order_id=$1 AND (is_visible OR $2)
+    ), batch AS (
+      SELECT * FROM files WHERE source_system<>'website_admin'
     ), ${owners}
-    SELECT id,gallery_kind,media_type,media_role,media_url,crop_index,sort_order,captured_at,snapshot_at
-    FROM resolved WHERE owner_id=$1 ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,id`,[id])
+    SELECT ${mediaColumns} FROM resolved WHERE owner_id=$1
+    UNION ALL SELECT ${mediaColumns} FROM files WHERE source_system='website_admin'
+    ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,id`,[id,includeHidden])
   return rows
+}
+
+export async function listOrderStageMediaGroups(db:Connection,order:StageMediaOrder & {id:string},
+  files?:OwnedMedia[]):Promise<OrderStageMediaGroup[]> {
+  const media = files ?? await ownedOrderMedia(db,order.id,true)
+  const {rows:versions} = await db.query<OrderStageMediaVersion>(`SELECT ${versionColumns}
+    FROM public.d4u_order_stage_version WHERE order_id=$1 ORDER BY version_no DESC`,[order.id])
+  return evaluateOrderStageMediaAccess(order,media,versions).map(access => {
+    const bucket = access.bucket
+    const history = versions.filter(v=>v.stage_bucket===bucket)
+    if (!history.some(v=>v.version_no===1)) history.push({id:null,stage_bucket:bucket,
+      version_no:1,revision_note:null,created_by:null,created_at:null})
+    const grouped = new Map<number,OrderStageMediaResponse['media'][]>()
+    for (const file of media) if (file.gallery_kind===bucket) {
+      const items = grouped.get(file.version_no) ?? []
+      items.push({...file,gallery_kind:bucket})
+      grouped.set(file.version_no,items)
+    }
+    return {...access,versions:history.map(v=>({...v,media:grouped.get(v.version_no) ?? []}))}
+  })
 }
 
 const fields = ['order_id','legacy_staging_id','order_no','gallery_kind','media_type','media_role','media_url',

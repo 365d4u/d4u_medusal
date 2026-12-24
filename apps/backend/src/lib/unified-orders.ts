@@ -12,6 +12,9 @@ import { staffIam } from '../modules/staff-iam/http'
 import { pool } from '../modules/staff-iam/store'
 import { studioStages, unifiedFulfillmentModes, unifiedOrderOrigins, unifiedOrderStatuses } from '../shared/contracts'
 import { allowsStaffRequest, type StaffGrant } from './staff-access'
+import { markAuditCommitted, staffAuditIdentity } from './staff-audit'
+import { commitOrderStageMedia, createOrderStageMediaVersion, presignOrderStageMediaUpload,
+  updateOrderStageMediaVisibility } from '../modules/customer-account/order-stage-media-actions'
 
 const field = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/)
 const customer = field.regex(/^CUS\d+$/i)
@@ -45,7 +48,8 @@ const claimRequest = z.object({
   items:z.array(z.object({order_id:field,version,amount_cents:z.string().regex(/^[1-9]\d{0,18}$/)}).strict()).min(1).max(100)
 }).strict()
 
-export function unifiedOrders(action:'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
+type MediaAction = 'media-version'|'media-presign'|'media-commit'|'media-visibility'
+export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
     try {
@@ -71,6 +75,14 @@ export function unifiedOrders(action:'manual-refunds'|'products'|'claim'|'list'|
           return searchProducts(work,q??'',limit??20)
         }
         if (action!=='list') z.object({}).strict().parse(req.query)
+        if (action==='media-version' || action==='media-presign' || action==='media-commit' || action==='media-visibility') {
+          const id = field.parse(req.params.id)
+          const actor = {actor_id:iam.context.actor_id,identity:staffAuditIdentity(req),started:performance.now()}
+          if (action==='media-version') return createOrderStageMediaVersion(work,id,req.body,actor)
+          if (action==='media-presign') return presignOrderStageMediaUpload(work,id,req.body,actor)
+          if (action==='media-commit') return commitOrderStageMedia(work,id,req.body,actor)
+          return updateOrderStageMediaVisibility(work,id,field.parse(req.params.mediaId),req.body,actor)
+        }
         if (action==='manual-refunds') return recordManualRefund(work,field.parse(req.params.id),iam.context.actor_id,req.body)
         if (action==='create') return {order:await createUnifiedOrder(work,create.parse(req.body),req.scope)}
         if (action==='pricing') return {order:await updateUnifiedOrderPricing(work,{
@@ -83,6 +95,7 @@ export function unifiedOrders(action:'manual-refunds'|'products'|'claim'|'list'|
           return {order:await getUnifiedOrderDetail(db,field.parse(req.params.id))}
         })
       })
+      if (action.startsWith('media-')) markAuditCommitted(req)
       return res.status(action==='create'?201:200).json(result)
     } catch (error) {
       if (error instanceof AccountError) return res.status(error.status).json(

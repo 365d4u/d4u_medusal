@@ -33,14 +33,22 @@ export function openStorage() {
 
 export type Storage = ReturnType<typeof openStorage>
 
-export function presignPut(storage: Storage, key: string, contentType: string, bytes: number, expiresIn: number) {
-  // Browsers supply Host and Content-Length for a Blob. Only Content-Type is set by JS.
+export function presignPut(storage: Storage, key: string, contentType: string, bytes: number, expiresIn: number,
+  immutable?: { binding:string }) {
+  // Browsers supply Host and Content-Length. Direct final objects must never be overwritten.
+  const signableHeaders = new Set(['content-type','content-length'])
+  if (immutable) {
+    signableHeaders.add('cache-control')
+    signableHeaders.add('if-none-match')
+  }
   return getSignedUrl(storage.client, new PutObjectCommand({
     Bucket: storage.bucket,
     Key: key,
     ContentType: contentType,
     ContentLength: bytes,
-  }), { expiresIn, signableHeaders: new Set(['content-type', 'content-length']) })
+    ...(immutable && {CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,IfNoneMatch:'*',
+      Metadata:{binding:immutable.binding}}),
+  }), { expiresIn, signableHeaders })
 }
 
 export function storageStatus(error: unknown) {
