@@ -196,6 +196,10 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
       isMobile: true,
       hasTouch: true,
     })
+    // Keep networkidle independent of external CDN and analytics availability.
+    await context.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
+    )
     const page = await context.newPage()
     return { context, page }
   }
@@ -217,6 +221,11 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
       assert.match(text, /Track orders, CAD & shipping/)
 
       // Visual & alignment assertions: solid #0B0B0B, warm border #2C2720, zero blur, safe right margin, arrow centered above Orders tab
+      // Playwright considers the card visible while its container is still sliding in.
+      await page.waitForFunction(() => {
+        const container = document.querySelector('[data-testid="mobile-tab-orders-tooltip-container"]')
+        return container && getComputedStyle(container).opacity === '1'
+      }, undefined, { timeout: 1500 })
       const geometry = await page.evaluate(() => {
         const tip = document.querySelector('[data-testid="mobile-tab-orders-tooltip"]')!
         const arrow = document.querySelector('[data-testid="mobile-tab-orders-tooltip-arrow"]')!
@@ -337,6 +346,13 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
             authenticated: true,
             customer: { id: 'cus_578', email: 'vip@365d4u.com', first_name: 'VIP' },
           }),
+        })
+      )
+      await page.route('**/account/api/unified-orders**', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ orders: [], count: 0, limit: 20, offset: 0 }),
         })
       )
       await page.route('**/account/api/studio-orders**', (route) =>
