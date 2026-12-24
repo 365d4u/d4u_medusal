@@ -174,10 +174,13 @@ export function AccountShellFrame({
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
   const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
-  const visibleNavItems =
-    previewMode && previewHiddenTabs
-      ? NAV_ITEMS.filter((item) => !previewHiddenTabs.has(item.key))
-      : NAV_ITEMS
+  const visibleNavItems = previewMode
+    ? NAV_ITEMS.filter(
+        (item) =>
+          item.key !== 'orders' &&
+          !(previewHiddenTabs && previewHiddenTabs.has(item.key))
+      )
+    : NAV_ITEMS
   // Strictly gate mobile standalone chrome hiding to real storefront sessions (never Admin preview).
   const effectiveHideMobileChrome = !previewMode && hideMobileChrome
 

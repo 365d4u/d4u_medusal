@@ -36,7 +36,7 @@ function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView
     return { kind: 'products' }
   }
   if (segments.length === 1 && segments[0] === 'orders') {
-    return { kind: 'orders' }
+    return { kind: 'default' }
   }
   if (segments.length === 1 && segments[0] === 'chat-history') {
     return { kind: 'chat-history' }

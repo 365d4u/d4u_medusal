@@ -27,7 +27,6 @@ import {
   type AccountShellContext,
   type AccountTabKey,
 } from './AccountShell'
-import { UnifiedOrdersContent } from './AccountStandardOrdersClient'
 import {
   OrderReadContext,
   type OrderReadContextValue,
@@ -94,14 +93,7 @@ function describeSyncedRoute(
     return {
       routeKind: 'studio-detail',
       storefrontPath: `/account/custom-orders/studio/${encodeURIComponent(view.orderNo)}`,
-      pageLabel: 'Flow Studio Detail',
-    }
-  }
-  if (view.kind === 'orders') {
-    return {
-      routeKind: 'orders',
-      storefrontPath: '/account/orders',
-      pageLabel: 'All Orders',
+      pageLabel: 'Product Order Detail',
     }
   }
   if (view.kind === 'custom-list') {
@@ -146,11 +138,13 @@ export function PreviewOrdersViewClient({
   const allowedStudioOrders = session?.allowed_studio_orders === true
   const allowedChatHistory = session?.allowed_chat_history === true
   const effectiveView: ResolvedPreviewRouteView = useMemo(() => {
-    if (routeView.kind === 'default') {
-      return allowedStudioOrders ? { kind: 'products' } : { kind: 'orders' }
+    if (routeView.kind === 'default' || routeView.kind === 'orders') {
+      if (allowedStudioOrders) return { kind: 'products' }
+      if (allowedChatHistory) return { kind: 'chat-history' }
+      return { kind: 'products' }
     }
     return routeView
-  }, [allowedStudioOrders, routeView])
+  }, [allowedChatHistory, allowedStudioOrders, routeView])
 
   const allowedOriginsKey = allowedParentOrigins.join('|')
   const stableAllowedParentOrigins = useMemo(
@@ -275,7 +269,6 @@ export function PreviewOrdersViewClient({
         router.push(buildOrderHref({ kind: 'chat-history' }))
         return
       }
-      router.push(buildOrderHref({ kind: 'all' }))
     }
 
     window.addEventListener('message', handleNavigateMessage)
@@ -425,7 +418,7 @@ export function PreviewOrdersViewClient({
   }, [allowedChatHistory, allowedStudioOrders, buildOrderHref])
 
   const previewHiddenTabs = useMemo<ReadonlySet<AccountTabKey>>(() => {
-    const hidden = new Set<AccountTabKey>()
+    const hidden = new Set<AccountTabKey>(['orders', 'custom-orders'])
     if (!allowedChatHistory) {
       hidden.add('chat-history')
     }
@@ -439,7 +432,7 @@ export function PreviewOrdersViewClient({
         ? 'chat-history'
         : effectiveView.kind === 'custom-list' || effectiveView.kind === 'custom-detail'
           ? 'custom-orders'
-          : 'orders'
+          : 'products'
 
   if (expiredReason) {
     return (
@@ -473,17 +466,23 @@ export function PreviewOrdersViewClient({
           <h1 className="text-base font-semibold text-[#0B0B0B]">
             Preview page not found
           </h1>
-          <Link
-            href={
-              allowedStudioOrders
-                ? buildOrderHref({ kind: 'products' })
-                : buildOrderHref({ kind: 'all' })
-            }
-            prefetch={false}
-            className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-          >
-            {allowedStudioOrders ? 'Back to Product Orders' : 'Back to All Orders'}
-          </Link>
+          {allowedStudioOrders ? (
+            <Link
+              href={buildOrderHref({ kind: 'products' })}
+              prefetch={false}
+              className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+            >
+              Back to Product Orders
+            </Link>
+          ) : allowedChatHistory ? (
+            <Link
+              href={buildOrderHref({ kind: 'chat-history' })}
+              prefetch={false}
+              className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+            >
+              Back to Chat History
+            </Link>
+          ) : null}
         </div>
       </PageContainer>
     )
@@ -524,17 +523,15 @@ export function PreviewOrdersViewClient({
                   <p className="text-xs leading-relaxed text-[#595959]">
                     This preview session does not include chat history access. Reopen from the Customers page to refresh permissions.
                   </p>
-                  <Link
-                    href={
-                      allowedStudioOrders
-                        ? buildOrderHref({ kind: 'products' })
-                        : buildOrderHref({ kind: 'all' })
-                    }
-                    prefetch={false}
-                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-                  >
-                    {allowedStudioOrders ? 'Back to Product Orders' : 'View All Orders'}
-                  </Link>
+                  {allowedStudioOrders ? (
+                    <Link
+                      href={buildOrderHref({ kind: 'products' })}
+                      prefetch={false}
+                      className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                    >
+                      Back to Product Orders
+                    </Link>
+                  ) : null}
                 </div>
               )
             ) : effectiveView.kind === 'products' ? (
@@ -546,18 +543,20 @@ export function PreviewOrdersViewClient({
                   className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
                 >
                   <p className="text-sm font-semibold text-[#0B0B0B]">
-                    Flow Products are outside your preview scope
+                    Product Orders are outside your preview scope
                   </p>
                   <p className="text-xs leading-relaxed text-[#595959]">
-                    Staff accounts require both Customers and Custom Orders access to preview Flow Products.
+                    Staff accounts require both Customers and Custom Orders access to preview Product Orders.
                   </p>
-                  <Link
-                    href={buildOrderHref({ kind: 'all' })}
-                    prefetch={false}
-                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-                  >
-                    View All Orders
-                  </Link>
+                  {allowedChatHistory ? (
+                    <Link
+                      href={buildOrderHref({ kind: 'chat-history' })}
+                      prefetch={false}
+                      className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                    >
+                      View Chat History
+                    </Link>
+                  ) : null}
                 </div>
               )
             ) : effectiveView.kind === 'studio-detail' ? (
@@ -573,22 +572,22 @@ export function PreviewOrdersViewClient({
                   className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
                 >
                   <p className="text-sm font-semibold text-[#0B0B0B]">
-                    Flow Products are outside your preview scope
+                    Product Orders are outside your preview scope
                   </p>
                   <p className="text-xs leading-relaxed text-[#595959]">
-                    Staff accounts require both Customers and Custom Orders access to preview Flow Products.
+                    Staff accounts require both Customers and Custom Orders access to preview Product Orders.
                   </p>
-                  <Link
-                    href={buildOrderHref({ kind: 'all' })}
-                    prefetch={false}
-                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-                  >
-                    View All Orders
-                  </Link>
+                  {allowedChatHistory ? (
+                    <Link
+                      href={buildOrderHref({ kind: 'chat-history' })}
+                      prefetch={false}
+                      className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                    >
+                      View Chat History
+                    </Link>
+                  ) : null}
                 </div>
               )
-            ) : effectiveView.kind === 'orders' ? (
-              <UnifiedOrdersContent ctx={previewShellContext} />
             ) : !canViewCustom && effectiveView.kind === 'custom-detail' ? (
               <div
                 data-testid="preview-custom-not-authorized"
@@ -597,22 +596,32 @@ export function PreviewOrdersViewClient({
                 <p className="text-sm font-semibold text-[#0B0B0B]">
                   Custom orders are outside your preview scope
                 </p>
-                <Link
-                  href={buildOrderHref({ kind: 'all' })}
-                  prefetch={false}
-                  className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-                >
-                  View Authorized Orders
-                </Link>
+                {allowedStudioOrders ? (
+                  <Link
+                    href={buildOrderHref({ kind: 'products' })}
+                    prefetch={false}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                  >
+                    Back to Product Orders
+                  </Link>
+                ) : allowedChatHistory ? (
+                  <Link
+                    href={buildOrderHref({ kind: 'chat-history' })}
+                    prefetch={false}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                  >
+                    View Chat History
+                  </Link>
+                ) : null}
               </div>
             ) : effectiveView.kind === 'custom-list' ? (
               <MyOrders ctx={previewShellContext} />
-            ) : (
+            ) : effectiveView.kind === 'custom-detail' ? (
               <OrderDetailContent
                 orderId={effectiveView.orderId}
                 ctx={previewShellContext}
               />
-            )}
+            ) : null}
           </Suspense>
         </OrderReadContext.Provider>
       </AccountShellFrame>

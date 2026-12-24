@@ -283,18 +283,9 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
               No customer email on file
             </p>
             <p className="mx-auto max-w-md text-xs leading-relaxed text-[#595959]">
-              Flow Products are matched by customer email. This customer does not
-              have a valid email address, so no Flow studio works were queried.
+              Product Orders are matched by customer email. This customer does not
+              have a valid email address, so no product orders were queried.
             </p>
-            <div className="pt-1">
-              <Link
-                href={allOrdersHref}
-                prefetch={false}
-                className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-              >
-                View All Orders
-              </Link>
-            </div>
           </Card>
         ) : (
           <Card

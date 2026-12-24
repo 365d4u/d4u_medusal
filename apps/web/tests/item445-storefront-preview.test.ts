@@ -793,6 +793,22 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     )
     assert.equal(previewViewSrc.includes('<AccountShellFrame'), true)
     assert.equal(previewViewSrc.includes('preview-top-bar'), false)
+    assert.equal(previewViewSrc.includes('All Orders'), false)
+    assert.equal(previewViewSrc.includes('/account/orders'), false)
+    assert.equal(previewViewSrc.includes("new Set<AccountTabKey>(['orders', 'custom-orders'])"), true)
+    assert.equal(previewViewSrc.includes("return { kind: 'products' }"), true)
+
+    const accountShellSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/AccountShell.tsx'),
+      'utf8'
+    )
+    assert.equal(accountShellSrc.includes("item.key !== 'orders'"), true)
+
+    const previewRoutePageSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/preview-orders/[view]/[[...path]]/page.tsx'),
+      'utf8'
+    )
+    assert.equal(previewRoutePageSrc.includes("return { kind: 'orders' }"), false)
   })
 
   it('Item 462: proxies read-only studio-orders list & detail, sanitizes Flow media URLs, and verifies bidirectional navigate postMessage', async () => {

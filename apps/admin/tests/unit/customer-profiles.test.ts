@@ -813,6 +813,8 @@ test('UI static guardrails: zero backdrop-blur, zero /unified-orders leakage, ze
   assert.equal(profilesPage.includes('CustomerProfileCreateDialog'), true)
   assert.equal(profilesPage.includes('StorefrontOrdersDialog'), true)
   assert.equal(profilesPage.includes('前台客户视角'), true)
+  assert.equal(profilesPage.includes('max-w-[260px] truncate'), true)
+  assert.equal(profilesPage.includes('title={p.display_name}'), true)
   assert.equal(profilesPage.includes('<Link'), false, 'List page must not link order_count to external order admin')
 
   // Detail sheet has inline edit, multi-email bind/revoke, merge trigger, independent order stats, version-keyed preview

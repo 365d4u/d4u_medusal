@@ -479,7 +479,12 @@ function CustomerProfilesPageContent() {
                     </TableCell>
                     <TableCell>
                       {p.display_name ? (
-                        <div className="font-medium text-foreground">{p.display_name}</div>
+                        <div
+                          className="max-w-[260px] truncate font-medium text-foreground"
+                          title={p.display_name}
+                        >
+                          {p.display_name}
+                        </div>
                       ) : null}
                       {p.primary_email ? (
                         <div className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
