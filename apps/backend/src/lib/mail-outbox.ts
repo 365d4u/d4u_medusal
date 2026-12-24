@@ -6,6 +6,9 @@ import { validInvoiceEmail } from './invoice-note'
 import { Quarantine } from './notification-scan'
 import { paidSmtpSettings } from './paid-smtp'
 
+const mailAttemptLimit=2
+const mailRetryMs=60*60*1000
+
 const codes=new Set(['EAUTH','EDNS','ECONNECTION','ETIMEDOUT','ESOCKET','ECONNRESET','ECONNREFUSED',
   'EPIPE','EENVELOPE','EMESSAGE','ETLS','EPROTOCOL','EABORT','EAI_AGAIN','ENOTFOUND'])
 const commands=new Set(['CONN','EHLO','HELO','STARTTLS','AUTH','AUTH LOGIN','AUTH PLAIN','MAIL FROM','RCPT TO','DATA','QUIT'])
@@ -101,6 +104,9 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       FROM d4u_content_record r LEFT JOIN d4u_content_record p ON p.key=r.payload->>'depends_on' AND p.deleted_at IS NULL
       WHERE starts_with(r.key,$1) AND r.deleted_at IS NULL AND ($3::text IS NULL OR r.payload->>'invoice_number'=$3)
         AND coalesce(r.payload->>'state','') NOT IN ('sent','canceled','suppressed','failed','quarantined','uncertain','skipped')
+        -- Older versions scheduled the first mail retry after only one minute.
+        AND CASE WHEN r.payload->>'state'='retry' AND r.payload->>'channel'<>'queue'
+            AND r.payload->>'attempts'='1' THEN r.updated_at <= now()-interval '1 hour' ELSE true END
         AND CASE WHEN pg_input_is_valid(r.payload->>'next_at','timestamptz')
           THEN (r.payload->>'next_at')::timestamptz<=now() OR NOT isfinite((r.payload->>'next_at')::timestamptz) ELSE true END
         AND (r.payload->>'channel' IS DISTINCT FROM 'admin_copy' OR p.id IS NULL OR
@@ -123,18 +129,28 @@ export async function drainMailOutbox(db:Connection,options:Options) {
           p.message_id!==createHash('sha256').update(row.key).digest('hex') ||
           (p.channel!=='queue' && (!validInvoiceEmail(p.recipient??p.email??'') || !body?.subject || !body?.html)))
         throw new Quarantine('INVALID_ENVELOPE')
-      const reason=p.channel==='admin_copy' && row.parent!=='sent'?'PARENT_NOT_SENT':await options.verify(p)
-      if (reason) patch={state:'suppressed',last_error:reason}
-      else {
-        const receipt=await options.deliver(p)
-        patch={state:'sent',sent_at:new Date().toISOString(),last_error:null,receipt}
+      if (p.channel!=='queue' && row.attempts>=mailAttemptLimit) {
+        // A legacy retry can already have exhausted the new budget.
+        patch={state:'failed',attempts:row.attempts,next_at:null}
+      } else {
+        const reason=p.channel==='admin_copy' && row.parent!=='sent'?'PARENT_NOT_SENT':await options.verify(p)
+        if (reason) patch={state:'suppressed',last_error:reason}
+        else {
+          const receipt=await options.deliver(p)
+          patch={state:'sent',sent_at:new Date().toISOString(),last_error:null,receipt}
+        }
       }
     } catch (error) {
       const failure=smtpFailure(error)
       if (error instanceof Quarantine) patch={state:'quarantined',last_error:error.message}
       else if (failure?.state==='uncertain') patch=failure
-      else patch={last_error:'DELIVERY_FAILED',...failure,state:p.attempts>=6?'failed':'retry',
-        next_at:new Date(Date.now()+30000*2**p.attempts).toISOString()}
+      else {
+        const queue=p.channel==='queue'
+        const exhausted=p.attempts>=(queue?6:mailAttemptLimit)
+        const delay=queue?30000*2**p.attempts:mailRetryMs
+        patch={last_error:'DELIVERY_FAILED',...failure,state:exhausted?'failed':'retry',
+          next_at:exhausted?null:new Date(Date.now()+delay).toISOString()}
+      }
       if (patch.smtp_error) patch.smtp_error={...patch.smtp_error,at:new Date().toISOString(),
         elapsed_ms:Date.now()-started,attempt:row.previous==='sending'?row.attempts:p.attempts}
     }

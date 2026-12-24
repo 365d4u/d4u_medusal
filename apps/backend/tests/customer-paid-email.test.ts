@@ -97,7 +97,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
   accept=false;await reconcilePaidNotifications(scope)
   rows=await pg.query<any>(`SELECT payload FROM d4u_content_record WHERE payload->>'channel'='customer_email'`)
   assert.equal(rows.rows[0].payload.state,'retry');assert.equal(rows.rows[0].payload.attempts,1)
-  accept=true;await pg.exec(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE payload->>'channel'='customer_email'`)
+  accept=true;await pg.exec(`UPDATE d4u_content_record SET updated_at=now()-interval '61 minutes',payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE payload->>'channel'='customer_email'`)
   await reconcilePaidNotifications(scope);rows=await pg.query<any>(`SELECT payload FROM d4u_content_record WHERE payload->>'channel'='customer_email'`)
   assert.equal(rows.rows[0].payload.state,'sent');assert.equal(rows.rows[0].payload.attempts,2)
   const deliveries=sent.length;await reconcilePaidNotifications(scope);assert.equal(sent.length,deliveries)
