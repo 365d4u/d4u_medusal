@@ -18,6 +18,13 @@ import {
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { toSafeCoverVideoUrl } from '@/lib/media-url'
 import { retryOriginalImage, thumbnailSrcSet } from '@/lib/responsive-images'
+import {
+  computeWaterfallAspectRatio,
+  needsWaterfallAspectProbe,
+  sharedWaterfallAspectCache,
+  shouldAcceptRuntimeWaterfallAspectRatio,
+  type WaterfallAspectResolutionOptions,
+} from '@/lib/waterfall-layout'
 import { CardCoverVideo } from './CardCoverVideo'
 import { SafeMediaImage } from './SafeMediaImage'
 import { CardNavigationFeedback } from './CardNavigationFeedback'
@@ -25,6 +32,10 @@ import { useIntentPrefetch } from './useIntentPrefetch'
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
+const GRID_ASPECT_OPTIONS: WaterfallAspectResolutionOptions = {
+  ignoreDetailVideo: true,
+}
 
 export interface ProductCardProps {
   product: CatalogProductCard
@@ -66,9 +77,68 @@ export function ProductCard({
   const [warmedHoverSrc, setWarmedHoverSrc] = useState<string | null>(null)
   const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
   const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+  const [measuredRatios, setMeasuredRatios] = useState<ReadonlyMap<string, number>>(
+    () => new Map()
+  )
 
   const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
   const hasCoverVideo = Boolean(coverVideoUrl)
+  const isGridLayout = layout === 'grid'
+
+  // Seed cached natural aspect ratio for non-homepage grid cards AFTER hydration
+  useIsomorphicLayoutEffect(() => {
+    if (!isGridLayout) return
+    const seededMap = new Map<string, number>()
+    if (sharedWaterfallAspectCache.seedInto([product], seededMap, GRID_ASPECT_OPTIONS) > 0) {
+      setMeasuredRatios(seededMap)
+    }
+  }, [isGridLayout, product])
+
+  const handleGridMediaNaturalDimensions = useCallback(
+    (width: number, height: number, mediaUrl: string) => {
+      if (
+        !isGridLayout ||
+        !mediaUrl ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return
+      }
+      const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
+        product,
+        mediaUrl,
+        width / height,
+        GRID_ASPECT_OPTIONS
+      )
+      if (!accepted) return
+      const clamped = sharedWaterfallAspectCache.set(
+        accepted.aspectKey,
+        accepted.clampedRatio
+      )
+      if (clamped === null) return
+      setMeasuredRatios((prev) => {
+        const existing = prev.get(accepted.aspectKey)
+        if (existing !== undefined && Math.abs(existing - clamped) <= 1e-4) {
+          return prev
+        }
+        const next = new Map(prev)
+        next.set(accepted.aspectKey, clamped)
+        return next
+      })
+    },
+    [isGridLayout, product]
+  )
+
+  const gridAspect = isGridLayout
+    ? computeWaterfallAspectRatio(product, 'natural', measuredRatios, GRID_ASPECT_OPTIONS)
+    : null
+  const needsGridAspectProbe =
+    isGridLayout &&
+    needsWaterfallAspectProbe(product, measuredRatios, 'natural', GRID_ASPECT_OPTIONS)
+  const needsGridCoverProbe = Boolean(needsGridAspectProbe && hasCoverVideo)
+  const needsGridImageProbe = Boolean(needsGridAspectProbe && !hasCoverVideo)
 
   const pillLabel =
     product.sale?.label ||
@@ -160,13 +230,15 @@ export function ProductCard({
       ? 'w-full'
       : 'shrink-0 snap-start w-[70vw] min-w-[250px] max-w-[300px] md:w-[calc(33.333%-20px)] md:min-w-0 md:max-w-none lg:w-[calc(25%-22.5px)] lg:max-w-[280px]'
 
-  const sizes = layout === 'grid'
+  const sizes = isGridLayout
     ? 'auto, (min-width: 1200px) 266px, (min-width: 1024px) calc(25vw - 34px), (min-width: 768px) calc(33.333vw - 32px), (min-width: 640px) calc(50vw - 36px), calc(50vw - 24px)'
     : 'auto, (min-width: 1024px) 280px, (min-width: 768px) calc(33.333vw - 33px), clamp(250px, 70vw, 300px)'
-  const mediaLayoutClasses =
-    layout === 'grid'
-      ? 'aspect-square'
-      : 'h-[70vw] max-h-[300px] md:h-[250px]'
+  const mediaLayoutClasses = isGridLayout
+    ? ''
+    : 'h-[70vw] max-h-[300px] md:h-[250px]'
+  const gridMediaFrameStyle = gridAspect
+    ? { aspectRatio: gridAspect.cssAspectRatio }
+    : undefined
 
   return (
     <Link
@@ -193,6 +265,10 @@ export function ProductCard({
     >
       <CardNavigationFeedback />
       <div
+        style={gridMediaFrameStyle}
+        data-card-aspect-ratio={
+          gridAspect ? String(Number(gridAspect.ratio.toFixed(4))) : undefined
+        }
         className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px] isolate`}
       >
         {pillLabel ? (
@@ -201,7 +277,11 @@ export function ProductCard({
           </span>
         ) : null}
 
-        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+        <div
+          className={`${
+            isGridLayout ? 'absolute inset-0' : 'relative'
+          } w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]`}
+        >
           {hasCoverVideo && coverVideoUrl ? (
             <CardCoverVideo
               productId={product.id}
@@ -210,6 +290,10 @@ export function ProductCard({
               alt={product.title}
               order={order}
               hovered={isCardHovered}
+              probeAspectRatio={needsGridCoverProbe}
+              onNaturalDimensions={
+                isGridLayout ? handleGridMediaNaturalDimensions : undefined
+              }
             />
           ) : (
             <>
@@ -218,6 +302,9 @@ export function ProductCard({
                 sizes={sizes}
                 alt={product.title}
                 loading="lazy"
+                onNaturalDimensions={
+                  needsGridImageProbe ? handleGridMediaNaturalDimensions : undefined
+                }
                 className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
               />
 

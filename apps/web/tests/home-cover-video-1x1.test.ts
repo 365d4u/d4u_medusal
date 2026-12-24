@@ -466,7 +466,9 @@ describe('Homepage 1:1 cover video crop & Fresh Drops 9:16 dual-mode alignment',
     assert.ok(naturalCardHtml.includes('aspect-ratio:720 / 1280'))
     assert.ok(naturalCardHtml.includes('object-cover object-center'))
 
-    // 3. Wishlist / Shared Collection grid ProductCard keeps 1:1 aspect-square + object-cover object-center
+    // 3. Non-homepage Wishlist / Shared Collection grid ProductCard uses natural aspect ratio
+    //    (720 / 1280 for 9:16 cover video) while preserving object-cover object-center and keeping
+    //    carousel layout completely isolated
     const wishlistCardHtml = renderToStaticMarkup(
       React.createElement(ProductCard, {
         product: nineBySixteenWithDims,
@@ -474,7 +476,9 @@ describe('Homepage 1:1 cover video crop & Fresh Drops 9:16 dual-mode alignment',
         order: 0,
       })
     )
-    assert.ok(wishlistCardHtml.includes('aspect-square'))
+    assert.equal(wishlistCardHtml.includes('aspect-square'), false)
+    assert.ok(wishlistCardHtml.includes('data-card-aspect-ratio="0.5625"'))
+    assert.ok(wishlistCardHtml.includes('aspect-ratio:720 / 1280'))
     assert.ok(wishlistCardHtml.includes('object-cover object-center'))
     assert.ok(wishlistCardHtml.includes(`data-cover-video-url="${COVER_VIDEO_9X16}"`))
   })

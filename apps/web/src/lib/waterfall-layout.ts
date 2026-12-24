@@ -7,7 +7,6 @@ export const MIN_WATERFALL_ASPECT_RATIO = 0.5
 export const MAX_WATERFALL_ASPECT_RATIO = 1.8
 export const WATERFALL_FOOTER_FOOTPRINT = 0.36
 export const WATERFALL_ASPECT_CACHE_MAX_ENTRIES = 1000
-export const COVER_VIDEO_FALLBACK_REFLOW_TOLERANCE = 0.02
 
 const ASPECT_RATIO_EPSILON = 1e-4
 
@@ -177,6 +176,7 @@ export function getCollectionColumnCount(
 export interface WaterfallMediaDimensions {
   id?: string
   image?: string | null
+  thumbnail?: string | null
   image_width?: number | null
   image_height?: number | null
   cover_video_url?: string | null
@@ -186,6 +186,22 @@ export interface WaterfallMediaDimensions {
   video?: string | null
   video_width?: number | null
   video_height?: number | null
+  detail_video_width?: number | null
+  detail_video_height?: number | null
+}
+
+export interface WaterfallAspectResolutionOptions {
+  /**
+   * When true (e.g. `cover_video_mode === 'poster_only'` or stale preview image-only cards),
+   * videos are not displayed so the active media slot resolves strictly to `image` / `thumbnail`.
+   */
+  posterOnly?: boolean
+  /**
+   * When true (e.g. `ProductCard` grid or `previewMode` cards that only play `cover_video_url`
+   * and never play `video_url`), unplayed detail videos are ignored so the active slot falls
+   * through cleanly from `cover_video_url` to `image` / `thumbnail`.
+   */
+  ignoreDetailVideo?: boolean
 }
 
 export interface WaterfallLayoutItem extends WaterfallMediaDimensions {
@@ -204,7 +220,6 @@ export interface WaterfallActiveMediaTarget {
   url: string | null
   aspectKey: string | null
   hasKnownServerDimensions: boolean
-  usesFallbackVideoDimensions?: boolean
 }
 
 export type WaterfallMeasuredRatioLookup =
@@ -304,53 +319,68 @@ function computeAspectFromIntegerDimensions(
   }
 }
 
+function resolvePairedDetailVideoDimensions(
+  card: WaterfallMediaDimensions
+): { width: number; height: number } | null {
+  if (
+    isValidMediaDimension(card.video_width) &&
+    isValidMediaDimension(card.video_height)
+  ) {
+    return { width: card.video_width, height: card.video_height }
+  }
+  if (
+    isValidMediaDimension(card.detail_video_width) &&
+    isValidMediaDimension(card.detail_video_height)
+  ) {
+    return { width: card.detail_video_width, height: card.detail_video_height }
+  }
+  return null
+}
+
 /**
- * Resolves the active primary display media slot and URL for a waterfall card:
- * 1. `cover_video_url` (prefers `cover_video_width`/`cover_video_height`, falling back to
- *    server `video_width`/`video_height` for zero-jump SSR while still allowing runtime
- *    self-correction if the actual cover video ratio diverges beyond tolerance)
- * 2. `video_url` / `video` (detail/legacy video)
- * 3. `image` (photo-only cards; never uses stray `video_width`/`video_height`)
+ * Resolves the active primary display media slot and URL for a card with strict slot isolation:
+ * 1. `cover_video_url` (strictly reads `cover_video_width`/`cover_video_height` ONLY;
+ *    never borrows `video_width`/`video_height` or poster `image_width`/`image_height`)
+ * 2. `video_url` / `video` (reads `video_width`/`video_height` or `detail_video_width`/`detail_video_height`
+ *    alias; skipped when `posterOnly` or `ignoreDetailVideo`)
+ * 3. `image` / `thumbnail` (photo-only cards or `posterOnly` cards; reads `image_width`/`image_height`
+ *    only, never stray video dimensions)
  */
 export function resolveWaterfallActiveMediaTarget(
-  card: WaterfallMediaDimensions
+  card: WaterfallMediaDimensions,
+  options?: WaterfallAspectResolutionOptions
 ): WaterfallActiveMediaTarget {
   const id = typeof card.id === 'string' && card.id.trim().length > 0 ? card.id.trim() : null
+  const posterOnly = options?.posterOnly === true
+  const ignoreDetailVideo = options?.ignoreDetailVideo === true
 
-  const coverVideoUrl = normalizeMediaUrl(card.cover_video_url)
-  if (coverVideoUrl) {
-    const hasExplicitCoverDimensions =
-      isValidMediaDimension(card.cover_video_width) &&
-      isValidMediaDimension(card.cover_video_height)
-    const hasFallbackVideoDimensions =
-      !hasExplicitCoverDimensions &&
-      isValidMediaDimension(card.video_width) &&
-      isValidMediaDimension(card.video_height)
-    return {
-      kind: 'cover_video',
-      url: coverVideoUrl,
-      aspectKey: id ? buildWaterfallAspectKey(id, coverVideoUrl) : null,
-      hasKnownServerDimensions:
-        hasExplicitCoverDimensions || hasFallbackVideoDimensions,
-      ...(hasFallbackVideoDimensions
-        ? { usesFallbackVideoDimensions: true }
-        : {}),
+  if (!posterOnly) {
+    const coverVideoUrl = normalizeMediaUrl(card.cover_video_url)
+    if (coverVideoUrl) {
+      return {
+        kind: 'cover_video',
+        url: coverVideoUrl,
+        aspectKey: id ? buildWaterfallAspectKey(id, coverVideoUrl) : null,
+        hasKnownServerDimensions:
+          isValidMediaDimension(card.cover_video_width) &&
+          isValidMediaDimension(card.cover_video_height),
+      }
+    }
+
+    if (!ignoreDetailVideo) {
+      const videoUrl = normalizeMediaUrl(card.video_url) ?? normalizeMediaUrl(card.video)
+      if (videoUrl) {
+        return {
+          kind: 'video',
+          url: videoUrl,
+          aspectKey: id ? buildWaterfallAspectKey(id, videoUrl) : null,
+          hasKnownServerDimensions: resolvePairedDetailVideoDimensions(card) !== null,
+        }
+      }
     }
   }
 
-  const videoUrl = normalizeMediaUrl(card.video_url) ?? normalizeMediaUrl(card.video)
-  if (videoUrl) {
-    return {
-      kind: 'video',
-      url: videoUrl,
-      aspectKey: id ? buildWaterfallAspectKey(id, videoUrl) : null,
-      hasKnownServerDimensions:
-        isValidMediaDimension(card.video_width) &&
-        isValidMediaDimension(card.video_height),
-    }
-  }
-
-  const imageUrl = normalizeMediaUrl(card.image)
+  const imageUrl = normalizeMediaUrl(card.image) ?? normalizeMediaUrl(card.thumbnail)
   if (imageUrl) {
     return {
       kind: 'image',
@@ -388,18 +418,20 @@ export function lookupMeasuredWaterfallRatio(
 /**
  * Computes the waterfall or grid card aspect ratio:
  * - Fixed ratio overrides (`1:1`, `4:5`, `3:4`) lock every card cleanly.
- * - `natural` (default) resolves with strict media-slot priority:
- *   1. Active media slot (`cover_video_url` -> `video_url`/`video` -> `image`)
- *   2. Verified runtime measured ratio keyed by `${product.id}:${activeMediaUrl}` (clamped `0.5–1.8`)
- *   3. Paired integer server dimensions matching that exact active media slot
- *      (`cover_video_width/height` for cover videos, `video_width/height` for detail videos,
- *      `image_width/height` for photo-only cards; never cross-contaminating slots)
+ * - `natural` (default) resolves with strict per-slot isolation:
+ *   1. Active media slot (`cover_video_url` -> `video_url`/`video` -> `image`/`thumbnail`)
+ *   2. Paired integer server dimensions matching that exact active media slot
+ *      (`cover_video_width/height` for cover videos, `video_width/height` or
+ *      `detail_video_width/height` for detail videos, `image_width/height` for static image /
+ *      `posterOnly` cards; never borrowing dimensions across slots)
+ *   3. Verified runtime measured ratio keyed by `${product.id}:${activeMediaUrl}` (clamped `0.5–1.8`)
  *   4. Smooth `1 / 1` fallback while awaiting metadata.
  */
 export function computeWaterfallAspectRatio(
   card: WaterfallMediaDimensions,
   aspectOverrideOrMeasured?: CardAspectRatioOption | WaterfallMeasuredRatioLookup | null,
-  measuredRatiosArg?: WaterfallMeasuredRatioLookup | null
+  measuredRatiosArg?: WaterfallMeasuredRatioLookup | null,
+  options?: WaterfallAspectResolutionOptions
 ): WaterfallAspectRatio {
   const { aspectOverride, measuredRatios } = unpackAspectArgs(
     aspectOverrideOrMeasured,
@@ -416,40 +448,24 @@ export function computeWaterfallAspectRatio(
     return { ratio: 0.75, cssAspectRatio: '3 / 4' }
   }
 
-  const target = resolveWaterfallActiveMediaTarget(card)
-
-  const measuredRatio = lookupMeasuredWaterfallRatio(measuredRatios, target.aspectKey)
-  if (measuredRatio !== null) {
-    return clampWaterfallAspectRatio(measuredRatio)
-  }
-
-  if (target.kind === 'cover_video') {
-    if (
-      isValidMediaDimension(card.cover_video_width) &&
-      isValidMediaDimension(card.cover_video_height)
-    ) {
-      return computeAspectFromIntegerDimensions(
-        card.cover_video_width,
-        card.cover_video_height
-      )
-    }
-    if (
-      isValidMediaDimension(card.video_width) &&
-      isValidMediaDimension(card.video_height)
-    ) {
-      return computeAspectFromIntegerDimensions(
-        card.video_width,
-        card.video_height
-      )
-    }
-  }
+  const target = resolveWaterfallActiveMediaTarget(card, options)
 
   if (
-    target.kind === 'video' &&
-    isValidMediaDimension(card.video_width) &&
-    isValidMediaDimension(card.video_height)
+    target.kind === 'cover_video' &&
+    isValidMediaDimension(card.cover_video_width) &&
+    isValidMediaDimension(card.cover_video_height)
   ) {
-    return computeAspectFromIntegerDimensions(card.video_width, card.video_height)
+    return computeAspectFromIntegerDimensions(
+      card.cover_video_width,
+      card.cover_video_height
+    )
+  }
+
+  if (target.kind === 'video') {
+    const detailDims = resolvePairedDetailVideoDimensions(card)
+    if (detailDims) {
+      return computeAspectFromIntegerDimensions(detailDims.width, detailDims.height)
+    }
   }
 
   if (
@@ -460,6 +476,11 @@ export function computeWaterfallAspectRatio(
     return computeAspectFromIntegerDimensions(card.image_width, card.image_height)
   }
 
+  const measuredRatio = lookupMeasuredWaterfallRatio(measuredRatios, target.aspectKey)
+  if (measuredRatio !== null) {
+    return clampWaterfallAspectRatio(measuredRatio)
+  }
+
   return {
     ratio: 1,
     cssAspectRatio: '1 / 1',
@@ -468,15 +489,17 @@ export function computeWaterfallAspectRatio(
 
 /**
  * Returns true when the card's active media slot is in `natural` aspect mode,
- * lacks server-provided dimensions, and has not yet been resolved in `measuredRatios`.
+ * lacks server-provided dimensions for that exact slot, and has not yet been
+ * resolved in `measuredRatios`.
  */
 export function needsWaterfallAspectProbe(
   card: WaterfallMediaDimensions,
   measuredRatios?: WaterfallMeasuredRatioLookup | null,
-  aspectOverride?: CardAspectRatioOption
+  aspectOverride?: CardAspectRatioOption,
+  options?: WaterfallAspectResolutionOptions
 ): boolean {
   if (isFixedAspectOverride(aspectOverride)) return false
-  const target = resolveWaterfallActiveMediaTarget(card)
+  const target = resolveWaterfallActiveMediaTarget(card, options)
   if (target.kind === 'none' || !target.url) return false
   if (target.hasKnownServerDimensions) return false
   return lookupMeasuredWaterfallRatio(measuredRatios, target.aspectKey) === null
@@ -484,44 +507,31 @@ export function needsWaterfallAspectProbe(
 
 /**
  * Evaluates whether a runtime-measured media ratio (from `loadedmetadata` / `onLoad`)
- * should be accepted and trigger a masonry reflow:
- * - Rejects cards with explicit slot-matched server dimensions (`hasKnownServerDimensions`
- *   without fallback).
- * - For `cover_video` cards initialized from fallback `video_width`/`video_height`,
- *   suppresses sub-threshold encoding rounding noise (`<= COVER_VIDEO_FALLBACK_REFLOW_TOLERANCE`)
- *   so cards stay at 0.00px jump, while still allowing safe self-correction if the actual
- *   cover video diverges materially from the fallback ratio.
+ * should be accepted and trigger a layout reflow:
+ * - Requires exact match between `mediaUrl` and the card's active media slot URL
+ *   (dropping stale URLs, hover images, and poster measurements on active video cards).
+ * - Rejects cards that already have valid server dimensions for their active slot.
  */
 export function shouldAcceptRuntimeWaterfallAspectRatio(
   card: WaterfallMediaDimensions,
   mediaUrl: string,
   rawRatio: number,
-  tolerance = COVER_VIDEO_FALLBACK_REFLOW_TOLERANCE
+  options?: WaterfallAspectResolutionOptions
 ): { aspectKey: string; clampedRatio: number } | null {
   if (!mediaUrl || typeof rawRatio !== 'number' || !Number.isFinite(rawRatio) || rawRatio <= 0) {
     return null
   }
-  const target = resolveWaterfallActiveMediaTarget(card)
+  const target = resolveWaterfallActiveMediaTarget(card, options)
   if (target.kind === 'none' || !target.url || !target.aspectKey || target.url !== mediaUrl) {
     return null
   }
-  if (target.hasKnownServerDimensions && !target.usesFallbackVideoDimensions) {
+  if (target.hasKnownServerDimensions) {
     return null
-  }
-
-  const clampedRatio = clampWaterfallAspectRatioValue(rawRatio)
-  if (target.usesFallbackVideoDimensions) {
-    const fallbackRatio = computeWaterfallAspectRatio(card).ratio
-    const denom = Math.max(clampedRatio, fallbackRatio)
-    const relDiff = denom > 0 ? Math.abs(clampedRatio - fallbackRatio) / denom : 0
-    if (relDiff <= tolerance) {
-      return null
-    }
   }
 
   return {
     aspectKey: target.aspectKey,
-    clampedRatio,
+    clampedRatio: clampWaterfallAspectRatioValue(rawRatio),
   }
 }
 
@@ -534,7 +544,8 @@ export interface WaterfallAspectRatioCache {
   clear: () => void
   seedInto: (
     items: readonly WaterfallMediaDimensions[],
-    target: Map<string, number>
+    target: Map<string, number>,
+    options?: WaterfallAspectResolutionOptions
   ) => number
 }
 
@@ -592,18 +603,15 @@ export function createWaterfallAspectCache(
     },
     seedInto(
       items: readonly WaterfallMediaDimensions[],
-      target: Map<string, number>
+      target: Map<string, number>,
+      options?: WaterfallAspectResolutionOptions
     ): number {
       let seeded = 0
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i]
         if (!item) continue
-        const mediaTarget = resolveWaterfallActiveMediaTarget(item)
-        if (
-          !mediaTarget.aspectKey ||
-          (mediaTarget.hasKnownServerDimensions &&
-            !mediaTarget.usesFallbackVideoDimensions)
-        ) {
+        const mediaTarget = resolveWaterfallActiveMediaTarget(item, options)
+        if (!mediaTarget.aspectKey || mediaTarget.hasKnownServerDimensions) {
           continue
         }
         const cached = this.get(mediaTarget.aspectKey)

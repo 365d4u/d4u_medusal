@@ -2,6 +2,7 @@ import {
   computeWaterfallAspectRatio,
   type CardAspectRatioOption,
   type WaterfallAspectRatio,
+  type WaterfallAspectResolutionOptions,
   type WaterfallLayoutItem,
   type WaterfallMeasuredRatioLookup,
 } from './waterfall-layout.ts'
@@ -16,6 +17,8 @@ export interface VirtualMasonryMetrics {
   gapPx: number
   metaHeightPx: number
   aspectOverride?: CardAspectRatioOption
+  posterOnly?: boolean
+  ignoreDetailVideo?: boolean
 }
 
 export interface VirtualMasonryRect {
@@ -88,6 +91,18 @@ function normalizeMetrics(metrics: VirtualMasonryMetrics): VirtualMasonryMetrics
     gapPx,
     metaHeightPx,
     ...(metrics.aspectOverride ? { aspectOverride: metrics.aspectOverride } : {}),
+    ...(metrics.posterOnly ? { posterOnly: true } : {}),
+    ...(metrics.ignoreDetailVideo ? { ignoreDetailVideo: true } : {}),
+  }
+}
+
+function resolveMetricsAspectOptions(
+  metrics: VirtualMasonryMetrics
+): WaterfallAspectResolutionOptions | undefined {
+  if (!metrics.posterOnly && !metrics.ignoreDetailVideo) return undefined
+  return {
+    ...(metrics.posterOnly ? { posterOnly: true } : {}),
+    ...(metrics.ignoreDetailVideo ? { ignoreDetailVideo: true } : {}),
   }
 }
 
@@ -127,7 +142,8 @@ function placeItemsIntoLayout(
     const aspect = computeWaterfallAspectRatio(
       item,
       metrics.aspectOverride,
-      measuredRatios
+      measuredRatios,
+      resolveMetricsAspectOptions(metrics)
     )
     const mediaHeightPx = Math.max(1, Math.round(colWidth / aspect.ratio))
     const heightPx = mediaHeightPx + metaHeightPx
@@ -278,7 +294,8 @@ export function reflowVirtualMasonryLayout(
     const nextAspect = computeWaterfallAspectRatio(
       item,
       previous.metrics.aspectOverride,
-      measuredRatios
+      measuredRatios,
+      resolveMetricsAspectOptions(previous.metrics)
     )
     const nextMediaHeightPx = Math.max(
       1,

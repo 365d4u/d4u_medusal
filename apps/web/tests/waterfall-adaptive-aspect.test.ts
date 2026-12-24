@@ -178,7 +178,6 @@ describe('Waterfall adaptive aspect ratio resolution & media priority isolation'
     }
     const sizedTarget = resolveWaterfallActiveMediaTarget(serverSizedCover)
     assert.equal(sizedTarget.hasKnownServerDimensions, true)
-    assert.equal(sizedTarget.usesFallbackVideoDimensions, undefined)
     assert.deepEqual(computeWaterfallAspectRatio(serverSizedCover), {
       ratio: 720 / 1280,
       cssAspectRatio: '720 / 1280',
@@ -193,9 +192,9 @@ describe('Waterfall adaptive aspect ratio resolution & media priority isolation'
       null
     )
 
-    // Item 631: Ready-to-Ship cover_video_url without cover_video_width/height falls back to server video_width/height (1080x1920)
-    // for zero-jump SSR 9:16 layout, suppresses sub-threshold encoding rounding noise (406x720 = 0.25% diff),
-    // and still self-corrects if an actual cover video diverges materially (e.g. 720x720 1:1).
+    // Item 636 strict slot isolation: cover_video_url WITHOUT cover_video_width/height MUST NOT
+    // borrow detail video_width/height (1080x1920); it falls back cleanly to 1:1 while requesting
+    // dynamic probing of cover_video_url and adapts once loadedmetadata reports the real cover ratio.
     const rtsCoverUrl = 'https://img.3654u.top/c365/medusa/money-baguette-cover.mp4'
     const rtsCoverCard: WaterfallLayoutItem = {
       id: 'prod_01MA8MJF31Z8ZKRSHJECX24MGZ',
@@ -209,36 +208,39 @@ describe('Waterfall adaptive aspect ratio resolution & media priority isolation'
     }
     const rtsTarget = resolveWaterfallActiveMediaTarget(rtsCoverCard)
     assert.equal(rtsTarget.kind, 'cover_video')
-    assert.equal(rtsTarget.hasKnownServerDimensions, true)
-    assert.equal(rtsTarget.usesFallbackVideoDimensions, true)
+    assert.equal(rtsTarget.hasKnownServerDimensions, false)
     assert.deepEqual(computeWaterfallAspectRatio(rtsCoverCard), {
-      ratio: 1080 / 1920,
-      cssAspectRatio: '1080 / 1920',
-    })
-    assert.equal(needsWaterfallAspectProbe(rtsCoverCard), false)
-    // 406x720 cover video (0.5639 vs 0.5625 -> 0.25% diff) must NOT trigger reflow
-    assert.equal(
-      shouldAcceptRuntimeWaterfallAspectRatio(rtsCoverCard, rtsCoverUrl, 406 / 720),
-      null
-    )
-    // Material divergence (e.g. 720x720 square cover video vs 1080x1920 detail video) safely self-corrects
-    const selfCorrected = shouldAcceptRuntimeWaterfallAspectRatio(
-      rtsCoverCard,
-      rtsCoverUrl,
-      720 / 720
-    )
-    assert.deepEqual(selfCorrected, {
-      aspectKey: buildWaterfallAspectKey(rtsCoverCard.id, rtsCoverUrl),
-      clampedRatio: 1,
-    })
-    const correctedCache = createWaterfallAspectCache(10)
-    correctedCache.set(selfCorrected!.aspectKey, selfCorrected!.clampedRatio)
-    const seededMap = new Map<string, number>()
-    assert.equal(correctedCache.seedInto([rtsCoverCard], seededMap), 1)
-    assert.deepEqual(computeWaterfallAspectRatio(rtsCoverCard, seededMap), {
       ratio: 1,
       cssAspectRatio: '1 / 1',
     })
+    assert.equal(needsWaterfallAspectProbe(rtsCoverCard), true)
+    // Runtime loadedmetadata on the actual cover_video_url is accepted (even for small ratios like 406x720)
+    const measuredRts = shouldAcceptRuntimeWaterfallAspectRatio(
+      rtsCoverCard,
+      rtsCoverUrl,
+      406 / 720
+    )
+    assert.deepEqual(measuredRts, {
+      aspectKey: buildWaterfallAspectKey(rtsCoverCard.id, rtsCoverUrl),
+      clampedRatio: 406 / 720,
+    })
+    // Stale detail URL or poster URL measurements MUST be rejected for this cover_video card
+    assert.equal(
+      shouldAcceptRuntimeWaterfallAspectRatio(rtsCoverCard, rtsCoverCard.video_url!, 1080 / 1920),
+      null
+    )
+    assert.equal(
+      shouldAcceptRuntimeWaterfallAspectRatio(rtsCoverCard, rtsCoverCard.image!, 1),
+      null
+    )
+    const rtsCache = createWaterfallAspectCache(10)
+    rtsCache.set(measuredRts!.aspectKey, measuredRts!.clampedRatio)
+    const seededMap = new Map<string, number>()
+    assert.equal(rtsCache.seedInto([rtsCoverCard], seededMap), 1)
+    assert.equal(
+      Math.abs(computeWaterfallAspectRatio(rtsCoverCard, seededMap).ratio - 406 / 720) < 1e-4,
+      true
+    )
 
     // Pure image 4:5 card (no video) probes onLoad and adapts cleanly to 0.8
     const purePortraitImgUrl = 'https://img.365d4u.com/c365/ring-4x5.jpg'
@@ -715,14 +717,14 @@ describe('Landing preview compatibility, DTO projection & component hydration/pr
     assert.ok(coverVideoSrc.includes('video.videoHeight'))
 
     // WaterfallProductCard: image onLoad aspect reporting strictly gated on !hasVideo (`needsImageAspectProbe`)
-    assert.ok(waterfallCardSrc.includes('!hasVideo && !hasAnyProductVideo && allowNaturalAspectProbe'))
+    assert.ok(waterfallCardSrc.includes('!hasVideo && allowNaturalAspectProbe'))
     assert.ok(waterfallCardSrc.includes('needsImageAspectProbe'))
     assert.ok(waterfallCardSrc.includes('onLoadedMetadata='))
     assert.ok(waterfallCardSrc.includes('probeAspectRatio={needsCoverAspectProbe}'))
 
     // CategoryWaterfallGrid: SSR flat grid uses deterministic computeWaterfallAspectRatio without client cache,
     // while client hydration seeds cache inside useIsomorphicLayoutEffect and reflows with scroll anchor compensation
-    assert.ok(waterfallGridSrc.includes('aspect={computeWaterfallAspectRatio(product, resolvedCardStyle.aspect_ratio)}'))
+    assert.ok(waterfallGridSrc.includes('computeWaterfallAspectRatio('))
     assert.ok(waterfallGridSrc.includes('sharedWaterfallAspectCache.seedInto'))
     assert.ok(waterfallGridSrc.includes('target.url !== mediaUrl'))
     assert.ok(waterfallGridSrc.includes('reflowVirtualMasonryLayout'))

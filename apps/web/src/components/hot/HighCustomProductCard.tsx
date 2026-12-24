@@ -1,6 +1,14 @@
 'use client'
 
-import { memo, useCallback, useEffect, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Heart, MessageCircle } from 'lucide-react'
@@ -32,7 +40,11 @@ import {
   formatFavoritesCount,
   normalizeFavoritesCount,
 } from '@/lib/format'
-import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
+import {
+  PLACEHOLDER_JEWELRY_IMAGE,
+  toSafeCoverVideoUrl,
+  toSafeVideoUrl,
+} from '@/lib/media-url'
 import {
   retryOriginalImage,
   thumbnailSrcSet,
@@ -45,10 +57,20 @@ import { ObsidianPlaceholder } from '@/components/storefront/ObsidianPlaceholder
 import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 import { HotHeartIcon, HotOutIcon } from './HotIcons'
 
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
 export interface HighCustomProductCardProps {
   product: CatalogProductCard
   index: number
   ratio: number
+  cssAspectRatio?: string
+  needsAspectProbe?: boolean
+  onMediaAspectResolved?: (
+    productId: string,
+    mediaUrl: string,
+    ratio: number
+  ) => void
 }
 
 function isMemberSessionUnauthorizedError(error: unknown): boolean {
@@ -219,11 +241,19 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
   product,
   index,
   ratio,
+  cssAspectRatio,
+  needsAspectProbe = false,
+  onMediaAspectResolved,
 }: HighCustomProductCardProps) {
   const router = useRouter()
   const intentPrefetch = useIntentPrefetch(product.href)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const onMediaAspectResolvedRef = useRef(onMediaAspectResolved)
+  onMediaAspectResolvedRef.current = onMediaAspectResolved
+  const reportedAspectKeyRef = useRef<string | null>(null)
+
   const [hovered, setHovered] = useState(false)
-  const [failedImage, setFailedImage] = useState(false)
+  const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [favoritesCount, setFavoritesCount] = useState<number>(() =>
     normalizeFavoritesCount(product.favoritesCount)
@@ -231,14 +261,90 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
   const [busy, setBusy] = useState(false)
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null)
 
-  const coverVideoUrl = toSafeCoverVideoUrl(
-    product.cover_video_url || product.video_url || product.video
-  )
+  const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const detailVideoUrl = !coverVideoUrl
+    ? toSafeVideoUrl(product.video_url || product.video)
+    : null
+  const activeVideoUrl = coverVideoUrl ?? detailVideoUrl
+  const hasActiveVideo = Boolean(activeVideoUrl)
+  const failedImage = Boolean(product.image && failedImageSrc === product.image)
   const posterSrc =
     !failedImage && product.image ? product.image : PLACEHOLDER_JEWELRY_IMAGE
+  const allowAspectProbe = Boolean(needsAspectProbe && onMediaAspectResolved)
+  const needsVideoAspectProbe = Boolean(hasActiveVideo && allowAspectProbe)
+  const needsImageAspectProbe = Boolean(
+    !hasActiveVideo &&
+      allowAspectProbe &&
+      posterSrc !== PLACEHOLDER_JEWELRY_IMAGE
+  )
+  const activeMediaUrl =
+    activeVideoUrl ??
+    (posterSrc !== PLACEHOLDER_JEWELRY_IMAGE ? posterSrc : null)
   const customPricingDisplay = resolveCustomProductPricingDisplay(
     product.customPricing
   )
+
+  const reportMediaDimensions = useCallback(
+    (mediaUrl: string, width: number, height: number) => {
+      const callback = onMediaAspectResolvedRef.current
+      if (!callback || !mediaUrl || !activeMediaUrl || mediaUrl !== activeMediaUrl) {
+        return
+      }
+      if (
+        typeof width !== 'number' ||
+        typeof height !== 'number' ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return
+      }
+      const key = `${product.id}:${mediaUrl}`
+      if (reportedAspectKeyRef.current === key) return
+      reportedAspectKeyRef.current = key
+      callback(product.id, mediaUrl, width / height)
+    },
+    [product.id, activeMediaUrl]
+  )
+
+  const handleVideoNaturalDimensions = useCallback(
+    (width: number, height: number, mediaUrl: string) => {
+      if (!activeVideoUrl || mediaUrl !== activeVideoUrl) return
+      reportMediaDimensions(mediaUrl, width, height)
+    },
+    [activeVideoUrl, reportMediaDimensions]
+  )
+
+  const handleImageLoad = useCallback(
+    (event: SyntheticEvent<HTMLImageElement>) => {
+      if (!needsImageAspectProbe) return
+      const img = event.currentTarget
+      if (
+        img.getAttribute('src') === posterSrc &&
+        posterSrc !== PLACEHOLDER_JEWELRY_IMAGE &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0
+      ) {
+        reportMediaDimensions(posterSrc, img.naturalWidth, img.naturalHeight)
+      }
+    },
+    [needsImageAspectProbe, posterSrc, reportMediaDimensions]
+  )
+
+  useIsomorphicLayoutEffect(() => {
+    if (!needsImageAspectProbe || posterSrc === PLACEHOLDER_JEWELRY_IMAGE) return
+    const img = imgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.naturalHeight > 0 &&
+      img.getAttribute('src') === posterSrc
+    ) {
+      reportMediaDimensions(posterSrc, img.naturalWidth, img.naturalHeight)
+    }
+  }, [needsImageAspectProbe, posterSrc, reportMediaDimensions])
 
   // Subscribe to shared client wishlist store and hydrate active guest/member saved IDs once
   useEffect(() => {
@@ -370,17 +476,22 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
       >
         <span
           className="hc-photo"
-          style={{ aspectRatio: String(ratio) }}
+          data-hc-aspect-ratio={String(Number(ratio.toFixed(4)))}
+          style={{ aspectRatio: cssAspectRatio ?? String(ratio) }}
         >
-          {coverVideoUrl ? (
-            <CardCoverVideo
-              productId={product.id}
-              coverVideoUrl={coverVideoUrl}
-              posterUrl={product.image}
-              alt={product.title}
-              order={index}
-              hovered={hovered}
-            />
+          {activeVideoUrl ? (
+            <span className="hc-photo-media">
+              <CardCoverVideo
+                productId={product.id}
+                coverVideoUrl={activeVideoUrl}
+                posterUrl={product.image}
+                alt={product.title}
+                order={index}
+                hovered={hovered}
+                probeAspectRatio={needsVideoAspectProbe}
+                onNaturalDimensions={handleVideoNaturalDimensions}
+              />
+            </span>
           ) : posterSrc === PLACEHOLDER_JEWELRY_IMAGE ? (
             <ObsidianPlaceholder
               alt={product.title}
@@ -390,6 +501,7 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
             <img
+              ref={imgRef}
               className="hc-photo-img"
               src={posterSrc}
               srcSet={thumbnailSrcSet(posterSrc)}
@@ -397,11 +509,14 @@ export const HighCustomProductCard = memo(function HighCustomProductCard({
               alt={product.title}
               loading={index > 7 ? 'lazy' : 'eager'}
               decoding="async"
+              onLoad={handleImageLoad}
               onError={(event) => {
                 if (retryOriginalImage(event.currentTarget)) {
                   return
                 }
-                setFailedImage(true)
+                if (product.image) {
+                  setFailedImageSrc(product.image)
+                }
               }}
             />
           )}

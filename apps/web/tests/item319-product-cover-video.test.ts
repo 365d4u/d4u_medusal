@@ -35,7 +35,7 @@ const THUMB_B = 'https://img.365d4u.com/c365/medusa/item319-thumb-b.jpg'
 const HOVER_B = 'https://img.365d4u.com/c365/medusa/item319-hover-b.jpg'
 const SHOWCASE_VIDEO = 'https://img.365d4u.com/c365/medusa/item404-showcase.mp4'
 const TINY_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK9sAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==',
   'base64'
 )
 const FIXTURE_MP4_PATH = path.join(WEB_ROOT, 'public/videos/showcase/ct26novl019744.mp4')
@@ -170,7 +170,7 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     assert.equal(coverOnlyNoDetail.video, null)
   })
 
-  it('uses explicit cover_video dimensions first and falls back to server video_width/height for zero-jump SSR', () => {
+  it('strictly isolates cover_video dimensions from detail video_width/height and falls back to runtime probe when cover dims are null', () => {
     const withExplicitCoverDims = computeWaterfallAspectRatio({
       cover_video_url: COVER_VIDEO_A,
       cover_video_width: 720,
@@ -181,15 +181,17 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     })
     assert.deepEqual(withExplicitCoverDims, { ratio: 1, cssAspectRatio: '720 / 720' })
 
-    const withFallbackVideoDims = computeWaterfallAspectRatio({
+    const withoutCoverDimsButWithDetailDims = computeWaterfallAspectRatio({
       cover_video_url: COVER_VIDEO_A,
+      cover_video_width: null,
+      cover_video_height: null,
       video_url: DETAIL_VIDEO_B,
       video_width: 1080,
       video_height: 1920,
     })
-    assert.deepEqual(withFallbackVideoDims, {
-      ratio: 1080 / 1920,
-      cssAspectRatio: '1080 / 1920',
+    assert.deepEqual(withoutCoverDimsButWithDetailDims, {
+      ratio: 1,
+      cssAspectRatio: '1 / 1',
     })
 
     const withoutAnyDims = computeWaterfallAspectRatio({
@@ -796,7 +798,26 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     const page = await context.newPage()
 
     // Stub external CDN image/video requests cleanly so headless Chromium never hangs on external hosts
-    await page.route('https://img.365d4u.com/**', (route) => route.abort())
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.abort()
+    })
     await page.route('https://img.3654u.top/**', async (route) => {
       const url = route.request().url()
       if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
@@ -915,7 +936,26 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
   it('renders exclusive cover video on catalog waterfall (/shop, /product-category, /search) while keeping legacy video_url fallback', async () => {
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
-    await page.route('https://img.365d4u.com/**', (route) => route.abort())
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.abort()
+    })
     await page.route('https://img.3654u.top/**', async (route) => {
       const url = route.request().url()
       if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
@@ -1001,7 +1041,26 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       },
     ])
     const page = await context.newPage()
-    await page.route('https://img.365d4u.com/**', (route) => route.abort())
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.abort()
+    })
     await page.route('https://img.3654u.top/**', async (route) => {
       const url = route.request().url()
       if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
@@ -1076,9 +1135,23 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     let stallCoverVideo = false
     const pendingCoverResolvers: Array<() => void> = []
 
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
     await page.route('https://img.365d4u.com/**', async (route) => {
       const url = route.request().url()
-      if (url === THUMB_A || url === THUMB_B || url === HOVER_A || url === HOVER_B) {
+      if (
+        url === THUMB_A ||
+        url === THUMB_B ||
+        url === HOVER_A ||
+        url === HOVER_B ||
+        /\/item319-(?:thumb|hover)-[ab]\.jpg(\?|$)/i.test(url)
+      ) {
         await route.fulfill({
           status: 200,
           contentType: 'image/png',
@@ -1285,6 +1358,14 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     let stallShowcaseVideo = true
     const pendingShowcaseResolvers: Array<() => void> = []
 
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
     await page.route('https://img.365d4u.com/**', async (route) => {
       const url = route.request().url()
       if (url === THUMB_A || url === THUMB_B || url === HOVER_A || url === HOVER_B) {
@@ -1404,7 +1485,26 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
   it('strictly isolates both standard and custom /product/[handle] galleries from cover_video_url', async () => {
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
-    await page.route('https://img.365d4u.com/**', (route) => route.abort())
+    await page.route(/\/_next\/image/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: TINY_PNG,
+      })
+    })
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.abort()
+    })
     await page.route('https://img.3654u.top/**', async (route) => {
       const url = route.request().url()
       if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {

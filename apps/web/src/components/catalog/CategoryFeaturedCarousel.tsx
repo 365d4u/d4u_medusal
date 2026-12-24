@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import type { CategoryPageConfigV1 } from '@d4u/contracts/category-page'
@@ -8,8 +8,13 @@ import { EditorialCarouselEdgeNav } from '@/components/storefront/EditorialCarou
 import { WaterfallProductCard } from '@/components/catalog/WaterfallProductCard'
 import {
   computeWaterfallAspectRatio,
+  needsWaterfallAspectProbe,
   resolveProductCardStyle,
+  sharedWaterfallAspectCache,
+  shouldAcceptRuntimeWaterfallAspectRatio,
+  type CardAspectRatioOption,
   type ProductCardStyleInput,
+  type WaterfallAspectResolutionOptions,
 } from '@/lib/waterfall-layout'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { resolveStorefrontActionHref } from './CategoryHeroBanner'
@@ -35,6 +40,90 @@ export function CategoryFeaturedCarousel({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(products.length > 4)
+  const [measuredRatios, setMeasuredRatios] = useState<ReadonlyMap<string, number>>(
+    () => new Map()
+  )
+  const productsByIdRef = useRef<Map<string, CatalogProductCard>>(new Map())
+  productsByIdRef.current = new Map(products.map((p) => [p.id, p]))
+
+  const effectiveAspectRatio: CardAspectRatioOption =
+    section.card_style_override?.aspect_ratio ?? section.card_ratio
+  const mergedBase = resolveProductCardStyle(baseCardStyle)
+  const resolvedStyle = resolveProductCardStyle({
+    ...mergedBase,
+    ...(section.card_style_override ?? {}),
+    aspect_ratio: effectiveAspectRatio,
+    media_behavior: {
+      ...mergedBase.media_behavior,
+      ...(section.card_style_override?.media_behavior ?? {}),
+    },
+    visibility: {
+      ...mergedBase.visibility,
+      ...(section.card_style_override?.visibility ?? {}),
+    },
+  })
+
+  const isPosterOnly = resolvedStyle.media_behavior.cover_video_mode === 'poster_only'
+  const ignoreDetailVideo = previewMode && !isPosterOnly
+  const aspectOptions = useMemo<WaterfallAspectResolutionOptions | undefined>(() => {
+    if (!isPosterOnly && !ignoreDetailVideo) return undefined
+    return {
+      ...(isPosterOnly ? { posterOnly: true } : {}),
+      ...(ignoreDetailVideo ? { ignoreDetailVideo: true } : {}),
+    }
+  }, [isPosterOnly, ignoreDetailVideo])
+
+  const isNaturalRatio = effectiveAspectRatio === 'natural'
+
+  // Seed cached runtime measurements AFTER hydration so SSR and initial hydration stay identical
+  useEffect(() => {
+    if (!isNaturalRatio || products.length === 0) return
+    const next = new Map<string, number>()
+    const seeded = sharedWaterfallAspectCache.seedInto(products, next, aspectOptions)
+    if (seeded > 0) {
+      setMeasuredRatios((prev) => {
+        const merged = new Map(prev)
+        let changed = false
+        for (const [k, v] of next) {
+          if (merged.get(k) !== v) {
+            merged.set(k, v)
+            changed = true
+          }
+        }
+        return changed ? merged : prev
+      })
+    }
+  }, [isNaturalRatio, products, aspectOptions])
+
+  const handleMediaAspectResolved = useCallback(
+    (productId: string, mediaUrl: string, rawRatio: number) => {
+      if (!isNaturalRatio) return
+      const product = productsByIdRef.current.get(productId)
+      if (!product) return
+      const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
+        product,
+        mediaUrl,
+        rawRatio,
+        aspectOptions
+      )
+      if (!accepted) return
+      const clamped = sharedWaterfallAspectCache.set(
+        accepted.aspectKey,
+        accepted.clampedRatio
+      )
+      if (clamped === null) return
+      setMeasuredRatios((prev) => {
+        const existing = prev.get(accepted.aspectKey)
+        if (existing !== undefined && Math.abs(existing - clamped) <= 1e-4) {
+          return prev
+        }
+        const next = new Map(prev)
+        next.set(accepted.aspectKey, clamped)
+        return next
+      })
+    },
+    [isNaturalRatio, aspectOptions]
+  )
 
   const updateArrows = useCallback(() => {
     const el = scrollRef.current
@@ -55,21 +144,6 @@ export function CategoryFeaturedCarousel({
   }, [products, updateArrows])
 
   if (products.length === 0) return null
-
-  const mergedBase = resolveProductCardStyle(baseCardStyle)
-  const resolvedStyle = resolveProductCardStyle({
-    ...mergedBase,
-    ...(section.card_style_override ?? {}),
-    aspect_ratio: section.card_ratio,
-    media_behavior: {
-      ...mergedBase.media_behavior,
-      ...(section.card_style_override?.media_behavior ?? {}),
-    },
-    visibility: {
-      ...mergedBase.visibility,
-      ...(section.card_style_override?.visibility ?? {}),
-    },
-  })
 
   const viewAllHref = section.view_all_action
     ? resolveStorefrontActionHref(section.view_all_action)
@@ -133,7 +207,7 @@ export function CategoryFeaturedCarousel({
           onScroll={updateArrows}
           className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory lg:snap-none"
         >
-          <div className="flex gap-[14px] sm:gap-[16px] lg:gap-[18px]">
+          <div className="flex items-start gap-[14px] sm:gap-[16px] lg:gap-[18px]">
             {products.map((product, index) => (
               <div
                 key={product.id}
@@ -143,7 +217,25 @@ export function CategoryFeaturedCarousel({
                 <WaterfallProductCard
                   product={product}
                   index={index}
-                  aspect={computeWaterfallAspectRatio(product, section.card_ratio)}
+                  aspect={computeWaterfallAspectRatio(
+                    product,
+                    effectiveAspectRatio,
+                    isNaturalRatio ? measuredRatios : undefined,
+                    aspectOptions
+                  )}
+                  needsAspectProbe={
+                    isNaturalRatio
+                      ? needsWaterfallAspectProbe(
+                          product,
+                          measuredRatios,
+                          effectiveAspectRatio,
+                          aspectOptions
+                        )
+                      : false
+                  }
+                  onMediaAspectResolved={
+                    isNaturalRatio ? handleMediaAspectResolved : undefined
+                  }
                   cardStyle={resolvedStyle}
                   previewMode={previewMode}
                 />

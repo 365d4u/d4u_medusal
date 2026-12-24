@@ -379,7 +379,30 @@ export function mapLandingSummaryToWaterfallCard(
     ? (item.compare_at_price_cents! / 100).toFixed(2)
     : null
 
+  const safeImage = toSafeImageUrl(item.image)
   const coverVideo = toSafeCoverVideoUrl(item.cover_video_url)
+  const detailVideo = toSafeVideoUrl(item.detail_video_url)
+  const validDimPair = (
+    width: unknown,
+    height: unknown
+  ): { width: number | null; height: number | null } => {
+    const w = typeof width === 'number' && Number.isInteger(width) && width >= 1 && width <= 8192 ? width : null
+    const h = typeof height === 'number' && Number.isInteger(height) && height >= 1 && height <= 8192 ? height : null
+    return w !== null && h !== null ? { width: w, height: h } : { width: null, height: null }
+  }
+  const imageDims = safeImage
+    ? validDimPair(item.image_width, item.image_height)
+    : { width: null, height: null }
+  const coverDims = coverVideo
+    ? validDimPair(item.cover_video_width, item.cover_video_height)
+    : { width: null, height: null }
+  const detailDims = detailVideo
+    ? (() => {
+        const direct = validDimPair(item.detail_video_width, item.detail_video_height)
+        if (direct.width !== null) return direct
+        return validDimPair(item.video_width, item.video_height)
+      })()
+    : { width: null, height: null }
   const fallbackHref = `/product/${encodeURIComponent(item.handle)}`
   const safeHref = toSafeInternalHref(item.href, fallbackHref)
 
@@ -389,17 +412,21 @@ export function mapLandingSummaryToWaterfallCard(
     title: item.title,
     subtitle: item.subtitle ?? null,
     href: safeHref,
-    image: toSafeImageUrl(item.image),
-    image_width: item.image_width ?? null,
-    image_height: item.image_height ?? null,
+    image: safeImage,
+    image_width: imageDims.width,
+    image_height: imageDims.height,
     hoverImage: toSafeImageUrl(item.hover_image),
     cover_video_url: coverVideo,
-    cover_video_width: item.cover_video_width ?? null,
-    cover_video_height: item.cover_video_height ?? null,
+    cover_video_width: coverDims.width,
+    cover_video_height: coverDims.height,
+    // Landing preview waterfall cards only render cover_video_url or static image;
+    // keep detail video URL unset and never overwrite video_width/height with cover dimensions.
     video: null,
     video_url: null,
-    video_width: item.cover_video_width ?? null,
-    video_height: item.cover_video_height ?? null,
+    video_width: null,
+    video_height: null,
+    detail_video_width: detailDims.width,
+    detail_video_height: detailDims.height,
     price,
     compareAtPrice,
     currencyCode: (item.currency_code || 'USD').toUpperCase(),
