@@ -170,14 +170,35 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     assert.equal(coverOnlyNoDetail.video, null)
   })
 
-  it('never applies legacy display video dimensions to cover_video_url cards in waterfall layout', () => {
-    const withCover = computeWaterfallAspectRatio({
+  it('uses explicit cover_video dimensions first and falls back to server video_width/height for zero-jump SSR', () => {
+    const withExplicitCoverDims = computeWaterfallAspectRatio({
+      cover_video_url: COVER_VIDEO_A,
+      cover_video_width: 720,
+      cover_video_height: 720,
+      video_url: DETAIL_VIDEO_B,
+      video_width: 1080,
+      video_height: 1920,
+    })
+    assert.deepEqual(withExplicitCoverDims, { ratio: 1, cssAspectRatio: '720 / 720' })
+
+    const withFallbackVideoDims = computeWaterfallAspectRatio({
       cover_video_url: COVER_VIDEO_A,
       video_url: DETAIL_VIDEO_B,
       video_width: 1080,
       video_height: 1920,
     })
-    assert.deepEqual(withCover, { ratio: 1, cssAspectRatio: '1 / 1' })
+    assert.deepEqual(withFallbackVideoDims, {
+      ratio: 1080 / 1920,
+      cssAspectRatio: '1080 / 1920',
+    })
+
+    const withoutAnyDims = computeWaterfallAspectRatio({
+      cover_video_url: COVER_VIDEO_A,
+      video_url: DETAIL_VIDEO_B,
+      video_width: null,
+      video_height: null,
+    })
+    assert.deepEqual(withoutAnyDims, { ratio: 1, cssAspectRatio: '1 / 1' })
 
     const withoutCover = computeWaterfallAspectRatio({
       cover_video_url: null,
