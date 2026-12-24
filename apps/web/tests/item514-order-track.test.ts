@@ -25,6 +25,7 @@ import {
   confirmOrderProgressTrack,
   formatTrackMilestoneDate,
   formatTrackUsd,
+  getTrackItemAmountCents,
   isOrderTrackPath,
   isValidOrderProgressToken,
   orderGalleriesWithFocus,
@@ -64,6 +65,7 @@ const WEB_ROOT = resolve(import.meta.dirname, '..')
 const HOST = '127.0.0.1'
 
 const MULTI_TOKEN = `pt_${'M'.repeat(43)}`
+const ALL_ZERO_TOKEN = `pt_${'Z'.repeat(43)}`
 const CONFLICT_TOKEN = `pt_${'C'.repeat(43)}`
 const EXPIRE_ON_CONFIRM_TOKEN = `pt_${'G'.repeat(43)}`
 const EMPTY_GALLERIES_TOKEN = `pt_${'E'.repeat(43)}`
@@ -375,6 +377,72 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     }
   })
 
+  it('consumes items[].amount_cents (per-order custom amounts & $0) and computes summary totals accurately', () => {
+    const customAmountPayload = {
+      status: 'active',
+      link_id: 'OPL_CUSTOM_AMOUNTS_1',
+      currency_code: 'usd',
+      expires_at: '2027-03-23T00:00:00.000Z',
+      summary: {
+        total_items: 3,
+        pending_count: 3,
+        confirmed_unpaid_count: 0,
+        confirmed_no_payment_count: 0,
+        paid_count: 0,
+        total_amount_cents: 50000,
+        remaining_amount_cents: 50000,
+      },
+      items: [
+        {
+          ...MULTI_ITEMS[0]!,
+          amount_cents: 30000,
+          next_amount_cents: undefined,
+        },
+        {
+          ...MULTI_ITEMS[1]!,
+          amount_cents: 20000,
+          next_amount_cents: 20000,
+        },
+        {
+          ...MULTI_ITEMS[2]!,
+          amount_cents: 0,
+          next_amount_cents: 0,
+        },
+      ],
+    }
+
+    const sanitized = sanitizeTrackResponse(customAmountPayload)
+    assert.ok(sanitized && sanitized.status === 'active')
+    assert.equal(getTrackItemAmountCents(sanitized.items[0]!), 30000)
+    assert.equal(sanitized.items[0]!.amount_cents, 30000)
+    assert.equal(sanitized.items[0]!.next_amount_cents, 30000)
+    assert.equal(getTrackItemAmountCents(sanitized.items[1]!), 20000)
+    assert.equal(getTrackItemAmountCents(sanitized.items[2]!), 0)
+    assert.equal(sanitized.summary.total_amount_cents, 50000)
+    assert.equal(sanitized.summary.remaining_amount_cents, 50000)
+
+    // Mismatched amount_cents vs next_amount_cents is rejected fail-closed
+    const mismatched = sanitizeTrackResponse({
+      ...customAmountPayload,
+      items: [
+        {
+          ...MULTI_ITEMS[0]!,
+          amount_cents: 30000,
+          next_amount_cents: 10000,
+        },
+      ],
+    })
+    assert.equal(mismatched, null)
+
+    // All-$0 summary yields 0 total & remaining
+    const allZeroSummary = computeTrackSummary([
+      { status: 'pending', amount_cents: 0, next_amount_cents: 0 },
+      { status: 'pending', amount_cents: 0, next_amount_cents: 0 },
+    ])
+    assert.equal(allZeroSummary.total_amount_cents, 0)
+    assert.equal(allZeroSummary.remaining_amount_cents, 0)
+  })
+
   it('sanitizes confirm requests, responses, payment URLs, and maps 200/409/410/429 upstream responses', async () => {
     assert.deepEqual(
       sanitizeConfirmRequest({ token: MULTI_TOKEN, mode: 'single', item_ids: ['opi_1'] }),
@@ -638,6 +706,25 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
           res.writeHead(200).end(JSON.stringify(MULTI_ACTIVE_PAYLOAD))
           return
         }
+        if (parsed.token === ALL_ZERO_TOKEN) {
+          const zeroItems: OrderProgressTrackItem[] = [
+            { ...MULTI_ITEMS[0]!, amount_cents: 0, next_amount_cents: 0 },
+            {
+              ...MULTI_ITEMS[1]!,
+              milestone_label: null,
+              amount_cents: 0,
+              next_amount_cents: 0,
+            },
+          ]
+          res.writeHead(200).end(
+            JSON.stringify({
+              ...MULTI_ACTIVE_PAYLOAD,
+              summary: computeTrackSummary(zeroItems),
+              items: zeroItems,
+            })
+          )
+          return
+        }
         if (parsed.token === EMPTY_GALLERIES_TOKEN) {
           const emptyItem: OrderProgressTrackItem = {
             ...MULTI_ITEMS[0]!,
@@ -886,6 +973,11 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.ok(
       (await page!.getByTestId('track-item-milestone-opi_sketch_free').innerText()).includes(
         'Design Confirmation · $0'
+      )
+    )
+    assert.ok(
+      (await page!.getByTestId('track-item-no-payment-hint-opi_sketch_free').innerText()).includes(
+        'No payment required'
       )
     )
 
@@ -1171,6 +1263,23 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(
       (await page!.getByTestId('track-galleries-empty').innerText()).trim(),
       'Studio previews will appear here as each crafting stage completes.'
+    )
+
+    // All-$0 multi-order link shows confirmation-only summary and Approve All Designs (never Pay)
+    const zeroRes = await page!.goto(`/track/${ALL_ZERO_TOKEN}`, { waitUntil: 'networkidle' })
+    assert.equal(zeroRes?.status(), 200)
+    assert.ok(
+      (await page!.getByTestId('track-summary-meta').innerText()).includes(
+        'No payment due · Confirmation only'
+      )
+    )
+    assert.equal(
+      await page!.getByTestId('track-approve-all-btn').innerText(),
+      'Approve All Designs'
+    )
+    assert.equal(
+      await page!.getByTestId('track-item-action-opi_sketch_free').innerText(),
+      'Approve Design'
     )
 
     for (const tc of [

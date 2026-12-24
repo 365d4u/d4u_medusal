@@ -14,6 +14,7 @@ export const STAFF_PERMISSION_CODES = [
   'store-settings',
   'invoices',
   'custom-orders',
+  'short-links',
   'orders',
   'products',
   'products-publish',
@@ -600,6 +601,14 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Custom Orders',
     zhDesc: '查看与推进定制订单履约阶段与收款卡',
     enDesc: 'Manage custom order stages and payment cards',
+  },
+  'short-links': {
+    code: 'short-links',
+    group: 'orders_fulfillment',
+    zh: '短链管理',
+    en: 'Short Links',
+    zhDesc: '查看、创建与停用收款链接、订单推进及通用推广短链',
+    enDesc: 'View, create, and revoke payment, order progress, and general short links',
   },
   invoices: {
     code: 'invoices',

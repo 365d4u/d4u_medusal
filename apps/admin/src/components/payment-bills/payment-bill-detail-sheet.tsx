@@ -15,6 +15,7 @@ import {
   FileDown,
   Gem,
   History,
+  Link2,
   Mail,
   RefreshCw,
   ShieldAlert,
@@ -67,6 +68,10 @@ import {
   translateManualRefundChannel,
   unifiedOrdersApi,
 } from '@/lib/unified-orders-api'
+import {
+  buildBillShortLinkPayload,
+  formatShortLinkErrorMessage,
+} from '@/lib/short-links-helpers'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -226,6 +231,8 @@ export function PaymentBillDetailSheet({
 
   // Action states (per-bill write mutex survives sheet close/reopen so rapid close+reopen cannot double-write)
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
+  const [copyingShortUrl, setCopyingShortUrl] = React.useState(false)
+  const shortUrlCacheRef = React.useRef<Map<string, string>>(new Map())
   const [exportingPdf, setExportingPdf] = React.useState(false)
   const [voidDialogTarget, setVoidDialogTarget] = React.useState<{
     sessionToken: number
@@ -304,6 +311,44 @@ export function PaymentBillDetailSheet({
       setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1800)
     } catch {
       toast.error(t('复制失败', 'Copy failed'))
+    }
+  }
+
+  const handleCopyShortUrl = async (targetDetail: PaymentBillDetail) => {
+    const paymentUrl = targetDetail.payment_url?.trim()
+    if (!paymentUrl || copyingShortUrl) return
+    const cacheKey = `${targetDetail.source}:${targetDetail.ref}:${paymentUrl}`
+    setCopyingShortUrl(true)
+    try {
+      let shortUrl = shortUrlCacheRef.current.get(cacheKey) ?? null
+      if (!shortUrl) {
+        const entityRef = formatBillNumber(targetDetail.source, targetDetail.display_number)
+        const res = await adminApi.createShortLink(
+          buildBillShortLinkPayload({
+            targetUrl: paymentUrl,
+            entityRef,
+            title: targetDetail.title || entityRef,
+          })
+        )
+        shortUrl = res.short_url
+        shortUrlCacheRef.current.set(cacheKey, shortUrl)
+      }
+      await copyText(
+        'payment_short_url',
+        shortUrl,
+        t(`已复制短链 ${shortUrl}`, `Copied short link ${shortUrl}`)
+      )
+    } catch (err) {
+      const code = err instanceof AdminApiError ? err.code : undefined
+      toast.error(
+        formatShortLinkErrorMessage(
+          code,
+          err instanceof Error ? err.message : t('获取短链失败，请重试', 'Failed to copy short link'),
+          locale
+        )
+      )
+    } finally {
+      if (mountedRef.current) setCopyingShortUrl(false)
     }
   }
 
@@ -1793,6 +1838,31 @@ export function PaymentBillDetailSheet({
                             )}
                             <span>{t('复制支付链接', 'Copy Link')}</span>
                           </Button>
+                          {permissions.canManageShortLinks && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={copyingShortUrl}
+                              onClick={() => void handleCopyShortUrl(matchedDetail)}
+                              data-testid="detail-copy-short-url"
+                            >
+                              {copyingShortUrl ? (
+                                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                              ) : copiedKey === 'payment_short_url' ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Link2 className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {copyingShortUrl
+                                  ? t('生成中...', 'Copying...')
+                                  : copiedKey === 'payment_short_url'
+                                    ? t('已复制短链', 'Short Link Copied')
+                                    : t('复制短链', 'Copy Short Link')}
+                              </span>
+                            </Button>
+                          )}
                           <Button type="button" size="sm" variant="outline" asChild>
                             <a href={matchedDetail.payment_url} target="_blank" rel="noreferrer">
                               <ExternalLink className="h-3.5 w-3.5" />

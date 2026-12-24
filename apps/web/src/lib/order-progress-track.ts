@@ -279,16 +279,31 @@ function sanitizeTimeline(
   }))
 }
 
+export function getTrackItemAmountCents(
+  item: Pick<OrderProgressTrackItem, 'amount_cents' | 'next_amount_cents'>
+): number {
+  return item.amount_cents ?? item.next_amount_cents
+}
+
 function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
   if (!isPlainRecord(raw)) return null
   if (!isSafeId(raw.item_id)) return null
   if (!isOrderProgressStatus(raw.status)) return null
+
+  const hasAmountCents = raw.amount_cents !== undefined
+  const hasNextAmountCents = raw.next_amount_cents !== undefined
+  if (!hasAmountCents && !hasNextAmountCents) return null
+
+  const rawAmount = hasAmountCents ? raw.amount_cents : raw.next_amount_cents
   if (
-    typeof raw.next_amount_cents !== 'number' ||
-    !Number.isSafeInteger(raw.next_amount_cents) ||
-    raw.next_amount_cents < 0 ||
-    raw.next_amount_cents > ORDER_TRACK_MAX_AMOUNT_CENTS
+    typeof rawAmount !== 'number' ||
+    !Number.isSafeInteger(rawAmount) ||
+    rawAmount < 0 ||
+    rawAmount > ORDER_TRACK_MAX_AMOUNT_CENTS
   ) {
+    return null
+  }
+  if (hasAmountCents && hasNextAmountCents && raw.amount_cents !== raw.next_amount_cents) {
     return null
   }
 
@@ -323,7 +338,8 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     current_stage: currentStage,
     focus_stage: focusStage,
     milestone_label: milestoneLabel,
-    next_amount_cents: raw.next_amount_cents,
+    amount_cents: rawAmount,
+    next_amount_cents: rawAmount,
     status: raw.status,
     confirmed_at: confirmedAt,
     paid_at: paidAt,
@@ -334,7 +350,7 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
 }
 
 export function computeTrackSummary(
-  items: readonly Pick<OrderProgressTrackItem, 'status' | 'next_amount_cents'>[]
+  items: readonly Pick<OrderProgressTrackItem, 'status' | 'amount_cents' | 'next_amount_cents'>[]
 ): OrderProgressSummary {
   let pendingCount = 0
   let confirmedUnpaidCount = 0
@@ -344,13 +360,14 @@ export function computeTrackSummary(
   let remainingAmountCents = 0
 
   for (const item of items) {
-    totalAmountCents += item.next_amount_cents
+    const amountCents = getTrackItemAmountCents(item)
+    totalAmountCents += amountCents
     if (item.status === 'pending') {
       pendingCount += 1
-      remainingAmountCents += item.next_amount_cents
+      remainingAmountCents += amountCents
     } else if (item.status === 'confirmed_unpaid') {
       confirmedUnpaidCount += 1
-      remainingAmountCents += item.next_amount_cents
+      remainingAmountCents += amountCents
     } else if (item.status === 'confirmed_no_payment') {
       confirmedNoPaymentCount += 1
     } else if (item.status === 'paid') {

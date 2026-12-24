@@ -4,12 +4,15 @@ import {
   type AdminOrderProgressCreateRequest,
   type AdminOrderProgressCreateResponse,
   type AdminOrderProgressLinkInputItem,
+  type AdminOrderProgressSearchResponse,
   type AdminProgressOrder,
+  type AdminProgressOrderDetail,
   type OrderProgressFocusStage,
   type OrderProgressStatus,
   type ProgressMilestoneLabel,
   type StudioStage,
 } from '../../../../packages/contracts/src/studio-order.ts'
+import type { AdminCustomerProfileSummary } from '../../../../packages/contracts/src/customer-master.ts'
 import { formatMoney, MAX_AMOUNT_CENTS, parseMajorToCents } from './format.ts'
 
 export const PROGRESS_LINK_MAX_ITEMS = 20
@@ -64,6 +67,16 @@ export interface ProgressLinkOrderDraft {
   focus_stage: OrderProgressFocusStage | null
   milestone_label: ProgressMilestoneLabel | null
   amount_input: string
+  remaining_cents?: string | null
+}
+
+export interface ProgressCustomerCandidate {
+  customer_no: string
+  display_name: string | null
+  customer_email: string | null
+  crm_id: string | null
+  can_collect: boolean | null
+  order_count: number | null
 }
 
 /**
@@ -82,6 +95,39 @@ export function inferDefaultFocusStage(
   return null
 }
 
+/**
+ * Converts an integer decimal cents string (e.g. "30000", "12550") into a USD
+ * input value (e.g. "300", "125.50") without floating-point drift.
+ */
+export function centsStringToUsdInput(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '0'
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return '0'
+  const value = BigInt(trimmed)
+  if (value <= 0n) return '0'
+  const dollars = value / 100n
+  const cents = value % 100n
+  if (cents === 0n) return dollars.toString()
+  return `${dollars.toString()}.${cents.toString().padStart(2, '0')}`
+}
+
+export function createInitialOrderDraft(
+  order: Pick<
+    AdminProgressOrderDetail,
+    'order_id' | 'order_no' | 'media_counts' | 'remaining_cents' | 'suggested_payment_cents'
+  >,
+  canCollect: boolean
+): ProgressLinkOrderDraft {
+  return {
+    order_id: order.order_id,
+    order_no: order.order_no,
+    focus_stage: inferDefaultFocusStage(order.media_counts),
+    milestone_label: null,
+    amount_input: canCollect ? centsStringToUsdInput(order.suggested_payment_cents) : '0',
+    remaining_cents: order.remaining_cents ?? null,
+  }
+}
+
 export function parseProgressAmountCents(raw: string): number | null {
   const trimmed = raw.trim()
   if (!trimmed) return 0
@@ -91,12 +137,70 @@ export function parseProgressAmountCents(raw: string): number | null {
   })
 }
 
+export function checkDraftExceedsRemaining(
+  amountCents: number | null,
+  remainingCents: string | null | undefined
+): boolean {
+  if (amountCents === null || amountCents <= 0) return false
+  if (typeof remainingCents !== 'string') return false
+  const trimmed = remainingCents.trim()
+  if (!/^-?\d+$/.test(trimmed)) return false
+  const remaining = BigInt(trimmed)
+  return BigInt(amountCents) > (remaining > 0n ? remaining : 0n)
+}
+
+export function mergeProgressCustomerCandidates(
+  progressCustomers: readonly AdminOrderProgressSearchResponse['customers'][number][],
+  profileMatches: readonly Pick<
+    AdminCustomerProfileSummary,
+    'customer_no' | 'display_name' | 'primary_email' | 'crm_id'
+  >[]
+): ProgressCustomerCandidate[] {
+  const byNo = new Map<string, ProgressCustomerCandidate>()
+
+  for (const cust of progressCustomers) {
+    const no = (cust.customer_no || '').trim().toUpperCase()
+    if (!no) continue
+    byNo.set(no, {
+      customer_no: no,
+      display_name: null,
+      customer_email: cust.customer_email ?? null,
+      crm_id: cust.crm_id ?? null,
+      can_collect: cust.can_collect,
+      order_count: cust.orders.length,
+    })
+  }
+
+  for (const profile of profileMatches) {
+    const no = (profile.customer_no || '').trim().toUpperCase()
+    if (!no) continue
+    const existing = byNo.get(no)
+    if (existing) {
+      existing.display_name = existing.display_name || profile.display_name || null
+      existing.customer_email = existing.customer_email || profile.primary_email || null
+      existing.crm_id = existing.crm_id || profile.crm_id || null
+    } else {
+      byNo.set(no, {
+        customer_no: no,
+        display_name: profile.display_name || null,
+        customer_email: profile.primary_email || null,
+        crm_id: profile.crm_id || null,
+        can_collect: profile.primary_email ? true : null,
+        order_count: null,
+      })
+    }
+  }
+
+  return Array.from(byNo.values())
+}
+
 export interface ProgressDraftSummary {
   selectedCount: number
   paidItemsCount: number
   zeroItemsCount: number
   totalAmountCents: number
   hasInvalidAmount: boolean
+  overRemainingCount: number
 }
 
 export function summarizeProgressDraft(
@@ -107,6 +211,7 @@ export function summarizeProgressDraft(
   let zeroItemsCount = 0
   let totalAmountCents = 0
   let hasInvalidAmount = false
+  let overRemainingCount = 0
 
   for (const draft of drafts) {
     if (!canCollect) {
@@ -117,6 +222,9 @@ export function summarizeProgressDraft(
     if (cents === null) {
       hasInvalidAmount = true
       continue
+    }
+    if (checkDraftExceedsRemaining(cents, draft.remaining_cents)) {
+      overRemainingCount += 1
     }
     totalAmountCents += cents
     if (cents > 0) paidItemsCount += 1
@@ -129,6 +237,7 @@ export function summarizeProgressDraft(
     zeroItemsCount,
     totalAmountCents,
     hasInvalidAmount,
+    overRemainingCount,
   }
 }
 
@@ -140,8 +249,9 @@ export function buildProgressLinkCreatePayload(params: {
   drafts: readonly ProgressLinkOrderDraft[]
   ttlDaysInput: string
   canCollect: boolean
+  createShortLink?: boolean
 }): BuildProgressLinkPayloadResult {
-  const { drafts, ttlDaysInput, canCollect } = params
+  const { drafts, ttlDaysInput, canCollect, createShortLink = true } = params
 
   if (drafts.length === 0) {
     return {
@@ -201,6 +311,13 @@ export function buildProgressLinkCreatePayload(params: {
         errorEn: 'Customer has no verified billing email. Only $0 confirmations are allowed.',
       }
     }
+    if (canCollect && checkDraftExceedsRemaining(cents, draft.remaining_cents)) {
+      return {
+        ok: false,
+        errorZh: `订单 ${draft.order_no || draft.order_id} 的本次收款金额超过了剩余待付金额`,
+        errorEn: `Amount for order ${draft.order_no || draft.order_id} exceeds the remaining balance.`,
+      }
+    }
     if (
       draft.milestone_label !== null &&
       !(progressMilestoneLabels as readonly string[]).includes(draft.milestone_label)
@@ -225,9 +342,9 @@ export function buildProgressLinkCreatePayload(params: {
     totalAmountCents += cents
     items.push({
       order_id: draft.order_id,
+      amount_cents: cents,
       focus_stage: draft.focus_stage,
       milestone_label: draft.milestone_label,
-      next_amount_cents: cents,
     })
   }
 
@@ -238,6 +355,7 @@ export function buildProgressLinkCreatePayload(params: {
       items,
       ttl_days: ttlParsed,
       currency_code: 'usd',
+      create_short_link: createShortLink,
     },
   }
 }
@@ -290,7 +408,7 @@ export function translateProgressLinkStatus(
     case 'active':
       return { zh: '生效中', en: 'Active', variant: 'success' }
     case 'revoked':
-      return { zh: '已吊销', en: 'Revoked', variant: 'destructive' }
+      return { zh: '已停用', en: 'Revoked', variant: 'destructive' }
     case 'expired':
       return { zh: '已过期', en: 'Expired', variant: 'muted' }
   }

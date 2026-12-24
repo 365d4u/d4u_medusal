@@ -18,9 +18,13 @@ import {
   X,
 } from 'lucide-react'
 import type { PaymentBillDetail } from '@d4u/contracts'
-import { adminApi } from '@/lib/api-client'
+import { adminApi, AdminApiError } from '@/lib/api-client'
 import type { LegacyInvoiceRecord } from '@/lib/admin-types'
 import { formatMajorMoney, formatMoney, parseMajorToCents } from '@/lib/format'
+import {
+  buildBillShortLinkPayload,
+  formatShortLinkErrorMessage,
+} from '@/lib/short-links-helpers'
 import {
   generateLowercaseUuid,
   MAX_MANUAL_INVOICE_ITEMS,
@@ -155,6 +159,12 @@ export function CreatePaymentBillSheet({
   const [pendingRecovery, setPendingRecovery] = React.useState<PendingCreateIntent | null>(null)
   const [receipt, setReceipt] = React.useState<ReceiptState | null>(null)
   const [copied, setCopied] = React.useState(false)
+  const [copyingShortUrl, setCopyingShortUrl] = React.useState(false)
+  const [copiedShortUrl, setCopiedShortUrl] = React.useState(false)
+  const [cachedShortUrl, setCachedShortUrl] = React.useState<{
+    targetUrl: string
+    shortUrl: string
+  } | null>(null)
 
   // P1-3: Decouple unconfirmed Idempotency-Key & submission intent from sheet open/close
   const mountedRef = React.useRef(true)
@@ -201,6 +211,9 @@ export function CreatePaymentBillSheet({
       setError(null)
       setReceipt(null)
       setCopied(false)
+      setCopyingShortUrl(false)
+      setCopiedShortUrl(false)
+      setCachedShortUrl(null)
       setPendingRecovery(null)
       if (clearPendingIntent) {
         idempRef.current = null
@@ -235,6 +248,9 @@ export function CreatePaymentBillSheet({
       activeIntentKeyRef.current = null
       setReceipt(null)
       setCopied(false)
+      setCopyingShortUrl(false)
+      setCopiedShortUrl(false)
+      setCachedShortUrl(null)
       // Preserve pendingIntentRef & idempRef when an unconfirmed submission is in-flight or failed so reopening recovers the exact same intent!
       if (!pendingIntentRef.current) {
         setItems([makeDefaultItem()])
@@ -569,6 +585,51 @@ export function CreatePaymentBillSheet({
     }
   }
 
+  const handleCopyShortUrl = async (detail: PaymentBillDetail) => {
+    const paymentUrl = detail.payment_url?.trim()
+    if (!paymentUrl || copyingShortUrl) return
+    setCopyingShortUrl(true)
+    try {
+      let shortUrl =
+        cachedShortUrl && cachedShortUrl.targetUrl === paymentUrl
+          ? cachedShortUrl.shortUrl
+          : null
+      if (!shortUrl) {
+        const entityRef = formatBillNumber(detail.source, detail.display_number)
+        const res = await adminApi.createShortLink(
+          buildBillShortLinkPayload({
+            targetUrl: paymentUrl,
+            entityRef,
+            title: detail.title || entityRef,
+          })
+        )
+        shortUrl = res.short_url
+        if (mountedRef.current) {
+          setCachedShortUrl({ targetUrl: paymentUrl, shortUrl })
+        }
+      }
+      await navigator.clipboard.writeText(shortUrl)
+      if (mountedRef.current) {
+        setCopiedShortUrl(true)
+        toast.success(t(`已复制短链 ${shortUrl}`, `Copied short link ${shortUrl}`))
+        setTimeout(() => {
+          if (mountedRef.current) setCopiedShortUrl(false)
+        }, 2000)
+      }
+    } catch (err) {
+      const code = err instanceof AdminApiError ? err.code : undefined
+      toast.error(
+        formatShortLinkErrorMessage(
+          code,
+          err instanceof Error ? err.message : t('获取短链失败，请重试', 'Failed to copy short link'),
+          locale
+        )
+      )
+    } finally {
+      if (mountedRef.current) setCopyingShortUrl(false)
+    }
+  }
+
   const handleSheetOpenChange = (nextOpen: boolean) => {
     // P1-3: Prevent accidental Esc/overlay/close while POST is in flight
     if (!nextOpen && submitting) return
@@ -714,6 +775,31 @@ export function CreatePaymentBillSheet({
                         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copied ? t('已复制', 'Copied') : t('复制支付链接', 'Copy Link')}</span>
                       </Button>
+                      {permissions.canManageShortLinks && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={copyingShortUrl}
+                          onClick={() => void handleCopyShortUrl(authDetail)}
+                          data-testid="created-bill-copy-short-url"
+                        >
+                          {copyingShortUrl ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : copiedShortUrl ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Link2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {copyingShortUrl
+                              ? t('生成中...', 'Copying...')
+                              : copiedShortUrl
+                                ? t('已复制短链', 'Short Link Copied')
+                                : t('复制短链', 'Copy Short Link')}
+                          </span>
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"

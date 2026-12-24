@@ -26,6 +26,7 @@ import {
   computeTrackSummary,
   formatTrackMilestoneDate,
   formatTrackUsd,
+  getTrackItemAmountCents,
   orderGalleriesWithFocus,
   sanitizeConfirmResponse,
   sanitizeTrackPaymentUrl,
@@ -60,6 +61,7 @@ function getTabStatusMeta(item: OrderProgressTrackItem): {
   label: string
   tone: 'done' | 'unpaid' | 'pending'
 } {
+  const amountCents = getTrackItemAmountCents(item)
   if (item.status === 'paid') {
     return { label: 'Paid ✓', tone: 'done' }
   }
@@ -68,12 +70,12 @@ function getTabStatusMeta(item: OrderProgressTrackItem): {
   }
   if (item.status === 'confirmed_unpaid') {
     return {
-      label: `${formatCompactTabUsd(item.next_amount_cents)} due`,
+      label: `${formatCompactTabUsd(amountCents)} due`,
       tone: 'unpaid',
     }
   }
   return {
-    label: formatCompactTabUsd(item.next_amount_cents),
+    label: formatCompactTabUsd(amountCents),
     tone: 'pending',
   }
 }
@@ -82,8 +84,9 @@ function getItemContinueTotal(
   item: OrderProgressTrackItem,
   allItems: readonly OrderProgressTrackItem[]
 ): { amountCents: number; combinedCount: number } {
+  const itemAmountCents = getTrackItemAmountCents(item)
   if (!item.payment_url) {
-    return { amountCents: item.next_amount_cents, combinedCount: 1 }
+    return { amountCents: itemAmountCents, combinedCount: 1 }
   }
   const shared = allItems.filter(
     (candidate) =>
@@ -92,10 +95,10 @@ function getItemContinueTotal(
       candidate.payment_url === item.payment_url
   )
   if (shared.length <= 1) {
-    return { amountCents: item.next_amount_cents, combinedCount: 1 }
+    return { amountCents: itemAmountCents, combinedCount: 1 }
   }
   return {
-    amountCents: shared.reduce((sum, entry) => sum + entry.next_amount_cents, 0),
+    amountCents: shared.reduce((sum, entry) => sum + getTrackItemAmountCents(entry), 0),
     combinedCount: shared.length,
   }
 }
@@ -309,7 +312,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               if (!confirmedSet.has(item.item_id) || item.status === 'paid') {
                 return item
               }
-              if (item.next_amount_cents === 0) {
+              if (getTrackItemAmountCents(item) === 0) {
                 return {
                   ...item,
                   status: 'confirmed_no_payment' as const,
@@ -438,10 +441,11 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   const timelineMap = new Map(
     activeItem.timeline.map((step) => [step.stage, step.updated_at])
   )
+  const activeAmountCents = getTrackItemAmountCents(activeItem)
   const milestoneText =
     activeItem.milestone_label ??
-    (activeItem.next_amount_cents > 0 ? 'Milestone Payment' : 'Design Confirmation')
-  const amountText = formatTrackUsd(activeItem.next_amount_cents, {
+    (activeAmountCents > 0 ? 'Milestone Payment' : 'Design Confirmation')
+  const amountText = formatTrackUsd(activeAmountCents, {
     compactZero: true,
   })
   const continueInfo = getItemContinueTotal(activeItem, trackData.items)
@@ -458,7 +462,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
         `${remainingActionCount} awaiting action`,
         summary.remaining_amount_cents > 0
           ? `${formatTrackUsd(summary.remaining_amount_cents)} due`
-          : '$0 due',
+          : 'No payment due · Confirmation only',
         summary.paid_count > 0 ? `${summary.paid_count} paid` : null,
       ]
         .filter(Boolean)
@@ -745,6 +749,14 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                 <p className="mt-0.5 text-sm font-semibold text-[#0B0B0B] tabular-nums">
                   {milestoneText} · {amountText}
                 </p>
+                {activeAmountCents === 0 ? (
+                  <p
+                    data-testid={`track-item-no-payment-hint-${activeItem.item_id}`}
+                    className="mt-0.5 text-xs text-[#595959]"
+                  >
+                    No payment required · Progress confirmation only
+                  </p>
+                ) : null}
               </div>
               {activeItem.status === 'paid' ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3 py-1 text-xs font-semibold text-[#15803D]">
@@ -998,8 +1010,8 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               >
                 {isItemBusy
                   ? 'Confirming...'
-                  : activeItem.next_amount_cents > 0
-                    ? `Approve & Pay ${formatTrackUsd(activeItem.next_amount_cents)}`
+                  : activeAmountCents > 0
+                    ? `Approve & Pay ${formatTrackUsd(activeAmountCents)}`
                     : 'Approve Design'}
               </Button>
             ) : activeItem.status === 'confirmed_unpaid' ? (
