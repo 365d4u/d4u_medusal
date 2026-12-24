@@ -471,9 +471,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
   return (
     <main
       data-testid="track-order-view"
-      className={`mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-10 ${
-        showMobileStickyBar ? 'pb-24 sm:pb-10' : ''
-      }`}
+      className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-10"
     >
       <div className="space-y-4 sm:space-y-5">
         {/* Compact multi-piece overview card + tab bar (shown only when 2+ pieces) */}
@@ -1186,7 +1184,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
       {showMobileStickyBar ? (
         <div
           data-testid="track-mobile-summary-bar"
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E5E2DC] bg-white px-4 py-2.5 sm:hidden"
+          className="sticky bottom-0 z-40 -mx-4 mt-4 border-t border-[#E5E2DC] bg-white px-4 py-2.5 sm:hidden"
         >
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
             <p className="min-w-0 truncate text-xs font-medium text-[#595959] tabular-nums">

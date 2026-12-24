@@ -950,7 +950,10 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       await page!.getByTestId('track-approve-all-btn').innerText(),
       'Approve All & Pay $600.00'
     )
-    await page!.getByTestId('track-mobile-summary-bar').waitFor({ state: 'visible' })
+    const mobileSummary = page!.getByTestId('track-mobile-summary-bar')
+    await mobileSummary.waitFor({ state: 'visible' })
+    assert.equal(await mobileSummary.evaluate((el) => getComputedStyle(el).position), 'sticky')
+    assert.ok(await mobileSummary.evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight))
 
     // Tablist renders all 3 tabs; default renders ONLY piece 1 (never stacks piece 2/3)
     const tablist = page!.getByTestId('track-piece-tablist')
