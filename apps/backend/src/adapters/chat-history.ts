@@ -1,3 +1,4 @@
+import { chatOwner } from '../modules/customer-account/chat-owner'
 import { chatFiles } from './chat-media'
 import { archiveFor, archiveCondition } from './chat-archive'
 import { chatFailure, chatStep } from './chat-diagnostics'
@@ -55,10 +56,17 @@ export function parseChatMediaKey(fields: Record<string,unknown>) {
   return key
 }
 
-async function resolveOwner(source: ChatSources, email: string) {
+async function resolveOwner(source: ChatSources, user: ChatAccount) {
+  if (source.directory) {
+    chatStep('local_owner')
+    return chatOwner(source.directory,user,email=>{
+      chatStep('flow_lookup')
+      return source.crmId(email)
+    })
+  }
   chatStep('flow_lookup')
-  const crm_id = await source.crmId(email)
-  return crm_id ? {crm_id} : null
+  const crm_id = await source.crmId(user.email)
+  return crm_id ? {crm_id,current:async()=>true} : null
 }
 
 // Restrict both the directory and every message page to the same active customer,
@@ -101,7 +109,7 @@ export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSource
     if (ticket.until <= Date.now() || !numeric(ticket.id)) throw missing()
     chatStep('configuration')
     const source = provided ?? configuredChatSources()
-    const owner = await resolveOwner(source,user.email)
+    const owner = await resolveOwner(source,user)
     chatStep('media_lookup')
     if (!owner) throw missing()
     const grant = archiveCondition(await archiveFor(user,source,owner.crm_id,ticket.id),5)
@@ -113,7 +121,9 @@ export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSource
     if (!rows.length || threadKey(user,source.workspace,owner,rows[0]) !== ticket.thread) throw missing()
     const file = chatFiles(rows[0].attachments,rows[0].media_limit)[ticket.slot]
     if (!file || mediaSignature(user,file.url)!==ticket.signature) throw missing()
-    return file
+    const recheck = async () => { if (!await owner.current()) throw missing() }
+    await recheck()
+    return {...file,recheck}
   } catch (error) {
     chatFailure(error)
     if (error instanceof AccountError) throw error
@@ -136,7 +146,7 @@ function messagePage(match:string, params:unknown[], cursor?:Cursor) {
 }
 
 async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): Promise<ChatHistoryPage> {
-  const owner = await resolveOwner(source,user.email)
+  const owner = await resolveOwner(source,user)
   if (!owner) return empty()
   let cursor: Cursor | undefined
   if (query.earlier && query.thread) {
@@ -212,6 +222,7 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): P
     text: m.text_body || null,
     attachment: m.kind !== 'text' ? m.kind : m.attachment_count > 0 ? 'file' : null,
   }))
+  if (!await owner.current()) return empty()
   return { threads,selected,messages,earlier }
 }
 

@@ -328,7 +328,10 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       const media = await chatMedia({ id, email, family, secret, audience:'customer' }, key)
       chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
-      return media
+      return {...media,recheck:async () => {
+        if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+        await media.recheck()
+      }}
     },
     async chats(id: string, family: unknown, query: ChatQuery) {
       chatStep('verify_account')

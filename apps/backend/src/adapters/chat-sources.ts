@@ -1,3 +1,6 @@
+import { accountDatabase, type AccountDatabase } from '../modules/customer-account/database'
+import { database } from '../modules/payment-shared/security'
+import { validCrmId } from '../modules/customer-account/chat-owner'
 import { Pool } from 'pg'
 import { AccountError } from '../modules/customer-account/errors'
 import type { Connection } from '../modules/customization/store'
@@ -6,6 +9,7 @@ import { loadChatArchive } from './chat-archive'
 
 export type ChatAccount = { id: string; email: string; family: string; secret: string; audience?: 'customer' | 'staff-preview' }
 export type ChatSources = {
+  directory?: AccountDatabase
   crmId: (email: string) => Promise<string | null>
   crm: Connection
   workspace: string
@@ -43,7 +47,7 @@ export async function flowCrmId(email: string, request: typeof fetch = fetch) {
     chatStep('flow_response')
     const {crm_id: id} = await response.json()
     if (id === null) return null
-    if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > BigInt('9223372036854775807')) {
+    if (!validCrmId(id)) {
       chatFailure(null,'invalid_id')
       throw unavailable()
     }
@@ -115,6 +119,7 @@ export function configuredChatSources(): ChatSources {
   if (!workspace || !/^[1-9]\d*$/.test(workspace)) throw unavailable()
   return {
     workspace,
+    directory: accountDatabase(database(process.env.DATABASE_URL!)),
     crmId: flowCrmId,
     crm: readSource(),
     loadArchive: loadChatArchive,

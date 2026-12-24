@@ -330,7 +330,7 @@ export function previewChat(resource: 'history' | 'media') {
       if (typeof query === 'string') {
         const file = await chatMedia(account, query)
         await recheck()
-        return await streamChatMedia(file, req.headers.range, res, fetch, recheck)
+        return await streamChatMedia(file, req.headers.range, res, fetch, async () => { await recheck(); await file.recheck() })
       }
       const page: PreviewChatHistoryResponse = await chatHistory(account, query)
       chatStep('recheck_account')

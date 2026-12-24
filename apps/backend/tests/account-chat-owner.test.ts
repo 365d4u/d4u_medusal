@@ -1,0 +1,146 @@
+import { fixture } from './customization-fixture'
+import { decode } from 'jsonwebtoken'
+import { accountFixture } from './account-fixture'
+import { accountService } from '../src/modules/customer-account/account'
+import { GET } from '../src/api/store/account/chat-history/route'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { PGlite } from '@electric-sql/pglite'
+import { Pool } from 'pg'
+import { chatHistory, chatMedia } from '../src/adapters/chat-history'
+import type { ChatSources } from '../src/adapters/chat-sources'
+import { accountDatabase } from '../src/modules/customer-account/database'
+import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
+import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
+import { Migration20261223052300 } from '../src/modules/customer-account/migrations/Migration20261223052300'
+import { chatFixtureSql } from './chat-fixture'
+
+const url = process.env.CHAT_OWNER_TEST_PG_URL
+test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'),async t=>{
+  // Use a fresh, empty local test database. No native Medusa tables are needed.
+  if (url) assert.match(url,/^postgres:\/\/\w+@127\.0\.0\.1:\d{5}\/chat_owner_629$/)
+  const pg = url ? new Pool({connectionString:url}) : new PGlite()
+  t.after(async()=>{ if (pg instanceof Pool) await pg.end(); else await pg.close() })
+  if (pg instanceof Pool) assert.match((await pg.query('SHOW server_version')).rows[0].server_version,/^17\./)
+  const exec = async (sql:string) => {
+    if (pg instanceof Pool) await pg.query(sql)
+    else await pg.exec(sql)
+  }
+  await exec(`CREATE VIEW customer AS SELECT id,id||'@example.test' AS email,true AS has_account,
+    NULL::timestamptz AS deleted_at,NULL::jsonb AS metadata FROM (VALUES ('main'),('alias'),('child'),('old')) v(id)`)
+  for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300]) {
+    const migration = new Migration(null!,null!)
+    await migration.up()
+    for (const sql of migration.getQueries()) await exec(String(sql))
+  }
+  await exec(chatFixtureSql)
+  const pool = pg instanceof Pool ? pg : {connect:async()=>({query:pg.query.bind(pg),release(){}})} as unknown as Pool
+  let calls = 0
+  const source:ChatSources = {workspace:'1',directory:accountDatabase(pool),crm:pg,
+    crmId:async()=>{ calls++; return '84002' }}
+  const actor = (id:string,audience:'customer'|'staff-preview'='customer')=>({
+    id,email:id+'@example.test',family:audience+'-session',audience,secret:'x'.repeat(64),
+  })
+  const seed = async()=>exec(`
+    TRUNCATE d4u_customer_identity,d4u_customer_profile,d4u_flow_order_staging,
+      d4u_flow_customer_email,d4u_flow_customer_staging CASCADE;
+    INSERT INTO d4u_customer_profile(customer_no,crm_id,status,merged_into_customer_no)
+      VALUES ('ROOT','84001','active',null),('CHILD',null,'merged','ROOT');
+    INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,is_primary,source)
+      VALUES ('CID_'||repeat('A',32),'ROOT','main@example.test','main',true,'legacy_flow_migration'),
+        ('CID_'||repeat('B',32),'ROOT','alias@example.test',null,false,'admin_manual'),
+        ('CID_'||repeat('C',32),'CHILD','child@example.test','child',false,'admin_manual')`)
+  await seed()
+  for (const audience of ['customer','staff-preview'] as const) for (const id of ['main','alias','child']) {
+    await t.test(audience+' '+id+' uses the sole family ID for list, page and media',async()=>{
+      const user = actor(id,audience)
+      const page = await chatHistory(user,{},source)
+      assert.equal(page.messages.length,30)
+      assert.doesNotMatch(JSON.stringify(page),/private/)
+      const older = await chatHistory(user,{thread:page.selected!,earlier:page.earlier!},source)
+      assert.equal(older.messages.length,4)
+      const key = page.messages.at(-1)!.media![0].key
+      assert.equal((await chatMedia(user,key,source)).type,'image')
+      await assert.rejects(chatMedia(actor('old'),key,source),{status:404})
+      assert.equal(calls,0)
+    })
+  }
+  await t.test('store route verifies OTP session before reading the local secondary identity',async()=>{
+    const {pg:auth} = await fixture()
+    try {
+      const f = await accountFixture(auth,'login-test')
+      Object.assign(f.users[0],{id:'alias',email:'alias@example.test',has_account:true})
+      const service = accountService(f.deps)
+      await service.requestOtp({email:'alias@example.test'},'local')
+      const login = await service.verifyOtp({email:'alias@example.test',code:f.messages.at(-1)!.code})
+      const deps = {...f.deps,readChats:(...args:Parameters<typeof chatHistory>)=>chatHistory(args[0],args[1],source)}
+      const req = {scope:{resolve:()=>deps},headers:{},query:{},auth_context:decode(login.access_token)}
+      let status = 0
+      let result:unknown
+      const res = {status(value:number){status=value;return this},json(value:unknown){result=value}}
+      await GET(req as never,res as never)
+      assert.equal(status,200)
+      assert.equal((result as {messages:unknown[]}).messages.length,30)
+      assert.equal(calls,0)
+    } finally { await auth.close() }
+  })
+  const user = actor('main')
+  const key = (await chatHistory(user,{},source)).messages.at(-1)!.media![0].key
+  for (const [name,sql] of Object.entries({
+    conflict:"UPDATE d4u_customer_identity SET status='conflict' WHERE is_primary",
+    revoked:"UPDATE d4u_customer_identity SET status='revoked' WHERE is_primary",
+    hold:"UPDATE d4u_customer_profile SET status='hold' WHERE customer_no='ROOT'",
+    audit:"UPDATE d4u_customer_profile SET audit_status='bad_email' WHERE customer_no='CHILD'",
+    cycle:"UPDATE d4u_customer_profile SET status='merged',merged_into_customer_no='CHILD' WHERE customer_no='ROOT'",
+    divergent:"UPDATE d4u_customer_profile SET crm_id='84002' WHERE customer_no='CHILD'",
+    invalid:"UPDATE d4u_customer_profile SET crm_id='0' WHERE customer_no='ROOT'",
+    reassigned:"UPDATE d4u_customer_identity SET medusa_customer_id='old' WHERE is_primary",
+    legacyAudit:"UPDATE d4u_customer_profile SET audit_status='clean' WHERE customer_no='ROOT'",
+    mixedMirror:`UPDATE d4u_customer_profile SET crm_id=null;
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('CHILD','84002')`,
+    mirror:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')",
+    otherRoot:"INSERT INTO d4u_customer_profile(customer_no,primary_medusa_customer_id) VALUES ('OTHER','main')",
+    c1:`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+      VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+  })) await t.test(name+' denies without fallback',async()=>{
+    await seed()
+    const file = await chatMedia(user,key,source)
+    await exec(sql)
+    await assert.rejects(file.recheck(),{status:404})
+    for (const audience of ['customer','staff-preview'] as const)
+      assert.deepEqual((await chatHistory(actor('main',audience),{},source)).threads,[])
+    await assert.rejects(chatMedia(user,key,source),{status:404})
+    assert.equal(calls,0)
+  })
+  await seed()
+  await t.test('sole retained child ID works but cannot belong to another root',async()=>{
+    await exec("UPDATE d4u_customer_profile SET crm_id=CASE WHEN customer_no='CHILD' THEN '84001' END")
+    assert.equal((await chatHistory(user,{},source)).messages.length,30)
+    await exec("INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OTHER','84001')")
+    assert.deepEqual((await chatHistory(user,{},source)).threads,[])
+    assert.equal(calls,0)
+  })
+  await seed()
+  await t.test('revocation while the CRM query is in flight discards the page',async()=>{
+    const crm:ChatSources['crm'] = {async query<T extends Record<string,unknown>>(sql:string,params?:unknown[]) {
+      const page = await source.crm.query<T>(sql,params)
+      await exec("UPDATE d4u_customer_identity SET status='revoked' WHERE is_primary")
+      return page
+    }}
+    assert.deepEqual((await chatHistory(user,{},{...source,crm})).threads,[])
+    assert.equal(calls,0)
+  })
+  await seed()
+  await exec("UPDATE d4u_customer_profile SET crm_id=null")
+  for (const id of ['main','old']) await t.test(id+' clean fallback uses only current mailbox',async()=>{
+    const before = calls
+    const login = actor(id)
+    const fallback = {...source,crmId:async (email:string)=>{calls++;assert.equal(email,login.email);return '84001'}}
+    assert.equal((await chatHistory(login,{},fallback)).messages.length,30)
+    assert.equal(calls,before+1)
+    for (const crmId of [async()=>null,async()=>{throw new Error('offline')}])
+      assert.deepEqual((await chatHistory(login,{},{...source,crmId})).threads,[])
+  })
+  await exec("INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OTHER','84002')")
+  assert.deepEqual((await chatHistory(user,{},source)).threads,[])
+})

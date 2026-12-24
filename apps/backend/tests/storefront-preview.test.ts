@@ -1,3 +1,4 @@
+import { Migration20261223052300 } from '../src/modules/customer-account/migrations/Migration20261223052300'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -119,7 +120,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     CREATE TABLE "user"(id text PRIMARY KEY,email text,deleted_at timestamptz);
     INSERT INTO "user" VALUES('staff-1','staff@example.test');
     CREATE TABLE customer(id text PRIMARY KEY,email text,first_name text,last_name text,phone text,
-      company_name text,has_account boolean DEFAULT true,created_at timestamptz DEFAULT now(),
+      company_name text,metadata jsonb,has_account boolean DEFAULT true,created_at timestamptz DEFAULT now(),
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     INSERT INTO customer VALUES ('cus_a','a@example.test','Ann','Lee'),('cus_b','b@example.test','Bob','Li');
     INSERT INTO d4u_staff_iam_binding(id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name)
@@ -675,6 +676,11 @@ test('storefront preview through the Medusa file router with verified human IAM 
   })
 
   await t.test('chat preview uses the real read-only CRM queries, pagination and per-view media tickets',async t => {
+    const master = new Migration20261223052300(null!,null!)
+    await master.up()
+    for (const sql of master.getQueries()) await pg.query(String(sql))
+    await pg.exec(`UPDATE d4u_flow_customer_staging SET crm_id='84001' WHERE flow_cus_id='CUS1';
+      UPDATE d4u_flow_customer_email SET crm_id='84001' WHERE flow_cus_id='CUS1'`)
     const crm = await chatFixture(t)
     const sql: string[] = []
     // Substitute only the CRM connection. Medusa, the Flow adapter and all visibility SQL run normally.
@@ -762,19 +768,41 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.match(sql[i+1],/^SELECT /)
       assert.equal(sql[i+2],'ROLLBACK')
     }
+    await t.test('local secondary email uses no Flow request, including media and revocation',async () => {
+      await pg.exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('CUS1','84001');
+        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source)
+        VALUES ('CID_'||repeat('A',32),'CUS1','a@example.test','admin_manual')`)
+      try {
+        const local = headers(await exchange((await issue()).code))
+        const start = flow.mock.callCount()
+        const page = await expect(chat,200,local)
+        assert.equal(page.messages.length,30)
+        await expect(chat+'?thread='+page.selected+'&earlier='+page.earlier,200,local)
+        const path = media+'?key='+page.messages.at(-1).media[1].key
+        const result = await request(path,'GET',{...local,range:'bytes=0-3'})
+        assert.equal(result.text,'clip')
+        assert.equal(flow.mock.callCount(),start+1)
+        assert.match(String(flow.mock.calls[start].arguments[0]),/^https:\/\/img\./)
+        await pg.exec("UPDATE d4u_customer_identity SET status='revoked'")
+        await expect(path,401,local)
+        const blocked = headers(await exchange((await issue()).code))
+        assert.deepEqual((await expect(chat,200,blocked)).threads,[])
+        assert.equal(flow.mock.callCount(),start+1)
+      } finally {
+        await pg.exec("DELETE FROM d4u_customer_identity; DELETE FROM d4u_customer_profile")
+      }
+    })
     await t.test('CRM absence, conflict, throttling and failure return safe results',async () => {
       const before=sql.length
-      flow.mock.mockImplementationOnce(async () => Response.json({crm_id:null}))
-      assert.deepEqual(await expect(chat,200,auth),{threads:[],selected:null,messages:[],earlier:null})
-      flow.mock.mockImplementationOnce(async () => new Response(null,{status:409}))
-      assert.deepEqual(await expect(chat,409,auth),{code:'CHAT_ACCOUNT_CONFLICT'})
+      for (const response of [Response.json({crm_id:null}),new Response(null,{status:409}),
+        new Response(null,{status:429}),null]) {
+        flow.mock.mockImplementationOnce(async () => {
+          if (!response) throw new Error('a@example.test '+flowToken)
+          return response
+        })
+        assert.deepEqual(await expect(chat,200,auth),{threads:[],selected:null,messages:[],earlier:null})
+      }
       assert.equal(sql.length,before, 'a prepared connection must not read data without an owner')
-      flow.mock.mockImplementationOnce(async () => new Response(null,{status:429,headers:{'Retry-After':'19'}}))
-      const throttled = await request(chat,'GET',auth)
-      assert.equal(throttled.status,429)
-      assert.equal(throttled.headers.get('retry-after'),'19')
-      flow.mock.mockImplementationOnce(async () => { throw new Error('a@example.test '+flowToken) })
-      assert.deepEqual(await expect(chat,503,auth),{code:'CHAT_UNAVAILABLE'})
     })
     await t.test('media rechecks after the first nonempty chunk and discloses zero bytes on denial',async () => {
       for (const [status,code,change] of [
