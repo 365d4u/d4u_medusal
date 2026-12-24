@@ -287,7 +287,7 @@ const CODE_MESSAGES: Record<string, string> = {
   SHORTLINK_REVOKE_FAILED: '进度链接已失效，但短链回收暂未完成，请重试吊销 / Progress link revoked; retry to finish revoking the short link.',
   INVALID_SEARCH: '请输入邮箱、CRM ID、CUS 编号或订单号 / Enter an email, CRM ID, CUS ID, or order number.',
   [SELF_SERVE_PDF_ERROR]:
-    '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
+    '暂不支持导出 PDF / PDF export is unavailable.',
 }
 
 export class AdminApiError extends Error {

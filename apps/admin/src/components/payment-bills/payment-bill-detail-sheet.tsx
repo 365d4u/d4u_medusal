@@ -141,7 +141,7 @@ function OceanReceiptBlock({
   return (
     <div className="rounded-md border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/60 dark:bg-muted/30 p-2.5 space-y-1.5">
       <div className="text-[11px] font-medium text-foreground">
-        {t('Oceanpayment 脱敏回执', 'Oceanpayment Verified Receipt')}
+        {t('渠道回执', 'Payment Provider Receipt')}
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
         {entries.map(([label, val]) => (
@@ -1072,7 +1072,7 @@ export function PaymentBillDetailSheet({
         {caps.length > 0 && (
           <div className="space-y-1 pt-1 border-t border-[#E5E2DC] dark:border-border">
             <div className="text-[11px] font-medium text-foreground">
-              {t(`Capture 入账记录 (${caps.length})`, `Captures (${caps.length})`)}
+              {t(`入账记录 (${caps.length})`, `Captures (${caps.length})`)}
             </div>
             {caps.map(c => (
               <div
@@ -1181,7 +1181,7 @@ export function PaymentBillDetailSheet({
                     className="text-[11px] border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
                     data-testid="detail-woo-readonly-badge"
                   >
-                    {t('历史账单（只读）', 'Legacy Bill (Read-Only)')}
+                    {t('Woo 账单（只读）', 'Woo Bill (Read-Only)')}
                   </Badge>
                 )}
               </div>
@@ -1567,8 +1567,8 @@ export function PaymentBillDetailSheet({
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span>
                           {t(
-                            `无法拉取权威状态（${refreshError}）。为防止误操作，写操作与复制链接已暂停，请重新加载。`,
-                            `Unable to load latest authoritative state (${refreshError}). Actions are paused until reloaded.`
+                            `无法加载最新状态（${refreshError}）。为防止误操作，写操作与复制链接已暂停，请重新加载。`,
+                            `Unable to load the latest status (${refreshError}). Actions are paused until reloaded.`
                           )}
                         </span>
                         {billRef && (
@@ -1677,9 +1677,7 @@ export function PaymentBillDetailSheet({
                           {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                         </span>
                         <span className="ml-1.5 text-[10px] text-muted-foreground">
-                          ({isPathA && matchedDetail.time_basis === 'receipt_received_at'
-                            ? t('收到支付成功回调', 'Success callback received')
-                            : translateBillTimeBasis(matchedDetail.time_basis, locale)})
+                          ({translateBillTimeBasis(matchedDetail.time_basis, locale)})
                         </span>
                       </div>
                       <div className="tabular-nums">
@@ -1776,7 +1774,7 @@ export function PaymentBillDetailSheet({
                       )}
                       {matchedDetail.woo_order_number && (
                         <div>
-                          <span className="text-muted-foreground">{t('历史单号', 'Legacy #')}: </span>
+                          <span className="text-muted-foreground">{t('Woo 单号', 'Woo #')}: </span>
                           <span className="font-mono text-foreground">{matchedDetail.woo_order_number}</span>
                         </div>
                       )}
@@ -1791,7 +1789,7 @@ export function PaymentBillDetailSheet({
                       <ShieldAlert className="h-4 w-4" />
                       <AlertTitle>
                         {matchedDetail.legacy_receipt_review
-                          ? t('历史账单需人工复核', 'Legacy Bill Needs Review')
+                          ? t('Woo 账单需人工复核', 'Woo Bill Needs Review')
                           : t('风险复核提示', 'Risk Review Flagged')}
                       </AlertTitle>
                       <AlertDescription>
@@ -1803,7 +1801,7 @@ export function PaymentBillDetailSheet({
                           </ul>
                         ) : (
                           <span className="text-xs">
-                            {t('该笔历史回执包含异常标记，请核对下方流水时间线。', 'Check the receipt timeline below.')}
+                            {t('该笔支付记录存在异常标记，请核对下方流水。', 'Check the transactions below.')}
                           </span>
                         )}
                       </AlertDescription>
@@ -2001,7 +1999,7 @@ export function PaymentBillDetailSheet({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div>
                         <div className="text-[11px] text-muted-foreground">
-                          {isPathB ? t('历史账单邮箱', 'Legacy Billing Email') : t('收件邮箱', 'Recipient Email')}
+                          {isPathB ? t('下单邮箱', 'Order Email') : t('收件邮箱', 'Recipient Email')}
                         </div>
                         <div className="font-medium text-foreground break-all mt-0.5">
                           {matchedDetail.recipient_email || '—'}
@@ -2100,8 +2098,8 @@ export function PaymentBillDetailSheet({
                     <div className="space-y-2.5" data-testid="detail-woo-receipt-events">
                       <div className="text-xs font-semibold text-foreground">
                         {t(
-                          `历史回执时间线 (${matchedDetail.receipt_events.length})`,
-                          `Legacy Receipt Timeline (${matchedDetail.receipt_events.length})`
+                          `支付记录 (${matchedDetail.receipt_events.length})`,
+                          `Payment Records (${matchedDetail.receipt_events.length})`
                         )}
                       </div>
                       {matchedDetail.receipt_events.length === 0 ? (

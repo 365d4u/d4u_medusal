@@ -13,6 +13,8 @@ import { isPaymentCardsWorkbenchEnabled } from '../../src/lib/feature-flags.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import { translateStaffPage } from '../../src/lib/phase3-api.ts'
 import {
+  billListTimeHint,
+  billSearchSubmission,
   billStatusTone,
   customOrderIdentity,
   displayOrUnfilled,
@@ -184,7 +186,7 @@ test('resolveNavPermissions grants canAccessPaymentBills to super_admin, invoice
   assert.equal(disabled.canAccessPaymentBills, false)
 })
 
-test('Payment bills helpers format Shanghai times, preserve unknown risk reasons, and enforce PDF selection cap', () => {
+test('Payment bills helpers format Shanghai times, hide internal risk codes, and enforce PDF selection cap', () => {
   assert.equal(formatShanghaiDateTime(null, 'zh-CN'), '—')
   const shanghaiFormatted = formatShanghaiDateTime('2026-12-20T00:30:00.000Z', 'zh-CN')
   assert.ok(shanghaiFormatted.includes('2026/12/20') || shanghaiFormatted.includes('2026-12-20'))
@@ -193,28 +195,24 @@ test('Payment bills helpers format Shanghai times, preserve unknown risk reasons
   assert.equal(formatTodayPaidDateTzLabel('2026-12-20', 'en'), '2026-12-20 · Beijing Time (UTC+8)')
 
   assert.equal(translateBillSource('medusa_invoice', 'zh-CN'), '人工账单')
-  assert.equal(translateBillSource('woo_legacy', 'zh-CN'), '历史账单')
-  assert.equal(translateBillSource('woo_receipt', 'zh-CN'), '历史账单')
+  assert.equal(translateBillSource('woo_legacy', 'zh-CN'), 'Woo 账单')
+  assert.equal(translateBillSource('woo_receipt', 'zh-CN'), 'Woo 账单')
   assert.equal(translateBillSource('self_serve_deposit', 'zh-CN'), '高定自助定金')
   assert.equal(translateBillSource('self_serve_deposit', 'en'), 'Self-Serve Deposit')
 
-  assert.equal(translateBillOrigin('woo_migrated', 'zh-CN'), '历史迁移')
-  assert.equal(translateBillOrigin('woo_legacy', 'zh-CN'), '历史账单')
+  assert.equal(translateBillOrigin('woo_migrated', 'zh-CN'), 'Woo 转入')
+  assert.equal(translateBillOrigin('woo_legacy', 'zh-CN'), 'Woo 账单')
   assert.equal(translateBillOrigin('self_serve_deposit', 'zh-CN'), '高定自助定金')
   assert.equal(translateBillStatus('paid', 'zh-CN'), '已实付')
   assert.equal(billStatusTone('paid'), 'emerald')
   assert.equal(billStatusTone('approved'), 'emerald')
   assert.equal(translateBillStatus('approved','zh-CN'),'支付已批准，待入账')
-  assert.equal(translateBillTimeBasis('receipt_received_at', 'zh-CN'), '历史回执')
+  assert.equal(translateBillTimeBasis('receipt_received_at', 'zh-CN'), '支付回调')
   assert.equal(translateBillGateway('ppcp-gateway', 'zh-CN'), 'PayPal')
   assert.equal(translateBillGateway('pp_oceanpayment_oceanpayment', 'en'), 'Oceanpayment Card')
   assert.equal(translateBillGateway('ocean_card', 'zh-CN'), '银行卡')
   assert.equal(formatBillMoneyOrDash(null, 'usd'), '—')
   assert.equal(formatBillMoneyOrDash(25000, 'usd'), '$250.00')
-
-  // Unknown risk reason code MUST be preserved verbatim per Wave 1 contract
-  assert.equal(translateBillRiskReason('CUSTOM_FUTURE_RISK_CODE', 'zh-CN'), 'CUSTOM_FUTURE_RISK_CODE')
-  assert.ok(translateBillRiskReason('DUAL_PATH_CAPTURE', 'zh-CN').includes('DUAL_PATH_CAPTURE'))
 
   // Query param encode/parse
   assert.equal(encodeBillQueryParam('medusa_invoice', '200027'), 'medusa_invoice:200027')
@@ -503,10 +501,10 @@ test('Wave 2 self-serve deposit guards: PDF exclusion, page select-all skipping,
 
   // Error mapping for PDF_NOT_AVAILABLE_FOR_SELF_SERVE_DEPOSIT
   const pdfErr = Object.assign(new Error('raw'), { code: SELF_SERVE_PDF_ERROR })
-  assert.equal(formatPaymentBillPdfError(pdfErr, 'zh-CN'), '高定自助定金不支持导出老式发票 PDF')
+  assert.equal(formatPaymentBillPdfError(pdfErr, 'zh-CN'), '暂不支持导出 PDF')
   assert.equal(
     formatPaymentBillPdfError(pdfErr, 'en'),
-    'Self-serve deposits do not support legacy invoice PDF export.'
+    'PDF export is unavailable.'
   )
 
   // Safe reference image URL & missing-field fallback
@@ -1058,4 +1056,45 @@ test('Item 523 Phase 5B: standard_checkout bills, BFF route allowlist, optional 
   ] as const) {
     assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false, `${name} must not use backdrop-blur`)
   }
+})
+test('Woo labels and payment time hints distinguish list rows from details', () => {
+  assert.equal(translateBillOrigin('woo_mobile'), 'Woo App')
+  assert.equal(translateBillOrigin('manual'), '人工账单')
+  assert.equal(translateBillOrigin('crm'), '客服账单')
+  for (const [basis, label] of [
+    ['receipt_received_at', '支付回调'],
+    ['legacy_payment_date', 'Woo 付款时间'],
+    ['capture_settled_at', '收款入账'],
+    ['payment_captured_at', '收款入账'],
+  ] as const) {
+    assert.equal(translateBillTimeBasis(basis), label)
+    assert.equal(billListTimeHint(basis), null)
+  }
+  assert.equal(billListTimeHint('missing_review'), '时间待复核')
+  assert.equal(billListTimeHint('unpaid'), null)
+})
+
+test('risk labels never expose internal codes', () => {
+  for (const [reason, label] of Object.entries({
+    INVOICE_MISMATCH: '账单金额或状态不一致',
+    UNALLOCATED_EXTRA_CAPTURE: '存在多余扣款待处理',
+    UNRESOLVED_CAPTURE: '存在未入账扣款',
+    CONTACT_CONFLICT: '收件与付款人不一致',
+    LEGACY_RECEIPT_REVIEW: 'Woo 收款记录待复核',
+    MISSING_PAID_AT: '缺少实付时间',
+    DUAL_PATH_CAPTURE: '存在重复扣款风险',
+    CUSTOM_FUTURE_RISK_CODE: '其他风险待复核',
+  })) {
+    assert.equal(translateBillRiskReason(reason), label)
+    assert.ok(!translateBillRiskReason(reason, 'en').includes(reason))
+  }
+})
+
+test('nonempty bill searches clear date limits while blank submissions preserve them', () => {
+  for (const q of ['167109', 'INV-167109', 'customer@example.com']) {
+    assert.deepEqual(billSearchSubmission(' ' + q + ' '), {
+      q, dates: { preset: 'all', from: '', to: '' },
+    })
+  }
+  assert.deepEqual(billSearchSubmission('  '), { q: '', dates: null })
 })

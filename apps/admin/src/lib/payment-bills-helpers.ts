@@ -74,7 +74,7 @@ export function translateBillSource(
     return locale === 'en' ? 'Manual Bills' : '人工账单'
   }
   if (source === 'woo_legacy' || source === 'woo_receipt') {
-    return locale === 'en' ? 'Legacy Bills' : '历史账单'
+    return locale === 'en' ? 'Woo Bills' : 'Woo 账单'
   }
   if (source === 'self_serve_deposit') {
     return locale === 'en' ? 'Self-Serve Deposit' : '高定自助定金'
@@ -92,18 +92,18 @@ export function translateBillOrigin(
   const zh: Record<string, string> = {
     manual: '人工账单',
     crm: '客服账单',
-    woo_migrated: '历史迁移',
-    woo_legacy: '历史账单',
-    woo_mobile: '历史移动端',
+    woo_migrated: 'Woo 转入',
+    woo_legacy: 'Woo 账单',
+    woo_mobile: 'Woo App',
     self_serve_deposit: '高定自助定金',
     standard_checkout: '标品结账',
   }
   const en: Record<string, string> = {
     manual: 'Manual',
     crm: 'CRM',
-    woo_migrated: 'Legacy Migrated',
-    woo_legacy: 'Legacy Bill',
-    woo_mobile: 'Legacy Mobile',
+    woo_migrated: 'Imported from Woo',
+    woo_legacy: 'Woo Bill',
+    woo_mobile: 'Woo App',
     self_serve_deposit: 'Self-Serve Deposit',
     standard_checkout: 'Standard Checkout',
   }
@@ -164,45 +164,53 @@ export function translateBillTimeBasis(
   locale: AdminLocale = 'zh-CN'
 ): string {
   const zh: Record<string, string> = {
-    capture_settled_at: '实收结清',
-    payment_captured_at: '支付入账',
-    receipt_received_at: '历史回执',
-    legacy_payment_date: '历史支付日',
+    capture_settled_at: '收款入账',
+    payment_captured_at: '收款入账',
+    receipt_received_at: '支付回调',
+    legacy_payment_date: 'Woo 付款时间',
     missing_review: '时间待复核',
     unpaid: '尚未实付',
   }
   const en: Record<string, string> = {
     capture_settled_at: 'Settled',
     payment_captured_at: 'Captured',
-    receipt_received_at: 'Legacy receipt',
-    legacy_payment_date: 'Legacy pay date',
+    receipt_received_at: 'Payment callback',
+    legacy_payment_date: 'Woo payment time',
     missing_review: 'Time missing',
     unpaid: 'Unpaid',
   }
   return (locale === 'en' ? en[basis] : zh[basis]) ?? basis
 }
 
+export function billListTimeHint(basis: PaymentBillTimeBasis, locale: AdminLocale = 'zh-CN') {
+  return basis === 'missing_review' ? translateBillTimeBasis(basis, locale) : null
+}
+
+export function billSearchSubmission(input: string) {
+  const q = input.trim()
+  return { q, dates: q ? { preset: 'all' as const, from: '', to: '' } : null }
+}
+
 export function translateBillRiskReason(reason: string, locale: AdminLocale = 'zh-CN'): string {
   const zh: Record<string, string> = {
-    INVOICE_MISMATCH: '账单金额或状态不一致 (INVOICE_MISMATCH)',
-    UNALLOCATED_EXTRA_CAPTURE: '存在未分配额外扣款 (UNALLOCATED_EXTRA_CAPTURE)',
-    UNRESOLVED_CAPTURE: '存在未核销扣款 (UNRESOLVED_CAPTURE)',
-    CONTACT_CONFLICT: '收件与付款联系人不一致 (CONTACT_CONFLICT)',
-    LEGACY_RECEIPT_REVIEW: '老 Woo 回执状态需复核 (LEGACY_RECEIPT_REVIEW)',
-    MISSING_PAID_AT: '缺少可信实付时间 (MISSING_PAID_AT)',
-    DUAL_PATH_CAPTURE: '新旧双路径均存在扣款 (DUAL_PATH_CAPTURE)',
+    INVOICE_MISMATCH: '账单金额或状态不一致',
+    UNALLOCATED_EXTRA_CAPTURE: '存在多余扣款待处理',
+    UNRESOLVED_CAPTURE: '存在未入账扣款',
+    CONTACT_CONFLICT: '收件与付款人不一致',
+    LEGACY_RECEIPT_REVIEW: 'Woo 收款记录待复核',
+    MISSING_PAID_AT: '缺少实付时间',
+    DUAL_PATH_CAPTURE: '存在重复扣款风险',
   }
   const en: Record<string, string> = {
-    INVOICE_MISMATCH: 'Invoice mismatch (INVOICE_MISMATCH)',
-    UNALLOCATED_EXTRA_CAPTURE: 'Unallocated extra capture (UNALLOCATED_EXTRA_CAPTURE)',
-    UNRESOLVED_CAPTURE: 'Unresolved capture (UNRESOLVED_CAPTURE)',
-    CONTACT_CONFLICT: 'Contact conflict (CONTACT_CONFLICT)',
-    LEGACY_RECEIPT_REVIEW: 'Legacy receipt review (LEGACY_RECEIPT_REVIEW)',
-    MISSING_PAID_AT: 'Missing paid timestamp (MISSING_PAID_AT)',
-    DUAL_PATH_CAPTURE: 'Dual-path capture (DUAL_PATH_CAPTURE)',
+    INVOICE_MISMATCH: 'Invoice mismatch',
+    UNALLOCATED_EXTRA_CAPTURE: 'Unallocated extra capture',
+    UNRESOLVED_CAPTURE: 'Unresolved capture',
+    CONTACT_CONFLICT: 'Contact conflict',
+    LEGACY_RECEIPT_REVIEW: 'Woo payment needs review',
+    MISSING_PAID_AT: 'Missing paid timestamp',
+    DUAL_PATH_CAPTURE: 'Dual-path capture',
   }
-  // Contract requirement: preserve unknown risk reason raw string
-  return (locale === 'en' ? en[reason] : zh[reason]) ?? reason
+  return (locale === 'en' ? en[reason] : zh[reason]) ?? (locale === 'en' ? 'Other risk requiring review' : '其他风险待复核')
 }
 
 const PAYPAL_GATEWAYS = new Set([
@@ -502,8 +510,8 @@ export function formatPaymentBillsError(
 
   if (code === SELF_SERVE_PDF_ERROR) {
     return isEn
-      ? 'Self-serve deposits do not support legacy invoice PDF export.'
-      : '高定自助定金不支持导出老式发票 PDF'
+      ? 'PDF export is unavailable.'
+      : '暂不支持导出 PDF'
   }
   if (code === 'UNAUTHORIZED' || status === 401) {
     return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'

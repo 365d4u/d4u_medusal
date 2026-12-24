@@ -1194,7 +1194,7 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       assert.equal(grossText?.trim(), '$2,639')
       assert.ok(countText?.includes('4 笔'), `Expected 4 笔, got ${countText}`)
       assert.ok(breakdownText?.includes('人工账单'), `Expected 人工账单 in breakdown: ${breakdownText}`)
-      assert.ok(breakdownText?.includes('历史账单'), `Expected 历史账单 in breakdown: ${breakdownText}`)
+      assert.ok(breakdownText?.includes('Woo 账单'), `Expected Woo 账单 in breakdown: ${breakdownText}`)
       assert.ok(breakdownText?.includes('高定自助定金'), `Expected 高定自助定金 in breakdown: ${breakdownText}`)
       assert.ok(breakdownText?.includes('$1,000'), `Expected $1,000 self-serve subtotal: ${breakdownText}`)
       await assertVisualAndCopyGuardrails(page, 'Dashboard Superadmin')
@@ -1204,7 +1204,7 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       await page.goto(`${origin}${p('/')}`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="dashboard-today-breakdown"]')
       const ordersBreakdown = await page.locator('[data-testid="dashboard-today-breakdown"]').textContent()
-      assert.ok(ordersBreakdown?.includes('历史账单'), `Expected 历史账单 for orders_only: ${ordersBreakdown}`)
+      assert.ok(ordersBreakdown?.includes('Woo 账单'), `Expected Woo 账单 for orders_only: ${ordersBreakdown}`)
       assert.ok(!ordersBreakdown?.includes('高定自助定金'), `orders_only MUST NOT see 高定自助定金: ${ordersBreakdown}`)
       assert.ok(!ordersBreakdown?.includes('人工账单'), `orders_only MUST NOT see 人工账单: ${ordersBreakdown}`)
 
