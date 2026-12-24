@@ -132,6 +132,8 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
     if (/^\/[^/]+\/manual-refunds$/.test(path)) return method==='POST' && financeGrant(grant)
+    if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media(?:\/(?:versions|presign))?$/.test(path)) return method==='POST'
+    if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media\/[A-Za-z0-9_-]{1,128}$/.test(path)) return method==='PATCH'
     if (path==="/payment-links/claim") return method==="POST" && financeGrant(grant) && (grant.super_admin || grant.pages.includes("invoices"))
     return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
       (method==='POST' && path==='') ||

@@ -1,5 +1,26 @@
 # R2 媒体直传与缓存
 
+## 统一订单阶段素材
+
+浏览器先压缩图片或处理视频，再为最终 Blob 请求签名。共享类型和 Zod 校验见 `packages/contracts/src/order-master.ts`，客户侧类型见 `store-unified-orders.ts`。五个桶按 `sketch`、`cad`、`wax`、`casting`、`finished` 排列。Admin BFF 的 `apps/admin/src/lib/bff/proxy-guard.ts` 需要同时放行路径和方法两处检查，只新增以下规则。写请求均为 JSON，员工身份取自 IAM，成功均返回 HTTP 200。
+
+| 方法和路径 | 请求字段 | 返回 |
+| --- | --- | --- |
+| POST `/admin/unified-orders/:id/stage-media/versions` | `stage_bucket`、可选 `revision_note`（最多 2000 字符） | `{version}` |
+| POST `/admin/unified-orders/:id/stage-media/presign` | `stage_bucket, version_no, media_type, content_type, byte_size, filename, content_sha256` | `{upload_url, method, headers, expires_in_seconds, media_url, r2_key}` |
+| POST `/admin/unified-orders/:id/stage-media` | `stage_bucket, version_no, media_type, media_url, r2_key, is_visible` | `{media}` |
+| PATCH `/admin/unified-orders/:id/stage-media/:mediaId` | `is_visible` | `{media}` |
+
+- `GET /admin/unified-orders/:id` 的 `order.stage_media_groups[]` 含 `bucket, unlocked, lock_reason_code, lock_reason_message, latest_version_no, can_create_version, media_count, max_items_per_version, versions`。版本降序，含未发布版本、修改备注、操作人和隐藏文件。每个版本的 `media[]` 使用 `is_visible` 标识可见性。历史 v1 的版本 ID 可为空。旧 `stage_media` 仍只列可见文件。
+- `GET /store/account/orders/unified/:id` 的定制订单保留原四组 `stage_media`，新增五组 `stage_media_groups[]`，每组为 `{bucket, max_items_per_version, versions: [{version_no, media: [{type, url, version_no}]}]}`。仅返回有可见素材的版本，不公开修改备注或员工信息。
+- 首次用 v1。按钮状态取自服务端，写成功或收到 HTTP 409 后刷新详情。阶段未到、前置生产素材缺失、最新版本为空、指定版本不存在分别返回 `STAGE_NOT_REACHED`、`PREVIOUS_PRODUCTION_STEP_REQUIRED`、`CURRENT_VERSION_EMPTY`、`STAGE_VERSION_NOT_FOUND`。
+- 每个订单、阶段和版本最多登记 9 个素材，隐藏仍占用名额。Admin 使用所选版本的 `media.length` 和 `max_items_per_version` 展示 N / 9，不能用跨版本可见数 `media_count`。共享契约提供 `MAX_STAGE_MEDIA_PER_VERSION` 和 `remainingStageMediaSlots(registered)`。签名不预占名额，签名及登记均可能返回 `409 VERSION_MEDIA_LIMIT_REACHED`，此时刷新详情并提示新建版本。
+- 图片支持 JPEG、PNG、WebP，最多 15 MiB。视频支持 MP4、QuickTime、WebM，最多 100 MiB。对最终上传的 Blob 调用 `crypto.subtle.digest('SHA-256', await blob.arrayBuffer())`，将结果转为 64 位小写十六进制 `content_sha256`。缺失或格式非法返回 HTTP 400。可用共享函数 `orderStageMediaKey(input)` 核对签名返回的 Key。
+- 签名有效 300 秒。用 `fetch(upload_url, {method, headers, body: blob, credentials: 'omit'})` 原样直传，保留全部签名查询参数和 `If-None-Match: *`，浏览器自动提供长度。不用 FormData，不经 BFF 转发文件。**PUT 成功或返回 HTTP 412 都继续登记**，其他失败不登记。同一操作人使用该订单、阶段和版本签名返回的 `media_url` 和 `r2_key` 登记，登记请求字段保持不变。后端核对本次签发记录与 HEAD 的大小、类型、缓存及可用的校验和。不同订单或版本可复用同一对象，同一版本重复登记返回 `409 MEDIA_ALREADY_REGISTERED`。
+- 部署时检查 R2 测试桶 CORS，需允许实际 Admin 来源的 PUT 及 `Content-Type`、`Cache-Control`、`If-None-Match` 请求头。对象直接写入 `c365/order-media/<stage_bucket>/<sha256前2位>/<sha256>.<扩展名>`，公开域名为 `https://img.3654u.top`。隐藏只影响订单展示，已分发的公开 URL 仍可访问。不要对该目录套用暂存区的过期规则。
+
+## 其他使用暂存区的媒体上传
+
 浏览器只向业务 API 发送 JSON，使用短期 PUT URL 将成品直接上传至 R2。图片签名有效 300 秒，MP4 为 900 秒。浏览器只显式设置 `Content-Type`，由浏览器按 Blob 自动生成已签名的 `Content-Length`。桶 CORS 保持现有三个来源 `https://madmin.365d4u.com`、`https://www.365d4u.com`、`https://medusa.365d4u.com`，允许 PUT 和 GET，请求头只放行 `Content-Type`。
 
 后端校验票据和长度，通过 Range 读取图片前 32 字节或视频前 12 字节验魔数，用 ETag 条件复制到正式键并替换 MIME 和缓存元数据，随即删除暂存。每张票据只对应一个正式键。复制后删除失败可在票据有效期内重试 complete。客户端只保存 complete 返回的正式 URL。

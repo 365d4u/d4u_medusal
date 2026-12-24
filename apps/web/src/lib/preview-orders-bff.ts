@@ -10,6 +10,10 @@ import {
 } from '../../../../packages/contracts/src/order-center.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
+  ORDER_STAGE_MEDIA_BUCKETS,
+  type OrderStageMediaBucket,
+} from '../../../../packages/contracts/src/order-master.ts'
+import {
   parseStoreUnifiedOrderQuery,
   storeMediaStages,
   storeUnifiedOrderId,
@@ -446,6 +450,68 @@ export function sanitizePreviewPayloadMedia(
     return empty
   }
 
+  const sanitizeStageMediaGroups = (
+    rawGroups: unknown
+  ): Array<{
+    bucket: OrderStageMediaBucket
+    versions: Array<{
+      version_no: number
+      media: Array<{ type: 'image' | 'video'; url: string; version_no: number }>
+    }>
+  }> => {
+    if (!Array.isArray(rawGroups)) return []
+    const byBucket = new Map<
+      OrderStageMediaBucket,
+      Array<{
+        version_no: number
+        media: Array<{ type: 'image' | 'video'; url: string; version_no: number }>
+      }>
+    >()
+    for (const rawGroup of rawGroups) {
+      if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue
+      const groupObj = rawGroup as Record<string, unknown>
+      const bucket = groupObj.bucket
+      if (
+        typeof bucket !== 'string' ||
+        !(ORDER_STAGE_MEDIA_BUCKETS as readonly string[]).includes(bucket)
+      ) {
+        continue
+      }
+      const safeVersions: Array<{
+        version_no: number
+        media: Array<{ type: 'image' | 'video'; url: string; version_no: number }>
+      }> = []
+      if (Array.isArray(groupObj.versions)) {
+        for (const rawVer of groupObj.versions) {
+          if (!rawVer || typeof rawVer !== 'object' || Array.isArray(rawVer)) continue
+          const verObj = rawVer as Record<string, unknown>
+          const versionNo = verObj.version_no
+          if (typeof versionNo !== 'number' || !Number.isSafeInteger(versionNo) || versionNo < 1) {
+            continue
+          }
+          if (!Array.isArray(verObj.media)) continue
+          const safeMedia: Array<{ type: 'image' | 'video'; url: string; version_no: number }> = []
+          for (const rawMedia of verObj.media) {
+            if (!rawMedia || typeof rawMedia !== 'object' || Array.isArray(rawMedia)) continue
+            const mediaObj = rawMedia as Record<string, unknown>
+            const safeUrl = toSafePreviewMediaUrl(mediaObj.url)
+            if (!safeUrl || (mediaObj.type !== 'image' && mediaObj.type !== 'video')) continue
+            safeMedia.push({ type: mediaObj.type, url: safeUrl, version_no: versionNo })
+          }
+          if (safeMedia.length > 0) {
+            safeVersions.push({ version_no: versionNo, media: safeMedia })
+          }
+        }
+      }
+      safeVersions.sort((a, b) => b.version_no - a.version_no)
+      byBucket.set(bucket as OrderStageMediaBucket, safeVersions)
+    }
+    return ORDER_STAGE_MEDIA_BUCKETS.map((bucket) => ({
+      bucket,
+      versions: byBucket.get(bucket) ?? [],
+    }))
+  }
+
   const sanitizeOrderObject = (raw: unknown): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const obj = raw as Record<string, unknown>
@@ -483,6 +549,9 @@ export function sanitizePreviewPayloadMedia(
     }
     if ('stage_media' in obj) {
       next.stage_media = sanitizeStageMedia(obj.stage_media)
+    }
+    if ('stage_media_groups' in obj) {
+      next.stage_media_groups = sanitizeStageMediaGroups(obj.stage_media_groups)
     }
     // Defense-in-depth: read-only preview must never expose payment links.
     if ('pending_payments' in obj) {

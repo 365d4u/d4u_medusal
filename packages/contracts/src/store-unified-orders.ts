@@ -1,5 +1,5 @@
 import { accountInput, AccountInputError } from './account'
-import type { OrderProductFields, UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
+import type { MAX_STAGE_MEDIA_PER_VERSION, OrderProductFields, OrderStageMediaBucket, UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
 import type { StudioStage, StudioMedia } from './studio-order'
 
 /** GET /store/account/orders/unified. Customer scope comes exclusively from the session. */
@@ -78,6 +78,15 @@ export interface StorePendingPayment {
   bill_total_cents: string
   payment_path: `/pay/${string}`
 }
+export type StoreStageMedia = StudioMedia & {version_no:number}
+export interface StoreStageMediaGroup {
+  bucket: OrderStageMediaBucket
+  /** Older customer preview projections omit the upload limit. */
+  max_items_per_version?: typeof MAX_STAGE_MEDIA_PER_VERSION
+  /** Published versions only. No staff identities, internal notes or hidden files. */
+  versions: { version_no:number, media:StoreStageMedia[] }[]
+}
+
 export type StoreUnifiedOrderDetail = StoreUnifiedOrderSummary & {
   items: { title:string, sku:string|null, quantity:string }[]
   payments: StoreOrderPayment[]
@@ -85,7 +94,8 @@ export type StoreUnifiedOrderDetail = StoreUnifiedOrderSummary & {
   pending_payments: StorePendingPayment[]
 } & (
   | { fulfillment_mode:'standard' }
-  | { fulfillment_mode:'bespoke', stage_media: Record<StoreMediaStage,StudioMedia[]> }
+  | { fulfillment_mode:'bespoke', stage_media: Record<StoreMediaStage,(StudioMedia & {version_no?:number})[]>,
+      stage_media_groups?: StoreStageMediaGroup[] }
 )
 export interface StoreUnifiedOrderListResponse {
   orders: StoreUnifiedOrderSummary[]

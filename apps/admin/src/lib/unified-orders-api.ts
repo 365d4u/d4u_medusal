@@ -1,9 +1,18 @@
 import {
+  MAX_STAGE_MEDIA_PER_VERSION,
+  ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
+  evaluateOrderStageMediaAccess,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
   manualRefundChannels,
   mapStudioStageToThresholdStageNo,
+  orderStageMediaExtensions,
+  orderStageMediaKey,
+  orderStageMediaMaxBytes,
+  orderStageMediaOrigin,
+  orderStageMediaPrefix,
+  remainingStageMediaSlots,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -21,6 +30,17 @@ import {
   type OrderLineItem,
   type OrderPaymentLink,
   type OrderProduct,
+  type OrderStageMediaAccess,
+  type OrderStageMediaBucket,
+  type OrderStageMediaCommitRequest,
+  type OrderStageMediaGroup,
+  type OrderStageMediaPresignRequest,
+  type OrderStageMediaPresignResponse,
+  type OrderStageMediaResponse,
+  type OrderStageMediaVersion,
+  type OrderStageMediaVersionRequest,
+  type OrderStageMediaVersionResponse,
+  type OrderStageMediaVisibilityRequest,
   type PaymentLinkClaimRequest,
   type PaymentLinkClaimResponse,
   type StudioStage,
@@ -37,11 +57,20 @@ import type { AdminLocale } from './i18n'
 import { resolveNavPermissions, type StaffGrantOrSession } from './permissions'
 
 export {
+  MAX_STAGE_MEDIA_PER_VERSION,
+  ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
+  evaluateOrderStageMediaAccess,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
   manualRefundChannels,
   mapStudioStageToThresholdStageNo,
+  orderStageMediaExtensions,
+  orderStageMediaKey,
+  orderStageMediaMaxBytes,
+  orderStageMediaOrigin,
+  orderStageMediaPrefix,
+  remainingStageMediaSlots,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -62,6 +91,17 @@ export type {
   OrderLineItem,
   OrderPaymentLink,
   OrderProduct,
+  OrderStageMediaAccess,
+  OrderStageMediaBucket,
+  OrderStageMediaCommitRequest,
+  OrderStageMediaGroup,
+  OrderStageMediaPresignRequest,
+  OrderStageMediaPresignResponse,
+  OrderStageMediaResponse,
+  OrderStageMediaVersion,
+  OrderStageMediaVersionRequest,
+  OrderStageMediaVersionResponse,
+  OrderStageMediaVisibilityRequest,
   PaymentLinkClaimRequest,
   PaymentLinkClaimResponse,
   StudioStage,
@@ -215,6 +255,50 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
   REFUND_BALANCE_CONFLICT: {
     zh: '订单收款或退款余额已被他人更新，请刷新最新订单后再登记退款。',
     en: 'Order payment balance changed elsewhere. Refresh the order and retry.',
+  },
+  STAGE_NOT_REACHED: {
+    zh: '当前阶段尚未解锁，无法添加素材或新建版本。',
+    en: 'This stage is not unlocked yet.',
+  },
+  PREVIOUS_PRODUCTION_STEP_REQUIRED: {
+    zh: '请先添加上一步生产环节的可见素材后再继续。',
+    en: 'Please add visible media for the previous production step first.',
+  },
+  CURRENT_VERSION_EMPTY: {
+    zh: '当前最新版本还没有可见素材，请先添加素材后再新建版本。',
+    en: 'Add visible media to the latest version before creating a new version.',
+  },
+  STAGE_VERSION_NOT_FOUND: {
+    zh: '目标版本不存在或已变动，请刷新订单详情后重试。',
+    en: 'Target version was not found. Refresh the order and try again.',
+  },
+  STAGE_MEDIA_NOT_FOUND: {
+    zh: '未找到对应素材记录，请刷新订单后重试。',
+    en: 'Media item not found. Refresh and try again.',
+  },
+  UPLOAD_NOT_FOUND: {
+    zh: '文件尚未上传完成，请重新上传。',
+    en: 'Uploaded file was not found. Please upload again.',
+  },
+  INVALID_UPLOADED_MEDIA: {
+    zh: '上传文件校验未通过，请重新选择图片或视频上传。',
+    en: 'Uploaded file could not be verified. Please try again.',
+  },
+  UPLOAD_VERIFICATION_FAILED: {
+    zh: '文件核验暂时不可用，请稍后重试。',
+    en: 'File verification is temporarily unavailable. Please retry.',
+  },
+  MEDIA_ALREADY_REGISTERED: {
+    zh: '该素材已保存，无需重复提交。',
+    en: 'This media file has already been saved.',
+  },
+  VERSION_MEDIA_LIMIT_REACHED: {
+    zh: '当前版本已达 9 个素材上限，可点击「新建版本」继续添加。',
+    en: 'This version has reached the 9-item limit. Create a new version to add more.',
+  },
+  INVALID_STAGE_MEDIA_REQUEST: {
+    zh: '提交的素材信息无效，请检查文件格式与大小后重试。',
+    en: 'Invalid media request. Check file type and size.',
   },
   IAM_LOGIN_REQUIRED: {
     zh: '登录会话已失效，请重新登录后重试。',
@@ -1065,6 +1149,139 @@ export function groupStageMediaByFourStages(
       items: buckets.finished,
     },
   ]
+}
+
+export function translateStageMediaBucket(
+  bucket: OrderStageMediaBucket,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  switch (bucket) {
+    case 'sketch':
+      return locale === 'en' ? '2D Design' : '平面设计'
+    case 'cad':
+      return locale === 'en' ? '3D Design' : '3D 设计'
+    case 'wax':
+      return locale === 'en' ? 'Wax Mold' : '蜡模'
+    case 'casting':
+      return locale === 'en' ? 'Silver Mold' : '银模'
+    case 'finished':
+      return locale === 'en' ? 'Finished Piece' : '成品'
+  }
+}
+
+/**
+ * Resolves the 5 ordered bespoke stage-media groups directly from backend
+ * `stage_media_groups` without re-implementing or overriding server gates.
+ * Falls back to `@d4u/contracts` `evaluateOrderStageMediaAccess` only when
+ * `stage_media_groups` is absent on legacy payloads.
+ */
+export function resolveAdminStageMediaGroups(
+  order: Pick<UnifiedOrder, 'fulfillment_mode' | 'current_stage' | 'status'> & {
+    stage_media?: UnifiedOrderStageMedia[]
+    stage_media_groups?: OrderStageMediaGroup[]
+  }
+): OrderStageMediaGroup[] {
+  if (Array.isArray(order.stage_media_groups) && order.stage_media_groups.length > 0) {
+    const byBucket = new Map<OrderStageMediaBucket, OrderStageMediaGroup>()
+    for (const group of order.stage_media_groups) {
+      if (ORDER_STAGE_MEDIA_BUCKETS.includes(group.bucket)) {
+        byBucket.set(group.bucket, group)
+      }
+    }
+    const ordered: OrderStageMediaGroup[] = []
+    for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
+      const existing = byBucket.get(bucket)
+      if (existing) ordered.push(existing)
+    }
+    if (ordered.length > 0) return ordered
+  }
+
+  const rawMedia = Array.isArray(order.stage_media) ? order.stage_media : []
+  const normalizedMedia = rawMedia.map(item => ({
+    ...item,
+    version_no:
+      typeof item.version_no === 'number' && Number.isSafeInteger(item.version_no) && item.version_no > 0
+        ? item.version_no
+        : 1,
+    stage_version_id: item.stage_version_id ?? null,
+    is_visible: item.is_visible ?? true,
+    uploaded_by: item.uploaded_by ?? null,
+  }))
+  const accessList = evaluateOrderStageMediaAccess(order, normalizedMedia, [])
+  return accessList.map(access => {
+    const bucket = access.bucket
+    const bucketMedia = normalizedMedia
+      .filter(item => item.gallery_kind === bucket)
+      .map(item => ({ ...item, gallery_kind: bucket }))
+    return {
+      ...access,
+      versions: [
+        {
+          id: null,
+          stage_bucket: bucket,
+          version_no: 1,
+          revision_note: null,
+          created_by: null,
+          created_at: null,
+          media: bucketMedia,
+        },
+      ],
+    }
+  })
+}
+
+export interface StageVersionCapacity {
+  usedCount: number
+  maxItems: number
+  remainingSlots: number
+  isFull: boolean
+  countLabel: string
+}
+
+/**
+ * Computes registered-item capacity for a single stage version (counting hidden items too).
+ * Defaults to shared contract `MAX_STAGE_MEDIA_PER_VERSION` (9).
+ */
+export function computeStageVersionCapacity(
+  registeredCount: number,
+  maxItemsPerVersion?: number | null
+): StageVersionCapacity {
+  const maxItems =
+    typeof maxItemsPerVersion === 'number' &&
+    Number.isSafeInteger(maxItemsPerVersion) &&
+    maxItemsPerVersion > 0
+      ? maxItemsPerVersion
+      : MAX_STAGE_MEDIA_PER_VERSION
+  const usedCount =
+    typeof registeredCount === 'number' && Number.isFinite(registeredCount) && registeredCount > 0
+      ? Math.floor(registeredCount)
+      : 0
+  const remainingSlots =
+    maxItems === MAX_STAGE_MEDIA_PER_VERSION
+      ? remainingStageMediaSlots(usedCount)
+      : Math.max(0, maxItems - usedCount)
+  return {
+    usedCount,
+    maxItems,
+    remainingSlots,
+    isFull: remainingSlots === 0,
+    countLabel: `${usedCount} / ${maxItems}`,
+  }
+}
+
+export function isStageMediaConflictError(err: unknown): boolean {
+  if (!(err instanceof AdminApiError)) return false
+  return (
+    err.status === 409 ||
+    err.code === 'STAGE_NOT_REACHED' ||
+    err.code === 'PREVIOUS_PRODUCTION_STEP_REQUIRED' ||
+    err.code === 'CURRENT_VERSION_EMPTY' ||
+    err.code === 'STAGE_VERSION_NOT_FOUND' ||
+    err.code === 'UPLOAD_NOT_FOUND' ||
+    err.code === 'INVALID_UPLOADED_MEDIA' ||
+    err.code === 'MEDIA_ALREADY_REGISTERED' ||
+    err.code === 'VERSION_MEDIA_LIMIT_REACHED'
+  )
 }
 
 export function translateGalleryKind(kind: string, locale: AdminLocale = 'zh-CN'): string {
@@ -2189,5 +2406,32 @@ export const unifiedOrdersApi = {
     body: ManualRefundRequest
   ): Promise<ManualRefundResponse> {
     return adminApi.recordUnifiedOrderManualRefund(id, body)
+  },
+  createStageMediaVersion(
+    id: string,
+    body: OrderStageMediaVersionRequest
+  ): Promise<OrderStageMediaVersionResponse> {
+    return adminApi.createUnifiedOrderStageMediaVersion(id, body)
+  },
+  presignStageMedia(
+    id: string,
+    body: OrderStageMediaPresignRequest,
+    signal?: AbortSignal
+  ): Promise<OrderStageMediaPresignResponse> {
+    return adminApi.presignUnifiedOrderStageMediaUpload(id, body, signal)
+  },
+  commitStageMedia(
+    id: string,
+    body: OrderStageMediaCommitRequest,
+    signal?: AbortSignal
+  ): Promise<OrderStageMediaResponse> {
+    return adminApi.commitUnifiedOrderStageMedia(id, body, signal)
+  },
+  updateStageMediaVisibility(
+    id: string,
+    mediaId: string,
+    body: OrderStageMediaVisibilityRequest
+  ): Promise<OrderStageMediaResponse> {
+    return adminApi.updateUnifiedOrderStageMediaVisibility(id, mediaId, body)
   },
 }

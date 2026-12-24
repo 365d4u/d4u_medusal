@@ -1,9 +1,14 @@
+import {
+  ORDER_STAGE_MEDIA_BUCKETS,
+  type OrderStageMediaBucket,
+} from '../../../../packages/contracts/src/order-master.ts'
 import { studioStages, type StudioMedia, type StudioStage } from '../../../../packages/contracts/src/studio-order.ts'
 import {
   storeMediaStages,
   type StoreMediaStage,
   type StoreOrderPayment,
   type StorePendingPayment,
+  type StoreStageMediaGroup,
   type StoreUnifiedOrderDetail,
   type StoreUnifiedOrderSummary,
 } from '../../../../packages/contracts/src/store-unified-orders.ts'
@@ -47,6 +52,17 @@ export const UNIFIED_STAGE_LABELS: Readonly<Record<StudioStage, string>> = {
 export const UNIFIED_MEDIA_STAGE_LABELS: Readonly<Record<StoreMediaStage, string>> = {
   sketch: '2D Design',
   cad: '3D Design',
+  production: 'Production',
+  finished: 'Finished Piece',
+}
+
+export const UNIFIED_STAGE_MEDIA_BUCKET_LABELS: Readonly<
+  Record<OrderStageMediaBucket | StoreMediaStage, string>
+> = {
+  sketch: '2D Design',
+  cad: '3D Design',
+  wax: 'Wax Mold',
+  casting: 'Silver Mold',
   production: 'Production',
   finished: 'Finished Piece',
 }
@@ -249,10 +265,29 @@ export interface UnifiedOrderMilestoneStep {
   state: 'completed' | 'current' | 'upcoming'
 }
 
-export interface UnifiedOrderStageMediaGroup {
-  stage: StoreMediaStage
-  label: string
+export interface UnifiedOrderStageMediaVersion {
+  versionNo: number
   media: StudioMedia[]
+}
+
+export interface UnifiedOrderStageMediaGroup {
+  stage: OrderStageMediaBucket | StoreMediaStage
+  label: string
+  /** Published versions sorted newest-first (descending versionNo). */
+  versions: UnifiedOrderStageMediaVersion[]
+  /** Media of the default (latest) version. */
+  media: StudioMedia[]
+}
+
+export function resolveSelectedStageMediaVersion(
+  group: UnifiedOrderStageMediaGroup,
+  selectedVersionNo?: number | null
+): UnifiedOrderStageMediaVersion {
+  if (typeof selectedVersionNo === 'number') {
+    const matched = group.versions.find((v) => v.versionNo === selectedVersionNo)
+    if (matched) return matched
+  }
+  return group.versions[0]
 }
 
 export interface UnifiedOrderDisplayLineItem {
@@ -446,6 +481,48 @@ export function sanitizeUnifiedOrderForPreview(
       })
       .filter((item): item is StudioMedia => item !== null)
   }
+  let stageMediaGroups: StoreStageMediaGroup[] | undefined
+  if (Array.isArray(order.stage_media_groups)) {
+    const byBucket = new Map<OrderStageMediaBucket, StoreStageMediaGroup['versions']>()
+    for (const rawGroup of order.stage_media_groups) {
+      if (!rawGroup || !(ORDER_STAGE_MEDIA_BUCKETS as readonly string[]).includes(rawGroup.bucket)) {
+        continue
+      }
+      const versions: StoreStageMediaGroup['versions'] = []
+      if (Array.isArray(rawGroup.versions)) {
+        for (const rawVer of rawGroup.versions) {
+          if (
+            !rawVer ||
+            typeof rawVer.version_no !== 'number' ||
+            !Number.isSafeInteger(rawVer.version_no) ||
+            rawVer.version_no < 1 ||
+            !Array.isArray(rawVer.media)
+          ) {
+            continue
+          }
+          const safeMedia = rawVer.media
+            .map((item) => {
+              const safeUrl = toSafePreviewMediaUrl(item.url)
+              if (!safeUrl || (item.type !== 'image' && item.type !== 'video')) return null
+              return { type: item.type, url: safeUrl, version_no: rawVer.version_no }
+            })
+            .filter(
+              (item): item is { type: 'image' | 'video'; url: string; version_no: number } =>
+                item !== null
+            )
+          if (safeMedia.length > 0) {
+            versions.push({ version_no: rawVer.version_no, media: safeMedia })
+          }
+        }
+      }
+      versions.sort((a, b) => b.version_no - a.version_no)
+      byBucket.set(rawGroup.bucket, versions)
+    }
+    stageMediaGroups = ORDER_STAGE_MEDIA_BUCKETS.map((bucket) => ({
+      bucket,
+      versions: byBucket.get(bucket) ?? [],
+    }))
+  }
   return {
     ...order,
     preview_url: previewUrl,
@@ -454,6 +531,7 @@ export function sanitizeUnifiedOrderForPreview(
     line_items: lineItems,
     pending_payments: [],
     stage_media: stageMedia,
+    ...(stageMediaGroups !== undefined ? { stage_media_groups: stageMediaGroups } : {}),
   }
 }
 
@@ -580,16 +658,83 @@ export function projectUnifiedOrderDisplay(
   })
 
   const stageMediaGroups: UnifiedOrderStageMediaGroup[] = []
-  for (const stage of storeMediaStages) {
-    const media = Array.isArray(order.stage_media?.[stage])
-      ? order.stage_media[stage]
-      : []
-    if (media.length > 0) {
-      stageMediaGroups.push({
-        stage,
-        label: UNIFIED_MEDIA_STAGE_LABELS[stage],
-        media,
-      })
+
+  // Prefer versioned 5-bucket stage_media_groups when present; strip any non-public fields.
+  if (Array.isArray(order.stage_media_groups)) {
+    const byBucket = new Map<OrderStageMediaBucket, UnifiedOrderStageMediaVersion[]>()
+    for (const rawGroup of order.stage_media_groups) {
+      if (!rawGroup || !(ORDER_STAGE_MEDIA_BUCKETS as readonly string[]).includes(rawGroup.bucket)) {
+        continue
+      }
+      const versions: UnifiedOrderStageMediaVersion[] = []
+      if (Array.isArray(rawGroup.versions)) {
+        for (const rawVer of rawGroup.versions) {
+          if (
+            !rawVer ||
+            typeof rawVer.version_no !== 'number' ||
+            !Number.isSafeInteger(rawVer.version_no) ||
+            rawVer.version_no < 1 ||
+            !Array.isArray(rawVer.media)
+          ) {
+            continue
+          }
+          const cleanMedia: StudioMedia[] = []
+          for (const item of rawVer.media) {
+            if (
+              !item ||
+              (item.type !== 'image' && item.type !== 'video') ||
+              typeof item.url !== 'string' ||
+              !item.url.trim()
+            ) {
+              continue
+            }
+            cleanMedia.push({ type: item.type, url: item.url })
+          }
+          if (cleanMedia.length > 0) {
+            versions.push({ versionNo: rawVer.version_no, media: cleanMedia })
+          }
+        }
+      }
+      versions.sort((a, b) => b.versionNo - a.versionNo)
+      if (versions.length > 0) {
+        byBucket.set(rawGroup.bucket, versions)
+      }
+    }
+
+    for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
+      const versions = byBucket.get(bucket)
+      if (versions && versions.length > 0) {
+        stageMediaGroups.push({
+          stage: bucket,
+          label: UNIFIED_STAGE_MEDIA_BUCKET_LABELS[bucket],
+          versions,
+          media: versions[0].media,
+        })
+      }
+    }
+  }
+
+  // Fallback to legacy flat 4-stage stage_media when stage_media_groups is absent or empty.
+  if (stageMediaGroups.length === 0) {
+    for (const stage of storeMediaStages) {
+      const rawList = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
+      const media: StudioMedia[] = rawList
+        .filter(
+          (item) =>
+            Boolean(item) &&
+            (item.type === 'image' || item.type === 'video') &&
+            typeof item.url === 'string' &&
+            Boolean(item.url.trim())
+        )
+        .map((item) => ({ type: item.type, url: item.url }))
+      if (media.length > 0) {
+        stageMediaGroups.push({
+          stage,
+          label: UNIFIED_MEDIA_STAGE_LABELS[stage],
+          versions: [{ versionNo: 1, media }],
+          media,
+        })
+      }
     }
   }
 

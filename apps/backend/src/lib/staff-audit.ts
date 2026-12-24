@@ -53,6 +53,10 @@ function target(req: MedusaRequest, path: string) {
     action:req.method+' '+template }
 }
 
+export function staffAuditIdentity(req: MedusaRequest) {
+  return identity(req,false)
+}
+
 function identity(req: MedusaRequest, cli: boolean) {
   const user = cliActor(req) ?? auditActor(req)
   const iam = cli ? undefined : staffIam(req)

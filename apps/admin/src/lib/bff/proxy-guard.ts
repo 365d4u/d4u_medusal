@@ -55,6 +55,7 @@ const CUSTOMER_NO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
 const STANDARD_CHECKOUT_REF_RE = /^[1-9]\d{0,15}$/
 const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+const STAGE_MEDIA_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
 const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
 
@@ -252,11 +253,30 @@ export function validateAdminProxySegments(
       normalized[1] !== 'payment-links' &&
       normalized[1] !== 'products' &&
       normalized[1] !== 'manual-refunds' &&
+      normalized[1] !== 'stage-media' &&
       UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
     const isDetail = len === 2 && isValidOrderId
     const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
     const isMilestones = len === 3 && isValidOrderId && normalized[2] === 'milestones'
     const isManualRefunds = len === 3 && isValidOrderId && normalized[2] === 'manual-refunds'
+    const isStageMediaCommit = len === 3 && isValidOrderId && normalized[2] === 'stage-media'
+    const isStageMediaVersions =
+      len === 4 &&
+      isValidOrderId &&
+      normalized[2] === 'stage-media' &&
+      normalized[3] === 'versions'
+    const isStageMediaPresign =
+      len === 4 &&
+      isValidOrderId &&
+      normalized[2] === 'stage-media' &&
+      normalized[3] === 'presign'
+    const isStageMediaVisibility =
+      len === 4 &&
+      isValidOrderId &&
+      normalized[2] === 'stage-media' &&
+      normalized[3] !== 'versions' &&
+      normalized[3] !== 'presign' &&
+      STAGE_MEDIA_ID_SEGMENT_RE.test(normalized[3])
 
     if (
       !isListOrCreate &&
@@ -265,6 +285,10 @@ export function validateAdminProxySegments(
       !isPricing &&
       !isMilestones &&
       !isManualRefunds &&
+      !isStageMediaCommit &&
+      !isStageMediaVersions &&
+      !isStageMediaPresign &&
+      !isStageMediaVisibility &&
       !isPaymentLinkClaim
     ) {
       return {
@@ -272,7 +296,7 @@ export function validateAdminProxySegments(
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message:
-          'Only GET/POST unified-orders, GET unified-orders/products, GET unified-orders/:id, PATCH unified-orders/:id/pricing, PATCH unified-orders/:id/milestones, POST unified-orders/:id/manual-refunds, and POST unified-orders/payment-links/claim are allowlisted.',
+          'Only allowlisted unified-orders routes (list/create, products, detail, pricing, milestones, manual-refunds, stage-media, and payment-links/claim) are permitted.',
       }
     }
   }
@@ -384,29 +408,38 @@ export function validateAdminProxyMethod(
     const isListOrCreate = rest === ''
     const isProductSearch = rest === '/products'
     const isPaymentLinkClaim = rest === '/payment-links/claim'
+    const hasReservedOrderId =
+      rest.startsWith('/pricing/') ||
+      rest.startsWith('/milestones/') ||
+      rest.startsWith('/payment-links/') ||
+      rest.startsWith('/products/') ||
+      rest.startsWith('/manual-refunds/') ||
+      rest.startsWith('/stage-media/')
     const isDetail =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
       rest !== '/pricing' &&
       rest !== '/milestones' &&
       rest !== '/payment-links' &&
       rest !== '/products' &&
-      rest !== '/manual-refunds'
+      rest !== '/manual-refunds' &&
+      rest !== '/stage-media'
     const isPatchAction =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
-      !rest.startsWith('/pricing/') &&
-      !rest.startsWith('/milestones/') &&
-      !rest.startsWith('/payment-links/') &&
-      !rest.startsWith('/products/') &&
-      !rest.startsWith('/manual-refunds/')
+      !hasReservedOrderId
     const isManualRefunds =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/manual-refunds$/.test(rest) &&
-      !rest.startsWith('/pricing/') &&
-      !rest.startsWith('/milestones/') &&
-      !rest.startsWith('/payment-links/') &&
-      !rest.startsWith('/products/') &&
-      !rest.startsWith('/manual-refunds/')
+      !hasReservedOrderId
+    const isStageMediaPost =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media(?:\/(?:versions|presign))?$/.test(rest) &&
+      !hasReservedOrderId
+    const isStageMediaVisibility =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(
+        rest
+      ) &&
+      !isStageMediaPost &&
+      !hasReservedOrderId
 
-    if (isPaymentLinkClaim || isManualRefunds) {
+    if (isPaymentLinkClaim || isManualRefunds || isStageMediaPost) {
       if (method !== 'POST') {
         return {
           ok: false,
@@ -454,7 +487,7 @@ export function validateAdminProxyMethod(
       }
       return { ok: true }
     }
-    if (isPatchAction) {
+    if (isPatchAction || isStageMediaVisibility) {
       if (method !== 'PATCH') {
         return {
           ok: false,

@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { ArrowUpRight, CreditCard, Package, Truck, Wallet } from 'lucide-react'
 import type { StoreUnifiedOrderDetail } from '@/lib/account-api'
@@ -7,6 +8,7 @@ import {
   formatBigIntMinorMoney,
   formatUnifiedOrderStatusBadge,
   projectUnifiedOrderDisplay,
+  resolveSelectedStageMediaVersion,
 } from '@/lib/store-unified-orders-ui'
 import { Badge } from '@/components/ui/Badge'
 import { StudioMediaPreview } from './StudioOrderMedia'
@@ -34,6 +36,7 @@ export function UnifiedOrderDetailView({
   readOnlyPreview = false,
   compact = false,
 }: UnifiedOrderDetailViewProps) {
+  const [selectedMediaVersions, setSelectedMediaVersions] = useState<Record<string, number>>({})
   const display = projectUnifiedOrderDisplay(order, { readOnlyPreview })
   const statusBadge = formatUnifiedOrderStatusBadge(order.status)
 
@@ -237,7 +240,7 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Bespoke 4-Stage Media Gallery (Direct URLs, Zero Proxy; NEVER shown for standard) */}
+      {/* Bespoke Multi-Version Stage Media Gallery (Direct URLs, Zero Proxy; NEVER shown for standard) */}
       {display.showStageMedia ? (
         <section
           data-testid="unified-bespoke-stage-media"
@@ -246,22 +249,71 @@ export function UnifiedOrderDetailView({
           <h2 className="text-base font-semibold text-[#0B0B0B]">
             Studio Photos &amp; Videos
           </h2>
-          {display.stageMediaGroups.map((group) => (
-            <div key={group.stage} data-testid={`unified-media-group-${group.stage}`}>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#595959]">
-                {group.label}
-              </h3>
-              <div className="flex flex-wrap gap-3">
-                {group.media.map((item, idx) => (
-                  <StudioMediaPreview
-                    key={`${group.stage}-${item.url}-${idx}`}
-                    item={item}
-                    label={`${group.label} · ${idx + 1}`}
-                  />
-                ))}
+          {display.stageMediaGroups.map((group) => {
+            const selectionKey = `${order.id}:${group.stage}`
+            const activeVersion = resolveSelectedStageMediaVersion(
+              group,
+              selectedMediaVersions[selectionKey]
+            )
+            const hasMultipleVersions = group.versions.length > 1
+            return (
+              <div
+                key={group.stage}
+                data-testid={`unified-media-group-${group.stage}`}
+                className="space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#595959]">
+                    {group.label}
+                  </h3>
+                  {hasMultipleVersions ? (
+                    <div
+                      data-testid={`unified-media-version-tabs-${group.stage}`}
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {group.versions.map((ver) => {
+                        const isSelected = ver.versionNo === activeVersion.versionNo
+                        return (
+                          <button
+                            key={ver.versionNo}
+                            type="button"
+                            aria-pressed={isSelected}
+                            data-testid={`unified-media-version-tab-${group.stage}-v${ver.versionNo}`}
+                            onClick={() =>
+                              setSelectedMediaVersions((prev) => ({
+                                ...prev,
+                                [selectionKey]: ver.versionNo,
+                              }))
+                            }
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                                : 'border-[#E5E2DC] bg-white text-[#595959] hover:border-[#0B0B0B] hover:text-[#0B0B0B]'
+                            }`}
+                          >
+                            v{ver.versionNo}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  {activeVersion.media.map((item, idx) => (
+                    <StudioMediaPreview
+                      key={`${group.stage}-v${activeVersion.versionNo}-${item.url}-${idx}`}
+                      item={item}
+                      label={
+                        hasMultipleVersions
+                          ? `${group.label} · v${activeVersion.versionNo} · ${idx + 1}`
+                          : `${group.label} · ${idx + 1}`
+                      }
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </section>
       ) : null}
 

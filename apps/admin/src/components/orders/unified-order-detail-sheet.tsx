@@ -12,11 +12,9 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
-  Film,
   Image as ImageIcon,
   Loader2,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -37,11 +35,11 @@ import {
   formatUnifiedOrderError,
   getNextMilestoneAction,
   getVisibleMilestonesForOrder,
-  groupStageMediaByFourStages,
   isFullPaymentRequiredError,
   isStandardOrder,
   isUnifiedOrderVersionConflict,
   parseCentsBigInt,
+  resolveAdminStageMediaGroups,
   shouldShowPaymentProgressBar,
   shouldShowStageMediaSection,
   summarizeOrderPaymentLinks,
@@ -54,6 +52,7 @@ import {
   translateUnifiedOrderStatus,
   unifiedOrdersApi,
   type OrderPaymentLink,
+  type OrderStageMediaGroup,
   type StudioStage,
   type UnifiedOrder,
   type UnifiedOrderStageMedia,
@@ -93,10 +92,12 @@ import {
 } from '@/components/ui/table'
 import { CreatePaymentBillSheet } from '@/components/payment-bills/create-payment-bill-sheet'
 import { ManualRefundDialog } from '@/components/orders/manual-refund-dialog'
+import { StageMediaManager } from '@/components/orders/stage-media-manager'
 import { AnchoredPopover } from '@/components/ui/anchored-popover'
 
 type UnifiedOrderDetail = UnifiedOrder & {
   stage_media: UnifiedOrderStageMedia[]
+  stage_media_groups?: OrderStageMediaGroup[]
   payment_links?: OrderPaymentLink[]
 }
 
@@ -266,6 +267,7 @@ export function UnifiedOrderDetailSheet({
       const merged: UnifiedOrderDetail = {
         ...res.order,
         stage_media: detail.stage_media,
+        stage_media_groups: detail.stage_media_groups,
         payment_links: detail.payment_links,
       }
       setDetail(merged)
@@ -300,6 +302,7 @@ export function UnifiedOrderDetailSheet({
       const merged: UnifiedOrderDetail = {
         ...res.order,
         stage_media: detail.stage_media,
+        stage_media_groups: detail.stage_media_groups,
         payment_links: detail.payment_links,
       }
       setDetail(merged)
@@ -311,6 +314,7 @@ export function UnifiedOrderDetailSheet({
       setLogisticsOpen(false)
       setCancelConfirmOpen(false)
       toast.success(successMessage)
+      void loadDetail()
       return true
     } catch (err) {
       const formatted = formatUnifiedOrderError(err, locale)
@@ -461,7 +465,7 @@ export function UnifiedOrderDetailSheet({
   )
 
   const stageMediaGroups = React.useMemo(
-    () => (detail ? groupStageMediaByFourStages(detail.stage_media || []) : []),
+    () => (detail ? resolveAdminStageMediaGroups(detail) : []),
     [detail]
   )
 
@@ -1606,82 +1610,14 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* 4. 阶段素材图库（仅定制订单展示，标品无条件不渲染） */}
+                  {/* 4. 阶段素材版本管理（仅定制订单展示，标品无条件不渲染） */}
                   {showStageMedia ? (
-                    <section
-                      className="rounded-xl border border-[#E5E2DC] bg-card p-4 space-y-4 dark:border-border"
-                      data-testid="detail-stage-media-section"
-                    >
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-foreground">
-                        {t('阶段素材', 'Stage Media')}
-                      </h3>
-                      <Badge variant="muted" className="tabular-nums">
-                        {detail.stage_media.length}
-                      </Badge>
-                    </div>
-
-                    {detail.stage_media.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-6 text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
-                        <ImageIcon className="h-5 w-5 text-muted-foreground/60" />
-                        <span>{t('暂无素材', 'No media')}</span>
-                      </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {stageMediaGroups
-                          .filter(group => group.items.length > 0)
-                          .map(group => (
-                            <div key={group.key} className="space-y-2">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="font-medium text-foreground">
-                                  {locale === 'en' ? group.labelEn : group.labelZh}
-                                </span>
-                                <span className="text-[11px] text-muted-foreground tabular-nums">
-                                  {group.items.length}
-                                </span>
-                              </div>
-
-                              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                                {group.items.map(media => (
-                                  <button
-                                    key={media.id}
-                                    type="button"
-                                    onClick={() => setLightboxMedia(media)}
-                                    data-testid={`stage-media-item-${media.id}`}
-                                    className="group relative aspect-square overflow-hidden rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] text-left transition-colors hover:border-[#0B0B0B] cursor-pointer dark:border-border dark:bg-muted"
-                                  >
-                                    {media.media_type === 'video' ? (
-                                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-white">
-                                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15">
-                                          <Play className="h-4 w-4 fill-white text-white" />
-                                        </span>
-                                        <span className="text-[10px] font-medium">
-                                          {t('播放', 'Play')}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <img
-                                        src={media.media_url}
-                                        alt={translateGalleryKind(media.gallery_kind, locale)}
-                                        loading="lazy"
-                                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                                      />
-                                    )}
-
-                                    <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                      {media.media_type === 'video' ? (
-                                        <Film className="h-2.5 w-2.5" />
-                                      ) : null}
-                                      {translateGalleryKind(media.gallery_kind, locale)}
-                                    </span>
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                    )}
-                    </section>
+                    <StageMediaManager
+                      orderId={detail.id}
+                      groups={stageMediaGroups}
+                      onRefreshOrder={loadDetail}
+                      onOpenLightbox={media => setLightboxMedia(media)}
+                    />
                   ) : null}
 
                   {/* Discreet Cancel Order Footer */}

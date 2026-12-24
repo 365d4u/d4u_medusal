@@ -135,7 +135,24 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
     assert.equal(standard.paid_ratio_bps,10000)
     assert.equal(standard.balance_cents,'500')
     assert.equal(standard.preview_url,null)
-    for (const key of ['thresholds','current_stage','milestones','stage_media']) assert.ok(!(key in standard))
+    for (const key of ['thresholds','current_stage','milestones','stage_media','stage_media_groups']) assert.ok(!(key in standard))
+  })
+  await t.test('versioned public media retain v1 and exclude staff metadata, hidden and unpublished revisions',async()=>{
+    await pg.query(`INSERT INTO d4u_order_stage_version(id,order_id,stage_bucket,version_no,created_by,revision_note)
+      SELECT 'OSV_'||repeat(n::text,32),'piece','sketch',n,'staff-1','private revision' FROM generate_series(2,4) n;
+      INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,gallery_kind,
+        media_type,media_url,snapshot_at,is_visible,version_no,stage_version_id,uploaded_by)
+      SELECT 'new'||version_no,'piece','CD26DEC0123','website_admin','file'||version_no,'sketch',
+        'image','https://img.3654u.top/c365/order-media/sketch/'||repeat(version_no::text,2)||'/'||
+          repeat(version_no::text,64)||'.webp',
+        now(),version_no=2,version_no,id,'staff-1' FROM d4u_order_stage_version WHERE version_no<4`)
+    const {order}=await get('a','/piece')
+    assert.deepEqual(order.stage_media_groups.map((g:any)=>g.bucket),['sketch','cad','wax','casting','finished'])
+    assert.ok(order.stage_media_groups.every((g:any)=>g.max_items_per_version===9))
+    assert.deepEqual(order.stage_media_groups[0].versions.map((v:any)=>v.version_no),[2,1])
+    assert.deepEqual(order.stage_media.sketch.map((m:any)=>m.version_no).sort(),[1,2])
+    assert.equal(order.stage_media_groups[0].versions[0].media[0].version_no,2)
+    assert.doesNotMatch(JSON.stringify(order),/uploaded_by|created_by|stage_version_id|revision_note|private revision|33333333|ambiguous|hidden/)
   })
   await t.test('a hidden image cannot resurface as the cover',async()=>{
     await pg.query("UPDATE d4u_order SET preview_url='https://img.3654u.top/hidden.jpg' WHERE id='piece'")
