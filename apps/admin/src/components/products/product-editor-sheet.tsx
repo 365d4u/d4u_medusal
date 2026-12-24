@@ -48,6 +48,7 @@ import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
   areProductVideoUrlsDuplicate,
+  videoSlotPatch,
   buildProductAttributesSavePayload,
   buildProductPricingFormState,
   buildVariantPriceUpdatePayload,
@@ -79,6 +80,8 @@ import {
 import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
+  productImagesWithSizes,
+  buildNativeMediaPayload,
   phase4CatalogApi,
   resolveProductBoundDisabledSalesChannels,
   resolveSalesChannelMode,
@@ -391,11 +394,7 @@ export function ProductEditorSheet({
     setSalesChannelsDirty(false)
     setThumbnail(p.thumbnail || '')
     // P0-2: Preserve existing image IDs!
-    setImages(
-      (p.images || [])
-        .filter(img => Boolean(img?.url))
-        .map(img => (img.id ? { id: img.id, url: img.url } : { url: img.url }))
-    )
+    setImages(productImagesWithSizes(p))
     // P0-1: Only initialize USD inputs for variants with an unambiguous plain base USD price
     setVariantPriceInputs(extractVariantUsdInputMap(p.variants))
   }, [])
@@ -570,6 +569,13 @@ export function ProductEditorSheet({
 
   React.useEffect(() => {
     setActiveId(productId)
+    setThumbnail('')
+    setImages([])
+    setNewImageUrl('')
+    setUploadingImage(false)
+    setAttrs(null)
+    attrsVideoBaselineRef.current = { catalog_cover_video: '', video: '' }
+    setAttrsDirty(false)
     setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
     setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
     setVideoConflictMessage(null)
@@ -601,17 +607,12 @@ export function ProductEditorSheet({
       setCreateOptionValues('Default')
       setCreateInitialSku('')
       setCreateInitialUsd('')
-      setThumbnail('')
-      setImages([])
       setPricingLoadState({ status: 'idle', loadedProductId: null })
       setPricingForm(null)
       setPricingSource('default_standard')
       setPricingUpdatedAt(null)
       setPricingDirty(false)
       setAttrsLoadState({ status: 'idle', loadedProductId: null })
-      setAttrs(null)
-      attrsVideoBaselineRef.current = { catalog_cover_video: '', video: '' }
-      setAttrsDirty(false)
       setDrawerTab('basic')
     }
     return () => {
@@ -905,6 +906,7 @@ export function ProductEditorSheet({
         sales_channels: channelSubmitResolution.salesChannelIds.map(id => ({ id })),
         options: [{ title: builtVariants.optionTitle, values: builtVariants.values }],
         variants: builtVariants.variants,
+        ...(images.length || thumbnail ? buildNativeMediaPayload({}, thumbnail, images) : {}),
       }
 
       setSavingBasic(true)
@@ -1211,11 +1213,14 @@ export function ProductEditorSheet({
     uploadingImageRef.current = true
     setUploadingImage(true)
     try {
-      const { url } = await adminApi.uploadAdminImage(file, controller.signal)
+      const image = await adminApi.uploadAdminImage(file, controller.signal)
+      const { url } = image
       if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return
       // New image omits id; existing images retain their id
       mediaDraftVersionRef.current += 1
-      setImages(prev => (prev.some(i => i.url === url) ? prev : [...prev, { url }]))
+      setImages(prev => prev.some(i => i.url === url)
+        ? prev.map(i => i.url === url ? { ...i, ...image } : i)
+        : [...prev, image])
       setThumbnail(prev => prev || url)
       toast.success(t('图片已上传，请点击「保存图片」生效', 'Image uploaded — click Save Media to persist'))
     } catch (err) {
@@ -1255,12 +1260,15 @@ export function ProductEditorSheet({
 
     const seq = reqSeqRef.current
     const capturedDraftVersion = mediaDraftVersionRef.current
-    const payload = {
-      thumbnail: thumbnail.trim() || null,
-      images: images.map(img => (img.id ? { id: img.id, url: img.url } : { url: img.url })),
-    }
-
-    const savePromise = phase4CatalogApi.updateProduct(targetId, payload).finally(() => {
+    const savePromise = (async () => {
+      await inFlightAttrSaves.get(targetId)
+      const latest = await phase4CatalogApi.getProductDetail(targetId)
+      if (latest.metadata === undefined) {
+        throw new Error(t('商品信息不完整，请刷新后重试', 'Product information is incomplete. Refresh and try again.'))
+      }
+      const payload = buildNativeMediaPayload(latest, thumbnail, images)
+      return phase4CatalogApi.updateProduct(targetId, payload)
+    })().finally(() => {
       if (inFlightMediaSaves.get(targetId) === savePromise) {
         inFlightMediaSaves.delete(targetId)
       }
@@ -1335,6 +1343,7 @@ export function ProductEditorSheet({
     uploadAbortRefs.current[slot] = controller
     const seq = reqSeqRef.current
 
+    const initialMediaVersion = mediaDraftVersionRef.current
     const shouldDeriveCover =
       slot === 'video' && !attrs?.catalog_cover_video?.trim()
     const shouldDerivePoster =
@@ -1392,24 +1401,26 @@ export function ProductEditorSheet({
       )
       setAttrs(prev => {
         if (!prev) return prev
-        const next: ProductAttributesRecord = { ...prev, [slot]: uploaded.url }
+        const next: ProductAttributesRecord = { ...prev, ...videoSlotPatch(slot, uploaded.url, uploaded) }
         if (
           slot === 'video' &&
           uploaded.coverVideoUrl &&
           !prev.catalog_cover_video.trim()
         ) {
-          next.catalog_cover_video = uploaded.coverVideoUrl
+          Object.assign(next, videoSlotPatch('catalog_cover_video', uploaded.coverVideoUrl, uploaded.coverVideo))
         }
         return next
       })
       setAttrsDirty(true)
 
       let autoFilledPoster = false
-      if (slot === 'video' && uploaded.posterImageUrl && canWriteNative) {
-        const posterUrl = uploaded.posterImageUrl
-        if (!thumbnail.trim()) {
+      if (slot === 'video' && uploaded.posterImage && canWriteNative) {
+        const poster = uploaded.posterImage
+        const posterUrl = poster.url
+        if (!thumbnail.trim() && initialMediaVersion === mediaDraftVersionRef.current &&
+            !uploadingImageRef.current && !savingMediaRef.current) {
           mediaDraftVersionRef.current += 1
-          setImages(prev => (prev.some(i => i.url === posterUrl) ? prev : [...prev, { url: posterUrl }]))
+          setImages(prev => (prev.some(i => i.url === posterUrl) ? prev : [...prev, poster]))
           setThumbnail(prev => prev || posterUrl)
           autoFilledPoster = true
         }
@@ -1470,7 +1481,7 @@ export function ProductEditorSheet({
     if (!isAttrsLoaded || !canWriteAttrs) return
     setVideoUploadErrorBySlot(prev => (prev[slot] ? { ...prev, [slot]: null } : prev))
     setVideoConflictMessage(null)
-    setAttrs(prev => (prev ? { ...prev, [slot]: value } : prev))
+    setAttrs(prev => (prev ? { ...prev, ...videoSlotPatch(slot, value) } : prev))
     setAttrsDirty(true)
   }
 
@@ -1500,7 +1511,8 @@ export function ProductEditorSheet({
       anyVideoUploading ||
       uploadingVideoSlotsRef.current.catalog_cover_video ||
       uploadingVideoSlotsRef.current.video ||
-      inFlightAttrSaves.has(activeId)
+      inFlightAttrSaves.has(activeId) ||
+      inFlightMediaSaves.has(activeId)
     ) {
       return
     }
@@ -3258,7 +3270,7 @@ export function ProductEditorSheet({
                           <Button
                             type="button"
                             size="sm"
-                            disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
+                            disabled={savingAttrs || savingMedia || anyVideoUploading || !isAttrsLoaded}
                             onClick={() => void persistAttributes('videos')}
                             data-testid="save-product-videos-btn"
                           >
@@ -3647,7 +3659,7 @@ export function ProductEditorSheet({
                           <div className="flex items-center justify-end border-t border-border pt-3">
                             <Button
                               type="submit"
-                              disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
+                              disabled={savingAttrs || savingMedia || anyVideoUploading || !isAttrsLoaded}
                               data-testid="save-product-attrs-btn"
                             >
                               {savingAttrs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

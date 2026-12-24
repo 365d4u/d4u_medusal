@@ -461,10 +461,14 @@ test('Product detail video upload auto-derives 6s muted dynamic cover + first-fr
         )
       }
       if (body.action === 'complete') {
+        const detail = body.receipt === VALID_VIDEO_RECEIPT_1
+        assert.deepEqual(body, { action: 'complete', receipt: body.receipt,
+          width: detail ? 1080 : 540, height: detail ? 1920 : 960 })
         return new Response(
           JSON.stringify({
             url: body.receipt === VALID_VIDEO_RECEIPT_1 ? VALID_CDN_DETAIL_VIDEO : VALID_CDN_COVER_VIDEO,
             type: 'video',
+            ...(detail ? { width: 900, height: 1600 } : { width: 320 }),
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
@@ -488,6 +492,7 @@ test('Product detail video upload auto-derives 6s muted dynamic cover + first-fr
     }
 
     if (url.endsWith('/api/admin/r2-media-upload/complete') && method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init?.body)), { upload_ticket: VALID_IMAGE_TICKET, width: 1080, height: 1920 })
       return new Response(
         JSON.stringify({
           url: VALID_CDN_POSTER_IMAGE,
@@ -531,6 +536,9 @@ test('Product detail video upload auto-derives 6s muted dynamic cover + first-fr
     { profile: 'cover', mute: true, maxDur: 6, width: 540, height: 960 },
   ])
   assert.equal(uploaded.url, VALID_CDN_DETAIL_VIDEO)
+  assert.deepEqual([uploaded.width, uploaded.height], [900, 1600])
+  assert.deepEqual(uploaded.coverVideo, { url: VALID_CDN_COVER_VIDEO, width: 540, height: 960 })
+  assert.deepEqual(uploaded.posterImage, { url: VALID_CDN_POSTER_IMAGE, width: 1080, height: 1920 })
   assert.equal(uploaded.coverVideoUrl, VALID_CDN_COVER_VIDEO)
   assert.notEqual(uploaded.url, uploaded.coverVideoUrl)
   assert.equal(uploaded.posterImageUrl, VALID_CDN_POSTER_IMAGE)

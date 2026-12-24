@@ -296,7 +296,7 @@ test('3-layer image preprocessor (P1-2): resized no-bloat guard keeps original w
 
   // GIF passthrough skips Canvas and enforces 10 MiB cap
   let canvasTouched = false
-  const gif = new File([new Uint8Array(2048)], 'spin.gif', { type: 'image/gif' })
+  const gif = new File(['GIF89a', new Uint8Array([64, 1, 240, 0])], 'spin.gif', { type: 'image/gif' })
   const gifRes = await preprocessImageForDirectUpload(gif, {
     runtime: {
       decodeImage: async () => {
@@ -309,6 +309,7 @@ test('3-layer image preprocessor (P1-2): resized no-bloat guard keeps original w
   assert.equal(gifRes.strategy, 'gif_passthrough')
   assert.equal(gifRes.contentType, 'image/gif')
   assert.equal(gifRes.blob, gif)
+  assert.deepEqual([gifRes.width, gifRes.height], [320, 240])
 
   const bigGif = new File([new Uint8Array(IMAGE_MAX_BYTES + 1)], 'huge.gif', { type: 'image/gif' })
   await assert.rejects(
@@ -329,6 +330,10 @@ test('3-layer image preprocessor (P1-2): resized no-bloat guard keeps original w
   })
   assert.equal(fallbackOk.strategy, 'original_kept')
   assert.equal(fallbackOk.blob, tinyJpg)
+  const original = await preprocessImageForDirectUpload(tinyJpg, {
+    runtime: createMockRuntime({ width: 600, height: 900, toBlobImpl: () => null }).runtime,
+  })
+  assert.deepEqual([original.width, original.height], [600, 900])
 
   const svgFile = new File(['<svg></svg>'], 'evil.svg', { type: 'image/svg+xml' })
   await assert.rejects(
@@ -762,9 +767,10 @@ test('P2-1 & P2-4: uploadAdminImageDirect & putBlobToPresignedR2Url enforce redi
         return new Response(null, { status: 200 })
       }
       if (url === '/api/admin/r2-media-upload/complete') {
+        assert.deepEqual(JSON.parse(String(init?.body)), { upload_ticket: VALID_TICKET, width: 2048, height: 2048 })
         return new Response(
           JSON.stringify({
-            url: VALID_CDN_IMAGE_URL,
+            url: VALID_CDN_IMAGE_URL, width: 2047, height: 2046,
             key: 'c365/medusa/ring-01J00000000000000000000000.webp',
             content_type: 'image/webp',
             size_bytes: 1024,
@@ -776,6 +782,7 @@ test('P2-1 & P2-4: uploadAdminImageDirect & putBlobToPresignedR2Url enforce redi
     },
   })
   assert.equal(result.url, VALID_CDN_IMAGE_URL)
+  assert.deepEqual([result.width, result.height], [2047, 2046])
 
   // P2-4: 429 preserves Retry-After on AdminApiError
   await assert.rejects(
@@ -993,10 +1000,12 @@ test('P2-3: Admin complete strictly enforces configured env prefix, URL===key eq
     null
   )
 
+  let forwarded = {}
   // BFF complete enforcement
   let completePayload: Record<string, unknown> = {}
   await withMockUpstream(
-    (_req, _body, res) => {
+    (_req, body, res) => {
+      forwarded = JSON.parse(body.toString())
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(completePayload))
     },
@@ -1107,6 +1116,26 @@ test('P2-3: Admin complete strictly enforces configured env prefix, URL===key eq
             { params: Promise.resolve({ path: ['r2-video-upload'] }) }
           )
           assert.equal(okVid.status, 200)
+          for (const video of [false, true]) {
+            const path = video ? ['r2-video-upload'] : ['r2-media-upload', 'complete']
+            const ticket = video ? { action: 'complete', receipt: VALID_VIDEO_RECEIPT } : { upload_ticket: VALID_TICKET }
+            const result = video ? { url: VALID_CDN_VIDEO_URL, type: 'video' } : {
+              url: VALID_CDN_IMAGE_URL, key: 'c365/medusa/ring-01J00000000000000000000000.webp',
+              content_type: 'image/webp', size_bytes: 128,
+            }
+            for (const pair of [{ width: 1, height: 8192 }, { width: 12 }, { width: 0, height: 1 },
+              { width: 8193, height: 90 }, { width: '5', height: 2 }, { width: 1.2, height: 3 }]) {
+              const expected = pair.height === 8192 ? pair : {}
+              completePayload = { ...result, ...pair, secret: 'drop' }
+              const response = await adminProxyPost(
+                new Request('http://localhost:3002/api/admin/' + path.join('/'), {
+                  method: 'POST', headers: authHeaders, body: JSON.stringify({ ...ticket, ...pair }),
+                }), { params: Promise.resolve({ path }) }
+              )
+              assert.deepEqual(forwarded, { ...ticket, ...expected })
+              assert.deepEqual(await response.json(), { ...result, ...expected })
+            }
+          }
         }
       )
     }
@@ -1235,5 +1264,50 @@ test('P2-4: Mid-body stream drop after headers returns structured 502 on BFF and
     )
   } finally {
     globalThis.fetch = origFetch
+  }
+})
+
+test('native multipart codec keeps valid pairs only and cannot bypass the proxy guard', async () => {
+  const { validateMultipartImageUpload, rebuildMultipartImageResponse } = await import('@/lib/upload-validation')
+  assert.equal(validateAdminProxySegments(['uploads'], 'POST').ok, false)
+  for (const height of ['8192', '8193', '', '1.2']) {
+    const form = new FormData()
+    form.append('files', new Blob(['GIF89a', new Uint8Array(10)], { type: 'image/gif' }), 'ok.gif')
+    form.set('width', '1')
+    if (height) form.set('height', height)
+    form.set('secret', 'drop')
+    const request = new Response(form)
+    const checked = await validateMultipartImageUpload(new Uint8Array(await request.arrayBuffer()), request.headers.get('content-type')!)
+    assert.ok(checked.ok)
+    const valid = height === '8192'
+    assert.deepEqual([...checked.form.keys()], valid ? ['files', 'width', 'height'] : ['files'])
+    const file = { id: 'one', url: VALID_CDN_IMAGE_URL }
+    assert.deepEqual(rebuildMultipartImageResponse([{ ...file, width: 1, height: Number(height), secret: 'drop' }], 1),
+      { files: [{ ...file, ...(valid ? { width: 1, height: 8192 } : {}) }] })
+    assert.equal(rebuildMultipartImageResponse([{ ...file, url: 'https://evil.example/test.jpg' }], 1), null)
+  }
+})
+
+test('original image fallback keeps oriented display dimensions after bitmap cleanup', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
+  let orientation: string | undefined
+  let closed = false
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true,
+    value: async (_file: File, options: ImageBitmapOptions) => {
+      orientation = options.imageOrientation
+      return { width: 720, height: 1280, close: () => { closed = true } }
+    },
+  })
+  try {
+    const file = new File([new Uint8Array(400)], 'portrait.jpg', { type: 'image/jpeg' })
+    const result = await preprocessImageForDirectUpload(file, {
+      runtime: { createCanvas: () => { throw new Error('unavailable') } },
+    })
+    assert.equal(orientation, 'from-image')
+    assert.equal(closed, true)
+    assert.deepEqual([result.width, result.height], [720, 1280])
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'createImageBitmap', previous)
+    else Reflect.deleteProperty(globalThis, 'createImageBitmap')
   }
 })

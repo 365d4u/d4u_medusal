@@ -2,12 +2,15 @@ import { AdminApiError } from './api-client'
 import { withBasePath } from './base-path'
 import type {
   AdminProductSummary,
+  AdminProductImage,
   AdminProductTag,
   AdminProductVariant,
   AdminProductVariantPrice,
 } from './admin-types'
 import {
   buildVariantPriceUpdatePayload,
+  mergeProductMetadataSafely,
+  storedMediaSize,
   resolveEditableVariantBaseUsdPrice,
 } from './phase2-domains'
 
@@ -1128,6 +1131,75 @@ export function mergePartialProductPreservingRelations(
     options: incoming.options !== undefined ? incoming.options : current.options,
     variants: incoming.variants !== undefined ? incoming.variants : current.variants,
     metadata: incoming.metadata !== undefined ? incoming.metadata : current.metadata,
+  }
+}
+
+type MediaSnapshot = Pick<AdminProductSummary, 'metadata' | 'thumbnail' | 'images'>
+
+function galleryOf(product: MediaSnapshot) {
+  const legacy = product.metadata?.legacy as Record<string, unknown> | undefined
+  return Array.isArray(legacy?.gallery_images) ? legacy.gallery_images : []
+}
+
+export function productImagesWithSizes(product: MediaSnapshot) {
+  const gallery = new Map(galleryOf(product).filter(item => item?.type !== 'video').map(item => [item?.url, item]))
+  const main = storedMediaSize(product.metadata?.image_width, product.metadata?.image_height)
+  return (product.images ?? []).filter(img => img?.url).map(img => {
+    const old = gallery.get(img.url)
+    const saved = storedMediaSize(old?.width, old?.height)
+    const size = product.thumbnail === img.url && main.width ? main
+      : saved.width ? saved : storedMediaSize(img.width, img.height)
+    return { ...img, ...size }
+  })
+}
+
+// Native image updates replace the legacy object, so merge against a fresh snapshot.
+// Video changes in the editor go through the separately locked attributes endpoint.
+export function buildNativeMediaPayload(
+  product: MediaSnapshot,
+  thumbnail: string,
+  images: AdminProductImage[],
+  videos: { cover?: AdminProductImage; detail?: AdminProductImage } = {}
+) {
+  const gallery = galleryOf(product)
+  const previous = new Map(gallery.filter(item => item?.type !== 'video').map(item => [item?.url, item]))
+  const saved = new Map(productImagesWithSizes(product).map(img => [img.url, img]))
+  const entries = images.map(img => {
+    const old = saved.get(img.url)
+    const size = storedMediaSize(img.width, img.height)
+    return { ...previous.get(img.url), type: 'image', url: img.url,
+      ...(size.width ? size : storedMediaSize(old?.width, old?.height)) }
+  })
+  const url = thumbnail.trim() || null
+  const main = entries.find(item => item.url === url)
+  const size = main ? storedMediaSize(main.width, main.height)
+    : url && url === product.thumbnail ? storedMediaSize(product.metadata?.image_width, product.metadata?.image_height)
+    : storedMediaSize(null, null)
+  const topLevel: Record<string, unknown> = { image_width: size.width, image_height: size.height }
+  const legacy: Record<string, unknown> = {
+    gallery_images: [...gallery.filter(item => !item?.url || item.type === 'video'), ...entries],
+  }
+  if (videos.cover) {
+    const { url, width, height } = videos.cover
+    const pair = storedMediaSize(url.trim() ? width : null, height)
+    Object.assign(topLevel, { catalog_cover_video: url.trim(),
+      catalog_cover_video_width: pair.width, catalog_cover_video_height: pair.height })
+  }
+  if (videos.detail) {
+    const { url, width, height } = videos.detail
+    const pair = storedMediaSize(url.trim() ? width : null, height)
+    Object.assign(legacy, { video: url.trim(), video_width: pair.width, video_height: pair.height })
+    if (product.metadata?.video || product.metadata?.video_width != null || product.metadata?.video_height != null) {
+      Object.assign(topLevel, { video: '', video_width: null, video_height: null })
+    }
+  }
+  return {
+    thumbnail: url,
+    images: images.map(img => {
+      const id = saved.get(img.url)?.id ?? img.id
+      return id ? { id, url: img.url } : { url: img.url }
+    }),
+    metadata: mergeProductMetadataSafely(product.metadata, { topLevel, legacy }),
   }
 }
 

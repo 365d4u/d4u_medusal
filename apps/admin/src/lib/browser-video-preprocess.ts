@@ -622,7 +622,8 @@ async function extractPosterViaHtmlVideoFallback(
     const result = await encodeAnyCanvasToPosterResult(canvas, file.name)
     if (!result) return null
     const posterFile = new File([result.blob], result.filename, { type: result.contentType })
-    return await preprocessImageForDirectUpload(posterFile, { maxEdgePx })
+    const poster = await preprocessImageForDirectUpload(posterFile, { maxEdgePx })
+    return { width: targetW, height: targetH, ...poster }
   } catch (err) {
     if (isAbortLikeError(err, signal)) {
       throw new VideoPreprocessError('UPLOAD_ABORTED', 'Upload canceled.')
@@ -744,8 +745,8 @@ export function createBrowserVideoPreprocessRuntime(): BrowserVideoPreprocessRun
           frameRate = null
         }
 
-        const width = Math.max(2, Math.round(videoTrack.displayWidth || videoTrack.codedWidth || 0))
-        const height = Math.max(2, Math.round(videoTrack.displayHeight || videoTrack.codedHeight || 0))
+        const width = Math.round(videoTrack.displayWidth || 0)
+        const height = Math.round(videoTrack.displayHeight || 0)
         if (!width || !height) {
           throw new VideoPreprocessError(
             'VIDEO_PROCESS_FAILED',

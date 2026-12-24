@@ -19,8 +19,9 @@ import {
   validateAdminR2UploadUrl,
   validatePublishedAdminCdnUrl,
 } from '@/lib/r2-upload-url'
-import { readRequestStreamWithLimit } from '@/lib/upload-validation'
+import { readRequestStreamWithLimit, validateMultipartImageUpload, rebuildMultipartImageResponse } from '@/lib/upload-validation'
 import {
+  displayDimensions,
   isImageUploadMimeType,
   isImageUploadSize,
   validateDirectImageUploadComplete,
@@ -103,7 +104,7 @@ function validateAndRebuildR2ControlPayload(
 
   if (adminPath === '/admin/r2-media-upload/complete') {
     const keys = Object.keys(parsed)
-    if (keys.length !== 1 || keys[0] !== 'upload_ticket') {
+    if (!keys.includes('upload_ticket') || keys.some(k => !['upload_ticket', 'width', 'height'].includes(k))) {
       return {
         ok: false,
         status: 400,
@@ -111,7 +112,7 @@ function validateAndRebuildR2ControlPayload(
         message: '缺少有效的上传票据字段 / Valid upload_ticket field is required.',
       }
     }
-    const validated = validateDirectImageUploadComplete(parsed)
+    const validated = validateDirectImageUploadComplete({ upload_ticket: parsed.upload_ticket })
     if (!validated) {
       return {
         ok: false,
@@ -123,12 +124,16 @@ function validateAndRebuildR2ControlPayload(
     return {
       ok: true,
       kind: 'image_complete',
-      rebuiltJson: JSON.stringify({ upload_ticket: validated.upload_ticket }),
+      rebuiltJson: JSON.stringify({ upload_ticket: validated.upload_ticket, ...displayDimensions(parsed.width, parsed.height) }),
     }
   }
 
   if (adminPath === '/admin/r2-video-upload') {
     const allowedKeys = new Set(['action', 'bytes', 'receipt'])
+    if (parsed.action === 'complete') {
+      allowedKeys.add('width')
+      allowedKeys.add('height')
+    }
     if (Object.keys(parsed).some(k => !allowedKeys.has(k))) {
       return {
         ok: false,
@@ -187,7 +192,7 @@ function validateAndRebuildR2ControlPayload(
       return {
         ok: true,
         kind: 'video_complete',
-        rebuiltJson: JSON.stringify({ action: 'complete', receipt }),
+        rebuiltJson: JSON.stringify({ action: 'complete', receipt, ...displayDimensions(parsed.width, parsed.height) }),
       }
     }
     return {
@@ -370,6 +375,11 @@ async function proxyRequest(
     )
   }
 
+  // Native uploads remain subject to the prefix/method guard above. Never use
+  // the multipart codec as a fallback for a failed direct upload.
+  const nativeUpload = validation.adminPath === '/admin/uploads' && method === 'POST'
+  let fileCount = 0
+  let contentType = request.headers.get('content-type')
   const isR2MediaUpload = validation.prefix === 'r2-media-upload'
   const isR2VideoUpload = validation.prefix === 'r2-video-upload'
   const isR2ControlPlane = isR2MediaUpload || isR2VideoUpload
@@ -389,7 +399,7 @@ async function proxyRequest(
   const upstreamUrl = buildUpstreamAdminUrl(
     getMedusaBackendUrl(),
     validation.adminPath,
-    isR2ControlPlane ? '' : reqUrl.search
+    isR2ControlPlane || nativeUpload ? '' : reqUrl.search
   )
 
   if (!upstreamUrl) {
@@ -474,13 +484,24 @@ async function proxyRequest(
     }
     controlPlan = validated
     bodyToForward = validated.rebuiltJson
+  } else if (nativeUpload) {
+    const read = await readRequestStreamWithLimit(request.body)
+    const validated = read.ok ? await validateMultipartImageUpload(read.bytes, contentType ?? '') : read
+    if (!validated.ok) {
+      return NextResponse.json({ code: validated.code, message: validated.message },
+        { status: validated.status, headers: privateNoStoreHeaders() })
+    }
+    fileCount = validated.fileCount
+    const rebuilt = new Response(validated.form)
+    contentType = rebuilt.headers.get('content-type')
+    bodyToForward = await rebuilt.arrayBuffer()
   } else if (isStateChanging) {
     bodyToForward = await request.arrayBuffer()
   }
 
   const forwardHeaders = buildUpstreamStaffHeaders(auth, {
     Accept: isR2ControlPlane ? 'application/json' : request.headers.get('accept'),
-    'Content-Type': isR2ControlPlane ? 'application/json' : request.headers.get('content-type'),
+    'Content-Type': isR2ControlPlane ? 'application/json' : contentType,
     'Idempotency-Key': isR2ControlPlane ? null : request.headers.get('idempotency-key'),
   })
 
@@ -523,6 +544,22 @@ async function proxyRequest(
     responseHeaders,
     buildUpstreamAuthSideEffectCookies(auth, upstreamRes.status, upstreamRes.headers, { secure })
   )
+
+  if (nativeUpload) {
+    const bounded = await readBoundedResponseBytes(upstreamRes, MAX_R2_CONTROL_RESPONSE_BYTES)
+    responseHeaders.set('Content-Type', 'application/json')
+    if (bounded.ok && upstreamRes.ok) {
+      try {
+        const body = JSON.parse(new TextDecoder().decode(bounded.bytes))
+        const result = rebuildMultipartImageResponse(body?.files, fileCount)
+        if (result) return NextResponse.json(result, { status: upstreamRes.status, headers: responseHeaders })
+      } catch {
+        // Reject malformed upstream responses.
+      }
+    }
+    return NextResponse.json({ code: 'UPLOAD_FAILED', message: '图片上传失败 / Image upload failed.' },
+      { status: upstreamRes.ok ? 502 : upstreamRes.status, headers: responseHeaders })
+  }
 
   if (isR2ControlPlane && controlPlan) {
     const bounded = await readBoundedResponseBytes(upstreamRes, MAX_R2_CONTROL_RESPONSE_BYTES)
@@ -667,6 +704,7 @@ async function proxyRequest(
       return NextResponse.json(
         {
           url: verifiedCdnUrl,
+          ...displayDimensions(parsed.width, parsed.height),
           key,
           content_type: contentType,
           size_bytes: sizeBytes,
@@ -731,6 +769,7 @@ async function proxyRequest(
     return NextResponse.json(
       {
         url: verifiedVideoUrl,
+        ...displayDimensions(parsed.width, parsed.height),
         type: 'video',
       },
       { status: upstreamRes.status, headers: responseHeaders }
