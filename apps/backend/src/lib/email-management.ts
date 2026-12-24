@@ -37,8 +37,18 @@ export async function listEmailLog(query:any){
     WHEN payload->>'channel'='afterpay_failed_email' THEN 'Afterpay failed - internal' WHEN payload->>'channel'='klarna_approved_email' THEN 'Klarna approved - internal'
     WHEN payload->>'channel'='klarna_failed_email' THEN 'Klarna failed - internal'
     WHEN payload->>'channel'='customer_installment_failed' THEN 'Installment retry - customer'
-    WHEN payload->>'channel'='on_hold_email' THEN 'Payment on hold - internal' WHEN payload->>'channel'='customer_email' THEN 'Payment received - customer' ELSE 'Payment success - internal' END AS type,COALESCE(payload->>'recipient',payload->>'email') AS recipient,COALESCE(payload->>'invoice_number',payload->>'order_no') AS order_number,payload->>'order_id' AS order_id,payload->>'channel' AS channel,payload->>'state' AS state,payload->>'attempts' AS attempts,payload->>'sent_at' AS sent_at,payload->>'last_error' AS last_error,payload->>'message_id' AS message_id,(COALESCE(payload->'mail',payload->'email_body') - 'attachments') AS mail FROM d4u_content_record WHERE deleted_at IS NULL AND (key LIKE 'invoice-mail:%' OR key LIKE 'paid-notification:%' AND payload->>'channel' IN ('email','on_hold_email','customer_email','customer_installment_failed','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email')))`
- const where=`($1='' OR recipient ILIKE '%'||$1||'%' OR order_number=$1 OR mail->>'subject' ILIKE '%'||$1||'%') AND ($2='' OR state=$2)`
- const [rows,count]=await Promise.all([managementDb().query(cte+` SELECT * FROM emails WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`,[q,state,limit,offset]),managementDb().query(cte+` SELECT count(*) FROM emails WHERE ${where}`,[q,state])])
+    WHEN payload->>'channel'='on_hold_email' THEN 'Payment on hold - internal' WHEN payload->>'channel'='customer_email' THEN 'Payment received - customer' ELSE 'Payment success - internal' END AS type,COALESCE(payload->>'recipient',payload->>'email') AS recipient,COALESCE(payload->>'invoice_number',payload->>'order_no') AS order_number,payload->>'order_id' AS order_id,payload->>'channel' AS channel,
+    CASE payload#>>'{recovery,state}' WHEN 'delivered' THEN 'delivered' WHEN 'sent' THEN 'sent'
+      WHEN 'rejected' THEN 'failed' WHEN 'sending' THEN 'uncertain' WHEN 'uncertain' THEN 'uncertain'
+      ELSE payload->>'state' END AS state,
+    payload->>'attempts' AS attempts,coalesce(payload#>>'{recovery,sent_at}',payload->>'sent_at') AS sent_at,
+    CASE WHEN payload ? 'recovery' THEN payload#>>'{recovery,last_error}' ELSE payload->>'last_error' END AS last_error,
+    payload->>'message_id' AS message_id,payload->'smtp_error' AS smtp_error,
+    payload#>>'{recovery,message_id}' AS recovery_id,payload#>>'{recovery,delivered_at}' AS delivered_at,
+    payload#>>'{recovery,state}' AS recovery_state,payload#>'{recovery,smtp_error}' AS recovery_error,
+    (COALESCE(payload->'mail',payload->'email_body') - 'attachments') AS mail FROM d4u_content_record WHERE deleted_at IS NULL AND (key LIKE 'invoice-mail:%' OR key LIKE 'paid-notification:%' AND payload->>'channel' IN ('email','on_hold_email','customer_email','customer_installment_failed','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email')))`
+ const where=`($1='' OR recipient ILIKE '%'||$1||'%' OR order_number=$1 OR message_id=$3 OR recovery_id=$3 OR mail->>'subject' ILIKE '%'||$1||'%') AND ($2='' OR state=$2)`
+ const id=q.trim().match(/^<?([0-9a-f]{64})(?:@[-a-z0-9.]+)?>?$/i)?.[1]?.toLowerCase()??null
+ const [rows,count]=await Promise.all([managementDb().query(cte+` SELECT * FROM emails WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5`,[q,state,id,limit,offset]),managementDb().query(cte+` SELECT count(*) FROM emails WHERE ${where}`,[q,state,id])])
  return {emails:rows.rows,count:Number(count.rows[0].count),limit,offset}
 }

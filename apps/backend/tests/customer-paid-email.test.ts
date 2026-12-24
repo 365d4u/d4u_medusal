@@ -69,7 +69,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
  current.payment_collections[0].id='pc_fixture'
  Object.assign(current.payment_collections[0].payments[0],{payment_session_id:'session_fixture',amount:12.5})
  const sent:any[]=[],nodemailer=require('nodemailer');let accept=false
- t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{sent.push(options);return {accepted:accept?[options.to]:[],messageId:options.messageId}},close:()=>{}}))
+ t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{sent.push(options);return {accepted:accept?[options.to]:[],rejected:accept?[]:[options.to],messageId:options.messageId}},close:()=>{}}))
  try{
   const metadata = current.metadata
   current.metadata = {custom_order_id:'co_early'}
@@ -86,7 +86,7 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
   const customer=rows.rows.find(r=>r.payload.channel==='customer_email')!.payload
   assert.equal(customer.recipient,'payer@example.com');assert.equal(customer.state,'pending')
   assert.equal(customer.email_body.attachments[0].filename,'invoice-200099.pdf');assert.equal(Buffer.from(customer.email_body.attachments[0].content,'base64').subarray(0,4).toString(),'%PDF')
-  await assert.rejects(deliverNotification(customer),/did not accept/);accept=true;await deliverNotification(customer)
+  await assert.rejects(deliverNotification(customer),/SMTP_RECIPIENT_REJECTED/);accept=true;await deliverNotification(customer)
   assert.equal(sent[0].to,'payer@example.com');assert.equal(sent[0].messageId,sent[1].messageId)
   await assert.rejects(deliverNotification({...customer,recipient:'a@b.com\nBcc:bad@example.com'}),/Invalid payment email recipient/)
   await assert.rejects(deliverNotification({...customer,environment:'production'}),/environment mismatch/)

@@ -2,7 +2,7 @@ import { authoritativeOrder, internalAccess } from '../modules/customization/ord
 import { receiptContact } from '../modules/payment-shared/payment-contact'
 import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
-import { drainMailOutbox, sendMail } from './mail-outbox'
+import { drainMailOutbox, sendOutboxMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
 import { installmentMailStart, retryChannel } from './installment-customer-mail'
 import { enqueueInstallmentNotices, installmentApprovalSuppression, installmentNoticeCurrent, prepareCustomerRetry } from './klarna-notifications'
@@ -151,14 +151,9 @@ export async function deliverNotification(envelope: any) {
   if(['email','on_hold_email','customer_email',retryChannel,'klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(envelope.channel)){
     const recipient=['customer_email',retryChannel].includes(envelope.channel)?envelope.recipient:targets.email
     if(typeof recipient!=='string'||!validInvoiceEmail(recipient))throw new Error('Invalid payment email recipient')
-    const nodemailer=require('nodemailer')
-    if(!process.env.PAID_SMTP_HOST||!process.env.PAID_SMTP_USER||!process.env.PAID_SMTP_PASSWORD||!process.env.PAID_SMTP_FROM)throw new Error('SMTP is not configured')
-    const transport=nodemailer.createTransport({host:process.env.PAID_SMTP_HOST,port:Number(process.env.PAID_SMTP_PORT||465),secure:process.env.PAID_SMTP_SECURE!=='false',requireTLS:true,auth:{user:process.env.PAID_SMTP_USER,pass:process.env.PAID_SMTP_PASSWORD},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:20000})
-    try{
-      const {subject,html,text,attachments}=envelope.email_body
-      return await sendMail(transport,{subject,html,text,attachments,from:{name:'365D4U',address:process.env.PAID_SMTP_FROM},
-        to:recipient,messageId:`<${envelope.message_id}@${new URL(process.env.STOREFRONT_URL!).hostname}>`},recipient)
-    }finally{transport.close()}
+    const {subject,html,text,attachments}=envelope.email_body
+    return sendOutboxMail({subject,html,text,attachments,
+      messageId:`<${envelope.message_id}@${new URL(process.env.STOREFRONT_URL!).hostname}>`},recipient)
   }
   if(envelope.channel!=='queue')throw new Error('Unknown notification channel')
   const endpoint=process.env.PAID_RABBIT_PUBLISH_URL

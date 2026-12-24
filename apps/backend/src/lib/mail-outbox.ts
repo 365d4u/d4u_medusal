@@ -1,22 +1,81 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { Readable } from 'node:stream'
+import type { Transporter } from 'nodemailer'
 import type { Connection, Row } from '../modules/customization/store'
 import { validInvoiceEmail } from './invoice-note'
 import { Quarantine } from './notification-scan'
+import { paidSmtpSettings } from './paid-smtp'
 
-// Only an explicit rejection is safe to retry. A timeout during DATA or a lost
-// database acknowledgement can follow successful SMTP acceptance.
-export class SmtpUnknown extends Error {}
-export async function sendMail(transport:any,mail:Row,recipient:string) {
+const codes=new Set(['EAUTH','EDNS','ECONNECTION','ETIMEDOUT','ESOCKET','ECONNRESET','ECONNREFUSED',
+  'EPIPE','EENVELOPE','EMESSAGE','ETLS','EPROTOCOL','EABORT','EAI_AGAIN','ENOTFOUND'])
+const commands=new Set(['CONN','EHLO','HELO','STARTTLS','AUTH','AUTH LOGIN','AUTH PLAIN','MAIL FROM','RCPT TO','DATA','QUIT'])
+const timeouts=new Set(['CONNECT_TIMEOUT','GREETING_TIMEOUT','SOCKET_TIMEOUT','UPGRADE_TIMEOUT'])
+// Never serialize the exception, SMTP response, envelope or command arguments.
+function diagnostic(error:any,bodyRead:boolean|null) {
+  const status=error?.responseCode
+  return {
+    code:codes.has(error?.code)?String(error.code):'UNKNOWN',
+    command:commands.has(error?.command)?String(error.command):null,
+    timeout:timeouts.has(error?.timeoutType)?String(error.timeoutType):null,
+    response_code:Number.isInteger(status)&&status>=100&&status<600?Number(status):null,
+    body_read:bodyRead,
+  }
+}
+export class SmtpUnknown extends Error {
+  constructor(message='SMTP_UNCONFIRMED',readonly detail:Row={code:'UNKNOWN'}) { super(message) }
+}
+class SmtpRejected extends Error {
+  constructor(readonly detail:Row,reason='SMTP_RECIPIENT_REJECTED') { super(reason) }
+}
+
+// Each invoice/payment send owns a fresh non-pooled transport. CONN alone does
+// not prove a failed connection: Nodemailer also reports it after sending DATA.
+export async function sendMail(transport:Transporter,mail:Row,recipient:string) {
+  let body:Readable|undefined
+  const observed=typeof transport.use==='function'
+  if (observed) transport.use('stream',(message,next)=>{
+    message.message.processFunc(stream=>{body=stream;return stream})
+    next()
+  })
   let result
   try { result=await transport.sendMail(mail) }
   catch (error:any) {
-    if (error?.responseCode>=400 && error.responseCode<600 || ['EAUTH','EDNS','ECONNECTION'].includes(error?.code))
-      throw new Error('SMTP_RECIPIENT_REJECTED')
-    throw new SmtpUnknown('SMTP_UNCONFIRMED')
+    const info=diagnostic(error,observed ? (body ? body.readableDidRead??null : false) : null)
+    const rejected=info.response_code!==null && info.response_code>=400 && info.command!=='QUIT' &&
+      (info.body_read!==true || info.command==='DATA')
+    const beforeData=info.body_read===false && !error?.response && !error?.responseCode &&
+      (!error?.command || info.command==='CONN') && ['ECONNECTION','ETIMEDOUT','ECONNRESET','EPIPE','ESOCKET','ECONNREFUSED'].includes(info.code)
+    if (!error?.accepted?.length) {
+      if (beforeData || (info.body_read!==true && ['EAUTH','EDNS'].includes(info.code)))
+        throw new SmtpRejected(info,'SMTP_NOT_SUBMITTED')
+      if (rejected) throw new SmtpRejected(info)
+    }
+    throw new SmtpUnknown('SMTP_UNCONFIRMED',info)
   }
-  if (!result.accepted?.some((v:string)=>v.toLowerCase()===recipient.toLowerCase()))
-    throw new Error('SMTP did not accept the notification recipient')
+  const matches=(list:unknown)=>Array.isArray(list)&&list.some(v=>typeof v==='string'&&v.toLowerCase()===recipient.toLowerCase())
+  if (!matches(result?.accepted)) {
+    if (matches(result?.rejected) && !result?.accepted?.length && !/^2\d\d\b/.test(result?.response??''))
+      throw new SmtpRejected({code:'RECIPIENT_REJECTED'})
+    throw new SmtpUnknown('SMTP did not accept the notification recipient',{code:'MISSING_ACK'})
+  }
   return {accepted:true,message_id:result.messageId??mail.messageId}
+}
+
+export function smtpFailure(error:unknown) {
+  if (error instanceof SmtpUnknown) return {state:'uncertain',last_error:'SMTP_UNCONFIRMED',smtp_error:error.detail}
+  if (error instanceof SmtpRejected) return {state:'rejected',last_error:error.message,smtp_error:error.detail}
+}
+
+export async function sendOutboxMail(mail:Row,recipient:string) {
+  const smtp=paidSmtpSettings()
+  if (!smtp) throw new SmtpRejected({code:'SMTP_NOT_CONFIGURED'},'SMTP_NOT_SUBMITTED')
+  const transport:Transporter=require('nodemailer').createTransport(smtp.options)
+  try {
+    return await sendMail(transport,{...mail,from:smtp.from,to:recipient},recipient)
+  } finally {
+    // A cleanup exception must never turn an accepted send into a retry.
+    try { transport.close() } catch { console.warn('SMTP transport cleanup failed') }
+  }
 }
 
 interface Options {
@@ -53,9 +112,10 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       [options.prefix+':'+options.environment+':',lease,options.invoice??null])
     if (!row) break
     const p=row.payload
+    const started=Date.now()
     let patch:Row
     try {
-      if (row.previous==='sending' && p.channel!=='queue') throw new SmtpUnknown()
+      if (row.previous==='sending' && p.channel!=='queue') throw new SmtpUnknown(undefined,{code:'LEASE_EXPIRED'})
       const channels=options.prefix==='invoice-mail'?['customer','admin_copy']:['queue','email','on_hold_email','customer_email','customer_installment_failed','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email']
       const body=p.mail??p.email_body
       if (!row.valid_time || row.attempts==null || row.attempts>=6 || !['pending','retry','sending'].includes(row.previous) ||
@@ -70,16 +130,25 @@ export async function drainMailOutbox(db:Connection,options:Options) {
         patch={state:'sent',sent_at:new Date().toISOString(),last_error:null,receipt}
       }
     } catch (error) {
-      if (error instanceof SmtpUnknown) patch={state:'uncertain',last_error:'SMTP_UNCONFIRMED'}
-      else if (error instanceof Quarantine) patch={state:'quarantined',last_error:error.message}
-      else patch={state:p.attempts>=6?'failed':'retry',last_error:'DELIVERY_FAILED',
+      const failure=smtpFailure(error)
+      if (error instanceof Quarantine) patch={state:'quarantined',last_error:error.message}
+      else if (failure?.state==='uncertain') patch=failure
+      else patch={last_error:'DELIVERY_FAILED',...failure,state:p.attempts>=6?'failed':'retry',
         next_at:new Date(Date.now()+30000*2**p.attempts).toISOString()}
+      if (patch.smtp_error) patch.smtp_error={...patch.smtp_error,at:new Date().toISOString(),
+        elapsed_ms:Date.now()-started,attempt:row.previous==='sending'?row.attempts:p.attempts}
     }
     if (patch.state!=='sent') failures++
     // Do not catch write-back failures as transport failures. The stale lease
     // above is the recovery path and never reissues an ambiguous SMTP send.
-    await db.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
-      WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending'`,[row.id,JSON.stringify(patch),lease])
+    const saved=await db.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
+      WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending' RETURNING id`,[row.id,JSON.stringify(patch),lease])
+    if (saved.rows.length && patch.smtp_error) {
+      const number=String(p.order_no??p.invoice_number??'')
+      options.logger?.warn(JSON.stringify({event:'smtp_delivery',outbox:options.prefix,state:patch.state,
+        channel:typeof p.channel==='string' && /^[a-z_]{1,32}$/.test(p.channel)?p.channel:null,order:/^(INV-)?\d{1,18}$/.test(number)?number:null,
+        message_id:createHash('sha256').update(row.key).digest('hex'),...patch.smtp_error}))
+    }
   }
   if (failures) options.logger?.warn(`${options.prefix}: ${failures} suppressed, isolated or deferred deliveries`)
   return failures

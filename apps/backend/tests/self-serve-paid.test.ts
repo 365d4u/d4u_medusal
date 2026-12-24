@@ -7,6 +7,7 @@ import { nativeReadFixture, linkPromotions } from './order-center-fixture'
 import { capturePaymentIntent, createPaymentIntent } from '../src/workflows/customization/intents'
 import { database } from '../src/modules/payment-shared/security'
 import { reconcileSelfServe, selfServeEvent, verifySelfServe, enqueueSelfServe } from '../src/lib/self-serve-paid'
+import { reconcileInternalMail } from '../src/scripts/reconcile-internal-mail'
 import type { Row } from '../src/modules/customization/store'
 
 test('settled self-serve allocations notify once per payment, including a partial tranche and the final balance',async t=>{
@@ -54,6 +55,26 @@ test('settled self-serve allocations notify once per payment, including a partia
     assert.equal(await verifySelfServe(pg,n),null)
   }
   assert.equal(await verifySelfServe(pg,{...notices[0],channel:'customer_email'}),'INVALID_SELF_SERVE_CHANNEL')
+  // Repair only the middle installment, even though the deposit has the same amount.
+  const middle=notices.find(n=>n.channel==='email'&&n.payload.payment_sequence===2)!
+  await pg.query(`UPDATE d4u_content_record SET payload=payload||'{"state":"uncertain","last_error":"SMTP_UNCONFIRMED"}',
+    updated_at=now()-interval '1 hour' WHERE payload->>'message_id'=$1`,[middle.message_id])
+  Object.assign(process.env,{PAID_NOTIFICATIONS_ENABLED:'true',PAID_SMTP_HOST:'smtp.invalid',PAID_SMTP_USER:'fixture',
+    PAID_SMTP_PASSWORD:'fixture',PAID_SMTP_FROM:'sender@example.test'})
+  const sent:Row[]=[]
+  t.mock.method(require('nodemailer'),'createTransport',()=>({close(){},async sendMail(mail:Row){
+    sent.push(mail);return {accepted:[mail.to],messageId:mail.messageId}
+  }}))
+  const ago=(min:number)=>new Date(Date.now()-min*60000).toISOString()
+  await reconcileInternalMail(pg,middle.order_no,middle.message_id,'send-confirmed-missing',{
+    provider:'feishu',order_no:middle.order_no,original:middle.message_id,recipient:middle.email,
+    subject:middle.email_body.subject,success_subject:middle.email_body.subject,checked_at:ago(1),
+    result:'confirmed_missing',subject_matches:0,original_matches:0,replacement_matches:0,alternative_matches:0,
+    controls_matched:true,before:ago(70),after:ago(50),
+  })
+  assert.deepEqual(sent.map(m=>m.subject),[middle.email_body.subject])
+  assert.equal((await list()).filter(n=>n.recovery).length,1)
+  assert.deepEqual((await list()).filter(n=>n.channel==='queue'),messages)
   messages[0].payload.amount=99
   assert.equal(await verifySelfServe(pg,messages[0]),'SELF_SERVE_CAPTURE_CHANGED')
   await pg.query("UPDATE d4u_custom_order SET source='crm' WHERE id=$1",[o.id])

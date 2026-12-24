@@ -439,6 +439,10 @@ export const EMAIL_LOG_STATES = [
   'pending',
   'sending',
   'sent',
+  'uncertain',
+  'delivered',
+  'suppressed',
+  'quarantined',
   'retry',
   'failed',
   'canceled',
@@ -446,6 +450,17 @@ export const EMAIL_LOG_STATES = [
 ] as const
 
 export type EmailLogState = (typeof EMAIL_LOG_STATES)[number]
+
+interface SmtpError {
+  code: string
+  command?: string | null
+  timeout?: string | null
+  response_code?: number | null
+  body_read?: boolean | null
+  at?: string
+  elapsed_ms?: number
+  attempt?: number
+}
 
 export interface EmailLogEntry {
   id: string
@@ -462,6 +477,11 @@ export interface EmailLogEntry {
   sent_at?: string | null
   last_error?: string | null
   message_id?: string | null
+  smtp_error?: SmtpError | null
+  recovery_id?: string | null
+  recovery_state?: string | null
+  recovery_error?: SmtpError | null
+  delivered_at?: string | null
   mail?: {
     subject?: string
     html?: string
@@ -1878,7 +1898,11 @@ export function translateWebsiteSectionKey(key: string, locale: AdminLocale): st
 const EMAIL_STATE_LABELS: Record<EmailLogState, { zh: string; en: string }> = {
   pending: { zh: '待发送', en: 'Pending' },
   sending: { zh: '发送中', en: 'Sending' },
-  sent: { zh: '已送达', en: 'Sent' },
+  sent: { zh: '发信服务器已接受', en: 'SMTP accepted' },
+  uncertain: { zh: '待核实', en: 'Needs verification' },
+  delivered: { zh: '对方服务器已接收', en: 'Recipient server accepted' },
+  suppressed: { zh: '已阻止发送', en: 'Suppressed' },
+  quarantined: { zh: '已隔离', en: 'Quarantined' },
   retry: { zh: '等待重试', en: 'Retrying' },
   failed: { zh: '发送失败', en: 'Failed' },
   canceled: { zh: '已取消', en: 'Canceled' },
