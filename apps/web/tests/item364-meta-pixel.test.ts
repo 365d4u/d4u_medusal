@@ -3,6 +3,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as checkoutValidation from '../src/lib/checkout-validation.ts'
 import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
+import {
+  createUseAccountEmailPrefill,
+  createUseUnifiedCheckoutFlow,
+  mergeCheckoutAddressWithDraft,
+} from '../src/components/checkout/unified/useUnifiedCheckoutFlow.ts'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { chromium } from 'playwright'
@@ -839,6 +844,22 @@ test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading re
       './checkout/CheckoutLayout': { CheckoutTitle: noop, SameBillingAddress: noop, checkoutUI: {} },
       './checkout/CheckoutValidationUI': { CheckoutFieldErrorText: noop, CheckoutMobileStickyBar: noop, CheckoutValidationSummaryBanner: noop },
       './checkout/useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+      './checkout/PaymentContactAddressForm': { revealCheckoutControl: noop },
+      './checkout/unified/useUnifiedCheckoutFlow': {
+        useUnifiedCheckoutFlow: createUseUnifiedCheckoutFlow(hooks as any),
+        useAccountEmailPrefill: createUseAccountEmailPrefill(hooks as any),
+        mergeCheckoutAddressWithDraft,
+      },
+      './checkout/unified/UnifiedCheckoutLayout': {
+        UnifiedCheckoutLayout: noop,
+        UnifiedCheckoutLoadingState: noop,
+        UnifiedCheckoutStatusCard: noop,
+        UnifiedCheckoutSubmitArea: noop,
+        UnifiedCheckoutTermsRow: noop,
+      },
+      './checkout/unified/UnifiedContactAddressForm': { UnifiedContactAddressForm: noop },
+      './checkout/unified/UnifiedPaymentMethodSection': { UnifiedPaymentMethodSection: noop },
+      '@/lib/account-api': { fetchAccountSession: async () => ({ authenticated: false, customer: null }) },
       '@/lib/checkout-validation': checkoutValidation,
       '@/components/invoice/InvoiceOrder': { InvoiceAddressFields: noop, InvoiceOrder: noop },
       '@/components/invoice/InvoiceReceipt': { InvoiceAlreadyPaid: noop, InvoiceReceipt: noop },

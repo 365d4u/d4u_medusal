@@ -40,6 +40,9 @@ import * as pdpStickyBar from '../src/lib/pdp-sticky-bar.ts'
 import * as pdpZoomMath from '../src/lib/pdp-zoom-math.ts'
 import { createShelfTabController } from '../src/lib/shelf-tab-controller.ts'
 import * as storeApi from '../src/lib/store-api.ts'
+import * as checkoutValidation from '../src/lib/checkout-validation.ts'
+import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
+import { buildUnifiedCheckoutHarnessImports } from './unified-harness-imports.ts'
 import * as whatsHot from '../src/lib/whats-hot.ts'
 import type { AccountShellContext } from '../src/components/account/AccountShell'
 import type { CartContextValue } from '../src/components/cart/CartProvider'
@@ -194,7 +197,20 @@ function mountHarness(
     react: hooks,
     '@/content/pages/contact-config': contactConfig,
     '@/lib/installments': installments,
+    '@/lib/checkout-validation': checkoutValidation,
+    './useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+    './CheckoutValidationUI': {
+      CheckoutFieldErrorText: 'CheckoutFieldErrorText',
+      CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
+    },
     './CheckoutLayout': { checkoutUI: {} },
+    '@/lib/checkout-draft': {
+      restoreCheckoutDraft: async () => null,
+      saveCheckoutDraft: async () => true,
+      saveCheckoutDraftKeepalive: () => {},
+      clearCheckoutDraft: () => {},
+      clearCheckoutDraftsByKind: () => {},
+    },
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -236,6 +252,7 @@ function mountHarness(
       children,
     }
   }
+  Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
   new Function('require', 'exports', 'element', 'fragment', outputText)(
     (key: string) => imports[key] ?? {},
     exports,

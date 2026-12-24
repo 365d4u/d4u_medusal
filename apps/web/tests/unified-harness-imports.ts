@@ -1,0 +1,109 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import ts from 'typescript'
+import {
+  createUseAccountEmailPrefill,
+  createUseUnifiedCheckoutFlow,
+  mergeCheckoutAddressWithDraft,
+  normalizeCheckoutAddressDraft,
+} from '../src/components/checkout/unified/useUnifiedCheckoutFlow.ts'
+
+const WEB_ROOT = path.resolve(import.meta.dirname, '..')
+
+const UNIFIED_UI_FILES = [
+  'UnifiedCheckoutLayout',
+  'UnifiedContactAddressForm',
+  'UnifiedPaymentMethodSection',
+  'CartOrderSummary',
+] as const
+
+const transpiledCache = new Map<string, string>()
+
+function transpileUnifiedUi(name: string): string {
+  const cached = transpiledCache.get(name)
+  if (cached) return cached
+  const source = readFileSync(
+    path.join(WEB_ROOT, 'src/components/checkout/unified', `${name}.tsx`),
+    'utf8'
+  )
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'element',
+      jsxFragmentFactory: 'fragment',
+    },
+  })
+  transpiledCache.set(name, outputText)
+  return outputText
+}
+
+/**
+ * Expands stateless unified checkout shell/section components in lightweight
+ * TSX unit test harnesses while preserving child mock boundaries.
+ */
+export function expandHarnessElement(
+  type: unknown,
+  props: Record<string, unknown> | null,
+  ...children: unknown[]
+): unknown {
+  if (
+    typeof type === 'function' &&
+    (type as { __expandInTestHarness?: boolean }).__expandInTestHarness
+  ) {
+    return (type as (p: Record<string, unknown>) => unknown)({
+      ...(props ?? {}),
+      children: children.length === 1 ? children[0] : children,
+    })
+  }
+  return { type, props: props ?? {}, children }
+}
+
+/**
+ * Builds the `unified/*` module map for TSX component harnesses that mount
+ * CheckoutPageClient / InvoiceCheckoutClient directly via `ts.transpileModule`.
+ */
+export function buildUnifiedCheckoutHarnessImports(
+  hooks: any,
+  baseImports: Record<string, unknown>,
+  elementFn: (type: any, props: any, ...children: any[]) => any
+): Record<string, unknown> {
+  const flowExports = {
+    useUnifiedCheckoutFlow: createUseUnifiedCheckoutFlow(hooks),
+    useAccountEmailPrefill: createUseAccountEmailPrefill(hooks),
+    mergeCheckoutAddressWithDraft,
+    normalizeCheckoutAddressDraft,
+  }
+
+  const unifiedImports: Record<string, unknown> = {
+    './unified/useUnifiedCheckoutFlow': flowExports,
+    './checkout/unified/useUnifiedCheckoutFlow': flowExports,
+  }
+
+  const resolveForUnified = (key: string): unknown => {
+    if (key === '../CheckoutLayout') return baseImports['./CheckoutLayout'] ?? {}
+    if (key === '../CheckoutForm') return baseImports['./CheckoutForm'] ?? {}
+    if (key === '../CheckoutValidationUI') return baseImports['./CheckoutValidationUI'] ?? {}
+    if (key === '../InstallmentBadge') return baseImports['./InstallmentBadge'] ?? {}
+    if (key === '../OceanEmbeddedPanel') return baseImports['./OceanEmbeddedPanel'] ?? {}
+    if (key === '../PaymentContactAddressForm') return baseImports['./PaymentContactAddressForm'] ?? {}
+    if (key === '@/components/invoice/OrderPay.module.css') return { default: {} }
+    return baseImports[key] ?? unifiedImports[key] ?? {}
+  }
+
+  for (const name of UNIFIED_UI_FILES) {
+    const code = transpileUnifiedUi(name)
+    const exportsObj: Record<string, unknown> = {}
+    new Function('require', 'exports', 'element', 'fragment', code)(
+      resolveForUnified,
+      exportsObj,
+      elementFn,
+      'fragment'
+    )
+    unifiedImports[`./unified/${name}`] = exportsObj
+    unifiedImports[`./checkout/unified/${name}`] = exportsObj
+  }
+
+  return unifiedImports
+}

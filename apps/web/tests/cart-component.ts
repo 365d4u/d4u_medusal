@@ -4,6 +4,10 @@ import ts from 'typescript'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as checkoutValidation from '../src/lib/checkout-validation.ts'
 import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
+import {
+  buildUnifiedCheckoutHarnessImports,
+  expandHarnessElement,
+} from './unified-harness-imports.ts'
 import * as store from '../src/lib/store-api.ts'
 import * as format from '../src/lib/format.ts'
 import * as installments from '../src/lib/installments.ts'
@@ -59,13 +63,21 @@ export function component(
       CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',
       CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
     },
-    '@/lib/checkout-draft': { restoreCheckoutDraft: async () => null, saveCheckoutDraft: async () => true },
+    '@/lib/checkout-draft': {
+      restoreCheckoutDraft: async () => null,
+      saveCheckoutDraft: async () => true,
+      saveCheckoutDraftKeepalive: () => true,
+      clearCheckoutDraft: () => {},
+      clearCheckoutDraftsByKind: () => {},
+    },
     './CheckoutLayout': { checkoutUI: {} },
     react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
     '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
   }
   const exports: Record<string, Function> = {}
-  const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+  const element = (type: any, props: any, ...children: any[]) =>
+    expandHarnessElement(type, props, ...children)
+  Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
   new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
     (key: string) => imports[key] ?? {}, exports, element, 'fragment', Object.assign(new EventTarget(), { getElementById: () => null })
   )

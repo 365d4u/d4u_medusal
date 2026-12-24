@@ -22,6 +22,10 @@ import {
 import * as cartApi from '../src/lib/cart-api.ts'
 import * as checkoutValidation from '../src/lib/checkout-validation.ts'
 import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
+import {
+  buildUnifiedCheckoutHarnessImports,
+  expandHarnessElement,
+} from './unified-harness-imports.ts'
 import * as storeApi from '../src/lib/store-api.ts'
 import * as formatUtil from '../src/lib/format.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
@@ -1799,7 +1803,9 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
         ...modules,
       }
       const exports: Record<string, Function> = {}
-      const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+      const element = (type: any, props: any, ...children: any[]) =>
+        expandHarnessElement(type, props, ...children)
+      Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
       new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
         (key: string) => imports[key] ?? {},
         exports,
@@ -2692,7 +2698,9 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         ...modules,
       }
       const exports: Record<string, Function> = {}
-      const element = (type: string, props: any, ...children: any[]) => ({ type, props: props ?? {}, children })
+      const element = (type: any, props: any, ...children: any[]) =>
+        expandHarnessElement(type, props, ...children)
+      Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
       new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
         (key: string) => imports[key] ?? {},
         exports,

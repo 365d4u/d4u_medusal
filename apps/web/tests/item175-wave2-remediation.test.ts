@@ -20,6 +20,10 @@ import { createAccountSessionController } from '../src/lib/account-session-guard
 import * as cartApi from '../src/lib/cart-api.ts'
 import * as checkoutValidation from '../src/lib/checkout-validation.ts'
 import { createUseCheckoutValidation } from '../src/components/checkout/useCheckoutValidation.ts'
+import {
+  buildUnifiedCheckoutHarnessImports,
+  expandHarnessElement,
+} from './unified-harness-imports.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import {
   describeProductDetailError,
@@ -174,6 +178,13 @@ function mountComponent(
       CheckoutValidationSummaryBanner: 'CheckoutValidationSummaryBanner',
     },
     './CheckoutLayout': { checkoutUI: {} },
+    '@/lib/checkout-draft': {
+      restoreCheckoutDraft: async () => null,
+      saveCheckoutDraft: async () => true,
+      saveCheckoutDraftKeepalive: () => true,
+      clearCheckoutDraft: () => {},
+      clearCheckoutDraftsByKind: () => {},
+    },
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -184,11 +195,9 @@ function mountComponent(
     ...modules,
   }
   const exports: Record<string, Function> = {}
-  const element = (type: unknown, props: any, ...children: any[]) => ({
-    type,
-    props: props ?? {},
-    children,
-  })
+  const element = (type: unknown, props: any, ...children: any[]) =>
+    expandHarnessElement(type, props, ...children)
+  Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
   new Function('require', 'exports', 'element', 'fragment', outputText)(
     (key: string) => imports[key] ?? {},
     exports,

@@ -1,0 +1,228 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import { Alert } from '@/components/ui/Alert'
+import type { StorefrontCartAddress } from '@/lib/cart-api'
+import type {
+  CheckoutAddressErrors,
+  CheckoutAddressFieldKey,
+  PostalRequiredMode,
+} from '@/lib/checkout-validation'
+import type {
+  InvoiceAddressErrors,
+  InvoiceAddressFormState,
+} from '@/lib/invoice-api'
+import { CheckoutAddress, CheckoutField } from '../CheckoutForm'
+import { SameBillingAddress, checkoutUI } from '../CheckoutLayout'
+import {
+  PaymentAddressFields,
+  type PaymentAddressFieldMaxLengths,
+} from '../PaymentContactAddressForm'
+
+interface BaseUnifiedContactProps {
+  email: string
+  emailError?: string | null
+  onEmailChange: (value: string) => void
+  onEmailBlur?: (value: string) => void
+  sameAddress: boolean
+  onSameAddressChange: (checked: boolean) => void
+  disabled?: boolean
+  contactAccessory?: ReactNode
+  contactNotice?: string | null
+  afterShippingToggleSlot?: ReactNode
+  footerError?: ReactNode
+  afterBillingSlot?: ReactNode
+}
+
+export interface CartContactAddressFormProps extends BaseUnifiedContactProps {
+  mode: 'cart'
+  cartKey?: string
+  shipping: StorefrontCartAddress
+  shippingErrors: CheckoutAddressErrors
+  onShippingChange: (next: StorefrontCartAddress) => void
+  onShippingFieldBlur?: (key: CheckoutAddressFieldKey, value: string) => void
+  savedShipping?: boolean
+  billing: StorefrontCartAddress
+  billingErrors: CheckoutAddressErrors
+  onBillingChange: (next: StorefrontCartAddress) => void
+  onBillingFieldBlur?: (key: CheckoutAddressFieldKey, value: string) => void
+  savedBilling?: boolean
+  countries: { iso_2: string; display_name: string }[]
+}
+
+export interface PaymentModeContactAddressFormProps extends BaseUnifiedContactProps {
+  mode: 'payment'
+  idPrefix: string
+  shipping: InvoiceAddressFormState
+  shippingErrors: InvoiceAddressErrors
+  onShippingChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onShippingBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
+  billing: InvoiceAddressFormState
+  billingErrors: InvoiceAddressErrors
+  onBillingChange: (key: keyof InvoiceAddressFormState, value: string) => void
+  onBillingBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
+  postalRequiredMode?: PostalRequiredMode
+  emailMaxLength?: number
+  fieldMaxLengths?: PaymentAddressFieldMaxLengths
+  sameAddressId?: string
+}
+
+export type UnifiedContactAddressFormProps =
+  | CartContactAddressFormProps
+  | PaymentModeContactAddressFormProps
+
+/**
+ * Unified Contact + Delivery + Billing form across /checkout, /pay/[token],
+ * /pay/deposit/[handle], /pay/inv_..., and /payit/[id]/[token].
+ * Zero redundant helper copy below inputs; editable freely prior to payment.
+ */
+export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps) {
+  if (props.mode === 'cart') {
+    const {
+      cartKey,
+      email,
+      emailError,
+      onEmailChange,
+      onEmailBlur,
+      contactAccessory,
+      contactNotice,
+      shipping,
+      shippingErrors,
+      onShippingChange,
+      onShippingFieldBlur,
+      savedShipping = false,
+      sameAddress,
+      onSameAddressChange,
+      afterShippingToggleSlot,
+      billing,
+      billingErrors,
+      onBillingChange,
+      onBillingFieldBlur,
+      savedBilling = false,
+      countries,
+      disabled = false,
+      footerError,
+      afterBillingSlot,
+    } = props
+
+    return (
+      <fieldset disabled={disabled} className="space-y-7 min-w-0">
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className={checkoutUI.heading}>Contact</h2>
+            {contactAccessory}
+          </div>
+          <CheckoutField
+            id="checkout-email"
+            label="Email address *"
+            type="email"
+            required
+            autoComplete="email"
+            error={emailError}
+            errorId="checkout-email-error"
+            value={email}
+            onChange={(e) => onEmailChange(e.target.value)}
+            onBlur={(e) => onEmailBlur?.(e.target.value)}
+          />
+          {contactNotice ? <Alert variant="success">{contactNotice}</Alert> : null}
+        </section>
+
+        <div className="space-y-4">
+          <CheckoutAddress
+            key={cartKey}
+            kind="shipping"
+            value={shipping}
+            countries={countries}
+            errors={shippingErrors}
+            onChange={onShippingChange}
+            onFieldBlur={onShippingFieldBlur}
+            saved={savedShipping}
+          />
+          <SameBillingAddress
+            checked={sameAddress}
+            onChange={onSameAddressChange}
+          />
+          {afterShippingToggleSlot}
+        </div>
+
+        {!sameAddress && (
+          <CheckoutAddress
+            kind="billing"
+            value={billing}
+            countries={countries}
+            errors={billingErrors}
+            onChange={onBillingChange}
+            onFieldBlur={onBillingFieldBlur}
+            saved={savedBilling}
+          />
+        )}
+
+        {footerError}
+        {afterBillingSlot}
+      </fieldset>
+    )
+  }
+
+  const {
+    idPrefix,
+    email,
+    emailError,
+    onEmailChange,
+    onEmailBlur,
+    shipping,
+    shippingErrors,
+    onShippingChange,
+    onShippingBlur,
+    sameAddress,
+    onSameAddressChange,
+    sameAddressId,
+    billing,
+    billingErrors,
+    onBillingChange,
+    onBillingBlur,
+    disabled = false,
+    postalRequiredMode = 'us_ca',
+    emailMaxLength = 254,
+    fieldMaxLengths,
+    afterBillingSlot,
+  } = props
+
+  return (
+    <fieldset disabled={disabled} className="space-y-5 min-w-0">
+      <PaymentAddressFields
+        idPrefix={idPrefix}
+        kind="shipping"
+        address={shipping}
+        errors={shippingErrors}
+        email={email}
+        emailError={emailError}
+        onEmail={onEmailChange}
+        onEmailBlur={onEmailBlur}
+        onChange={onShippingChange}
+        onBlur={onShippingBlur}
+        postalRequiredMode={postalRequiredMode}
+        emailMaxLength={emailMaxLength}
+        fieldMaxLengths={fieldMaxLengths}
+      />
+      <SameBillingAddress
+        id={sameAddressId}
+        checked={sameAddress}
+        onChange={onSameAddressChange}
+      />
+      {!sameAddress && (
+        <PaymentAddressFields
+          idPrefix={idPrefix}
+          kind="billing"
+          address={billing}
+          errors={billingErrors}
+          onChange={onBillingChange}
+          onBlur={onBillingBlur}
+          postalRequiredMode={postalRequiredMode}
+          fieldMaxLengths={fieldMaxLengths}
+        />
+      )}
+      {afterBillingSlot}
+    </fieldset>
+  )
+}
+;(UnifiedContactAddressForm as unknown as { __expandInTestHarness?: boolean }).__expandInTestHarness = true
