@@ -13,6 +13,7 @@ import {
   Scale,
   Search,
   ShoppingBag,
+  Users,
 } from 'lucide-react'
 import {
   CommandDialog,
@@ -159,6 +160,14 @@ export function CommandSearch({
         icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
       })
     }
+    if (permissions.canAccessCustomers) {
+      items.push({
+        label: t('客户', 'Customers'),
+        keywords: 'customers profiles crm merge 客户 客户号 合并 邮箱',
+        href: '/customer-profiles',
+        icon: <Users className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
     if (paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders) {
       items.push(
         {
@@ -222,6 +231,38 @@ export function CommandSearch({
         )}
       />
       <CommandList>
+        {query.trim().length >= 2 && permissions.canAccessCustomers && (
+          <CommandGroup heading={t('客户检索', 'Customer Lookup')}>
+            <CommandItem
+              value={`search-customer-profiles-${query}`}
+              onSelect={() => {
+                const trimmed = query.trim()
+                if (/^CUS\d+$/i.test(trimmed)) {
+                  go(`/customer-profiles?cus=${encodeURIComponent(trimmed.toUpperCase())}`)
+                } else {
+                  go(`/customer-profiles?q=${encodeURIComponent(trimmed)}`)
+                }
+              }}
+              data-testid="command-search-customer-profiles"
+            >
+              <Users className="h-4 w-4 text-muted-foreground" />
+              <span>
+                {/^CUS\d+$/i.test(query.trim())
+                  ? t(
+                      `打开客户 ${query.trim().toUpperCase()}`,
+                      `Open Customer ${query.trim().toUpperCase()}`
+                    )
+                  : t(
+                      `在「客户」中检索 "${query.trim()}"`,
+                      `Search "${query.trim()}" in Customers`
+                    )}
+              </span>
+            </CommandItem>
+          </CommandGroup>
+        )}
+
+        {query.trim().length >= 2 && permissions.canAccessCustomers && <CommandSeparator />}
+
         {query.trim().length >= 2 && (
           <CommandGroup heading={t('订单精确检索（单号 / ID / 别名）', 'Exact Order Lookup')}>
             <CommandItem

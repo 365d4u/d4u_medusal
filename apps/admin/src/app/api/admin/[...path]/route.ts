@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server'
 import { getMedusaBackendUrl } from '@/lib/bff/config'
 import { shouldSetSecureCookie } from '@/lib/bff/cookies'
 import { createCsrfForbiddenResponse, validateCsrfSameOrigin } from '@/lib/bff/csrf'
-import { buildUpstreamAdminUrl, validateAdminProxySegments } from '@/lib/bff/proxy-guard'
+import {
+  buildUpstreamAdminUrl,
+  validateAdminProxyMethod,
+  validateAdminProxySegments,
+} from '@/lib/bff/proxy-guard'
 import {
   appendCookiesToHeaders,
   buildUpstreamAuthSideEffectCookies,
@@ -370,43 +374,14 @@ async function proxyRequest(
   const isR2VideoUpload = validation.prefix === 'r2-video-upload'
   const isR2ControlPlane = isR2MediaUpload || isR2VideoUpload
 
-  if (isR2ControlPlane && method !== 'POST') {
+  const methodCheck = validateAdminProxyMethod(validation.prefix, validation.adminPath, method)
+  if (!methodCheck.ok) {
     return NextResponse.json(
       {
-        code: 'METHOD_NOT_ALLOWED',
-        message: '仅支持 POST 请求 / Only POST is allowed.',
+        code: methodCheck.code,
+        message: methodCheck.message,
       },
-      { status: 405, headers: privateNoStoreHeaders({ Allow: 'POST' }) }
-    )
-  }
-
-  if (validation.adminPath === '/admin/customer-tools/search' && method !== 'GET') {
-    return NextResponse.json(
-      {
-        code: 'METHOD_NOT_ALLOWED',
-        message: '仅支持 GET 请求 / Only GET is allowed.',
-      },
-      { status: 405, headers: privateNoStoreHeaders({ Allow: 'GET' }) }
-    )
-  }
-
-  if (validation.adminPath === '/admin/customer-tools/preview-codes' && method !== 'POST') {
-    return NextResponse.json(
-      {
-        code: 'METHOD_NOT_ALLOWED',
-        message: '仅支持 POST 请求 / Only POST is allowed.',
-      },
-      { status: 405, headers: privateNoStoreHeaders({ Allow: 'POST' }) }
-    )
-  }
-
-  if (validation.adminPath === '/admin/staff/audit-logs' && method !== 'GET') {
-    return NextResponse.json(
-      {
-        code: 'METHOD_NOT_ALLOWED',
-        message: '仅支持 GET 请求 / Only GET is allowed.',
-      },
-      { status: 405, headers: privateNoStoreHeaders({ Allow: 'GET' }) }
+      { status: methodCheck.status, headers: privateNoStoreHeaders({ Allow: methodCheck.allow }) }
     )
   }
 

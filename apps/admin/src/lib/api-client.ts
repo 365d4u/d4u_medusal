@@ -1,5 +1,18 @@
 import {
   SELF_SERVE_PDF_ERROR,
+  type AdminCustomerIdentityAddRequest,
+  type AdminCustomerIdentityResponse,
+  type AdminCustomerIdentityRevokeRequest,
+  type AdminCustomerMergePreviewRequest,
+  type AdminCustomerMergePreviewResponse,
+  type AdminCustomerMergeRequest,
+  type AdminCustomerMergeResponse,
+  type AdminCustomerProfileCreateRequest,
+  type AdminCustomerProfileDetailResponse,
+  type AdminCustomerProfileListResponse,
+  type AdminCustomerProfileMutationResponse,
+  type AdminCustomerProfileQuery,
+  type AdminCustomerProfileUpdateRequest,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
@@ -755,6 +768,97 @@ export const adminApi = {
     return requestJson(`/api/admin/payment-cards/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       body: {},
+    })
+  },
+
+  // Customer Profiles (Multi-Email Identities & Customer Merge)
+  listCustomerProfiles(
+    params: AdminCustomerProfileQuery = {},
+    signal?: AbortSignal
+  ): Promise<AdminCustomerProfileListResponse> {
+    return requestJson<AdminCustomerProfileListResponse>(
+      `/api/admin/customer-profiles${qs({
+        q: params.q,
+        status: params.status,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  getCustomerProfileDetail(
+    customerNo: string,
+    signal?: AbortSignal
+  ): Promise<AdminCustomerProfileDetailResponse> {
+    return requestJson<AdminCustomerProfileDetailResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}`,
+      { signal }
+    )
+  },
+  createCustomerProfile(
+    body: AdminCustomerProfileCreateRequest
+  ): Promise<AdminCustomerProfileMutationResponse> {
+    return requestJson<AdminCustomerProfileMutationResponse>('/api/admin/customer-profiles', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+  updateCustomerProfile(
+    customerNo: string,
+    body: AdminCustomerProfileUpdateRequest
+  ): Promise<AdminCustomerProfileMutationResponse> {
+    return requestJson<AdminCustomerProfileMutationResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}`,
+      {
+        method: 'PATCH',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  addCustomerProfileIdentity(
+    customerNo: string,
+    body: AdminCustomerIdentityAddRequest
+  ): Promise<AdminCustomerIdentityResponse> {
+    return requestJson<AdminCustomerIdentityResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}/identities`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  revokeCustomerProfileIdentity(
+    customerNo: string,
+    identityId: string,
+    body: AdminCustomerIdentityRevokeRequest
+  ): Promise<AdminCustomerIdentityResponse> {
+    return requestJson<AdminCustomerIdentityResponse>(
+      `/api/admin/customer-profiles/${encodeURIComponent(customerNo)}/identities/${encodeURIComponent(identityId)}/revoke`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  previewCustomerProfilesMerge(
+    body: AdminCustomerMergePreviewRequest,
+    signal?: AbortSignal
+  ): Promise<AdminCustomerMergePreviewResponse> {
+    return requestJson<AdminCustomerMergePreviewResponse>(
+      '/api/admin/customer-profiles/merge/preview',
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        signal,
+      }
+    )
+  },
+  mergeCustomerProfiles(
+    body: AdminCustomerMergeRequest
+  ): Promise<AdminCustomerMergeResponse> {
+    return requestJson<AdminCustomerMergeResponse>('/api/admin/customer-profiles/merge', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
     })
   },
 

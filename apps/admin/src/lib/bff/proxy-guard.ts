@@ -19,6 +19,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'payment-reconciliation',
   'customers',
   'customer-tools',
+  'customer-profiles',
   'products',
   'product-categories',
   'product-options',
@@ -49,6 +50,12 @@ const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i
 const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
 const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
+const CUSTOMER_NO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
+
+export type ProxyMethodValidationResult =
+  | { ok: true }
+  | { ok: false; status: 405; code: 'METHOD_NOT_ALLOWED'; allow: string; message: string }
 
 export function validateAdminProxySegments(
   segments: readonly string[] | undefined | null,
@@ -151,6 +158,43 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'customer-profiles') {
+    const len = normalized.length
+    const isListOrCreate = len === 1
+    const isMerge = len === 2 && normalized[1] === 'merge'
+    const isMergePreview = len === 3 && normalized[1] === 'merge' && normalized[2] === 'preview'
+    const isValidCustomerNo =
+      len >= 2 &&
+      normalized[1] !== 'merge' &&
+      normalized[1] !== 'identities' &&
+      CUSTOMER_NO_SEGMENT_RE.test(normalized[1])
+    const isDetailOrUpdate = len === 2 && isValidCustomerNo
+    const isAddIdentity = len === 3 && isValidCustomerNo && normalized[2] === 'identities'
+    const isRevokeIdentity =
+      len === 5 &&
+      isValidCustomerNo &&
+      normalized[2] === 'identities' &&
+      CUSTOMER_IDENTITY_ID_RE.test(normalized[3]) &&
+      normalized[4] === 'revoke'
+
+    if (
+      !isListOrCreate &&
+      !isMerge &&
+      !isMergePreview &&
+      !isDetailOrUpdate &&
+      !isAddIdentity &&
+      !isRevokeIdentity
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only GET/POST customer-profiles, GET/PATCH customer-profiles/:customerNo, POST customer-profiles/:customerNo/identities, POST customer-profiles/:customerNo/identities/:id/revoke, POST customer-profiles/merge/preview, and POST customer-profiles/merge are allowlisted.',
+      }
+    }
+  }
+
   if (prefix === 'staff') {
     if (normalized.length !== 2 || normalized[1] !== 'audit-logs') {
       return {
@@ -176,6 +220,127 @@ export function validateAdminProxySegments(
     adminPath: `/admin/${normalized.map(s => encodeURIComponent(s)).join('/')}`,
     prefix,
   }
+}
+
+export function validateAdminProxyMethod(
+  prefix: string,
+  adminPath: string,
+  rawMethod: string
+): ProxyMethodValidationResult {
+  const method = rawMethod.trim().toUpperCase()
+
+  if (prefix === 'r2-media-upload' || prefix === 'r2-video-upload') {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (adminPath === '/admin/customer-tools/search') {
+    if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (adminPath === '/admin/customer-tools/preview-codes') {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (adminPath === '/admin/staff/audit-logs') {
+    if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'customer-profiles') {
+    const rest = adminPath.slice('/admin/customer-profiles'.length)
+    const isListOrCreate = rest === ''
+    const isDetailOrUpdate =
+      /^\/[^/]+$/.test(rest) && rest !== '/merge' && rest !== '/identities'
+    const isPostOnly =
+      rest === '/merge' ||
+      rest === '/merge/preview' ||
+      /^\/[^/]+\/identities$/.test(rest) ||
+      /^\/[^/]+\/identities\/CID_[0-9A-F]{32}\/revoke$/.test(rest)
+
+    if (isListOrCreate) {
+      if (method !== 'GET' && method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, POST',
+          message: '仅支持 GET 或 POST 请求 / Only GET or POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+
+    if (isDetailOrUpdate) {
+      if (method !== 'GET' && method !== 'PATCH') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, PATCH',
+          message: '仅支持 GET 或 PATCH 请求 / Only GET or PATCH is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+
+    if (isPostOnly) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST, PATCH',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  return { ok: true }
 }
 
 export function buildUpstreamAdminUrl(
