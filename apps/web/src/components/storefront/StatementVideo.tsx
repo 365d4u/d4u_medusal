@@ -229,7 +229,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             rel="noopener noreferrer"
             className="flex min-w-0 flex-1 items-center justify-center py-2 pr-3 text-center leading-tight [overflow-wrap:anywhere] hover:underline focus-visible:outline-offset-[-3px]"
           >
-            {link.label}
+            <span>{link.label}</span>
           </TrackedContactLink>
         </div>
       ) : effectiveMinimized ? (
@@ -240,7 +240,8 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
           aria-label="Restore official update"
           className="inline-flex min-h-11 items-center gap-1 rounded-full bg-[#171717] px-2 shadow-lg md:px-3"
         >
-          <Play size={13} aria-hidden /> Official update
+          <Play size={13} aria-hidden />
+          <span>Official update</span>
         </button>
       ) : (
         <div className="relative aspect-[9/16] w-[90px] md:w-[124px] max-h-[45dvh] overflow-hidden rounded-xl bg-[#191919] shadow-lg ring-1 ring-white">
@@ -261,7 +262,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             >
               <span className="w-full px-1.5 pb-2 leading-tight [overflow-wrap:anywhere]">
                 <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-red-500 align-middle motion-safe:animate-pulse" />
-                {link.label}
+                <span>{link.label}</span>
               </span>
             </TrackedContactLink>
           ) : (
@@ -275,7 +276,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             >
               <VolumeX className="absolute left-1.5 top-2 rounded-full bg-black/70 p-1" size={23} />
               {previewPaused && <Play className="absolute top-1/2 -translate-y-1/2 rounded-full bg-black/70 p-1" size={30} />}
-              Official update
+              <span>Official update</span>
             </button>
           )}
           <button
