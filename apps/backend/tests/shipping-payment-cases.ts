@@ -27,7 +27,15 @@ export async function shippingPaymentCases(t: TestContext, runtime: Customizatio
   }
   await t.test('PG17 two verified captures compete for one legacy bill, retaining the losing evidence',async()=>{
     const b = await create()
-    const sessions = await Promise.all([checkout(b.id),checkout(b.id)])
+    const first = await checkout(b.id)
+    await assert.rejects(checkout(b.id),{httpStatus:409,code:'PAYMENT_PENDING'})
+    // Recreate overlapping sessions issued before the cross-card guard. Restore
+    // both pending intents before delivering the two verified capture notices.
+    const setFirst = (status:string)=>rt.transaction(tx=>tx.query(
+      'UPDATE d4u_custom_payment_intent SET status=$2 WHERE id=$1',[first.id,status]))
+    await setFirst('cancelled')
+    const second = await checkout(b.id).finally(()=>setFirst('pending_gateway'))
+    const sessions = [first,second]
     const results = await Promise.allSettled(sessions.map(i =>
       confirmCustomWebhook(rt,'paypal',i.intent_no,psp.paypalNotice(i.session!.order_id))))
     assert.equal(results.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(results))

@@ -78,6 +78,14 @@ export async function recordManualRefund(work:AccountWork,id:string,actor:string
       let remaining=amount
       for (const {row,left} of sources) {
         if (!left || (input.source_payment_link_id && row.id!==input.source_payment_link_id)) continue
+        // The gateway releases the capture lock after reserving, before it calls the provider.
+        if (row.source_kind==='card') {
+          const pending=await db.query(`SELECT 1 FROM d4u_custom_payment_card c
+            JOIN d4u_custom_refund r ON r.payment_intent_id=c.receipt_json->>'payment_intent_id'
+            WHERE c.id=$1 AND c.provider_payment_id=$2 AND c.items_json->0->>'item_type'='flow_order_milestone'
+              AND r.status='pending' LIMIT 1`,[row.source_ref,row.external_tx_id])
+          requireFact(!pending.rows.length,'REFUND_BALANCE_CONFLICT')
+        }
         const used=left<remaining?left:remaining
         const audit={actor_id:actor,reason:input.reason,refund_channel:input.refund_channel,
           external_refund_ref:input.external_refund_ref,source_payment_link_id:row.id}

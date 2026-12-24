@@ -11,7 +11,9 @@ import { installmentLines } from '../src/modules/oceanpayment/installments'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { customOutbox, dispatchPendingCustomOutboxEvents } from '../src/modules/customization/outbox'
 import { createPaymentIntent, capturePaymentIntent } from '../src/workflows/customization/intents'
-import { refundUnallocatedIntent } from '../src/workflows/customization/refunds'
+import { recoverPendingRefunds, refundUnallocatedIntent } from '../src/workflows/customization/refunds'
+import { accountDatabase } from '../src/modules/customer-account/database'
+import { recordManualRefund } from '../src/modules/customer-account/manual-refunds'
 import { type CustomizationRuntime, getCard } from '../src/modules/customization/store'
 import { checkoutCard } from '../src/modules/customization/queries'
 import { POST as confirm } from '../src/api/store/track/confirm/route'
@@ -285,7 +287,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal((await post(confirmPath,{token,mode:'all'})).status,410)
   assert.equal((await post(confirmPath,{token:both.track_url.split('/').pop(),mode:'all'})).status,410)
   process.env.SHORTLINK_API_URL=base
-  await exercisePayments({db,rt,psp,id},origin,adminPath,confirmPath,base)
+  await exercisePayments(t,{db,rt,psp,id},origin,adminPath,confirmPath,base)
   const unknown = () => 'pt_'+randomBytes(32).toString('base64url')
   const fixed = unknown()
   for (let i=0;i<30;i++) {
@@ -299,7 +301,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   }
 })
 
-async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>,origin:string,admin:string,path:string,base:string) {
+async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<typeof setup>>,origin:string,admin:string,path:string,base:string) {
   const uid=()=>randomBytes(16).toString('hex').toUpperCase()
   const cus='CUS'+uid(),crm='crm-'+uid(),customer='cus_'+uid(),email=uid().toLowerCase()+'@example.test'
   const alias='alias@example.test'
@@ -549,4 +551,87 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
     assert.equal(checkout.status,'pending_gateway')
     assert.equal(checkout.amount_cents,40000)
   }
+
+  if (!pgDir) return
+  headers['x-forwarded-for']='192.0.2.20'
+  const settle=async(count:number)=>{
+    const items:{order_id:string;next_amount_cents:number}[]=[]
+    for (let n=0;n<count;n++) items.push({order_id:await add(cus,product+uid()),next_amount_cents:10000})
+    const notice=await result(admin,{items,create_short_link:false},201)
+    const charge=await result(path,{token:notice.track_url.split('/').pop(),mode:'all'})
+    const cardToken=charge.payment_url.slice(5)
+    const {id}=await start(cardToken)
+    await capturePaymentIntent(rt,{id,actor,cardToken,body:{}})
+    return {id,order:items[0].order_id}
+  }
+  const gatewayRefund=(id:string,amount:number,key=uid())=>refundUnallocatedIntent(rt,{id,actor:finance,
+    body:{amount_cents:amount,idempotency_key:key,reason:'Adjustment'}})
+  const manual=(order:string,amount:number)=>accountDatabase(db).run(work=>recordManualRefund(work,order,'staff_514',
+    {amount_cents:amount,idempotency_key:uid(),refund_channel:'bank_transfer',reason:'Returned offline'}))
+  const paidCents=async(order:string)=>Number((await db.query('SELECT total_paid_cents FROM d4u_order WHERE id=$1',[order])).rows[0].total_paid_cents)
+  const reservations=async(id:string)=>(await db.query('SELECT status FROM d4u_custom_refund WHERE payment_intent_id=$1 ORDER BY status',[id])).rows.map(r=>r.status)
+  const conflict={httpStatus:409,code:'PAYMENT_CONFLICT'}
+
+  await t.test('PG17 serializes progress refunds and recovers historical overlapping reservations',async()=>{
+    const {id,order}=await settle(1)
+    const before=psp.refunds.size
+    psp.calls.pendingRefund=true
+    const attempts=await Promise.allSettled([gatewayRefund(id,2000),gatewayRefund(id,2000)])
+    psp.calls.pendingRefund=false
+    const success=attempts.find(r=>r.status==='fulfilled')
+    const blocked=attempts.find(r=>r.status==='rejected')
+    assert.ok(success && blocked)
+    assert.equal(blocked.reason.httpStatus,409)
+    assert.equal(success.value.status,'pending')
+    assert.equal(psp.refunds.size,before+1)
+    assert.deepEqual(await reservations(id),['pending'])
+    await assert.rejects(manual(order,100),{status:409,code:'REFUND_BALANCE_CONFLICT'})
+
+    // Recreate two reservations written before the guard. Only the first is due for recovery.
+    await db.query(`INSERT INTO d4u_custom_refund(id,refund_no,payment_intent_id,idempotency_key,amount_cents,
+        raw_amount_cents,currency_code,provider,provider_family,reason,actor_staff_id,metadata_json)
+      SELECT id||'_2',refund_no||'_2',payment_intent_id,'legacy-second',amount_cents,raw_amount_cents,
+        currency_code,provider,provider_family,reason,actor_staff_id,metadata_json FROM d4u_custom_refund WHERE id=$1`,[success.value.id])
+    psp.refunds.get(success.value.provider_refund_id!)!.status='COMPLETED'
+    const recover=async(ref:string)=>{
+      await db.query("UPDATE d4u_custom_refund SET updated_at=now()-interval '2 minutes' WHERE id=$1",[ref])
+      await recoverPendingRefunds(rt)
+    }
+    await recover(success.value.id)
+    assert.deepEqual(await reservations(id),['pending','succeeded'])
+    assert.equal(await paidCents(order),8000)
+    const review={status:409,code:'PAYMENT_REVIEW_REQUIRED'}
+    await assert.rejects(assertPaymentCurrent(db,order,'8000'),review)
+    await assert.rejects(projectPaidOrder('intent',id),review)
+    await recover(success.value.id+'_2')
+    assert.deepEqual(await reservations(id),['succeeded','succeeded'])
+    assert.equal(await paidCents(order),6000)
+    await assertPaymentCurrent(db,order,'6000')
+    assert.deepEqual(await projectPaidOrder('intent',id),{state:'verified',inserted:0})
+  })
+
+  await t.test('PG17 deducts manual refunds before gateway reservation and blocks combined cards',async()=>{
+    const combined=await settle(2)
+    const single=await settle(1)
+    await manual(combined.order,100)
+    await manual(single.order,3000)
+    const before=psp.operations.length
+    await assert.rejects(gatewayRefund(combined.id,20000),conflict)
+    await assert.rejects(gatewayRefund(single.id,7001),conflict)
+    assert.equal(psp.operations.length,before)
+    assert.deepEqual(await reservations(combined.id),[])
+    assert.deepEqual(await reservations(single.id),[])
+    assert.equal(await paidCents(combined.order),9900)
+    assert.equal((await gatewayRefund(single.id,2000)).status,'succeeded')
+    await assert.rejects(gatewayRefund(single.id,5001),conflict)
+    const key=uid()
+    const last=await gatewayRefund(single.id,5000,key)
+    assert.equal(last.status,'succeeded')
+    assert.equal((await gatewayRefund(single.id,5000,key)).id,last.id)
+    await assert.rejects(gatewayRefund(single.id,1),conflict)
+    assert.equal(psp.operations.slice(before).filter(path=>path.endsWith('/refund')).length,2)
+    assert.equal(await paidCents(single.order),0)
+    await assertPaymentCurrent(db,single.order,'0')
+    assert.deepEqual(await projectPaidOrder('intent',single.id),{state:'verified',inserted:0})
+  })
 }

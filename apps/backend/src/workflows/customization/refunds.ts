@@ -1,4 +1,6 @@
 import { projectProgressCard } from '../../modules/customer-account/paid-order-projection'
+import { digest, lockFacts } from '../../modules/customer-account/order-payment-links'
+import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { changeBill, getBill, rawCents } from '../../modules/customization/shipping-bills'
 import { assertRefundShippingFeeBillInput } from '../../shared/contracts'
 import { customReceipt } from '../../lib/tracking/authoritative'
@@ -99,6 +101,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
           AND (custom_order_id=$3 OR payment_card_id=$4) AND deleted_at IS NULL`, [provider, tranche.provider_payment_id, id, tranche.payment_card_id])).rows[0]
         if (linked) origin = await getIntent(tx, linked.id)
       } else {
+        let manualRefunded = 0
         if (intent!.status !== 'unallocated_needs_refund') {
           // Settled Flow cards have a single capture and no custom-order tranches.
           const flow = await tx.query(`SELECT id,jsonb_array_length(items_json) item_count FROM d4u_custom_payment_card WHERE id=$1 AND status='paid'
@@ -107,10 +110,18 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
               SELECT 1 FROM jsonb_array_elements(items_json) i WHERE i->>'item_type' IS DISTINCT FROM 'flow_order_milestone')`,
             [intent!.payment_card_id,intent!.provider_payment_id,intent!.id,intent!.currency_code,intent!.amount_cents])
           if (intent!.status!=='settled' || !flow.rows.length) conflict('Only unallocated captures or settled progress cards can be refunded here')
-          if (flow.rows[0].item_count>1 && amount!==intent!.amount_cents)
+          if (await total(tx,'payment_intent_id',intent!.id,true)) conflict('A progress refund is already pending')
+          // Serialize with manual entries until the pending reservation is visible.
+          const family = refundChannel(intent!.payment_provider,intent).provider_family
+          const capture = intent!.provider_payment_id
+          await lockFacts(tx,['K:'+digest([family,capture])])
+          manualRefunded = Number((await tx.query(`SELECT coalesce(-sum(delta_cents),0) AS n FROM d4u_order_payment_link
+            WHERE business_env=$1 AND gateway_family=$2 AND external_tx_id=$3 AND delta_cents<0 AND manual_refund IS NOT NULL`,
+            [businessEnvironment(),family,capture])).rows[0].n)
+          if (flow.rows[0].item_count>1 && (manualRefunded || amount!==intent!.amount_cents))
             conflict('A combined progress payment requires a full refund')
         }
-        if (amount + await total(tx, 'payment_intent_id', intent!.id) > intent!.amount_cents) conflict('Refund exceeds captured amount')
+        if (amount + manualRefunded + await total(tx, 'payment_intent_id', intent!.id) > intent!.amount_cents) conflict('Refund exceeds captured amount')
         provider = intent!.payment_provider
         currency = intent!.currency_code
       }

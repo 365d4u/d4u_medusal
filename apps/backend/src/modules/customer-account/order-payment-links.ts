@@ -276,7 +276,7 @@ export async function nativeFacts(db:Connection,id:string):Promise<Fact[]> {
 
 // Reconstruct a progress capture from the locked allocation, the immutable
 // receipt and the same gateway evidence used by the regular card projector.
-async function progressFact(db:Connection,i:Row):Promise<Fact> {
+async function progressFact(db:Connection,i:Row,posting:boolean):Promise<Fact> {
   const {rows}=await db.query(`SELECT p.id,p.order_id,p.order_no,p.next_amount_cents::text amount
     FROM d4u_order_progress_link_item p JOIN d4u_order_progress_link l ON l.id=p.link_id
     WHERE p.payment_card_id=$1 AND p.paid_at IS NOT NULL AND p.confirmed_at IS NOT NULL
@@ -290,9 +290,12 @@ async function progressFact(db:Connection,i:Row):Promise<Fact> {
     return {progressOrder:r.order_id,amount:r.amount}
   })
   requireFact(parts.reduce((n,p)=>n+BigInt(p.amount),0n)===BigInt(i.amount))
+  // Post completed returns independently during recovery. Reconciliation must
+  // still see and reject any pending reservation below.
   const {rows:returns}=await db.query(`SELECT provider_refund_id id,completed_at at,amount_cents::bigint::text amount,
       status,currency_code,provider_family FROM d4u_custom_refund WHERE payment_intent_id=$1
-      AND deleted_at IS NULL AND status<>'failed' ORDER BY completed_at,id`,[i.id])
+      AND deleted_at IS NULL AND (status='succeeded' OR (NOT $2::boolean AND status<>'failed'))
+      ORDER BY completed_at,id`,[i.id,posting])
   const refunds=returns.map(r=>{
     requireFact(r.id && r.at && r.status==='succeeded' && r.currency_code==='usd' && r.provider_family===i.family)
     return {id:r.id,at:r.at,amount:r.amount}
@@ -325,7 +328,7 @@ export async function customFacts(db:Connection,id:string,postingCard?:string):P
   if (!matches.length) return []
   requireFact(matches.length===1)
   const i=matches[0]
-  if (i.settled?.[0]?.item_type==='flow_order_milestone') return [await progressFact(db,i)]
+  if (i.settled?.[0]?.item_type==='flow_order_milestone') return [await progressFact(db,i,postingCard===i.card)]
   if (postingCard || i.allocation_status!=='allocated') return []
   const {rows}=await db.query(`SELECT t.id tranche,t.amount_cents::bigint::text amount,o.*,n.display_id::text display
     FROM d4u_custom_payment_tranche t JOIN d4u_custom_order o ON o.id=t.custom_order_id
