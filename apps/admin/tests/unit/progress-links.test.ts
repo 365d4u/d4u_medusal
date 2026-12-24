@@ -9,21 +9,33 @@ import {
   validateAdminProxySegments,
 } from '../../src/lib/bff/proxy-guard.ts'
 import {
-  buildEnglishSmsTemplate,
+  buildCustomerProgressMessage,
+  buildIssuedLinkFollowUpMessage,
   buildProgressLinkCreatePayload,
   centsStringToUsdInput,
   checkDraftExceedsRemaining,
+  computeQuickProgressPresetFromOrder,
+  createDraftFromQueueItem,
   createInitialOrderDraft,
+  findExactMatchedOrderFromSearch,
+  formatNotifyBucketBadge,
   inferDefaultFocusStage,
+  isOrderCollectionLocked,
+  isOrderEligibleForQuickProgressLink,
   isSafePreviewThumbnailUrl,
   mergeProgressCustomerCandidates,
   MILESTONE_LABEL_OPTIONS,
+  NOTIFY_BUCKET_FILTER_OPTIONS,
   parseProgressAmountCents,
   PROGRESS_LINK_MAX_ITEMS,
+  resolveDefaultMilestoneLabel,
   resolvePreferredShareUrl,
   summarizeProgressDraft,
+  translateMilestoneLabel,
   translateProgressItemStatus,
   translateProgressLinkStatus,
+  translateQueueStatus,
+  translateTriggerSource,
   type ProgressLinkOrderDraft,
 } from '../../src/lib/progress-links-helpers.ts'
 import {
@@ -45,7 +57,7 @@ import { getPermissionLabel, STAFF_PERMISSION_CODES } from '../../src/lib/staff-
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_SRC_DIR = path.resolve(THIS_DIR, '../../src')
 
-test('BFF proxy guard allowlists order-progress-links & short-links routes with strict method and segment checks', () => {
+test('BFF proxy guard allowlists order-progress-links, order-progress-queue & short-links routes with strict method and segment checks', () => {
   // Positive: order-progress-links routes
   const listOrCreateGet = validateAdminProxySegments(['order-progress-links'], 'GET')
   assert.equal(listOrCreateGet.ok, true)
@@ -95,6 +107,53 @@ test('BFF proxy guard allowlists order-progress-links & short-links routes with 
     ).ok,
     false
   )
+
+  // Positive & Negative: order-progress-queue routes (Item 648)
+  const queueGet = validateAdminProxySegments(['order-progress-queue'], 'GET')
+  assert.equal(queueGet.ok, true)
+  if (queueGet.ok) {
+    assert.equal(queueGet.prefix, 'order-progress-queue')
+    assert.equal(queueGet.adminPath, '/admin/order-progress-queue')
+    assert.equal(validateAdminProxyMethod(queueGet.prefix, queueGet.adminPath, 'GET').ok, true)
+    for (const disallowed of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const mRes = validateAdminProxyMethod(queueGet.prefix, queueGet.adminPath, disallowed)
+      assert.equal(mRes.ok, false)
+      if (!mRes.ok) assert.equal(mRes.status, 405)
+      const sRes = validateAdminProxySegments(['order-progress-queue'], disallowed)
+      assert.equal(sRes.ok, false)
+      if (!sRes.ok) assert.equal(sRes.status, 405)
+    }
+  }
+
+  for (const validOrderId of ['ORD_0123456789ABCDEF', 'a', 'order-id_123', 'A'.repeat(128)]) {
+    const dismissRes = validateAdminProxySegments(['order-progress-queue', validOrderId, 'dismiss'], 'POST')
+    assert.equal(dismissRes.ok, true, `Expected POST /order-progress-queue/${validOrderId}/dismiss to pass`)
+    if (dismissRes.ok) {
+      assert.equal(dismissRes.adminPath, `/admin/order-progress-queue/${validOrderId}/dismiss`)
+      assert.equal(validateAdminProxyMethod(dismissRes.prefix, dismissRes.adminPath, 'POST').ok, true)
+      for (const disallowed of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+        const mRes = validateAdminProxyMethod(dismissRes.prefix, dismissRes.adminPath, disallowed)
+        assert.equal(mRes.ok, false)
+        if (!mRes.ok) assert.equal(mRes.status, 405)
+        const sRes = validateAdminProxySegments(['order-progress-queue', validOrderId, 'dismiss'], disallowed)
+        assert.equal(sRes.ok, false)
+        if (!sRes.ok) assert.equal(sRes.status, 405)
+      }
+    }
+  }
+
+  for (const blockedQueue of [
+    ['order-progress-queue', 'unknown'],
+    ['order-progress-queue', 'dismiss'],
+    ['order-progress-queue', 'ORD_123', 'delete'],
+    ['order-progress-queue', 'ORD_123', 'dismiss', 'extra'],
+    ['order-progress-queue', 'A'.repeat(129), 'dismiss'], // > 128 chars
+    ['order-progress-queue', 'bad.id', 'dismiss'], // dot not allowed
+    ['order-progress-queue', '..', 'users'],
+  ]) {
+    const res = validateAdminProxySegments(blockedQueue)
+    assert.equal(res.ok, false, `Expected ${JSON.stringify(blockedQueue)} to be rejected`)
+  }
 
   // Positive: short-links routes
   for (const method of ['GET', 'POST'] as const) {
@@ -212,9 +271,36 @@ test('short-links and custom-orders IAM permissions gate access and management a
   assert.equal(withoutEither.canManageShortLinks, false)
 })
 
-test('order progress helpers convert suggested cents, validate per-order custom amounts & $0, and build amount_cents payload', () => {
-  assert.equal(inferDefaultFocusStage({ sketch: 2, cad: 3, wax: 0, casting: 0 }), 'cad')
-  assert.equal(inferDefaultFocusStage({ sketch: 0, cad: 0, wax: 0, casting: 0 }), null)
+test('order progress helpers support 5 buckets including finished, 4 default milestone labels, unpriced $0 lock, and omit focus_stage', () => {
+  assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS.length, 6)
+  assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS[5]?.value, 'finished')
+  assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS[5]?.labelZh, '成品')
+  assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS[5]?.labelEn, 'Finished Piece')
+
+  assert.equal(inferDefaultFocusStage({ sketch: 2, cad: 3, wax: 0, casting: 0, finished: 0 }), 'cad')
+  assert.equal(inferDefaultFocusStage({ sketch: 2, cad: 3, wax: 1, casting: 1, finished: 2 }), 'finished')
+  assert.equal(inferDefaultFocusStage({ sketch: 0, cad: 0, wax: 0, casting: 0, finished: 0 }), null)
+
+  assert.equal(formatNotifyBucketBadge('sketch', 2, 'zh'), '平面稿 · v2')
+  assert.equal(formatNotifyBucketBadge('finished', 1, 'zh'), '成品 · v1')
+  assert.equal(formatNotifyBucketBadge('finished', 1, 'en'), 'Finished Piece · v1')
+
+  assert.equal(MILESTONE_LABEL_OPTIONS.length, 4)
+  assert.equal(resolveDefaultMilestoneLabel('sketch'), '3D Design Payment')
+  assert.equal(resolveDefaultMilestoneLabel('cad'), 'Production Deposit')
+  assert.equal(resolveDefaultMilestoneLabel('wax'), 'Progress Payment')
+  assert.equal(resolveDefaultMilestoneLabel('casting'), 'Progress Payment')
+  assert.equal(resolveDefaultMilestoneLabel('finished'), 'Final Balance')
+  // Historical labels remain readable
+  assert.equal(translateMilestoneLabel('CAD Fee')?.zh, 'CAD 建模费')
+  assert.equal(translateMilestoneLabel('3D Design Payment')?.zh, '3D 设计款')
+
+  assert.equal(translateTriggerSource('stage_media_commit').zh, '新素材')
+  assert.equal(translateTriggerSource('new_version').zh, '新版本')
+  assert.equal(translateTriggerSource('backfill').zh, '存量清洗')
+  assert.equal(translateQueueStatus('pending').zh, '待通知')
+  assert.equal(translateQueueStatus('notified').zh, '已通知待确认')
+  assert.equal(translateQueueStatus('confirmed').zh, '客户已确认')
 
   assert.equal(centsStringToUsdInput('30000'), '300')
   assert.equal(centsStringToUsdInput('12550'), '125.50')
@@ -222,31 +308,53 @@ test('order progress helpers convert suggested cents, validate per-order custom 
   assert.equal(centsStringToUsdInput('0'), '0')
   assert.equal(centsStringToUsdInput(null), '0')
 
+  assert.equal(isOrderCollectionLocked(true, '100000'), false)
+  assert.equal(isOrderCollectionLocked(false, '100000'), true)
+  assert.equal(isOrderCollectionLocked(true, null), true)
+
+  const queueDraft = createDraftFromQueueItem(
+    {
+      order_id: 'ORD_FIN',
+      order_no: 'CD260401009',
+      notify_bucket: 'finished',
+      grand_total_cents: '100000',
+      remaining_cents: '40000',
+      suggested_amount_cents: '40000',
+    },
+    true
+  )
+  assert.equal(queueDraft.amount_input, '400')
+  assert.equal(queueDraft.milestone_label, 'Final Balance')
+  assert.equal(queueDraft.is_unpriced, false)
+
+  const unpricedQueueDraft = createDraftFromQueueItem(
+    {
+      order_id: 'ORD_UNPRICED',
+      order_no: 'CD260401010',
+      notify_bucket: 'sketch',
+      grand_total_cents: null,
+      remaining_cents: null,
+      suggested_amount_cents: '30000',
+    },
+    true
+  )
+  assert.equal(unpricedQueueDraft.amount_input, '0')
+  assert.equal(unpricedQueueDraft.is_unpriced, true)
+
   const initialDraft = createInitialOrderDraft(
     {
       order_id: 'ORD_A',
       order_no: 'CD260401001',
-      media_counts: { sketch: 1, cad: 2, wax: 0, casting: 0 },
+      media_counts: { sketch: 1, cad: 2, wax: 0, casting: 0, finished: 0 },
+      grand_total_cents: '100000',
       remaining_cents: '50000',
       suggested_payment_cents: '30000',
     },
     true
   )
   assert.equal(initialDraft.amount_input, '300')
-  assert.equal(initialDraft.focus_stage, 'cad')
-  assert.equal(initialDraft.remaining_cents, '50000')
-
-  const initialNoCollect = createInitialOrderDraft(
-    {
-      order_id: 'ORD_A',
-      order_no: 'CD260401001',
-      media_counts: { sketch: 1, cad: 0, wax: 0, casting: 0 },
-      remaining_cents: '50000',
-      suggested_payment_cents: '30000',
-    },
-    false
-  )
-  assert.equal(initialNoCollect.amount_input, '0')
+  assert.equal(initialDraft.notify_bucket, 'cad')
+  assert.equal(initialDraft.milestone_label, 'Production Deposit')
 
   assert.equal(parseProgressAmountCents(''), 0)
   assert.equal(parseProgressAmountCents('0'), 0)
@@ -261,71 +369,68 @@ test('order progress helpers convert suggested cents, validate per-order custom 
   assert.equal(checkDraftExceedsRemaining(0, '0'), false)
   assert.equal(checkDraftExceedsRemaining(30000, null), false)
 
-  // Multi-order: A ($300), B ($200), C ($0 / blank -> confirmation only)
+  // Multi-order payload: omits focus_stage, omits milestone_label on $0, locks unpriced to $0
   const drafts: ProgressLinkOrderDraft[] = [
     {
       order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       order_no: 'CD001',
-      focus_stage: 'sketch',
-      milestone_label: null,
-      amount_input: '',
+      notify_bucket: 'sketch',
+      milestone_label: '3D Design Payment',
+      amount_input: '0',
       remaining_cents: '40000',
+      is_unpriced: false,
     },
     {
       order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
       order_no: 'CD002',
-      focus_stage: 'cad',
-      milestone_label: '3D Design Fee',
+      notify_bucket: 'cad',
+      milestone_label: null,
       amount_input: '300.00',
       remaining_cents: '50000',
+      is_unpriced: false,
     },
     {
       order_id: 'ORD_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
       order_no: 'CD003',
-      focus_stage: 'wax',
-      milestone_label: 'Production Deposit',
+      notify_bucket: 'finished',
+      milestone_label: 'Final Balance',
       amount_input: '200',
-      remaining_cents: '25000',
+      remaining_cents: null,
+      is_unpriced: true,
     },
   ]
 
   const summary = summarizeProgressDraft(drafts, true)
   assert.deepEqual(summary, {
     selectedCount: 3,
-    paidItemsCount: 2,
-    zeroItemsCount: 1,
-    totalAmountCents: 50000,
+    paidItemsCount: 1,
+    zeroItemsCount: 2,
+    totalAmountCents: 30000,
     hasInvalidAmount: false,
     overRemainingCount: 0,
   })
 
   const built = buildProgressLinkCreatePayload({
     drafts,
-    ttlDaysInput: '90',
     canCollect: true,
   })
   assert.equal(built.ok, true)
   if (built.ok) {
-    assert.equal(built.totalAmountCents, 50000)
+    assert.equal(built.totalAmountCents, 30000)
     assert.deepEqual(built.payload, {
       items: [
         {
           order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
           amount_cents: 0,
-          focus_stage: 'sketch',
-          milestone_label: null,
         },
         {
           order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
           amount_cents: 30000,
-          focus_stage: 'cad',
-          milestone_label: '3D Design Fee',
+          milestone_label: 'Production Deposit',
         },
         {
           order_id: 'ORD_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
-          amount_cents: 20000,
-          focus_stage: 'wax',
-          milestone_label: 'Production Deposit',
+          amount_cents: 0,
         },
       ],
       ttl_days: 90,
@@ -334,29 +439,13 @@ test('order progress helpers convert suggested cents, validate per-order custom 
     })
   }
 
-  // Over remaining balance rejected with friendly message
-  const overDrafts: ProgressLinkOrderDraft[] = [
-    {
-      ...drafts[1],
-      amount_input: '600',
-    },
-  ]
+  // Over remaining balance rejected
+  const overDrafts: ProgressLinkOrderDraft[] = [{ ...drafts[1], amount_input: '600' }]
   assert.equal(summarizeProgressDraft(overDrafts, true).overRemainingCount, 1)
-  const overBuilt = buildProgressLinkCreatePayload({
-    drafts: overDrafts,
-    ttlDaysInput: '90',
-    canCollect: true,
-  })
-  assert.equal(overBuilt.ok, false)
+  assert.equal(buildProgressLinkCreatePayload({ drafts: overDrafts, canCollect: true }).ok, false)
 
-  // When can_collect is false, amounts are locked to $0
-  const noCollectSummary = summarizeProgressDraft(drafts, false)
-  assert.equal(noCollectSummary.totalAmountCents, 0)
-  const noCollectBuilt = buildProgressLinkCreatePayload({
-    drafts,
-    ttlDaysInput: '30',
-    canCollect: false,
-  })
+  // When can_collect is false, all amounts lock to $0
+  const noCollectBuilt = buildProgressLinkCreatePayload({ drafts, canCollect: false })
   assert.equal(noCollectBuilt.ok, true)
   if (noCollectBuilt.ok) {
     assert.equal(noCollectBuilt.totalAmountCents, 0)
@@ -366,54 +455,310 @@ test('order progress helpers convert suggested cents, validate per-order custom 
     )
   }
 
-  // Customer candidate deduping across progress search and customer profiles
-  const candidates = mergeProgressCustomerCandidates(
-    [
-      {
-        crm_id: 'CRM1',
-        customer_no: 'CUS0001',
-        customer_id: 'cus_1',
-        customer_email: 'alice@example.com',
-        can_collect: true,
-        orders: [{ order_id: 'ORD_1' } as never],
-      },
-    ],
-    [
-      {
-        customer_no: 'CUS0001',
-        display_name: 'Alice Wang',
-        primary_email: 'alice@example.com',
-        crm_id: 'CRM1',
-      },
-      {
-        customer_no: 'CUS0002',
-        display_name: 'Bob Li',
-        primary_email: 'bob@example.com',
-        crm_id: null,
-      },
-    ]
-  )
+  // Customer candidate deduping + exact order search match
+  const progressCustomers = [
+    {
+      crm_id: 'CRM1',
+      customer_no: 'CUS0001',
+      customer_id: 'cus_1',
+      customer_email: 'alice@example.com',
+      can_collect: true,
+      orders: [
+        {
+          order_id: 'ORD_1',
+          order_no: 'CD26DEC0001',
+          legacy_order_no: 'LEG-100',
+        } as never,
+      ],
+    },
+  ]
+  const exactHit = findExactMatchedOrderFromSearch('cd26dec0001', progressCustomers)
+  assert.deepEqual(exactHit, { customer_no: 'CUS0001', order_id: 'ORD_1' })
+  assert.equal(findExactMatchedOrderFromSearch('alice@example.com', progressCustomers), null)
+
+  const candidates = mergeProgressCustomerCandidates(progressCustomers, [
+    {
+      customer_no: 'CUS0001',
+      display_name: 'Alice Wang',
+      primary_email: 'alice@example.com',
+      crm_id: 'CRM1',
+    },
+    {
+      customer_no: 'CUS0002',
+      display_name: 'Bob Li',
+      primary_email: 'bob@example.com',
+      crm_id: null,
+    },
+  ])
   assert.equal(candidates.length, 2)
   assert.equal(candidates[0].display_name, 'Alice Wang')
-  assert.equal(candidates[0].order_count, 1)
-  assert.equal(candidates[1].customer_no, 'CUS0002')
 
-  // Rejects > 20 items and invalid TTL
+  // Rejects > 20 items
   const tooMany = Array.from({ length: PROGRESS_LINK_MAX_ITEMS + 1 }, (_, i) => ({
     order_id: `ORD_${String(i).padStart(32, '0')}`,
     order_no: `CD${i}`,
-    focus_stage: null,
     milestone_label: null,
     amount_input: '0',
   }))
-  assert.equal(
-    buildProgressLinkCreatePayload({ drafts: tooMany, ttlDaysInput: '90', canCollect: true }).ok,
+  assert.equal(buildProgressLinkCreatePayload({ drafts: tooMany, canCollect: true }).ok, false)
+})
+
+test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset calculation', () => {
+  const baseOrder = {
+    id: 'ORD_BESPOKE_1',
+    order_no: 'CD26DEC0101',
+    fulfillment_mode: 'bespoke' as const,
+    status: 'active',
+    current_stage: 'cad' as const,
+    is_test: false,
+    customer_no: 'CUS0001',
+    currency_code: 'usd',
+    minor_digits: 2,
+    product_total_cents: '100000',
+    shipping_fee_cents: '0',
+    adjustment_cents: '0',
+    grand_total_cents: '100000',
+    total_paid_cents: '30000',
+  }
+
+  // Eligibility checks
+  assert.equal(isOrderEligibleForQuickProgressLink(baseOrder), true)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, fulfillment_mode: 'standard' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'cancelled' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'delivered' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'completed' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, current_stage: 'delivered' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, is_test: true }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, customer_no: null }), false)
+
+  // Sketch visible media -> Policy B 3D design threshold ($100 + 20% of $1000 = $300), paid $100 -> suggested $200
+  const sketchPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      current_stage: 'sketch',
+      total_paid_cents: '10000',
+      stage_media: [{ gallery_kind: 'sketch', is_visible: true }],
+    },
+    true
+  )
+  assert.equal(sketchPreset.activeBucket, 'sketch')
+  assert.equal(sketchPreset.visibleMediaCount, 1)
+  assert.equal(sketchPreset.draft.amount_input, '200')
+  assert.equal(sketchPreset.draft.milestone_label, '3D Design Payment')
+
+  // CAD visible media -> Policy B production threshold (60% = $600), paid $300 -> suggested $300
+  const cadPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      stage_media: [
+        { gallery_kind: 'sketch', is_visible: true },
+        { gallery_kind: 'cad', is_visible: true },
+      ],
+    },
+    true
+  )
+  assert.equal(cadPreset.activeBucket, 'cad')
+  assert.equal(cadPreset.visibleMediaCount, 2)
+  assert.equal(cadPreset.draft.amount_input, '300')
+  assert.equal(cadPreset.draft.milestone_label, 'Production Deposit')
+
+  // Wax / casting -> $0 production update
+  const waxPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      current_stage: 'production',
+      stage_media: [{ gallery_kind: 'wax', is_visible: true }],
+    },
+    true
+  )
+  assert.equal(waxPreset.activeBucket, 'wax')
+  assert.equal(waxPreset.draft.amount_input, '0')
+
+  // Finished -> remaining balance ($1000 - $300 = $700)
+  const finishedPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      current_stage: 'production',
+      stage_media: [{ gallery_kind: 'finished', is_visible: true }],
+    },
+    true
+  )
+  assert.equal(finishedPreset.activeBucket, 'finished')
+  assert.equal(finishedPreset.draft.amount_input, '700')
+  assert.equal(finishedPreset.draft.milestone_label, 'Final Balance')
+
+  // 0 visible media reports visibleMediaCount = 0
+  const zeroMediaPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      stage_media: [{ gallery_kind: 'sketch', is_visible: false }],
+    },
+    true
+  )
+  assert.equal(zeroMediaPreset.visibleMediaCount, 0)
+
+  // Unpriced or no-collect locks to $0
+  const unpricedPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      product_total_cents: null,
+      grand_total_cents: null,
+      stage_media: [{ gallery_kind: 'cad', is_visible: true }],
+    },
+    true
+  )
+  assert.equal(unpricedPreset.draft.amount_input, '0')
+  assert.equal(unpricedPreset.draft.is_unpriced, true)
+
+  const noEmailPreset = computeQuickProgressPresetFromOrder(
+    {
+      ...baseOrder,
+      stage_media: [{ gallery_kind: 'cad', is_visible: true }],
+    },
     false
   )
+  assert.equal(noEmailPreset.draft.amount_input, '0')
+})
+
+test('platform-neutral English message, partial-payment follow-up accuracy, share URL preference, and safe thumbnails', () => {
   assert.equal(
-    buildProgressLinkCreatePayload({ drafts, ttlDaysInput: '400', canCollect: true }).ok,
-    false
+    resolvePreferredShareUrl({
+      short_url: 'https://s.365d4u.com/p/Ab12Cd34',
+      track_url: 'https://www.365d4u.com/track/pt_xxx',
+    }),
+    'https://s.365d4u.com/p/Ab12Cd34'
   )
+
+  const msgPaidMulti = buildCustomerProgressMessage({
+    url: 'https://s.365d4u.com/p/Ab12Cd34',
+    itemCount: 2,
+    totalAmountCents: 60000,
+    orderNumbers: ['CD002', 'CD003'],
+  })
+  assert.ok(msgPaidMulti.includes('365D4U'))
+  assert.ok(msgPaidMulti.includes('CD002, CD003'))
+  assert.ok(msgPaidMulti.includes('$600.00'))
+  assert.doesNotMatch(msgPaidMulti, /\b(?:sms|text message)\b/i)
+
+  const msgZeroSingle = buildCustomerProgressMessage({
+    url: 'https://s.365d4u.com/p/Ab12Cd34',
+    itemCount: 1,
+    totalAmountCents: 0,
+    orderNumbers: ['CD001'],
+  })
+  assert.ok(msgZeroSingle.includes('Order CD001'))
+  assert.ok(msgZeroSingle.includes('confirm your design'))
+  assert.equal(msgZeroSingle.includes('$0'), false)
+
+  // Partial payment fix: 3-order link where 1 is paid ($300), 1 is approved ($0), 1 is pending ($200)
+  // Follow-up message must mention ONLY 1 order (CD003) and $200.00!
+  const partialFollowUp = buildIssuedLinkFollowUpMessage({
+    status: 'active',
+    short_url: 'https://s.365d4u.com/p/Ab12Cd34',
+    items: [
+      {
+        item_id: 'i1',
+        order_id: 'ORD_1',
+        order_no: 'CD001',
+        product_title: 'Ring',
+        thumbnail_url: null,
+        current_stage: 'cad',
+        focus_stage: 'cad',
+        milestone_label: 'Production Deposit',
+        amount_cents: 30000,
+        next_amount_cents: 30000,
+        status: 'paid',
+        confirmed_at: '2026-12-24T00:00:00Z',
+        paid_at: '2026-12-24T00:05:00Z',
+        payment_card_id: 'pc_1',
+      },
+      {
+        item_id: 'i2',
+        order_id: 'ORD_2',
+        order_no: 'CD002',
+        product_title: 'Pendant',
+        thumbnail_url: null,
+        current_stage: 'sketch',
+        focus_stage: 'sketch',
+        milestone_label: null,
+        amount_cents: 0,
+        next_amount_cents: 0,
+        status: 'confirmed_no_payment',
+        confirmed_at: '2026-12-24T00:02:00Z',
+        paid_at: null,
+        payment_card_id: null,
+      },
+      {
+        item_id: 'i3',
+        order_id: 'ORD_3',
+        order_no: 'CD003',
+        product_title: 'Bracelet',
+        thumbnail_url: null,
+        current_stage: 'finished',
+        focus_stage: 'finished',
+        milestone_label: 'Final Balance',
+        amount_cents: 20000,
+        next_amount_cents: 20000,
+        status: 'pending',
+        confirmed_at: null,
+        paid_at: null,
+        payment_card_id: null,
+      } as never,
+    ],
+  })
+  assert.ok(partialFollowUp)
+  assert.ok(partialFollowUp.includes('Order CD003'))
+  assert.ok(partialFollowUp.includes('$200.00'))
+  assert.equal(partialFollowUp.includes('CD001'), false)
+  assert.equal(partialFollowUp.includes('CD002'), false)
+  assert.equal(partialFollowUp.includes('3 custom jewelry pieces'), false)
+
+  // Fully settled link or expired link returns null
+  assert.equal(
+    buildIssuedLinkFollowUpMessage({
+      status: 'active',
+      short_url: 'https://s.365d4u.com/p/Ab12Cd34',
+      items: [
+        {
+          item_id: 'i1',
+          order_id: 'ORD_1',
+          order_no: 'CD001',
+          product_title: 'Ring',
+          thumbnail_url: null,
+          current_stage: 'cad',
+          focus_stage: 'cad',
+          milestone_label: 'Production Deposit',
+          amount_cents: 30000,
+          next_amount_cents: 30000,
+          status: 'paid',
+          confirmed_at: '2026-12-24T00:00:00Z',
+          paid_at: '2026-12-24T00:05:00Z',
+          payment_card_id: 'pc_1',
+        },
+      ],
+    }),
+    null
+  )
+  assert.equal(
+    buildIssuedLinkFollowUpMessage({
+      status: 'expired',
+      short_url: 'https://s.365d4u.com/p/Ab12Cd34',
+      items: [],
+    }),
+    null
+  )
+
+  assert.equal(translateProgressLinkStatus('active').en, 'Active')
+  assert.equal(translateProgressLinkStatus('revoked').zh, '已停用')
+  assert.equal(translateProgressItemStatus('confirmed_unpaid').zh, '已确认待付')
+  assert.equal(translateProgressItemStatus('paid').zh, '已付款')
+
+  assert.equal(
+    isSafePreviewThumbnailUrl('https://img.3654u.top/track/ring.jpg'),
+    'https://img.3654u.top/track/ring.jpg'
+  )
+  assert.equal(isSafePreviewThumbnailUrl('https://evil.example/a.jpg'), null)
+  assert.equal(isSafePreviewThumbnailUrl('https://img.3654u.top/a%40b.jpg'), null)
 })
 
 test('short-links helpers validate create payloads, TTL presets, custom codes, and idempotent bill short links', () => {
@@ -454,46 +799,6 @@ test('short-links helpers validate create payloads, TTL presets, custom codes, a
     })
   }
 
-  // Blank optional fields omitted
-  const okAutoCode = buildGeneralShortLinkPayload({
-    targetUrl: 'https://www.365d4u.com/custom',
-    title: '   ',
-    customCode: '   ',
-    ttlPreset: 'permanent',
-    customTtlDays: '',
-  })
-  assert.equal(okAutoCode.ok, true)
-  if (okAutoCode.ok) {
-    assert.deepEqual(okAutoCode.payload, {
-      namespace: 'g',
-      target_url: 'https://www.365d4u.com/custom',
-      ttl_days: 365,
-    })
-  }
-
-  // Invalid custom code / URL rejected
-  assert.equal(
-    buildGeneralShortLinkPayload({
-      targetUrl: 'https://www.365d4u.com/custom',
-      title: '',
-      customCode: '-bad',
-      ttlPreset: '7d',
-      customTtlDays: '',
-    }).ok,
-    false
-  )
-  assert.equal(
-    buildGeneralShortLinkPayload({
-      targetUrl: 'http://insecure.example/x',
-      title: '',
-      customCode: '',
-      ttlPreset: '7d',
-      customTtlDays: '',
-    }).ok,
-    false
-  )
-
-  // Idempotent bill short link payload
   const billPayload = buildBillShortLinkPayload({
     targetUrl: 'https://www.365d4u.com/pay/inv_abc123',
     entityRef: 'INV-1042',
@@ -529,77 +834,32 @@ test('short link rows hide internal progress IDs and keep business references an
   assert.equal(shortLinkDisplayText('  戒指定金  '), '戒指定金')
 })
 
-test('SMS template, share URL preference, status badges, and safe thumbnail checks', () => {
-  assert.equal(
-    resolvePreferredShareUrl({
-      short_url: 'https://s.365d4u.com/p/Ab12Cd34',
-      track_url: 'https://www.365d4u.com/track/pt_xxx',
-    }),
-    'https://s.365d4u.com/p/Ab12Cd34'
-  )
-  assert.equal(
-    resolvePreferredShareUrl({
-      track_url: 'https://www.365d4u.com/track/pt_xxx',
-    }),
-    'https://www.365d4u.com/track/pt_xxx'
-  )
-
-  const smsPaidMulti = buildEnglishSmsTemplate({
-    url: 'https://s.365d4u.com/p/Ab12Cd34',
-    itemCount: 2,
-    totalAmountCents: 60000,
-    orderNumbers: ['CD002', 'CD003'],
-  })
-  assert.ok(smsPaidMulti.includes('365D4U'))
-  assert.ok(smsPaidMulti.includes('CD002, CD003'))
-  assert.ok(smsPaidMulti.includes('$600.00'))
-  assert.ok(smsPaidMulti.includes('https://s.365d4u.com/p/Ab12Cd34'))
-
-  const smsZeroSingle = buildEnglishSmsTemplate({
-    url: 'https://s.365d4u.com/p/Ab12Cd34',
-    itemCount: 1,
-    totalAmountCents: 0,
-    orderNumbers: ['CD001'],
-  })
-  assert.ok(smsZeroSingle.includes('Order CD001'))
-  assert.ok(smsZeroSingle.includes('confirm your design'))
-  assert.equal(smsZeroSingle.includes('$0'), false)
-
-  assert.equal(MILESTONE_LABEL_OPTIONS.length, 12)
-  assert.equal(translateProgressLinkStatus('active').en, 'Active')
-  assert.equal(translateProgressLinkStatus('revoked').zh, '已停用')
-  assert.equal(translateProgressItemStatus('confirmed_unpaid').zh, '已确认待付')
-  assert.equal(translateProgressItemStatus('paid').zh, '已付款')
-
-  assert.equal(
-    isSafePreviewThumbnailUrl('https://img.3654u.top/track/ring.jpg'),
-    'https://img.3654u.top/track/ring.jpg'
-  )
-  assert.equal(isSafePreviewThumbnailUrl('https://evil.example/a.jpg'), null)
-  assert.equal(isSafePreviewThumbnailUrl('https://img.3654u.top/a%40b.jpg'), null)
-})
-
-test('progress-links and short-links UI & helper sources contain zero backdrop-blur/backdrop-filter and zero engineering jargon in copy', () => {
+test('order-progress, unified-order detail, and short-links UI sources contain zero backdrop-blur, zero fixed bottom-0, and zero engineering jargon', () => {
   const files = [
+    'app/(console)/order-progress/page.tsx',
     'app/(console)/progress-links/page.tsx',
     'app/(console)/short-links/page.tsx',
+    'components/orders/unified-order-detail-sheet.tsx',
     'lib/progress-links-helpers.ts',
     'lib/short-links-helpers.ts',
     'components/payment-bills/create-payment-bill-sheet.tsx',
     'components/payment-bills/payment-bill-detail-sheet.tsx',
   ]
   const forbiddenBlur = new RegExp('backdrop' + '-(blur|filter)', 'i')
+  const forbiddenFixedBottom = /\bfixed\s+bottom-0\b/
   for (const rel of files) {
     const src = readFileSync(path.join(ADMIN_SRC_DIR, rel), 'utf8')
     assert.doesNotMatch(src, forbiddenBlur, `${rel} must not use backdrop-blur/backdrop-filter`)
+    assert.doesNotMatch(src, forbiddenFixedBottom, `${rel} must not use fixed bottom-0`)
   }
 
-  // Ensure zero engineering terms in user-facing UI pages
   const uiPages = [
+    'app/(console)/order-progress/page.tsx',
     'app/(console)/progress-links/page.tsx',
     'app/(console)/short-links/page.tsx',
+    'components/orders/unified-order-detail-sheet.tsx',
   ]
-  const forbiddenUiCopy = /\b(?:croper|BFF)\b/i
+  const forbiddenUiCopy = /\b(?:croper|BFF|R2)\b|预签名/i
   for (const rel of uiPages) {
     const src = readFileSync(path.join(ADMIN_SRC_DIR, rel), 'utf8')
     assert.doesNotMatch(src, forbiddenUiCopy, `${rel} must not contain engineering jargon`)

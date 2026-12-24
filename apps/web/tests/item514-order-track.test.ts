@@ -17,6 +17,8 @@ import {
 import { shouldShowMobileBottomTabBar } from '../src/lib/mobile-tabbar.ts'
 import {
   ORDER_TRACK_DESCRIPTION,
+  ORDER_TRACK_GALLERY_KINDS,
+  ORDER_TRACK_GALLERY_LABELS,
   ORDER_TRACK_MAX_RESPONSE_BYTES,
   ORDER_TRACK_METADATA,
   ORDER_TRACK_SIGN_IN_HREF,
@@ -70,6 +72,7 @@ const CONFLICT_TOKEN = `pt_${'C'.repeat(43)}`
 const EXPIRE_ON_CONFIRM_TOKEN = `pt_${'G'.repeat(43)}`
 const EMPTY_GALLERIES_TOKEN = `pt_${'E'.repeat(43)}`
 const EXPIRED_TOKEN = `pt_${'X'.repeat(43)}`
+const FINISHED_RECONFIRM_TOKEN = `pt_${'F'.repeat(43)}`
 const NOT_FOUND_TOKEN = `pt_${'N'.repeat(43)}`
 const INVALID_TOKEN = 'invalid-short-token'
 
@@ -648,12 +651,91 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     const uiFiles = [
       'src/components/track/OrderTrackView.tsx',
       'src/components/track/OrderTrackExpiredView.tsx',
+      'src/app/track/expired/page.tsx',
+      'src/app/track/[token]/page.tsx',
     ]
     const forbiddenJargon = /\b(?:R2|BFF|Cloudflare|Staging|Medusa|PostgreSQL|Token)\b/
+    const forbiddenSmsCopy = /\b(?:sms|text message)\b/i
     for (const rel of uiFiles) {
       const content = readFileSync(join(WEB_ROOT, rel), 'utf8')
       assert.doesNotMatch(content, forbiddenJargon, `${rel} must not expose technical jargon`)
+      assert.doesNotMatch(content, forbiddenSmsCopy, `${rel} must not restrict links to SMS/text message`)
     }
+  })
+
+  it('supports 5th finished bucket (Finished Piece), real product titles, and platform-neutral expired copy', () => {
+    assert.deepEqual(ORDER_TRACK_GALLERY_KINDS, ['sketch', 'cad', 'wax', 'casting', 'finished'])
+    assert.equal(ORDER_TRACK_GALLERY_LABELS.finished, 'Finished Piece')
+
+    const withFinished = sanitizeTrackResponse({
+      status: 'active',
+      link_id: 'OPL_FINISHED_TEST_1',
+      currency_code: 'usd',
+      expires_at: '2027-03-23T00:00:00.000Z',
+      summary: {
+        total_items: 1,
+        pending_count: 0,
+        confirmed_unpaid_count: 1,
+        confirmed_no_payment_count: 0,
+        paid_count: 0,
+        total_amount_cents: 0,
+        remaining_amount_cents: 0,
+      },
+      items: [
+        {
+          ...MULTI_ITEMS[2]!,
+          item_id: 'opi_finished_piece',
+          product_title: '18K Emerald Cut Halo Ring',
+          focus_stage: 'finished',
+          amount_cents: 0,
+          next_amount_cents: 0,
+          status: 'confirmed_unpaid',
+          payment_url: null,
+          media_groups: [
+            {
+              kind: 'casting',
+              media: [{ type: 'image', url: 'https://img.3654u.top/track/cast-1.jpg' }],
+            },
+            {
+              kind: 'polish',
+              media: [{ type: 'image', url: 'https://img.3654u.top/track/polish-hidden.jpg' }],
+            },
+            {
+              kind: 'finished',
+              media: [
+                { type: 'image', url: 'https://img.3654u.top/track/finished-1.jpg' },
+                { type: 'video', url: 'https://img.3654u.top/track/finished-video.mp4' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    assert.ok(withFinished && withFinished.status === 'active')
+    const item = withFinished.items[0]!
+    assert.equal(item.product_title, '18K Emerald Cut Halo Ring')
+    assert.equal(item.focus_stage, 'finished')
+    assert.equal(item.payment_url, null)
+    assert.deepEqual(
+      item.media_groups.map((g) => g.kind),
+      ['casting', 'finished']
+    )
+
+    const ordered = orderGalleriesWithFocus(item.media_groups, item.focus_stage)
+    assert.equal(ordered[0]?.kind, 'finished')
+    assert.equal(ordered[0]?.label, 'Finished Piece')
+    assert.equal(ordered[0]?.isLatestUpdate, true)
+    assert.equal(ordered[0]?.media.length, 2)
+
+    const expiredViewSrc = readFileSync(
+      join(WEB_ROOT, 'src/components/track/OrderTrackExpiredView.tsx'),
+      'utf8'
+    )
+    assert.ok(
+      expiredViewSrc.includes(
+        'To protect your privacy, order progress links automatically expire and are no longer valid. Sign in with the email address used on your order to view your complete order history and crafting milestones anytime.'
+      )
+    )
   })
 })
 
@@ -740,6 +822,44 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
           )
           return
         }
+        if (parsed.token === FINISHED_RECONFIRM_TOKEN) {
+          const finishedItem: OrderProgressTrackItem = {
+            ...MULTI_ITEMS[2]!,
+            item_id: 'opi_finished_reconfirm',
+            order_no: 'CD26DEC0999',
+            product_title: '18K Emerald Cut Halo Ring',
+            current_stage: 'ready',
+            focus_stage: 'finished',
+            milestone_label: null,
+            amount_cents: 0,
+            next_amount_cents: 0,
+            status: 'confirmed_unpaid',
+            confirmed_at: '2026-12-20T00:00:00.000Z',
+            paid_at: null,
+            payment_url: null,
+            media_groups: [
+              {
+                kind: 'casting',
+                media: [{ type: 'image', url: 'https://img.3654u.top/track/casting-1.jpg' }],
+              },
+              {
+                kind: 'finished',
+                media: [
+                  { type: 'image', url: 'https://img.3654u.top/track/finished-ring.webp' },
+                  { type: 'video', url: 'https://img.3654u.top/track/finished-ring.mp4' },
+                ],
+              },
+            ],
+          }
+          res.writeHead(200).end(
+            JSON.stringify({
+              ...MULTI_ACTIVE_PAYLOAD,
+              summary: computeTrackSummary([finishedItem]),
+              items: [finishedItem],
+            })
+          )
+          return
+        }
         if (parsed.token === EXPIRED_TOKEN) {
           res.writeHead(200).end(JSON.stringify({ status: 'expired' }))
           return
@@ -773,6 +893,17 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
         }
         if (parsed.mode === 'single' && Array.isArray(parsed.item_ids)) {
           const target = parsed.item_ids[0]
+          if (target === 'opi_finished_reconfirm') {
+            res.writeHead(200).end(
+              JSON.stringify({
+                status: 'confirmed_no_payment',
+                item_ids: ['opi_finished_reconfirm'],
+                total_amount_cents: 0,
+                payment_url: null,
+              })
+            )
+            return
+          }
           if (target === 'opi_sketch_free') {
             res.writeHead(200).end(
               JSON.stringify({
@@ -1297,6 +1428,35 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       assert.equal(resolveCalls.length, tc.expectBackendCall ? 1 : 0)
       const cta = page!.getByTestId('track-expired-signin-cta')
       assert.equal(await cta.getAttribute('href'), ORDER_TRACK_SIGN_IN_HREF)
+      const expiredText = await page!.getByTestId('track-expired-view').innerText()
+      assert.ok(
+        expiredText.includes(
+          'To protect your privacy, order progress links automatically expire and are no longer valid. Sign in with the email address used on your order to view your complete order history and crafting milestones anytime.'
+        )
+      )
+      assert.doesNotMatch(expiredText, /\b(?:sms|text message)\b/i)
     }
+
+    // 5th bucket 'finished' (Finished Piece) + real product title + confirmed_unpaid with $0/null payment_url re-confirmation
+    const finishedRes = await page!.goto(`/track/${FINISHED_RECONFIRM_TOKEN}`, {
+      waitUntil: 'networkidle',
+    })
+    assert.equal(finishedRes?.status(), 200)
+    assert.ok((await page!.getByTestId('track-order-header').innerText()).includes('18K Emerald Cut Halo Ring'))
+    const focusGallery = page!.getByTestId('track-gallery-focus')
+    assert.equal(await focusGallery.getAttribute('data-gallery-kind'), 'finished')
+    assert.equal(await focusGallery.getAttribute('data-expanded'), 'true')
+    assert.ok((await focusGallery.innerText()).includes('Finished Piece'))
+    assert.equal(
+      await page!.getByTestId('track-item-action-opi_finished_reconfirm').innerText(),
+      'Approve Design'
+    )
+    await page!.getByTestId('track-item-action-opi_finished_reconfirm').click()
+    await page!.getByTestId('track-item-status-opi_finished_reconfirm').waitFor({ state: 'visible' })
+    assert.ok(
+      (await page!.getByTestId('track-item-status-opi_finished_reconfirm').innerText()).includes(
+        'Approved ✓'
+      )
+    )
   })
 })

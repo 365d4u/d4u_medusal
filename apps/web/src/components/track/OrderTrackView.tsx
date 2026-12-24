@@ -69,6 +69,12 @@ function getTabStatusMeta(item: OrderProgressTrackItem): {
     return { label: 'Approved ✓', tone: 'done' }
   }
   if (item.status === 'confirmed_unpaid') {
+    if (amountCents === 0) {
+      return {
+        label: '$0',
+        tone: 'pending',
+      }
+    }
     return {
       label: `${formatCompactTabUsd(amountCents)} due`,
       tone: 'unpaid',
@@ -719,7 +725,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
               ) : null}
               <div className="min-w-0 flex-1 space-y-1.5">
                 <HeadingTag className="break-words text-xl font-semibold leading-tight tracking-[-0.02em] text-[#0B0B0B] sm:text-2xl">
-                  {activeItem.product_title || 'Custom jewelry'}
+                  {activeItem.product_title || 'Custom Jewelry'}
                 </HeadingTag>
                 {activeItem.order_no ? (
                   <p className="text-sm text-[#595959]">
@@ -767,9 +773,15 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   Approved
                 </span>
               ) : activeItem.status === 'confirmed_unpaid' ? (
-                <span className="inline-flex items-center rounded-full border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1 text-xs font-semibold text-[#B45309]">
-                  Awaiting Payment
-                </span>
+                activeAmountCents > 0 ? (
+                  <span className="inline-flex items-center rounded-full border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1 text-xs font-semibold text-[#B45309]">
+                    Awaiting Payment
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-xs font-medium text-[#111111]">
+                    Ready to Confirm
+                  </span>
+                )
               ) : (
                 <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-xs font-medium text-[#111111]">
                   Awaiting Your Review
@@ -1021,7 +1033,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   fullWidth
                   disabled={anyBusy}
                   onClick={() => {
-                    if (activeItem.payment_url) {
+                    if (activeItem.payment_url && activeAmountCents > 0) {
                       navigateToPayment(activeItem.payment_url)
                     } else {
                       void submitConfirmation('single', activeItem.item_id)
@@ -1031,10 +1043,14 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   className="tabular-nums"
                 >
                   {isItemBusy
-                    ? 'Opening Payment...'
-                    : `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`}
+                    ? activeAmountCents > 0
+                      ? 'Opening Payment...'
+                      : 'Confirming...'
+                    : activeAmountCents > 0
+                      ? `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`
+                      : 'Approve Design'}
                 </Button>
-                {continueInfo.combinedCount > 1 ? (
+                {activeAmountCents > 0 && continueInfo.combinedCount > 1 ? (
                   <p className="text-center text-xs text-[#595959] tabular-nums">
                     Combined checkout ({continueInfo.combinedCount} pieces)
                   </p>

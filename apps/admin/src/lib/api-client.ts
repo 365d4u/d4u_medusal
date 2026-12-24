@@ -23,9 +23,12 @@ import {
   type AdminUnifiedOrderResponse,
   type AdminOrderProgressCreateRequest,
   type AdminOrderProgressCreateResponse,
+  type AdminOrderProgressDismissResponse,
   type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse,
   type AdminOrderProgressOrdersResponse,
+  type AdminOrderProgressQueueRequest,
+  type AdminOrderProgressQueueResponse,
   type AdminOrderProgressRevokeResponse,
   type AdminOrderProgressSearchResponse,
   type AdminShortLinkCreateRequest,
@@ -266,6 +269,8 @@ const CODE_MESSAGES: Record<string, string> = {
   INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
   PREVIEW_UNAVAILABLE: '前台客户视角服务暂时不可用，请稍后重试 / Storefront Customer View is temporarily unavailable.',
   BILLING_EMAIL_REQUIRED: '该客户暂无可用收款邮箱，仅可发送 $0 纯进度确认通知 / Verified billing email is required before requesting payment.',
+  ORDER_PRICE_REQUIRED: '未定价订单仅支持 $0 确认，请先定价后再收款 / Unpriced orders only support $0 confirmation; price the order first to request payment.',
+  PROGRESS_NOT_PENDING: '该订单当前已不在待通知队列中，请刷新查看最新状态 / This order is no longer pending notification.',
   AMBIGUOUS_PRODUCT: '存在重名订单号，请从检索列表中勾选 / Multiple matching orders found.',
   DUPLICATE_PRODUCT: '请勿重复选择同一件产品 / Each product can only be selected once.',
   BALANCE_CHANGED: '请核对订单余额和收款金额，再生成链接 / Check the balance and payment amount before creating a link.',
@@ -467,7 +472,33 @@ async function requestJson<T>(
 }
 
 export const adminApi = {
-  // Order Progress & Payment Links (Item 514 / Item 642)
+  // Order Progress Queue & Links (Item 514 / Item 642 / Item 648)
+  getOrderProgressQueue(
+    params: AdminOrderProgressQueueRequest = {},
+    signal?: AbortSignal
+  ): Promise<AdminOrderProgressQueueResponse> {
+    return requestJson<AdminOrderProgressQueueResponse>(
+      `/api/admin/order-progress-queue${qs({
+        status: params.status,
+        bucket: params.bucket,
+        q: params.q?.trim() || undefined,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  dismissOrderProgressQueueItem(
+    orderId: string
+  ): Promise<AdminOrderProgressDismissResponse> {
+    return requestJson<AdminOrderProgressDismissResponse>(
+      `/api/admin/order-progress-queue/${encodeURIComponent(orderId)}/dismiss`,
+      {
+        method: 'POST',
+        body: {},
+      }
+    )
+  },
   searchOrderProgressCustomers(
     q: string,
     signal?: AbortSignal
@@ -494,6 +525,9 @@ export const adminApi = {
       `/api/admin/order-progress-links${qs({
         limit: params.limit ?? 20,
         offset: params.offset ?? 0,
+        customer_no: params.customer_no?.trim() || undefined,
+        status: params.status,
+        q: params.q?.trim() || undefined,
       })}`,
       { signal }
     )

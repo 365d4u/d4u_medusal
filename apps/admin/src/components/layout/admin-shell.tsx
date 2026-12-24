@@ -80,7 +80,8 @@ function resolveBreadcrumbs(
   if (pathname === '/orders/payment-cards') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
   if (pathname === '/orders/legacy') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
   if (pathname.startsWith('/orders/')) return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
-  if (pathname === '/progress-links') return [{ label: t('订单推进', 'Order Progress') }]
+  if (pathname === '/order-progress' || pathname === '/progress-links')
+    return [{ label: t('订单推进', 'Order Progress') }]
   if (pathname === '/short-links') return [{ label: t('短链管理', 'Short Links') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers' || pathname === '/customer-profiles')
@@ -210,10 +211,10 @@ function AdminSidebarBody() {
             {permissions.canAccessCustomOrders && (
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  active={pathname === '/progress-links'}
+                  active={pathname === '/order-progress' || pathname === '/progress-links'}
                   tooltip={t('订单推进', 'Order Progress')}
-                  onClick={() => navigate('/progress-links')}
-                  data-testid="nav-progress-links"
+                  onClick={() => navigate('/order-progress')}
+                  data-testid="nav-order-progress"
                 >
                   <Send className="h-4 w-4 shrink-0" />
                   {open && <span className="truncate">{t('订单推进', 'Order Progress')}</span>}

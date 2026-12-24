@@ -161,8 +161,8 @@ export function CommandSearch({
     if (permissions.canAccessCustomOrders) {
       items.push({
         label: t('订单推进', 'Order Progress'),
-        keywords: 'progress track shortlink sms 订单推进 进度 通知 短链 收款',
-        href: '/progress-links',
+        keywords: 'order-progress progress track shortlink 订单推进 进度 通知 短链 收款',
+        href: '/order-progress',
         icon: <Send className="h-4 w-4 text-muted-foreground" />,
       })
     }

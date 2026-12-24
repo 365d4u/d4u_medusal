@@ -68,14 +68,10 @@ const ORDER_PROGRESS_STATUSES: readonly OrderProgressStatus[] = [
   'paid',
 ] as const
 
-export type OrderTrackGalleryKind = 'sketch' | 'cad' | 'wax' | 'casting'
+export type OrderTrackGalleryKind = OrderProgressFocusStage
 
-export const ORDER_TRACK_GALLERY_KINDS: readonly OrderTrackGalleryKind[] = [
-  'sketch',
-  'cad',
-  'wax',
-  'casting',
-] as const
+export const ORDER_TRACK_GALLERY_KINDS: readonly OrderTrackGalleryKind[] =
+  orderProgressFocusStages
 
 export const ORDER_TRACK_STAGE_LABELS: Readonly<Record<StudioStage, string>> = Object.freeze({
   sketch: 'Sketch',
@@ -92,6 +88,7 @@ export const ORDER_TRACK_GALLERY_LABELS: Readonly<Record<OrderTrackGalleryKind, 
     cad: '3D Design',
     wax: 'Wax Mold',
     casting: 'Silver Mold & Casting',
+    finished: 'Finished Piece',
   })
 
 /**
@@ -235,6 +232,7 @@ function sanitizeMediaGroups(raw: unknown): OrderProgressTrackOrder['galleries']
       const existing = galleriesByKind.get(entry.kind) ?? []
       const seen = new Set(existing.map((item) => item.url))
       for (const mediaItem of entry.media) {
+        if (existing.length >= 24) break
         if (!isPlainRecord(mediaItem)) continue
         const type = mediaItem.type
         const safeUrl =
@@ -317,7 +315,7 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     raw.product_title.trim().length > 0 &&
     raw.product_title.trim().length <= 120
       ? raw.product_title.trim()
-      : 'Custom jewelry'
+      : 'Custom Jewelry'
 
   const thumbnailUrl = sanitizeTrackImageUrl(raw.thumbnail_url)
   const currentStage = isStudioStage(raw.current_stage) ? raw.current_stage : null

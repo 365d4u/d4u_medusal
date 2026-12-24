@@ -14,14 +14,36 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  MessageSquareText,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldAlert,
   Truck,
   X,
 } from 'lucide-react'
+import type {
+  AdminOrderProgressCreateResponse,
+  LatestProgressStatus,
+} from '@d4u/contracts'
+import { adminApi, AdminApiError } from '@/lib/api-client'
+import {
+  buildCustomerProgressMessage,
+  buildProgressLinkCreatePayload,
+  checkDraftExceedsRemaining,
+  computeQuickProgressPresetFromOrder,
+  formatNotifyBucketBadge,
+  isOrderCollectionLocked,
+  isOrderEligibleForQuickProgressLink,
+  parseProgressAmountCents,
+  PROGRESS_LINK_DEFAULT_TTL_DAYS,
+  resolveDefaultMilestoneLabel,
+  resolvePreferredShareUrl,
+  translateMilestoneLabel,
+  translateQueueStatus,
+} from '@/lib/progress-links-helpers'
 import {
   buildAdvanceStagePayload,
   buildCancelOrderPayload,
@@ -57,7 +79,7 @@ import {
   type UnifiedOrder,
   type UnifiedOrderStageMedia,
 } from '@/lib/unified-orders-api'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -99,6 +121,7 @@ type UnifiedOrderDetail = UnifiedOrder & {
   stage_media: UnifiedOrderStageMedia[]
   stage_media_groups?: OrderStageMediaGroup[]
   payment_links?: OrderPaymentLink[]
+  latest_progress_status?: LatestProgressStatus | null
 }
 
 interface UnifiedOrderDetailSheetProps {
@@ -178,7 +201,21 @@ export function UnifiedOrderDetailSheet({
   const [createBillOpen, setCreateBillOpen] = React.useState(false)
   const [manualRefundOpen, setManualRefundOpen] = React.useState(false)
 
+  // In-place Quick Order Progress Link Panel State
+  const [quickProgressOpen, setQuickProgressOpen] = React.useState(false)
+  const [quickProgressCanCollect, setQuickProgressCanCollect] = React.useState(true)
+  const [quickProgressAmountInput, setQuickProgressAmountInput] = React.useState('0')
+  const [quickProgressDirty, setQuickProgressDirty] = React.useState(false)
+  const [quickProgressSubmitting, setQuickProgressSubmitting] = React.useState(false)
+  const [quickProgressError, setQuickProgressError] = React.useState<string | null>(null)
+  const [quickProgressResult, setQuickProgressResult] = React.useState<{
+    response: AdminOrderProgressCreateResponse
+    amountCents: number
+    orderNo: string
+  } | null>(null)
+
   const abortRef = React.useRef<AbortController | null>(null)
+  const quickProgressCheckAbortRef = React.useRef<AbortController | null>(null)
   const seqRef = React.useRef(0)
 
   const syncFormsFromOrder = React.useCallback((order: UnifiedOrder) => {
@@ -201,9 +238,14 @@ export function UnifiedOrderDetailSheet({
     try {
       const res = await unifiedOrdersApi.getDetail(orderId, controller.signal)
       if (controller.signal.aborted || seq !== seqRef.current) return
-      setDetail(res.order)
-      syncFormsFromOrder(res.order)
-      onOrderChanged(res.order)
+      const hydratedDetail: UnifiedOrderDetail = {
+        ...res.order,
+        latest_progress_status:
+          res.order.latest_progress_status ?? res.latest_progress_status ?? null,
+      }
+      setDetail(hydratedDetail)
+      syncFormsFromOrder(hydratedDetail)
+      onOrderChanged(hydratedDetail)
       setPricingError(null)
       setPricingVersionConflict(false)
       setMilestonesError(null)
@@ -221,17 +263,23 @@ export function UnifiedOrderDetailSheet({
 
   React.useEffect(() => {
     if (!open || !orderId) return
+    setQuickProgressOpen(false)
+    setQuickProgressCanCollect(true)
+    setQuickProgressDirty(false)
+    setQuickProgressError(null)
+    setQuickProgressResult(null)
     void loadDetail()
     return () => {
       abortRef.current?.abort()
+      quickProgressCheckAbortRef.current?.abort()
     }
   }, [open, orderId, loadDetail])
 
-  const copyText = async (key: string, text: string) => {
+  const copyText = async (key: string, text: string, customToast?: string) => {
     try {
       await navigator.clipboard.writeText(text)
       setCopiedKey(key)
-      toast.success(t(`已复制 ${text}`, `Copied ${text}`))
+      toast.success(customToast ?? t(`已复制 ${text}`, `Copied ${text}`))
       window.setTimeout(() => {
         setCopiedKey(curr => (curr === key ? null : curr))
       }, 1500)
@@ -269,6 +317,7 @@ export function UnifiedOrderDetailSheet({
         stage_media: detail.stage_media,
         stage_media_groups: detail.stage_media_groups,
         payment_links: detail.payment_links,
+        latest_progress_status: detail.latest_progress_status ?? null,
       }
       setDetail(merged)
       syncFormsFromOrder(merged)
@@ -304,6 +353,7 @@ export function UnifiedOrderDetailSheet({
         stage_media: detail.stage_media,
         stage_media_groups: detail.stage_media_groups,
         payment_links: detail.payment_links,
+        latest_progress_status: detail.latest_progress_status ?? null,
       }
       setDetail(merged)
       syncFormsFromOrder(merged)
@@ -471,6 +521,103 @@ export function UnifiedOrderDetailSheet({
 
   const isStandard = isStandardOrder(detail)
   const isCancelled = detail?.status === 'cancelled'
+  const isEligibleForQuickProgress = detail
+    ? isOrderEligibleForQuickProgressLink(detail)
+    : false
+  const quickProgressPreset = React.useMemo(
+    () =>
+      detail
+        ? computeQuickProgressPresetFromOrder(detail, quickProgressCanCollect)
+        : null,
+    [detail, quickProgressCanCollect]
+  )
+
+  const handleToggleQuickProgress = () => {
+    if (!detail) return
+    if (quickProgressOpen) {
+      setQuickProgressOpen(false)
+      setQuickProgressError(null)
+      quickProgressCheckAbortRef.current?.abort()
+      return
+    }
+    const preset = computeQuickProgressPresetFromOrder(detail, true)
+    setQuickProgressCanCollect(true)
+    setQuickProgressAmountInput(preset.draft.amount_input)
+    setQuickProgressDirty(false)
+    setQuickProgressError(null)
+    setQuickProgressResult(null)
+    setQuickProgressOpen(true)
+
+    if (detail.customer_no) {
+      quickProgressCheckAbortRef.current?.abort()
+      const controller = new AbortController()
+      quickProgressCheckAbortRef.current = controller
+      void adminApi
+        .getOrderProgressCustomerOrders(detail.customer_no, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return
+          const collectable = Boolean(res.can_collect)
+          setQuickProgressCanCollect(collectable)
+          if (!collectable) {
+            setQuickProgressAmountInput('0')
+          }
+        })
+        .catch(() => {
+          // Keep optimistic preset; server enforces BILLING_EMAIL_REQUIRED if missing
+        })
+    }
+  }
+
+  const handleSubmitQuickProgress = async () => {
+    if (!detail || !quickProgressPreset || quickProgressSubmitting) return
+    setQuickProgressError(null)
+
+    const draft = {
+      ...quickProgressPreset.draft,
+      amount_input: quickProgressAmountInput,
+    }
+    const built = buildProgressLinkCreatePayload({
+      drafts: [draft],
+      canCollect: quickProgressCanCollect,
+      ttlDays: PROGRESS_LINK_DEFAULT_TTL_DAYS,
+      createShortLink: true,
+    })
+    if (!built.ok) {
+      setQuickProgressError(t(built.errorZh, built.errorEn))
+      return
+    }
+
+    setQuickProgressSubmitting(true)
+    try {
+      const response = await adminApi.createOrderProgressLink(built.payload)
+      setQuickProgressResult({
+        response,
+        amountCents: built.totalAmountCents,
+        orderNo: detail.order_no,
+      })
+      toast.success(t('订单推进短链已生成', 'Progress short link created.'))
+      void loadDetail()
+    } catch (err) {
+      if (err instanceof AdminApiError && err.code === 'BILLING_EMAIL_REQUIRED') {
+        setQuickProgressCanCollect(false)
+        setQuickProgressAmountInput('0')
+        setQuickProgressError(
+          t(
+            '该客户暂无收款邮箱，已自动切换为 $0 仅确认，请再次点击生成。',
+            'No billing email on file. Switched to $0 confirmation; click again to create.'
+          )
+        )
+      } else {
+        setQuickProgressError(
+          err instanceof Error
+            ? err.message
+            : t('生成推进短链失败，请重试', 'Failed to create progress link.')
+        )
+      }
+    } finally {
+      setQuickProgressSubmitting(false)
+    }
+  }
   const showProgressBar = detail ? shouldShowPaymentProgressBar(detail.fulfillment_mode) : false
   const showStageMedia = detail ? shouldShowStageMediaSection(detail.fulfillment_mode) : false
   const visibleMilestones = React.useMemo(
@@ -816,6 +963,390 @@ export function UnifiedOrderDetailSheet({
                         <span className="font-mono font-medium text-foreground">
                           {detail.threshold_policy_code}
                         </span>
+                      </div>
+                    ) : null}
+
+                    {/* 订单推进状态回显 & 原地快速创建推进短链 */}
+                    {detail.latest_progress_status ||
+                    (permissions.canAccessCustomOrders &&
+                      (isEligibleForQuickProgress || (!isCancelled && detail.customer_no))) ? (
+                      <div
+                        className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 text-xs space-y-2.5 dark:border-border dark:bg-muted/40"
+                        data-testid="detail-order-progress-section"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-medium text-muted-foreground">
+                              {t('订单推进', 'Order Progress')}
+                            </span>
+                            {detail.latest_progress_status ? (
+                              <>
+                                {(() => {
+                                  const qStatus = translateQueueStatus(
+                                    detail.latest_progress_status.queue_status
+                                  )
+                                  return (
+                                    <Badge
+                                      variant={qStatus.variant}
+                                      className="text-[11px]"
+                                      data-testid="detail-progress-status-badge"
+                                    >
+                                      {t(qStatus.zh, qStatus.en)}
+                                    </Badge>
+                                  )
+                                })()}
+                                <span
+                                  className="inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground tabular-nums dark:border-border"
+                                  data-testid="detail-progress-bucket-badge"
+                                >
+                                  {formatNotifyBucketBadge(
+                                    detail.latest_progress_status.notify_bucket,
+                                    detail.latest_progress_status.version_no,
+                                    locale === 'en' ? 'en' : 'zh'
+                                  )}
+                                </span>
+                                {detail.latest_progress_status.latest_short_url ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyText(
+                                        'progress_short_url',
+                                        detail.latest_progress_status!.latest_short_url!
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-background px-2 py-0.5 font-mono text-[11px] text-foreground hover:bg-accent cursor-pointer dark:border-border"
+                                    title={t('复制最新推进短链', 'Copy latest progress short link')}
+                                    data-testid="detail-copy-progress-short-url"
+                                  >
+                                    {copiedKey === 'progress_short_url' ? (
+                                      <Check className="h-3 w-3 text-emerald-700" />
+                                    ) : (
+                                      <Copy className="h-3 w-3 text-muted-foreground" />
+                                    )}
+                                    <span className="max-w-[160px] truncate">
+                                      {detail.latest_progress_status.latest_short_url}
+                                    </span>
+                                  </button>
+                                ) : null}
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                {t('暂无推进记录', 'No progress notice yet')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {permissions.canAccessCustomOrders && isEligibleForQuickProgress ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={quickProgressOpen ? 'outline' : 'default'}
+                                onClick={handleToggleQuickProgress}
+                                className={
+                                  quickProgressOpen
+                                    ? 'h-7 border-[#E5E2DC] bg-background px-2.5 text-xs'
+                                    : 'h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground'
+                                }
+                                data-testid="detail-toggle-quick-progress-btn"
+                              >
+                                <Send className="h-3 w-3" />
+                                {quickProgressOpen
+                                  ? t('收起', 'Close')
+                                  : t('创建推进通知链接', 'Create Progress Link')}
+                              </Button>
+                            ) : null}
+
+                            {permissions.canAccessCustomOrders &&
+                            !isCancelled &&
+                            detail.customer_no ? (
+                              <Link
+                                href={`/order-progress?customer_no=${encodeURIComponent(detail.customer_no)}&order_id=${encodeURIComponent(detail.id)}`}
+                                className="inline-flex items-center gap-0.5 text-xs font-medium text-[#0B0B0B] underline-offset-4 hover:underline dark:text-foreground"
+                                data-testid="detail-go-order-progress-btn"
+                              >
+                                {t('多单合并推进 →', 'Combine Orders →')}
+                              </Link>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        {/* In-place Quick Progress Link Creator Panel */}
+                        {quickProgressOpen &&
+                        isEligibleForQuickProgress &&
+                        quickProgressPreset ? (() => {
+                          const lockedZero = isOrderCollectionLocked(
+                            quickProgressCanCollect,
+                            detail.grand_total_cents
+                          )
+                          const isUnpriced = detail.grand_total_cents === null
+                          const effectiveInput = lockedZero ? '0' : quickProgressAmountInput
+                          const parsedCents = lockedZero
+                            ? 0
+                            : parseProgressAmountCents(effectiveInput)
+                          const isOverRemaining =
+                            !lockedZero &&
+                            checkDraftExceedsRemaining(
+                              parsedCents,
+                              quickProgressPreset.remainingCents
+                            )
+                          const suggestedInput =
+                            quickProgressPreset.draft.suggested_amount_input ?? '0'
+                          const autoMilestoneLabel = resolveDefaultMilestoneLabel(
+                            quickProgressPreset.activeBucket
+                          )
+                          const autoMilestoneDisplay =
+                            translateMilestoneLabel(autoMilestoneLabel)
+                          const shareUrl = quickProgressResult
+                            ? resolvePreferredShareUrl(quickProgressResult.response)
+                            : ''
+                          const customerMsg = quickProgressResult
+                            ? buildCustomerProgressMessage({
+                                url: shareUrl,
+                                itemCount: 1,
+                                totalAmountCents: quickProgressResult.amountCents,
+                                orderNumbers: [quickProgressResult.orderNo],
+                              })
+                            : ''
+
+                          return (
+                            <div
+                              data-testid="detail-quick-progress-panel"
+                              className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3 space-y-2.5 dark:border-border dark:bg-background"
+                            >
+                              {quickProgressPreset.visibleMediaCount === 0 ? (
+                                <div
+                                  data-testid="detail-quick-progress-no-media-hint"
+                                  className="flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
+                                >
+                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                  <span>
+                                    {t(
+                                      '当前暂无可见阶段素材，客户打开后将仅看到订单进度文字。',
+                                      'No visible stage media yet; customer will only see text progress.'
+                                    )}
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[11px] font-medium text-muted-foreground">
+                                    {t('本次金额 (USD)', 'Amount (USD)')}
+                                  </span>
+                                  <div className="relative w-28">
+                                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                                      $
+                                    </span>
+                                    <Input
+                                      type="text"
+                                      inputMode="decimal"
+                                      disabled={lockedZero || quickProgressSubmitting}
+                                      value={effectiveInput}
+                                      onChange={(e) => {
+                                        setQuickProgressDirty(true)
+                                        setQuickProgressError(null)
+                                        setQuickProgressAmountInput(e.target.value)
+                                      }}
+                                      aria-label={t('本次收款金额', 'Payment amount')}
+                                      data-testid="detail-quick-progress-amount-input"
+                                      className={`h-8 bg-background pl-6 font-mono text-xs tabular-nums ${
+                                        parsedCents === null || isOverRemaining
+                                          ? 'border-red-500'
+                                          : 'border-[#E5E2DC]'
+                                      }`}
+                                    />
+                                  </div>
+
+                                  {!lockedZero ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={parsedCents === 0 ? 'default' : 'outline'}
+                                      disabled={quickProgressSubmitting}
+                                      onClick={() => {
+                                        setQuickProgressDirty(true)
+                                        setQuickProgressError(null)
+                                        setQuickProgressAmountInput(
+                                          parsedCents === 0 && suggestedInput !== '0'
+                                            ? suggestedInput
+                                            : '0'
+                                        )
+                                      }}
+                                      className={
+                                        parsedCents === 0
+                                          ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
+                                          : 'h-8 border-[#E5E2DC] bg-background px-2.5 text-xs'
+                                      }
+                                      data-testid="detail-quick-progress-zero-toggle"
+                                    >
+                                      {t('$0 仅确认', '$0 Confirm Only')}
+                                    </Button>
+                                  ) : null}
+
+                                  {!lockedZero && parsedCents !== null && parsedCents > 0 ? (
+                                    <span className="rounded border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-[11px] text-muted-foreground">
+                                      {autoMilestoneDisplay
+                                        ? t(autoMilestoneDisplay.zh, autoMilestoneDisplay.en)
+                                        : autoMilestoneLabel}
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={
+                                    quickProgressSubmitting ||
+                                    parsedCents === null ||
+                                    isOverRemaining
+                                  }
+                                  onClick={() => void handleSubmitQuickProgress()}
+                                  className="h-8 bg-[#0B0B0B] px-3 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                                  data-testid="detail-quick-progress-submit-btn"
+                                >
+                                  {quickProgressSubmitting ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Send className="h-3.5 w-3.5" />
+                                  )}
+                                  {quickProgressSubmitting
+                                    ? t('生成中...', 'Creating...')
+                                    : t('生成推进短链', 'Create Short Link')}
+                                </Button>
+                              </div>
+
+                              {/* Inline validation / lock hints */}
+                              {isUnpriced ? (
+                                <p
+                                  data-testid="detail-quick-progress-unpriced-hint"
+                                  className="text-[11px] text-amber-800 dark:text-amber-300"
+                                >
+                                  {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
+                                </p>
+                              ) : !quickProgressCanCollect ? (
+                                <p
+                                  data-testid="detail-quick-progress-no-email-hint"
+                                  className="text-[11px] text-amber-800 dark:text-amber-300"
+                                >
+                                  {t(
+                                    '该客户暂无收款邮箱，仅支持 $0 确认',
+                                    'Customer has no billing email · $0 confirmation only'
+                                  )}
+                                </p>
+                              ) : parsedCents === null ? (
+                                <p className="text-[11px] text-red-600">
+                                  {t('金额格式无效', 'Invalid amount format')}
+                                </p>
+                              ) : isOverRemaining ? (
+                                <p className="text-[11px] text-red-600">
+                                  {t('超出剩余待付金额', 'Exceeds remaining balance')}
+                                </p>
+                              ) : !quickProgressDirty &&
+                                suggestedInput !== '0' &&
+                                parsedCents !== null &&
+                                parsedCents > 0 ? (
+                                <p className="text-[11px] text-muted-foreground tabular-nums">
+                                  {t(
+                                    `已按阶段门槛自动预填建议金额 $${suggestedInput}`,
+                                    `Pre-filled suggested amount $${suggestedInput}`
+                                  )}
+                                </p>
+                              ) : null}
+
+                              {quickProgressError ? (
+                                <p
+                                  data-testid="detail-quick-progress-error"
+                                  className="text-[11px] font-medium text-red-600"
+                                >
+                                  {quickProgressError}
+                                </p>
+                              ) : null}
+
+                              {/* In-place Generated Short Link Result */}
+                              {quickProgressResult ? (
+                                <div
+                                  data-testid="detail-quick-progress-result"
+                                  className="rounded-lg border border-[#0B0B0B] bg-[#F7F6F3] p-2.5 space-y-2 dark:border-primary dark:bg-muted/40"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span
+                                      data-testid="detail-quick-progress-short-url"
+                                      className="break-all font-mono text-xs font-semibold text-[#0B0B0B] dark:text-foreground"
+                                    >
+                                      {shareUrl}
+                                    </span>
+                                    <span className="text-[11px] text-emerald-700 font-medium tabular-nums">
+                                      {quickProgressResult.amountCents > 0
+                                        ? formatMoney(quickProgressResult.amountCents, 'usd')
+                                        : t('$0 确认', '$0 Confirm')}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="h-7 bg-[#0B0B0B] px-2.5 text-[11px] text-white hover:bg-[#0B0B0B]/90"
+                                      onClick={() =>
+                                        void copyText(
+                                          'quick_progress_url',
+                                          shareUrl,
+                                          t('推进短链已复制', 'Short link copied')
+                                        )
+                                      }
+                                      data-testid="detail-quick-progress-copy-url"
+                                    >
+                                      {copiedKey === 'quick_progress_url' ? (
+                                        <Check className="h-3 w-3" />
+                                      ) : (
+                                        <Copy className="h-3 w-3" />
+                                      )}
+                                      {t('复制短链', 'Copy Link')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px]"
+                                      onClick={() =>
+                                        void copyText(
+                                          'quick_progress_msg',
+                                          customerMsg,
+                                          t('英文消息模板已复制', 'Message copied')
+                                        )
+                                      }
+                                      data-testid="detail-quick-progress-copy-msg"
+                                    >
+                                      {copiedKey === 'quick_progress_msg' ? (
+                                        <Check className="h-3 w-3" />
+                                      ) : (
+                                        <MessageSquareText className="h-3 w-3" />
+                                      )}
+                                      {t('复制英文消息', 'Copy Message')}
+                                    </Button>
+                                    <Button
+                                      asChild
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px]"
+                                      data-testid="detail-quick-progress-preview"
+                                    >
+                                      <a
+                                        href={shareUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        <ExternalLink className="h-3 w-3" />
+                                        {t('预览', 'Preview')}
+                                      </a>
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
+                            </div>
+                          )
+                        })() : null}
                       </div>
                     ) : null}
                   </section>

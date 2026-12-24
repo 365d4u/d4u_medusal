@@ -7,6 +7,7 @@
 export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'custom-orders',
   'order-progress-links',
+  'order-progress-queue',
   'short-links',
   'payment-cards',
   'order-center',
@@ -63,6 +64,7 @@ const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
 const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
 const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
 const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
+const ORDER_PROGRESS_QUEUE_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -242,6 +244,44 @@ export function validateAdminProxySegments(
           status: 405,
           code: 'METHOD_NOT_ALLOWED',
           message: 'Only POST is allowed for order-progress-links/:id/revoke.',
+          allow: 'POST',
+        }
+      }
+    }
+  }
+
+  if (prefix === 'order-progress-queue') {
+    const isRoot = normalized.length === 1
+    const isDismiss =
+      normalized.length === 3 &&
+      normalized[2] === 'dismiss' &&
+      ORDER_PROGRESS_QUEUE_ORDER_ID_RE.test(normalized[1])
+    if (!isRoot && !isDismiss) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only GET order-progress-queue and POST order-progress-queue/:orderId/dismiss are allowlisted.',
+      }
+    }
+    if (method !== undefined) {
+      const upper = method.trim().toUpperCase()
+      if (isRoot && upper !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET is allowed for order-progress-queue.',
+          allow: 'GET',
+        }
+      }
+      if (isDismiss && upper !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST is allowed for order-progress-queue/:orderId/dismiss.',
           allow: 'POST',
         }
       }
@@ -631,6 +671,41 @@ export function validateAdminProxyMethod(
       return { ok: true }
     }
     if (/^\/[A-Za-z0-9_-]{1,80}\/revoke$/.test(rest)) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'order-progress-queue') {
+    const rest = adminPath.slice('/admin/order-progress-queue'.length)
+    if (rest === '') {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/[A-Za-z0-9_-]{1,128}\/dismiss$/.test(rest)) {
       if (method !== 'POST') {
         return {
           ok: false,

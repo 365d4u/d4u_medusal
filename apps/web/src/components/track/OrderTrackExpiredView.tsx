@@ -40,7 +40,7 @@ export function OrderTrackExpiredView({
         <p className="mt-3 text-sm leading-6 text-[#595959] sm:text-[15px]">
           {isUnavailable
             ? 'We could not load your crafting progress right now. Please try again in a moment, or sign in with the email address from your order to view all of your orders and updates.'
-            : 'To protect your privacy, text message progress links automatically expire. Sign in with the email address used on your order to view your complete order history and crafting milestones anytime.'}
+            : 'To protect your privacy, order progress links automatically expire and are no longer valid. Sign in with the email address used on your order to view your complete order history and crafting milestones anytime.'}
         </p>
 
         <div className="mt-6">
