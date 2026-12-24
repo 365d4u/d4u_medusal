@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { X } from 'lucide-react'
+import { StorefrontMediaPlaybackProvider } from '@/components/storefront/StorefrontMediaPlaybackProvider'
 import { CatalogSearchTracker } from '@/components/tracking/CatalogSearchTracker'
 import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
 import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
@@ -141,7 +142,8 @@ export function CatalogBrowseView({
   const breadcrumbJsonLd = buildBreadcrumbListJsonLd(breadcrumbs, basePath)
 
   return (
-    <main id="main-content" className="w-full bg-white text-[#111111]">
+    <StorefrontMediaPlaybackProvider>
+      <main id="main-content" className="w-full bg-white text-[#111111]">
       {breadcrumbJsonLd ? (
         <script
           type="application/ld+json"
@@ -280,6 +282,7 @@ export function CatalogBrowseView({
         activeCategoryHandle={activeCategoryHandle}
         filterConfig={filterConfig}
       />
-    </main>
+      </main>
+    </StorefrontMediaPlaybackProvider>
   )
 }

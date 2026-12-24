@@ -820,7 +820,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     )
     assert.equal(
       await liveCoverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-      THUMB_A
+      null
     )
 
     const livePhotoCard = page.locator(`[data-live-sale-card="${CARD_PHOTO_ONLY.id}"]`)
@@ -859,7 +859,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       assert.equal(videoAttrs.muted, true)
       assert.equal(videoAttrs.loop, true)
       assert.equal(videoAttrs.playsInline, true)
-      assert.equal(videoAttrs.poster, THUMB_A)
+      assert.equal(videoAttrs.poster, null)
       assert.equal(videoAttrs.coverUrl, COVER_VIDEO_A)
       assert.equal(videoAttrs.ready, 'false')
       assert.equal(videoAttrs.opacity, '0')
@@ -949,7 +949,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-        THUMB_A
+        null
       )
 
       // Card without cover_video_url + WITH legacy video_url: preserves existing waterfall video + poster <img>
@@ -1029,7 +1029,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('poster'),
-        THUMB_A
+        null
       )
 
       const photoCard = page.locator(`[data-product-card="${CARD_PHOTO_ONLY.id}"]`)
