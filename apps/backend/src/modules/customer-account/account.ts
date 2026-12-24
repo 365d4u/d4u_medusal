@@ -1,3 +1,5 @@
+import { ensureWebsiteCustomerProfile } from './customer-master'
+import { hasFormalDecision, optionalCustomerNo } from './customer-root'
 import { bestEffort, registration, type RegistrationMethod } from '../../lib/tracking/authoritative'
 import { inheritRegistrationAttribution, type TrackingClient } from '../tracking/service'
 import { createHmac, randomUUID } from 'node:crypto'
@@ -99,6 +101,17 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     }
     return !customer?.has_account
   }
+  async function signIn(tx:Connection,id:string,input:{device_label?:string,device_id?:string},verifiedEmail?:string) {
+    const no = await optionalCustomerNo(tx,async()=>{
+      const owner = await native.get(id)
+      const email = owner.email?.trim().toLowerCase()
+      // A returning Google subject may have changed mailbox. Never attach the new address.
+      if (!email || (verifiedEmail && verifiedEmail!==email)) return null
+      return ensureWebsiteCustomerProfile(tx,{email,medusa_customer_id:id,verified:!!verifiedEmail,
+        display_name:[owner.first_name,owner.last_name].filter(Boolean).join(' ') || null})
+    },true)
+    return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id),no)
+  }
   async function verifiedMailbox(id: string, family: unknown, code: string) {
     const verificationRequired = () => new AccountError(403,code)
     if (typeof family !== 'string' || !family) throw verificationRequired()
@@ -121,14 +134,15 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
   }
   async function readMirror<T>(id: string, family: unknown, load: (work: AccountWork, email: string) => Promise<T>) {
     const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
-    const result = await db.run(async work => {
+    const {result,legacy} = await db.run(async work => {
       if (typeof family !== 'string' || !await activeFamily(work, id, family)) throw revoked()
-      await claimFlowProducts(work, id, email)
+      const legacy = !await hasFormalDecision(work,id)
+      if (legacy) await claimFlowProducts(work, id, email)
       const result = await load(work, email)
       if (!await activeFamily(work, id, family)) throw revoked()
-      return result
+      return {result,legacy}
     })
-    scheduleFlowRefresh(db, id, email)
+    if (legacy) scheduleFlowRefresh(db, id, email)
     return result
   }
   async function readStudio<T extends StudioOrder>(
@@ -169,7 +183,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         const customer = await native.ensure(input.email,input)
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
-        const session = await work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
+        const session = await work.transaction(tx => signIn(tx,customer.id,input,input.email))
         if (first) trackRegistration(customer.id,'email_otp',input.anonymous_id,client)
         return session
       })
@@ -184,7 +198,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         if (customer) await work.lock('customer:' + customer.id)
         await native.verifyPassword(customer?.id,input.email,input.password)
         if (!customer) throw invalidCredentials()
-        return work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
+        return work.transaction(tx => signIn(tx,customer.id,input))
       })
     },
     reset(input: Input<'reset'>) {
@@ -204,7 +218,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
           return owner.id
         })
         await writePassword(work,id,email,new_password)
-        return work.transaction(tx => newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id)))
+        return work.transaction(tx => signIn(tx,id,input,email))
       })
     },
     googleChallenge: () => db.run(issueGoogleChallenge),
@@ -237,7 +251,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
           await challenge?.consume(tx)
           if (!rows.length) await tx.query(`INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized)
             VALUES($1,$2,'google',$3,$4)`, [randomUUID(),id,subject,email])
-          return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
+          return signIn(tx,id,input,email)
         })
         if (!rows.length && first) trackRegistration(id,'google',input.anonymous_id,client)
         return session
@@ -327,13 +341,13 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return page
     },
     async studioOrders(id: string, family: unknown) {
-      const mode = productsMode()
+      const mode = await db.run(work=>hasFormalDecision(work,id,true)) ? 'mirror' : productsMode()
       if (mode === 'mirror')
         return readMirror(id, family, (work, email) => mirrorProducts(work, id, email, ['standard', 'custom']))
       return { orders: await readStudio(id, family, studioOrders, mode === 'shadow') }
     },
     async studioOrder(id: string, family: unknown, orderNo: string) {
-      const mode = productsMode()
+      const mode = await db.run(work=>hasFormalDecision(work,id,true)) ? 'mirror' : productsMode()
       const order = mode === 'mirror'
         ? await readMirror(id, family, (work, email) => mirrorDetail(work, id, email, orderNo))
         : (await readStudio(id, family, async email => {

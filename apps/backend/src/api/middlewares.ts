@@ -160,6 +160,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/reviews/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
+  { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin(?!\/catalog-cli(?:\/|$))(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
@@ -192,7 +193,7 @@ export default defineMiddlewares({ routes: [
   ] },
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
-  { matcher: /^\/store\/account\/(?:profile|password|addresses|orders|chat-history)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  { matcher: /^\/store\/account\/(?:profile|password|addresses|orders|products|chat-history)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   { matcher: '/store/account/studio-orders/:orderNo', method: 'GET', middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   // Delegated refunds must retain the native route's RBAC policies.
   { matcher: /^\/admin\/payments\/[^/]+\/refund\/?$/i, method:'POST', middlewares: [

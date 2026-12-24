@@ -1,3 +1,4 @@
+import { customerOrderAccess, hasFormalDecision } from '../modules/customer-account/customer-root'
 import { noteAuditActor } from '../modules/staff-iam/audit-actor'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
@@ -39,6 +40,7 @@ const readPath = /^\/(?:(?:order-center\/orders|custom-orders)(?:\/[A-Za-z0-9_-]
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 
 interface PreviewGrant extends StorefrontPreviewPermissions {
+  customer_scope?: string
   staff_open_id: string
   actor_user_id: string
   iam_session_id: string
@@ -110,6 +112,13 @@ async function customerSummary(customerId: string): Promise<PreviewCustomerSumma
   return customer
 }
 
+async function previewCustomerScope(id:string) {
+  if (!await hasFormalDecision(pool(),id)) return undefined
+  const {email} = await customerSummary(id)
+  const root = await customerOrderAccess(pool(),id,email?.trim().toLowerCase() ?? null)
+  return root ? root.root_customer_no+':'+root.version : 'blocked'
+}
+
 export async function issuePreviewCode(req: AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }, res: MedusaResponse) {
   privateHeaders(res)
   try {
@@ -128,6 +137,7 @@ export async function issuePreviewCode(req: AuthenticatedMedusaRequest & { staff
     const permissions = previewPermissions(grant)
     const now = Date.now()
     const record: PreviewGrant = {
+      customer_scope:await previewCustomerScope(customer_id),
       staff_open_id: iam.openId, actor_user_id: actor, iam_session_id: iam.context.user_metadata.iam.session_id,
       local_session_id: iam.localSessionId, customer_id, ...permissions,
       created_at: now, expires_at: now + PREVIEW_CODE_TTL_SECONDS * 1000,
@@ -162,6 +172,7 @@ async function revalidate(req:MedusaRequest, config: IamConfig, record: PreviewG
   noteAuditActor(req,{user_id:record.actor_user_id,open_id:record.staff_open_id})
   const grant = await currentStaffGrant(record.actor_user_id)
   if (!allowsStaffRequest(grant, 'POST', issuePath)) forbidden()
+  if (record.customer_scope!==await previewCustomerScope(record.customer_id)) expired()
   const permissions = previewPermissions(grant, record)
   if (!permissions.authorized_order_kinds.length) forbidden()
   if (record.expires_at <= Date.now()) expired()
@@ -240,7 +251,7 @@ async function previewStudioOrders(req: MedusaRequest, customerId: string, mode:
   if (mode === 'list' ? fields.length !== 0 :
       fields.length !== 1 || typeof number !== 'string' || !studioOrderNumber.test(number)) invalid()
 
-  const source = productsMode()
+  const source = await hasFormalDecision(pool(),customerId,true) ? 'mirror' : productsMode()
   if (source === 'mirror') {
     // Preview stays entirely on the read path. A shared mailbox cannot grant
     // access to a different customer, even when reading by an old order number.

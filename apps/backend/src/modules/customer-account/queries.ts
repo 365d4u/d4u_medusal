@@ -1,3 +1,4 @@
+import { optionalCustomerNo, resolveRootCustomer } from './customer-root'
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { accountOrderQuery } from '../../adapters/order-center-query'
 import type { AccountCustomerProfile, AccountStandardOrderSummary } from '../../shared/contracts'
@@ -5,7 +6,8 @@ import type { medusaAccount } from '../../adapters/medusa-account'
 import type { Connection } from '../customization/store'
 
 export const liveSession = 'deleted_at IS NULL AND revoked_at IS NULL AND rotated_at IS NULL AND expires_at>clock_timestamp()'
-export async function profile(db: Connection, native: ReturnType<typeof medusaAccount>, id: string): Promise<AccountCustomerProfile> {
+export async function profile(db: Connection, native: ReturnType<typeof medusaAccount>, id: string,
+  options:{customerNo?:string|null,transaction?:boolean}={}): Promise<AccountCustomerProfile> {
   const { email,first_name,last_name,phone } = await native.get(id)
   const { rows: [summary] } = await db.query(`SELECT
     EXISTS (SELECT 1 FROM d4u_custom_order WHERE customer_id=$1 AND deleted_at IS NULL
@@ -17,7 +19,10 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
   const balances = groups.filter(row => Number(row.amount_cents)>0).map(row => ({
     currency_code: row.currency_code, amount_cents: Number(row.amount_cents),
   }))
-  return { id,email,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
+  const customer_no = options.customerNo !== undefined ? options.customerNo : await optionalCustomerNo(db,async()=>
+    email ? (await resolveRootCustomer(db,{email,medusa_customer_id:id}))?.root_customer_no ?? null : null,
+    !!options.transaction)
+  return { id,email,customer_no,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
     has_password: await native.hasPassword(id,email), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
     custom_orders_summary: { active_count: groups.reduce((n,row)=>n+Number(row.active_count),0),
       pending_review_count: groups.reduce((n,row)=>n+Number(row.pending),0),

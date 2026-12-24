@@ -1,3 +1,4 @@
+import { customerOrderAccess } from './customer-root'
 import { orderKey } from '../../adapters/flow-studio-orders'
 import { paidProductOrdersQuery } from '../../adapters/order-center-query'
 import type { Connection } from '../customization/store'
@@ -71,17 +72,51 @@ function summary(row: SummaryRow): StudioOrder {
     preview_url: row.preview_url, total_cents: amount(row.total_cents), paid_cents: amount(row.paid_cents) }
 }
 
+// For migrated customers use the whole CUS family, without following a
+// recycled CRM key to a different CUS. Independent claims stay account-local.
+export function familyOrderGrant(nos:'$1::text[]'|'f.nos') {
+  // Prefer the live Item 517 directory. A CRM reassignment must also remove
+  // access via the historical copy on the profile or its merge target.
+  const crm = `SELECT crm_id FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY(${nos})
+    UNION ALL SELECT p.crm_id FROM public.d4u_customer_profile p
+      WHERE p.customer_no=ANY(${nos}) AND p.crm_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging c
+          WHERE c.crm_id=p.crm_id OR c.flow_cus_id=ANY(${nos}))`
+  return `s.link_source<>'hold' AND (
+    (s.flow_cus_id=ANY(${nos}) AND (s.crm_id IS NULL OR s.crm_id=ANY(ARRAY(${crm}))))
+    OR (s.flow_cus_id IS NULL AND s.crm_id=ANY(ARRAY(${crm})))
+  )`
+}
+
+async function orderScope(db:Connection,id:string,email:string|null) {
+  const root = await customerOrderAccess(db,id,email)
+  if (root===undefined) return {sql:visible,params:[id,email,mailboxWhitespace]}
+  if (!root) return null
+  return {
+    sql:`FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder}
+      AND (${familyOrderGrant('$1::text[]')} OR (s.linked_customer_id=$2 AND ${directGrant}
+        AND (s.link_source<>'auto_email' OR (s.flow_email_normalized=$3 AND NOT EXISTS (
+          SELECT 1 FROM public.d4u_customer_profile p WHERE p.customer_no=s.flow_cus_id)))))`,
+    params:[root.all_customer_nos,id,email],
+  }
+}
+
 export async function mirrorRows(db: Connection, customerId: string, email: string | null) {
-  return (await db.query<SummaryRow>(mirrorListSql, [customerId, email, mailboxWhitespace])).rows
+  const scope = await orderScope(db,customerId,email)
+  if (!scope) return []
+  return (await db.query<SummaryRow>(`SELECT ${columns} ${scope.sql}
+    ORDER BY coalesce(source_updated_at,created_at) DESC,id`,scope.params)).rows
 }
 
 export async function mirrorDetail(db: Connection, customerId: string, email: string | null, key: string):
   Promise<StudioOrderDetail | null> {
+  const scope = await orderScope(db,customerId,email)
+  if (!scope) return null
   const column = studioDetailKey.test(key) ? 'id' : 'order_no'
   const { rows: [row] } = await db.query<SummaryRow & {detail_json: Partial<StudioOrderDetail>, product:string}>(
     `SELECT ${columns},detail_json,upper(btrim(flow_product_no)) AS product
-      ${visible} AND ${column}=$4 ORDER BY id LIMIT 1`,
-    [customerId, email, mailboxWhitespace, key])
+      ${scope.sql} AND ${column}=$4 ORDER BY id LIMIT 1`,
+    [...scope.params,key])
   if (!row) return null
   // A pending upload may predate the order. Never expose it to two pieces whose
   // normalized product numbers collide. Already linked media stays on its piece.

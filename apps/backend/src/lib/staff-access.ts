@@ -123,6 +123,13 @@ export function previewPermissions(grant: StaffGrant | null, issued?: Storefront
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/customer-profiles(?:\/|$)/.test(resource)) {
+    if (!hasCustomerAccess(grant)) return false
+    const suffix = resource.slice('/admin/customer-profiles'.length).replace(/\/$/,'')
+    return (method==='GET' && /^(?:\/[^/]+)?$/.test(suffix)) ||
+      (method==='PATCH' && /^\/[^/]+$/.test(suffix)) ||
+      (method==='POST' && /^(?:\/merge(?:\/preview)?|\/[^/]+\/identities(?:\/CID_[0-9A-F]{32}\/revoke)?)?$/.test(suffix))
+  }
   if (resource.startsWith('/admin/customer-tools/')) {
     if (!hasCustomerAccess(grant)) return false
     return (method === 'GET' && resource === '/admin/customer-tools/search') ||

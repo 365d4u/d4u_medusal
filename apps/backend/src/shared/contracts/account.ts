@@ -5,6 +5,7 @@ import { trackingId } from './tracking'
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
 export interface AccountCustomerProfile {
+  customer_no?: string | null
   id: string
   email: string
   first_name: string | null
