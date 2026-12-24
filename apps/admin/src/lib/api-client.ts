@@ -27,6 +27,13 @@ import {
   type ManualRefundRequest,
   type ManualRefundResponse,
   type OrderPaymentLink,
+  type OrderStageMediaCommitRequest,
+  type OrderStageMediaPresignRequest,
+  type OrderStageMediaPresignResponse,
+  type OrderStageMediaResponse,
+  type OrderStageMediaVersionRequest,
+  type OrderStageMediaVersionResponse,
+  type OrderStageMediaVisibilityRequest,
   type PaymentBillAddress,
   type PaymentBillDetail,
   type PaymentBillRef,
@@ -217,6 +224,26 @@ const CODE_MESSAGES: Record<string, string> = {
     '登记退款金额超过所选入账流水的剩余可退余额 / Refund amount exceeds remaining balance of the selected payment.',
   REFUND_BALANCE_CONFLICT:
     '订单收款余额发生变动，请刷新最新订单后重试 / Payment balance changed; please refresh and retry.',
+  STAGE_NOT_REACHED:
+    '当前阶段尚未解锁，无法添加或新建素材版本 / This stage is not unlocked yet.',
+  PREVIOUS_PRODUCTION_STEP_REQUIRED:
+    '请先添加上一步生产环节的可见素材后再继续 / Add visible media for the previous production step first.',
+  CURRENT_VERSION_EMPTY:
+    '当前最新版本暂无可见素材，请先添加素材后再新建版本 / Add visible media to the latest version before creating a new version.',
+  STAGE_VERSION_NOT_FOUND:
+    '目标版本不存在或已变动，请刷新订单后重试 / Stage version not found; please refresh and retry.',
+  STAGE_MEDIA_NOT_FOUND:
+    '未找到对应素材记录，请刷新订单后重试 / Stage media item not found; please refresh and retry.',
+  UPLOAD_NOT_FOUND:
+    '文件尚未上传完成，请重新上传 / Uploaded file was not found; please upload again.',
+  INVALID_UPLOADED_MEDIA:
+    '文件校验未通过，请重新选择图片或视频上传 / Uploaded file could not be verified; please try again.',
+  UPLOAD_VERIFICATION_FAILED:
+    '文件核验暂时不可用，请稍后重试 / File verification is temporarily unavailable; please retry.',
+  MEDIA_ALREADY_REGISTERED:
+    '该素材已保存，无需重复提交 / This media file has already been saved.',
+  INVALID_STAGE_MEDIA_REQUEST:
+    '提交的素材信息无效，请检查文件格式与大小后重试 / Invalid stage media request.',
   IAM_LOGIN_REQUIRED:
     '需要有效员工登录会话，请重新登录后重试 / Staff login session required.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
@@ -1075,6 +1102,63 @@ export const adminApi = {
       {
         method: 'POST',
         body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  createUnifiedOrderStageMediaVersion(
+    id: string,
+    body: OrderStageMediaVersionRequest
+  ): Promise<OrderStageMediaVersionResponse> {
+    return requestJson<OrderStageMediaVersionResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/versions`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  presignUnifiedOrderStageMediaUpload(
+    id: string,
+    body: OrderStageMediaPresignRequest,
+    signal?: AbortSignal
+  ): Promise<OrderStageMediaPresignResponse> {
+    return requestJson<OrderStageMediaPresignResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/presign`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        signal,
+        strictJson: true,
+      }
+    )
+  },
+  commitUnifiedOrderStageMedia(
+    id: string,
+    body: OrderStageMediaCommitRequest,
+    signal?: AbortSignal
+  ): Promise<OrderStageMediaResponse> {
+    return requestJson<OrderStageMediaResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        signal,
+        strictJson: true,
+      }
+    )
+  },
+  updateUnifiedOrderStageMediaVisibility(
+    id: string,
+    mediaId: string,
+    body: OrderStageMediaVisibilityRequest
+  ): Promise<OrderStageMediaResponse> {
+    return requestJson<OrderStageMediaResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/${encodeURIComponent(mediaId)}`,
+      {
+        method: 'PATCH',
+        body: body as unknown as Record<string, unknown>,
+        strictJson: true,
       }
     )
   },
