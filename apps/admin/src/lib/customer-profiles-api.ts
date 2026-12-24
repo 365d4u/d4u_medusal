@@ -20,7 +20,7 @@ import type {
   CustomerIdentityStatus,
   CustomerProfileStatus,
 } from '@d4u/contracts'
-import type { CustomerSearchItem, OrderKind } from './admin-types'
+import type { CustomerSearchItem, OrderKind, StaffSession } from './admin-types'
 import { adminApi, AdminApiError } from './api-client'
 import type { AdminLocale } from './i18n'
 import {
@@ -28,6 +28,7 @@ import {
   type NavPermissions,
   type StaffGrantOrSession,
 } from './permissions'
+import { normalizeTransitionCapabilities } from './transition-capabilities'
 
 export type {
   AdminCustomerIdentity,
@@ -130,6 +131,10 @@ export const CUSTOMER_PROFILE_ERROR_MESSAGES: Record<string, LocalizedErrorMessa
     zh: '登录会话已失效，请重新登录后重试。',
     en: 'Staff session expired. Please sign in again.',
   },
+  TRANSITION_MANAGED_BY_FLOW: {
+    zh: '当前暂不支持在此手工合并客户，请前往原订单管理系统处理；客户查询、邮箱管理与合并记录查看不受影响。',
+    en: 'Manual customer merges are currently managed in the external order system. Viewing customers, managing emails, and viewing merge history remain available here.',
+  },
   NETWORK_ERROR: {
     zh: '网络连接异常，重试将自动复用本次请求编号以避免重复执行。',
     en: 'Network error. Retrying will safely reuse the same request ID.',
@@ -177,6 +182,20 @@ export function isCustomerProfileVersionConflict(err: unknown): boolean {
   return err.code === 'CUSTOMER_VERSION_CONFLICT' || err.code === 'VERSION_CONFLICT'
 }
 
+export function isCustomerMergeTransitionDenied(err: unknown): boolean {
+  return (
+    err instanceof AdminApiError &&
+    err.status === 403 &&
+    err.code === 'TRANSITION_MANAGED_BY_FLOW'
+  )
+}
+
+export function getCustomerMergeTransitionDeniedMessage(
+  locale: AdminLocale = 'zh-CN'
+): string {
+  return getCustomerProfileErrorMessage('TRANSITION_MANAGED_BY_FLOW', locale)
+}
+
 export function canAccessCustomerProfiles(input: StaffGrantOrSession): boolean {
   if (!input) return false
   if ('grant' in input) {
@@ -184,6 +203,88 @@ export function canAccessCustomerProfiles(input: StaffGrantOrSession): boolean {
     return resolveNavPermissions(input.grant).canAccessCustomers
   }
   return resolveNavPermissions(input).canAccessCustomers
+}
+
+export interface CustomerMergeAccessInput {
+  session?: Pick<
+    StaffSession,
+    'authenticated' | 'pending_access' | 'grant' | 'transition_capabilities'
+  > | null
+  permissions?: Pick<NavPermissions, 'canAccessCustomers'> | null
+  transitionCapabilities?: unknown
+  loading?: boolean
+  pendingAccess?: boolean
+  error?: string | null
+  profileStatus?: CustomerProfileStatus | string | null
+}
+
+export interface CustomerMergeAccessState {
+  canMerge: boolean
+  canAbsorbOther: boolean
+  canMergeIntoOther: boolean
+  mutationsEnabled: boolean
+}
+
+/**
+ * Resolves whether manual customer merge actions and dialog submission are open.
+ * Strictly fails closed (`false`) on loading, pending access, error, missing/non-boolean
+ * `transition_capabilities.custom_order_admin_mutations_enabled`, missing staff permission,
+ * or non-active profile status.
+ */
+export function resolveCustomerMergeAccess(
+  input: CustomerMergeAccessInput | null | undefined
+): CustomerMergeAccessState {
+  if (!input || input.loading === true || input.pendingAccess === true || Boolean(input.error)) {
+    return {
+      canMerge: false,
+      canAbsorbOther: false,
+      canMergeIntoOther: false,
+      mutationsEnabled: false,
+    }
+  }
+
+  const hasSessionAccess = (
+    s: CustomerMergeAccessInput['session']
+  ): boolean => {
+    if (!s || s.authenticated !== true || s.pending_access === true) return false
+    return resolveNavPermissions(s.grant).canAccessCustomers
+  }
+
+  const hasStaffAccess =
+    input.permissions !== undefined && input.permissions !== null
+      ? input.permissions.canAccessCustomers === true &&
+        (input.session === undefined || hasSessionAccess(input.session))
+      : hasSessionAccess(input.session)
+
+  if (!hasStaffAccess) {
+    return {
+      canMerge: false,
+      canAbsorbOther: false,
+      canMergeIntoOther: false,
+      mutationsEnabled: false,
+    }
+  }
+
+  const rawCapabilities =
+    input.transitionCapabilities !== undefined
+      ? input.transitionCapabilities
+      : input.session?.transition_capabilities
+  const mutationsEnabled =
+    normalizeTransitionCapabilities(rawCapabilities).custom_order_admin_mutations_enabled === true &&
+    (input.session?.transition_capabilities === undefined ||
+      normalizeTransitionCapabilities(input.session.transition_capabilities)
+        .custom_order_admin_mutations_enabled === true)
+
+  const profileActive =
+    input.profileStatus === undefined ? true : input.profileStatus === 'active'
+
+  const canMerge = mutationsEnabled && profileActive
+  return {
+    canMerge,
+    canAbsorbOther: canMerge,
+    canMergeIntoOther: canMerge,
+    mutationsEnabled,
+  }
 }
 
 export function createMergeRequestId(): string {

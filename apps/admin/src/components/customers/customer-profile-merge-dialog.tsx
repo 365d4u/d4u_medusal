@@ -18,7 +18,10 @@ import {
   customerProfilesApi,
   evaluateCustomerMergePrecheck,
   formatCustomerProfileError,
+  getCustomerMergeTransitionDeniedMessage,
+  isCustomerMergeTransitionDenied,
   isCustomerProfileVersionConflict,
+  resolveCustomerMergeAccess,
   resolveStableMergeRequestId,
   translateCustomerIdentityStatus,
   translateCustomerProfileStatus,
@@ -29,6 +32,7 @@ import {
   type StableMergeRequestState,
 } from '@/lib/customer-profiles-api'
 import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -54,6 +58,7 @@ interface CustomerProfileMergeDialogProps {
   initialDirection?: MergeDirection
   onMerged: (result: AdminCustomerMergeResponse) => void
   onRefreshCurrentProfile: () => Promise<AdminCustomerProfileDetail | null>
+  onTransitionDenied?: (message: string) => void
 }
 
 function identityStatusBadgeVariant(
@@ -81,8 +86,38 @@ export function CustomerProfileMergeDialog({
   initialDirection = 'absorb_other',
   onMerged,
   onRefreshCurrentProfile,
+  onTransitionDenied,
 }: CustomerProfileMergeDialogProps) {
   const { locale, t } = useAdminI18n()
+  const {
+    session,
+    permissions,
+    transitionCapabilities,
+    loading: sessionLoading,
+    pendingAccess,
+    error: sessionError,
+  } = useStaffSession()
+  const canMergeCustomers = React.useMemo(
+    () =>
+      resolveCustomerMergeAccess({
+        session,
+        permissions,
+        transitionCapabilities,
+        loading: sessionLoading,
+        pendingAccess,
+        error: sessionError,
+        profileStatus: currentProfile.status,
+      }).canMerge,
+    [
+      session,
+      permissions,
+      transitionCapabilities,
+      sessionLoading,
+      pendingAccess,
+      sessionError,
+      currentProfile.status,
+    ]
+  )
 
   const [direction, setDirection] = React.useState<MergeDirection>(initialDirection)
   const [searchTerm, setSearchTerm] = React.useState('')
@@ -123,7 +158,7 @@ export function CustomerProfileMergeDialog({
   }, [open, initialDirection])
 
   React.useEffect(() => {
-    if (!open) {
+    if (!open || !canMergeCustomers) {
       searchAbortRef.current?.abort()
       detailAbortRef.current?.abort()
       previewAbortRef.current?.abort()
@@ -163,7 +198,7 @@ export function CustomerProfileMergeDialog({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [open, searchTerm, currentProfile.customer_no, locale])
+  }, [open, canMergeCustomers, searchTerm, currentProfile.customer_no, locale])
 
   const loadCounterpartDetail = React.useCallback(
     async (customerNo: string) => {
@@ -204,7 +239,14 @@ export function CustomerProfileMergeDialog({
   // Server-side read-only merge preview (POST /admin/customer-profiles/merge/preview)
   React.useEffect(() => {
     previewAbortRef.current?.abort()
-    if (!open || mergeResult || !sourceProfile || !targetProfile || !precheck.canSubmit) {
+    if (
+      !open ||
+      !canMergeCustomers ||
+      mergeResult ||
+      !sourceProfile ||
+      !targetProfile ||
+      !precheck.canSubmit
+    ) {
       setServerPreview(null)
       setPreviewLoading(false)
       setPreviewError(null)
@@ -248,6 +290,7 @@ export function CustomerProfileMergeDialog({
     }
   }, [
     open,
+    canMergeCustomers,
     mergeResult,
     sourceProfile,
     targetProfile,
@@ -266,6 +309,7 @@ export function CustomerProfileMergeDialog({
   )
 
   const canSubmit =
+    canMergeCustomers &&
     Boolean(sourceProfile && targetProfile) &&
     precheck.canSubmit &&
     previewMatchesCurrent &&
@@ -298,6 +342,11 @@ export function CustomerProfileMergeDialog({
 
   const handleSubmitMerge = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canMergeCustomers) {
+      const deniedMessage = getCustomerMergeTransitionDeniedMessage(locale)
+      setSubmitError(deniedMessage)
+      return
+    }
     if (!sourceProfile || !targetProfile || !canSubmit) return
 
     setSubmitting(true)
@@ -335,8 +384,13 @@ export function CustomerProfileMergeDialog({
       )
       onMerged(result)
     } catch (err) {
-      setSubmitError(formatCustomerProfileError(err, locale))
+      const message = formatCustomerProfileError(err, locale)
+      setSubmitError(message)
       setVersionConflict(isCustomerProfileVersionConflict(err))
+      if (isCustomerMergeTransitionDenied(err)) {
+        toast.warning(message)
+        onTransitionDenied?.(message)
+      }
     } finally {
       setSubmitting(false)
     }
@@ -494,6 +548,8 @@ export function CustomerProfileMergeDialog({
       </div>
     )
   }
+
+  if (!canMergeCustomers) return null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

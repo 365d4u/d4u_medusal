@@ -18,6 +18,7 @@ import {
   registerUnauthorizedHandler,
 } from '../../src/lib/api-client.ts'
 import { formatUnifiedOrderError } from '../../src/lib/unified-orders-api.ts'
+import { formatCustomerProfileError } from '../../src/lib/customer-profiles-api.ts'
 import { formatPaymentBillsError } from '../../src/lib/payment-bills-helpers.ts'
 import {
   buildProgressLinkCreatePayload,
@@ -232,6 +233,8 @@ test('403 PROGRESS_PAYMENT_DISABLED and TRANSITION_MANAGED_BY_FLOW show friendly
   assert.ok(formatUnifiedOrderError(errMut, 'zh-CN').includes('素材管理'))
   assert.ok(formatPaymentBillsError(errPay, 'zh-CN').includes('纯进度确认通知'))
   assert.ok(formatPaymentBillsError(errMut, 'zh-CN').includes('常规无目标账单'))
+  assert.ok(formatCustomerProfileError(errMut, 'zh-CN').includes('手工合并客户'))
+  assert.doesNotMatch(formatCustomerProfileError(errMut, 'zh-CN'), /\b(?:Flow|BFF|R2)\b/i)
 
   // Verify requestJson invokes transitionDeniedHandler without invoking unauthorizedHandler
   const originalFetch = globalThis.fetch
@@ -445,6 +448,8 @@ test('transition gating preserves all underlying components dynamically with zer
     'app/(console)/orders/payment-cards/page.tsx',
     'components/orders/custom-fulfillment-sheet.tsx',
     'app/(console)/finance/reconciliation/page.tsx',
+    'components/customers/customer-profile-detail-sheet.tsx',
+    'components/customers/customer-profile-merge-dialog.tsx',
   ]
 
   const forbiddenBlur = new RegExp('backdrop' + '-(blur|filter)', 'i')

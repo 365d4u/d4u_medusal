@@ -5,7 +5,11 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import type { StaffGrant, StaffSession } from '../../src/lib/admin-types.ts'
-import { AdminApiError } from '../../src/lib/api-client.ts'
+import {
+  AdminApiError,
+  registerTransitionDeniedHandler,
+  registerUnauthorizedHandler,
+} from '../../src/lib/api-client.ts'
 import {
   CONSOLE_BFF_SECRET_HEADER,
   CONSOLE_IAM_SID_COOKIE_NAME,
@@ -34,8 +38,11 @@ import {
   customerProfilesApi,
   evaluateCustomerMergePrecheck,
   formatCustomerProfileError,
+  getCustomerMergeTransitionDeniedMessage,
   getCustomerProfileErrorMessage,
+  isCustomerMergeTransitionDenied,
   isCustomerProfileVersionConflict,
+  resolveCustomerMergeAccess,
   resolveCustomerProfilePreviewCustomerId,
   resolveStableMergeRequestId,
   resolveStorefrontPreviewAccess,
@@ -830,4 +837,374 @@ test('UI static guardrails: zero backdrop-blur, unified orders links, zero engin
   )
   assert.equal(existingCustomersPage.includes('StorefrontOrdersDialog'), true)
   assert.equal(existingCustomersPage.includes('前台客户视角'), true)
+})
+
+test('Item 659 Stage 2: resolveCustomerMergeAccess enforces fail-closed transition gating across on/off, default/loading/error, and both merge directions', () => {
+  const customersGrant = makeGrant({ pages: ['customers'] })
+  const customersPermissions = resolveNavPermissions(customersGrant)
+  const makeSession = (
+    transition_capabilities?: StaffSession['transition_capabilities'],
+    overrides: Partial<StaffSession> = {}
+  ): StaffSession => ({
+    authenticated: true,
+    pending_access: false,
+    auth_provider: 'staff_iam',
+    iam_profile: null,
+    pages: [],
+    grant: customersGrant,
+    ...(transition_capabilities !== undefined ? { transition_capabilities } : {}),
+    ...overrides,
+  })
+
+  // 1. Switch OFF (including when payment switch is ON) -> both directions closed
+  const offState = resolveCustomerMergeAccess({
+    session: makeSession({
+      order_progress_payment_enabled: true,
+      custom_order_admin_mutations_enabled: false,
+    }),
+    permissions: customersPermissions,
+    transitionCapabilities: {
+      order_progress_payment_enabled: true,
+      custom_order_admin_mutations_enabled: false,
+    },
+    loading: false,
+    pendingAccess: false,
+    error: null,
+    profileStatus: 'active',
+  })
+  assert.deepEqual(offState, {
+    canMerge: false,
+    canAbsorbOther: false,
+    canMergeIntoOther: false,
+    mutationsEnabled: false,
+  })
+
+  // 2. Switch ON (strictly boolean true, independent of payment switch) -> both directions open
+  const onState = resolveCustomerMergeAccess({
+    session: makeSession({
+      order_progress_payment_enabled: false,
+      custom_order_admin_mutations_enabled: true,
+    }),
+    permissions: customersPermissions,
+    transitionCapabilities: {
+      order_progress_payment_enabled: false,
+      custom_order_admin_mutations_enabled: true,
+    },
+    loading: false,
+    pendingAccess: false,
+    error: null,
+    profileStatus: 'active',
+  })
+  assert.deepEqual(onState, {
+    canMerge: true,
+    canAbsorbOther: true,
+    canMergeIntoOther: true,
+    mutationsEnabled: true,
+  })
+
+  // 3. Default / missing / loading / pending / error / malformed values -> fail closed
+  const failClosedCases = [
+    null,
+    undefined,
+    {
+      session: makeSession(undefined),
+      permissions: customersPermissions,
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession({
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      }),
+      permissions: customersPermissions,
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      loading: true,
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession({
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      }),
+      permissions: customersPermissions,
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      pendingAccess: true,
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession({
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      }),
+      permissions: customersPermissions,
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      error: 'Network error',
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession(undefined),
+      permissions: customersPermissions,
+      transitionCapabilities: { custom_order_admin_mutations_enabled: 'true' },
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession(undefined),
+      permissions: customersPermissions,
+      transitionCapabilities: { custom_order_admin_mutations_enabled: 1 },
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession(undefined),
+      permissions: customersPermissions,
+      transitionCapabilities: null,
+      profileStatus: 'active',
+    },
+    // Preserves existing staff permission and profile status checks even when switch is ON
+    {
+      session: makeSession(
+        {
+          order_progress_payment_enabled: false,
+          custom_order_admin_mutations_enabled: true,
+        },
+        { grant: makeGrant({ pages: ['orders'] }) }
+      ),
+      permissions: resolveNavPermissions(makeGrant({ pages: ['orders'] })),
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      profileStatus: 'active',
+    },
+    {
+      session: makeSession({
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      }),
+      permissions: customersPermissions,
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      profileStatus: 'merged',
+    },
+    {
+      session: makeSession({
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      }),
+      permissions: customersPermissions,
+      transitionCapabilities: {
+        order_progress_payment_enabled: false,
+        custom_order_admin_mutations_enabled: true,
+      },
+      profileStatus: 'hold',
+    },
+  ]
+
+  for (const tc of failClosedCases) {
+    const res = resolveCustomerMergeAccess(tc)
+    assert.equal(res.canMerge, false)
+    assert.equal(res.canAbsorbOther, false)
+    assert.equal(res.canMergeIntoOther, false)
+  }
+})
+
+test('Item 659 Stage 2: 403 TRANSITION_MANAGED_BY_FLOW on customer merge shows gentle Chinese message and preserves staff session', async () => {
+  const err403 = new AdminApiError(403, 'raw backend error', 'TRANSITION_MANAGED_BY_FLOW')
+  assert.equal(isCustomerMergeTransitionDenied(err403), true)
+  assert.equal(
+    isCustomerMergeTransitionDenied(new AdminApiError(403, 'raw', 'CUSTOMER_ACCESS_DENIED')),
+    false
+  )
+  assert.equal(
+    isCustomerMergeTransitionDenied(new AdminApiError(409, 'raw', 'TRANSITION_MANAGED_BY_FLOW')),
+    false
+  )
+
+  const zhMsg = formatCustomerProfileError(err403, 'zh-CN')
+  const enMsg = formatCustomerProfileError(err403, 'en')
+  assert.equal(zhMsg, getCustomerMergeTransitionDeniedMessage('zh-CN'))
+  assert.ok(zhMsg.includes('手工合并客户'))
+  assert.ok(zhMsg.includes('合并记录查看不受影响'))
+  assert.doesNotMatch(zhMsg, /\b(?:Flow|BFF|R2|Medusa|API)\b|客户主档|403/i)
+  assert.ok(enMsg.includes('Manual customer merges'))
+  assert.doesNotMatch(enMsg, /\b(?:Flow|BFF|R2|Medusa|API)\b|403/i)
+
+  // End-to-end client call returning 403 TRANSITION_MANAGED_BY_FLOW must preserve session (no 401 handler)
+  const prevFetch = globalThis.fetch
+  let unauthorizedCalls = 0
+  const deniedCodes: string[] = []
+  registerUnauthorizedHandler(() => {
+    unauthorizedCalls += 1
+  })
+  registerTransitionDeniedHandler(code => {
+    deniedCodes.push(code)
+  })
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          code: 'TRANSITION_MANAGED_BY_FLOW',
+          message: 'Blocked during transition',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch
+
+    await assert.rejects(
+      () =>
+        customerProfilesApi.merge({
+          request_id: '11111111-2222-4333-8444-555555555555',
+          from_customer_no: 'CUS0002',
+          to_customer_no: 'CUS0001',
+          from_version: 1,
+          to_version: 2,
+          reason: 'Duplicate profile',
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof AdminApiError)
+        assert.equal(err.status, 403)
+        assert.equal(err.code, 'TRANSITION_MANAGED_BY_FLOW')
+        assert.equal(isCustomerMergeTransitionDenied(err), true)
+        assert.ok(formatCustomerProfileError(err, 'zh-CN').includes('手工合并客户'))
+        return true
+      }
+    )
+
+    assert.equal(unauthorizedCalls, 0, '403 TRANSITION_MANAGED_BY_FLOW must never log out staff')
+    assert.deepEqual(deniedCodes, ['TRANSITION_MANAGED_BY_FLOW'])
+  } finally {
+    globalThis.fetch = prevFetch
+    registerUnauthorizedHandler(null)
+    registerTransitionDeniedHandler(null)
+  }
+})
+
+test('Item 659 Stage 2: unrelated customer features (secondary emails, conflict revoke, storefront preview, merge history) stay intact when merge is locked', async () => {
+  const lockedSession: StaffSession = {
+    authenticated: true,
+    pending_access: false,
+    auth_provider: 'staff_iam',
+    iam_profile: null,
+    pages: [],
+    grant: makeGrant({ pages: ['customers', 'orders', 'custom-orders'] }),
+    transition_capabilities: {
+      order_progress_payment_enabled: false,
+      custom_order_admin_mutations_enabled: false,
+    },
+  }
+  const perms = resolveNavPermissions(lockedSession.grant)
+
+  // Merge is locked
+  assert.equal(
+    resolveCustomerMergeAccess({
+      session: lockedSession,
+      permissions: perms,
+      transitionCapabilities: lockedSession.transition_capabilities,
+      profileStatus: 'active',
+    }).canMerge,
+    false
+  )
+
+  // Customer access & storefront preview stay fully open
+  assert.equal(canAccessCustomerProfiles(lockedSession), true)
+  const previewAccess = resolveStorefrontPreviewAccess(perms)
+  assert.equal(previewAccess.canPreview, true)
+  const conflictIdentity = makeIdentity({
+    id: 'CID_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
+    email_normalized: 'conflict@example.com',
+    is_primary: false,
+    status: 'conflict',
+    medusa_customer_id: null,
+  })
+  const profileWithHistoryAndConflict = makeProfileDetail({
+    status: 'active',
+    identities: [makeIdentity(), conflictIdentity],
+    merge_logs: [
+      {
+        id: 'MGL_1',
+        request_id: '11111111-2222-4333-8444-555555555555',
+        from_customer_no: 'CUS0009',
+        to_customer_no: 'CUS0001',
+        reason: 'Historical merge record',
+        evidence_ref: 'TK-9',
+        actor_id: 'staff_1',
+        moved_identities_count: 1,
+        created_at: '2026-12-10T10:00:00.000Z',
+      },
+    ],
+  })
+  assert.equal(resolveCustomerProfilePreviewCustomerId(profileWithHistoryAndConflict), 'cus_01')
+  assert.ok(toStorefrontPreviewCustomerItem(profileWithHistoryAndConflict))
+
+  // Secondary email bind + conflict identity revoke + profile query/detail continue to work
+  const prevFetch = globalThis.fetch
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method || 'GET'} ${String(input)}`)
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    await customerProfilesApi.list({ q: 'alice' })
+    await customerProfilesApi.getDetail('CUS0001')
+    await customerProfilesApi.addIdentity('CUS0001', {
+      email: 'secondary@example.com',
+      version: 3,
+      is_primary: false,
+    })
+    await customerProfilesApi.revokeIdentity('CUS0001', conflictIdentity.id, 4)
+
+    assert.deepEqual(calls, [
+      'GET /api/admin/customer-profiles?q=alice',
+      'GET /api/admin/customer-profiles/CUS0001',
+      'POST /api/admin/customer-profiles/CUS0001/identities',
+      `POST /api/admin/customer-profiles/CUS0001/identities/${conflictIdentity.id}/revoke`,
+    ])
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+
+  // UI wiring verification for detail sheet & merge dialog
+  const detailSheet = readFileSync(
+    path.join(ADMIN_SRC, 'components/customers/customer-profile-detail-sheet.tsx'),
+    'utf8'
+  )
+  const mergeDialog = readFileSync(
+    path.join(ADMIN_SRC, 'components/customers/customer-profile-merge-dialog.tsx'),
+    'utf8'
+  )
+
+  // Detail sheet uses transitionCapabilities + resolveCustomerMergeAccess to gate both merge buttons and dialog
+  assert.equal(detailSheet.includes('transitionCapabilities'), true)
+  assert.equal(detailSheet.includes('resolveCustomerMergeAccess'), true)
+  assert.equal(detailSheet.includes('{canMergeCustomers ? ('), true)
+  assert.equal(detailSheet.includes('mergeAccess.canAbsorbOther'), true)
+  assert.equal(detailSheet.includes('mergeAccess.canMergeIntoOther'), true)
+  assert.equal(detailSheet.includes('{profile && canMergeCustomers ? ('), true)
+  assert.equal(detailSheet.includes('data-testid="merge-transition-denied-notice"'), true)
+  // Historical merge logs, secondary email bind/revoke (incl. conflict), and storefront preview remain independent
+  assert.equal(detailSheet.includes('data-testid="merge-logs-section"'), true)
+  assert.equal(detailSheet.includes('identity.status !== \'revoked\''), true)
+  assert.equal(detailSheet.includes('data-testid="add-identity-form"'), true)
+  assert.equal(detailSheet.includes('data-testid="profile-detail-storefront-preview-btn"'), true)
+
+  // Merge dialog blocks submission & hides itself if switch disables while dialog is open
+  assert.equal(mergeDialog.includes('useStaffSession'), true)
+  assert.equal(mergeDialog.includes('resolveCustomerMergeAccess'), true)
+  assert.equal(mergeDialog.includes('if (!canMergeCustomers)'), true)
+  assert.equal(mergeDialog.includes('if (!canMergeCustomers) return null'), true)
+  assert.equal(mergeDialog.includes('isCustomerMergeTransitionDenied'), true)
 })

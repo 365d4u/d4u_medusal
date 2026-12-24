@@ -26,6 +26,7 @@ import {
   customerProfilesApi,
   formatCustomerProfileError,
   isCustomerProfileVersionConflict,
+  resolveCustomerMergeAccess,
   resolveCustomerProfilePreviewCustomerId,
   resolveStorefrontPreviewAccess,
   toStorefrontPreviewCustomerItem,
@@ -111,7 +112,14 @@ export function CustomerProfileDetailSheet({
   onProfileChanged,
 }: CustomerProfileDetailSheetProps) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const {
+    session,
+    permissions,
+    transitionCapabilities,
+    loading: sessionLoading,
+    pendingAccess,
+    error: sessionError,
+  } = useStaffSession()
 
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -143,6 +151,7 @@ export function CustomerProfileDetailSheet({
   // Merge dialog state
   const [mergeOpen, setMergeOpen] = React.useState(false)
   const [mergeDirection, setMergeDirection] = React.useState<MergeDirection>('absorb_other')
+  const [mergeTransitionNotice, setMergeTransitionNotice] = React.useState<string | null>(null)
   const pendingMergeTargetRef = React.useRef<string | null>(null)
 
   const abortRef = React.useRef<AbortController | null>(null)
@@ -200,6 +209,40 @@ export function CustomerProfileDetailSheet({
   )
 
   const isActiveEditable = profile?.status === 'active'
+  const mergeAccess = React.useMemo(
+    () =>
+      resolveCustomerMergeAccess({
+        session,
+        permissions,
+        transitionCapabilities,
+        loading: sessionLoading,
+        pendingAccess,
+        error: sessionError,
+        profileStatus: profile?.status ?? null,
+      }),
+    [
+      session,
+      permissions,
+      transitionCapabilities,
+      sessionLoading,
+      pendingAccess,
+      sessionError,
+      profile?.status,
+    ]
+  )
+  const canMergeCustomers = mergeAccess.canMerge
+
+  React.useEffect(() => {
+    setMergeTransitionNotice(null)
+  }, [customerNo])
+
+  React.useEffect(() => {
+    if (canMergeCustomers) {
+      setMergeTransitionNotice(null)
+    } else if (mergeOpen) {
+      setMergeOpen(false)
+    }
+  }, [canMergeCustomers, mergeOpen])
   const rootJumpTarget =
     profile &&
     ((profile.root_customer_no && profile.root_customer_no !== profile.customer_no
@@ -335,7 +378,19 @@ export function CustomerProfileDetailSheet({
     }
   }
 
+  const openMergeDialog = (direction: MergeDirection) => {
+    if (!canMergeCustomers) return
+    setMergeTransitionNotice(null)
+    setMergeDirection(direction)
+    setMergeOpen(true)
+  }
+
+  const handleMergeTransitionDenied = React.useCallback((message: string) => {
+    setMergeTransitionNotice(message)
+  }, [])
+
   const handleMergeOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && !canMergeCustomers) return
     setMergeOpen(nextOpen)
     if (!nextOpen && pendingMergeTargetRef.current) {
       const targetNo = pendingMergeTargetRef.current
@@ -873,8 +928,8 @@ export function CustomerProfileDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* Customer Merge Actions (Active Profiles Only) */}
-                  {isActiveEditable ? (
+                  {/* Customer Merge Actions (Active Profiles + Transition Mutations Enabled Only) */}
+                  {canMergeCustomers ? (
                     <>
                       <Separator />
                       <section
@@ -886,34 +941,45 @@ export function CustomerProfileDetailSheet({
                           {t('合并客户', 'Merge Customer')}
                         </h3>
                         <div className="flex flex-wrap gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
-                            onClick={() => {
-                              setMergeDirection('absorb_other')
-                              setMergeOpen(true)
-                            }}
-                            data-testid="open-merge-absorb-btn"
-                          >
-                            <GitMerge className="h-3.5 w-3.5" />
-                            {t('合并其他客户进来', 'Merge Another In')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setMergeDirection('merge_into_other')
-                              setMergeOpen(true)
-                            }}
-                            data-testid="open-merge-into-btn"
-                          >
-                            <ArrowRight className="h-3.5 w-3.5" />
-                            {t('合并到其他客户', 'Merge Into Another')}
-                          </Button>
+                          {mergeAccess.canAbsorbOther ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                              onClick={() => openMergeDialog('absorb_other')}
+                              data-testid="open-merge-absorb-btn"
+                            >
+                              <GitMerge className="h-3.5 w-3.5" />
+                              {t('合并其他客户进来', 'Merge Another In')}
+                            </Button>
+                          ) : null}
+                          {mergeAccess.canMergeIntoOther ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openMergeDialog('merge_into_other')}
+                              data-testid="open-merge-into-btn"
+                            >
+                              <ArrowRight className="h-3.5 w-3.5" />
+                              {t('合并到其他客户', 'Merge Into Another')}
+                            </Button>
+                          ) : null}
                         </div>
                       </section>
+                    </>
+                  ) : mergeTransitionNotice ? (
+                    <>
+                      <Separator />
+                      <Alert variant="warning" data-testid="merge-transition-denied-notice">
+                        <ShieldAlert className="h-4 w-4" />
+                        <AlertTitle>
+                          {t('暂不支持在此合并客户', 'Customer Merge Unavailable')}
+                        </AlertTitle>
+                        <AlertDescription className="text-xs">
+                          {mergeTransitionNotice}
+                        </AlertDescription>
+                      </Alert>
                     </>
                   ) : null}
 
@@ -1101,7 +1167,7 @@ export function CustomerProfileDetailSheet({
       </Dialog>
 
       {/* Merge Dialog (Keyed by profile.customer_no + open to guarantee clean isolation) */}
-      {profile && isActiveEditable ? (
+      {profile && canMergeCustomers ? (
         <CustomerProfileMergeDialog
           key={`${profile.customer_no}-${mergeOpen ? 'open' : 'closed'}`}
           open={mergeOpen}
@@ -1110,6 +1176,7 @@ export function CustomerProfileDetailSheet({
           initialDirection={mergeDirection}
           onMerged={handleMerged}
           onRefreshCurrentProfile={loadDetail}
+          onTransitionDenied={handleMergeTransitionDenied}
         />
       ) : null}
 
