@@ -33,8 +33,12 @@ export class FlowTransitionError extends CustomizationError {
   }
 }
 
+export function isCustomOrderAdminMutationsEnabled() {
+  return flowTransitionCapabilities().custom_order_admin_mutations_enabled
+}
+
 export function requireCustomOrderAdminMutations() {
-  if (!flowTransitionCapabilities().custom_order_admin_mutations_enabled)
+  if (!isCustomOrderAdminMutationsEnabled())
     throw new FlowTransitionError('TRANSITION_MANAGED_BY_FLOW')
 }
 

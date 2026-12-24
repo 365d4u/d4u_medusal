@@ -1,3 +1,4 @@
+import { denyTransition, isCustomOrderAdminMutationsEnabled } from './flow-transition-guards'
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { customerOrderAttribution } from '../adapters/order-center-query'
 import type { Connection } from '../modules/customization/store'
@@ -145,6 +146,8 @@ export function customerProfiles(action:'list'|'detail'|'create'|'edit'|'add'|'r
       const iam = staffIam(req), grant = req.staff_grant
       if (!iam || iam.context!==req.auth_context) throw new AccountError(401,'IAM_LOGIN_REQUIRED')
       if (!grant || !allowsStaffRequest(grant,req.method,req.originalUrl)) throw new AccountError(403,'CUSTOMER_ACCESS_DENIED')
+      if (action==='merge' && !isCustomOrderAdminMutationsEnabled())
+        return denyTransition(req,res,'TRANSITION_MANAGED_BY_FLOW')
       const actor_id = iam.context.actor_id
       const result = await accountDatabase(pool()).run(async work=>{
         if (action==='list') return listCustomerProfiles(work,req.query,grant)

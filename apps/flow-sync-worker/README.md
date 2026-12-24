@@ -1,0 +1,112 @@
+# Flow 增量同步与发货素材转存
+
+独立 Node 22 包。同步进程只读 Flow PostgreSQL，网站写入统一通过机器令牌访问 Medusa。媒体进程只需网站 API 和对象存储凭据。两个进程各自轮询，互不等待。
+
+## 启用前
+
+1. 网站执行 customer-account 的 Migration20261225021500，配置 FLOW_SYNC_API_TOKEN 和 R2_PUBLIC_URL。确认网站已有隐藏草稿商品 `d4u-custom-jewelry-generic` 及 SKU `CUSTOM-JEWELRY-GENERIC`。商品缺失时批次回滚。只允许 Worker 从内网直连后端，入口不经过运营台代理。
+2. 为同步进程配置仅有目标表 SELECT 权限的 PG 账号。所有读取在同一 `BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ` 快照中完成，释放连接后才上传批次。首次无水位会扫描历史数据，先跑 dry-run 核对规模。
+3. 在目标机安装 Node 22、npm 和含 libx264、AAC 的 ffmpeg。在包目录执行 `npm ci && npm run build`。sharp 使用目标平台原生依赖，保留 optional dependencies。
+4. 使用权限 0600 的环境文件。仅在各服务间共享机器令牌，避免将数据库 URL、令牌、响应正文、原图 URL 或客户资料写入日志。
+
+| 变量 | 作用 |
+| --- | --- |
+| FLOW_SYNC_API_URL | 后端根地址，HTTPS 或同机 http://127.0.0.1:9000 |
+| FLOW_SYNC_API_TOKEN | 两个进程与后端一致的专用随机令牌，通过 X-Flow-Sync-Token 发送 |
+| FLOW_DATABASE_URL | 仅同步和对账使用，Flow 只读连接串 |
+| POLL_SECONDS | 两个进程每轮结束后等待的秒数，默认 180 |
+| OVERLAP_MINUTES | 单表时间水位回退分钟数，默认 10 |
+| BATCH_SIZE | 单次写入条数，默认 100，上限 250 |
+| LAG_ALERT_SECONDS | 对账最大允许水位延迟，默认 900 |
+| MEDIA_LIMIT | 单轮最多领取任务数，默认 20，上限 100 |
+| CONCURRENCY | 媒体并发数，默认 1，上限 4，512M 实例建议保留 1 |
+| MEDIA_SOURCE_ORIGINS | 逗号分隔的完整 HTTPS 源列表，默认 https://img.365d4u.cn 。配置后替换默认列表，只加入可信公网图床。禁止重定向 |
+| MAX_FILE_BYTES | 下载和压缩结果各自的上限，默认 104857600，上限 536870912 |
+| R2_ENDPOINT、R2_BUCKET | 媒体服务使用的 S3 根地址和桶名 |
+| R2_ACCESS_KEY_ID、R2_SECRET_ACCESS_KEY | 媒体服务的受限写入凭据 |
+| R2_PUBLIC_URL | 后端与媒体服务统一使用 https://img.3654u.top ，现有展示表限定此域名 |
+| TMPDIR | 可选，临时目录的父目录。每条任务均在独立子目录操作，finally 中递归清理 |
+
+## 命令
+
+在环境变量已加载的包目录执行。默认无参数启动同步 daemon。
+
+```sh
+node dist/index.js --dry-run
+node dist/index.js --once
+node dist/index.js --daemon
+node dist/index.js reconcile --once
+node dist/index.js reconcile --once --dry-run
+node dist/index.js media --once
+node dist/index.js media --daemon
+```
+
+dry-run 只读取水位和源快照。正式同步按客户、订单、发货素材和删单分批提交，最后一次请求提交全部流的水位。中途失败保留旧水位，下一轮可重放。单号重复、缺少归属或更新水位已过期时，后端拒绝有歧义的批次。每个环境运行一个同步 daemon。
+
+- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。识别定制品、高定品、半定品和 bespoke，标品和无法确认分类的行跳过。金额按十进制四舍五入到分，产品总额取 total_price_amount，运费取 shipping_fee，订单总额为两者之和。按变动 product_no 汇总全部 new_product_payment_detail_allocations.allocated_amount。
+- 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，合并使用 merged_into_customer_no。若存在 public.respond_merge，读取 from_customer_no/to_customer_no 或 customer_no/merged_into_customer_no 和 updated_at 或 created_at，否则以 new_customers 的合并字段与删除时间为准。删除订单事件按 action 和 after_data.deleted_product_nos 提取，并在同一快照二次排除仍存在的单号。
+- 对账比较非取消定制单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
+- 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。视频按仓库 CLI 大图视频参数转 H.264 / AAC MP4，短边最多 1080、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
+- 单次命令退出码 0 表示成功，1 表示配置或执行错误，2 表示对账告警或本轮有转存失败。daemon 捕获异常后只输出固定错误码并等待下一轮。
+
+## testmedusa 独立 systemd 模板
+
+示例路径为 /opt/testmedusa/flow-sync-worker，使用无登录权限的 flow-sync 系统用户。共用模板放在 /etc/systemd/system/testmedusa-flow@.service。两个实例分别读取 /etc/testmedusa/flow-sync.env 和 /etc/testmedusa/flow-media.env。
+
+```ini
+[Unit]
+Description=testmedusa Flow %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=flow-sync
+Group=flow-sync
+WorkingDirectory=/opt/testmedusa/flow-sync-worker
+EnvironmentFile=/etc/testmedusa/flow-%i.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist/index.js %i --daemon
+Restart=on-failure
+RestartSec=20
+Nice=10
+CPUQuota=50%
+MemoryMax=512M
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now testmedusa-flow@sync.service testmedusa-flow@media.service
+sudo systemctl is-active testmedusa-flow@sync.service testmedusa-flow@media.service
+```
+
+## 本地验收
+
+```sh
+npm ci
+./node_modules/.bin/tsc --noEmit
+npm run build
+npm test
+```
+
+默认跑本机 HTTP、真实 sharp 与 ffmpeg、条件上传、412 复用、限流、拒绝重定向与临时文件清理测试。PG17 联测需同一仓库的 backend 依赖。仅对全新本机临时集群执行，示例假定 56590 端口、postgres 用户和已配置本地 Medusa 测试环境。先在空库 base659 运行网站已有迁移，再复制出 worker_659。测试自行建立模拟 Flow 表，不要指向已有库。
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=56590 PGUSER=postgres BUSINESS_ENVIRONMENT=test
+export FLOW_SYNC_TEST_PG_DIR="$(psql -d postgres -Atc 'SHOW data_directory')"
+createdb base659
+(cd ../backend && DATABASE_URL=postgresql://postgres@127.0.0.1:56590/base659 ./node_modules/.bin/medusa db:migrate)
+createdb -T base659 worker_659
+createdb flow_659
+DATABASE_URL=postgresql://postgres@127.0.0.1:56590/worker_659 npm test
+```
+
+确认两个测试通过、跳过数为零。联测经过真实 Medusa 路由与本地对象存储模拟服务，核对只读保护、时间重叠、实付、合并与删单、网站账号和素材、进度队列及摘要告警。验收结束后停止并删除本次创建的临时集群。

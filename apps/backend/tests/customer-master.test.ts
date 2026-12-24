@@ -378,6 +378,10 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     await api('/merge/preview',409,{...pair,from_version:2})
     const body = {request_id:'admin',from_customer_no:'CUS3',to_customer_no:'CUS4',
       from_version:1,to_version:1,reason:'Verified'}
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='false'
+    assert.equal((await api('/merge',403,body)).code,'TRANSITION_MANAGED_BY_FLOW')
+    assert.deepEqual(await state(),before)
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     assert.equal((await api('/merge',409,body)).code,'CRM_ID_CONFLICT')
     await api('/merge',400,{...body,actor_id:'spoof'})
     await api('/merge',200,{...body,from_customer_no:'CUS5'})

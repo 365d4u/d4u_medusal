@@ -1,0 +1,60 @@
+import { z } from 'zod'
+
+const text = (n:number) => z.string().trim().min(1).max(n).regex(/^[^\x00-\x1f\x7f]+$/)
+const key = text(128).toUpperCase()
+const cents = z.number().int().nonnegative()
+const timestamp = z.iso.datetime({offset:true})
+const hash = z.string().regex(/^[a-f0-9]{64}$/)
+const customer = z.strictObject({
+  customer_no:key, emails:z.array(text(254)).max(100), conflict_emails:z.array(text(254)).max(100).default([]),
+  is_deleted:z.boolean().default(false), deleted_at:timestamp.nullish(), merged_into_customer_no:key.nullish(),
+  crm_id:text(128).nullish(), phone:text(128).nullish(), contact_channel:text(128).nullish(),
+})
+const order = z.strictObject({
+  order_no:key, customer_no:key.nullable(), fulfillment_mode:z.enum(['standard','bespoke']),
+  title:text(500), status:text(100).toLowerCase(), current_stage:text(100).toLowerCase().nullable(),
+  product_total_cents:cents, shipping_total_cents:cents, grand_total_cents:cents, total_paid_cents:cents,
+})
+const media = z.strictObject({
+  order_no:key, source_media_id:text(128).nullish(), source_url:text(2048).refine(value=>{
+    try {
+      const url=new URL(value)
+      return url.protocol==='https:' && !url.username && !url.password && !url.hash && !/[\\\s]/.test(value)
+    } catch { return false }
+  }),
+})
+export const flowStreams = ['new_customers','respond_merge','new_products','new_product_payment_detail_allocations',
+  'new_product_media','new_business_action_events'] as const
+const cursor = z.strictObject({
+  stream_key:z.enum(flowStreams),cursor_ts:timestamp,cursor_text:text(128).nullish(),
+  cursor_bigint:z.string().regex(/^\d{1,19}$/).nullish(), rows:cents.optional(),
+})
+export const flowBatch = z.strictObject({
+  customers:z.array(customer).max(250).default([]), orders:z.array(order).max(250).default([]),
+  deleted_order_nos:z.array(key).max(250).default([]), shipping_media:z.array(media).max(250).default([]),
+  stream_cursors:z.array(cursor).max(flowStreams.length).default([]),
+  expected_watermark:timestamp.nullish(),
+  reconcile_summary:z.strictObject({order_count:cents,order_digest:hash,lag_seconds:cents,lag_alert:z.boolean()}).optional(),
+})
+export type FlowBatch = z.infer<typeof flowBatch>
+export const flowMediaKey = /^c365\/order-media\/finished\/([0-9a-f]{2})\/([0-9a-f]{64})\.(webp|mp4)$/
+const receipt = {job_id:text(128),lease:text(128).optional()}
+export const flowTransfer = z.discriminatedUnion('status',[
+  z.strictObject({...receipt,status:z.literal('succeeded'),r2_key:z.string().regex(flowMediaKey),
+    public_url:text(2048),content_sha256:hash,media_type:z.enum(['image','video']),
+    bytes_raw:cents.positive(),bytes_compressed:cents.positive()}),
+  z.strictObject({...receipt,status:z.enum(['failed','skipped']),error:z.string().max(512).optional()}),
+])
+export type FlowTransfer = z.infer<typeof flowTransfer>
+export const flowStateQuery = z.strictObject({
+  media_limit:z.string().regex(/^\d{1,3}$/).transform(Number).pipe(z.number().max(100)).default(20),
+  claim:z.enum(['0','1']).default('0'),reconcile:z.enum(['0','1']).default('0'),
+})
+export interface FlowSyncState {
+  streams:{stream_key:string,cursor_ts:string|null,cursor_text:string|null,cursor_bigint:string|null,
+    last_success_at:string|null,consecutive_failures:number}[]
+  pending_media_jobs:number
+  failed_media_jobs:number
+  media_jobs:{job_id:string,source_url:string,lease?:string}[]
+  summary?:{order_count:number,order_digest:string}
+}

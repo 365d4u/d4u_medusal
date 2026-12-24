@@ -19,7 +19,7 @@ export const inProgress = `${progressEligible}
     AND coalesce(o.current_stage,'') NOT IN ('ready','shipping','delivered','completed')`
 
 export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderProgressNotifyBucket,
-  versionId:string,version:number) {
+  versionId:string|null,version:number,preserveNotice=false) {
   await db.query(`WITH RECURSIVE candidates AS (
       SELECT o.customer_no FROM public.d4u_order o WHERE o.id=$1 AND ${inProgress}
     ), ${queueRoots}
@@ -29,8 +29,9 @@ export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderP
     ON CONFLICT(order_id) DO UPDATE SET customer_no=excluded.customer_no,notify_bucket=excluded.notify_bucket,
       stage_version_id=excluded.stage_version_id,version_no=excluded.version_no,trigger_source=excluded.trigger_source,
       status='pending',latest_media_at=now(),updated_at=now(),latest_link_id=NULL,notified_at=NULL,
-      confirmed_at=NULL,dismissed_at=NULL,dismissed_by=NULL`,
-    [id,bucket,versionId,version,version>1?'new_version':'stage_media_commit'])
+      confirmed_at=NULL,dismissed_at=NULL,dismissed_by=NULL
+    WHERE NOT $6 OR d4u_order_progress_queue.status='pending'`,
+    [id,bucket,versionId,version,version>1?'new_version':'stage_media_commit',preserveNotice])
 }
 
 export async function closePendingProgress(db:Connection,id:string,cancelled:boolean) {
