@@ -14,6 +14,7 @@ import { requireFeishuAccess } from '../lib/feishu-middleware'
 import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integration-auth'
 import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessionDelete } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
+import { limitProgress } from '../lib/order-progress-http'
 import { limitTrackingIp } from '../lib/tracking/store-http'
 import { readSmsConsent } from '../lib/sms-consent-http'
 import { allowReviewMediaRelay } from '../lib/media-storage'
@@ -27,6 +28,16 @@ import { guardPreview } from '../lib/storefront-preview'
 
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
 const imageUploadJson = express.json({ limit:'4kb', inflate:false })
+const progressJson = express.json({ limit:'2kb', inflate:false })
+const readProgress: express.RequestHandler = (req,res,next) => {
+  res.setHeader('Cache-Control','private, no-store')
+  res.setHeader('Referrer-Policy','no-referrer')
+  progressJson(req,res,error => {
+    // Parser errors may contain raw bearer credentials.
+    if (!error) return next()
+    res.status(error.status === 413 ? 413 : 400).json({code:'INVALID_BODY'})
+  })
+}
 
 const customerBearer = authenticate('customer',['bearer'])
 function reviewAuth(methods: ('bearer'|'session')[], allowGuest: (body:unknown)=>boolean): express.RequestHandler {
@@ -73,6 +84,13 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/internal\/category-preview.*$/i, bodyParser: false, middlewares: [guardCategory] },
   { matcher: '/store/internal/category-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
+  { matcher: '/internal/order-progress-links', method:'POST', bodyParser:{sizeLimit:'16kb'} },
+  { matcher: '/internal/order-progress-links/:id/revoke', method:'POST', bodyParser:{sizeLimit:'2kb'} },
+  { matcher: '/admin/order-progress-links', method:'POST', bodyParser:{sizeLimit:'16kb'} },
+  { matcher: '/store/track/confirm', method:'POST', bodyParser:false, middlewares:[readProgress,limitProgress] },
+  { matcher: '/store/track/resolve', method:'POST', bodyParser:false, middlewares:[
+    readProgress, limitProgress,
+  ] },
   { matcher: '/internal/croper/stage-media/sync', method: 'POST', bodyParser: { sizeLimit:'512kb' } },
   { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',

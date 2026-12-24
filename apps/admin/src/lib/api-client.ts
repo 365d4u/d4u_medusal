@@ -21,6 +21,12 @@ import {
   type AdminUnifiedOrderPricingRequest,
   type AdminUnifiedOrderQuery,
   type AdminUnifiedOrderResponse,
+  type AdminOrderProgressCreateRequest,
+  type AdminOrderProgressCreateResponse,
+  type AdminOrderProgressListRequest,
+  type AdminOrderProgressListResponse,
+  type AdminOrderProgressRevokeResponse,
+  type AdminOrderProgressSearchResponse,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
@@ -252,6 +258,15 @@ const CODE_MESSAGES: Record<string, string> = {
   READ_ONLY_PREVIEW_FORBIDDEN: '当前账号无权打开该客户的前台客户视角 / You do not have permission to open Storefront Customer View.',
   INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
   PREVIEW_UNAVAILABLE: '前台客户视角服务暂时不可用，请稍后重试 / Storefront Customer View is temporarily unavailable.',
+  BILLING_EMAIL_REQUIRED: '该客户暂无可用收款邮箱，仅可发送 $0 纯进度确认通知 / Verified billing email is required before requesting payment.',
+  AMBIGUOUS_PRODUCT: '存在重名订单号，请从检索列表中勾选 / Multiple matching orders found.',
+  DUPLICATE_PRODUCT: '请勿重复选择同一件产品 / Each product can only be selected once.',
+  BALANCE_CHANGED: '请核对订单余额和收款金额，再生成链接 / Check the balance and payment amount before creating a link.',
+  OWNER_CHANGED: '订单归属已变更，请重新搜索 / Search again to check who owns this order.',
+  CUSTOMER_MISMATCH: '单条通知短链仅支持同一位客户的订单 / All selected orders must belong to the same customer.',
+  SHORTLINK_CREATE_FAILED: '短链生成失败，请稍后重试 / Short link unavailable.',
+  SHORTLINK_REVOKE_FAILED: '进度链接已失效，但短链回收暂未完成，请重试吊销 / Progress link revoked; retry to finish revoking the short link.',
+  INVALID_SEARCH: '请输入邮箱、CRM ID、CUS 编号或订单号 / Enter an email, CRM ID, CUS ID, or order number.',
   [SELF_SERVE_PDF_ERROR]:
     '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
 }
@@ -438,6 +453,50 @@ async function requestJson<T>(
 }
 
 export const adminApi = {
+  // Order Progress & Payment Links (Item 514)
+  searchOrderProgressCustomers(
+    q: string,
+    signal?: AbortSignal
+  ): Promise<AdminOrderProgressSearchResponse> {
+    return requestJson<AdminOrderProgressSearchResponse>(
+      `/api/admin/order-progress-links/customers/search${qs({ q })}`,
+      { signal }
+    )
+  },
+  listOrderProgressLinks(
+    params: AdminOrderProgressListRequest = {},
+    signal?: AbortSignal
+  ): Promise<AdminOrderProgressListResponse> {
+    return requestJson<AdminOrderProgressListResponse>(
+      `/api/admin/order-progress-links${qs({
+        limit: params.limit ?? 20,
+        offset: params.offset ?? 0,
+      })}`,
+      { signal }
+    )
+  },
+  createOrderProgressLink(
+    body: AdminOrderProgressCreateRequest
+  ): Promise<AdminOrderProgressCreateResponse> {
+    return requestJson<AdminOrderProgressCreateResponse>(
+      '/api/admin/order-progress-links',
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+      }
+    )
+  },
+  revokeOrderProgressLink(id: string): Promise<AdminOrderProgressRevokeResponse> {
+    return requestJson<AdminOrderProgressRevokeResponse>(
+      `/api/admin/order-progress-links/${encodeURIComponent(id)}/revoke`,
+      {
+        method: 'POST',
+        body: {},
+      }
+    )
+  },
+
+
   // Auth BFF
   getSession(signal?: AbortSignal): Promise<StaffSession> {
     return requestJson<StaffSession>('/api/auth/session', { signal, skipAuthRedirect: true })

@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import {
   Headset,
   LayoutDashboard,
+  Link2,
   ReceiptText,
   Scale,
   ShoppingBag,
@@ -154,6 +155,14 @@ export function CommandSearch({
         keywords: 'payment bills transactions invoices 交易 账单 支付账单 收款 认领',
         href: '/payment-bills',
         icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessCustomOrders) {
+      items.push({
+        label: t('进度通知与收款短链', 'Progress & Payment Links'),
+        keywords: 'progress track shortlink sms 进度 通知 短链 收款',
+        href: '/progress-links',
+        icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (permissions.canAccessCustomers) {

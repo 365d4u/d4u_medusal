@@ -143,8 +143,8 @@ async function historicalTargets(db:Connection,c:Fact,flow:FlowProof,preview=fal
   return {mapped,splits,owner}
 }
 
-async function readFacts(db:Connection,source:Source,ref:string,mode:Mode):Promise<Fact[]> {
-  if (source==='intent') return customFacts(db,ref)
+async function readFacts(db:Connection,source:Source,ref:string,mode:Mode,postingCard?:string):Promise<Fact[]> {
+  if (source==='intent') return customFacts(db,ref,postingCard)
   if (source==='external') {
     const r=mode.refund
     requireFact(r?.actor && r.proof)
@@ -168,17 +168,29 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
     if (mode.dryRun) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     await db.query("SET LOCAL statement_timeout='6s'")
     await db.query("SET LOCAL lock_timeout='3s'")
-    const facts=await readFacts(db,source,ref,mode)
+    return projectFacts(db,source,ref,mode)
+  }))
+}
+
+// Run inside the card writer's transaction. A missing or mismatched fact must
+// roll back the local settlement so recovery can replay it from evidence.
+export async function projectProgressCard(db:Connection,intent:string,card:string) {
+  const result=await projectFacts(db,'intent',intent,{},card)
+  requireFact('state' in result && result.state==='verified')
+}
+
+async function projectFacts(db:Connection,source:Source,ref:string,mode:Mode,postingCard?:string) {
+    const facts=await readFacts(db,source,ref,mode,postingCard)
     const {claim,flow}=mode
     if (!facts.length && !flow && !claim) return {state:'waiting'}
     requireFact(facts.length && (!(claim||flow) || facts.length===1))
     const keys=facts.flatMap(c=>['K:'+digest([c.family,c.tx]),c.kind+':'+c.ref,
-      ...c.parts.map(p=>'order:'+p.order?.id),...c.refunds.map(r=>'refund:'+digest([c.family,r.id]))])
+      ...c.parts.map(p=>'order:'+(p.progressOrder??p.order?.id)),...c.refunds.map(r=>'refund:'+digest([c.family,r.id]))])
     if (claim) keys.push('claim:'+claim.key)
     if (flow) keys.push('flow:'+flow.payment_id,...flow.items.map(i=>'allocation:'+i.allocation_id))
     if (!mode.dryRun) {
       await lockFacts(db,keys)
-      requireFact(digest(facts)===digest(await readFacts(db,source,ref,mode)))
+      requireFact(digest(facts)===digest(await readFacts(db,source,ref,mode,postingCard)))
     }
     let result:{claimed_cents:string}|undefined
     let inserted=0
@@ -190,7 +202,7 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
       const ids=new Map<string,string>()
       for (const p of c.parts) if (p.order)
         ids.set(p.order.id,await bindOrder(db,p.order,c.kind==='native',history?.mapped.get(p.order.id),mode.dryRun,mode.scope))
-      const splits=c.parts.map(p=>({target:p.bill?'shipping_fee_bill:'+p.bill:'order:'+ids.get(p.order!.id),cents:BigInt(p.amount)}))
+      const splits=c.parts.map(p=>({target:p.bill?'shipping_fee_bill:'+p.bill:'order:'+(p.progressOrder??ids.get(p.order!.id)),cents:BigInt(p.amount)}))
       const owner=(claim || (c.target && !old.length)) && c.owner?(await resolveRootCustomer(db,{medusa_customer_id:c.owner}))?.root_customer_no:null
       if (owner) await root(db,owner,mode.dryRun)
       if (c.kind==='invoice') {
@@ -225,11 +237,10 @@ export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
       await ledger.verify()
       if (!mode.dryRun) {
         const changes=new Map<string,bigint>()
-        if (!flow && c.kind==='invoice') for (const o of orders)
+        if (!flow && (c.kind==='invoice' || c.parts.some(p=>p.progressOrder))) for (const o of orders)
           changes.set(o.id,ledger.balance('order:'+o.id)-before.get(o.id)!)
         await refreshPaid(db,orders,changes)
       }
     }
     return result??{state:'verified',inserted}
-  }))
 }

@@ -23,6 +23,8 @@ import {
 import { OrderHelp } from './OrderHelp'
 import orderHelpStyles from './OrderHelp.module.css'
 import { isContactChannelsExcludedRoute } from '@/lib/contact-channels-routes'
+import { studioOrderNumber } from '@d4u/contracts/studio-order'
+import { isOrderTrackPath } from '@/lib/order-progress-track'
 import {
   FLOATING_CONTACT_OPEN_EVENT,
   isFloatingContactExternalTriggerTarget,
@@ -192,6 +194,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
   const [open, setOpen] = useState(false)
+  const [referenceOrderNo, setReferenceOrderNo] = useState<string | null>(null)
   const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
@@ -231,6 +234,8 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const isHardIsolatedPath =
     isContactChannelsExcludedRoute(pathname) ||
     isContactChannelsExcludedRoute(browserPathname)
+  const isTrackPath =
+    isOrderTrackPath(pathname) || isOrderTrackPath(browserPathname)
 
   const routeLayoutMode: FloatingContactLayoutMode = !mounted
     ? 'hidden'
@@ -238,10 +243,15 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       ? getFloatingContactLayoutMode(normalizedRouterPathname)
       : resolveFloatingContactLayoutMode(pathname, browserPathname)
 
-  const floatingEnabledByConfig =
-    contactChannels.loaded && contactChannels.surfaces.floating_enabled
+  // On `/track/*`, ContactChannelsProvider intentionally skips network fetches and cookies,
+  // exposing the deterministic default direct channels without cookies.
+  const floatingEnabledByConfig = isTrackPath
+    ? contactChannels.surfaces.floating_enabled
+    : contactChannels.loaded && contactChannels.surfaces.floating_enabled
   const layoutMode: FloatingContactLayoutMode =
-    isHardIsolatedPath || !floatingEnabledByConfig ? 'hidden' : routeLayoutMode
+    (isHardIsolatedPath && !isTrackPath) || !floatingEnabledByConfig
+      ? 'hidden'
+      : routeLayoutMode
 
   // Order lookup is available even if the shop has disabled the contact menu.
   const dockMode = isHardIsolatedPath ? 'hidden' : routeLayoutMode
@@ -278,6 +288,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   const closePanel = useCallback((restoreFocus: boolean) => {
     setOpen(false)
+    setReferenceOrderNo(null)
     externalOpenGuardRef.current = null
     const preferredTarget = returnFocusElRef.current
     returnFocusElRef.current = null
@@ -294,6 +305,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   // Collapse cleanly on route changes or if the floating widget is disabled live
   useEffect(() => {
     setOpen(false)
+    setReferenceOrderNo(null)
     externalOpenGuardRef.current = null
     returnFocusElRef.current = null
   }, [pathname, floatingEnabledByConfig])
@@ -328,6 +340,13 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       } else {
         externalOpenGuardRef.current = null
       }
+      const safeOrderNo =
+        typeof detail?.orderNo === 'string' &&
+        studioOrderNumber.test(detail.orderNo.trim()) &&
+        !/^pt_/i.test(detail.orderNo.trim())
+          ? detail.orderNo.trim()
+          : null
+      setReferenceOrderNo(safeOrderNo)
       returnFocusElRef.current = detail?.returnFocusEl ?? triggerRef.current
       notifyContactMenuOpened('floating_contact_widget')
       setOpen(true)
@@ -623,13 +642,15 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   }, [showOrderHelp])
 
   if (!mounted) return null
-  const positionClasses = dockMode !== 'hidden'
-    ? getPositionClasses(dockMode, hideTriggerForMobileTabBar)
-    : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
-      ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
-      : hideTriggerForMobileTabBar
-        ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
-        : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  const positionClasses = isTrackPath
+    ? 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+68px)] sm:bottom-6'
+    : dockMode !== 'hidden'
+      ? getPositionClasses(dockMode, hideTriggerForMobileTabBar)
+      : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
+        ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
+        : hideTriggerForMobileTabBar
+          ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+          : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
   const panelMaxHeightClasses = showContact
     ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
     : ''
@@ -672,6 +693,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           id={panelId}
           panelRef={panelRef}
           bodyRef={bodyRef}
+          referenceOrderNo={referenceOrderNo}
           pageType="floating_contact_widget"
           trackingPlacement="floating_contact_widget"
           testIdPrefix="floating-contact"

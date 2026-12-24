@@ -1,6 +1,7 @@
 export * from './card-payment-contact'
 import type { CardPaymentChannel, CardPaymentContactInput } from './card-payment-contact'
 import type { ShippingFeeBillDTO } from './shipping-fee-bill'
+import { orderProgressFocusStages, progressMilestoneLabels, studioOrderNumber, type OrderProgressFocusStage, type ProgressMilestoneLabel } from './studio-order'
 import type { PhysicalJewelryAnchor } from './compliance'
 import {
   PAYMENT_MODES,
@@ -51,6 +52,8 @@ export const COMBINED_CARD_ITEM_KINDS = [
 ] as const
 
 export type CombinedCardItemKind = (typeof COMBINED_CARD_ITEM_KINDS)[number]
+export const PAYMENT_CARD_ITEM_KINDS = [...COMBINED_CARD_ITEM_KINDS, 'shipping_fee_bill', 'flow_order_milestone'] as const
+export type PaymentCardItemKind = typeof PAYMENT_CARD_ITEM_KINDS[number]
 
 export type CombinedCardConflictReason =
   | 'ORDER_NOT_FOUND'
@@ -129,8 +132,36 @@ export type ShippingCardItem = ShippingCardMetadata & {
   allow_customer_deselect: boolean
   allow_amount_edit: false
 }
-export type StoredPaymentCardItem = CombinedPaymentCardItemDTO | ShippingCardItem
-export type PaymentCardItem = (Pick<CombinedPaymentCardItemDTO,
+// Flow charges are created only by the locked progress confirmation transaction.
+// They never enter the editable draft/order planner or the generic issue endpoint.
+export interface FlowMilestoneMetadata {
+  item_type: 'flow_order_milestone'
+  progress_link_item_id: string
+  order_id: string
+  order_no: string
+  focus_stage: OrderProgressFocusStage | null
+  milestone_label: ProgressMilestoneLabel | null
+  custom_order_id?: never
+  custom_order_no?: never
+  shipping_fee_bill_id?: never
+}
+export interface FlowMilestoneDisplay extends FlowMilestoneMetadata {
+  kind: 'flow_order_milestone'
+  item_kind: 'flow_order_milestone'
+  target_type: 'flow_order_milestone'
+  label: string
+  thumbnail_url: string | null
+  amount_cents: Cents
+  suggested_amount_cents: Cents
+  allow_amount_edit: false
+  allow_customer_deselect: false
+}
+export interface FlowMilestoneCardItem extends FlowMilestoneDisplay, PhysicalJewelryAnchor {
+  card_item_id: string
+  category: 'physical_custom_jewelry'
+}
+export type StoredPaymentCardItem = CombinedPaymentCardItemDTO | ShippingCardItem | FlowMilestoneCardItem
+export type PaymentCardItem = FlowMilestoneDisplay | (Pick<CombinedPaymentCardItemDTO,
   'item_type' | 'shipping_fee_bill_id' | 'target_type' | 'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' |
   'suggested_amount_cents' | 'allow_customer_deselect'> | Omit<ShippingCardItem,'card_item_id'>) &
   { amount_cents: Cents; allow_amount_edit: false }
@@ -151,6 +182,7 @@ export interface IssuePaymentCardInput extends Omit<CreateCombinedPaymentCardReq
 }
 
 export function paymentTargetId(item: StoredPaymentCardItem | PaymentCardItem) {
+  if (item.item_type === 'flow_order_milestone') return item.progress_link_item_id
   return item.item_type === 'shipping_fee_bill' ? item.shipping_fee_bill_id : item.custom_order_id
 }
 
@@ -202,6 +234,20 @@ export function assertIssuePaymentCardInput(input: unknown): IssuePaymentCardInp
 }
 
 export function assertPaymentCardItem(value: unknown): PaymentCardItem {
+  if (value && typeof value === 'object' && 'item_type' in value && value.item_type === 'flow_order_milestone') {
+    const flow = value as FlowMilestoneDisplay
+    assertPositiveCents(flow.amount_cents, 'amount_cents')
+    if (flow.item_kind !== flow.item_type || flow.kind !== flow.item_type || flow.target_type !== flow.item_type ||
+        flow.amount_cents !== flow.suggested_amount_cents || flow.allow_customer_deselect !== false || flow.allow_amount_edit !== false ||
+        ![flow.progress_link_item_id,flow.order_id,flow.order_no,flow.label].every(isNonEmptyString) ||
+        !studioOrderNumber.test(flow.order_no) ||
+        (flow.focus_stage!==null && !orderProgressFocusStages.includes(flow.focus_stage)) ||
+        (flow.milestone_label!==null && !progressMilestoneLabels.includes(flow.milestone_label)) ||
+        (flow.thumbnail_url!==null && (typeof flow.thumbnail_url!=='string' || !/^https:\/\/img\.3654u\.top\/[^@\\\s?#]+\.(png|jpe?g|webp|gif|avif)$/i.test(flow.thumbnail_url) ||
+          /%40|%25/i.test(flow.thumbnail_url))) ||
+        flow.custom_order_id !== undefined || flow.custom_order_no !== undefined || flow.shipping_fee_bill_id !== undefined) invalidItem('Invalid Flow milestone')
+    return flow
+  }
   const item = assertIssuePaymentCardInput({ items: [value] }).items[0]
   const raw = value as Record<string, unknown>
   if (!isNonEmptyString(item.label) || typeof item.allow_customer_deselect !== 'boolean' || item.allow_amount_edit !== false ||
@@ -225,7 +271,7 @@ export interface PaymentCardReceipt {
   payment_method: string
   masked_customer_email: string
   paid_at: string
-  items: (({ item_type?: 'custom_order' } | ShippingCardMetadata) & { order_no: string; title: string; amount_cents: Cents })[]
+  items: (({ item_type?: 'custom_order' } | ShippingCardMetadata | FlowMilestoneMetadata) & { order_no: string; title: string; amount_cents: Cents })[]
 }
 
 export type PaymentCardChannel = 'paypal_ppcp' | 'ocean_card' | 'ocean_applepay' | 'klarna' | 'afterpay'
@@ -258,7 +304,7 @@ export interface PublicPaymentCard {
   items: PublicPaymentCardItemDTO[]
   receipt: PaymentCardReceipt | null
   settled_total_cents?: Cents
-  settled_items?: (({ custom_order_id: string; custom_order_no: string } | ShippingCardMetadata) & { allocated_amount_cents: Cents })[]
+  settled_items?: (({ custom_order_id: string; custom_order_no: string } | ShippingCardMetadata | FlowMilestoneMetadata) & { allocated_amount_cents: Cents })[]
   deselected_order_ids?: string[]
   executed_at?: string
   settled_ocean_over_limit?: boolean | null

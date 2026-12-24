@@ -24,7 +24,7 @@ export interface ReceiptEmail {
   paid_at?: string | null
   recipient: string
   currency_code: string
-  items: (ReceiptItem | { item_type: 'shipping_fee_bill'; order_id: string; order_no: string; label: string; source_order_no: string; amount_cents: number })[]
+  items: (ReceiptItem | { item_type:'flow_order_milestone'; order_id:string; order_no:string; label:string; amount_cents:number } | { item_type: 'shipping_fee_bill'; order_id: string; order_no: string; label: string; source_order_no: string; amount_cents: number })[]
 }
 
 const stages = [
@@ -65,6 +65,11 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
     return {subject:'365D4U deposit received · '+title,html,text}
   }
   const orders = receipt.items.map(item => {
+    if (item.item_type==='flow_order_milestone') {
+      const title = 'Order '+item.order_no
+      const amount = money(item.amount_cents)
+      return {html:detailCard({title,details:item.label,amount}),text:[title,item.label,amount].join('\n')}
+    }
     if (item.item_type === 'shipping_fee_bill') {
       const title = 'Shipping fee ' + item.order_no
       const details = item.label + '\nOrder #' + item.source_order_no
@@ -84,6 +89,7 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
     }
   })
   const shippingOnly = receipt.items.every(i => i.item_type === 'shipping_fee_bill')
+  const showOrderLink = !shippingOnly && !receipt.items.some(i=>i.item_type==='flow_order_milestone')
   const heading = shippingOnly ? 'Shipping payment received' : 'Custom payment received'
   const received = receiptDate(receipt.paid_at)
   const action = 'Track 4-Stage Progress'
@@ -94,12 +100,12 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
     preheader: shippingOnly ? `We received ${total} for shipping.` : `We received ${total} toward your custom jewelry. Follow the progress of your order.`,
     bodyHtml: [
       paymentBadge(), emailIntro(heading, received), amountCard('Amount Settled', total),
-      ...orders.map(order => order.html), ...(shippingOnly ? [] : [emailButton(action, url), emailNote(note)]),
+      ...orders.map(order => order.html), ...(showOrderLink ? [emailButton(action, url), emailNote(note)] : []),
     ].join('\n'),
   })
   const text = [
     paymentConfirmed, heading, ...(received ? [received] : []), `Amount Settled  ${total}`, '',
-    orders.map(order => order.text).join('\n\n'), ...(shippingOnly ? [] : ['', action, url, '', note]), '', brandFooterText,
+    orders.map(order => order.text).join('\n\n'), ...(showOrderLink ? ['', action, url, '', note] : []), '', brandFooterText,
   ].join('\n')
   return { subject: shippingOnly ? '365D4U shipping payment received' : '365D4U custom order payment received', html, text }
 }

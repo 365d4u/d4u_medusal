@@ -67,6 +67,25 @@ const privateInvoicePayHeaders = [
   },
 ]
 
+const privateTrackHeaders = [
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer',
+  },
+  {
+    key: 'Cache-Control',
+    value: 'private, no-store, max-age=0',
+  },
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
+  },
+]
+
 const landingPreviewHeaders = [
   {
     key: 'Content-Security-Policy',
@@ -365,6 +384,18 @@ const nextConfig: NextConfig = {
       {
         source: '/share-collection',
         headers: privateStorefrontHeaders,
+      },
+      {
+        source: '/track',
+        headers: privateTrackHeaders,
+      },
+      {
+        source: '/track/:path*',
+        headers: privateTrackHeaders,
+      },
+      {
+        source: '/api/track/:path*',
+        headers: privateTrackHeaders,
       },
     ]
   },

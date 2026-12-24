@@ -6,6 +6,7 @@
 
 export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'custom-orders',
+  'order-progress-links',
   'payment-cards',
   'order-center',
   'orders',
@@ -187,6 +188,27 @@ export function validateAdminProxySegments(
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message: 'Only GET customer-tools/search and POST customer-tools/preview-codes are allowlisted.',
+      }
+    }
+  }
+
+  if (prefix === 'order-progress-links') {
+    const isRoot = normalized.length === 1
+    const isCustomerSearch =
+      normalized.length === 3 &&
+      normalized[1] === 'customers' &&
+      normalized[2] === 'search'
+    const isRevoke =
+      normalized.length === 3 &&
+      normalized[2] === 'revoke' &&
+      /^[A-Za-z0-9_-]{1,80}$/.test(normalized[1])
+    if (!isRoot && !isCustomerSearch && !isRevoke) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only order-progress-links, order-progress-links/customers/search, and order-progress-links/:id/revoke are allowlisted.',
       }
     }
   }

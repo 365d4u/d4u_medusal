@@ -9,6 +9,7 @@ import {
   ChevronsUpDown,
   Headset,
   LayoutGrid,
+  Link2,
   LogOut,
   MessageSquare,
   Plus,
@@ -78,6 +79,7 @@ function resolveBreadcrumbs(
   if (pathname === '/orders/payment-cards') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
   if (pathname === '/orders/legacy') return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
   if (pathname.startsWith('/orders/')) return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
+  if (pathname === '/progress-links') return [{ label: t('进度通知与收款短链', 'Progress & Payment Links') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers' || pathname === '/customer-profiles')
     return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
@@ -199,6 +201,20 @@ function AdminSidebarBody() {
                 >
                   <ReceiptText className="h-4 w-4 shrink-0" />
                   {open && <span className="truncate">{t('交易与账单', 'Transactions & Bills')}</span>}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
+
+            {permissions.canAccessCustomOrders && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  active={pathname === '/progress-links'}
+                  tooltip={t('进度通知与收款短链', 'Progress & Payment Links')}
+                  onClick={() => navigate('/progress-links')}
+                  data-testid="nav-progress-links"
+                >
+                  <Link2 className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('进度通知短链', 'Progress Links')}</span>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}

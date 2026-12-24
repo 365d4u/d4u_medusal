@@ -44,6 +44,7 @@ export interface AnchoredContactPopoverPlacementResult {
 
 export interface FloatingContactOpenDetail {
   source?: string
+  orderNo?: string
   clientX?: number
   clientY?: number
   returnFocusEl?: HTMLElement | null

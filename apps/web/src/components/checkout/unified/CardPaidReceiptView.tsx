@@ -1,5 +1,6 @@
 'use client'
 
+import { toSafeImageUrl } from '@/lib/media-url'
 import { Truck } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { ButtonLink } from '@/components/ui/Button'
@@ -12,6 +13,7 @@ import {
   formatPaymentMethodLabel,
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
+  isFlowMilestoneItem,
   isSelfServeDepositReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
@@ -88,6 +90,23 @@ export function CardPaidReceiptView({
               title: matchedItem
                 ? resolvePaymentCardItemTitle(matchedItem)
                 : `${formatShippingFeeBillBadge(item)} · ${item.requested_shipping_method}`,
+              amount_cents: item.allocated_amount_cents,
+            }
+          }
+          if (isFlowMilestoneItem(item)) {
+            const matchedItem = itemById.get(item.progress_link_item_id)
+            return {
+              item_type: 'flow_order_milestone' as const,
+              progress_link_item_id: item.progress_link_item_id,
+              order_id: item.order_id,
+              order_no: item.order_no,
+              focus_stage: item.focus_stage,
+              milestone_label: item.milestone_label,
+              title: matchedItem
+                ? resolvePaymentCardItemTitle(matchedItem)
+                : item.milestone_label
+                  ? `${item.order_no} · ${item.milestone_label}`
+                  : item.order_no,
               amount_cents: item.allocated_amount_cents,
             }
           }
@@ -186,6 +205,57 @@ export function CardPaidReceiptView({
                       <MoneyText cents={item.amount_cents} currencyCode={paidCurrency} />
                     </p>
                   </div>
+                ) : isFlowMilestoneItem(item) ? (
+                  (() => {
+                    const matchedFlow = itemById.get(item.progress_link_item_id)
+                    const receiptThumb =
+                      matchedFlow && isFlowMilestoneItem(matchedFlow)
+                        ? toSafeImageUrl(matchedFlow.thumbnail_url)
+                        : null
+                    return (
+                      <div
+                        key={`${item.progress_link_item_id}-${idx}`}
+                        className="p-4 flex items-center justify-between gap-4"
+                        data-testid={`receipt-flow-item-${item.progress_link_item_id}`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {receiptThumb ? (
+                            <img
+                              loading="lazy"
+                              decoding="async"
+                              src={receiptThumb}
+                              alt=""
+                              width={48}
+                              height={48}
+                              referrerPolicy="no-referrer"
+                              className="size-12 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                            />
+                          ) : null}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
+                                {item.title || item.order_no}
+                              </p>
+                              {item.milestone_label ? (
+                                <Badge variant="neutral">
+                                  {item.milestone_label}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p className="text-xs text-[#595959] tabular-nums">
+                              Order {item.order_no} · Insured Physical Delivery
+                            </p>
+                          </div>
+                        </div>
+                        <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                          <MoneyText
+                            cents={item.amount_cents}
+                            currencyCode={paidCurrency}
+                          />
+                        </p>
+                      </div>
+                    )
+                  })()
                 ) : (
                   <div
                     key={`${item.order_no}-${idx}`}
@@ -232,6 +302,9 @@ export function CardPaidReceiptView({
                   if (!matched) return id
                   if (isShippingFeeBillItem(matched)) {
                     return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
+                  }
+                  if (isFlowMilestoneItem(matched)) {
+                    return `Order ${matched.order_no}`
                   }
                   return `Order ${matched.custom_order_no}`
                 })

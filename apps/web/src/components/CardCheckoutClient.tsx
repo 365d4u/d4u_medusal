@@ -52,6 +52,7 @@ import {
   isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
+  isFlowMilestoneItem,
   isOceanInstallmentProvider,
   isOceanProvider,
   isPaymentCardOceanAllowed,
@@ -1025,17 +1026,21 @@ export function CardCheckoutClient({
   const cardComposition = useMemo(() => {
     const items = card?.items ?? []
     const shippingItems = items.filter(isShippingFeeBillItem)
+    const flowMilestoneItems = items.filter(isFlowMilestoneItem)
     const hasShipping = shippingItems.length > 0
+    const hasFlowMilestone = flowMilestoneItems.length > 0
     const hasCustom = items.length > shippingItems.length
     const allShippingUpgrades =
       hasShipping && shippingItems.every((item) => isShippingUpgrade(item))
     const isSingleCustomDeposit =
       items.length === 1 &&
       !hasShipping &&
+      !hasFlowMilestone &&
       (items[0]?.item_kind === 'new_draft_deposit' ||
         (items[0]?.item_kind as string | undefined) === 'draft_deposit')
     return {
       hasShipping,
+      hasFlowMilestone,
       hasCustom,
       isShippingOnly: hasShipping && !hasCustom,
       isMixed: hasShipping && hasCustom,

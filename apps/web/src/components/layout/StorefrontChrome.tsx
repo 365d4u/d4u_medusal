@@ -31,6 +31,7 @@ export function StorefrontChrome({
   const checkout = /^\/checkout\/?$/.test(pathname) ||
     /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
     /^\/pay\/[^/]+(?:\/thank-you)?\/?$/.test(pathname)
+  const trackRoute = pathname === '/track' || pathname.startsWith('/track/')
   const standalone = isStandaloneAuthPath(pathname)
   const authForm = /^\/account\/(?:login|reset-password)\/?$/.test(pathname)
 
@@ -57,8 +58,12 @@ export function StorefrontChrome({
       )}
       {!checkout && !authForm && (
         <FloatingContactWidget>
-          <StatementVideo />
-          <DailyShipmentsToast />
+          {!trackRoute ? (
+            <>
+              <StatementVideo />
+              <DailyShipmentsToast />
+            </>
+          ) : null}
         </FloatingContactWidget>
       )}
       {!standalone && <SiteFooter />}

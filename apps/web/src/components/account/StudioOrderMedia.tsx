@@ -8,17 +8,38 @@ const labels = {
 }
 
 // Both account and read-only preview load the approved media URL directly.
-export function StudioMediaPreview({ item, label }: { item: StudioMedia; label: string }) {
+export function StudioMediaPreview({
+  item,
+  label,
+  triggerClassName,
+  videoLabel = 'Video',
+}: {
+  item: StudioMedia
+  label: string
+  triggerClassName?: string
+  videoLabel?: string
+}) {
   return (
     <Dialog.Root>
-      <Dialog.Trigger type="button" aria-label={'Open ' + label}
-        className="relative h-20 w-20 shrink-0 cursor-zoom-in overflow-hidden rounded-lg bg-[#171717] text-white focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-24 sm:w-24">
+      <Dialog.Trigger
+        type="button"
+        aria-label={'Open ' + label}
+        className={
+          triggerClassName ??
+          'relative h-20 w-20 shrink-0 cursor-zoom-in overflow-hidden rounded-lg bg-[#171717] text-white focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-24 sm:w-24'
+        }
+      >
         {item.type === 'video' ? (
-          <span className="flex flex-col items-center gap-1 text-xs"><Play size={20} aria-hidden />Video</span>
+          <span className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-xs font-medium">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white">
+              <Play size={18} aria-hidden />
+            </span>
+            <span>{videoLabel}</span>
+          </span>
         ) : (
           <>
             <img decoding="async" src={item.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-            <span className="absolute bottom-1 right-1 rounded-full bg-black/60 p-1"><Expand size={12} aria-hidden /></span>
+            <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/70 p-1.5 text-white"><Expand size={12} aria-hidden /></span>
           </>
         )}
       </Dialog.Trigger>

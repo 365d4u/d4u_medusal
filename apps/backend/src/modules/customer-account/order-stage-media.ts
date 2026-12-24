@@ -33,14 +33,23 @@ type OwnedMedia = Omit<OrderStageMediaResponse['media'],'gallery_kind'> & {galle
 // Only imported media need disambiguation by staging link or unique display number.
 // Staff uploads are bound directly to the formal order ID even if a display number is reused.
 export async function ownedOrderMedia(db:Connection,id:string,includeHidden=false) {
-  const {rows} = await db.query<OwnedMedia>(`WITH files AS (
-      SELECT * FROM public.d4u_order_stage_media WHERE order_id=$1 AND (is_visible OR $2)
+  const rows = await ownedOrderMediaBatch(db,[id],includeHidden)
+  return rows.map(({order_id,...media})=>media)
+}
+
+export function visibleOrderMediaBatch(db:Connection,ids:string[]) {
+  return ownedOrderMediaBatch(db,ids,false)
+}
+
+async function ownedOrderMediaBatch(db:Connection,ids:string[],includeHidden:boolean) {
+  const {rows} = await db.query<OwnedMedia & {order_id:string}>(`WITH files AS (
+      SELECT * FROM public.d4u_order_stage_media WHERE order_id=ANY($1::text[]) AND (is_visible OR $2)
     ), batch AS (
       SELECT * FROM files WHERE source_system<>'website_admin'
     ), ${owners}
-    SELECT ${mediaColumns} FROM resolved WHERE owner_id=$1
-    UNION ALL SELECT ${mediaColumns} FROM files WHERE source_system='website_admin'
-    ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,id`,[id,includeHidden])
+    SELECT order_id,${mediaColumns} FROM resolved WHERE owner_id=order_id
+    UNION ALL SELECT order_id,${mediaColumns} FROM files WHERE source_system='website_admin'
+    ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids,includeHidden])
   return rows
 }
 

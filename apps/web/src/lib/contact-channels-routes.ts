@@ -1,7 +1,7 @@
 /**
  * Hard-isolated payment, checkout, checkout-resume, preview, and tracking routes
  * where the storefront contact-channels hub MUST NEVER fetch `/shop/api/contact-channels`,
- * issue `_d4u_sms_seed`, or render floating contact controls.
+ * issue `_d4u_sms_seed`, or load session data. Progress pages use only static contact links.
  */
 export const CONTACT_CHANNELS_EXCLUDED_PATH_PREFIXES = [
   '/pay',
@@ -11,6 +11,7 @@ export const CONTACT_CHANNELS_EXCLUDED_PATH_PREFIXES = [
   '/account/preview-orders',
   '/preview/landing',
   '/preview/category',
+  '/track',
   '/tracking',
 ] as const
 

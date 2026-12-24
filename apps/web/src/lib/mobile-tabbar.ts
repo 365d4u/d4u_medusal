@@ -36,6 +36,7 @@ export const MOBILE_TABBAR_HIDDEN_PREFIXES = [
   '/account/login',
   '/account/checkout-resume',
   '/account/preview-orders',
+  '/track',
   '/tracking',
   '/_not-found',
 ] as const

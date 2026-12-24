@@ -1,6 +1,6 @@
 'use client'
 
-import { Truck } from 'lucide-react'
+import { Lock, Truck } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { toSafeImageUrl } from '@/lib/media-url'
@@ -9,6 +9,7 @@ import {
   formatPaymentCardItemKind,
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
+  isFlowMilestoneItem,
   isInternalCustomOrderNo,
   isShippingFeeBillItem,
   isShippingUpgrade,
@@ -197,6 +198,93 @@ export function CardOrderSummary({
                           {item.allow_customer_deselect
                             ? ' You may uncheck this item to proceed with the remaining items.'
                             : ' Contact your advisor for an updated payment card.'}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              )
+            }
+
+            if (isFlowMilestoneItem(item)) {
+              const flowThumbnail = toSafeImageUrl(item.thumbnail_url)
+              const milestoneBadge =
+                item.milestone_label ||
+                formatPaymentCardItemKind(item.item_kind)
+              return (
+                <div
+                  key={targetId}
+                  data-testid={`card-item-${targetId}`}
+                  data-item-type="flow_order_milestone"
+                  className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                    itemConflict
+                      ? 'border-[#B45309] bg-[#FFFBEB]'
+                      : 'border-[#E5E2DC] bg-white'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    {showCheckbox ? (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled
+                        onChange={() => {}}
+                        aria-label={`Locked milestone item ${item.order_no}`}
+                        className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-not-allowed opacity-70 shrink-0"
+                      />
+                    ) : null}
+
+                    {flowThumbnail ? (
+                      <img
+                        loading="lazy"
+                        decoding="async"
+                        key={flowThumbnail}
+                        src={flowThumbnail}
+                        alt=""
+                        width={64}
+                        height={64}
+                        referrerPolicy="no-referrer"
+                        onError={(event) => {
+                          event.currentTarget.hidden = true
+                        }}
+                        className="size-12 sm:size-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                      />
+                    ) : null}
+
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-2.5 gap-y-1">
+                        <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-1">
+                          <p className="text-sm font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
+                            {resolvePaymentCardItemTitle(item)}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="neutral">
+                              {milestoneBadge}
+                            </Badge>
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[#595959]">
+                              <Lock
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Locked
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#737373] tabular-nums">
+                            Order {item.order_no}
+                          </p>
+                        </div>
+                        <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                          <MoneyText
+                            cents={lockedAmountCents}
+                            currencyCode={card.currency_code}
+                          />
+                        </p>
+                      </div>
+
+                      {itemConflict ? (
+                        <p className="text-xs font-medium text-[#B45309]">
+                          {describeConflictReason(itemConflict.reason)}{' '}
+                          Contact your advisor for an updated payment link.
                         </p>
                       ) : null}
                     </div>
