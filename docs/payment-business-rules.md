@@ -95,7 +95,7 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 收款和账单邮件首次遇到发送前的网络故障或明确拒收时，等待满 1 小时，在下一轮任务中仅自动重试 1 次。再次失败即停止，旧任务已尝试两次及以上的也不会继续发送。邮件正文开始发送后丢失确认、返回结果缺少收件人确认、发送租约过期均进入“待核实”。工作者不会自动重投。查看 `smtp_delivery` 日志和邮件详情中的错误码、SMTP 命令、状态码、超时类型、正文读取状态、耗时和尝试次数。诊断信息排除 SMTP 原文、收件人、正文与登录凭据。
 
-单笔操作使用授权环境的 `medusa exec ./src/scripts/reconcile-internal-mail.ts ORDER ORIGINAL preview`。ORDER 为订单号，ORIGINAL 为原始邮件标识。预览只返回原始和预留补发标识、通道及当前状态。核对飞书管理后台的“邮件收发记录”，按收件人、主题、订单号和两个标识查找，同时查看不限定发件人的结果，核对相邻成功邮件和替代通知。日志有延迟、范围不全、存在排队或投递记录时禁止补发。
+单笔操作在授权环境使用 Medusa 的 `exec` 命令。源码环境使用 `medusa exec ./src/scripts/reconcile-internal-mail.ts ORDER ORIGINAL preview`。正式站使用正在运行的后端服务账号，在 `apps/backend/.medusa/server` 下通过生产 Node 执行 `NODE_ENV=production node --env-file=../../.env ../../node_modules/.bin/medusa exec ./src/scripts/reconcile-internal-mail.js ORDER ORIGINAL preview`。ORDER 为订单号，ORIGINAL 为原始邮件标识。预览只返回原始和预留补发标识、通道及当前状态。核对飞书管理后台的“邮件收发记录”，按收件人、主题、订单号和两个标识查找，同时查看不限定发件人的结果，核对相邻成功邮件和替代通知。日志有延迟、范围不全、存在排队或投递记录时禁止补发。
 
 以下两种操作都要在授权后将预览命令的末尾替换为相应动作和私有 JSON 文件路径。该文件由核查人根据邮件服务器记录填写，工具不自动登录飞书。文件不要提交到仓库。公共字段为 `provider`（feishu）、`order_no`（字符串）、`original`、`recipient`、`subject`、`checked_at`。时间用含时区的 ISO 8601 格式，核查结果在 15 分钟内有效。
 

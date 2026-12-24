@@ -135,7 +135,11 @@ export async function reconcileInternalMail(db:Connection,number:string,original
 }
 
 export default async function run({container,args}:ExecArgs) {
-  const [number,original,mode,file]=args
+  const [order,original,mode,file]=args
+  // Medusa's positional argument parser converts decimal order IDs to numbers.
+  // Reject rounded values before matching the exact string in the frozen job.
+  if (typeof order==='number' && !Number.isSafeInteger(order)) throw Error('Unsafe order number')
+  const number=String(order)
   if (!['preview','record-delivery','send-confirmed-missing'].includes(mode) || args.length!==(mode==='preview'?3:4))
     throw Error('Expected ORDER ORIGINAL_HASH preview | record-delivery FILE | send-confirmed-missing FILE')
   let proof

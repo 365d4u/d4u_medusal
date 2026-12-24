@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
+import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 import nodemailer from 'nodemailer'
 import {fixture} from './customization-fixture'
 import {nativeReadFixture} from './order-center-fixture'
 import {database} from '../src/modules/payment-shared/security'
 import {drainMailOutbox,sendMail,SmtpUnknown,smtpFailure} from '../src/lib/mail-outbox'
-import {reconcileInternalMail} from '../src/scripts/reconcile-internal-mail'
+import runMailCommand,{reconcileInternalMail} from '../src/scripts/reconcile-internal-mail'
 import {notificationTargets,saveInternalNotification} from '../src/lib/payment-notification-outbox'
 import {listEmailLog} from '../src/lib/email-management'
 import type {Row} from '../src/modules/customization/store'
@@ -212,5 +215,30 @@ test('recording confirmed delivery resolves the log without sending anything',as
   assert.equal(result.state,'delivered')
   assert.equal((await listEmailLog({q:original,state:'delivered'})).count,1)
   await assert.rejects(run())
+  assert.equal(sent.length,0)
+})
+
+test('Medusa numeric CLI argument records an external replacement once with no email or queue send',async t=>{
+  const {pg,proof,order_no,original,missing,sent,ago}=await setup(t,true)
+  await missing()
+  const log:Row[]=[]
+  const container={resolve:()=>({info:(s:string)=>log.push(JSON.parse(s))})}
+  const invoke=(...args:(string|number)[])=>runMailCommand({container,args} as any)
+  const number=Number(order_no)
+  await assert.rejects(invoke(Number.MAX_SAFE_INTEGER+1,original,'preview'),/Unsafe order number/)
+  await invoke(number,original,'preview')
+  assert.equal(log[0].order_no,order_no)
+  const dir=mkdtempSync(join(tmpdir(),'mail-proof-'))
+  const file=join(dir,'receipt.json')
+  const delivered_id=log[0].replacement
+  writeFileSync(file,JSON.stringify({...proof,result:'delivered_to_recipient_server',delivered_at:ago(59),delivered_id}))
+  t.after(()=>{unlinkSync(file);rmdirSync(dir)})
+  const others=async()=> (await pg.query("SELECT payload FROM d4u_content_record WHERE payload->>'channel' IN ('queue','email') ORDER BY key")).rows
+  const before=await others()
+  await invoke(number,original,'record-delivery',file)
+  assert.equal(log[1].state,'delivered')
+  assert.equal((await listEmailLog({q:delivered_id,state:'delivered'})).count,1)
+  await assert.rejects(invoke(number,original,'record-delivery',file))
+  assert.deepEqual(await others(),before)
   assert.equal(sent.length,0)
 })
