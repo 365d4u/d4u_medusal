@@ -130,13 +130,15 @@ export function UnifiedOrderDetailClient({
     )
   }
   return (
-    <AccountShell activeTab="orders">
+    <AccountShell activeTab="orders" hideMobileChrome>
       {({ redirectToLogin }) => (
-        <UnifiedDetailContent
-          key={orderId}
-          orderId={orderId}
-          redirectToLogin={redirectToLogin}
-        />
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <UnifiedDetailContent
+            key={orderId}
+            orderId={orderId}
+            redirectToLogin={redirectToLogin}
+          />
+        </div>
       )}
     </AccountShell>
   )

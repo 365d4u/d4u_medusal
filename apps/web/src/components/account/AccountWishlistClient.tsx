@@ -292,8 +292,8 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
                 >
                   Explore Catalog
                 </ButtonLink>
-                <ButtonLink href="/account/products" variant="secondary" size="sm">
-                  View Custom Orders
+                <ButtonLink href="/account/orders" variant="secondary" size="sm">
+                  View Orders
                 </ButtonLink>
               </div>
             </Card>

@@ -44,7 +44,9 @@ function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView
   }
   if (
     segments.length === 2 &&
-    segments[0] === 'unified-orders' &&
+    (segments[0] === 'unified-orders' ||
+      segments[0] === 'orders' ||
+      segments[0] === 'products') &&
     storeUnifiedOrderId.test(segments[1] ?? '')
   ) {
     return { kind: 'unified-detail', orderId: segments[1]! }

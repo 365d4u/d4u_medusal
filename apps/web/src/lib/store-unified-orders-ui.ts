@@ -263,6 +263,126 @@ export interface UnifiedOrderDisplayLineItem {
   isGenericCustomProduct: boolean
 }
 
+export function formatStandardOrderPaymentLabel(
+  order: Pick<
+    StoreUnifiedOrderSummary,
+    'grand_total_cents' | 'total_paid_cents' | 'balance_cents' | 'payment_status'
+  >
+): { label: string; variant: 'success' | 'warning' | 'neutral' } {
+  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
+  const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
+  const balance = parseMinorCentsBigInt(order.balance_cents)
+
+  if (grandTotal === null) {
+    return { label: 'Pending', variant: 'neutral' }
+  }
+  const isPaid =
+    order.payment_status === 'paid_in_full' ||
+    (order.payment_status === undefined && balance !== null && balance <= 0n)
+  if (isPaid) {
+    return { label: 'Paid', variant: 'success' }
+  }
+  if (
+    order.payment_status === 'partially_paid' ||
+    (order.payment_status === undefined && netPaid > 0n)
+  ) {
+    return { label: 'Partially Paid', variant: 'warning' }
+  }
+  return { label: 'Unpaid', variant: 'warning' }
+}
+
+export function formatStandardOrderPriceSummary(
+  order: Pick<
+    StoreUnifiedOrderSummary,
+    | 'currency_code'
+    | 'minor_digits'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+    | 'balance_cents'
+    | 'payment_status'
+  >
+): string {
+  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
+  const payment = formatStandardOrderPaymentLabel(order)
+  if (grandTotal === null) return payment.label
+  const totalText = formatBigIntMinorMoney(
+    grandTotal,
+    order.currency_code,
+    order.minor_digits
+  )
+  return `${totalText} · ${payment.label}`
+}
+
+export function formatBespokeProgressPercent(
+  order: Pick<
+    StoreUnifiedOrderSummary,
+    'grand_total_cents' | 'total_paid_cents' | 'balance_cents' | 'paid_ratio_bps' | 'payment_status'
+  >
+): string {
+  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
+  const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
+  const balance = parseMinorCentsBigInt(order.balance_cents)
+  if (grandTotal === null) return 'Pending quote'
+  const isSettled =
+    order.payment_status === 'paid_in_full' ||
+    (grandTotal > 0n && netPaid >= grandTotal) ||
+    (balance !== null && balance <= 0n)
+  if (isSettled) return '100%'
+  return formatPaidRatioLabel(order.paid_ratio_bps)
+}
+
+export function formatBespokePaymentSummaryLine(
+  order: Pick<
+    StoreUnifiedOrderSummary,
+    | 'currency_code'
+    | 'minor_digits'
+    | 'grand_total_cents'
+    | 'total_paid_cents'
+    | 'balance_cents'
+    | 'payment_status'
+  >
+): string {
+  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
+  const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
+  const balance = parseMinorCentsBigInt(order.balance_cents)
+
+  if (grandTotal === null) return 'Pending quote'
+
+  const grandTotalText = formatBigIntMinorMoney(
+    grandTotal,
+    order.currency_code,
+    order.minor_digits
+  )
+  const netPaidText = formatBigIntMinorMoney(
+    netPaid,
+    order.currency_code,
+    order.minor_digits
+  )
+
+  const isSettled =
+    order.payment_status === 'paid_in_full' ||
+    (grandTotal > 0n && netPaid >= grandTotal) ||
+    (balance !== null && balance <= 0n)
+
+  if (isSettled) {
+    const settledAmountText = netPaid > grandTotal ? netPaidText : grandTotalText
+    return `${settledAmountText} paid in full`
+  }
+
+  const remainingCents =
+    balance !== null && balance >= 0n
+      ? balance
+      : grandTotal > netPaid
+        ? grandTotal - netPaid
+        : 0n
+  const remainingText = formatBigIntMinorMoney(
+    remainingCents,
+    order.currency_code,
+    order.minor_digits
+  )
+  return `${netPaidText} paid of ${grandTotalText} · ${remainingText} remaining`
+}
+
 export interface UnifiedOrderDetailDisplay {
   fulfillmentMode: 'standard' | 'bespoke'
   coverUrl: string | null
@@ -271,7 +391,14 @@ export interface UnifiedOrderDetailDisplay {
   isGenericCustomProduct: boolean
   displayItems: UnifiedOrderDisplayLineItem[]
   refundedTotalText: string | null
+  refundPayments: StoreOrderPayment[]
+  standardPaymentLabel: string
+  standardPaymentVariant: 'success' | 'warning' | 'neutral'
+  standardPriceSummary: string
+  bespokeProgressPercentLabel: string | null
+  bespokePaymentSummaryLine: string | null
   showBespokeProgress: boolean
+  /** Always false on customer storefront: 4-stage reference thresholds are Admin-only. */
   showThresholds: boolean
   showMilestones: boolean
   showStageMedia: boolean
@@ -380,6 +507,9 @@ export function projectUnifiedOrderDisplay(
   const isGenericCustomProduct = order.is_generic_custom_product === true
   const displayItems = buildDisplayLineItems(order)
   const refundedTotalText = computeRefundedTotalText(order)
+  const refundPayments = (order.payments || []).filter((p) => p.kind === 'refunded')
+  const standardPayment = formatStandardOrderPaymentLabel(order)
+  const standardPriceSummary = formatStandardOrderPriceSummary(order)
 
   if (order.fulfillment_mode === 'standard') {
     return {
@@ -389,6 +519,12 @@ export function projectUnifiedOrderDisplay(
       isGenericCustomProduct,
       displayItems,
       refundedTotalText,
+      refundPayments,
+      standardPaymentLabel: standardPayment.label,
+      standardPaymentVariant: standardPayment.variant,
+      standardPriceSummary,
+      bespokeProgressPercentLabel: null,
+      bespokePaymentSummaryLine: null,
       showBespokeProgress: false,
       showThresholds: false,
       showMilestones: false,
@@ -404,28 +540,13 @@ export function projectUnifiedOrderDisplay(
     }
   }
 
-  // Bespoke projections
+  // Bespoke projections (4-stage decimal reference thresholds are Admin-only and omitted on storefront)
   const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
   const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
-  const shippingFee = parseMinorCentsBigInt(order.shipping_fee_cents) ?? 0n
 
-  let paidProgressHeadline: string
-  if (paymentSummary.isUnpriced) {
-    paidProgressHeadline = 'Pending quote'
-  } else if (grandTotal !== null && netPaid === grandTotal) {
-    paidProgressHeadline =
-      shippingFee > 0n ? 'Paid in Full (100% incl. shipping)' : 'Paid in Full (100%)'
-  } else if (grandTotal !== null && netPaid > grandTotal) {
-    const overText = formatBigIntMinorMoney(
-      netPaid - grandTotal,
-      order.currency_code,
-      order.minor_digits,
-      { compactWhole: true }
-    )
-    paidProgressHeadline = `Paid in Full (+${overText} credit)`
-  } else {
-    paidProgressHeadline = formatPaidRatioLabel(order.paid_ratio_bps)
-  }
+  const bespokeProgressPercentLabel = formatBespokeProgressPercent(order)
+  const bespokePaymentSummaryLine = formatBespokePaymentSummaryLine(order)
+  const paidProgressHeadline = bespokeProgressPercentLabel
 
   let barFillPercent = 0
   if (grandTotal !== null && grandTotal > 0n && netPaid > 0n) {
@@ -438,32 +559,6 @@ export function projectUnifiedOrderDisplay(
   } else if (order.paid_ratio_bps !== null && order.paid_ratio_bps > 0) {
     barFillPercent = Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
   }
-
-  const thresholds: UnifiedOrderThresholdDisplayItem[] = order.thresholds
-    ? order.thresholds.stages.map((entry) => ({
-        stageNo: entry.stage_no,
-        label: UNIFIED_THRESHOLD_STAGE_LABELS[entry.stage_no],
-        thresholdText: formatBigIntMinorMoney(
-          entry.threshold_cents,
-          order.currency_code,
-          order.minor_digits,
-          { compactWhole: true }
-        ),
-        ratioLabel:
-          entry.stage_no === 4
-            ? shippingFee > 0n
-              ? '100% + Ship'
-              : '100%'
-            : formatPaidRatioLabel(entry.threshold_ratio_bps),
-        isMet: entry.is_met,
-        shortfallText: formatBigIntMinorMoney(
-          entry.shortfall_cents,
-          order.currency_code,
-          order.minor_digits,
-          { compactWhole: true }
-        ),
-      }))
-    : []
 
   const currentIdx = order.current_stage
     ? studioStages.indexOf(order.current_stage)
@@ -505,13 +600,19 @@ export function projectUnifiedOrderDisplay(
     isGenericCustomProduct,
     displayItems,
     refundedTotalText,
+    refundPayments,
+    standardPaymentLabel: standardPayment.label,
+    standardPaymentVariant: standardPayment.variant,
+    standardPriceSummary,
+    bespokeProgressPercentLabel,
+    bespokePaymentSummaryLine,
     showBespokeProgress: true,
-    showThresholds: thresholds.length > 0,
+    showThresholds: false,
     showMilestones: true,
     showStageMedia: stageMediaGroups.length > 0,
     paidProgressHeadline,
     barFillPercent,
-    thresholds,
+    thresholds: [],
     milestones,
     stageMediaGroups,
     paymentSummary,

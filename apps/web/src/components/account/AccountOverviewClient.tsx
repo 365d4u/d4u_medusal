@@ -13,10 +13,10 @@ import {
 import { formatDateTime } from '@/lib/format'
 import {
   aggregateUnifiedOrderCurrencies,
+  formatBespokePaymentSummaryLine,
   formatBigIntMinorMoney,
-  formatPaidRatioLabel,
+  formatStandardOrderPriceSummary,
   formatUnifiedOrderStatusBadge,
-  summarizeUnifiedOrderPayments,
   UNIFIED_STAGE_LABELS,
 } from '@/lib/store-unified-orders-ui'
 import {
@@ -44,8 +44,8 @@ import { Card } from '@/components/ui/Card'
 const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
-  { title: 'Product Orders', href: '/account/products' },
-  { title: 'Orders & Invoices', href: '/account/orders' },
+  { title: 'Product Orders', href: '/account/orders' },
+  { title: 'Chat History', href: '/account/chat-history' },
   { title: 'Address Book', href: '/account/addresses' },
   { title: 'Profile & Security', href: '/account/profile' },
 ] as const
@@ -234,10 +234,10 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
         return
       }
       if (detail) {
-        router.push('/account/products')
+        router.push('/account/orders')
         return
       }
-      router.push('/account/products')
+      router.push('/account/orders')
     } catch (err) {
       if (
         !mountedRef.current ||
@@ -517,7 +517,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             </p>
           </div>
           <ButtonLink
-            href={hasPendingQuoteOrReview ? "/account/products" : "/account/orders"}
+            href="/account/orders"
             variant="primary"
             size="sm"
             className="shrink-0 bg-[#0B0B0B] hover:bg-[#262626]"
@@ -565,7 +565,6 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             className="rounded-xl border border-[#E5E2DC] bg-white divide-y divide-[#E5E2DC] overflow-hidden"
           >
             {unifiedPage.orders.map((order) => {
-              const payment = summarizeUnifiedOrderPayments(order)
               const statusBadge = formatUnifiedOrderStatusBadge(order.status)
               const isBespoke = order.fulfillment_mode === 'bespoke'
               const stageLabel =
@@ -585,7 +584,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
                         {order.order_no}
                       </span>
                       <Badge variant={isBespoke ? 'dark' : 'neutral'}>
-                        {isBespoke ? 'Custom' : 'Standard'}
+                        {isBespoke ? 'Custom' : 'Ready-to-Ship'}
                       </Badge>
                       <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
                       {stageLabel ? (
@@ -604,14 +603,15 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
 
                   <div className="flex flex-col sm:flex-row sm:items-center gap-4 shrink-0">
                     <div className="sm:text-right space-y-0.5">
-                      <p className="text-sm font-semibold text-[#0B0B0B] tabular-nums">
-                        {payment.grandTotalText}
-                      </p>
-                      <p className="text-xs text-[#595959] tabular-nums">
-                        {isBespoke
-                          ? `${payment.netPaidText} paid (${formatPaidRatioLabel(order.paid_ratio_bps)})`
-                          : `${payment.netPaidText} · ${payment.paymentStateLabel}`}
-                      </p>
+                      {isBespoke ? (
+                        <p className="text-xs font-medium text-[#595959] tabular-nums">
+                          {formatBespokePaymentSummaryLine(order)}
+                        </p>
+                      ) : (
+                        <p className="text-sm font-semibold text-[#0B0B0B] tabular-nums">
+                          {formatStandardOrderPriceSummary(order)}
+                        </p>
+                      )}
                     </div>
 
                     <ButtonLink

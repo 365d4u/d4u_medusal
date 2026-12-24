@@ -1311,10 +1311,10 @@ export function SiteHeader({
               My Account
             </Link>
             <Link
-              href="/account/products"
+              href="/account/orders"
               prefetch={false}
               onClick={(e) =>
-                handleMobileDrawerNavigate('/account/products', e)
+                handleMobileDrawerNavigate('/account/orders', e)
               }
               className="py-1.5 font-medium text-[#4d4d4d] hover:text-[#111]"
             >

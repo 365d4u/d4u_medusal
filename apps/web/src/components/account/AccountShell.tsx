@@ -77,9 +77,9 @@ const NAV_ITEMS: ReadonlyArray<{
     ),
   },
   {
-    key: 'products',
+    key: 'orders',
     label: 'Product Orders',
-    href: '/account/products',
+    href: '/account/orders',
     icon: <Package size={16} strokeWidth={1.75} aria-hidden />,
   },
   {
@@ -240,12 +240,15 @@ export function AccountShellFrame({
           }
         >
           {visibleNavItems.map((item) => {
-            const isActive = item.key === activeTab
+            const isActive =
+              item.key === activeTab ||
+              (item.key === 'orders' &&
+                (activeTab === 'products' || activeTab === 'custom-orders'))
             const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
             const isBlockedInPreview = previewMode && !previewHref
             const ownedByMobileTabBar =
               !previewMode &&
-              (item.key === 'products' || item.key === 'chat-history')
+              (item.key === 'orders' || item.key === 'chat-history')
             return (
               <Link
                 key={item.key}
@@ -311,7 +314,10 @@ export function AccountShellFrame({
 
           <nav aria-label="Account navigation" className="space-y-1">
             {visibleNavItems.map((item) => {
-              const isActive = item.key === activeTab
+              const isActive =
+                item.key === activeTab ||
+                (item.key === 'orders' &&
+                  (activeTab === 'products' || activeTab === 'custom-orders'))
               const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
               const isBlockedInPreview = previewMode && !previewHref
               return (

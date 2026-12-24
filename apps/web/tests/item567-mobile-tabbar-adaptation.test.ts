@@ -272,7 +272,7 @@ describe('Item 567: Sitewide Non-Payment Mobile Bottom Tab Bar Adaptation', () =
   it('aligns mobile Tab Bar 4th tab copy to Orders and Personal Center widescreen navigation to Product Orders', () => {
     const ordersTab = MOBILE_TABBAR_ITEMS.find((item) => item.id === 'orders')
     assert.equal(ordersTab?.label, 'Orders')
-    assert.equal(ordersTab?.href, '/account/products')
+    assert.equal(ordersTab?.href, '/account/orders')
 
     const tabBarSrc = readFileSync(
       path.join(SRC_ROOT, 'components/layout/MobileBottomTabBar.tsx'),
@@ -289,7 +289,7 @@ describe('Item 567: Sitewide Non-Payment Mobile Bottom Tab Bar Adaptation', () =
     )
     assert.match(
       accountShellSrc,
-      /key:\s*'products',\s*label:\s*'Product Orders',\s*href:\s*'\/account\/products'/
+      /key:\s*'orders',\s*label:\s*'Product Orders',\s*href:\s*'\/account\/orders'/
     )
 
     const overviewSrc = readFileSync(
@@ -298,7 +298,7 @@ describe('Item 567: Sitewide Non-Payment Mobile Bottom Tab Bar Adaptation', () =
     )
     assert.match(
       overviewSrc,
-      /title:\s*'Product Orders',\s*href:\s*'\/account\/products'/
+      /title:\s*'Product Orders',\s*href:\s*'\/account\/orders'/
     )
   })
 })

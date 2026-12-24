@@ -300,7 +300,7 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
     }
   })
 
-  it('dismisses early when scrolling > 40px and navigates to /account/products when clicked', async () => {
+  it('dismisses early when scrolling > 40px and navigates to /account/orders when clicked', async () => {
     const { context, page } = await newMobilePage()
     try {
       await page.goto(`${origin}/`, { waitUntil: 'networkidle' })
@@ -321,11 +321,11 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
         '1'
       )
 
-      // Clicking tooltip closes it and navigates directly to /account/products
+      // Clicking tooltip closes it and navigates directly to /account/orders
       await page.goto(`${origin}/?preview_orders_tip=1`, { waitUntil: 'networkidle' })
       await tooltip.waitFor({ state: 'visible', timeout: 2500 })
       await Promise.all([
-        page.waitForURL('**/account/products**', { timeout: 5000 }),
+        page.waitForURL('**/account/orders**', { timeout: 5000 }),
         tooltip.click(),
       ])
       assert.equal(await tooltip.count(), 0)

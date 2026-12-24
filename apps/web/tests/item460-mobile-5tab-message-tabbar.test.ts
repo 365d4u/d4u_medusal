@@ -85,8 +85,8 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     assert.equal(MOBILE_TABBAR_BAG_HREF, '/cart')
     assert.equal(MOBILE_TABBAR_ITEMS[1]?.href, '/cart')
     assert.equal(MOBILE_TABBAR_MESSAGE_HREF, '/account/chat-history')
-    assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/products')
-    assert.equal(MOBILE_TABBAR_PRODUCTS_HREF, '/account/products')
+    assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/orders')
+    assert.equal(MOBILE_TABBAR_PRODUCTS_HREF, '/account/orders')
     assert.equal(MOBILE_TABBAR_ME_HREF, '/account')
     assert.equal(
       MOBILE_TABBAR_GOOGLE_LOGIN_HREF,

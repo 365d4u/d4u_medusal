@@ -60,7 +60,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
       { label: 'Custom', href: '/product-category/high-custom' },
       { label: 'Ready To Ship', href: '/product-category/ready-to-ship' },
       { label: 'Woman', href: '/shop?tag=woman' },
-      { label: 'Product Orders', href: '/account/products' },
+      { label: 'Product Orders', href: '/account/orders' },
     ],
   },
 ]

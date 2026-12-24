@@ -204,8 +204,8 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   }, [isPreview, orderNo, previewFetchImpl, readCtx, redirectToLogin, refresh])
 
   const productsHref = readCtx.buildOrderHref
-    ? readCtx.buildOrderHref({ kind: 'products' })
-    : '/account/products'
+    ? readCtx.buildOrderHref({ kind: 'all' })
+    : '/account/orders'
 
   return (
     <div className="space-y-5">

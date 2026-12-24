@@ -5,8 +5,8 @@ export type MobileTabId = 'home' | 'bag' | 'message' | 'orders' | 'me'
 export const MOBILE_TABBAR_HOME_HREF = '/' as const
 export const MOBILE_TABBAR_BAG_HREF = '/cart' as const
 export const MOBILE_TABBAR_MESSAGE_HREF = '/account/chat-history' as const
-// Single-line destination config for the 4th tab (Products / Flow Orders page).
-export const MOBILE_TABBAR_ORDERS_HREF = '/account/products' as const
+// Single-line destination config for the 4th tab (Unified Orders page).
+export const MOBILE_TABBAR_ORDERS_HREF = '/account/orders' as const
 export const MOBILE_TABBAR_PRODUCTS_HREF = MOBILE_TABBAR_ORDERS_HREF
 export const MOBILE_TABBAR_ME_HREF = '/account' as const
 export const MOBILE_TABBAR_GOOGLE_LOGIN_HREF =

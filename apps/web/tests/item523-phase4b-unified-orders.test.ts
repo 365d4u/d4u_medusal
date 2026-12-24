@@ -24,8 +24,22 @@ import {
 } from '../src/lib/preview-orders-client.ts'
 import { StoreApiError } from '../src/lib/store-api.ts'
 import {
+  buildLegacyAccountProductDetailRedirectUrl,
+  buildLegacyAccountProductsRedirectUrl,
+} from '../src/lib/account-products-redirect.ts'
+import {
+  MOBILE_TABBAR_ITEMS,
+  MOBILE_TABBAR_ORDERS_HREF,
+  getActiveMobileTabId,
+  shouldShowOrdersTabTooltip,
+} from '../src/lib/mobile-tabbar.ts'
+import {
   aggregateUnifiedOrderCurrencies,
+  formatBespokePaymentSummaryLine,
+  formatBespokeProgressPercent,
   formatBigIntMinorMoney,
+  formatStandardOrderPaymentLabel,
+  formatStandardOrderPriceSummary,
   getSafeStoreProductPublicUrl,
   projectUnifiedOrderDisplay,
   resolveUnifiedOrderCoverUrl,
@@ -388,8 +402,8 @@ test('Client unified orders fetchers work with preview scoped fetch and validate
   assert.equal(isSafeStorePaymentPath('/pay/../admin'), false)
 })
 
-test('Standard orders suppress bespoke progress/thresholds/milestones/media; bespoke renders all 4; preview hides payment links; zero double-counting', () => {
-  // 1) Standard order projection
+test('Standard orders use minimalist e-commerce summary; bespoke keeps progress/milestones/media without 4-cell thresholds; preview hides payment links; zero double-counting', () => {
+  // 1) Standard (Ready-to-Ship) order projection
   const stdOrder = makeStandardDetail()
   const stdDisplay = projectUnifiedOrderDisplay(stdOrder, { readOnlyPreview: false })
   assert.equal(stdDisplay.showBespokeProgress, false)
@@ -399,21 +413,25 @@ test('Standard orders suppress bespoke progress/thresholds/milestones/media; bes
   assert.equal(stdDisplay.thresholds.length, 0)
   assert.equal(stdDisplay.milestones.length, 0)
   assert.equal(stdDisplay.stageMediaGroups.length, 0)
-  assert.equal(stdDisplay.paymentSummary.netPaidText, '$950.00')
-  assert.equal(stdDisplay.paymentSummary.paymentStateLabel, 'Paid in Full')
+  assert.equal(stdDisplay.standardPaymentLabel, 'Paid')
+  assert.equal(stdDisplay.standardPriceSummary, '$950.00 · Paid')
+  assert.equal(stdDisplay.refundedTotalText, null)
+  assert.equal(stdDisplay.refundPayments.length, 0)
 
-  // 2) Bespoke order projection (customer view)
+  // 2) Bespoke (Custom) order projection: 4-cell decimal thresholds are removed on storefront
   const bespokeOrder = makeBespokeDetail()
   const bespokeCustomer = projectUnifiedOrderDisplay(bespokeOrder, { readOnlyPreview: false })
   assert.equal(bespokeCustomer.showBespokeProgress, true)
-  assert.equal(bespokeCustomer.showThresholds, true)
+  assert.equal(bespokeCustomer.showThresholds, false)
+  assert.equal(bespokeCustomer.thresholds.length, 0)
   assert.equal(bespokeCustomer.showMilestones, true)
   assert.equal(bespokeCustomer.showStageMedia, true)
   assert.equal(bespokeCustomer.paidProgressHeadline, '35%')
-  assert.equal(bespokeCustomer.thresholds.length, 4)
-  assert.equal(bespokeCustomer.thresholds[0].isMet, true)
-  assert.equal(bespokeCustomer.thresholds[2].isMet, false)
-  assert.equal(bespokeCustomer.thresholds[2].shortfallText, '$280')
+  assert.equal(bespokeCustomer.bespokeProgressPercentLabel, '35%')
+  assert.equal(
+    bespokeCustomer.bespokePaymentSummaryLine,
+    '$420.00 paid of $1,230.00 · $810.00 remaining'
+  )
   assert.equal(bespokeCustomer.milestones.length, 6)
   assert.equal(bespokeCustomer.milestones[1].state, 'current')
   assert.deepEqual(
@@ -635,4 +653,154 @@ test('Item 523 Phase 5B: product_public_url anti-404 guard, multi-item line_item
       `${rel} must NEVER construct a storefront URL from product_handle`
     )
   }
+})
+
+test('Unified /account/orders consolidation: legacy /account/products redirects, single nav entry, Ready-to-Ship minimalism, and Custom no-threshold progress', () => {
+  // 1) Legacy /account/products and /account/products/[id] redirect helpers preserve query params safely
+  assert.equal(buildLegacyAccountProductsRedirectUrl(), '/account/orders')
+  assert.equal(
+    buildLegacyAccountProductsRedirectUrl({ mode: 'custom', q: 'CD26DEC' }),
+    '/account/orders?mode=custom&q=CD26DEC'
+  )
+  assert.equal(
+    buildLegacyAccountProductsRedirectUrl(new URLSearchParams('preview_orders_tip=1')),
+    '/account/orders?preview_orders_tip=1'
+  )
+  assert.equal(
+    buildLegacyAccountProductDetailRedirectUrl('ORD_123', { from: 'email' }),
+    '/account/orders/ORD_123?from=email'
+  )
+  assert.equal(
+    buildLegacyAccountProductDetailRedirectUrl('../evil', { q: 'x' }),
+    '/account/orders?q=x'
+  )
+
+  const legacyListPageSrc = readFileSync(
+    path.join(WEB_SRC, 'app/account/products/page.tsx'),
+    'utf8'
+  )
+  const legacyDetailPageSrc = readFileSync(
+    path.join(WEB_SRC, 'app/account/products/[id]/page.tsx'),
+    'utf8'
+  )
+  assert.equal(legacyListPageSrc.includes('redirect(buildLegacyAccountProductsRedirectUrl('), true)
+  assert.equal(
+    legacyDetailPageSrc.includes('redirect(buildLegacyAccountProductDetailRedirectUrl('),
+    true
+  )
+
+  // 2) Single unified orders navigation entry in AccountShell, AccountOverviewClient, and MobileBottomTabBar
+  assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/orders')
+  const mobileOrdersTab = MOBILE_TABBAR_ITEMS.find((item) => item.id === 'orders')
+  assert.equal(mobileOrdersTab?.label, 'Orders')
+  assert.equal(mobileOrdersTab?.href, '/account/orders')
+  assert.equal(getActiveMobileTabId('/account/orders'), 'orders')
+  assert.equal(getActiveMobileTabId('/account/products'), 'orders')
+  assert.equal(shouldShowOrdersTabTooltip('/account/orders'), false)
+  assert.equal(shouldShowOrdersTabTooltip('/account/products'), false)
+
+  const shellSrc = readFileSync(path.join(WEB_SRC, 'components/account/AccountShell.tsx'), 'utf8')
+  assert.equal(shellSrc.includes("href: '/account/orders'"), true)
+  assert.equal(shellSrc.includes("href: '/account/products'"), false)
+
+  const overviewSrc = readFileSync(
+    path.join(WEB_SRC, 'components/account/AccountOverviewClient.tsx'),
+    'utf8'
+  )
+  assert.equal(overviewSrc.includes("href: '/account/orders'"), true)
+  assert.equal(overviewSrc.includes("href: '/account/products'"), false)
+
+  // 3) Unified orders page has All / Custom / Ready-to-Ship filter pills and zero 3-column Net Paid/Balance ledger on standard cards
+  const ordersListSrc = readFileSync(
+    path.join(WEB_SRC, 'components/account/AccountStandardOrdersClient.tsx'),
+    'utf8'
+  )
+  assert.equal(ordersListSrc.includes("label: 'All'"), true)
+  assert.equal(ordersListSrc.includes("label: 'Custom'"), true)
+  assert.equal(ordersListSrc.includes("label: 'Ready-to-Ship'"), true)
+  assert.equal(ordersListSrc.includes('standard-order-price-status'), true)
+  assert.equal(ordersListSrc.includes('unified-list-bespoke-summary-'), true)
+
+  // 4) Standard order summary formatting & refund exception
+  assert.deepEqual(
+    formatStandardOrderPaymentLabel({
+      grand_total_cents: '29900',
+      total_paid_cents: '29900',
+      balance_cents: '0',
+      payment_status: 'paid_in_full',
+    }),
+    { label: 'Paid', variant: 'success' }
+  )
+  assert.equal(
+    formatStandardOrderPriceSummary({
+      currency_code: 'usd',
+      minor_digits: 2,
+      grand_total_cents: '29900',
+      total_paid_cents: '29900',
+      balance_cents: '0',
+      payment_status: 'paid_in_full',
+    }),
+    '$299.00 · Paid'
+  )
+
+  const stdRefunded = projectUnifiedOrderDisplay(
+    makeStandardDetail({
+      grand_total_cents: '29900',
+      product_total_cents: '29900',
+      total_paid_cents: '24900',
+      balance_cents: '5000',
+      payment_status: 'partially_paid',
+      payments: [
+        { kind: 'paid', amount_cents: '29900', occurred_at: '2026-12-18T10:01:00.000Z' },
+        { kind: 'refunded', amount_cents: '5000', occurred_at: '2026-12-20T12:00:00.000Z' },
+      ],
+    }),
+    { readOnlyPreview: false }
+  )
+  assert.equal(stdRefunded.refundedTotalText, '$50.00')
+  assert.equal(stdRefunded.refundPayments.length, 1)
+
+  // 5) Bespoke single-line progress summary (partial vs paid in full) & complete removal of 4-cell thresholds from UnifiedOrderDetailView
+  assert.equal(
+    formatBespokeProgressPercent({
+      grand_total_cents: '120000',
+      total_paid_cents: '60000',
+      balance_cents: '60000',
+      paid_ratio_bps: 5000,
+      payment_status: 'partially_paid',
+    }),
+    '50%'
+  )
+  assert.equal(
+    formatBespokePaymentSummaryLine({
+      currency_code: 'usd',
+      minor_digits: 2,
+      grand_total_cents: '120000',
+      total_paid_cents: '60000',
+      balance_cents: '60000',
+      payment_status: 'partially_paid',
+    }),
+    '$600.00 paid of $1,200.00 · $600.00 remaining'
+  )
+  assert.equal(
+    formatBespokePaymentSummaryLine({
+      currency_code: 'usd',
+      minor_digits: 2,
+      grand_total_cents: '120000',
+      total_paid_cents: '120000',
+      balance_cents: '0',
+      payment_status: 'paid_in_full',
+    }),
+    '$1,200.00 paid in full'
+  )
+
+  const detailViewSrc = readFileSync(
+    path.join(WEB_SRC, 'components/account/UnifiedOrderDetailView.tsx'),
+    'utf8'
+  )
+  assert.equal(detailViewSrc.includes('unified-bespoke-thresholds'), false)
+  assert.equal(detailViewSrc.includes('unified-threshold-stage-'), false)
+  assert.equal(detailViewSrc.includes('unified-bespoke-payment-summary-line'), true)
+  assert.equal(detailViewSrc.includes('unified-standard-order-summary'), true)
+  assert.equal(detailViewSrc.includes('standard-detail-refunded'), true)
 })

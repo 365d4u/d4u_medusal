@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowUpRight, CheckCircle2, CreditCard, Package, Truck, Wallet } from 'lucide-react'
+import { ArrowUpRight, CreditCard, Package, Truck, Wallet } from 'lucide-react'
 import type { StoreUnifiedOrderDetail } from '@/lib/account-api'
 import {
   formatBigIntMinorMoney,
@@ -59,7 +59,7 @@ export function UnifiedOrderDetailView({
                   {order.order_no}
                 </span>
                 <Badge variant={order.fulfillment_mode === 'bespoke' ? 'dark' : 'neutral'}>
-                  {order.fulfillment_mode === 'bespoke' ? 'Custom' : 'Standard'}
+                  {order.fulfillment_mode === 'bespoke' ? 'Custom' : 'Ready-to-Ship'}
                 </Badge>
                 <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
               </div>
@@ -186,11 +186,11 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Bespoke Payment Progress & Reference Thresholds (NEVER shown for standard orders) */}
+      {/* Bespoke Minimalist Payment Progress (NEVER shown for Ready-to-Ship standard orders; 4-cell thresholds removed on storefront) */}
       {display.showBespokeProgress ? (
         <section
           data-testid="unified-bespoke-payment-progress"
-          className="rounded-2xl border border-[#E5E2DC] bg-white p-5 space-y-4"
+          className="rounded-2xl border border-[#E5E2DC] bg-white p-5 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#0B0B0B]">
@@ -202,7 +202,7 @@ export function UnifiedOrderDetailView({
                 display.paymentSummary.isSettled ? 'text-[#15803D]' : 'text-[#0B0B0B]'
               }`}
             >
-              {display.paidProgressHeadline}
+              {display.bespokeProgressPercentLabel}
             </span>
           </div>
 
@@ -218,54 +218,22 @@ export function UnifiedOrderDetailView({
             />
           </div>
 
-          {display.showThresholds ? (
-            <div
-              data-testid="unified-bespoke-thresholds"
-              className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+            <p
+              data-testid="unified-bespoke-payment-summary-line"
+              className="font-medium text-[#595959] tabular-nums"
             >
-              {display.thresholds.map((item) => (
-                <div
-                  key={item.stageNo}
-                  data-testid={`unified-threshold-stage-${item.stageNo}`}
-                  className={`rounded-xl border px-3 py-2.5 ${
-                    item.isMet
-                      ? 'border-emerald-200 bg-emerald-50'
-                      : 'border-[#E5E2DC] bg-[#F7F6F3]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="font-medium text-[#0B0B0B] truncate">
-                      {item.label}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-[#6E6A63] tabular-nums">
-                      {item.ratioLabel}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs font-semibold text-[#0B0B0B] tabular-nums">
-                    {item.thresholdText}
-                  </div>
-                  <div className="mt-1 text-[11px] font-medium">
-                    {item.isMet ? (
-                      <span className="inline-flex items-center gap-1 text-[#15803D]">
-                        <CheckCircle2 size={12} aria-hidden />
-                        Met
-                      </span>
-                    ) : (
-                      <span className="text-[#92400E] tabular-nums">
-                        {item.shortfallText} due
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {display.paymentSummary.hasShippingBalanceOnly ? (
-            <p className="text-xs font-medium text-[#92400E] tabular-nums">
-              Product total paid. Shipping balance {display.paymentSummary.balanceText} due before delivery.
+              {display.bespokePaymentSummaryLine}
             </p>
-          ) : null}
+            {display.refundedTotalText ? (
+              <p
+                data-testid="unified-bespoke-refund-summary"
+                className="font-medium text-[#B91C1C] tabular-nums"
+              >
+                Refunded -{display.refundedTotalText}
+              </p>
+            ) : null}
+          </div>
         </section>
       ) : null}
 
@@ -356,156 +324,273 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Payments + Pending Payment Links & Shipping Grid */}
+      {/* Payments / Order Summary + Shipping Grid */}
       <div className="grid gap-4 md:grid-cols-2">
-        <section
-          data-testid="unified-order-payments"
-          className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
-              <Wallet size={16} aria-hidden />
-              Payments
-            </h2>
-            <Badge variant={display.paymentSummary.paymentStateVariant}>
-              {display.paymentSummary.paymentStateLabel}
-            </Badge>
-          </div>
+        {order.fulfillment_mode === 'standard' ? (
+          <section
+            data-testid="unified-standard-order-summary"
+            className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+                <Wallet size={16} aria-hidden />
+                Order Summary
+              </h2>
+              <Badge variant={display.standardPaymentVariant}>
+                {display.standardPaymentLabel}
+              </Badge>
+            </div>
 
-          <dl className="space-y-2.5 text-sm">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-[#595959]">Product Total</dt>
-              <dd className="font-medium text-[#0B0B0B] tabular-nums">
-                {display.paymentSummary.productTotalText}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-[#595959]">Shipping</dt>
-              <dd className="font-medium text-[#0B0B0B] tabular-nums">
-                {display.paymentSummary.shippingFeeText}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2">
-              <dt className="text-[#595959]">Order Total</dt>
-              <dd className="font-semibold text-[#0B0B0B] tabular-nums">
-                {display.paymentSummary.grandTotalText}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-[#595959]">Net Paid</dt>
-              <dd
-                data-testid="unified-detail-net-paid"
-                className="font-semibold text-[#15803D] tabular-nums"
-              >
-                {display.paymentSummary.netPaidText}
-              </dd>
-            </div>
-            {display.refundedTotalText ? (
+            <dl className="space-y-2.5 text-sm">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-[#595959]">Refunded</dt>
-                <dd
-                  data-testid="unified-detail-refunded"
-                  className="font-semibold text-[#B91C1C] tabular-nums"
-                >
-                  -{display.refundedTotalText}
+                <dt className="text-[#595959]">Subtotal</dt>
+                <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                  {display.paymentSummary.productTotalText}
                 </dd>
               </div>
-            ) : null}
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-[#595959]">Remaining Balance</dt>
-              <dd
-                data-testid="unified-detail-balance"
-                className="font-semibold text-[#0B0B0B] tabular-nums"
-              >
-                {display.paymentSummary.balanceText}
-              </dd>
-            </div>
-          </dl>
-
-          {display.payments.length > 0 ? (
-            <div className="space-y-2 border-t border-[#EFECE6] pt-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#737373]">
-                Payment Activity
-              </h3>
-              <ul className="space-y-1.5 text-xs">
-                {display.payments.map((entry, idx) => (
-                  <li
-                    key={`${entry.occurred_at}-${entry.amount_cents}-${idx}`}
-                    className="flex items-center justify-between gap-2"
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Shipping</dt>
+                <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                  {display.paymentSummary.shippingFeeText}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2.5">
+                <dt className="font-medium text-[#0B0B0B]">Total</dt>
+                <dd
+                  data-testid="standard-detail-total"
+                  className="font-semibold text-[#0B0B0B] tabular-nums"
+                >
+                  {display.paymentSummary.grandTotalText}
+                </dd>
+              </div>
+              {display.refundedTotalText ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Refunded</dt>
+                  <dd
+                    data-testid="standard-detail-refunded"
+                    className="font-semibold text-[#B91C1C] tabular-nums"
                   >
-                    <span className="text-[#595959]">
-                      <FormattedOrderDate value={entry.occurred_at} />
-                      <span className="ml-1.5 font-medium text-[#0B0B0B]">
-                        {entry.kind === 'refunded' ? 'Refund' : 'Payment'}
-                      </span>
-                    </span>
-                    <span
-                      className={`font-semibold tabular-nums ${
-                        entry.kind === 'refunded' ? 'text-[#B91C1C]' : 'text-[#15803D]'
-                      }`}
+                    -{display.refundedTotalText}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+
+            {display.refundPayments.length > 0 ? (
+              <div className="space-y-2 border-t border-[#EFECE6] pt-3">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#737373]">
+                  Refunds
+                </h3>
+                <ul className="space-y-1.5 text-xs">
+                  {display.refundPayments.map((entry, idx) => (
+                    <li
+                      key={`${entry.occurred_at}-${entry.amount_cents}-${idx}`}
+                      className="flex items-center justify-between gap-2"
                     >
-                      {entry.kind === 'refunded' ? '-' : '+'}
-                      {formatBigIntMinorMoney(
-                        entry.amount_cents,
-                        order.currency_code,
-                        order.minor_digits
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+                      <span className="text-[#595959]">
+                        <FormattedOrderDate value={entry.occurred_at} />
+                        <span className="ml-1.5 font-medium text-[#0B0B0B]">Refund</span>
+                      </span>
+                      <span className="font-semibold text-[#B91C1C] tabular-nums">
+                        -
+                        {formatBigIntMinorMoney(
+                          entry.amount_cents,
+                          order.currency_code,
+                          order.minor_digits
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
 
-          {!readOnlyPreview && display.pendingPayments.length > 0 ? (
-            <div
-              data-testid="unified-pending-payments"
-              className="space-y-2.5 border-t border-[#EFECE6] pt-3"
-            >
-              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#9A783A]">
-                <CreditCard size={13} aria-hidden />
-                Available Payment
-              </h3>
-              {display.pendingPayments.map((pending) => {
-                const amountText = formatBigIntMinorMoney(
-                  pending.amount_cents,
-                  order.currency_code,
-                  order.minor_digits
-                )
-                const billTotalText = formatBigIntMinorMoney(
-                  pending.bill_total_cents,
-                  order.currency_code,
-                  order.minor_digits
-                )
-                const isCombinedBill = pending.bill_total_cents !== pending.amount_cents
-                return (
-                  <div
-                    key={pending.payment_path}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9A96E] bg-[#F7F6F3] px-3.5 py-2.5"
-                  >
-                    <div className="space-y-0.5 text-xs">
-                      <p className="font-semibold text-[#0B0B0B] tabular-nums">
+            {!readOnlyPreview && display.pendingPayments.length > 0 ? (
+              <div
+                data-testid="unified-pending-payments"
+                className="space-y-2.5 border-t border-[#EFECE6] pt-3"
+              >
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#9A783A]">
+                  <CreditCard size={13} aria-hidden />
+                  Complete Payment
+                </h3>
+                {display.pendingPayments.map((pending) => {
+                  const amountText = formatBigIntMinorMoney(
+                    pending.amount_cents,
+                    order.currency_code,
+                    order.minor_digits
+                  )
+                  return (
+                    <div
+                      key={pending.payment_path}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9A96E] bg-[#F7F6F3] px-3.5 py-2.5"
+                    >
+                      <p className="text-xs font-semibold text-[#0B0B0B] tabular-nums">
                         {amountText}
                       </p>
-                      {isCombinedBill ? (
-                        <p className="text-[11px] text-[#595959] tabular-nums">
-                          Combined bill total {billTotalText}
-                        </p>
-                      ) : null}
+                      <Link
+                        href={pending.payment_path}
+                        data-testid="unified-pending-pay-link"
+                        className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-xs font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                      >
+                        Pay Now →
+                      </Link>
                     </div>
-                    <Link
-                      href={pending.payment_path}
-                      data-testid="unified-pending-pay-link"
-                      className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-xs font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
-                    >
-                      Pay Now →
-                    </Link>
-                  </div>
-                )
-              })}
+                  )
+                })}
+              </div>
+            ) : null}
+          </section>
+        ) : (
+          <section
+            data-testid="unified-order-payments"
+            className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+                <Wallet size={16} aria-hidden />
+                Payments
+              </h2>
+              <Badge variant={display.paymentSummary.paymentStateVariant}>
+                {display.paymentSummary.paymentStateLabel}
+              </Badge>
             </div>
-          ) : null}
-        </section>
+
+            <dl className="space-y-2.5 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Product Total</dt>
+                <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                  {display.paymentSummary.productTotalText}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Shipping</dt>
+                <dd className="font-medium text-[#0B0B0B] tabular-nums">
+                  {display.paymentSummary.shippingFeeText}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2">
+                <dt className="text-[#595959]">Order Total</dt>
+                <dd className="font-semibold text-[#0B0B0B] tabular-nums">
+                  {display.paymentSummary.grandTotalText}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Paid</dt>
+                <dd
+                  data-testid="unified-detail-net-paid"
+                  className="font-semibold text-[#15803D] tabular-nums"
+                >
+                  {display.paymentSummary.netPaidText}
+                </dd>
+              </div>
+              {display.refundedTotalText ? (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-[#595959]">Refunded</dt>
+                  <dd
+                    data-testid="unified-detail-refunded"
+                    className="font-semibold text-[#B91C1C] tabular-nums"
+                  >
+                    -{display.refundedTotalText}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#595959]">Remaining</dt>
+                <dd
+                  data-testid="unified-detail-balance"
+                  className="font-semibold text-[#0B0B0B] tabular-nums"
+                >
+                  {display.paymentSummary.balanceText}
+                </dd>
+              </div>
+            </dl>
+
+            {display.payments.length > 0 ? (
+              <div className="space-y-2 border-t border-[#EFECE6] pt-3">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#737373]">
+                  Payment Activity
+                </h3>
+                <ul className="space-y-1.5 text-xs">
+                  {display.payments.map((entry, idx) => (
+                    <li
+                      key={`${entry.occurred_at}-${entry.amount_cents}-${idx}`}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="text-[#595959]">
+                        <FormattedOrderDate value={entry.occurred_at} />
+                        <span className="ml-1.5 font-medium text-[#0B0B0B]">
+                          {entry.kind === 'refunded' ? 'Refund' : 'Payment'}
+                        </span>
+                      </span>
+                      <span
+                        className={`font-semibold tabular-nums ${
+                          entry.kind === 'refunded' ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                        }`}
+                      >
+                        {entry.kind === 'refunded' ? '-' : '+'}
+                        {formatBigIntMinorMoney(
+                          entry.amount_cents,
+                          order.currency_code,
+                          order.minor_digits
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {!readOnlyPreview && display.pendingPayments.length > 0 ? (
+              <div
+                data-testid="unified-pending-payments"
+                className="space-y-2.5 border-t border-[#EFECE6] pt-3"
+              >
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#9A783A]">
+                  <CreditCard size={13} aria-hidden />
+                  Available Payment
+                </h3>
+                {display.pendingPayments.map((pending) => {
+                  const amountText = formatBigIntMinorMoney(
+                    pending.amount_cents,
+                    order.currency_code,
+                    order.minor_digits
+                  )
+                  const billTotalText = formatBigIntMinorMoney(
+                    pending.bill_total_cents,
+                    order.currency_code,
+                    order.minor_digits
+                  )
+                  const isCombinedBill = pending.bill_total_cents !== pending.amount_cents
+                  return (
+                    <div
+                      key={pending.payment_path}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9A96E] bg-[#F7F6F3] px-3.5 py-2.5"
+                    >
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-semibold text-[#0B0B0B] tabular-nums">
+                          {amountText}
+                        </p>
+                        {isCombinedBill ? (
+                          <p className="text-[11px] text-[#595959] tabular-nums">
+                            Combined bill total {billTotalText}
+                          </p>
+                        ) : null}
+                      </div>
+                      <Link
+                        href={pending.payment_path}
+                        data-testid="unified-pending-pay-link"
+                        className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-1.5 text-xs font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                      >
+                        Pay Now →
+                      </Link>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
+          </section>
+        )}
 
         <section
           data-testid="unified-order-shipping"

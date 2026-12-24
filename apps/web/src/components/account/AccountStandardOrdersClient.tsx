@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { Truck } from 'lucide-react'
 import {
   describeAccountError,
   fetchUnifiedOrderDetail,
@@ -12,7 +13,9 @@ import {
 } from '@/lib/account-api'
 import { formatDateTime } from '@/lib/format'
 import {
-  formatPaidRatioLabel,
+  formatBespokePaymentSummaryLine,
+  formatBespokeProgressPercent,
+  formatStandardOrderPriceSummary,
   formatUnifiedOrderStatusBadge,
   resolveUnifiedOrderCoverUrl,
   sanitizeUnifiedOrderForPreview,
@@ -151,21 +154,35 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
   const customDetailHref = (customOrderId: string) =>
     readCtx.buildOrderHref
       ? readCtx.buildOrderHref({ kind: 'custom-detail', customOrderId })
-      : '/account/products'
+      : '/account/orders'
   const customListHref = readCtx.buildOrderHref
     ? readCtx.buildOrderHref({ kind: 'custom-list' })
-    : '/account/products'
+    : '/account/orders'
   const unifiedDetailHref = (orderId: string) =>
     readCtx.buildOrderHref
       ? readCtx.buildOrderHref({ kind: 'unified-detail', orderId })
       : `/account/orders/${encodeURIComponent(orderId)}`
   const initialQuery = fixedKind ? '' : searchParams?.get('q')?.trim() || ''
+  const initialModeParam = (
+    searchParams?.get('fulfillment_mode') ||
+    searchParams?.get('mode') ||
+    ''
+  )
+    .trim()
+    .toLowerCase()
+  const initialUnifiedMode: UnifiedModeFilter =
+    initialModeParam === 'bespoke' || initialModeParam === 'custom'
+      ? 'bespoke'
+      : initialModeParam === 'standard' || initialModeParam === 'ready-to-ship'
+        ? 'standard'
+        : 'all'
 
   const { customer, redirectToLogin } = ctx
   const [sourceMode, setSourceMode] = useState<'unified' | 'legacy'>(
     fixedKind ? 'legacy' : 'unified'
   )
-  const [unifiedModeFilter, setUnifiedModeFilter] = useState<UnifiedModeFilter>('all')
+  const [unifiedModeFilter, setUnifiedModeFilter] =
+    useState<UnifiedModeFilter>(initialUnifiedMode)
   const [unifiedOffset, setUnifiedOffset] = useState(0)
   const [unifiedSearchInput, setUnifiedSearchInput] = useState(initialQuery)
   const [unifiedSubmittedQ, setUnifiedSubmittedQ] = useState(initialQuery)
@@ -462,29 +479,29 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
               ? [{ key: 'bespoke' as const, label: 'Custom' }]
               : []),
             ...(authorizedOrderKinds.includes('standard')
-              ? [{ key: 'standard' as const, label: 'Standard' }]
+              ? [{ key: 'standard' as const, label: 'Ready-to-Ship' }]
               : []),
           ]
         : [
             { key: 'all', label: 'All' },
             { key: 'bespoke', label: 'Custom' },
-            { key: 'standard', label: 'Standard' },
+            { key: 'standard', label: 'Ready-to-Ship' },
           ]
 
     return (
       <div data-testid="account-unified-orders-root" className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E2DC] pb-6">
-          <div className="space-y-1">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E2DC] pb-5">
+          <div className="flex items-baseline gap-3">
             <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0B0B0B]">
-              Orders
+              Product Orders
             </h1>
             {unifiedPageData ? (
-              <p
+              <span
                 data-testid="orders-total-count"
                 className="text-xs font-medium text-[#6E6A63] tabular-nums"
               >
-                {unifiedTotal} order{unifiedTotal === 1 ? '' : 's'}
-              </p>
+                {unifiedTotal}
+              </span>
             ) : null}
           </div>
           <Button
@@ -658,7 +675,17 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                   ? Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
                   : 0
               const coverUrl = resolveUnifiedOrderCoverUrl(order)
-              const itemCount = Array.isArray(order.line_items) ? order.line_items.length : 0
+              const lineItems = Array.isArray(order.line_items) ? order.line_items : []
+              const itemCount = lineItems.length
+              const standardPriceSummary = !isBespoke
+                ? formatStandardOrderPriceSummary(order)
+                : null
+              const bespokePercentLabel = isBespoke
+                ? formatBespokeProgressPercent(order)
+                : null
+              const bespokeSummaryLine = isBespoke
+                ? formatBespokePaymentSummaryLine(order)
+                : null
 
               return (
                 <div
@@ -690,7 +717,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                               {order.order_no}
                             </span>
                             <Badge variant={isBespoke ? 'dark' : 'neutral'}>
-                              {isBespoke ? 'Custom' : 'Standard'}
+                              {isBespoke ? 'Custom' : 'Ready-to-Ship'}
                             </Badge>
                             <Badge variant={statusBadge.variant}>
                               {statusBadge.label}
@@ -700,91 +727,97 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                                 {stageLabel}
                               </span>
                             ) : null}
-                            {itemCount > 1 ? (
-                              <span className="text-xs text-[#6E6A63] tabular-nums">
-                                · {itemCount} items
-                              </span>
-                            ) : null}
                           </div>
                           <p className="text-sm font-medium text-[#0B0B0B] break-words">
                             {order.title}
                           </p>
+                          {!isBespoke && lineItems.length > 0 ? (
+                            <div
+                              data-testid={`standard-order-items-preview-${order.id}`}
+                              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#6E6A63]"
+                            >
+                              {lineItems.slice(0, 3).map((item, idx) => (
+                                <span key={`${item.product_id}-${idx}`} className="tabular-nums">
+                                  {item.sku ? `${item.sku} · ` : ''}
+                                  Qty {item.quantity}
+                                  {itemCount > 1 && idx < Math.min(itemCount, 3) - 1 ? ' ·' : ''}
+                                </span>
+                              ))}
+                              {itemCount > 3 ? (
+                                <span className="tabular-nums">+{itemCount - 3} more</span>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
 
-                      <div className="text-xs text-[#737373] sm:text-right shrink-0 space-y-0.5">
+                      <div className="text-xs text-[#737373] sm:text-right shrink-0 space-y-1">
                         <p className="tabular-nums">
                           Placed {formatDateTime(order.created_at)}
                         </p>
-                        <p className="uppercase tracking-[0.08em] text-[11px]">
-                          {order.currency_code.toUpperCase()}
+                        {!isBespoke && standardPriceSummary ? (
+                          <p
+                            data-testid="standard-order-price-status"
+                            className="text-sm font-semibold text-[#0B0B0B] tabular-nums"
+                          >
+                            {standardPriceSummary}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Standard Ready-to-Ship: concise shipping/tracking strip (no ledger card, no progress bar) */}
+                    {!isBespoke ? (
+                      order.shipping_carrier || order.tracking_number ? (
+                        <div
+                          data-testid={`standard-order-shipping-${order.id}`}
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[#EFECE6] bg-[#F7F6F3] px-3.5 py-2.5 text-xs text-[#595959]"
+                        >
+                          <Truck size={14} className="shrink-0 text-[#0B0B0B]" aria-hidden />
+                          {order.shipping_carrier ? (
+                            <span className="font-medium text-[#0B0B0B]">
+                              {order.shipping_carrier}
+                            </span>
+                          ) : null}
+                          {order.tracking_number ? (
+                            <span className="font-mono text-[#0B0B0B] tabular-nums">
+                              {order.tracking_number}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null
+                    ) : (
+                      /* Bespoke Custom: minimalist single progress bar + single-line paid/total/remaining summary */
+                      <div
+                        data-testid={`unified-list-bespoke-bar-${order.id}`}
+                        className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-xs tabular-nums">
+                          <span className="font-medium text-[#595959]">Payment Progress</span>
+                          <span
+                            className={`font-semibold ${
+                              payment.isSettled ? 'text-[#15803D]' : 'text-[#0B0B0B]'
+                            }`}
+                          >
+                            {bespokePercentLabel}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[#E5E2DC]">
+                          <div
+                            className={`h-full rounded-full ${
+                              payment.isSettled ? 'bg-[#15803D]' : 'bg-[#0B0B0B]'
+                            }`}
+                            style={{ width: `${payment.isSettled ? 100 : progressWidth}%` }}
+                          />
+                        </div>
+                        <p
+                          data-testid={`unified-list-bespoke-summary-${order.id}`}
+                          className="text-xs font-medium text-[#595959] tabular-nums"
+                        >
+                          {bespokeSummaryLine}
                         </p>
                       </div>
-                    </div>
-
-                    {/* Amounts Strip */}
-                    <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 sm:p-4 space-y-3">
-                      <div className="grid grid-cols-3 gap-3 sm:gap-6 [overflow-wrap:anywhere]">
-                        <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                            Total
-                          </p>
-                          <p
-                            data-testid="order-amount-total"
-                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#0B0B0B] tabular-nums"
-                          >
-                            {payment.grandTotalText}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                            Net Paid
-                          </p>
-                          <p
-                            data-testid="order-amount-net"
-                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#15803D] tabular-nums"
-                          >
-                            {payment.netPaidText}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                            Balance
-                          </p>
-                          <p
-                            data-testid="order-amount-due"
-                            className="mt-0.5 text-sm sm:text-base font-semibold text-[#0B0B0B] tabular-nums"
-                          >
-                            {payment.isSettled ? 'Paid in Full' : payment.balanceText}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Bespoke ONLY payment progress bar (NEVER rendered for standard orders) */}
-                      {isBespoke ? (
-                        <div
-                          data-testid={`unified-list-bespoke-bar-${order.id}`}
-                          className="space-y-1.5 border-t border-[#E5E2DC] pt-2.5"
-                        >
-                          <div className="flex items-center justify-between text-[11px] tabular-nums">
-                            <span className="text-[#595959]">Payment Progress</span>
-                            <span className="font-semibold text-[#0B0B0B]">
-                              {payment.isSettled
-                                ? '100% Paid'
-                                : formatPaidRatioLabel(order.paid_ratio_bps)}
-                            </span>
-                          </div>
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E5E2DC]">
-                            <div
-                              className={`h-full rounded-full ${
-                                payment.isSettled ? 'bg-[#15803D]' : 'bg-[#0B0B0B]'
-                              }`}
-                              style={{ width: `${payment.isSettled ? 100 : progressWidth}%` }}
-                            />
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
+                    )}
 
                     {/* Action Row */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -804,7 +837,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
                         variant="secondary"
                         size="sm"
                       >
-                        Full Order Page →
+                        View Details →
                       </ButtonLink>
                     </div>
                   </div>
@@ -1120,7 +1153,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
             ) : (
               <>
                 <ButtonLink
-                  href="/account/products"
+                  href="/account/orders"
                   variant="primary"
                   size="sm"
                 >

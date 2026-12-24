@@ -21,7 +21,6 @@ import {
   type PreviewSyncedRouteKind,
 } from '@/lib/preview-orders-path'
 import { AccountChatHistory } from './AccountChatHistory'
-import { AccountProductsClient } from './AccountProductsClient'
 import {
   AccountShellFrame,
   type AccountShellContext,
@@ -87,8 +86,8 @@ function describeSyncedRoute(
 } | null {
   if (view.kind === 'products') {
     return {
-      routeKind: 'products',
-      storefrontPath: '/account/products',
+      routeKind: 'orders',
+      storefrontPath: '/account/orders',
       pageLabel: 'Product Orders',
     }
   }
@@ -110,7 +109,7 @@ function describeSyncedRoute(
     return {
       routeKind: 'orders',
       storefrontPath: '/account/orders',
-      pageLabel: 'All Orders',
+      pageLabel: 'Product Orders',
     }
   }
   if (view.kind === 'custom-list') {
@@ -156,10 +155,10 @@ export function PreviewOrdersViewClient({
   const allowedChatHistory = session?.allowed_chat_history === true
   const effectiveView: ResolvedPreviewRouteView = useMemo(() => {
     if (routeView.kind === 'default') {
-      return allowedStudioOrders ? { kind: 'products' } : { kind: 'orders' }
+      return { kind: 'orders' }
     }
     return routeView
-  }, [allowedStudioOrders, routeView])
+  }, [routeView])
 
   const allowedOriginsKey = allowedParentOrigins.join('|')
   const stableAllowedParentOrigins = useMemo(
@@ -278,8 +277,7 @@ export function PreviewOrdersViewClient({
       })
       if (!parsed) return
       if (parsed.target === 'products') {
-        if (!allowedStudioOrders) return
-        router.push(buildOrderHref({ kind: 'products' }))
+        router.push(buildOrderHref({ kind: 'all' }))
         return
       }
       if (parsed.target === 'chat-history') {
@@ -426,15 +424,14 @@ export function PreviewOrdersViewClient({
   )
 
   const previewNavHrefs = useMemo<Partial<Record<AccountTabKey, string>>>(() => {
-    const hrefs: Partial<Record<AccountTabKey, string>> = {}
-    if (allowedStudioOrders) {
-      hrefs.products = buildOrderHref({ kind: 'products' })
+    const hrefs: Partial<Record<AccountTabKey, string>> = {
+      orders: buildOrderHref({ kind: 'all' }),
     }
     if (allowedChatHistory) {
       hrefs['chat-history'] = buildOrderHref({ kind: 'chat-history' })
     }
     return hrefs
-  }, [allowedChatHistory, allowedStudioOrders, buildOrderHref])
+  }, [allowedChatHistory, buildOrderHref])
 
   const previewHiddenTabs = useMemo<ReadonlySet<AccountTabKey>>(() => {
     const hidden = new Set<AccountTabKey>()
@@ -445,13 +442,7 @@ export function PreviewOrdersViewClient({
   }, [allowedChatHistory])
 
   const activeAccountTab: AccountTabKey =
-    effectiveView.kind === 'products' || effectiveView.kind === 'studio-detail'
-      ? 'products'
-      : effectiveView.kind === 'chat-history'
-        ? 'chat-history'
-        : effectiveView.kind === 'custom-list' || effectiveView.kind === 'custom-detail'
-          ? 'custom-orders'
-          : 'orders'
+    effectiveView.kind === 'chat-history' ? 'chat-history' : 'orders'
 
   if (expiredReason) {
     return (
@@ -550,28 +541,7 @@ export function PreviewOrdersViewClient({
                 </div>
               )
             ) : effectiveView.kind === 'products' ? (
-              allowedStudioOrders ? (
-                <AccountProductsClient key={viewId} ctx={previewShellContext} />
-              ) : (
-                <div
-                  data-testid="preview-products-not-authorized"
-                  className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
-                >
-                  <p className="text-sm font-semibold text-[#0B0B0B]">
-                    Flow Products are outside your preview scope
-                  </p>
-                  <p className="text-xs leading-relaxed text-[#595959]">
-                    Staff accounts require both Customers and Custom Orders access to preview Flow Products.
-                  </p>
-                  <Link
-                    href={buildOrderHref({ kind: 'all' })}
-                    prefetch={false}
-                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
-                  >
-                    View All Orders
-                  </Link>
-                </div>
-              )
+              <UnifiedOrdersContent ctx={previewShellContext} />
             ) : effectiveView.kind === 'studio-detail' ? (
               allowedStudioOrders ? (
                 <StudioOrderDetailClient
