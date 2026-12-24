@@ -138,8 +138,8 @@ export type ShippingCardItem = ShippingCardMetadata & {
 export interface FlowMilestoneMetadata {
   item_type: 'flow_order_milestone'
   progress_link_item_id: string
-  staging_id: string
-  flow_product_no: string
+  order_id: string
+  order_no: string
   focus_stage: OrderProgressFocusStage | null
   milestone_label: ProgressMilestoneLabel | null
   custom_order_id?: never
@@ -240,8 +240,8 @@ export function assertPaymentCardItem(value: unknown): PaymentCardItem {
     assertPositiveCents(flow.amount_cents, 'amount_cents')
     if (flow.item_kind !== flow.item_type || flow.kind !== flow.item_type || flow.target_type !== flow.item_type ||
         flow.amount_cents !== flow.suggested_amount_cents || flow.allow_customer_deselect !== false || flow.allow_amount_edit !== false ||
-        ![flow.progress_link_item_id,flow.staging_id,flow.flow_product_no,flow.label].every(isNonEmptyString) ||
-        !studioOrderNumber.test(flow.flow_product_no) ||
+        ![flow.progress_link_item_id,flow.order_id,flow.order_no,flow.label].every(isNonEmptyString) ||
+        !studioOrderNumber.test(flow.order_no) ||
         (flow.focus_stage!==null && !orderProgressFocusStages.includes(flow.focus_stage)) ||
         (flow.milestone_label!==null && !progressMilestoneLabels.includes(flow.milestone_label)) ||
         (flow.thumbnail_url!==null && (typeof flow.thumbnail_url!=='string' || !/^https:\/\/img\.3654u\.top\/[^@\\\s?#]+\.(png|jpe?g|webp|gif|avif)$/i.test(flow.thumbnail_url) ||

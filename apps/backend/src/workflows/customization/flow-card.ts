@@ -1,3 +1,4 @@
+import { assertNoPending } from '../../modules/customization/card-recovery'
 import { randomBytes } from 'node:crypto'
 import { assertPhysicalJewelryAnchor, assertPaymentCardItem, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU,
   type FlowMilestoneCardItem, type FlowMilestoneDisplay, type FlowMilestoneMetadata } from '../../shared/contracts'
@@ -23,7 +24,7 @@ export async function issueFlowCard(tx:Transaction, rt:CustomizationRuntime, iss
   }))
   items.forEach(assertPaymentCardItem)
   const total = items.reduce((n,i)=>n+i.amount_cents,0)
-  if (!total || new Set(items.map(i=>i.staging_id)).size!==items.length) invalid()
+  if (!total || new Set(items.map(i=>i.order_id)).size!==items.length) invalid()
   const card = await insert<PaymentCard>(tx,'payment_card',{
     id:newId('cc'),card_no:newId('CC'),access_token:randomBytes(32).toString('base64url'),
     source:'admin_workbench',created_by_staff_id:issuer.created_by,
@@ -50,13 +51,21 @@ export async function validateFlowCard(db:Connection,rt:CustomizationRuntime,car
       card.currency_code!==link.currency_code) invalid()
   // The primary billing account may be bound to a different piece on this link.
   await currentOrders(db,link,await readItems(db,[link.id]),lock)
+  // Distinct links for one piece have distinct allocation IDs. Serialize on
+  // the formal orders above, then include sibling allocations in recovery.
+  if (lock) {
+    const siblings=await db.query(`SELECT id FROM d4u_order_progress_link_item
+      WHERE order_id=ANY($1::text[]) AND payment_card_id<>$2 AND paid_at IS NULL`,
+      [rows.map(r=>r.order_id),card.id])
+    if (siblings.rows.length) await assertNoPending(db,null,siblings.rows.map(r=>r.id))
+  }
   const anchor = assertPhysicalJewelryAnchor(await rt.acl.resolvePhysicalAnchorSku({}))
   for (const item of items) {
     assertPaymentCardItem(item)
     assertPhysicalJewelryAnchor(item)
     const row = rows.find(r=>r.id===item.progress_link_item_id)
-    if (!row || row.payment_card_token!==card.access_token || row.staging_id!==item.staging_id ||
-        row.flow_product_no!==item.flow_product_no || row.focus_stage!==item.focus_stage ||
+    if (!row || row.payment_card_token!==card.access_token || row.order_id!==item.order_id ||
+        row.order_no!==item.order_no || row.focus_stage!==item.focus_stage ||
         row.milestone_label!==item.milestone_label || row.next_amount_cents!==item.amount_cents ||
         item.product_classification!==item.category ||
         item.physical_sku!==DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU || item.physical_sku!==anchor.physical_sku ||

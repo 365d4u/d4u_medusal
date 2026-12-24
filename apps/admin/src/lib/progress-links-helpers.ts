@@ -59,7 +59,7 @@ export const STAGE_LABELS_BILINGUAL: Readonly<
 })
 
 export interface ProgressLinkOrderDraft {
-  staging_id: string
+  order_id: string
   order_no: string
   focus_stage: OrderProgressFocusStage | null
   milestone_label: ProgressMilestoneLabel | null
@@ -172,26 +172,26 @@ export function buildProgressLinkCreatePayload(params: {
     }
   }
 
-  const seenStagingIds = new Set<string>()
+  const seenOrderIds = new Set<string>()
   const items: AdminOrderProgressLinkInputItem[] = []
   let totalAmountCents = 0
 
   for (const draft of drafts) {
-    if (seenStagingIds.has(draft.staging_id)) {
+    if (seenOrderIds.has(draft.order_id)) {
       return {
         ok: false,
         errorZh: '存在重复勾选的订单',
         errorEn: 'Duplicate order selected.',
       }
     }
-    seenStagingIds.add(draft.staging_id)
+    seenOrderIds.add(draft.order_id)
 
     const cents = canCollect ? parseProgressAmountCents(draft.amount_input) : 0
     if (cents === null) {
       return {
         ok: false,
-        errorZh: `订单 ${draft.order_no || draft.staging_id} 的金额格式无效`,
-        errorEn: `Invalid USD amount for order ${draft.order_no || draft.staging_id}.`,
+        errorZh: `订单 ${draft.order_no || draft.order_id} 的金额格式无效`,
+        errorEn: `Invalid USD amount for order ${draft.order_no || draft.order_id}.`,
       }
     }
     if (!canCollect && cents > 0) {
@@ -224,7 +224,7 @@ export function buildProgressLinkCreatePayload(params: {
 
     totalAmountCents += cents
     items.push({
-      staging_id: draft.staging_id,
+      order_id: draft.order_id,
       focus_stage: draft.focus_stage,
       milestone_label: draft.milestone_label,
       next_amount_cents: cents,

@@ -12,7 +12,7 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { Check, ChevronRight, Copy, Mail } from "lucide-react"
+import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {

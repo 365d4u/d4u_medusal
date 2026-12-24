@@ -6,7 +6,7 @@ import { CustomizationError, newId, type Connection, type CustomizationRuntime }
 import { assertNoPending } from '../customization/card-recovery'
 import { sha256 } from '../payment-shared/security'
 import { issueFlowCard } from '../../workflows/customization/flow-card'
-import { progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { checkCharge, matchNumbers, orderNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { currentOrders, display, readItems, readLink } from './progress-read'
 export { resolveProgressLink, listProgressLinks, searchProgressCustomers } from './progress-read'
 
@@ -22,8 +22,8 @@ const options = {
   create_short_link:z.boolean().optional(),
   currency_code:z.literal('usd').default('usd'),
 }
-const item = z.object({...terms,staging_id:identifier.optional(),order_no:identifier.toUpperCase().optional()})
-  .strict().refine(i=>!!i.staging_id!==!!i.order_no)
+const item = z.object({...terms,order_id:identifier.optional(),order_no:identifier.toUpperCase().optional()})
+  .strict().refine(i=>!!i.order_id!==!!i.order_no)
 export const progressInput = z.object({...options,items:z.array(item).min(1).max(20)}).strict()
 // Keep the original machine-only request usable for a single informational piece.
 export const internalProgressInput = z.union([progressInput,z.object({...options,product_no:identifier.toUpperCase(),
@@ -64,21 +64,21 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   const parsed = internalProgressInput.safeParse(raw)
   if (!parsed.success) fail(400,'INVALID_REQUEST','Select 1–20 orders with valid stages and amounts')
   const input = parsed.data
-  const entries = 'items' in input ? input.items : [{order_no:input.product_no,staging_id:undefined,
+  const entries = 'items' in input ? input.items : [{order_no:input.product_no,order_id:undefined,
     focus_stage:input.focus_stage,milestone_label:null,next_amount_cents:0}]
-  const legacy = 'product_no' in input
   const {rows} = await db.query<ProgressOrder>(progressOrders+
-    ' AND (s.id=ANY($1::text[]) OR '+(legacy?'upper(btrim(s.flow_product_no))':'s.order_no')+'=ANY($2::text[]))',
-    [entries.flatMap(i=>i.staging_id?[i.staging_id]:[]),entries.flatMap(i=>i.order_no?[i.order_no]:[])])
+    ` AND (o.id=ANY($1::text[]) OR ${matchNumbers})`,
+    [entries.flatMap(i=>i.order_id?[i.order_id]:[]),entries.flatMap(i=>i.order_no?[i.order_no]:[])])
   const orders = entries.map(i=>{
-    const found = rows.filter(r=>i.staging_id?r.staging_id===i.staging_id:(legacy?r.flow_product_no:r.order_no)===i.order_no)
-    if (!found.length) fail(404,'PRODUCT_NOT_FOUND','Flow order unavailable')
-    if (found.length!==1) fail(409,'AMBIGUOUS_PRODUCT','Select by staging ID')
-    if (!studioOrderNumber.test(found[0].flow_product_no)) fail(400,'INVALID_PRODUCT_NO','Check the Flow product number')
+    const found = rows.filter(r=>i.order_id?r.order_id===i.order_id:orderNumbers(r).includes(i.order_no))
+    if (!found.length) fail(404,'PRODUCT_NOT_FOUND','Order unavailable')
+    if (found.length!==1) fail(409,'AMBIGUOUS_PRODUCT','Select by order ID')
+    if (!studioOrderNumber.test(found[0].order_no)) fail(400,'INVALID_PRODUCT_NO','Check the order number')
     return found[0]
   })
-  if (new Set(orders.map(o=>o.staging_id)).size!==orders.length) fail(400,'DUPLICATE_PRODUCT','Select each product once')
+  if (new Set(orders.map(o=>o.order_id)).size!==orders.length) fail(400,'DUPLICATE_PRODUCT','Select each product once')
   const owner = await progressOwner(db,orders)
+  orders.forEach((o,n)=>checkCharge(o,entries[n].next_amount_cents))
   if (entries.some(i=>i.next_amount_cents>0)) {
     if (!owner.customer_id && owner.customer_email && ensure) {
       const customer = await ensure({customer_email:owner.customer_email})
@@ -98,20 +98,20 @@ export async function issueProgressLink(db:Connection,raw:unknown,
     try { short_url=await shorten(api,secret,input,id,track_url) } catch { /* Optional service, long URL still works. */ }
   }
   if (!short_url && input.create_short_link) fail(502,'SHORTLINK_CREATE_FAILED','Short link unavailable')
-  const items = orders.map((o,n)=>({id:newId('opi'),staging_id:o.staging_id,flow_product_no:o.flow_product_no,
+  const items = orders.map((o,n)=>({id:newId('opi'),order_id:o.order_id,order_no:o.order_no,paid_at_issue:o.total_paid_cents,
     focus_stage:entries[n].focus_stage,milestone_label:entries[n].milestone_label,next_amount_cents:entries[n].next_amount_cents,sort_order:n}))
   // A single statement activates the credential and all of its allocations atomically.
   const {rows:[link]} = await db.query<{expires_at:Date}>(`WITH link AS (
     INSERT INTO public.d4u_order_progress_link
-      (id,token_hash,customer_id,customer_email,flow_cus_id,crm_id,currency_code,short_code,short_url,expires_at,created_by)
+      (id,token_hash,customer_id,customer_email,customer_no,crm_id,currency_code,short_code,short_url,expires_at,created_by)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '24 hours',$11) RETURNING id,expires_at
     ), items AS (
       INSERT INTO public.d4u_order_progress_link_item
-        (id,link_id,staging_id,flow_product_no,focus_stage,milestone_label,next_amount_cents,sort_order)
-      SELECT x.id,l.id,x.staging_id,x.flow_product_no,x.focus_stage,x.milestone_label,x.next_amount_cents,x.sort_order
-      FROM link l CROSS JOIN jsonb_to_recordset($12::jsonb) x(id text,staging_id text,flow_product_no text,
+        (id,link_id,order_id,order_no,paid_at_issue,focus_stage,milestone_label,next_amount_cents,sort_order)
+      SELECT x.id,l.id,x.order_id,x.order_no,x.paid_at_issue,x.focus_stage,x.milestone_label,x.next_amount_cents,x.sort_order
+      FROM link l CROSS JOIN jsonb_to_recordset($12::jsonb) x(id text,order_id text,order_no text,paid_at_issue bigint,
         focus_stage text,milestone_label text,next_amount_cents int,sort_order int)
-    ) SELECT expires_at FROM link`,[id,sha256(token),owner.customer_id,owner.customer_email,owner.flow_cus_id,owner.crm_id,
+    ) SELECT expires_at FROM link`,[id,sha256(token),owner.customer_id,owner.customer_email,owner.customer_no,owner.crm_id,
     input.currency_code,short_url?.slice(-8) ?? null,short_url ?? null,input.ttl_days,input.created_by,JSON.stringify(items)])
   return {id,track_url,expires_at:link.expires_at.toISOString(),...(short_url && {short_url})}
 }
@@ -184,10 +184,10 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
     }
     if (!link.customer_id || !link.customer_email) fail(400,'BILLING_EMAIL_REQUIRED','Missing billing customer')
     const card = await issueFlowCard(tx,rt,{...link,customer_id:link.customer_id,customer_email:link.customer_email},charges.map(i=>{
-      const {product_title,thumbnail_url}=display(orders.get(i.staging_id)!)
+      const {product_title,thumbnail_url}=display(orders.get(i.order_id)!)
       const milestone = i.milestone_label ?? i.focus_stage?.toUpperCase() ?? 'Milestone'
-      return {item_type:'flow_order_milestone',progress_link_item_id:i.id,staging_id:i.staging_id,
-        flow_product_no:i.flow_product_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label,
+      return {item_type:'flow_order_milestone',progress_link_item_id:i.id,order_id:i.order_id,
+        order_no:i.order_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label,
         amount_cents:i.next_amount_cents,label:product_title+' · '+milestone,thumbnail_url}
     }),policy)
     if (link.expires_at.getTime()<=Date.now()) fail(410,'EXPIRED','Link expired')

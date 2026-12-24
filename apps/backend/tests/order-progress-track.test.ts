@@ -25,9 +25,13 @@ import { POST as revoke } from '../src/api/internal/order-progress-links/[id]/re
 import { POST as resolve } from '../src/api/store/track/resolve/route'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
-import { Migration20261223050600 } from '../src/modules/customer-account/migrations/Migration20261223050600'
-import { Migration20261223051400 } from '../src/modules/customer-account/migrations/Migration20261223051400'
-import { importCroperMedia } from '../src/modules/customer-account/croper-stage-media-import'
+import { Migration20261223052300 } from '../src/modules/customer-account/migrations/Migration20261223052300'
+import { Migration20261223052301 } from '../src/modules/customer-account/migrations/Migration20261223052301'
+import { Migration20261223052303 } from '../src/modules/customer-account/migrations/Migration20261223052303'
+import { Migration20261224052304 } from '../src/modules/customer-account/migrations/Migration20261224052304'
+import { Migration20261224052400 } from '../src/modules/customer-account/migrations/Migration20261224052400'
+import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
+import { assertPaymentCurrent } from '../src/modules/customer-account/order-payment-links'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 
 const pgDir = process.env.ORDER_PROGRESS_TEST_PG_DIR
@@ -35,7 +39,9 @@ const issuePath = '/internal/order-progress-links'
 const trackPath = '/store/track/resolve'
 const cdn = 'https://img.3654u.top/'
 const secret = 'local-test'
-const product = 'CD' + randomBytes(6).toString('hex').toUpperCase()
+const product = 'CD26DEC0001'
+const legacy='FLOW-2025-01'
+const initialOwner='CUS514'
 
 async function setup(t: TestContext) {
   // By default the backend suite needs neither a network database nor a sibling build.
@@ -81,39 +87,41 @@ async function setup(t: TestContext) {
     rt=f.rt
     t.after(()=>f.pg.close())
     t.mock.method(db,'query',f.pg.query.bind(f.pg))
-    await db.query('CREATE TABLE customer (id text PRIMARY KEY,email text,deleted_at timestamptz,has_account boolean DEFAULT false)')
+    await db.query('CREATE TABLE customer (id text PRIMARY KEY,email text,metadata jsonb,deleted_at timestamptz,has_account boolean DEFAULT false)')
   }
   rt.returnRefSecret="fixture-only"
   rt.intentGateway=psp.gateway
   delete rt.gateway
-  for (const Migration of [Migration20261223010000,Migration20261223050600,Migration20261223051400,Migration20261223051400,Migration20261223051700]) {
+  for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300,
+    Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052400,Migration20261224052400]) {
     const m = new Migration(null!,null!)
     await m.up()
     for (const sql of m.getQueries()) await db.query(String(sql))
   }
-  const rollback = new Migration20261223051400(null!,null!)
+  const rollback = new Migration20261224052400(null!,null!)
   await rollback.down()
   assert.deepEqual(rollback.getQueries(),[])
-  const id = 'FS_'+randomBytes(16).toString('hex').toUpperCase()
+  const id = 'ORD_'+randomBytes(16).toString('hex').toUpperCase()
   const details = { current_stage:'production',stage_updates:{sketch:'2026-12-01',cad:'private',email:'private'},
     galleries:[{kind:'sketch',media:[{url:cdn+'hidden.jpg'}]}],
     payments:[{amount_cents:123456,paid_at:'2026-12-01'}],shipment:{tracking_number:'private'} }
-  await db.query(`INSERT INTO public.d4u_flow_order_staging
-    (id,source_key,flow_product_no,order_no,title,status,audit_bucket,preview_url,detail_json,
-     flow_cus_id,flow_email_normalized,linked_customer_id,total_cents,paid_cents)
-    VALUES ($1,$1,$2,$3,'Ring','In Production','private',$4,$5,'private','private@example.test','private',123456,23456)`,
-  [id,' '+product.toLowerCase()+' ',product,cdn+'cover.png',JSON.stringify(details)])
-  const flat = {product_no:product,folder_type:'flat',media_type:'image',snapshot_at:'2026-12-23T00:00:00Z'}
-  const result = await importCroperMedia(db,[
-    {...flat,source_report_id:product+'1',url:cdn+'flat.png'},
-    {...flat,source_report_id:product+'2',folder_type:'3d',url:cdn+'cad.png'},
-    {...flat,source_report_id:product+'3',folder_type:'prod',prod_subtype:'wax',url:cdn+'wax.png'},
-    {...flat,source_report_id:product+'4',folder_type:'prod',prod_subtype:'silver',media_type:'video',url:cdn+'cast.mp4'},
-    {...flat,source_report_id:product+'5',url:cdn+'hidden.jpg'},
-    {...flat,source_report_id:product+'6',folder_type:'3d',crop_index:2,url:cdn+'crop.jpg'},
-  ],{apply:true})
-  assert.equal(result.inserted,6)
-  await db.query('UPDATE public.d4u_flow_order_stage_media SET is_visible=false WHERE source_report_id=$1',[product+'5'])
+  const source='FS_'+id.slice(4)
+  await db.query('INSERT INTO d4u_customer_profile(customer_no) VALUES($1)',[initialOwner])
+  await db.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,audit_bucket,flow_cus_id)
+    VALUES($1,$1,$2,'OLD-ALIAS','private','ok',$3)`,[source,legacy,initialOwner])
+  await db.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,title,status,preview_url,
+    detail_json,current_stage,sketch_at,product_total_cents,grand_total_cents,total_paid_cents)
+    VALUES($1,$2,$3,'legacy_flow','bespoke','Ring','active',$4,$5,'production','2026-12-01T00:00:00Z',123456,123456,23456)`,
+    [id,product,initialOwner,cdn+'cover.png',JSON.stringify(details)])
+  await db.query(`INSERT INTO d4u_order_source(id,source_system,source_key,order_id,legacy_order_no)
+    VALUES($1,'flow_staging',$1,$2,'FLOW-OLD')`,[source,id])
+  for (const [n,[kind,file]] of [['sketch','flat.png'],['cad','cad.png'],['wax','wax.png'],['casting','cast.mp4'],
+    ['sketch','hidden.jpg'],['cad','crop.jpg'],['cad','private%40example.jpg']].entries()) {
+    await db.query(`INSERT INTO d4u_order_stage_media(id,source_system,source_report_id,order_id,order_no,legacy_staging_id,
+      gallery_kind,media_type,media_url,is_visible,snapshot_at,sort_order)
+      VALUES($1,'legacy_stage_media',$1,$2,$3,$4,$5,$6,$7,$8,now(),$9)`,
+      [id+n,id,legacy,source,kind,file.endsWith('mp4')?'video':'image',cdn+file,n!==4,n])
+  }
   return {db,rt,psp,id}
 }
 
@@ -160,7 +168,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
     body:typeof body === 'string' ? body : JSON.stringify(body),
   })
   const track = (token:string,ip?:string) => post(trackPath,{token},'',ip)
-  const input = {product_no:' '+product.toLowerCase()+' ',focus_stage:'wax',created_by:'private'}
+  const input = {product_no:' '+legacy.toLowerCase()+' ',focus_stage:'wax',created_by:'private'}
   assert.equal((await post(issuePath,input)).status,503)
   assert.equal((await post(issuePath+'/missing/revoke',{})).status,503)
   process.env.ORDER_PROGRESS_LINK_TOKEN = secret
@@ -178,7 +186,13 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   const token = link.track_url.split('/').pop()
   assert.doesNotMatch(redactWooUrl(link.track_url),/pt_/)
   const {rows:[stored]} = await db.query('SELECT * FROM public.d4u_order_progress_link WHERE id=$1',[link.id])
-  assert.equal((await db.query('SELECT flow_product_no FROM d4u_order_progress_link_item WHERE link_id=$1',[link.id])).rows[0].flow_product_no,product)
+  assert.equal((await db.query('SELECT order_no FROM d4u_order_progress_link_item WHERE link_id=$1',[link.id])).rows[0].order_no,product)
+  const rollback=new Migration20261224052400(null!,null!)
+  await rollback.down()
+  for (const sql of rollback.getQueries()) await db.query(String(sql))
+  const replay=new Migration20261224052400(null!,null!)
+  await replay.up()
+  for (const sql of replay.getQueries()) await db.query(String(sql))
   assert.equal(stored.token_hash,sha256(token))
   assert.equal(JSON.stringify(stored).includes(token),false)
   assert.ok(Math.abs(Date.parse(link.expires_at)-Date.now()-90*86400000)<10000)
@@ -194,6 +208,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.deepEqual(await missing.json(),{status:'not_found'})
   const active = await track(token)
   assert.equal(active.status,200)
+  assert.equal(active.headers.get('set-cookie'),null)
   assert.equal(active.headers.get('cache-control'),'private, no-store')
   assert.equal(active.headers.get('referrer-policy'),'no-referrer')
   const image = (name:string) => ({type:'image',url:cdn+name})
@@ -206,7 +221,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.deepEqual(piece,{item_id:piece.item_id,focus_stage:'wax',order_no:product,product_title:'Ring',
     thumbnail_url:cdn+'cover.png',current_stage:'production',milestone_label:null,next_amount_cents:0,
     status:'pending',confirmed_at:null,paid_at:null,payment_url:null,
-    timeline:['sketch','cad','production','ready','shipping','delivered'].map(stage=>({stage,updated_at:stage==='sketch'?'2026-12-01':null})),
+    timeline:['sketch','cad','production','ready','shipping','delivered'].map(stage=>({stage,updated_at:stage==='sketch'?'2026-12-01T00:00:00.000Z':null})),
     media_groups:[
       {kind:'sketch',media:[image('flat.png')]},{kind:'cad',media:[image('cad.png'),image('crop.jpg')]},
       {kind:'wax',media:[image('wax.png')]},{kind:'casting',media:[{type:'video',url:cdn+'cast.mp4'}]},
@@ -216,7 +231,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   const free=await post(confirmPath,{token,mode:'all',amount_cents:999})
   assert.equal((await free.json()).status,'confirmed_no_payment')
   assert.equal((await db.query('SELECT id FROM d4u_custom_payment_card')).rows.length,0)
-  await db.query(`UPDATE public.d4u_flow_order_staging SET title='private@example.test',status='private',
+  await db.query(`UPDATE public.d4u_order SET title='private@example.test',status='private',
     preview_url='https://img.365d4u.cn/private.png' WHERE order_no=$1`,[product])
   const protectedOrder = (await (await track(token)).json()).items[0]
   assert.equal(protectedOrder.product_title,'Custom jewelry')
@@ -287,19 +302,23 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
 async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>,origin:string,admin:string,path:string,base:string) {
   const uid=()=>randomBytes(16).toString('hex').toUpperCase()
   const cus='CUS'+uid(),crm='crm-'+uid(),customer='cus_'+uid(),email=uid().toLowerCase()+'@example.test'
-  await db.query('INSERT INTO customer(id,email) VALUES($1,$2)',[customer,email])
-  await db.query('INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES($1,$2)',[cus,crm])
-  await db.query(`INSERT INTO d4u_flow_customer_email(id,flow_cus_id,crm_id,email_normalized,is_primary)
-    VALUES($1,$2,$3,$4,true)`,['FCE_'+uid(),cus,crm,email])
-  await db.query(`UPDATE d4u_flow_order_staging SET flow_cus_id=$2,crm_id=$3,linked_customer_id=NULL,
-    title='Ring',preview_url=$4 WHERE id=$1`,[id,cus,crm,cdn+'cover.png'])
-  const add=async (owner:string,n:string)=>{
-    const key='FS_'+uid()
-    await db.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,flow_cus_id,status,audit_bucket)
-      VALUES($1,$1,$2,$2,$3,'private','ok')`,[key,n,owner])
+  const alias='alias@example.test'
+  await db.query('INSERT INTO customer(id,email,has_account) VALUES($1,$2,true)',[customer,email])
+  await db.query('INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES($1,$2),($3,NULL)',[cus,crm,'CUS999'])
+  await db.query(`UPDATE d4u_customer_profile SET status='merged',merged_into_customer_no=$1 WHERE customer_no=$2`,[cus,initialOwner])
+  await db.query(`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,is_primary)
+    VALUES($1,$2,$3,$4,true),($5,$2,$6,NULL,false)`,['CID_'+uid(),cus,email,customer,'CID_'+uid(),alias])
+  await db.query(`UPDATE d4u_order SET title='Ring',preview_url=$2,status='active' WHERE id=$1`,[id,cdn+'cover.png'])
+  const add=async (owner:string,n:string,opening=0)=>{
+    const key='ORD_'+uid()
+    await db.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,title,status,
+        product_total_cents,grand_total_cents,total_paid_cents)
+      VALUES($1,$2,$3,$4,'bespoke','Ring','active',60000,60000,$5)`,
+      [key,n,owner,opening?'legacy_flow':'website_admin',opening])
     return key
   }
-  const second=await add(cus,product+'B'),third=await add(cus,product+'C'),other=await add('CUS'+uid(),product+'D')
+  const second=await add(cus,'CD26DEC0002'),third=await add(initialOwner,product+'C',10000),other=await add('CUS999',product+'D')
+  await db.query("UPDATE d4u_order SET legacy_order_no='FLOW-B' WHERE id=$1",[second])
   assert.equal(redactWooUrl(admin+'/customers/search?q='+email),admin+'/customers/search')
   const headers={'content-type':'application/json',staff:'custom-orders','x-forwarded-for':'192.0.2.15'}
   const request=(url:string,body?:unknown)=>fetch(origin+url,{headers,...(body?{method:'POST',body:JSON.stringify(body)}:{})})
@@ -311,20 +330,25 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
   }
   assert.equal((await fetch(origin+admin)).status,401)
   assert.equal((await fetch(origin+admin,{headers:{staff:'products'}})).status,403)
-  for (const q of [email,cus,crm,product]) {
+  for (const q of [email,alias,cus,initialOwner,crm,product,legacy,'FLOW-OLD','OLD-ALIAS','FLOW-B','CD26DEC0002']) {
     const {customers}=await result(admin+'/customers/search?q='+encodeURIComponent(q))
     assert.equal(customers.length,1)
     assert.equal(customers[0].orders.length,3)
     assert.equal(customers[0].can_collect,true)
-    assert.equal(customers[0].orders.find(o=>o.staging_id===id).media_counts.cad,2)
+    assert.equal(customers[0].customer_no,cus)
+    const historical=customers[0].orders.find(o=>o.order_id===third)
+    assert.equal(historical.paid_ratio_bps,1667)
+    assert.equal(historical.thresholds.total_paid_cents,'10000')
+    assert.equal(historical.thresholds.policy_mode,'deposit_plus_ratio')
+    assert.equal(customers[0].orders.find(o=>o.order_id===id).media_counts.cad,2)
   }
-  const items=[{staging_id:id,focus_stage:'sketch',next_amount_cents:0},
-    {order_no:product+'B',focus_stage:'cad',milestone_label:'3D Design Fee',next_amount_cents:30000},
-    {staging_id:third,focus_stage:'casting',milestone_label:'Final Balance',next_amount_cents:30000}]
-  const foreign={staging_id:other,next_amount_cents:100}
+  const items=[{order_id:id,focus_stage:'sketch',next_amount_cents:0},
+    {order_no:'FLOW-B',focus_stage:'cad',milestone_label:'3D Design Fee',next_amount_cents:30000},
+    {order_id:third,focus_stage:'casting',milestone_label:'Final Balance',next_amount_cents:30000}]
+  const foreign={order_id:other,next_amount_cents:100}
   assert.equal((await result(admin,{items:[items[0],foreign]},400)).code,'CUSTOMER_MISMATCH')
   assert.equal((await result(admin,{items:[foreign]},400)).code,'BILLING_EMAIL_REQUIRED')
-  await result(admin,{items:[items[1],{staging_id:second,next_amount_cents:1}]},400)
+  await result(admin,{items:[items[1],{order_id:second,next_amount_cents:1}]},400)
   await result(admin,{items:[{...items[0],milestone_label:email}]},400)
   const link=await result(admin,{items,created_by:'forged'},201)
   const token=link.track_url.split('/').pop()
@@ -332,7 +356,31 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
   const fresh=await load()
   assert.equal(fresh.summary.pending_count,3)
   assert.equal(fresh.summary.total_amount_cents,60000)
-  assert.doesNotMatch(JSON.stringify(fresh),/customer|crm_id|private|staging_id|email|address|phone|123456|23456|@/)
+  assert.doesNotMatch(JSON.stringify(fresh),/customer|crm_id|private|order_id|email|address|phone|123456|23456|@/)
+  // Hold and ambiguous assignments must also invalidate existing tokens.
+  headers['x-forwarded-for']='192.0.2.18'
+  await db.query("UPDATE d4u_customer_profile SET status='hold' WHERE customer_no=$1",[cus])
+  await result(trackPath,{token},404)
+  assert.deepEqual((await result(admin+'/customers/search?q='+alias)).customers,[])
+  await db.query("UPDATE d4u_customer_profile SET status='active' WHERE customer_no=$1",[cus])
+  await db.query("UPDATE d4u_flow_order_staging SET link_source='hold' WHERE flow_product_no=$1",[legacy])
+  await result(trackPath,{token},404)
+  await result(admin,{items},404)
+  await db.query(`UPDATE d4u_flow_order_staging SET link_source='unlinked',audit_bucket='C1_MULTI_CUS',
+    flow_email_normalized=$2 WHERE flow_product_no=$1`,[legacy,alias])
+  assert.deepEqual((await result(admin+'/customers/search?q='+alias)).customers,[])
+  await result(trackPath,{token},404)
+  await db.query("UPDATE d4u_flow_order_staging SET audit_bucket='ok',flow_email_normalized=NULL WHERE flow_product_no=$1",[legacy])
+  await db.query("UPDATE d4u_customer_identity SET status='hold' WHERE email_normalized=$1",[email])
+  await result(trackPath,{token},404)
+  await db.query("UPDATE d4u_customer_identity SET status='active' WHERE email_normalized=$1",[email])
+  await db.query("UPDATE d4u_order SET preview_url=$2 WHERE id=$1",[id,cdn+'hidden.jpg'])
+  assert.equal((await load()).items[0].thumbnail_url,null)
+  await db.query("UPDATE d4u_order SET customer_no='CUS999' WHERE id=$1",[third])
+  await result(trackPath,{token},404)
+  await db.query("UPDATE d4u_order SET customer_no=$2 WHERE id=$1",[third,initialOwner])
+  await result(admin,{items:[{...items[2],next_amount_cents:50001}]},409)
+  headers['x-forwarded-for']='192.0.2.15'
   const single={token,mode:'single',item_ids:[fresh.items[1].item_id],next_amount_cents:1}
   await result(path,{...single,item_ids:['foreign']},400)
   const [one,two]=await Promise.all([result(path,single),result(path,single)])
@@ -375,13 +423,24 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
   assert.equal(intent.amount_cents,60000)
   const paid=await capturePaymentIntent(rt,{id:intent.id,actor,cardToken:card.access_token,body:{}})
   assert.equal(paid.card.status,'paid')
+  const balances=async()=> (await db.query(`SELECT total_paid_cents::text paid,paid_ratio_bps ratio
+    FROM d4u_order WHERE id=ANY($1::text[]) ORDER BY order_no`,[[second,third]])).rows
+  const projected=[{paid:'40000',ratio:6667},{paid:'30000',ratio:5000}]
+  assert.deepEqual(await balances(),projected)
+  assert.equal((await db.query(`SELECT id FROM d4u_order_payment_link WHERE source_kind='card' AND source_ref=$1
+    AND entry_kind='capture' AND delta_cents=30000`,[card.id])).rows.length,2)
+  if (pgDir) {
+    assert.deepEqual(await projectPaidOrder('intent',intent.id),{state:'verified',inserted:0})
+    await assertPaymentCurrent(db,second,'30000')
+    assert.deepEqual(await balances(),projected)
+  }
   const after=await load()
   assert.deepEqual(after.summary,{pending_count:0,paid_count:2,confirmed_no_payment_count:1,confirmed_unpaid_count:0,
     remaining_amount_cents:0,total_items:3,total_amount_cents:60000})
   assert.ok(after.items.every(i=>i.confirmed_at && !i.payment_url))
   assert.equal((await db.query('SELECT id FROM d4u_order_progress_link_item WHERE payment_card_id=$1 AND paid_at IS NOT NULL',[card.id])).rows.length,2)
   const receipt=(await getCard(db,card.id)).receipt_json!
-  assert.equal(receipt.card.settled_items[0].staging_id,second)
+  assert.equal(receipt.card.settled_items[0].order_id,second)
   assert.equal(receipt.card.settled_items[0].amount_cents,30000)
   assert.equal(receipt.card.receipt.items[1].order_no,product+'C')
   assert.equal((await db.query('SELECT id FROM d4u_custom_order')).rows.length,0)
@@ -394,10 +453,14 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
   assert.equal(mail.length,1)
   assert.match(mail[0],/600\.00/)
   assert.match(mail[0],/3D Design Fee/)
+  await assert.rejects(refundUnallocatedIntent(rt,{id:intent.id,actor:finance,
+    body:{amount_cents:100,idempotency_key:'unassigned-split',reason:'Adjustment'}}),{httpStatus:409})
   const refund=()=>refundUnallocatedIntent(rt,{id:intent.id,actor:finance,
     body:{amount_cents:60000,idempotency_key:'flow-refund',reason:'Adjustment'}})
   assert.equal((await refund()).status,'succeeded')
   assert.equal((await refund()).status,'succeeded')
+  if (pgDir) assert.deepEqual(await projectPaidOrder('intent',intent.id),{state:'verified',inserted:0})
+  assert.deepEqual(await balances(),[{paid:'10000',ratio:1667},{paid:'0',ratio:0}])
   assert.ok(psp.operations.some(op=>op.includes('/captures/CAP-') && op.endsWith('/refund')))
   assert.equal((await result(path,single)).status,'paid')
   assert.equal(await cardCount(),2)
@@ -430,23 +493,42 @@ async function exercisePayments({db,rt,psp,id}:Awaited<ReturnType<typeof setup>>
   assert.notEqual(replacement.payment_url,rest.payment_url)
   assert.equal(replacement.total_amount_cents,30000)
   await assert.rejects(start(previous.access_token),{httpStatus:409})
-  await db.query("UPDATE d4u_flow_customer_email SET email_status='revoked' WHERE flow_cus_id=$1",[cus])
+  await db.query("UPDATE d4u_customer_identity SET status='revoked' WHERE customer_no=$1",[cus])
   await result(trackPath,{token:nextToken},404)
   await result(path,{token:nextToken,mode:'all'},409)
   await result(admin,{items,create_short_link:false},400)
   await assert.rejects(start(replacement.payment_url.slice(5)),{httpStatus:409})
-  await db.query("UPDATE d4u_flow_customer_email SET email_status='active' WHERE flow_cus_id=$1",[cus])
+  await db.query("UPDATE d4u_customer_identity SET status='active' WHERE customer_no=$1",[cus])
   await result(admin+'/'+next.id+'/revoke',{})
   await assert.rejects(start(replacement.payment_url.slice(5)),{httpStatus:409})
+
+  // A second notification for the same order cannot fund it concurrently,
+  // and becomes stale after the original card settles, even with balance due.
+  headers['x-forwarded-for']='192.0.2.19'
+  const sibling=async()=>{
+    const notice=await result(admin,{items:[items[2]],create_short_link:false},201)
+    const token=notice.track_url.split('/').pop()
+    const charge=await result(path,{token,mode:'all'})
+    return {token,access:charge.payment_url.slice(5)}
+  }
+  const a=await sibling(),b=await sibling()
+  const pending=await start(a.access)
+  await assert.rejects(start(b.access),{code:'PAYMENT_PENDING'})
+  await capturePaymentIntent(rt,{id:pending.id,actor,cardToken:a.access,body:{}})
+  await assert.rejects(start(b.access),{code:'BALANCE_CHANGED'})
+  await result(trackPath,{token:b.token},404)
+  await result(path,{token:b.token,mode:'all'},409)
+  assert.deepEqual(await balances(),projected)
 
   // Exercise the maximum card size on every non-PayPal rail. The approved
   // terminal and redirect are simulated, while the real line limits apply.
   headers['x-forwarded-for']='192.0.2.16'
-  const maximum:{staging_id:string;milestone_label:string;next_amount_cents:number;focus_stage:string}[] = []
-  for (let n=0;n<20;n++) maximum.push({staging_id:await add(cus,product+'Z'+n),
-    milestone_label:'Production Deposit',next_amount_cents:2000,focus_stage:'casting'})
-  await result(admin,{items:[...maximum,items[0]]},400)
+  const maximum:{order_id:string;milestone_label:string;next_amount_cents:number;focus_stage:string}[] = []
   for (const provider of ['ocean_card','ocean_applepay','klarna','afterpay']) {
+    maximum.length=0
+    for (let n=0;n<20;n++) maximum.push({order_id:await add(cus,product+'Z'+n+uid()),
+      milestone_label:'Production Deposit',next_amount_cents:2000,focus_stage:'casting'})
+    await result(admin,{items:[...maximum,items[0]]},400)
     const many=await result(admin,{items:maximum,create_short_link:false},201)
     const bearer=many.track_url.split('/').pop()
     const batch=await result(path,{token:bearer,mode:'all'})

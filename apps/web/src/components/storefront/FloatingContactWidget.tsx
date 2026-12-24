@@ -244,7 +244,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       : resolveFloatingContactLayoutMode(pathname, browserPathname)
 
   // On `/track/*`, ContactChannelsProvider intentionally skips network fetches and cookies,
-  // exposing the deterministic default direct channels with zero Crisp and zero cookies.
+  // exposing the deterministic default direct channels without cookies.
   const floatingEnabledByConfig = isTrackPath
     ? contactChannels.surfaces.floating_enabled
     : contactChannels.loaded && contactChannels.surfaces.floating_enabled

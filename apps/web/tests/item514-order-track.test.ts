@@ -12,9 +12,8 @@ import nextConfig from '../next.config.ts'
 import robots from '../src/app/robots.ts'
 import { shouldShowFloatingContact } from '../src/content/pages/contact-config.ts'
 import {
-  isCrispExcludedRoute,
-  shouldProbeCustomerSessionForCrisp,
-} from '../src/lib/crisp.ts'
+  isContactChannelsExcludedRoute,
+} from '../src/lib/contact-channels-routes.ts'
 import { shouldShowMobileBottomTabBar } from '../src/lib/mobile-tabbar.ts'
 import {
   ORDER_TRACK_DESCRIPTION,
@@ -95,7 +94,7 @@ function buildSampleTimeline() {
 const MULTI_ITEMS: OrderProgressTrackItem[] = [
   {
     item_id: 'opi_sketch_free',
-    order_no: 'CD260401001',
+    order_no: 'CD26DEC0001',
     product_title: 'Custom ring',
     thumbnail_url: 'https://img.3654u.top/track/ring-hero.jpg',
     current_stage: 'sketch',
@@ -185,8 +184,8 @@ const SAMPLE_FLOW_CARD_ITEMS: PublicFlowMilestoneCardItem[] = [
     item_kind: 'flow_order_milestone',
     target_type: 'flow_order_milestone',
     progress_link_item_id: 'opi_cad_300',
-    staging_id: 'FS_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-    flow_product_no: 'CD260401002',
+    order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    order_no: 'CD260401002',
     focus_stage: 'cad',
     milestone_label: '3D Design Fee',
     label: 'Custom pendant · 3D Design Fee',
@@ -202,8 +201,8 @@ const SAMPLE_FLOW_CARD_ITEMS: PublicFlowMilestoneCardItem[] = [
     item_kind: 'flow_order_milestone',
     target_type: 'flow_order_milestone',
     progress_link_item_id: 'opi_cast_300',
-    staging_id: 'FS_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-    flow_product_no: 'CD260401003',
+    order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+    order_no: 'CD260401003',
     focus_stage: 'casting',
     milestone_label: 'Final Balance',
     label: 'Custom bracelet · Final Balance',
@@ -257,11 +256,10 @@ function buildFlowCardResponse(
           items: items.map((i) => ({
             item_type: 'flow_order_milestone' as const,
             progress_link_item_id: i.progress_link_item_id,
-            staging_id: i.staging_id,
-            flow_product_no: i.flow_product_no,
+            order_id: i.order_id,
+            order_no: i.order_no,
             focus_stage: i.focus_stage,
             milestone_label: i.milestone_label,
-            order_no: i.flow_product_no,
             title: i.label,
             amount_cents: i.amount_cents,
           })),
@@ -324,7 +322,7 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
           ...MULTI_ACTIVE_PAYLOAD,
           customer_email: 'secret@example.com',
           crm_id: 'CRM_SECRET',
-          flow_cus_id: 'CUS_SECRET',
+          customer_no: 'CUS_SECRET',
           items: MULTI_ACTIVE_PAYLOAD.items.map((item) => ({
             ...item,
             customer_name: 'Jane Secret',
@@ -478,11 +476,10 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
           {
             item_type: 'flow_order_milestone',
             progress_link_item_id: 'opi_cad_300',
-            staging_id: 'FS_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            flow_product_no: 'CD260401002',
+            order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            order_no: 'CD260401002',
             focus_stage: 'cad',
             milestone_label: '3D Design Fee',
-            order_no: 'CD260401002',
             title: 'Custom pendant · 3D Design Fee',
             amount_cents: 30000,
           },
@@ -522,8 +519,7 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
 
     const samplePath = `/track/${MULTI_TOKEN}`
     assert.equal(isOrderTrackPath(samplePath), true)
-    assert.equal(isCrispExcludedRoute(samplePath), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp(samplePath), false)
+    assert.equal(isContactChannelsExcludedRoute(samplePath), true)
     assert.equal(shouldSetSmsSeedForRequest(samplePath, 'GET'), false)
     assert.equal(isSensitivePrivacyRoute(samplePath), true)
     assert.equal(isPrivateTrackingPage(samplePath), true)

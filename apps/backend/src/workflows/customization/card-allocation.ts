@@ -1,3 +1,4 @@
+import { projectProgressCard } from '../../modules/customer-account/paid-order-projection'
 import { validateFlowCard } from './flow-card'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { contactSavepoint, resolveSettledCardContact } from '../../modules/customization/card-contact'
@@ -114,7 +115,7 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   const settlement = { settled_total_cents: plan.total_charged_cents,
     settled_items: [
       ...plan.flow.map(i=>({item_type:i.item_type,progress_link_item_id:i.progress_link_item_id,
-        staging_id:i.staging_id,flow_product_no:i.flow_product_no,focus_stage:i.focus_stage,
+        order_id:i.order_id,order_no:i.order_no,focus_stage:i.focus_stage,
         milestone_label:i.milestone_label,amount_cents:i.amount_cents,allocated_amount_cents:i.amount_cents})),
       ...plan.allocations.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
         ({ custom_order_id, custom_order_no, allocated_amount_cents })),
@@ -126,6 +127,10 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   const receipt = { card: publicCard(paid), total_charged_cents: plan.total_charged_cents, receipts }
   await update(tx, 'payment_card', card.id, { status: 'paid', idempotency_key: key, provider: req.payment_provider,
     provider_payment_id: reference, paid_at: paidAt, receipt_json: { ...receipt, payment_method: method, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
+  if (plan.flow.length) {
+    if (!intentId) throw new CardConflict([{reason:'CARD_NOT_PAYABLE'}])
+    await projectProgressCard(tx,intentId,card.id)
+  }
   const event = paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
     'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code,
       ...(plan.selectedBills.length && { shipping_fee_cents: plan.selectedBills.reduce((n,b) => n + b.amount_cents,0) }) })
@@ -133,7 +138,7 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   const labels = new Map(card.items_json.map(item => [paymentTargetId(item), item.label]))
   await enqueueReceipt(tx, event, { recipient: card.customer_email, paid_at: paidAt, currency_code: card.currency_code,
     items: [...plan.flow.map(i=>({item_type:i.item_type,order_id:i.progress_link_item_id,
-      order_no:i.flow_product_no,label:i.label,amount_cents:i.amount_cents})), ...receipts.map((receipt, i) => {
+      order_no:i.order_no,label:i.label,amount_cents:i.amount_cents})), ...receipts.map((receipt, i) => {
       const label = labels.get(receipt.order.id)
       return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)
     }), ...plan.selectedBills.map(b => ({ item_type: 'shipping_fee_bill' as const, order_id: b.id, order_no: b.bill_no,

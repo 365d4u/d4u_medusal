@@ -72,12 +72,12 @@ export async function masterRouter(t:TestContext,base:string,
   app.use((req:any,_res,next)=>{req.scope=scope;next()})
   register()
   await loadApi({app,container:scope as any,plugins:[{resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{}}]})
-  const preview = async (customer_id:string)=>{
+  const preview = async (customer_id:string,allowStudio=true)=>{
     const issued = await fetch(origin+'/admin/customer-tools/preview-codes',{method:'POST',
       headers:{origin,'content-type':'application/json',cookie:'d4u_staff_iam_sid='+sid},body:JSON.stringify({customer_id})})
     assert.equal(issued.status,200)
     const issuedBody = await issued.json()
-    assert.equal(issuedBody.allowed_studio_orders,true)
+    assert.equal(issuedBody.allowed_studio_orders,allowStudio)
     assert.equal(issuedBody.allowed_chat_history,true)
     const {code} = issuedBody
     const url = origin+'/api/internal/storefront-preview'
@@ -85,7 +85,7 @@ export async function masterRouter(t:TestContext,base:string,
       [PREVIEW_HEADERS.internal]:secret},body:JSON.stringify({code})})
     assert.equal(exchange.status,200)
     const sessionBody = await exchange.json()
-    assert.equal(sessionBody.allowed_studio_orders,true)
+    assert.equal(sessionBody.allowed_studio_orders,allowStudio)
     assert.equal(sessionBody.allowed_chat_history,true)
     const {preview_token,view_id} = sessionBody
     return (path='/studio-orders')=>fetch(url+path,{headers:{[PREVIEW_HEADERS.internal]:secret,

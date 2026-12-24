@@ -2863,16 +2863,15 @@ export function CardCheckoutClient({
                     return {
                       item_type: 'flow_order_milestone' as const,
                       progress_link_item_id: item.progress_link_item_id,
-                      staging_id: item.staging_id,
-                      flow_product_no: item.flow_product_no,
+                      order_id: item.order_id,
+                      order_no: item.order_no,
                       focus_stage: item.focus_stage,
                       milestone_label: item.milestone_label,
-                      order_no: item.flow_product_no,
                       title: matchedItem
                         ? resolvePaymentCardItemTitle(matchedItem)
                         : item.milestone_label
-                          ? `${item.flow_product_no} · ${item.milestone_label}`
-                          : item.flow_product_no,
+                          ? `${item.order_no} · ${item.milestone_label}`
+                          : item.order_no,
                       amount_cents: item.allocated_amount_cents,
                     }
                   }
@@ -3009,7 +3008,7 @@ export function CardCheckoutClient({
                                   <div className="min-w-0 space-y-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
-                                        {item.title || item.flow_product_no}
+                                        {item.title || item.order_no}
                                       </p>
                                       {item.milestone_label ? (
                                         <Badge variant="neutral">
@@ -3018,7 +3017,7 @@ export function CardCheckoutClient({
                                       ) : null}
                                     </div>
                                     <p className="text-xs text-[#595959] tabular-nums">
-                                      Order {item.flow_product_no || item.order_no} · Insured Physical Delivery
+                                      Order {item.order_no} · Insured Physical Delivery
                                     </p>
                                   </div>
                                 </div>
@@ -3082,7 +3081,7 @@ export function CardCheckoutClient({
                             return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
                           }
                           if (isFlowMilestoneItem(matched)) {
-                            return `Order ${matched.flow_product_no}`
+                            return `Order ${matched.order_no}`
                           }
                           return `Order ${matched.custom_order_no}`
                         })
@@ -3600,7 +3599,7 @@ export function CardCheckoutClient({
                                     checked={isSelected}
                                     disabled
                                     onChange={() => {}}
-                                    aria-label={`Locked milestone item ${item.flow_product_no}`}
+                                    aria-label={`Locked milestone item ${item.order_no}`}
                                     className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-not-allowed opacity-70 shrink-0"
                                   />
                                 ) : null}
@@ -3641,7 +3640,7 @@ export function CardCheckoutClient({
                                         </span>
                                       </div>
                                       <p className="text-xs text-[#737373] tabular-nums">
-                                        Order {item.flow_product_no}
+                                        Order {item.order_no}
                                       </p>
                                     </div>
                                     <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">

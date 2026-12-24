@@ -104,14 +104,14 @@ test('progress-links helpers validate drafts, enforce can_collect, and build pay
 
   const drafts: ProgressLinkOrderDraft[] = [
     {
-      staging_id: 'FS_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       order_no: 'CD001',
       focus_stage: 'sketch',
       milestone_label: null,
       amount_input: '0',
     },
     {
-      staging_id: 'FS_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+      order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
       order_no: 'CD002',
       focus_stage: 'cad',
       milestone_label: '3D Design Fee',
@@ -139,13 +139,13 @@ test('progress-links helpers validate drafts, enforce can_collect, and build pay
     assert.deepEqual(built.payload, {
       items: [
         {
-          staging_id: 'FS_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+          order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
           focus_stage: 'sketch',
           milestone_label: null,
           next_amount_cents: 0,
         },
         {
-          staging_id: 'FS_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+          order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
           focus_stage: 'cad',
           milestone_label: '3D Design Fee',
           next_amount_cents: 30000,
@@ -175,7 +175,7 @@ test('progress-links helpers validate drafts, enforce can_collect, and build pay
 
   // Rejects > 20 items and invalid TTL
   const tooMany = Array.from({ length: PROGRESS_LINK_MAX_ITEMS + 1 }, (_, i) => ({
-    staging_id: `FS_${String(i).padStart(32, '0')}`,
+    order_id: `ORD_${String(i).padStart(32, '0')}`,
     order_no: `CD${i}`,
     focus_stage: null,
     milestone_label: null,

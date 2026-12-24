@@ -14,6 +14,7 @@ import { businessEnvironment } from '../payment-shared/environment'
 import { customerOrderAccess, type CustomerRoot } from './customer-root'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
+import { storeOrderVisibility } from './order-visibility'
 import { visibleOrderMedia } from './order-stage-media'
 import { studioMedia } from './flow-order-staging-projection'
 
@@ -64,14 +65,9 @@ function summary(r:Row):StoreUnifiedOrderSummary {
   }
 }
 
-// Immutable formal IDs, never a display number or a payer mailbox. Apply the
-// identical family and audience predicates before counting, paging or reading.
 const visible=` FROM public.d4u_order o
   WHERE o.customer_no=ANY($1::text[]) AND o.fulfillment_mode=ANY($2::text[])
-    AND o.deleted_at IS NULL AND NOT o.is_test AND lower(btrim(o.status)) NOT IN ('draft','review','hold')
-    AND o.detail_json#>>'{classification,pending}' IS DISTINCT FROM 'true'
-    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source src JOIN public.d4u_flow_order_staging f
-      ON f.id=src.source_key WHERE src.order_id=o.id AND src.source_system='flow_staging' AND f.link_source='hold')`
+    AND ${storeOrderVisibility}`
 
 const fields=`${paymentStatusSql},${productFields},
   (SELECT p.handle FROM product p WHERE p.id=o.line_items->0->>'product_id' AND ${publicProductSql}

@@ -25,6 +25,7 @@ import type {
   ProgressMilestoneLabel,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
+import { formatBigIntUsd, formatPaidRatioPercent } from '@/lib/unified-orders-api'
 import { formatMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import {
@@ -98,7 +99,7 @@ function formatDateTimeDisplay(iso: string | null | undefined): string {
 function customerKey(customer: SearchedCustomer, index: number): string {
   return (
     customer.customer_id ||
-    customer.flow_cus_id ||
+    customer.customer_no ||
     customer.crm_id ||
     customer.customer_email ||
     `cust_${index}`
@@ -116,7 +117,7 @@ export default function ProgressLinksPage() {
   const [hasSearched, setHasSearched] = React.useState(false)
   const [customers, setCustomers] = React.useState<SearchedCustomer[]>([])
   const [selectedCustomerIdx, setSelectedCustomerIdx] = React.useState<number>(0)
-  const [draftByStagingId, setDraftByStagingId] = React.useState<
+  const [draftByOrderId, setDraftByOrderId] = React.useState<
     Record<string, ProgressLinkOrderDraft>
   >({})
   const [ttlDaysInput, setTtlDaysInput] = React.useState(
@@ -214,11 +215,11 @@ export default function ProgressLinksPage() {
       const found = res.customers || []
       setCustomers(found)
       setSelectedCustomerIdx(0)
-      setDraftByStagingId({})
+      setDraftByOrderId({})
       setGenerated(null)
     } catch (err) {
       setCustomers([])
-      setDraftByStagingId({})
+      setDraftByOrderId({})
       setSearchError(
         err instanceof Error
           ? err.message
@@ -231,17 +232,17 @@ export default function ProgressLinksPage() {
 
   const handleSelectCustomer = (index: number) => {
     setSelectedCustomerIdx(index)
-    setDraftByStagingId({})
+    setDraftByOrderId({})
     setCreateError(null)
     setGenerated(null)
   }
 
   const toggleOrderSelection = (order: SearchedCustomer['orders'][number]) => {
     setCreateError(null)
-    setDraftByStagingId((prev) => {
-      if (prev[order.staging_id]) {
+    setDraftByOrderId((prev) => {
+      if (prev[order.order_id]) {
         const next = { ...prev }
-        delete next[order.staging_id]
+        delete next[order.order_id]
         return next
       }
       if (Object.keys(prev).length >= PROGRESS_LINK_MAX_ITEMS) {
@@ -255,8 +256,8 @@ export default function ProgressLinksPage() {
       }
       return {
         ...prev,
-        [order.staging_id]: {
-          staging_id: order.staging_id,
+        [order.order_id]: {
+          order_id: order.order_id,
           order_no: order.order_no,
           focus_stage: inferDefaultFocusStage(order.media_counts),
           milestone_label: null,
@@ -267,16 +268,16 @@ export default function ProgressLinksPage() {
   }
 
   const updateOrderDraft = (
-    stagingId: string,
+    orderId: string,
     patch: Partial<ProgressLinkOrderDraft>
   ) => {
     setCreateError(null)
-    setDraftByStagingId((prev) => {
-      const existing = prev[stagingId]
+    setDraftByOrderId((prev) => {
+      const existing = prev[orderId]
       if (!existing) return prev
       return {
         ...prev,
-        [stagingId]: { ...existing, ...patch },
+        [orderId]: { ...existing, ...patch },
       }
     })
   }
@@ -285,11 +286,11 @@ export default function ProgressLinksPage() {
     if (!selectedCustomer) return []
     const out: ProgressLinkOrderDraft[] = []
     for (const order of selectedCustomer.orders) {
-      const draft = draftByStagingId[order.staging_id]
+      const draft = draftByOrderId[order.order_id]
       if (draft) out.push(draft)
     }
     return out
-  }, [selectedCustomer, draftByStagingId])
+  }, [selectedCustomer, draftByOrderId])
 
   const draftSummary = React.useMemo(
     () => summarizeProgressDraft(orderedDrafts, selectedCustomer?.can_collect ?? false),
@@ -445,8 +446,8 @@ export default function ProgressLinksPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t(
-                  '输入邮箱 / CRM ID / CUS 编号 / 订单号（如 CD260401001）...',
-                  'Email, CRM ID, CUS ID, or Order No. (e.g. CD260401001)...'
+                  '输入邮箱 / CRM ID / CUS 编号 / 订单号（如 CD26DEC0001）...',
+                  'Email, CRM ID, CUS ID, or Order No. (e.g. CD26DEC0001)...'
                 )}
                 className="pl-9"
                 data-testid="progress-customer-search-input"
@@ -516,7 +517,7 @@ export default function ProgressLinksPage() {
                       }`}
                     >
                       <div className="font-semibold">
-                        {cust.customer_email || cust.flow_cus_id || cust.crm_id || `#${idx + 1}`}
+                        {cust.customer_email || cust.customer_no || cust.crm_id || `#${idx + 1}`}
                       </div>
                       <div className="mt-0.5 opacity-80 tabular-nums">
                         {cust.orders.length} {t('件产品', 'pieces')}
@@ -541,9 +542,9 @@ export default function ProgressLinksPage() {
                     <span className="font-semibold text-foreground">
                       {selectedCustomer.customer_email || t('未绑定收款邮箱', 'No Billing Email')}
                     </span>
-                    {selectedCustomer.flow_cus_id ? (
+                    {selectedCustomer.customer_no ? (
                       <Badge variant="outline" className="font-mono text-[11px]">
-                        CUS: {selectedCustomer.flow_cus_id}
+                        CUS: {selectedCustomer.customer_no}
                       </Badge>
                     ) : null}
                     {selectedCustomer.crm_id ? (
@@ -605,15 +606,15 @@ export default function ProgressLinksPage() {
                           0,
                           PROGRESS_LINK_MAX_ITEMS
                         )) {
-                          next[order.staging_id] = draftByStagingId[order.staging_id] ?? {
-                            staging_id: order.staging_id,
+                          next[order.order_id] = draftByOrderId[order.order_id] ?? {
+                            order_id: order.order_id,
                             order_no: order.order_no,
                             focus_stage: inferDefaultFocusStage(order.media_counts),
                             milestone_label: null,
                             amount_input: '0',
                           }
                         }
-                        setDraftByStagingId(next)
+                        setDraftByOrderId(next)
                       }}
                     >
                       {t('全选（最多20件）', 'Select All (max 20)')}
@@ -623,7 +624,7 @@ export default function ProgressLinksPage() {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => setDraftByStagingId({})}
+                        onClick={() => setDraftByOrderId({})}
                       >
                         {t('清空勾选', 'Clear')}
                       </Button>
@@ -633,7 +634,7 @@ export default function ProgressLinksPage() {
 
                 <div className="space-y-3">
                   {selectedCustomer.orders.map((order) => {
-                    const draft = draftByStagingId[order.staging_id]
+                    const draft = draftByOrderId[order.order_id]
                     const checked = Boolean(draft)
                     const thumbUrl = isSafePreviewThumbnailUrl(order.thumbnail_url)
                     const stageMeta = order.current_stage
@@ -642,8 +643,8 @@ export default function ProgressLinksPage() {
 
                     return (
                       <div
-                        key={order.staging_id}
-                        data-testid={`progress-order-row-${order.staging_id}`}
+                        key={order.order_id}
+                        data-testid={`progress-order-row-${order.order_id}`}
                         className={`rounded-xl border p-3.5 transition-colors ${
                           checked
                             ? 'border-foreground bg-background'
@@ -652,11 +653,11 @@ export default function ProgressLinksPage() {
                       >
                         <div className="flex items-start gap-3">
                           <Checkbox
-                            id={`select-${order.staging_id}`}
+                            id={`select-${order.order_id}`}
                             checked={checked}
                             onCheckedChange={() => toggleOrderSelection(order)}
                             className="mt-1"
-                            data-testid={`progress-order-check-${order.staging_id}`}
+                            data-testid={`progress-order-check-${order.order_id}`}
                           />
 
                           {thumbUrl ? (
@@ -678,11 +679,11 @@ export default function ProgressLinksPage() {
                           <div className="min-w-0 flex-1 space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <label
-                                htmlFor={`select-${order.staging_id}`}
+                                htmlFor={`select-${order.order_id}`}
                                 className="flex flex-wrap items-center gap-2 cursor-pointer"
                               >
                                 <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                                  {order.order_no || order.flow_product_no}
+                                  {order.order_no}
                                 </span>
                                 <span className="text-sm text-muted-foreground">
                                   {order.product_title}
@@ -696,6 +697,20 @@ export default function ProgressLinksPage() {
                                 <Badge variant="muted">{t('待排产', 'Pending Stage')}</Badge>
                               )}
                             </div>
+
+                            {order.legacy_order_no && order.legacy_order_no !== order.order_no ? (
+                              <p className="text-xs text-muted-foreground">
+                                {t('原订单号', 'Previous order number')} {order.legacy_order_no}
+                              </p>
+                            ) : null}
+                            {order.thresholds ? (
+                              <p className="text-xs tabular-nums text-muted-foreground">
+                                {t('商品总价', 'Product price')} {formatBigIntUsd(order.thresholds.product_total_cents)}
+                                {' · '}{t('累计实付', 'Paid')} {formatBigIntUsd(order.thresholds.total_paid_cents)}
+                                {' ('}{formatPaidRatioPercent(order.paid_ratio_bps)}{')'}
+                                {' · '}{t('待付', 'Balance due')} {formatBigIntUsd(order.thresholds.stages[3].shortfall_cents)}
+                              </p>
+                            ) : null}
 
                             {/* 4 stage media count pills */}
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
@@ -733,7 +748,7 @@ export default function ProgressLinksPage() {
                                   <Select
                                     value={draft.focus_stage ?? 'none'}
                                     onValueChange={(val) =>
-                                      updateOrderDraft(order.staging_id, {
+                                      updateOrderDraft(order.order_id, {
                                         focus_stage:
                                           val === 'none'
                                             ? null
@@ -742,7 +757,7 @@ export default function ProgressLinksPage() {
                                     }
                                   >
                                     <SelectTrigger
-                                      data-testid={`progress-focus-${order.staging_id}`}
+                                      data-testid={`progress-focus-${order.order_id}`}
                                       className="h-9 bg-background"
                                     >
                                       <SelectValue />
@@ -764,7 +779,7 @@ export default function ProgressLinksPage() {
                                   <Select
                                     value={draft.milestone_label ?? '__none__'}
                                     onValueChange={(val) =>
-                                      updateOrderDraft(order.staging_id, {
+                                      updateOrderDraft(order.order_id, {
                                         milestone_label:
                                           val === '__none__'
                                             ? null
@@ -773,7 +788,7 @@ export default function ProgressLinksPage() {
                                     }
                                   >
                                     <SelectTrigger
-                                      data-testid={`progress-milestone-${order.staging_id}`}
+                                      data-testid={`progress-milestone-${order.order_id}`}
                                       className="h-9 bg-background"
                                     >
                                       <SelectValue />
@@ -805,13 +820,13 @@ export default function ProgressLinksPage() {
                                       value={selectedCustomer.can_collect ? draft.amount_input : '0'}
                                       disabled={!selectedCustomer.can_collect}
                                       onChange={(e) =>
-                                        updateOrderDraft(order.staging_id, {
+                                        updateOrderDraft(order.order_id, {
                                           amount_input: e.target.value,
                                         })
                                       }
                                       placeholder="0.00"
                                       className="h-9 bg-background pl-7 tabular-nums"
-                                      data-testid={`progress-amount-${order.staging_id}`}
+                                      data-testid={`progress-amount-${order.order_id}`}
                                     />
                                   </div>
                                 </div>
@@ -1099,10 +1114,10 @@ export default function ProgressLinksPage() {
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="font-medium text-foreground">
-                            {link.customer_email || link.flow_cus_id || link.crm_id || '—'}
+                            {link.customer_email || link.customer_no || link.crm_id || '—'}
                           </span>
-                          {link.flow_cus_id ? (
-                            <span className="font-mono">CUS: {link.flow_cus_id}</span>
+                          {link.customer_no ? (
+                            <span className="font-mono">CUS: {link.customer_no}</span>
                           ) : null}
                           {link.crm_id ? (
                             <span className="font-mono">CRM: {link.crm_id}</span>
@@ -1214,7 +1229,7 @@ export default function ProgressLinksPage() {
                             className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
                           >
                             <span className="font-mono font-semibold text-foreground tabular-nums">
-                              {item.order_no || item.flow_product_no}
+                              {item.order_no}
                             </span>
                             {item.milestone_label ? (
                               <span className="text-muted-foreground">
@@ -1297,7 +1312,7 @@ export default function ProgressLinksPage() {
                 {revokeTarget.short_url || revokeTarget.link_id}
               </div>
               <div className="text-muted-foreground">
-                {revokeTarget.customer_email || revokeTarget.flow_cus_id || revokeTarget.crm_id || '—'} ·{' '}
+                {revokeTarget.customer_email || revokeTarget.customer_no || revokeTarget.crm_id || '—'} ·{' '}
                 {revokeTarget.summary.total_items} {t('件产品', 'pieces')}
               </div>
             </div>

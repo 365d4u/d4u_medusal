@@ -57,7 +57,7 @@ function publicShippingItem(item: Row) {
 
 function flowMetadata(i: Row) {
   return {item_type:'flow_order_milestone' as const,progress_link_item_id:i.progress_link_item_id,
-    staging_id:i.staging_id,flow_product_no:i.flow_product_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label}
+    order_id:i.order_id,order_no:i.order_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label}
 }
 
 function settledCard(c: PaymentCard) {
@@ -108,7 +108,7 @@ export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
     amount_cents: summary.settled_total_cents, currency_code: card.currency_code, payment_method: card.receipt_json.payment_method ?? card.provider,
     masked_customer_email: maskEmail(card.customer_email), paid_at: new Date(card.paid_at).toISOString(),
     items: (summary.settled_items ?? []).map(item => item.item_type==='flow_order_milestone' ? {
-      ...flowMetadata(item),order_no:item.flow_product_no,amount_cents:item.allocated_amount_cents,
+      ...flowMetadata(item),order_no:item.order_no,amount_cents:item.allocated_amount_cents,
       title:card.items_json.find(i=>paymentTargetId(i)===item.progress_link_item_id)?.label ?? 'Custom jewelry',
     } : item.item_type === 'shipping_fee_bill' ? {
       ...publicShippingItem(item), order_no: item.bill_no, amount_cents: item.allocated_amount_cents,

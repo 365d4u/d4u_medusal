@@ -453,10 +453,10 @@ export function resolvePaymentCardItemReference(
   item:
     | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_no'>
     | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'bill_no'>
-    | Pick<PublicFlowMilestoneCardItem, 'item_type' | 'flow_product_no'>
+    | Pick<PublicFlowMilestoneCardItem, 'item_type' | 'order_no'>
 ): string {
   if (item.item_type === 'flow_order_milestone') {
-    return item.flow_product_no
+    return item.order_no
   }
   return item.item_type === 'shipping_fee_bill'
     ? item.bill_no
@@ -476,7 +476,7 @@ export function resolvePaymentCardItemTitle(
       >
     | Pick<
         PublicFlowMilestoneCardItem,
-        'item_type' | 'label' | 'flow_product_no' | 'milestone_label'
+        'item_type' | 'label' | 'order_no' | 'milestone_label'
       >
 ): string {
   const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : ''
@@ -488,8 +488,8 @@ export function resolvePaymentCardItemTitle(
   }
   if (item.item_type === 'flow_order_milestone') {
     return item.milestone_label
-      ? `${item.flow_product_no} · ${item.milestone_label}`
-      : item.flow_product_no
+      ? `${item.order_no} · ${item.milestone_label}`
+      : item.order_no
   }
   return item.custom_order_no
 }

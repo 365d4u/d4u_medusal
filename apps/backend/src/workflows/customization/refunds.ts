@@ -1,3 +1,4 @@
+import { projectProgressCard } from '../../modules/customer-account/paid-order-projection'
 import { changeBill, getBill, rawCents } from '../../modules/customization/shipping-bills'
 import { assertRefundShippingFeeBillInput } from '../../shared/contracts'
 import { customReceipt } from '../../lib/tracking/authoritative'
@@ -100,12 +101,14 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
       } else {
         if (intent!.status !== 'unallocated_needs_refund') {
           // Settled Flow cards have a single capture and no custom-order tranches.
-          const flow = await tx.query(`SELECT id FROM d4u_custom_payment_card WHERE id=$1 AND status='paid'
+          const flow = await tx.query(`SELECT id,jsonb_array_length(items_json) item_count FROM d4u_custom_payment_card WHERE id=$1 AND status='paid'
             AND provider_payment_id=$2 AND receipt_json->>'payment_intent_id'=$3 AND currency_code=$4
             AND total_amount_cents=$5 AND jsonb_array_length(items_json)>0 AND NOT EXISTS (
               SELECT 1 FROM jsonb_array_elements(items_json) i WHERE i->>'item_type' IS DISTINCT FROM 'flow_order_milestone')`,
             [intent!.payment_card_id,intent!.provider_payment_id,intent!.id,intent!.currency_code,intent!.amount_cents])
-          if (intent!.status!=='settled' || !flow.rows.length) conflict('Only unallocated captures or settled Flow cards can be refunded here')
+          if (intent!.status!=='settled' || !flow.rows.length) conflict('Only unallocated captures or settled progress cards can be refunded here')
+          if (flow.rows[0].item_count>1 && amount!==intent!.amount_cents)
+            conflict('A combined progress payment requires a full refund')
         }
         if (amount + await total(tx, 'payment_intent_id', intent!.id) > intent!.amount_cents) conflict('Refund exceeds captured amount')
         provider = intent!.payment_provider
@@ -229,6 +232,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
           refunded_cents: total, currency_code: bill.currency_code })])
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
+      if (intent.status==='settled' && intent.payment_card_id) await projectProgressCard(tx,intent.id,intent.payment_card_id)
       if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,{ ...intent, payment_provider: storedProvider(intent.payment_provider) },'resolved','CAPTURE_REFUNDED')
       if (paidBack === intent.amount_cents && intent.status==='unallocated_needs_refund') await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',
         failure_reason: 'Unallocated capture fully refunded', settlement_receipt_json: { refunded_cents: paidBack } })

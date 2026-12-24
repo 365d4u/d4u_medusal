@@ -26,11 +26,15 @@ const owners = `unique_numbers AS MATERIALIZED (
 // An additional historical duplicate may arrive after a live push. Require
 // both the persisted link and a unique current owner before returning a file.
 export async function visibleOrderMedia(db:Connection,id:string) {
-  const {rows} = await db.query<UnifiedOrderStageMedia>(`WITH batch AS (
-      SELECT * FROM public.d4u_order_stage_media WHERE order_id=$1 AND is_visible
+  return (await visibleOrderMediaBatch(db,[id])).map(({order_id,...media})=>media)
+}
+
+export async function visibleOrderMediaBatch(db:Connection,ids:string[]) {
+  const {rows} = await db.query<UnifiedOrderStageMedia & {order_id:string}>(`WITH batch AS (
+      SELECT * FROM public.d4u_order_stage_media WHERE order_id=ANY($1::text[]) AND is_visible
     ), ${owners}
-    SELECT id,gallery_kind,media_type,media_role,media_url,crop_index,sort_order,captured_at,snapshot_at
-    FROM resolved WHERE owner_id=$1 ORDER BY gallery_kind,captured_at NULLS FIRST,sort_order,id`,[id])
+    SELECT order_id,id,gallery_kind,media_type,media_role,media_url,crop_index,sort_order,captured_at,snapshot_at
+    FROM resolved WHERE owner_id=order_id ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids])
   return rows
 }
 

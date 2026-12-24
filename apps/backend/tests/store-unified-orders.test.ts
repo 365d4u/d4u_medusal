@@ -188,7 +188,7 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
   })
   await t.test('IAM preview can only narrow issued scope, never receives a pay capability',async()=>{
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers,orders}'")
-    const limited=await preview('b')
+    const limited=await preview('b',false)
     const page=await limited('/unified-orders')
     assert.equal(page.status,200)
     assert.equal((await page.json()).count,1)

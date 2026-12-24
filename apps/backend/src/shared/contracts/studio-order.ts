@@ -102,7 +102,7 @@ export interface OrderProgressConfirmResponse {
   payment_url: string | null
 }
 export type AdminOrderProgressLinkInputItem =
-  ({ staging_id: string; order_no?: never } | { order_no: string; staging_id?: never }) &
+  ({ order_id: string; order_no?: never } | { order_no: string; order_id?: never }) &
   Partial<OrderProgressTerms> & { next_amount_cents: number }
 export interface AdminOrderProgressCreateRequest {
   items: AdminOrderProgressLinkInputItem[]
@@ -118,13 +118,15 @@ export interface AdminOrderProgressCreateResponse {
 }
 export interface AdminProgressOwner {
   crm_id: string | null
-  flow_cus_id: string | null
+  customer_no: string
   customer_id: string | null
   customer_email: string | null
 }
 export interface AdminProgressOrder {
-  staging_id: string
-  flow_product_no: string
+  order_id: string
+  legacy_order_no: string | null
+  paid_ratio_bps: number | null
+  thresholds: import('./order-master').UnifiedOrderStageThresholdPlan | null
   order_no: string
   product_title: string
   current_stage: StudioStage | null
@@ -147,7 +149,7 @@ export interface AdminOrderProgressListResponse {
     revoked_at: string | null
     short_url: string | null
     short_code: string | null
-    items: (OrderProgressItem & { staging_id: string; flow_product_no: string; payment_card_id: string | null })[]
+    items: (OrderProgressItem & { order_id: string; payment_card_id: string | null })[]
   })[]
 }
 export interface AdminOrderProgressRevokeRequest { id: string }

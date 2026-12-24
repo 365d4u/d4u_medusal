@@ -198,7 +198,7 @@ export async function paymentLinks(db:Connection,scope:{order?:string,invoice?:s
   return rows
 }
 
-type Part = { order?:Row, bill?:string, amount:string, tranche?:string }
+type Part = { progressOrder?:string, order?:Row, bill?:string, amount:string, tranche?:string }
 export type Fact = Capture & { parts:Part[], refunds:VerifiedRefund[], owner?:string, target?:string, display?:string }
 
 // Collection, capture, refund guard and evidence tests are shared with Order Center.
@@ -274,25 +274,59 @@ export async function nativeFacts(db:Connection,id:string):Promise<Fact[]> {
   })
 }
 
-export async function customFacts(db:Connection,id:string):Promise<Fact[]> {
+// Reconstruct a progress capture from the locked allocation, the immutable
+// receipt and the same gateway evidence used by the regular card projector.
+async function progressFact(db:Connection,i:Row):Promise<Fact> {
+  const {rows}=await db.query(`SELECT p.id,p.order_id,p.order_no,p.next_amount_cents::text amount
+    FROM d4u_order_progress_link_item p JOIN d4u_order_progress_link l ON l.id=p.link_id
+    WHERE p.payment_card_id=$1 AND p.paid_at IS NOT NULL AND p.confirmed_at IS NOT NULL
+      AND l.customer_id=$2 AND l.currency_code='usd' ORDER BY p.sort_order,p.id`,[i.card,i.customer_id])
+  requireFact(i.intent_id===i.id && rows.length===i.settled.length && rows.length===i.items.length &&
+    new Set(rows.map(r=>r.order_id)).size===rows.length)
+  const parts=rows.map(r=>{
+    const matches=(item:Row)=>item.item_type==='flow_order_milestone' && item.progress_link_item_id===r.id &&
+      item.order_id===r.order_id && item.order_no===r.order_no && String(item.amount_cents)===r.amount
+    requireFact(i.items.some(matches) && i.settled.some((item:Row)=>matches(item) && String(item.allocated_amount_cents)===r.amount))
+    return {progressOrder:r.order_id,amount:r.amount}
+  })
+  requireFact(parts.reduce((n,p)=>n+BigInt(p.amount),0n)===BigInt(i.amount))
+  const {rows:returns}=await db.query(`SELECT provider_refund_id id,completed_at at,amount_cents::bigint::text amount,
+      status,currency_code,provider_family FROM d4u_custom_refund WHERE payment_intent_id=$1
+      AND deleted_at IS NULL AND status<>'failed' ORDER BY completed_at,id`,[i.id])
+  const refunds=returns.map(r=>{
+    requireFact(r.id && r.at && r.status==='succeeded' && r.currency_code==='usd' && r.provider_family===i.family)
+    return {id:r.id,at:r.at,amount:r.amount}
+  })
+  if (i.allocation_status==='resolved') requireFact(refunds.reduce((n,r)=>n+BigInt(r.amount),0n)===BigInt(i.amount))
+  return {family:i.family,tx:i.tx,kind:'card',ref:i.card,amount:i.amount,at:i.at,parts,refunds}
+}
+
+export async function customFacts(db:Connection,id:string,postingCard?:string):Promise<Fact[]> {
   const {rows:matches}=await db.query(`SELECT i.id,i.customer_id,i.payment_card_id card,i.custom_order_id,
     i.provider_payment_id tx,i.payment_provider provider,i.amount_cents::bigint::text amount,
-    i.settled_at at,e.gateway_family family,c.receipt_json->'card'->'settled_items' settled
+    coalesce(i.settled_at,c.paid_at) at,e.gateway_family family,e.allocation_status,
+    c.receipt_json->'card'->'settled_items' settled,c.receipt_json->>'payment_intent_id' intent_id,c.items_json items
     FROM d4u_custom_payment_intent i JOIN d4u_payment_gateway_evidence e
       ON e.target_type='custom_order' AND e.target_ref=coalesce(i.payment_card_id,i.custom_order_id)
       AND e.business_env=$1 AND e.session_id=i.intent_no AND e.psp_transaction_id=i.provider_payment_id
-      AND e.allocation_status='allocated' AND e.amount_minor=i.amount_cents AND lower(e.currency_code)='usd'
+      AND (e.allocation_status='allocated' OR (e.allocation_status='resolved' AND e.note='CAPTURE_REFUNDED'))
+      AND e.amount_minor=i.amount_cents AND lower(e.currency_code)='usd'
       AND e.gateway_family=split_part(i.payment_provider,'_',1)
     LEFT JOIN d4u_custom_payment_card c ON c.id=i.payment_card_id AND c.deleted_at IS NULL AND c.status='paid'
-      AND c.customer_id=i.customer_id AND c.provider_payment_id=i.provider_payment_id AND c.provider=i.payment_provider
+      AND c.customer_id=i.customer_id AND c.provider_payment_id=i.provider_payment_id AND (c.provider=i.payment_provider OR
+        (i.payment_provider='ocean_card' AND i.payment_method IN ('klarna','afterpay') AND c.provider=i.payment_method
+         AND c.items_json->0->>'item_type'='flow_order_milestone'))
       AND lower(c.currency_code)='usd' AND (c.receipt_json->'card'->>'settled_total_cents')::numeric=i.amount_cents
-    WHERE i.id=$2 AND i.deleted_at IS NULL AND i.status='settled' AND i.settled_at IS NOT NULL
+    WHERE i.id=$2 AND i.deleted_at IS NULL AND ((i.status='settled' AND i.settled_at IS NOT NULL)
+        OR (c.id=$3 AND i.status='captured_pending_allocation' AND i.verified_capture_json IS NOT NULL))
       AND lower(i.currency_code)='usd' AND (i.payment_card_id IS NULL OR c.id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence x WHERE x.business_env=$1
-        AND x.session_id=i.intent_no AND x.allocation_status NOT IN ('allocated','resolved'))`,[businessEnvironment(),id])
+        AND x.session_id=i.intent_no AND x.allocation_status NOT IN ('allocated','resolved'))`,[businessEnvironment(),id,postingCard])
   if (!matches.length) return []
   requireFact(matches.length===1)
   const i=matches[0]
+  if (i.settled?.[0]?.item_type==='flow_order_milestone') return [await progressFact(db,i)]
+  if (postingCard || i.allocation_status!=='allocated') return []
   const {rows}=await db.query(`SELECT t.id tranche,t.amount_cents::bigint::text amount,o.*,n.display_id::text display
     FROM d4u_custom_payment_tranche t JOIN d4u_custom_order o ON o.id=t.custom_order_id
     JOIN "order" n ON n.id=o.medusa_order_id AND n.deleted_at IS NULL
