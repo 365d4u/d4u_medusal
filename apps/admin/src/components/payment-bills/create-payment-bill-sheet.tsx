@@ -227,7 +227,7 @@ export function CreatePaymentBillSheet({
               ? {
                   ...prev,
                   detailLoading: false,
-                  detailError: t('权威详情编号不匹配，已隐藏支付链接入口', 'Authoritative detail mismatch'),
+                  detailError: t('账单编号不匹配，已隐藏支付链接入口', 'Bill number mismatch'),
                   authoritativeDetail: null,
                 }
               : prev
@@ -261,7 +261,7 @@ export function CreatePaymentBillSheet({
                 detailError:
                   err instanceof Error
                     ? err.message
-                    : t('无法读取权威账单详情，已隐藏复制与打开入口', 'Unable to verify authoritative bill details'),
+                    : t('无法读取账单详情，已隐藏复制与打开入口', 'Unable to load bill details'),
                 authoritativeDetail: null,
               }
             : prev
@@ -507,12 +507,12 @@ export function CreatePaymentBillSheet({
                 ) : receipt.detailError ? (
                   <Alert variant="warning" data-testid="created-bill-detail-error">
                     <AlertTriangle className="h-4 w-4" />
-                    <AlertTitle>{t('无法校验权威账单状态', 'Unable to Verify Authoritative Details')}</AlertTitle>
+                    <AlertTitle>{t('无法校验账单状态', 'Unable to Verify Bill Status')}</AlertTitle>
                     <AlertDescription className="space-y-2 text-xs">
                       <div>
                         {t(
-                          `读取权威详情失败（${receipt.detailError}），已关闭支付链接复制与打开入口。`,
-                          `Failed to verify authoritative details (${receipt.detailError}). Payment link actions are hidden.`
+                          `加载详情失败（${receipt.detailError}），已关闭支付链接复制与打开入口。`,
+                          `Failed to load details (${receipt.detailError}). Payment link actions are hidden.`
                         )}
                       </div>
                       <Button

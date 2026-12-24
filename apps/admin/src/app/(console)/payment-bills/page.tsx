@@ -37,6 +37,8 @@ import {
   formatShanghaiDateTime,
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
+  billListTimeHint,
+  billSearchSubmission,
   getBillPaymentMethodLabel,
   isBillPdfExportable,
   parseBillQueryParam,
@@ -48,7 +50,6 @@ import {
   translateBillOrigin,
   translateBillSource,
   translateBillStatus,
-  translateBillTimeBasis,
   triggerPdfDownload,
   truncateId,
   validateCustomDateRange,
@@ -1040,7 +1041,12 @@ function PaymentBillsContent() {
             <form
               onSubmit={e => {
                 e.preventDefault()
-                const trimmed = searchInput.trim()
+                const { q: trimmed, dates } = billSearchSubmission(searchInput)
+                if (dates && datePreset !== 'all') {
+                  setDatePreset(dates.preset)
+                  setPaidFrom(dates.from)
+                  setPaidTo(dates.to)
+                }
                 setOffset(0)
                 setSubmittedQ(trimmed)
                 updateUrlParams({ q: trimmed || null }, 'replace')
@@ -1305,7 +1311,7 @@ function PaymentBillsContent() {
               <AlertTitle>
                 {isCustomDateInvalid
                   ? t('日期筛选无效', 'Invalid Date Range')
-                  : t('加载失败，旧列表已暂停展示', 'Failed to Load — Stale Results Hidden')}
+                  : t('加载失败，请重试', 'Failed to load. Please retry.')}
               </AlertTitle>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span>{isCustomDateInvalid ? customDateValidation.error : error}</span>
@@ -1411,6 +1417,7 @@ function PaymentBillsContent() {
                     const txId = row.transaction_id || row.paypal_order_id
                     const primaryEmail = row.payer_email || row.recipient_email
                     const displayLabel = formatBillNumber(row.source, row.display_number)
+                    const timeHint = billListTimeHint(row.time_basis, locale)
                     return (
                       <TableRow
                         key={row.bill_key}
@@ -1434,12 +1441,12 @@ function PaymentBillsContent() {
                               checked={false}
                               disabled
                               aria-label={t(
-                                '高定自助定金不支持导出老式发票 PDF',
-                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                                '暂不支持导出 PDF',
+                                'PDF export is unavailable'
                               )}
                               title={t(
-                                '高定自助定金不支持导出老式发票 PDF',
-                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                                '暂不支持导出 PDF',
+                                'PDF export is unavailable'
                               )}
                               className="opacity-35 cursor-not-allowed"
                               data-testid={`bill-checkbox-disabled-${row.bill_key}`}
@@ -1473,9 +1480,9 @@ function PaymentBillsContent() {
                           <div className="text-xs font-medium text-foreground tabular-nums">
                             {formatShanghaiDateTime(row.paid_at, locale, { withSeconds: true })}
                           </div>
-                          <div className="text-[10px] text-muted-foreground mt-0.5">
-                            {translateBillTimeBasis(row.time_basis, locale)}
-                          </div>
+                          {timeHint && (
+                            <div className="text-[10px] text-muted-foreground mt-0.5">{timeHint}</div>
+                          )}
                         </TableCell>
                         <TableCell className="px-2.5 text-right whitespace-nowrap tabular-nums">
                           <div className="font-semibold text-foreground">
@@ -1616,8 +1623,8 @@ function PaymentBillsContent() {
                               checked={false}
                               disabled
                               aria-label={t(
-                                '高定自助定金不支持导出老式发票 PDF',
-                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                                '暂不支持导出 PDF',
+                                'PDF export is unavailable'
                               )}
                               className="opacity-35 cursor-not-allowed"
                             />
@@ -1669,7 +1676,9 @@ function PaymentBillsContent() {
                         )}
                       </div>
                       <span className="text-[11px] text-muted-foreground tabular-nums">
-                        {formatShanghaiDateTime(row.paid_at, locale, { withSeconds: true })}
+                        {row.time_basis === 'missing_review'
+                          ? billListTimeHint(row.time_basis, locale)
+                          : formatShanghaiDateTime(row.paid_at, locale, { withSeconds: true })}
                       </span>
                     </div>
 

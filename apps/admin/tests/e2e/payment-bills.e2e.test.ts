@@ -1528,7 +1528,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       const wooSheetText = await page.locator('[data-testid="payment-bill-detail-sheet"]').textContent()
       assert.ok(wooSheetText?.includes('OCN-DECLINED-001'), 'Expected declined receipt event')
       assert.ok(wooSheetText?.includes('WOO-PP-189760-CAP'), 'Expected captured receipt event')
-      assert.ok(wooSheetText?.includes('UNKNOWN_GATEWAY_FLAG'), 'Expected unknown risk reason preserved verbatim')
+      assert.ok(wooSheetText?.includes('其他风险待复核') && !wooSheetText.includes('UNKNOWN_GATEWAY_FLAG'))
       assert.ok(wooSheetText?.includes('—'), 'Expected null legacy item price rendered as dash')
       assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
       assert.equal(await page.locator('[data-testid="detail-edit-email"]').count(), 0)
@@ -1941,14 +1941,14 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.waitForSelector('[data-testid="dashboard-today-breakdown"]')
       assert.equal(await page.locator('[data-testid="kpi-standard-orders"]').count(), 0, 'invoices-only staff must not see empty standard orders KPI card')
       const invOnlyDashBreak = await page.locator('[data-testid="dashboard-today-breakdown"]').textContent()
-      assert.ok(invOnlyDashBreak?.includes('人工账单') && !invOnlyDashBreak.includes('历史账单'), `Expected only 人工账单 subtotal, got ${invOnlyDashBreak}`)
+      assert.ok(invOnlyDashBreak?.includes('人工账单') && !invOnlyDashBreak.includes('Woo 账单'), `Expected only 人工账单 subtotal, got ${invOnlyDashBreak}`)
 
       state.capturedDetailGets.length = 0
       await page.goto(`${defaultOrigin}/payment-bills?bill=woo_legacy:woo_189760_tx1`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       assert.equal(await page.locator('[data-testid="bills-filter-source"]').count(), 0, 'Single-source staff must not see multi-source dropdown')
       const invOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(invOnlyBreak?.includes('人工账单') && !invOnlyBreak.includes('历史账单'), `Expected only 人工账单 on /payment-bills, got ${invOnlyBreak}`)
+      assert.ok(invOnlyBreak?.includes('人工账单') && !invOnlyBreak.includes('Woo 账单'), `Expected only 人工账单 on /payment-bills, got ${invOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('woo_legacy:')).length,
         0,
@@ -1961,7 +1961,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.goto(`${defaultOrigin}/payment-bills?bill=medusa_invoice:200025`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       const ordOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(ordOnlyBreak?.includes('历史账单') && !ordOnlyBreak.includes('人工账单'), `Expected only 历史账单 on /payment-bills, got ${ordOnlyBreak}`)
+      assert.ok(ordOnlyBreak?.includes('Woo 账单') && !ordOnlyBreak.includes('人工账单'), `Expected only Woo 账单 on /payment-bills, got ${ordOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('medusa_invoice:')).length,
         0,

@@ -148,7 +148,7 @@ const CODE_MESSAGES: Record<string, string> = {
   INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
   PREVIEW_UNAVAILABLE: '前台客户视角服务暂时不可用，请稍后重试 / Storefront Customer View is temporarily unavailable.',
   [SELF_SERVE_PDF_ERROR]:
-    '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
+    '暂不支持导出 PDF / PDF export is unavailable.',
 }
 
 export class AdminApiError extends Error {
