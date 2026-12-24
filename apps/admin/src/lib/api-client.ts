@@ -22,6 +22,8 @@ import {
   type PaymentBillSource,
   type PaymentBillsListResponse,
   type PaymentBillsQuery,
+  type StaffProductStatus,
+  type StaffProductStatusResult,
 } from '@d4u/contracts'
 
 export type {
@@ -118,6 +120,10 @@ const CODE_MESSAGES: Record<string, string> = {
   STAGE_GATE_NOT_MET: '未满足阶段推进门槛 / Stage gate threshold not met.',
   OVERRIDE_AUDIT_REQUIRED: '特批放行必须填写审计理由与审批凭据 / Override audit details required.',
   FINAL_PAYMENT_REQUIRED_BEFORE_SHIP: '发货前必须全额结清尾款 / Final payment required before shipment.',
+  INTERNAL_PRODUCT: '内部草稿商品不可上架或调整公开状态 / Internal draft product cannot be published.',
+  PRODUCT_STATUS_CONFLICT: '当前商品状态不支持直接上下架 / Product status cannot be switched directly.',
+  PRODUCT_NOT_FOUND: '未找到对应商品 / Product not found.',
+  INVALID_PRODUCT_STATUS_REQUEST: '商品状态变更请求无效 / Invalid product status request.',
   REFUND_EVIDENCE_REQUIRED: '非网关直连支付必须提供线下退款凭据 / Offline refund reference required.',
   COMBINED_PAYMENT_CONFLICT: '合并收款卡片包含不可收款或金额冲突项 / Combined payment card conflict.',
   UNPAID_SHIPPING_BILL_WARNING: '该订单存在未支付的物流账单 / Unpaid shipping fee bill exists for this order.',
@@ -1008,6 +1014,49 @@ export const adminApi = {
       throw new AdminApiError(502, 'Product update response mismatch', 'INVALID_PRODUCT_RESPONSE')
     }
     return res.product
+  },
+  async updateProductPublishStatus(
+    productId: string,
+    status: StaffProductStatus,
+    options?: { signal?: AbortSignal; fetchImpl?: typeof fetch }
+  ): Promise<StaffProductStatusResult> {
+    const cleanId = productId.trim()
+    if (!/^prod_[\w-]{1,80}$/.test(cleanId)) {
+      throw new AdminApiError(
+        400,
+        '商品编号无效 / Invalid product ID.',
+        'INVALID_PRODUCT_STATUS_REQUEST'
+      )
+    }
+    if (status !== 'published' && status !== 'draft') {
+      throw new AdminApiError(
+        400,
+        '仅支持切换为已上架或草稿 / Only published or draft status is allowed.',
+        'INVALID_PRODUCT_STATUS_REQUEST'
+      )
+    }
+    const res = await requestJson<StaffProductStatusResult>(
+      `/api/admin/products/${encodeURIComponent(cleanId)}/status`,
+      {
+        method: 'POST',
+        body: { status },
+        signal: options?.signal,
+        fetchImpl: options?.fetchImpl,
+        strictJson: true,
+      }
+    )
+    if (
+      !res?.product ||
+      res.product.id !== cleanId ||
+      (res.product.status !== 'published' && res.product.status !== 'draft')
+    ) {
+      throw new AdminApiError(
+        502,
+        '商品状态更新响应异常 / Product status response mismatch',
+        'INVALID_PRODUCT_RESPONSE'
+      )
+    }
+    return res
   },
   updateProductVariant(
     productId: string,

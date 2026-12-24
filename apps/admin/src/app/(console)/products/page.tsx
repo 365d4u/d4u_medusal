@@ -1,11 +1,13 @@
 'use client'
 
 import * as React from 'react'
+import { toast } from 'sonner'
 import {
   AlertTriangle,
   ChevronRight,
   Eye,
   FolderTree,
+  Loader2,
   Lock,
   Package,
   Pencil,
@@ -59,6 +61,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
+  formatProductPublishStatusError,
+  getProductPublishToggleTarget,
+  updateProductPublishStatus,
+  type ProductPublishStatus,
+} from '@/lib/phase3-api'
+import {
   filterSelectableSalesChannels,
   PHASE4_PRODUCT_LIST_FIELDS,
   phase4CatalogApi,
@@ -96,6 +104,7 @@ export default function ProductsAndCategoriesPage() {
   const { permissions } = useStaffSession()
 
   const canWriteNative = permissions.canWriteNativeProducts
+  const canPublishProducts = permissions.canPublishProducts
   const [mainTab, setMainTab] = React.useState<'products' | 'categories'>('products')
 
   // Product list state
@@ -109,6 +118,8 @@ export default function ProductsAndCategoriesPage() {
   const [productsError, setProductsError] = React.useState<string | null>(null)
   const [products, setProducts] = React.useState<AdminProductSummary[]>([])
   const [productsCount, setProductsCount] = React.useState(0)
+  const [togglingPublishIds, setTogglingPublishIds] = React.useState<Record<string, boolean>>({})
+  const togglingPublishRef = React.useRef<Set<string>>(new Set())
 
   // P1-9: Per-productId pricing spec known state so saving product B after batch 503 NEVER
   // falsely flips product A from `unknown` to `loaded`!
@@ -511,6 +522,39 @@ export default function ProductsAndCategoriesPage() {
     setCategorySheetOpen(true)
   }
 
+  const handleToggleRowPublishStatus = async (
+    prod: AdminProductSummary,
+    targetStatus: ProductPublishStatus
+  ) => {
+    if (!canPublishProducts) return
+    if (togglingPublishRef.current.has(prod.id)) return
+
+    togglingPublishRef.current.add(prod.id)
+    setTogglingPublishIds(prev => ({ ...prev, [prod.id]: true }))
+    try {
+      const res = await updateProductPublishStatus(prod.id, targetStatus)
+      const nextStatus = res.product.status
+      setProducts(prev =>
+        prev.map(item => (item.id === prod.id ? { ...item, status: nextStatus } : item))
+      )
+      toast.success(
+        nextStatus === 'published'
+          ? t('商品已上架', 'Product published')
+          : t('商品已下架为草稿', 'Product moved to draft')
+      )
+      void loadProducts()
+    } catch (err) {
+      toast.error(formatProductPublishStatusError(err, locale))
+    } finally {
+      togglingPublishRef.current.delete(prod.id)
+      setTogglingPublishIds(prev => {
+        const next = { ...prev }
+        delete next[prod.id]
+        return next
+      })
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(productsCount / PAGE_SIZE))
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
 
@@ -741,6 +785,8 @@ export default function ProductsAndCategoriesPage() {
                     const hintedQuote =
                       !spec && productHintsCustomQuote(prod, highCustomCategoryIds)
                     const basePriceLabel = resolveDisplayVariantPrice(prod, locale)
+                    const rowPublishTarget = getProductPublishToggleTarget(prod.status)
+                    const isRowTogglingPublish = Boolean(togglingPublishIds[prod.id])
 
                     return (
                       <TableRow
@@ -910,23 +956,55 @@ export default function ProductsAndCategoriesPage() {
                         </TableCell>
 
                         <TableCell className="text-right whitespace-nowrap">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={e => {
-                              e.stopPropagation()
-                              openEditProduct(prod.id)
-                            }}
-                            data-testid={`edit-product-btn-${prod.id}`}
-                          >
-                            {canWriteNative ? (
-                              <Pencil className="h-3.5 w-3.5" />
-                            ) : (
-                              <Eye className="h-3.5 w-3.5" />
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {canPublishProducts && rowPublishTarget && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={rowPublishTarget === 'published' ? 'default' : 'outline'}
+                                disabled={isRowTogglingPublish}
+                                className={
+                                  rowPublishTarget === 'published'
+                                    ? 'border border-[#0B0B0B] bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#0B0B0B]/90 dark:border-zinc-100 dark:bg-zinc-100 dark:text-[#0B0B0B] dark:hover:bg-zinc-200'
+                                    : 'border border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:hover:bg-zinc-900'
+                                }
+                                onClick={e => {
+                                  e.stopPropagation()
+                                  void handleToggleRowPublishStatus(prod, rowPublishTarget)
+                                }}
+                                data-testid={`product-publish-toggle-btn-${prod.id}`}
+                                data-target-status={rowPublishTarget}
+                              >
+                                {isRowTogglingPublish && (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                )}
+                                {rowPublishTarget === 'published'
+                                  ? isRowTogglingPublish
+                                    ? t('上架中...', 'Publishing...')
+                                    : t('上架', 'Publish')
+                                  : isRowTogglingPublish
+                                    ? t('下架中...', 'Unpublishing...')
+                                    : t('下架', 'Unpublish')}
+                              </Button>
                             )}
-                            {canWriteNative ? t('编辑', 'Edit') : t('查看/配价', 'Inspect')}
-                          </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={e => {
+                                e.stopPropagation()
+                                openEditProduct(prod.id)
+                              }}
+                              data-testid={`edit-product-btn-${prod.id}`}
+                            >
+                              {canWriteNative ? (
+                                <Pencil className="h-3.5 w-3.5" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
+                              {canWriteNative ? t('编辑', 'Edit') : t('查看/配价', 'Inspect')}
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     )
@@ -1178,6 +1256,12 @@ export default function ProductsAndCategoriesPage() {
           specWriteGenRef.current[prodId] = (specWriteGenRef.current[prodId] ?? 0) + 1
           setSpecsByProductId(prev => ({ ...prev, [prodId]: spec }))
           setSpecStatusByProductId(prev => ({ ...prev, [prodId]: 'loaded' }))
+        }}
+        onPublishStatusChanged={(prodId, nextStatus) => {
+          setProducts(prev =>
+            prev.map(item => (item.id === prodId ? { ...item, status: nextStatus } : item))
+          )
+          void loadProducts()
         }}
       />
 

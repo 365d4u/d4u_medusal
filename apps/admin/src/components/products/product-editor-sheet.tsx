@@ -70,6 +70,13 @@ import {
   type ProductVideoBaseline,
 } from '@/lib/phase2-domains'
 import {
+  formatProductPublishStatusError,
+  getProductPublishToggleTarget,
+  updateProductPublishStatus,
+  type ProductPublishStatus,
+  type ProductPublishStatusResult,
+} from '@/lib/phase3-api'
+import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
   phase4CatalogApi,
@@ -132,6 +139,7 @@ const inFlightPricingSaves = new Map<
 >()
 const inFlightAttrSaves = new Map<string, Promise<unknown>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
+const inFlightPublishStatusSaves = new Map<string, Promise<ProductPublishStatusResult>>()
 // P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
 const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
 
@@ -181,6 +189,7 @@ interface ProductEditorSheetProps {
     sheetInstanceId: number
   ) => void
   onPricingSaved: (productId: string, spec: CustomProductPricingSpec) => void
+  onPublishStatusChanged?: (productId: string, status: ProductPublishStatus) => void
 }
 
 type VideoSlotKey = 'catalog_cover_video' | 'video'
@@ -234,11 +243,13 @@ export function ProductEditorSheet({
   lastDeletedTagId,
   onProductSaved,
   onPricingSaved,
+  onPublishStatusChanged,
 }: ProductEditorSheetProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
 
   const canWriteNative = permissions.canWriteNativeProducts
+  const canPublishProducts = permissions.canPublishProducts
   const canWritePricing = permissions.canWriteProductPricingSpec
   const canWriteAttrs = permissions.canWriteProductAttributesAndVideo
 
@@ -303,6 +314,9 @@ export function ProductEditorSheet({
   const [createInitialSku, setCreateInitialSku] = React.useState('')
   const [createInitialUsd, setCreateInitialUsd] = React.useState('')
   const [savingBasic, setSavingBasic] = React.useState(false)
+  const [togglingPublish, setTogglingPublish] = React.useState(false)
+  const [publishStatusError, setPublishStatusError] = React.useState<string | null>(null)
+  const togglingPublishRef = React.useRef(false)
 
   // Section 2: Pricing Spec load state (P0-3 hard lock) + Variant prices (P0-1)
   const [pricingLoadState, setPricingLoadState] = React.useState<SectionLoadState>({
@@ -480,21 +494,25 @@ export function ProductEditorSheet({
 
       const pendingBasic = inFlightBasicSaves.get(targetId)
       const pendingMedia = inFlightMediaSaves.get(targetId)
+      const pendingPublish = inFlightPublishStatusSaves.get(targetId)
       const pendingVariants = getInFlightVariantSavesForProduct(targetId)
-      if (pendingBasic || pendingMedia || pendingVariants.length > 0) {
+      if (pendingBasic || pendingMedia || pendingPublish || pendingVariants.length > 0) {
         if (pendingBasic) setSavingBasic(true)
         if (pendingMedia) setSavingMedia(true)
+        if (pendingPublish) setTogglingPublish(true)
         if (pendingVariants.length > 0) {
           setSavingVariantIds(new Set(pendingVariants.map(v => v.variantId)))
         }
         await Promise.allSettled([
           pendingBasic,
           pendingMedia,
+          pendingPublish,
           ...pendingVariants.map(v => v.promise),
         ])
         if (mountedRef.current && seq === reqSeqRef.current) {
           setSavingBasic(inFlightBasicSaves.has(targetId))
           setSavingMedia(inFlightMediaSaves.has(targetId))
+          setTogglingPublish(inFlightPublishStatusSaves.has(targetId))
           setSavingVariantIds(
             new Set(getInFlightVariantSavesForProduct(targetId).map(v => v.variantId))
           )
@@ -555,6 +573,9 @@ export function ProductEditorSheet({
     setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
     setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
     setVideoConflictMessage(null)
+    setPublishStatusError(null)
+    togglingPublishRef.current = false
+    setTogglingPublish(productId ? inFlightPublishStatusSaves.has(productId) : false)
     if (!open) return
     if (productId) {
       void loadAll(productId)
@@ -1559,6 +1580,60 @@ export function ProductEditorSheet({
     await persistAttributes('attributes')
   }
 
+  const publishToggleTarget = React.useMemo(
+    () =>
+      activeId && isProductLoaded ? getProductPublishToggleTarget(product?.status) : null,
+    [activeId, isProductLoaded, product?.status]
+  )
+
+  const handleTogglePublishStatus = async () => {
+    if (!canPublishProducts || !activeId || !publishToggleTarget) return
+    if (togglingPublishRef.current || inFlightPublishStatusSaves.has(activeId)) return
+
+    const targetId = activeId
+    const nextStatus = publishToggleTarget
+    const seq = reqSeqRef.current
+    togglingPublishRef.current = true
+    setTogglingPublish(true)
+    setPublishStatusError(null)
+
+    const promise = updateProductPublishStatus(targetId, nextStatus).finally(() => {
+      if (inFlightPublishStatusSaves.get(targetId) === promise) {
+        inFlightPublishStatusSaves.delete(targetId)
+      }
+    })
+    inFlightPublishStatusSaves.set(targetId, promise)
+
+    try {
+      const res = await promise
+      const updatedStatus = res.product.status
+      onPublishStatusChanged?.(targetId, updatedStatus)
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setProduct(prev => (prev && prev.id === targetId ? { ...prev, status: updatedStatus } : prev))
+        setStatus(updatedStatus)
+        setInitialStatus(updatedStatus)
+        setPublishStatusError(null)
+        void loadProductDetail(targetId)
+      }
+      toast.success(
+        updatedStatus === 'published'
+          ? t('商品已上架', 'Product published')
+          : t('商品已下架为草稿', 'Product moved to draft')
+      )
+    } catch (err) {
+      const msg = formatProductPublishStatusError(err, locale)
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPublishStatusError(msg)
+      }
+      toast.error(msg)
+    } finally {
+      togglingPublishRef.current = false
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setTogglingPublish(inFlightPublishStatusSaves.has(targetId))
+      }
+    }
+  }
+
   // P2-3: Clean human-readable bilingual labels without raw internal keys
   const textFieldLabel = (key: (typeof PRODUCT_ATTRIBUTE_TEXT_KEYS)[number]): string => {
     switch (key) {
@@ -1608,23 +1683,82 @@ export function ProductEditorSheet({
         data-testid="product-editor-sheet"
       >
         <SheetHeader className="shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <SheetTitle data-testid="product-editor-title">
-              {activeId
-                ? product?.title || t('编辑商品', 'Edit Product')
-                : t('新建商品', 'New Product')}
-            </SheetTitle>
-            {activeId && product?.status && (
-              <Badge variant={product.status === 'published' ? 'success' : 'muted'}>
-                {translateProductStatus(product.status, locale)}
-              </Badge>
-            )}
-            {activeId && (
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {activeId}
-              </Badge>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <SheetTitle data-testid="product-editor-title">
+                {activeId
+                  ? product?.title || t('编辑商品', 'Edit Product')
+                  : t('新建商品', 'New Product')}
+              </SheetTitle>
+              {activeId && product?.status && (
+                <Badge
+                  variant={
+                    product.status === 'published'
+                      ? 'success'
+                      : product.status === 'rejected'
+                        ? 'destructive'
+                        : product.status === 'proposed'
+                          ? 'warning'
+                          : 'muted'
+                  }
+                  data-testid="product-editor-status-badge"
+                >
+                  {translateProductStatus(product.status, locale)}
+                </Badge>
+              )}
+              {activeId && (
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  {activeId}
+                </Badge>
+              )}
+            </div>
+
+            {canPublishProducts && publishToggleTarget && (
+              <Button
+                type="button"
+                size="sm"
+                variant={publishToggleTarget === 'published' ? 'default' : 'outline'}
+                disabled={togglingPublish}
+                onClick={() => void handleTogglePublishStatus()}
+                className={
+                  publishToggleTarget === 'published'
+                    ? 'shrink-0 border border-[#0B0B0B] bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#0B0B0B]/90 dark:border-zinc-100 dark:bg-zinc-100 dark:text-[#0B0B0B] dark:hover:bg-zinc-200'
+                    : 'shrink-0 border border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:hover:bg-zinc-900'
+                }
+                data-testid="product-editor-publish-toggle-btn"
+                data-target-status={publishToggleTarget}
+              >
+                {togglingPublish && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {publishToggleTarget === 'published'
+                  ? togglingPublish
+                    ? t('上架中...', 'Publishing...')
+                    : t('上架', 'Publish')
+                  : togglingPublish
+                    ? t('下架中...', 'Unpublishing...')
+                    : t('下架', 'Unpublish')}
+              </Button>
             )}
           </div>
+          {publishStatusError && (
+            <div
+              role="alert"
+              data-testid="product-editor-publish-error"
+              className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-[#FFFFFF] px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-300"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{publishStatusError}</span>
+              </div>
+              <button
+                type="button"
+                aria-label={t('关闭提示', 'Dismiss')}
+                onClick={() => setPublishStatusError(null)}
+                className="shrink-0 rounded p-0.5 text-red-600 hover:bg-red-50 cursor-pointer dark:text-red-300 dark:hover:bg-red-950/40"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </SheetHeader>
 
         <div className="border-b border-border px-6 py-2.5 bg-muted/50 shrink-0">
@@ -1706,10 +1840,15 @@ export function ProductEditorSheet({
                     <Alert variant="warning" className="mb-4" data-testid="product-basic-readonly-alert">
                       <Lock className="h-4 w-4" />
                       <AlertDescription>
-                        {t(
-                          '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
-                          'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
-                        )}
+                        {canPublishProducts
+                          ? t(
+                              '当前可操作商品上架或下架；基础信息、分类与图片仅超管可改，定制报价、扩展属性与视频仍可编辑。',
+                              'You can publish or unpublish this product. Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
+                            )
+                          : t(
+                              '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
+                              'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
+                            )}
                       </AlertDescription>
                     </Alert>
                   )}

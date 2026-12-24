@@ -52,6 +52,8 @@ const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
 const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
 const CUSTOMER_NO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
+const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
+const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -122,6 +124,33 @@ export function validateAdminProxySegments(
       status: 403,
       code: 'PROXY_PREFIX_FORBIDDEN',
       message: `Upstream admin prefix "${prefix}" is not allowlisted.`,
+    }
+  }
+
+  if (prefix === 'products') {
+    const isStatusRoute = normalized.some(seg => seg.toLowerCase() === 'status')
+    if (isStatusRoute) {
+      if (
+        normalized.length !== 3 ||
+        normalized[2] !== 'status' ||
+        !PRODUCT_ID_SEGMENT_RE.test(normalized[1])
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message: 'Only POST products/:id/status is allowlisted.',
+        }
+      }
+      if (method !== undefined && method.trim().toUpperCase() !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST products/:id/status is allowlisted.',
+          allow: 'POST',
+        }
+      }
     }
   }
 
@@ -228,6 +257,19 @@ export function validateAdminProxyMethod(
   rawMethod: string
 ): ProxyMethodValidationResult {
   const method = rawMethod.trim().toUpperCase()
+
+  if (prefix === 'products' && PRODUCT_STATUS_PATH_RE.test(adminPath)) {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
 
   if (prefix === 'r2-media-upload' || prefix === 'r2-video-upload') {
     if (method !== 'POST') {

@@ -75,6 +75,8 @@ export function PermissionMatrix({
 
   const needsInvoicesPageHint =
     selectedSet.has('create_invoices') && !selectedSet.has('invoices')
+  const needsProductsPageHint =
+    selectedSet.has('products-publish') && !selectedSet.has('products')
 
   return (
     <div className="space-y-4" data-testid={testIdPrefix}>
@@ -133,6 +135,21 @@ export function PermissionMatrix({
             {t(
               '提示：「开具发票」操作需要同时拥有「账单与发票」页面访问权限才能在界面中使用。',
               'Tip: "Create Invoices" also requires the "Invoices & Billing" page permission to use in the console.'
+            )}
+          </span>
+        </div>
+      )}
+
+      {needsProductsPageHint && (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+          data-testid={`${testIdPrefix}-products-publish-hint`}
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+          <span>
+            {t(
+              '提示：「商品上架/下架」操作在运营台商品页中使用，通常需要同时拥有「商品与分类」页面访问权限。',
+              'Tip: "Product Publish / Unpublish" is used on the Products page and typically requires the "Products & Categories" page permission.'
             )}
           </span>
         </div>
