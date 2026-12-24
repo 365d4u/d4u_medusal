@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
 import { test } from 'node:test'
@@ -45,6 +46,7 @@ test('additive DDL only, exact IAM resource grants and redacted search',async()=
 })
 
 test('milestone payment gates enforce full settlement for delivery and explicit confirmation for under-threshold intermediate bespoke stages',async()=>{
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
   const baseOrder = {
     id:'ORD_GATE',order_no:'CD26DEC0001',legacy_order_no:null,customer_no:'CUS1',medusa_order_id:null,
     origin:'website_admin',fulfillment_mode:'bespoke',title:'Custom Ring',status:'active',preview_url:null,
@@ -161,6 +163,7 @@ test('listUnifiedOrders customer_profile_id filter uses exact same recursive mer
 
 // Run against an independent copy of an empty locally migrated PG17 cluster.
 if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
   const url = new URL(process.env.DATABASE_URL!)
   assert.equal(url.hostname,'127.0.0.1')
   assert.ok(+url.port>10000 && !url.search && !url.password && url.pathname==='/orders_523')
@@ -455,6 +458,25 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     assert.deepEqual([order.customer_no,order.paid_ratio_bps,order.grand_total_cents],['CUS2',null,null])
     const path = '/'+order.id
     const patch = (suffix:string,status:number,body:unknown)=>api(path+'/'+suffix,status,body,true,'PATCH')
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    const denied='TRANSITION_MANAGED_BY_FLOW'
+    assert.equal((await api('',403,{...input,fulfillment_mode:'bespoke'})).code,denied)
+    assert.equal((await patch('pricing',403,{version:1,shipping_fee_cents:20})).code,denied)
+    for (const change of [{status:'active'},{current_stage:'cad',confirm_under_threshold:true},{ready_at:'2026-12-23T01:00:00Z'}])
+      assert.equal((await patch('milestones',403,{version:1,...change})).code,denied)
+    assert.equal((await api(path,200)).order.version,1)
+    await auditQueue.flush()
+    assert.equal(await scalar(`SELECT count(*)::int n FROM d4u_staff_audit_log WHERE actor_id='staff-1'
+      AND status_code=403 AND safe_summary_json->>'error_code'='TRANSITION_MANAGED_BY_FLOW'`),5)
+    const logistics=await api('/'+generic.id+'/milestones',200,{version:1,shipping_carrier:'Local'},true,'PATCH')
+    assert.equal(logistics.order.shipping_carrier,'Local')
+    assert.equal((await api('',403,input)).code,denied)
+    await assert.rejects(issue('2026-12-23T00:00:00Z'),{code:denied})
+    const standard=(await api('/'+first.id,200)).order
+    assert.equal((await api('/'+standard.id+'/pricing',200,{version:standard.version,shipping_fee_cents:20},true,'PATCH')).order.shipping_fee_cents,'20')
+    assert.equal((await api('/'+standard.id+'/milestones',200,{version:standard.version+1,status:'active'},true,'PATCH')).order.status,'active')
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     await patch('milestones',409,{version:1,current_stage:'delivered'})
     await patch('pricing',400,{version:1,shipping_fee_cents:100,actor_id:'spoof'})
     const priced = await patch('pricing',200,{version:1,product_total_cents:'9007199254740993'})

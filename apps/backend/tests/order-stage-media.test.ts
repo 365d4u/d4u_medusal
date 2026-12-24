@@ -225,8 +225,12 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await api(old,200,{...shared,version_no:2,is_visible:true})
   })
   await t.test('confirmed advancement, production sequence and visibility rechecks even during HEAD',async()=>{
-    const advance = (version:number,current_stage:string)=>api('/piece/milestones',200,
-      {version,current_stage,confirm_under_threshold:true},true,'PATCH')
+    // Only the fixture's stage transitions need Flow writes enabled. All media calls stay read-only for orders.
+    const advance = async (version:number,current_stage:string)=>{
+      process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
+      try { await api('/piece/milestones',200,{version,current_stage,confirm_under_threshold:true},true,'PATCH') }
+      finally { delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED }
+    }
     await advance(1,'cad')
     await commit('cad')
     await blocked(['wax','casting','finished'])

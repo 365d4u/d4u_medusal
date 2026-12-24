@@ -71,6 +71,15 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.deepEqual(dry,{mode:'dry-run',count:6,inserted:0,by_bucket:{cad:4,sketch:1,finished:1}})
   assert.equal(await row('ORD_Q2'),undefined)
   assert.equal((await cli('--apply')).inserted,6)
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+  const readonly=await list('?q=queue%40example.test')
+  assert.deepEqual(readonly.transition_capabilities,{order_progress_payment_enabled:false,custom_order_admin_mutations_enabled:false})
+  const [notifications]=readonly.groups
+  assert.equal(notifications.total_suggested_cents,'0')
+  assert.ok(notifications.orders.every(o=>o.suggested_amount_cents==='0'))
+  const priced=notifications.orders.find(o=>o.order_id==='ORD_Q1')!
+  assert.deepEqual([priced.grand_total_cents,priced.total_paid_cents,priced.remaining_cents],['100000','10000','90000'])
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   const page=await list('?q=queue%40example.test')
   assert.equal(page.total_customers,1)
   assert.equal(page.total_orders,6)
@@ -94,6 +103,7 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.equal((await list('?q=CD6483')).total_orders,1)
   assert.equal((await list('?q=missing')).counts.pending,7)
 
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
   const first=await issue('ORD_Q1')
   assert.equal((await row('ORD_Q1')).status,'notified')
   assert.equal((await getUnifiedOrderDetail(db,'ORD_Q1')).latest_progress_status?.latest_link_id,first.id)
@@ -122,6 +132,8 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   await auditQueue.flush()
   assert.equal((await db.query(`SELECT count(*)::int n FROM d4u_staff_audit_log
     WHERE resource_id='ORD_Q1' AND resource_type='order-progress-queue' AND outcome='success'`)).rows[0].n,1)
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   await accounts.run(w=>updateUnifiedOrderMilestones(w,{id:'ORD_Q3',version:1,status:'ready'}))
   await accounts.run(w=>updateUnifiedOrderMilestones(w,{id:'ORD_Q6',version:1,status:'cancelled'}))
   assert.equal((await row('ORD_Q3')).status,'confirmed')

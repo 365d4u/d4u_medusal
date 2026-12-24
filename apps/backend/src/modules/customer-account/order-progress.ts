@@ -1,3 +1,4 @@
+import { requireProgressPayment } from '../../lib/flow-transition-guards'
 import { checkedOrigin, shortLinkRequest } from '../../lib/short-links'
 import { randomBytes } from 'node:crypto'
 import { z } from '@medusajs/framework/zod'
@@ -59,6 +60,8 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   const input = parsed.data
   const entries = 'items' in input ? input.items : [{order_no:input.product_no,order_id:undefined,
     focus_stage:input.focus_stage,milestone_label:null,next_amount_cents:0}]
+  const collecting = entries.some(i=>i.next_amount_cents>0)
+  if (collecting) requireProgressPayment()
   const {rows} = await db.query<ProgressOrder>(manualProgressOrders+
     ` AND (o.id=ANY($1::text[]) OR ${matchNumbers})`,
     [entries.flatMap(i=>i.order_id?[i.order_id]:[]),entries.flatMap(i=>i.order_no?[i.order_no]:[])])
@@ -72,7 +75,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   if (new Set(orders.map(o=>o.order_id)).size!==orders.length) fail(400,'DUPLICATE_PRODUCT','Select each product once')
   const owner = await progressOwner(db,orders)
   orders.forEach((o,n)=>checkCharge(o,entries[n].next_amount_cents))
-  if (entries.some(i=>i.next_amount_cents>0)) {
+  if (collecting) {
     if (!owner.customer_id && owner.customer_email && ensure) {
       const customer = await ensure({customer_email:owner.customer_email})
       if (customer.email.trim().toLowerCase()===owner.customer_email) owner.customer_id=customer.id
@@ -98,7 +101,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
       const fresh=await tx.query<ProgressOrder>(manualProgressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id FOR UPDATE OF o',
         [orders.map(o=>o.order_id)])
       if (fresh.rows.length!==orders.length) fail(409,'OWNER_CHANGED','Refresh the selected orders')
-      assertSameOwner(owner,await progressOwner(tx,fresh.rows,true),entries.some(i=>i.next_amount_cents>0))
+      assertSameOwner(owner,await progressOwner(tx,fresh.rows,true),collecting)
       for (const [n,order] of orders.entries()) {
         const current=fresh.rows.find(o=>o.order_id===order.order_id)!
         if (current.order_no!==order.order_no) fail(409,'OWNER_CHANGED','Refresh the selected orders')
@@ -187,6 +190,8 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
     const selected = rows.filter(i=>mode==='all' || i.id===item_ids![0])
     const unpaid = selected.filter(i=>!i.settled)
     const charges = unpaid.filter(i=>i.next_amount_cents>0)
+    // Links issued before cutover must not create or reuse a charge while disabled.
+    if (charges.length) requireProgressPayment()
     const ids = unpaid.map(i=>i.id)
     await confirmProgressQueue(tx,{link:link.id,ids:selected.map(i=>i.id)})
     if (!unpaid.length) return {status:'paid',item_ids:selected.map(i=>i.id),total_amount_cents:0,payment_url:null}

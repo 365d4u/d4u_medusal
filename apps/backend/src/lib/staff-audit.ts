@@ -1,3 +1,4 @@
+import { transitionAuditCode } from './flow-transition-guards'
 import { randomUUID } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { isCatalogCliVersion, type StaffAuditLog } from '../shared/contracts'
@@ -97,6 +98,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
       done = true
       try {
         const status = closed && !res.writableFinished ? 499 : res.statusCode
+        const errorCode = status === 403 ? transitionAuditCode(req) : undefined
         const version = cli && req.get('x-d4u-cli-version')
         const cmd = cli && req.get('x-d4u-cli-command')
         const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
@@ -109,7 +111,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
           outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
           safe_summary_json:{ body_keys:keys(req.body), query_keys:keys(req.query),
             ...(status < 400 && nativeProductChanges.get(req)),
-            ...(status >= 400 && {error_code:status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status}) },
+            ...(status >= 400 && {error_code:errorCode ?? (status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status)}) },
         })
       } catch { console.error('staff audit capture failed') }
     }

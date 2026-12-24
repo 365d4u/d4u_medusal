@@ -34,7 +34,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const url = 'postgres://phase2a-access-fixture', secret = 'test-customization-auth'
   const original = { ...process.env }
   const origin = 'https://store.example.test'
-  Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
+  Object.assign(process.env, { CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED:'true', DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   delete process.env.CUSTOM_STOREFRONT_URL
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
   const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'finance-only': 'finance', 'order-admin': 'admin' }
@@ -112,6 +112,16 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.deepEqual(await request(path,400,'cus_a',{metadata:{[name]:true}}),{code:'INVALID_INPUT'})
   }
   const admin = '/admin/custom-orders', store = '/store/custom-orders'
+  await t.test('Flow transition guards the legacy staff draft, pricing, stage and offline finance routes',async sub=>{
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    sub.after(()=>{process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'})
+    for (const suffix of ['', '/drafts', '/piece/quote-revisions', '/piece/advance-stage', '/piece/ship',
+      '/piece/complete', '/piece/cancel', '/piece/payments', '/piece/refunds']) {
+      const response=await request(admin+suffix,403,'admin',{offline_reference:'offline'})
+      assert.equal(response.code,'TRANSITION_MANAGED_BY_FLOW')
+    }
+  })
   await t.test('Retired card API handlers return 404 with valid credentials', async () => {
     for (const [method, path] of [['GET', admin + '/payment-cards'], ['GET', admin + '/payment-cards/old'],
       ['POST', admin + '/payment-cards/old/cancel'], ['GET', store + '/payment-cards/old'],
@@ -990,6 +1000,11 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(admin+'/actions',403,'admin',payment,'POST',false,{'x-d4u-integration-key':'mixed-credential-fixture'})
     await request(admin+'/actions',400,'finance',{...payment,approved:true})
     await request(admin+'/actions',409,'finance',{...payment,amount_minor:200000})
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    assert.equal((await request(admin+'/actions',403,'finance',payment)).code,'TRANSITION_MANAGED_BY_FLOW')
+    assert.equal((await request(admin+'/actions',403,'employee',{action:'propose_quote',product_minor:220000,
+      shipping_minor:5000,version:order.version,reason:'resize',idempotency_key:'offer'})).code,'TRANSITION_MANAGED_BY_FLOW')
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     const applied=await request(admin+'/actions',200,'finance',payment)
     assert.deepEqual(await request(admin+'/actions',200,'finance',payment),applied)
     await request(admin+'/actions',409,'finance',{...payment,amount_minor:1})

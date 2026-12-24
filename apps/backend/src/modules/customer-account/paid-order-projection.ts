@@ -1,3 +1,4 @@
+import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { confirmProgressQueue } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { checkoutLines, customLine } from './order-products'
@@ -50,8 +51,12 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
   const system=standard?'medusa_native':'legacy_custom_order'
   const {rows:[prior]}=await db.query(`SELECT d.* FROM d4u_order_source s JOIN d4u_order d ON d.id=s.order_id
     WHERE s.source_system=$1 AND s.source_key=$2`,[system,o.id])
+  const canIssue = flowTransitionCapabilities().custom_order_admin_mutations_enabled
+  // Preserve existing allocations and explicit Flow matches. Never provision a
+  // custom guest (including review repair) or an unmapped CD during cutover.
+  if (!canIssue && !standard && !preferred) return prior ? String(prior.id) : null
   const same=prior && (!preferred || prior.id===preferred.id)
-  if (same && !preview && o.source==='storefront_self_serve' && o.status==='active' &&
+  if (canIssue && same && !preview && o.source==='storefront_self_serve' && o.status==='active' &&
       prior.origin==='website_checkout' && prior.status==='review' && !prior.customer_no) {
     const owner=await customer(db,o,standard)
     if (owner) await db.query(`UPDATE d4u_order SET customer_no=$2,status='active',version=version+1,updated_at=now()
@@ -91,7 +96,8 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
     requireFact(!preview)
     const owner=await customer(db,o,standard)
     id='ORD_'+randomBytes(16).toString('hex').toUpperCase()
-    const no=await allocateNextOrderNo(db)
+    // The native backfill also uses #<display_id>. Replays keep their original number.
+    const no=standard && !canIssue ? o.order_no : await allocateNextOrderNo(db)
     const origin=standard||o.source==='storefront_self_serve'?'website_checkout':o.source==='crm_inbox'?'crm_api':'website_admin'
     await db.query(`INSERT INTO d4u_order(id,order_no,legacy_order_no,medusa_order_id,customer_no,origin,
       fulfillment_mode,title,status,product_total_cents,shipping_fee_cents,grand_total_cents,spec_json,
@@ -201,8 +207,12 @@ async function projectFacts(db:Connection,source:Source,ref:string,mode:Mode,pos
       const old=ledger.existing('cap')
       if (old.length) requireFact(sum(old.map(r=>({target:r.target_key,cents:BigInt(r.delta_cents)})))===BigInt(c.amount))
       const ids=new Map<string,string>()
-      for (const p of c.parts) if (p.order)
-        ids.set(p.order.id,await bindOrder(db,p.order,c.kind==='native',history?.mapped.get(p.order.id),mode.dryRun,mode.scope))
+      for (const p of c.parts) if (p.order) {
+        const id=await bindOrder(db,p.order,c.kind==='native',history?.mapped.get(p.order.id),mode.dryRun,mode.scope)
+        // A combined capture must never post only a subset of its allocations.
+        if (id===null) return {state:'managed_by_flow'}
+        ids.set(p.order.id,id)
+      }
       const splits=c.parts.map(p=>({target:p.bill?'shipping_fee_bill:'+p.bill:'order:'+(p.progressOrder??ids.get(p.order!.id)),cents:BigInt(p.amount)}))
       const owner=(claim || (c.target && !old.length)) && c.owner?(await resolveRootCustomer(db,{medusa_customer_id:c.owner}))?.root_customer_no:null
       if (owner) await root(db,owner,mode.dryRun)

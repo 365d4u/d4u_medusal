@@ -1,5 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { z } from '@medusajs/framework/zod'
+import { denyTransition, FlowTransitionError, requireCustomOrderAdminMutations } from './flow-transition-guards'
 import { recordManualRefund } from '../modules/customer-account/manual-refunds'
 import { searchProducts } from '../modules/customer-account/order-products'
 import { accountDatabase } from '../modules/customer-account/database'
@@ -57,6 +58,8 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
       if (!iam || iam.context!==req.auth_context) throw new AccountError(401,'IAM_LOGIN_REQUIRED')
       if (!allowsStaffRequest(req.staff_grant??null,req.method,req.originalUrl))
         throw new AccountError(403,'ORDER_ACCESS_DENIED')
+      // Manual creation always issues a CD number, including the standard product form.
+      if (action==='claim' || action==='manual-refunds' || action==='create') requireCustomOrderAdminMutations()
       if (action==='claim') {
         if (process.env.PAID_ORDER_PROJECTION_ENABLED!=='true') throw new AccountError(503,'CLAIMS_DISABLED')
         z.object({}).strict().parse(req.query)
@@ -99,6 +102,7 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
       if (action.startsWith('media-')) markAuditCommitted(req)
       return res.status(action==='create'?201:200).json(result)
     } catch (error) {
+      if (error instanceof FlowTransitionError) return denyTransition(req,res,error.reason)
       if (error instanceof AccountError) return res.status(error.status).json(
         error.details ? {code:error.code,...error.details} : {code:error.code})
       if (error instanceof z.ZodError) return res.status(400).json({code:'INVALID_ORDER_REQUEST'})

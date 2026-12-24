@@ -34,6 +34,7 @@ import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { database } from '../src/modules/payment-shared/security'
 import { accountDatabase } from '../src/modules/customer-account/database'
+import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { updateUnifiedOrderMilestones } from '../src/modules/customer-account/order-master'
 import { issueSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
 import { createPaymentIntent, confirmCustomWebhook, getIntent } from '../src/workflows/customization/intents'
@@ -58,6 +59,7 @@ import type { Row } from '../src/modules/customization/store'
 // Opt in only on a freshly migrated disposable PG17 instance. Never load
 // project entry points, email jobs, or any non-local payment providers.
 if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and Invoice credit lines', async t => {
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
   const url = new URL(process.env.DATABASE_URL!)
   assert.equal(url.hostname,'127.0.0.1')
   assert.ok(Number(url.port) > 10000 && !url.search && !url.password)
@@ -723,7 +725,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await assert.rejects(act(id,{...fulfill,items:[{id:line,quantity:3}]}),{httpStatus:409})
     return {id,auth,fulfill,inventory,level}
   }
-  await t.test('guest settlement projects a billable CD after commit and survives projection failure',{timeout:15000},async t=>{
+  await t.test('guest settlement preserves card and outbox without issuing CD or CUS until projection is enabled',{timeout:15000},async t=>{
     const saved={...process.env}
     t.after(()=>{process.env=saved})
     process.env.PAID_ORDER_PROJECTION_ENABLED='true'
@@ -751,12 +753,30 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       assert.equal((await getIntent(db,intent.id)).status,'settled')
       return {issued,intent}
     }
-    const {issued}=await settle()
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    const counters=async()=>(await db.query(`SELECT last_value,is_called,
+      (SELECT jsonb_object_agg(order_month,last_seq) FROM d4u_order_monthly_seq) months FROM d4u_customer_no_seq`)).rows[0]
+    const before=await counters()
+    const {issued,intent:guestIntent}=await settle()
     assert.equal(projections.length,1)
     gate.release()
     await projections[0]
+    assert.deepEqual(await counters(),before)
+    assert.equal((await db.query(`SELECT 1 FROM d4u_order_source WHERE source_system='legacy_custom_order'
+      AND source_key=$1`,[issued.draft_id])).rowCount,0)
+    assert.equal((await db.query(`SELECT status FROM d4u_custom_payment_card WHERE id=$1`,
+      [(await getIntent(db,guestIntent.id)).payment_card_id])).rows[0].status,'paid')
+    const events=async()=>(await db.query(`SELECT id FROM d4u_custom_outbox_event WHERE aggregate_id=$1
+      AND event_type='custom_order.payment_recorded' AND delivery_channel IN ('webhook','amqp') ORDER BY id`,[issued.draft_id])).rows
+    const outbox=await events()
+    assert.equal(outbox.length,2)
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
+    assert.deepEqual(await projectPaidOrder('intent',guestIntent.id),{state:'verified',inserted:1})
+    assert.deepEqual(await events(),outbox)
     const {rows:[order]}=await db.query(`SELECT d.* FROM d4u_order_source s JOIN d4u_order d ON d.id=s.order_id
       WHERE s.source_system='legacy_custom_order' AND s.source_key=$1`,[issued.draft_id])
+    assert.match(order.order_no,/^CD/)
     assert.match(order.customer_no,/^CUS\d+$/)
     assert.deepEqual([order.status,order.total_paid_cents],['active','3000'])
     const bill=await createInvoice(scope,{target_order_id:order.id,items:[{title:'Balance',quantity:1,unit_price:20}]},
@@ -769,7 +789,10 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.ok(warn.mock.calls.some(c=>c.arguments[1]?.intent_id===intent.id))
     assert.ok((await getIntent(db,intent.id)).settlement_receipt_json)
   })
-  await t.test('unified milestones settle native reservations once and cancellation leaves captured funds intact',async()=>{
+  await t.test('unified milestones settle native reservations once and cancellation leaves captured funds intact',async sub=>{
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    sub.after(()=>{process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'})
     for (const stage of ['shipping','delivered','fulfilled','cancelled'] as const) {
       const {id,inventory,level,auth,fulfill}=await stockedPair()
       await db.query(`INSERT INTO d4u_order(id,order_no,medusa_order_id,origin,title,status,
@@ -1106,6 +1129,13 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       await grant(false)
       await send('',403,{})
       await grant(true)
+      delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+      delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+      const target=(await db.query(`SELECT id FROM d4u_order WHERE customer_no IS NOT NULL
+        AND status='active' AND deleted_at IS NULL AND NOT is_test LIMIT 1`)).rows[0]
+      assert.ok(target)
+      const targeted={target_order_id:target.id,items:[{title:'Setting',unit_price:20,quantity:1}]}
+      assert.equal((await send('',403,targeted)).code,'TRANSITION_MANAGED_BY_FLOW')
       const {invoice}=await send('',201,{email:randomUUID()+'@example.test',note:'First',items:[{title:'Setting',unit_price:20,quantity:1}]})
       const path='/'+invoice.display_id
       assert.equal(invoice.created_by,staffId)
@@ -1120,6 +1150,8 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
         AND payload->>'order_id'=$1 AND payload->>'channel'='customer'`,[invoice.id])).rows.length,1)
       assert.equal((await send(path+'/void',200,{})).invoice.status,'canceled')
       assert.equal((await send(path+'/resend',409,{})).code,'INVOICE_CANCELED')
+      process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
+      assert.equal((await send('',201,targeted)).invoice.target_order_id,target.id)
       await grant(false)
       for (const action of ['','/resend','/void']) await send(path+action,403,{})
     })

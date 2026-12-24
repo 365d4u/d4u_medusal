@@ -106,6 +106,7 @@ export interface AdminOrderProgressQueueRequest {
   offset?: number
 }
 export interface AdminOrderProgressQueueResponse {
+  transition_capabilities?: import('./staff-access').FlowTransitionCapabilities
   groups: AdminOrderProgressQueueCustomerGroup[]
   counts: {
     pending: number

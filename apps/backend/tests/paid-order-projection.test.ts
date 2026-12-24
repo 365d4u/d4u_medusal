@@ -95,6 +95,9 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
       SELECT 'inv'||n,'invoice:'||n,jsonb_build_object('order_id','o'||n,'owner_id',${guest?'NULL':"'buyer'"},
         'payment_collection_id','pc'||n,'display_id',n,'currency_code','usd','amount',100) FROM ${series}`)
   }
+  const sequences=()=>one(`SELECT last_value,is_called,
+    (SELECT jsonb_object_agg(order_month,last_seq) FROM d4u_order_monthly_seq) months FROM d4u_customer_no_seq`)
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
   await native(1,1)
   await t.test('late binding, concurrent hints, multi-SKU snapshot and isolated guests',async()=>{
     await pg.query("UPDATE payment_collection SET captured_amount=0 WHERE id='pc1'")
@@ -119,8 +122,14 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await pg.query(`UPDATE payment SET data='{"capture_id":"CAP7"}',provider_id='paypal' WHERE id='p7';
       UPDATE payment_session SET provider_id='paypal' WHERE id='ps7';
       UPDATE d4u_payment_gateway_evidence SET gateway_family='paypal',psp_transaction_id='CAP7' WHERE session_id='ps7'`)
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    const before=await sequences()
     await projectPaidOrder('order','o7')
-    const {id}=await one("SELECT id FROM d4u_order WHERE medusa_order_id='o7'")
+    const {id,order_no}=await one("SELECT id,order_no FROM d4u_order WHERE medusa_order_id='o7'")
+    assert.equal(order_no,'#7')
+    assert.deepEqual(await sequences(),before)
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     await assertPaymentCurrent(pg,id,'10000')
     await pg.query(`INSERT INTO refund(id,payment_id,amount,raw_amount,status) VALUES ('r7','p7',9,'{}','pending')`)
     await assert.rejects(assertPaymentCurrent(pg,id,'10000'),{status:409})
@@ -153,6 +162,12 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await api(path,403,body)
     await api('/a/manual-refunds',403,{})
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{orders,invoices,custom_order.finance}'")
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+    assert.equal((await api(path,403,body)).code,'TRANSITION_MANAGED_BY_FLOW')
+    assert.equal((await api('/a/manual-refunds',403,{amount_cents:1,reason:'offline',refund_channel:'other',
+      idempotency_key:'disabled'})).code,'TRANSITION_MANAGED_BY_FLOW')
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     await api('/a/manual-refunds',400,{amount_cents:-1})
     const send=(key:string,status:number,input=body)=>api(path,status,input,true,'POST',{'idempotency-key':key})
     await send('wrong',409,{...body,items:[{order_id:'z',version:1,amount_cents:'1'}]})
@@ -363,6 +378,14 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await pg.query(`INSERT INTO product(id,title,handle,status) VALUES ('real_design','Design','ring-design','published');
       UPDATE d4u_custom_order SET spec_json='{"reference_product_id":"real_design"}' WHERE id='co6'`)
     const before=await one('SELECT * FROM d4u_custom_outbox_event')
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    const counters=await sequences()
+    assert.deepEqual(await projectPaidOrder('intent','intent5'),{state:'managed_by_flow'})
+    await reconcilePaidOrders(true)
+    assert.deepEqual(await sequences(),counters)
+    assert.equal((await one("SELECT count(*) n FROM d4u_order_payment_link WHERE source_ref='card'")).n,'0')
+    assert.deepEqual(await one('SELECT * FROM d4u_custom_outbox_event'),before)
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     await projectPaidOrder('intent','intent5')
     await reconcilePaidOrders(true)
     assert.deepEqual(await one('SELECT * FROM d4u_custom_outbox_event'),before)
@@ -388,8 +411,20 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
         i.email_normalized FROM d4u_order d JOIN d4u_customer_profile p USING(customer_no)
         LEFT JOIN d4u_customer_identity i USING(customer_no)
         WHERE d.medusa_order_id IN ('anchor13','anchor14') ORDER BY d.medusa_order_id`)).rows
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    const before=await sequences()
+    assert.deepEqual(await projectPaidOrder('intent','intent13'),{state:'managed_by_flow'})
+    await reconcilePaidOrders(true)
+    assert.deepEqual(await sequences(),before)
+    assert.equal((await one("SELECT count(*) n FROM d4u_order WHERE medusa_order_id IN ('anchor13','anchor14')")).n,'0')
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     await projectPaidOrder('intent','intent13')
     await pg.query("UPDATE d4u_order SET customer_no=NULL,status='review' WHERE medusa_order_id='anchor13'")
+    delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
+    const stranded=await sequences()
+    await projectPaidOrder('intent','intent13')
+    assert.deepEqual(await sequences(),stranded)
+    process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
     for (const id of ['intent13','intent14']) await projectPaidOrder('intent',id)
     const first=await guests()
     assert.equal(new Set(first.map(g=>g.customer_no)).size,2)

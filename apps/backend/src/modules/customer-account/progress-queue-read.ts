@@ -3,6 +3,7 @@ import {
   type AdminOrderProgressQueueItem, type AdminOrderProgressQueueRequest, type AdminOrderProgressQueueResponse,
   type OrderProgressNotifyBucket,
 } from '../../shared/contracts'
+import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import type { Connection } from '../customization/store'
 import { resolveRootCustomer } from './customer-root'
 import { billingOwner, progressEligible, progressOrders, remainingCents, type ProgressOrder } from './progress-owner'
@@ -25,7 +26,7 @@ function suggestion(order:ProgressOrder,bucket:OrderProgressNotifyBucket,remaini
     target_threshold_cents:target,suggested_amount_cents:suggested.toString()}
 }
 
-type Page = Omit<AdminOrderProgressQueueResponse,'groups'> & {
+type Page = Omit<AdminOrderProgressQueueResponse,'groups'|'transition_capabilities'> & {
   customers: {customer_no:string;customer_name:string|null;latest_media_at:string|null;ids:string[]}[]
 }
 
@@ -65,7 +66,9 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
       (SELECT count(*)::int FROM matching) total_customers,
       coalesce((SELECT json_agg(page ORDER BY latest_media_at DESC NULLS LAST,customer_no) FROM page),'[]') customers
     FROM entries`,[status,bucket,q,limit,offset])
-  const {customers,...totals}=page
+  const {customers,...counts}=page
+  const transition_capabilities=flowTransitionCapabilities()
+  const totals={...counts,transition_capabilities}
   const groups:AdminOrderProgressQueueCustomerGroup[]=[]
   if (!customers.length) return {...totals,groups}
   const ids=customers.flatMap(c=>c.ids)
@@ -84,11 +87,13 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
       const o=byId.get(order_id)!
       const view=display(o)
       const remaining=remainingCents(o)
+      const terms=suggestion(o,o.notify_bucket,remaining)
+      if (!transition_capabilities.order_progress_payment_enabled) terms.suggested_amount_cents='0'
       const stage=media.stages.get(order_id+':'+o.notify_bucket)
       return {order_id,order_no:o.order_no,title:view.product_title,customer_no,customer_name,current_stage:view.current_stage,
         notify_bucket:o.notify_bucket,stage_version_id:stage?stage.stage_version_id:o.stage_version_id,
         version_no:stage?.version_no??o.version_no,queue_status:o.queue_status,
-        trigger_source:o.trigger_source,...suggestion(o,o.notify_bucket,remaining),
+        trigger_source:o.trigger_source,...terms,
         product_total_cents:o.product_total_cents,grand_total_cents:o.grand_total_cents,total_paid_cents:o.total_paid_cents,
         remaining_cents:remaining?.toString()??null,
         media_count:media.groups.get(order_id)!.find(g=>g.kind===o.notify_bucket)!.media.length,

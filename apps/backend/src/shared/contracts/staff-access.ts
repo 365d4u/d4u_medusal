@@ -1,4 +1,9 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+export interface FlowTransitionCapabilities {
+  order_progress_payment_enabled: boolean
+  custom_order_admin_mutations_enabled: boolean
+}
+
 export const STAFF_PERMISSION_CODES = [
   'tracking', 'email-log', 'reviews', 'product-reviews', 'store-settings', 'invoices',
   'custom-orders', 'short-links', 'orders', 'products', 'products-publish', 'customers', 'inventory',

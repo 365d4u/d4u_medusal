@@ -1,3 +1,4 @@
+import { requireCustomOrderAdminMutations } from '../lib/flow-transition-guards'
 import { recordShippingOverride, shippingGuard } from '../modules/customization/shipping-guard'
 import { createHash } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
@@ -142,6 +143,10 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 ORDER BY id FOR UPDATE',[id])
     const row=await authoritativeOrder(tx,id,access)
     authorize(actor,access,row,cmd)
+    if (actor.type==='staff' && row.order_kind==='custom' &&
+        (['propose_quote','confirm_quote','void_quote','record_payment','ship','complete','cancel'].includes(cmd.action) ||
+          (cmd.action==='refund' && cmd.offline_reference!==undefined)))
+      requireCustomOrderAdminMutations()
     if (prior) {
       if (prior.state==='applied' && prior.result.status!=='pending') return {receipt:prior.result,row,replay:true,external:false}
       if (prior.state==='rejected') conflict('Original operation was rejected')

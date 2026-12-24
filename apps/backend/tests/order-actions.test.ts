@@ -16,6 +16,7 @@ import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 const customer:Actor={type:'customer',id:'cus_a'}
 const scope={} as MedusaContainer
 test('server actions reconcile approved differences, allocations, authority and gateway facts',async t=>{
+  process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
   const {rt,pg,draft,pay,card,settle}=await fixture()
   t.after(()=>pg.close())
   await nativeReadFixture(pg)

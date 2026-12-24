@@ -1,5 +1,5 @@
-import { endpoint } from '../../../../lib/customization-http'
+import { customOrderMutation } from '../../../../lib/customization-http'
 import { createCustomDraft } from '../../../../workflows/customization/orders'
 
 export const AUTHENTICATE = false
-export const POST = endpoint('staff', createCustomDraft, 201)
+export const POST = customOrderMutation(createCustomDraft, 201)

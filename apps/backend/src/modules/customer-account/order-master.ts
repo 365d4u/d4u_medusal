@@ -1,3 +1,4 @@
+import { requireCustomOrderAdminMutations } from '../../lib/flow-transition-guards'
 import { closePendingProgress, latestProgressStatus } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { syncNativeMilestone } from '../../adapters/order-center-native'
@@ -79,6 +80,7 @@ export async function syncOrderMonthlySequences(db:Connection) {
 // Hold the lock through order and source insertion. Historical imports can
 // arrive after bootstrap, so recheck the numeric high-water mark on every issue.
 export async function allocateNextOrderNo(db:Connection,now=new Date()) {
+  requireCustomOrderAdminMutations()
   const month = orderMonth(now)
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['d4u:order-monthly-seq:'+month])
   const history = await orderHistory(db)
@@ -139,12 +141,18 @@ export async function readUnifiedOrder(db:Connection,id:string,version?:number) 
   return order
 }
 
+// Classify against the locked row, never against a caller-supplied fulfillment mode.
+function guardCustomOrderChange(order: UnifiedOrder) {
+  if (order.fulfillment_mode !== 'standard') requireCustomOrderAdminMutations()
+}
+
 export async function updateUnifiedOrderPricing(work:AccountWork,
   input:AdminUnifiedOrderPricingRequest & {id:string,actor_id:string}) {
   if (!input.actor_id?.trim() || !Number.isInteger(input.version) ||
       (input.product_total_cents===undefined && input.shipping_fee_cents===undefined)) invalid()
   return work.transaction(async db=>{
     const order = await readUnifiedOrder(db,input.id,input.version)
+    guardCustomOrderChange(order)
     const product = input.product_total_cents===undefined ? order.product_total_cents : input.product_total_cents
     const shipping = input.shipping_fee_cents??order.shipping_fee_cents
     const grand = grandTotal(product,shipping,order.adjustment_cents)
@@ -171,6 +179,8 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
       (input.current_stage!==undefined && !studioStages.includes(input.current_stage))) invalid()
   return work.transaction(async db=>{
     const order = await readUnifiedOrder(db,input.id,input.version)
+    if (keys.some(key=>key==='current_stage' || key==='status' || key.endsWith('_at')))
+      guardCustomOrderChange(order)
     const delivered = input.delivered_at || input.current_stage==='delivered' || input.status==='delivered' || input.status==='completed'
     const shipping = input.shipping_at || input.current_stage==='shipping' || input.status==='shipping' || input.status==='shipped'
     if (shipping || delivered || input.tracking_number || input.tracking_url) {

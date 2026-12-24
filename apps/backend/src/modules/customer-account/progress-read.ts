@@ -1,3 +1,4 @@
+import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
@@ -151,13 +152,14 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
     const orders = await currentOrders(db,link,rows)
     repriceProgressItems(rows,orders)
     const {groups,latest}=await mediaGroups(db,[...orders.values()])
+    const payments = flowTransitionCapabilities().order_progress_payment_enabled
     const items:OrderProgressTrackItem[] = rows.map(row=>{
       const order = orders.get(row.order_id)!
       const item = projection(row,order)
       return {...item,focus_stage:item.focus_stage??latest.get(row.order_id)?.kind??null,
         timeline:studioStages.map(stage=>({stage,updated_at:order[`${stage}_at`]?.toISOString()??null})),
         media_groups:groups.get(row.order_id)!.map(g=>({...g,media:g.media.slice(-24)})),
-        payment_url:item.status==='confirmed_unpaid' && row.payable ? '/pay/'+row.payment_card_token : null}
+        payment_url:payments && item.status==='confirmed_unpaid' && row.payable ? '/pay/'+row.payment_card_token : null}
     })
     return {status:'active',link_id:link.id,currency_code:link.currency_code,expires_at:link.expires_at.toISOString(),
       summary:summary(items),items}
@@ -225,6 +227,7 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
   const {rows}=await db.query<ProgressOrder>(manualProgressOrders+
     ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
   const {groups,previews}=await mediaGroups(db,rows)
+  const payments = flowTransitionCapabilities().order_progress_payment_enabled
   const orders=rows.map(o=>{
     const media_counts={sketch:0,cad:0,wax:0,casting:0,finished:0}
     for (const g of groups.get(o.order_id)!) media_counts[g.kind]=g.media.length
@@ -239,7 +242,7 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
     return {...view,order_id:o.order_id,legacy_order_no:o.legacy_order_no,media_counts,
       title:o.title,fulfillment_mode:o.fulfillment_mode,preview_url:previews.get(o.order_id)?.url ?? view.thumbnail_url,
       product_total_cents:o.product_total_cents,grand_total_cents:o.grand_total_cents,total_paid_cents:o.total_paid_cents,
-      remaining_cents:remaining?.toString() ?? null,suggested_payment_cents:suggested,
+      remaining_cents:remaining?.toString() ?? null,suggested_payment_cents:payments?suggested:'0',
       paid_ratio_bps:o.paid_ratio_bps,thresholds}
   })
   return {...owner,can_collect:!!owner.customer_email,orders}

@@ -1,3 +1,4 @@
+import { denyTransition, FlowTransitionError, requireCustomOrderAdminMutations } from './flow-transition-guards'
 import { cardSubmissionClient } from '../modules/payment-shared/payment-contact'
 import { trackingClient } from './tracking/client'
 import { UnpaidShippingBills } from '../modules/customization/shipping-guard'
@@ -53,6 +54,7 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
         ? await cardSubmissionClient.run(trackingClient(req),run) : await run()
       return res.status(status).json(result)
     } catch (e) {
+      if (e instanceof FlowTransitionError) return denyTransition(req,res,e.reason)
       if (e instanceof UnpaidShippingBills) return res.status(409).json(e.response())
       if (e instanceof ContractValidationError) {
         return res.status(e.httpStatus).json(access === 'staff' ? e.toJSON() : { code: e.code, message: e.message })
@@ -70,6 +72,14 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
     }
   }
 }
+// Keep the legacy admin endpoints behind the same switch as unified orders.
+export function customOrderMutation(execute: Execute, status = 200) {
+  return endpoint('staff', (rt, command) => {
+    requireCustomOrderAdminMutations()
+    return execute(rt, command)
+  }, status)
+}
+
 export const list: Execute = (rt, c) => rt.reader.snapshot(db => listOrders(db, c.body, c.actor))
 export const detail: Execute = (rt, c) => rt.reader.snapshot(db => orderDetail(db, c.id!, c.actor))
 export const policies = async (rt: CustomizationRuntime) => ({ policies: (await rt.reader.query(

@@ -173,6 +173,9 @@ async function listen(t: TestContext, server: Server) {
 }
 
 test('order progress issuance, anonymous projection, revocation and two-dimensional limits', async t => {
+  delete process.env.FLOW_TRANSITION_READONLY_CUSTOM_ORDERS
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+  delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED
   const {db,rt,psp,id} = await setup(t)
   const app = express()
   const route = middlewares.routes?.find(r => r.matcher === trackPath)
@@ -201,6 +204,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   app.post('/admin/short-links/:namespace/:code/revoke',express.json(),shortRevoke as express.RequestHandler)
   app.get(adminPath+'/customers/search',search as express.RequestHandler)
   app.get(adminPath,list as express.RequestHandler)
+  if (pgDir) app.post(adminPath,staffAudit as express.RequestHandler)
   app.post(adminPath,express.json(),create as express.RequestHandler)
   app.post(adminPath+'/:id/revoke',express.json(),revokeAdmin as express.RequestHandler)
   const origin = await listen(t,createServer(app))
@@ -403,6 +407,38 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   }
   assert.equal((await fetch(origin+admin)).status,401)
   assert.equal((await fetch(origin+admin,{headers:{staff:'products'}})).status,403)
+  await t.test('Flow transition permits a zero-only short link without a mailbox or price',async()=>{
+    const unpriced=await add('CUS999','CD26DEC0234')
+    await db.query('UPDATE d4u_order SET product_total_cents=NULL,grand_total_cents=NULL WHERE id=$1',[unpriced])
+    const quick=await result(admin+'/orders?customer_no=CUS999')
+    assert.equal(quick.can_collect,false)
+    assert.equal(quick.orders.find(o=>o.order_id===unpriced).grand_total_cents,null)
+    assert.ok(quick.orders.every(o=>o.suggested_payment_cents==='0'))
+    const priced=quick.orders.find(o=>o.order_id===other)
+    assert.deepEqual([priced.grand_total_cents,priced.total_paid_cents,priced.remaining_cents],['60000','0','60000'])
+    const free={order_id:unpriced,amount_cents:0}
+    for (const term of [{amount_cents:1},{next_amount_cents:1}]) {
+      const denied=await result(admin,{items:[free,{order_id:other,...term}]},403)
+      assert.equal(denied.code,'PROGRESS_PAYMENT_DISABLED')
+      assert.match(denied.message,/纯进度通知/)
+    }
+    assert.equal((await result(admin,{items:[{...free,next_amount_cents:1}]},403)).code,'PROGRESS_PAYMENT_DISABLED')
+    if (pgDir) {
+      await auditQueue.flush()
+      assert.equal((await db.query(`SELECT count(*)::int n FROM d4u_staff_audit_log WHERE actor_id='staff_514'
+        AND status_code=403 AND safe_summary_json->>'error_code'='PROGRESS_PAYMENT_DISABLED'`)).rows[0].n,3)
+    }
+    const link=await result(admin,{items:[free],create_short_link:true},201)
+    assert.ok(link.short_url)
+    const token=link.track_url.split('/').pop()
+    const view=await result(trackPath,{token})
+    assert.equal(view.items[0].next_amount_cents,0)
+    assert.equal(view.items[0].payment_url,null)
+    assert.equal((await result(path,{token,mode:'all'})).status,'confirmed_no_payment')
+    await result(admin+'/'+link.id+'/revoke',{})
+    assert.equal((await result(trackPath,{token})).status,'expired')
+  })
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   for (const q of [email,alias,cus,initialOwner,crm,product,legacy,'FLOW-OLD','OLD-ALIAS','FLOW-B','CD26DEC0002']) {
     const {customers}=await result(admin+'/customers/search?q='+encodeURIComponent(q))
     assert.equal(customers.length,1)
@@ -470,6 +506,9 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   headers['x-forwarded-for']='192.0.2.15'
   const single={token,mode:'single',item_ids:[fresh.items[1].item_id],next_amount_cents:1}
   await result(path,{...single,item_ids:['foreign']},400)
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+  assert.equal((await result(path,single,403)).code,'PROGRESS_PAYMENT_DISABLED')
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   const [one,two]=await Promise.all([result(path,single),result(path,single)])
   assert.deepEqual(one,two)
   assert.match(one.payment_url,/^\/pay\/[A-Za-z0-9_-]{43}$/)
@@ -477,6 +516,10 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   const old=await getCard(db,one.payment_url.slice(5),true)
   const cardCount=async()=>Number((await db.query('SELECT count(*) FROM d4u_custom_payment_card WHERE customer_id=$1',[customer])).rows[0].count)
   assert.equal(await cardCount(),1)
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+  assert.equal((await load()).items[1].payment_url,null)
+  assert.equal((await result(path,single,403)).code,'PROGRESS_PAYMENT_DISABLED')
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   assert.equal((await load()).items[1].payment_url,one.payment_url)
   const all={token,mode:'all',amount_cents:1}
   const merged=await result(path,all)
@@ -712,6 +755,7 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       assert.deepEqual(await snapshot(),expected)
       assert.deepEqual(await allocations(),expectedEntries)
     }
+    delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
     const short='/admin/short-links'
     const progressLinks=await result(short+'?namespace=p&q='+notice.id)
     assert.equal(progressLinks.count,1)
@@ -749,6 +793,7 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   }
 
   headers.staff='custom-orders'
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   await t.test('manual links can repeat for unfinished test and standard orders and survive completion',async()=>{
     headers['x-forwarded-for']='192.0.2.31'
     const ready=await add(initialOwner,'CD26DEC0201',60000)
