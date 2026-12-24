@@ -503,12 +503,14 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
 
   // Eligibility checks
   assert.equal(isOrderEligibleForQuickProgressLink(baseOrder), true)
-  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, fulfillment_mode: 'standard' }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, fulfillment_mode: 'standard' }), true)
   assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'cancelled' }), false)
   assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'delivered' }), false)
   assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'completed' }), false)
   assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, current_stage: 'delivered' }), false)
-  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, is_test: true }), false)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, is_test: true, current_stage: 'ready' }), true)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, status: 'draft', current_stage: 'shipping' }), true)
+  assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, customer_no: '  ' }), false)
   assert.equal(isOrderEligibleForQuickProgressLink({ ...baseOrder, customer_no: null }), false)
 
   // Sketch visible media -> Policy B 3D design threshold ($100 + 20% of $1000 = $300), paid $100 -> suggested $200

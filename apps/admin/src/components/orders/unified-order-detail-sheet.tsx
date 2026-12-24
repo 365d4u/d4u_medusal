@@ -519,7 +519,7 @@ export function UnifiedOrderDetailSheet({
 
   const isStandard = isStandardOrder(detail)
   const isCancelled = detail?.status === 'cancelled'
-  const isEligibleForQuickProgress = detail
+  const isEligibleForQuickProgress = permissions.canAccessCustomOrders && detail
     ? isOrderEligibleForQuickProgressLink(detail)
     : false
   const quickProgressPreset = React.useMemo(
@@ -966,8 +966,7 @@ export function UnifiedOrderDetailSheet({
 
                     {/* 订单推进状态回显 & 原地快速创建推进短链 */}
                     {detail.latest_progress_status ||
-                    (permissions.canAccessCustomOrders &&
-                      (isEligibleForQuickProgress || (!isCancelled && detail.customer_no))) ? (
+                    isEligibleForQuickProgress ? (
                       <div
                         className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3 text-xs space-y-2.5 dark:border-border dark:bg-muted/40"
                         data-testid="detail-order-progress-section"
@@ -1035,7 +1034,7 @@ export function UnifiedOrderDetailSheet({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {permissions.canAccessCustomOrders && isEligibleForQuickProgress ? (
+                            {isEligibleForQuickProgress ? (
                               <Button
                                 type="button"
                                 size="sm"
@@ -1055,9 +1054,7 @@ export function UnifiedOrderDetailSheet({
                               </Button>
                             ) : null}
 
-                            {permissions.canAccessCustomOrders &&
-                            !isCancelled &&
-                            detail.customer_no ? (
+                            {isEligibleForQuickProgress && detail.customer_no ? (
                               <Link
                                 href={`/order-progress?customer_no=${encodeURIComponent(detail.customer_no)}&order_id=${encodeURIComponent(detail.id)}`}
                                 className="inline-flex items-center gap-0.5 text-xs font-medium text-[#0B0B0B] underline-offset-4 hover:underline dark:text-foreground"

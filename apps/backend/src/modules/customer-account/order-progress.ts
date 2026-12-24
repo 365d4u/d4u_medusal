@@ -7,7 +7,7 @@ import { CustomizationError, newId, type Connection, type CustomizationRuntime }
 import { assertNoPending } from '../customization/card-recovery'
 import { sha256 } from '../payment-shared/security'
 import { issueFlowCard } from '../../workflows/customization/flow-card'
-import { assertSameOwner, checkCharge, matchNumbers, orderNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { assertSameOwner, checkCharge, matchNumbers, orderNumbers, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { confirmProgressQueue, revokeProgressNotice } from './progress-queue'
 import { currentOrders, display, mediaGroups, readItems, readLink, repriceProgressItems } from './progress-read'
 export { resolveProgressLink, listProgressLinks, searchProgressCustomers } from './progress-read'
@@ -59,7 +59,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   const input = parsed.data
   const entries = 'items' in input ? input.items : [{order_no:input.product_no,order_id:undefined,
     focus_stage:input.focus_stage,milestone_label:null,next_amount_cents:0}]
-  const {rows} = await db.query<ProgressOrder>(progressOrders+
+  const {rows} = await db.query<ProgressOrder>(manualProgressOrders+
     ` AND (o.id=ANY($1::text[]) OR ${matchNumbers})`,
     [entries.flatMap(i=>i.order_id?[i.order_id]:[]),entries.flatMap(i=>i.order_no?[i.order_no]:[])])
   const orders = entries.map(i=>{
@@ -95,7 +95,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   // Admin issuance serializes with uploads and rechecks prices after those calls.
   async function activate(tx:Connection) {
     if (transaction) {
-      const fresh=await tx.query<ProgressOrder>(progressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id FOR UPDATE OF o',
+      const fresh=await tx.query<ProgressOrder>(manualProgressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id FOR UPDATE OF o',
         [orders.map(o=>o.order_id)])
       if (fresh.rows.length!==orders.length) fail(409,'OWNER_CHANGED','Refresh the selected orders')
       assertSameOwner(owner,await progressOwner(tx,fresh.rows,true),entries.some(i=>i.next_amount_cents>0))

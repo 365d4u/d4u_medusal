@@ -749,6 +749,50 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   }
 
   headers.staff='custom-orders'
+  await t.test('manual links can repeat for unfinished test and standard orders and survive completion',async()=>{
+    headers['x-forwarded-for']='192.0.2.31'
+    const ready=await add(initialOwner,'CD26DEC0201',60000)
+    const standard=await add(cus,'CD26DEC0202')
+    await db.query("UPDATE d4u_order SET is_test=true,current_stage='ready' WHERE id=$1",[ready])
+    await db.query(`UPDATE d4u_order SET fulfillment_mode='standard',current_stage='shipping',
+      product_total_cents=NULL,grand_total_cents=NULL WHERE id=$1`,[standard])
+    const ids=[ready,standard]
+    const available=async()=>(await result(admin+'/orders?customer_no='+cus)).orders.map(o=>o.order_id)
+    const before=await available()
+    for (const order_id of ids) assert.ok(before.includes(order_id))
+    for (const q of ['CD26DEC0201','CD26DEC0202']) {
+      const {customers}=await result(admin+'/customers/search?q='+q)
+      assert.ok(ids.every(id=>customers[0].orders.some(o=>o.order_id===id)))
+    }
+    const items=ids.map(order_id=>({order_id,amount_cents:0}))
+    const issue=async()=>{
+      const link=await result(admin,{items,create_short_link:true},201)
+      assert.ok(link.short_url)
+      const token=link.track_url.split('/').pop()
+      assert.match(token,/^pt_[A-Za-z0-9_-]{43}$/)
+      const view=await result(trackPath,{token})
+      assert.deepEqual(view.items.map(i=>i.focus_stage),[null,null])
+      return token
+    }
+    const first=await issue(),second=await issue()
+    assert.notEqual(first,second)
+    await db.query("UPDATE d4u_order SET current_stage='delivered' WHERE id=$1",[ready])
+    assert.equal((await result(trackPath,{token:first})).items.length,2)
+    await db.query("UPDATE d4u_order SET current_stage='completed' WHERE id=$1",[standard])
+    await result(admin,{items:[items[1]]},404)
+    await db.query("UPDATE d4u_order SET status='completed',current_stage=NULL WHERE id=$1",[standard])
+    const after=await available()
+    for (const item of items) {
+      assert.ok(!after.includes(item.order_id))
+      await result(admin,{items:[item]},404)
+    }
+    await db.query("UPDATE d4u_order SET status='delivered',current_stage=NULL WHERE id=$1",[ready])
+    await result(admin,{items:[items[0]]},404)
+    for (const token of [first,second]) {
+      assert.equal((await result(trackPath,{token})).items.length,2)
+      await result(path,{token,mode:'all'})
+    }
+  })
   if (!pgDir) return
   headers['x-forwarded-for']='192.0.2.20'
   const settle=async(count:number)=>{

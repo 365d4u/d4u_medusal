@@ -2,19 +2,30 @@ import { validInvoiceEmail } from '../../lib/invoice-note'
 import { CustomizationError, type Connection } from '../customization/store'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
 import { progressOrderVisibility } from './order-visibility'
-import type { AdminProgressOwner, StudioOrderDetail } from '../../shared/contracts'
+import type { AdminProgressOwner, StudioOrderDetail, UnifiedFulfillmentMode } from '../../shared/contracts'
 
 // Only the formal order owns the piece. A source number is a search alias,
 // never an authorization grant or the target of a payment.
-export const progressEligible = `${progressOrderVisibility}
-    AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
-    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
-    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
+const safeProgressSource = `NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
       LEFT JOIN public.d4u_flow_order_staging f ON f.id=s.source_key
       WHERE s.order_id=o.id AND s.source_system='flow_staging'
         AND (f.id IS NULL OR f.audit_bucket IN ('C1_MULTI_CUS','BAD_ORDER_NO')))`
 
-export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
+// The automatic queue retains its stricter audience and production filters.
+export const progressEligible = `${progressOrderVisibility}
+    AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
+    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
+    AND ${safeProgressSource}`
+
+// A completed order stays readable through an existing link. The caller also
+// checks every formal order against the current customer family.
+const readableProgress = `o.deleted_at IS NULL AND nullif(btrim(o.customer_no),'') IS NOT NULL
+    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
+    AND ${safeProgressSource}
+    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s JOIN public.d4u_flow_order_staging f
+      ON f.id=s.source_key WHERE s.order_id=o.id AND s.source_system='flow_staging' AND f.link_source='hold')`
+
+const orderProjection = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
   o.legacy_order_no,o.title,o.fulfillment_mode,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
   o.product_total_cents::text,o.shipping_fee_cents::text,o.adjustment_cents::text,
   o.grand_total_cents::text,o.total_paid_cents::text,o.paid_ratio_bps,
@@ -25,14 +36,20 @@ export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key
     CROSS JOIN LATERAL unnest(ARRAY[s.legacy_order_no,f.order_no,f.flow_product_no]) n
     WHERE s.order_id=o.id AND n IS NOT NULL) aliases
-  FROM public.d4u_order o WHERE ${progressEligible}`
+  FROM public.d4u_order o WHERE `
+
+export const progressOrders = orderProjection + progressEligible
+export const issuedProgressOrders = orderProjection + readableProgress
+export const manualProgressOrders = `${issuedProgressOrders}
+    AND lower(btrim(o.status)) NOT IN ('delivered','completed')
+    AND lower(btrim(coalesce(o.current_stage,''))) NOT IN ('delivered','completed')`
 
 export interface ProgressOrder extends Pick<StudioOrderDetail,'order_no'|'title'|'preview_url'|'current_stage'> {
   order_id:string
   customer_no:string
   legacy_order_no:string|null
   aliases:string[]
-  fulfillment_mode:'bespoke'
+  fulfillment_mode:UnifiedFulfillmentMode
   threshold_policy_code:string|null
   threshold_policy_snapshot_json:Record<string,unknown>|null
   currency_code:string

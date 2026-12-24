@@ -3,7 +3,7 @@ import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
-import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
@@ -51,7 +51,7 @@ export async function readItems(db:Connection,ids:string[],lock=false) {
 export async function currentOrders(db:Connection,link:Link,items:LinkItem[],lock=false) {
   if (items.some(i=>i.milestone_label!==null && !progressMilestoneLabels.includes(i.milestone_label)))
     throw new CustomizationError(409,'INVALID_MILESTONE','Check milestone labels')
-  const {rows} = await db.query<ProgressOrder>(progressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id'+(lock?' FOR UPDATE OF o':''),
+  const {rows} = await db.query<ProgressOrder>(issuedProgressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id'+(lock?' FOR UPDATE OF o':''),
     [items.map(i=>i.order_id)])
   if (!items.length || rows.length!==items.length || items.some(i=>!rows.some(o=>o.order_id===i.order_id && o.order_no===i.order_no)))
     throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
@@ -205,7 +205,7 @@ export async function searchProgressCustomers(db:Connection,q:string):Promise<Ad
   } else {
     const {rows}=await db.query(`SELECT customer_no FROM d4u_customer_profile
       WHERE customer_no=upper($1) OR crm_id=$1
-      UNION SELECT customer_no FROM (${progressOrders} AND ${matchNumbers}) matches`,[q,[q.toUpperCase()]])
+      UNION SELECT customer_no FROM (${manualProgressOrders} AND ${matchNumbers}) matches`,[q,[q.toUpperCase()]])
     for (const {customer_no} of rows) {
       const root=await resolveRootCustomer(db,{customer_no})
       if (root) roots.set(root.root_customer_no,root)
@@ -222,7 +222,7 @@ export async function searchProgressCustomers(db:Connection,q:string):Promise<Ad
 async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderProgressOrdersResponse|null> {
   const owner=await billingOwner(db,root)
   if (!owner) return null
-  const {rows}=await db.query<ProgressOrder>(progressOrders+
+  const {rows}=await db.query<ProgressOrder>(manualProgressOrders+
     ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
   const {groups,previews}=await mediaGroups(db,rows)
   const orders=rows.map(o=>{

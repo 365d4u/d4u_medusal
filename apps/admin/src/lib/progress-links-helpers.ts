@@ -207,15 +207,13 @@ export function isOrderEligibleForQuickProgressLink(
     'fulfillment_mode' | 'status' | 'current_stage' | 'is_test' | 'customer_no'
   >
 ): boolean {
-  if (order.fulfillment_mode !== 'bespoke') return false
-  if (order.is_test) return false
   if (!order.customer_no || !order.customer_no.trim()) return false
   const st = (order.status || '').trim().toLowerCase()
   if (st === 'cancelled' || st === 'canceled' || st === 'delivered' || st === 'completed') {
     return false
   }
-  if (order.current_stage === 'delivered') return false
-  return true
+  const stage = order.current_stage?.trim().toLowerCase()
+  return stage !== 'delivered' && stage !== 'completed'
 }
 
 export interface QuickOrderProgressPreset {
@@ -245,7 +243,7 @@ function mapStageToFallbackBucket(
 }
 
 /**
- * Computes the in-place quick-create preset for a bespoke order detail drawer
+ * Computes the in-place quick-create preset for an order detail drawer
  * using Caliber B thresholds (matching backend `progress-queue-read.ts`).
  */
 export function computeQuickProgressPresetFromOrder(
