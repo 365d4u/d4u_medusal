@@ -175,7 +175,6 @@ export function InvoiceCheckoutClient({
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
   const redirectingToReceiptRef = useRef(false)
-  const [pendingReturnNotice, setPendingReturnNotice] = useState<string | null>(null)
   const [returningBackgroundPoll, setReturningBackgroundPoll] = useState(false)
   const [email, setEmail] = useState('')
   const emailRef = useRef(email)
@@ -209,7 +208,16 @@ export function InvoiceCheckoutClient({
   })
 
   const begin = useCallback((kind: OperationKind) => {
-    if (activeRef.current || terminalRef.current) return null
+    if (terminalRef.current) return null
+    const existing = activeRef.current
+    if (existing) {
+      const canSupersede =
+        (kind === 'payment' || kind === 'method' || kind === 'ocean')
+          ? existing.kind === 'refresh' || existing.kind === 'verify'
+          : kind === 'load' && existing.kind === 'verify'
+      if (!canSupersede) return null
+      existing.invalidated = true
+    }
     const owner: Operation = { kind }
     activeRef.current = owner
     setOperation(kind)
@@ -318,6 +326,7 @@ export function InvoiceCheckoutClient({
   const submitting = operation === 'payment'
   const switchingMethod = operation === 'method'
   const verifyingReturn = operation === 'verify'
+  const actionBusy = operation === 'payment' || operation === 'ocean' || operation === 'method'
   const loading = !invoice && !loadError
   const billingCountry = (sameAddress ? shipping : billing).country_code
   const availableMethods = useMemo(
@@ -343,7 +352,7 @@ export function InvoiceCheckoutClient({
   const oceanSelected = selectedProvider !== null && isInvoiceOceanProvider(selectedProvider)
   const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
   const choice = invoice ? paymentChoiceKey(invoice) : null
-  const fieldsDisabled = busy
+  const fieldsDisabled = actionBusy
 
   const validateDetails = (ocean: boolean) => ({
     'invoice-email': validateInvoiceEmail(email, { ocean }),
@@ -527,7 +536,6 @@ export function InvoiceCheckoutClient({
       }
       if (loaded.status !== 'unpaid' || methodChange) {
         terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
-        setPendingReturnNotice(null)
         setActiveOceanSession(null)
         if (loaded.status === 'paid' && owner.kind !== 'load' && !receiptMode) {
           redirectingToReceiptRef.current = true
@@ -586,7 +594,20 @@ export function InvoiceCheckoutClient({
           kind === 'verify'
             ? await completeInvoicePaymentByToken(token)
             : await fetchInvoiceByToken(token)
-        if (activeRef.current !== owner || owner.invalidated) return
+        if (activeRef.current !== owner || owner.invalidated) {
+          // A newer action can supersede a read, but a confirmed payment for
+          // this invoice still wins over any pending gateway dispatch.
+          if (owner.invalidated && mountedRef.current && tokenRef.current === token &&
+              !terminalRef.current && latest.status === 'paid' &&
+              (!invoiceRef.current || invoiceRef.current.id === latest.id)) {
+            if (activeRef.current) activeRef.current.invalidated = true
+            const paidOwner: Operation = { kind: 'refresh' }
+            activeRef.current = paidOwner
+            applySnapshot(paidOwner, latest)
+            finish(paidOwner)
+          }
+          return
+        }
         if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
         let draft: CheckoutDraft | null = null
         if (
@@ -613,7 +634,7 @@ export function InvoiceCheckoutClient({
           setReturningBackgroundPoll(false)
           return
         }
-        if (kind === 'verify' && latest.status === 'unpaid') {
+        if ((kind === 'verify' || owner.kind === 'verify') && latest.status === 'unpaid') {
           setReturningBackgroundPoll(true)
           clearPaymentReturnQueryParam(latest.payment_path)
         } else {
@@ -637,19 +658,26 @@ export function InvoiceCheckoutClient({
           await query(owner, 'status')
           return
         }
+        if (kind === 'verify' && !(err instanceof StoreApiError && err.status === 404)) {
+          clearPaymentReturnQueryParam(invoiceRef.current?.payment_path)
+          setReturningBackgroundPoll(true)
+          if (invoiceRef.current && canPayInvoice(invoiceRef.current.status)) {
+            return
+          }
+          await query(owner, 'load')
+          return
+        }
         setLoadError({
           retry: kind,
           status: err instanceof StoreApiError ? err.status : undefined,
           message:
             kind === 'status'
               ? 'This invoice is closed for payment. Please retry to see its latest status.'
-              : kind === 'verify' && !(err instanceof StoreApiError && err.status === 404)
-                ? 'We are still confirming your payment. Please try again in a moment and do not pay twice.'
-                : describeInvoiceError(err),
+              : describeInvoiceError(err),
         })
       }
     },
-    [applySnapshot, disableAndClearInvoiceDraft, receiptMode, setSubmitError, token]
+    [applySnapshot, disableAndClearInvoiceDraft, finish, receiptMode, setSubmitError, token]
   )
 
   const runQuery = useCallback(
@@ -685,10 +713,7 @@ export function InvoiceCheckoutClient({
     }
   }, [disableAndClearInvoiceDraft, flow.draft.cancelDebounce, flow.draft.resetDirtyState, initialPaymentReturn, receiptMode, runQuery, token])
 
-  const awaitingReturn =
-    !!pendingReturnNotice ||
-    returningBackgroundPoll ||
-    (loadError?.retry === 'verify' && loadError.status !== 404)
+  const awaitingReturn = returningBackgroundPoll
 
   useEffect(() => {
     const status = invoice?.status
@@ -857,7 +882,7 @@ export function InvoiceCheckoutClient({
   )
 
   const handleSubmitPayment = async () => {
-    if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || loadError) return
+    if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || actionBusy || loadError) return
     if (activeOceanSession?.method === 'ApplePay') {
       revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
       return
@@ -926,6 +951,7 @@ export function InvoiceCheckoutClient({
         }
       }
 
+      if (activeRef.current !== owner || owner.invalidated || terminalRef.current) return
       const { session, payment_choice } = await beginInvoicePaymentSession(token, {
         provider_id: selectedProvider,
         payment_version: current.payment_choice.version,
@@ -1057,7 +1083,7 @@ export function InvoiceCheckoutClient({
               ? 'Loading card form…'
               : 'Pay for order'
   const payButtonDisabled =
-    busy || !selectedProvider || (cardSelected && formReady && !inlineCard)
+    actionBusy || !selectedProvider || (cardSelected && formReady && !inlineCard)
   const refreshStatus = () => void runQuery('refresh')
   const submitAlert = submitError ? (
     <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
@@ -1086,7 +1112,20 @@ export function InvoiceCheckoutClient({
           narrow
           testId="invoice-verifying"
           title="Confirming Your Payment…"
-          subtitle="Verifying final settlement status directly with the payment provider."
+          subtitle="Checking your payment status. You can also return to the invoice at any time."
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={() => {
+                clearPaymentReturnQueryParam()
+                void runQuery('load')
+              }}
+            >
+              Return to Invoice
+            </Button>
+          }
         />
       </PageContainer>
     )
@@ -1120,11 +1159,9 @@ export function InvoiceCheckoutClient({
           title={
             loadError?.status === 404
               ? 'Payment Link Unavailable'
-              : loadError?.retry === 'verify'
-                ? 'Payment Confirmation Pending'
-                : loadError?.retry === 'status'
-                  ? 'Checking Payment Status'
-                  : 'Unable to Load Order Details'
+              : loadError?.retry === 'status'
+                ? 'Checking Payment Status'
+                : 'Unable to Load Order Details'
           }
           body={
             loadError?.message ||
@@ -1291,37 +1328,12 @@ export function InvoiceCheckoutClient({
         ) : null
       }
       banners={
-        <>
-          {invoice.status === 'failed' && !activeOceanSession ? (
-            <Alert variant="danger" title="Payment Failed">
-              Your last payment was unsuccessful. Check your details and try again or choose
-              another payment method.
-            </Alert>
-          ) : null}
-          {pendingReturnNotice ? (
-            <Alert
-              variant="warning"
-              title="Payment Confirmation Pending"
-              action={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={verifyingReturn}
-                  disabled={busy}
-                  data-testid="invoice-recheck-payment"
-                  onClick={() => void runQuery('verify')}
-                >
-                  Check Payment Status Again
-                </Button>
-              }
-            >
-              <p>{pendingReturnNotice}</p>
-              <a className="underline" href="#invoice-payment-methods">
-                Change payment method
-              </a>
-            </Alert>
-          ) : null}
-        </>
+        invoice.status === 'failed' && !activeOceanSession ? (
+          <Alert variant="danger" title="Payment Failed">
+            Your last payment was unsuccessful. Check your details and try again or choose
+            another payment method.
+          </Alert>
+        ) : null
       }
       summary={<InvoiceOrder invoice={invoice} />}
       summaryFirst
@@ -1396,7 +1408,7 @@ export function InvoiceCheckoutClient({
           methods={unifiedMethods}
           selectedId={selectedProvider}
           onSelect={(id) => handleSelectMethod(id as InvoiceProviderId)}
-          disabled={busy}
+          disabled={actionBusy}
           limitNotice={limitNotice}
           emptyNotice={
             <Alert variant="warning" title="Payment Methods Unavailable">
@@ -1436,7 +1448,7 @@ export function InvoiceCheckoutClient({
               mode="checkbox"
               id="invoice-terms"
               checked={termsAccepted}
-              disabled={busy}
+              disabled={actionBusy}
               error={visibleTermsError}
               onChange={(checked) => {
                 setTermsAccepted(checked)

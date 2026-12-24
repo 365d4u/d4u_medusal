@@ -1253,6 +1253,34 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     assert.equal(verifyingRes.status, 200)
     assert.equal(verifyingRes.headers.getSetCookie().length, 0)
 
+    // A delayed completion must not evict a newer bag or its draft.
+    const otherBag = makeSignedCookie(CART_COOKIE_NAME, {
+      cart_id: 'cart_other', updated_at: new Date().toISOString(),
+    })
+    const headers = {
+      Origin: 'https://shop.365d4u.com', 'Content-Type': 'application/json',
+      Cookie: chkCookie + '; ' + otherBag,
+    }
+    const options = {
+      env: TEST_ENV,
+      fetchImpl: async () => makeJsonResponse({
+        attempt_ref: chkPayload.attempt_ref, state: 'completed', safe_to_retry: false,
+        provider_id: chkPayload.provider_id, cart_id: chkPayload.cart_id,
+        cart_revision: chkPayload.cart_revision, amount: '390.00', currency_code: 'usd',
+        expires_at: '2026-12-11T01:00:00.000Z',
+        order: { id: 'order_paid', display_id: '1042', total: '390.00', currency_code: 'usd', status: 'pending' },
+      }),
+    }
+    for (const result of [
+      await handleCheckoutStatusGet(new Request('https://shop.365d4u.com/account/api/checkout/status', { headers }), options),
+      await handleCheckoutCompletePost(new Request('https://shop.365d4u.com/account/api/checkout/complete', {
+        method: 'POST', headers, body: JSON.stringify({ ref: chkPayload.attempt_ref }),
+      }), options),
+    ]) {
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.headers.getSetCookie().map(c => c.split('=')[0]), [RECEIPT_COOKIE_NAME, CHECKOUT_COOKIE_NAME])
+    }
+
     // completed sets signed d4u_web_rcpt_v1 and clears d4u_web_cart_v1 + d4u_web_chk_v1
     const completedRes = await handleCheckoutCompletePost(
       new Request('https://shop.365d4u.com/account/api/checkout/complete', {

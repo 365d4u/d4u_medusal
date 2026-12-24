@@ -15,7 +15,7 @@ import * as installments from '../src/lib/installments.ts'
 // Run the actual TSX callbacks with deterministic hooks. The node test runner
 // has no DOM. Preserve refs and dependency changes across explicit renders.
 export function component(
-  t: TestContext,
+  t: { after: (cleanup: () => void) => void },
   name: string,
   modules: Record<string, unknown>,
   exportName = name.split('/').at(-1)!
@@ -58,6 +58,7 @@ export function component(
     '@/lib/installments': installments,
     '@/lib/checkout-validation': checkoutValidation,
     './useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
+    './checkout/useCheckoutValidation': { useCheckoutValidation: createUseCheckoutValidation(hooks as any) },
     './CheckoutValidationUI': {
       CheckoutFieldErrorText: 'CheckoutFieldErrorText',
       CheckoutMobileStickyBar: 'CheckoutMobileStickyBar',

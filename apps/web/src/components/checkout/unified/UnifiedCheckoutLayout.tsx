@@ -78,6 +78,7 @@ export function UnifiedCheckoutLayout({
 export interface UnifiedCheckoutLoadingStateProps {
   title: string
   subtitle: string
+  action?: ReactNode
   testId?: string
   narrow?: boolean
 }
@@ -85,6 +86,7 @@ export interface UnifiedCheckoutLoadingStateProps {
 export function UnifiedCheckoutLoadingState({
   title,
   subtitle,
+  action,
   testId,
   narrow = false,
 }: UnifiedCheckoutLoadingStateProps) {
@@ -97,6 +99,7 @@ export function UnifiedCheckoutLoadingState({
       <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />
       <p className="text-base font-semibold text-[#0B0B0B]">{title}</p>
       <p className="text-xs text-[#737373]">{subtitle}</p>
+      {action ? <div className="pt-2">{action}</div> : null}
     </Card>
   )
 }

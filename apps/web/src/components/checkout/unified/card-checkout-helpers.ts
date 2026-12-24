@@ -53,6 +53,7 @@ export interface ActiveEmbeddedIntent {
 }
 
 export interface PendingEmbeddedVerification extends CardRecovery {
+  status?: string
   cardToken: string
   cardNo: string
   intentId: string
@@ -62,6 +63,19 @@ export interface PendingEmbeddedVerification extends CardRecovery {
   sdkEvent?: string
   retryStep?: number
   retryAt?: number
+}
+
+export function isConfirmedCapturedCardAttempt(
+  attempt?: { status?: string; status_classification?: string; manual_review?: boolean } | null
+): boolean {
+  return Boolean(
+    attempt &&
+      (attempt.manual_review === true ||
+        attempt.status_classification === 'captured' ||
+        attempt.status === 'settled' ||
+        attempt.status === 'captured_pending_allocation' ||
+        attempt.status === 'unallocated_needs_refund')
+  )
 }
 
 const CARD_PROVIDER_SET: ReadonlySet<string> = new Set([

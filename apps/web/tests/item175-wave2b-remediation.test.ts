@@ -1353,6 +1353,7 @@ describe('Item 175 Wave 2b · P2-4: ProductDetailClient 401 on wishlist remove n
         '@/components/pdp/ProductStickyActionBar': { ProductStickyActionBar: 'StickyBar' },
         '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
         '@/components/storefront/StructuredBlocksView': { StructuredBlocksView: 'Blocks' },
+        '@/lib/tracking': { registerProductContext: () => () => {} },
         '@/lib/pdp-option-swatches': pdpOptionSwatches,
         '@/lib/pdp-reviews-qa': pdpReviewsQa,
         '@/lib/pdp-sticky-bar': pdpStickyBar,
@@ -2124,6 +2125,10 @@ describe('Item 175 Wave 2d · An OTP receipt cannot release a session-writing su
         },
       }
       globalThis.fetch = async (input, init) => {
+        // Post-login draft cleanup and guest wishlist sync do not issue sessions.
+        if (input === '/pay/api/checkout-draft' || input === '/account/api/wishlist/merge-guest') {
+          return new Response(null, { status: 204 })
+        }
         const route = String(input).replace('/account/api/auth/', '')
         if (route === 'google/challenge') {
           return Response.json({ nonce: 'nonce', challenge_token: 'challenge', expires_in_seconds: 60 })
@@ -2368,7 +2373,7 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
       }
       const busy = () => byTestId('checkout-pay-button').props.loading
       const retryDelivery = async () => {
-        assert.equal(byTestId('checkout-pay-button').props.disabled, true)
+        assert.equal(byTestId('checkout-pay-button').props.disabled, false)
         findNode(render(), n => n.type === 'button' && collectText(n) === 'Retry delivery').props.onClick()
         render()
         t.mock.timers.tick(500)

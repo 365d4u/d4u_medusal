@@ -4,6 +4,7 @@ import ts from 'typescript'
 import {
   createUseAccountEmailPrefill,
   createUseUnifiedCheckoutFlow,
+  detectApplePaySupport,
   mergeCheckoutAddressWithDraft,
   normalizeCheckoutAddressDraft,
 } from '../src/components/checkout/unified/useUnifiedCheckoutFlow.ts'
@@ -70,6 +71,7 @@ export function buildUnifiedCheckoutHarnessImports(
   elementFn: (type: any, props: any, ...children: any[]) => any
 ): Record<string, unknown> {
   const flowExports = {
+    detectApplePaySupport,
     useUnifiedCheckoutFlow: createUseUnifiedCheckoutFlow(hooks),
     useAccountEmailPrefill: createUseAccountEmailPrefill(hooks),
     mergeCheckoutAddressWithDraft,

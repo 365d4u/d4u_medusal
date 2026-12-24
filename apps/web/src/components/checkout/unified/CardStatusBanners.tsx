@@ -11,6 +11,7 @@ import {
 } from '@/lib/store-api'
 import {
   formatCardProviderName,
+  isConfirmedCapturedCardAttempt,
   type PendingEmbeddedVerification,
 } from './card-checkout-helpers'
 
@@ -109,7 +110,7 @@ export function CardStatusBanners({
         </Alert>
       ) : null}
 
-      {pendingVerification ? (
+      {pendingVerification && isConfirmedCapturedCardAttempt(pendingVerification) ? (
         <div
           id="card-pending-verification"
           tabIndex={-1}
@@ -121,7 +122,7 @@ export function CardStatusBanners({
             title={
               pendingVerification.manual_review
                 ? 'We need to check your payment'
-                : 'Payment Confirmation Pending'
+                : 'Payment Approved — Finalizing Order'
             }
             action={
               pendingVerification.manual_review ? (
@@ -140,17 +141,6 @@ export function CardStatusBanners({
                   >
                     Check Payment Status
                   </Button>
-                  {pendingVerification.can_request_cancel === true && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={verifyingEmbedded || rateLimited}
-                      onClick={() => onVerifyPending(pendingVerification, true)}
-                      data-testid="card-cancel-payment-button"
-                    >
-                      Cancel &amp; Choose Another Payment Method
-                    </Button>
-                  )}
                 </div>
               )
             }
@@ -161,9 +151,7 @@ export function CardStatusBanners({
             {pendingVerification.manual_review
               ? 'Please do not pay again. Contact our team so we can check your payment.'
               : pendingVerification.message ||
-                (pendingVerification.sdkEvent === 'validation'
-                  ? 'Please check your card details. We need to confirm whether the payment went through before you try again.'
-                  : 'Your bank or payment provider is still confirming this payment. Please do not pay again.')}
+                'Your payment has been received and is being finalized. No further payment is needed.'}
           </Alert>
         </div>
       ) : null}

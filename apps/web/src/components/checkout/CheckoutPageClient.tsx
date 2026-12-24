@@ -57,9 +57,11 @@ import {
   createKlarnaHandoff,
   describeCheckoutError,
   fetchCheckoutPaymentMethods,
+  fetchCheckoutReceipt,
   fetchCheckoutStatus,
   hasFreeDelivery,
   isSafePayPalRedirectUrl,
+  isValidCheckoutReturnRef,
   prepareCheckoutPayment,
   quoteCheckoutDelivery,
   saveCheckoutAddress,
@@ -199,6 +201,27 @@ function addressesDiffer(
   )
 }
 
+function paymentConfirmed(attempt: PublicCheckoutAttemptView) {
+  return Boolean(
+    (attempt.state === 'completed' && attempt.order) ||
+    attempt.state === 'captured_order_pending' ||
+    attempt.klarna_approved || attempt.afterpay_approved
+  )
+}
+
+function clearReturnRefQueryParam() {
+  if (typeof window === 'undefined') return
+  try {
+    const current = new URL(window.location.href)
+    if (!current.searchParams.has('return_ref')) return
+    current.searchParams.delete('return_ref')
+    const nextUrl = current.pathname + current.search + current.hash
+    window.history.replaceState(window.history.state, '', nextUrl)
+  } catch {
+    // Ignore history API restrictions in embedded webviews.
+  }
+}
+
 export function CheckoutPageClient() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -219,6 +242,8 @@ export function CheckoutPageClient() {
   } = useCart()
 
   const cancelledBanner = searchParams.get('cancelled') === '1'
+  const rawReturnRefParam = searchParams.get('return_ref')?.trim() || null
+  const returnRefParam = isValidCheckoutReturnRef(rawReturnRefParam) ? rawReturnRefParam : null
 
   const [signedIn, setSignedIn] = useState(false)
   const [sessionRevokedBanner, setSessionRevokedBanner] = useState(false)
@@ -243,7 +268,6 @@ export function CheckoutPageClient() {
 
   const [shippingError, setShippingError] = useState<string | null>(null)
   const [shippingLoading, setShippingLoading] = useState(false)
-  const justQuotedDeliveryRef = useRef(false)
 
   const [paymentPolicy, setPaymentPolicy] =
     useState<StorefrontPaymentMethodsResponse | null>(null)
@@ -257,7 +281,6 @@ export function CheckoutPageClient() {
   const [pendingAttempt, setPendingAttempt] = useState<PublicCheckoutAttemptView | KlarnaReturn | null>(null)
   const [recoveryAction, setRecoveryAction] = useState<'resume' | 'check' | 'cancel' | null>(null)
   const recoveryRead = useRef(0)
-  const [checkingAttempt, setCheckingAttempt] = useState(false)
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const returningKlarna = pending?.state === 'returning' ? pending : null
   const hardLockedPending = Boolean(
@@ -568,7 +591,6 @@ export function CheckoutPageClient() {
       setPaymentError(null)
       setPendingRecoveryHint(false)
       recoveryRead.current++
-      setCheckingAttempt(false)
       queuedKlarnaReturn.current = null
       setCancelledKlarnaCart(null)
       setPendingAttempt(null)
@@ -1015,7 +1037,6 @@ export function CheckoutPageClient() {
           setShippingError('We could not confirm free shipping. Check your address and retry.')
           return
         }
-        justQuotedDeliveryRef.current = true
         setCartDirect(selected.cart, epoch)
       } catch (error) {
         if (stale()) return
@@ -1102,8 +1123,12 @@ export function CheckoutPageClient() {
   }
 
   const restoreAttempt = useCallback(
-    (attempt: PublicCheckoutAttemptView) => {
-      if (attempt.cart_id !== cart?.id) return
+    (attempt: PublicCheckoutAttemptView, fromReturn = false) => {
+      const currentCart = latestCartRef.current
+      if (currentCart ? attempt.cart_id !== currentCart.id : !fromReturn) return
+      // A confirmed payment takes precedence even when a shopper has just
+      // started another submission while the status request was in flight.
+      if (paymentConfirmed(attempt)) submitOpSeqRef.current++
       setPendingRecoveryHint(false)
       if (attempt.state === 'completed' && attempt.order) {
         flow.setIsPaidSuccess(true)
@@ -1128,7 +1153,7 @@ export function CheckoutPageClient() {
         setPaymentError(null)
       }
     },
-    [cart?.id, flow.setIsPaidSuccess, recordActiveAttemptRef, router, setPaymentError]
+    [flow.setIsPaidSuccess, recordActiveAttemptRef, router, setPaymentError]
   )
 
   const claimKlarnaReturn = useCallback(
@@ -1151,7 +1176,6 @@ export function CheckoutPageClient() {
       }
       setPendingAttempt(queuedKlarnaReturn.current)
       setPaymentError(null)
-      setCheckingAttempt(false)
     },
     [klarnaHandoff, setPaymentError]
   )
@@ -1227,6 +1251,7 @@ export function CheckoutPageClient() {
   const hasDelivery = !!cart?.shipping_methods.length
   const pendingRef = pending?.attempt_ref
   useEffect(() => {
+    if (returnRefParam) return
     if (
       typeof document === 'undefined' ||
       !cart?.id ||
@@ -1244,17 +1269,17 @@ export function CheckoutPageClient() {
     const read = async () => {
       if (queuedKlarnaReturn.current?.cart_id === cart.id) return
       const seq = ++recoveryRead.current
-      const liveQuoted = justQuotedDeliveryRef.current
-      justQuotedDeliveryRef.current = false
-      if (!pendingRef && !pendingRecoveryHint && !liveQuoted) setCheckingAttempt(true)
+      const epoch = getSessionEpoch()
+      const identity = identityVersionRef.current
       try {
         const attempt = await fetchCheckoutStatus(pendingRef)
         if (attempt.cart_id !== cart.id) throw new Error('Checkout bag changed')
-        if (!stopped && seq === recoveryRead.current) restoreAttempt(attempt)
+        if (seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
+            (!stopped || (submitInFlight.current && paymentConfirmed(attempt)))) {
+          restoreAttempt(attempt)
+        }
       } catch {
         // A new bag may have no bound attempt.
-      } finally {
-        if (!stopped && seq === recoveryRead.current) setCheckingAttempt(false)
       }
       if (!stopped && pendingRef) timer = setTimeout(read, 12000)
     }
@@ -1270,7 +1295,6 @@ export function CheckoutPageClient() {
     window.addEventListener('pageshow', resume)
     return () => {
       stopped = true
-      setCheckingAttempt(false)
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('pageshow', resume)
@@ -1278,6 +1302,9 @@ export function CheckoutPageClient() {
   }, [
     cart?.id,
     hasDelivery,
+    getSessionEpoch,
+    sessionChanged,
+    returnRefParam,
     pendingRef,
     pendingRecoveryHint,
     addressSaving,
@@ -1288,6 +1315,40 @@ export function CheckoutPageClient() {
     cancelledKlarnaCart,
     returningKlarna,
   ])
+
+  // One read for this exact return. Do not start the ordinary recovery read
+  // concurrently or replay a provider action when the shopper returns.
+  useEffect(() => {
+    if (!returnRefParam) return
+    let stopped = false
+    const epoch = getSessionEpoch()
+    const identity = identityVersionRef.current
+    const current = () => !stopped && !sessionChanged(epoch, identity)
+    void (async () => {
+      try {
+        const attempt = await fetchCheckoutStatus(returnRefParam)
+        if (!current()) return
+        if (attempt.attempt_ref === returnRefParam && paymentConfirmed(attempt) &&
+            (!latestCartRef.current || attempt.cart_id === latestCartRef.current.id)) {
+          restoreAttempt(attempt, true)
+          if (attempt.state === 'completed' || attempt.state === 'captured_order_pending') return
+        }
+      } catch {
+        if (!current()) return
+        const receipt = await fetchCheckoutReceipt().catch(() => null)
+        if (!current()) return
+        if (receipt?.order?.attempt_ref === returnRefParam &&
+            (!latestCartRef.current || receipt.order.cart_id === latestCartRef.current.id)) {
+          submitOpSeqRef.current++
+          flow.setIsPaidSuccess(true)
+          router.replace('/checkout/success')
+          return
+        }
+      }
+      clearReturnRefQueryParam()
+    })()
+    return () => { stopped = true }
+  }, [flow.setIsPaidSuccess, getSessionEpoch, restoreAttempt, returnRefParam, router, sessionChanged])
 
   useEffect(() => {
     if (typeof document !== 'undefined' && (paymentError || pendingRecoveryHint || activeAttempt || returningKlarna)) {
@@ -1649,7 +1710,6 @@ export function CheckoutPageClient() {
     if (
       !cart ||
       processing ||
-      checkingAttempt ||
       submitInFlight.current ||
       paymentMethodsLoading ||
       hardLockedPending ||
@@ -1830,7 +1890,8 @@ export function CheckoutPageClient() {
     selectedProvider: StorefrontProviderId,
     opSeq: number
   ) => {
-    if (!submitInFlight.current || !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
+    if (!submitInFlight.current || submitOpSeqRef.current !== opSeq ||
+        !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
     const startCartSignalVersion = getCurrentCartSignalVersion()
@@ -1901,13 +1962,17 @@ export function CheckoutPageClient() {
         return
       }
 
-      if (
-        attempt.state === 'initiating' ||
-        attempt.state === 'verifying' ||
-        attempt.state === 'captured_order_pending'
-      ) {
+      if (attempt.state === 'captured_order_pending') {
         setPendingAttempt(attempt)
         router.push(`/checkout/return?ref=${encodeURIComponent(attempt.attempt_ref)}`)
+        return
+      }
+
+      if (attempt.klarna_approved || attempt.afterpay_approved ||
+          attempt.state === 'initiating' || attempt.state === 'verifying') {
+        // The regular recovery effect checks status after submission. Never
+        // replay a provider action or discard the submitted SDK reference.
+        restoreAttempt(attempt)
         return
       }
 
@@ -2105,7 +2170,6 @@ export function CheckoutPageClient() {
           : 'Place order'
   const payButtonDisabled =
     processing ||
-    checkingAttempt ||
     paymentMethodsLoading ||
     hardLockedPending ||
     !!ownershipConflictError ||
@@ -2224,7 +2288,7 @@ export function CheckoutPageClient() {
                 id="express-paypal"
                 data-checkout-submit="true"
                 onClick={() => void handleCheckoutSubmit(true)}
-                disabled={busy || checkingAttempt || paymentMethodsLoading || !!ownershipConflictError}
+                disabled={busy || paymentMethodsLoading || !!ownershipConflictError}
                 className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 Pay with{' '}
