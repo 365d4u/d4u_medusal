@@ -1,6 +1,5 @@
-import { catalogVideoDimensions, storefrontHttpsUrl, storefrontProductVideoUrl } from '../shared/contracts'
+import { catalogVideoDimensions, normalizeComparableVideoUrl, storefrontHttpsUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import type { CatalogProductDetail } from '../shared/contracts'
-import { normalizeComparableVideoUrl } from './admin-product-video'
 
 type Media = CatalogProductDetail['media'][number]
 const publicOrigins = new Set(['https://img.365d4u.com','https://img.3654u.top'])
@@ -26,7 +25,12 @@ export function mediaGallery(values: unknown[], excludeCover?: unknown): Media[]
   const gallery = new Map<string,Media>()
   for (const value of values) {
     const media = publicMedia(typeof value === 'object' && value ? (value as {url?:unknown}).url : value)
-    if (media && !matchesExcludedCover(media.url,excluded)) gallery.set(media.url,media)
+    if (media && !matchesExcludedCover(media.url,excluded)) {
+      const item = value as Partial<Media> | null
+      const size = catalogVideoDimensions(item?.width,item?.height)
+      if (size.video_width) gallery.set(media.url,{...media,width:size.video_width,height:size.video_height})
+      else if (!gallery.has(media.url)) gallery.set(media.url,media)
+    }
   }
   return [...gallery.values()]
 }
@@ -58,4 +62,18 @@ export function catalogCardVideo(
     }
   }
   return {video_url:null,video_width:null,video_height:null}
+}
+
+export function catalogMediaFields(metadata: Record<string,any> | null | undefined, thumbnail: string | null | undefined, cover: string | null) {
+  const video = catalogCardVideo(metadata ?? undefined,{excludeCover:cover})
+  const size = catalogVideoDimensions(cover && metadata?.catalog_cover_video_width,cover && metadata?.catalog_cover_video_height)
+  const gallery = metadata?.legacy?.gallery_images
+  const first = thumbnail && Array.isArray(gallery) ? gallery.find(item=>item?.url === thumbnail) : null
+  let image = catalogVideoDimensions(thumbnail && metadata?.image_width,thumbnail && metadata?.image_height)
+  if (!image.video_width) image = catalogVideoDimensions(first?.width,first?.height)
+  return {
+    ...video,detail_video_width:video.video_width,detail_video_height:video.video_height,
+    image_width:image.video_width,image_height:image.video_height,
+    cover_video_width:size.video_width,cover_video_height:size.video_height,
+  }
 }

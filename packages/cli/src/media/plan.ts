@@ -4,7 +4,7 @@ import type { CliDomain } from '../../../contracts/src/catalog-cli'
 import { contentMediaUrl, isContentVideo } from '../../../contracts/src/content-cli'
 import { storefrontHttpsUrl, storefrontProductVideoUrl } from '../../../contracts/src/storefront'
 import { readJson } from '../runtime'
-import { encode, passthrough, streamHash, type Prepared } from './encode'
+import { encode, outputDimensions, passthrough, streamHash, type Prepared } from './encode'
 import { inspect, original, safePath, type Asset, type Reference } from './inspect'
 import { needProbe, ProbeError, verify } from './marker'
 import { report, type MediaReport, type MediaRun } from './report'
@@ -192,6 +192,7 @@ export async function prepare(job: Job, run: MediaRun): Promise<Prepared> {
   try {
     const prepared = row.decision === 'encoded' ? await encode(file, job.keep, run) :
       passthrough(file, row.verified ? 'verified prebuilt' : row.reason)
+    Object.assign(prepared,await outputDimensions(prepared.data))
     if (prepared.action.startsWith('kept ')) {
       row.decision = 'legacy_passthrough'
       row.reason = prepared.action

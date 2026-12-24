@@ -5,6 +5,7 @@ import {
   type CliStaffUser, type CatalogCliPublishResult, type CatalogCliUpsertPayload, type CatalogCliUpsertResult,
 } from '../../shared/contracts'
 import { adminProductVideo, assertDistinctProductVideos } from '../admin-product-video'
+import { productMediaPatch, storedSize } from '../product-media-dimensions'
 import { bad } from '../store-management'
 import { customization, loadProducts, snapshots, storefrontChannel, taxonomy, type CatalogProduct, type Snapshot } from './reads'
 import { planVariantEdits, flows, offer, stock, variantInput } from './variants'
@@ -18,7 +19,7 @@ function audit(scope: MedusaContainer, actor: Actor, action: string, product: Ca
   }))
 }
 
-function metadataPatch(input: CatalogCliUpsertPayload, current?: CatalogProduct) {
+async function metadataPatch(input: CatalogCliUpsertPayload, current?: CatalogProduct) {
   const old = current?.metadata ?? {}
   const legacy = { ...old.legacy }
   if (input.fresh_drops_weight !== undefined) legacy.fresh_drops_weight = input.fresh_drops_weight
@@ -26,8 +27,11 @@ function metadataPatch(input: CatalogCliUpsertPayload, current?: CatalogProduct)
   const cover = input.catalog_cover_video === undefined ? old.catalog_cover_video : adminProductVideo(input.catalog_cover_video)
   if (input.video !== undefined) legacy.video = adminProductVideo(input.video) ?? ''
   assertDistinctProductVideos(cover, legacy.video ?? old.video)
+  const dimensions = await productMediaPatch({...input,
+    thumbnail:input.thumbnail !== undefined ? input.thumbnail : input.images && (input.images[0] ?? null),
+  },current)
   return {
-    legacy, requires_quote: input.mode === 'custom_quote',
+    ...dimensions.root, legacy:{...legacy,...dimensions.legacy}, requires_quote: input.mode === 'custom_quote',
     ...(input.catalog_cover_video !== undefined && { catalog_cover_video: cover ?? '' }),
     ...(input.video !== undefined && old.video && { video: '' }),
   }
@@ -49,7 +53,7 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
   const { handle, title, mode, categories, collection, tags, images, thumbnail, description, subtitle } = input
   const [[current], tax] = await Promise.all([loadProducts(scope, { handle: [handle] }), taxonomy(scope)])
   const action = current ? 'updated' : 'created'
-  const metadata = metadataPatch(input, current)
+  const metadata = await metadataPatch(input, current)
   const data = {
     handle, title, metadata, sales_channels: [{ id: tax.sales_channel.id }],
     ...(description !== undefined && { description }),
@@ -62,7 +66,7 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
       const image = current?.images.find(i => i.url === url)
       return image ? { id: image.id, url } : { url }
     }) }),
-    ...((thumbnail || images) && { thumbnail: thumbnail ?? images?.[0] ?? null }),
+    ...((thumbnail !== undefined || images) && { thumbnail: thumbnail !== undefined ? thumbnail : images?.[0] ?? null }),
   }
   let id: string
   if (current) {
@@ -99,7 +103,12 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
   await scope.resolve(Modules.PRODUCT).updateProducts(id, { metadata: patch })
   audit(scope, actor, action, product)
   const [snapshot] = await snapshots(scope, [product])
-  return { action, ...snapshot.item }
+  const gallery = product.metadata?.legacy?.gallery_images
+  const gallery_images = Array.isArray(gallery) ? gallery.flatMap(item=>{
+    const size = storedSize(item)
+    return size && images?.includes(item.url) ? [{url:item.url,...size}] : []
+  }) : []
+  return { action, ...snapshot.item, gallery_images }
 }
 
 function issue({ product, spec, item }: Snapshot) {

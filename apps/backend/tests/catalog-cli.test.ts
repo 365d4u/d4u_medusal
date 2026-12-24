@@ -142,7 +142,7 @@ function response() {
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.7.0') {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.9.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
     method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
@@ -157,20 +157,22 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
 
 test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
   setup(t)
-  for (const version of [null, '0.1.0', '0.2.0', 'v0.7.0', '1.0.0-pre']) {
+  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', 'v0.9.0', '1.0.0-pre']) {
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.7.0', latest_version: '0.8.0',
-      message: '当前 d4u CLI 版本过低（需 >= 0.7.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.9.0', latest_version: '0.9.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.9.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
+  process.env.D4U_CLI_MIN_VERSION = '0.7.0'
+  assert.equal((await call('whoami',{}, {},one,'0.8.0')).code,426)
   process.env.D4U_CLI_LATEST_VERSION = '0.10.0'
   const allowed = await call('whoami')
   assert.equal(allowed.code, 200)
-  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.7.0')
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.9.0')
   assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.10.0')
-  process.env.D4U_CLI_MIN_VERSION = '0.8.0'
+  process.env.D4U_CLI_MIN_VERSION = '0.10.0'
   assert.equal((await call('products/upsert')).code, 426)
   assert.equal((await call('whoami', {}, {}, one, '0.10.0')).code, 200)
 })
@@ -368,6 +370,7 @@ for (const kind of ['image','video']) test(kind + ' signed 300s PUT, actor bindi
 })
 
 function catalog(t: TestContext) {
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:404}))
   const products: any[] = [], lists: any[] = [], logs: string[] = []
   const specs = new Map(), levels = new Map(), prices = new Map()
   const channel = { id: 'sc_1', name: '365D4U Storefront' }
@@ -469,7 +472,8 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   const { push, live, products, lists, levels, prices, logs, scope } = catalog(t)
   assert.equal((await push({ ...ring, status: 'published' })).code, 400)
   assert.equal((await push({ ...ring, categories: ['missing'] })).code, 400)
-  const first = (await push(ring)).data
+  const first = (await push({...ring,image_width:300,image_height:600,cover_video_width:720,cover_video_height:1280,
+    detail_video_width:1920,detail_video_height:1080})).data
   assert.equal(first.action, 'created')
   assert.equal(first.status, 'draft')
   assert.equal(first.price_usd, 249)
@@ -477,6 +481,9 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal(first.image_count, 2)
   assert.ok(first.has_cover_video && first.has_detail_video)
   const p = products[0]
+  assert.deepEqual([p.metadata.image_width,p.metadata.image_height,p.metadata.catalog_cover_video_width,p.metadata.catalog_cover_video_height,
+    p.metadata.legacy.video_width,p.metadata.legacy.video_height],[300,600,720,1280,1920,1080])
+  assert.equal(p.metadata.legacy.gallery_images[0].width,300)
   assert.equal(p.metadata.legacy.fresh_drops_weight, 12)
   assert.deepEqual(p.category_ids, ['cat_rings'])
   assert.deepEqual(p.tag_ids, ['gold'])
@@ -511,6 +518,7 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
     const detail = (await call('products/status', { lookup }, scope)).data.product
     assert.equal(detail.id, p.id)
     assert.equal(detail.price_usd, 245)
+    assert.deepEqual([detail.image_width,detail.cover_video_width,detail.detail_video_width,detail.video_width],[300,720,1920,1920])
     assert.equal(detail.variants.length, p.variants.length)
     assert.ok(detail.variants.some((v: any) => v.price_usd === 245))
     assert.ok(!JSON.stringify(detail).includes('cli_audit'))
@@ -597,7 +605,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.8.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.9.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -805,7 +813,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')
-    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.7.0' }
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.9.0' }
     await requireCliStaffAuth(req,response() as any,()=>{})
     if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
     for (const [key,permissions] of Object.entries(rules)) {
@@ -829,14 +837,14 @@ test('landing and public catalog enforce exact methods, live grants and no write
 
 async function productTables(t: TestContext) {
   await pg.exec(`
-    CREATE TABLE product(id text, handle text, title text, status text, created_at timestamp DEFAULT now(), deleted_at timestamp);
+    CREATE TABLE product(id text, handle text, title text, status text, thumbnail text, metadata jsonb, created_at timestamp DEFAULT now(), deleted_at timestamp);
     CREATE TABLE product_category(id text, handle text, deleted_at timestamp);
     CREATE TABLE product_category_product(product_id text, product_category_id text);
   `)
   t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
 }
 
-test('content-read role allows only the eight CLI reads with d4u 0.7.0', async t => {
+test('content-read role allows only the eight CLI reads with d4u 0.9.0', async t => {
   const { scope } = catalog(t)
   await productTables(t)
   await grant([])
@@ -859,7 +867,7 @@ test('content-read role allows only the eight CLI reads with d4u 0.7.0', async t
     ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
   ])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
-    const res = await call(path, reads.get(path), scope, one, '0.7.0')
+    const res = await call(path, reads.get(path), scope, one, '0.9.0')
     assert.equal(res.code, reads.has(path) ? 200 : 403, path)
     if (path === 'whoami') {
       assert.deepEqual(res.data.permissions, ['content-read'])
@@ -887,4 +895,19 @@ test('product list filters before pagination, orders ties, and keeps the total o
   }
   assert.equal((await call('products/list', { limit: '101' })).code, 400)
   assert.equal((await call('products/list', { status: 'unknown' })).code, 400)
+})
+
+test('catalog upsert clears dimensions on replacement or removal, and preserves the unchanged slots',async t=>{
+  const {push,products} = catalog(t)
+  const sized = {...ring,image_width:400,image_height:800,cover_video_width:640,cover_video_height:360,
+    video_width:480,video_height:720}
+  assert.equal((await push(sized)).code,200)
+  const result = (await push({...ring,catalog_cover_video:'https://img.365d4u.com/another.mp4'})).data
+  assert.deepEqual([result.cover_video_width,result.video_width,result.image_width],[null,480,400])
+  const cleared = await push({...ring,video:null,catalog_cover_video:null,images:[],thumbnail:null})
+  assert.equal(cleared.code,200)
+  const m = products[0].metadata
+  assert.deepEqual([m.image_width,m.image_height,m.catalog_cover_video_width,m.catalog_cover_video_height,
+    m.legacy.video_width,m.legacy.video_height],Array(6).fill(null))
+  assert.deepEqual(m.legacy.gallery_images,[])
 })

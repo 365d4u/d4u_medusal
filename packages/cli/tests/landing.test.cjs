@@ -22,7 +22,7 @@ async function fixture(t) {
   const state = { status: 200, body: {} }
   const server = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, 'Bearer ' + token)
-    assert.equal(req.headers['x-d4u-cli-version'], '0.8.0')
+    assert.equal(req.headers['x-d4u-cli-version'], '0.9.0')
     assert.match(req.headers['x-d4u-cli-command'], /^(storefront config|catalog (list|get)|landing (schema|validate|preview|get|status|refresh|revoke))$/)
     const url = new URL(req.url, 'http://localhost')
     let raw = ''

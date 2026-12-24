@@ -105,8 +105,22 @@ for (const [domain, name, source] of [
     assert.equal(digest(upload.content), digest(fs.readFileSync(join(dir,'fresh/media',upload.filename))))
     if (upload.filename === 'motion.gif') assert.deepEqual(upload.content, gif)
   }
+  if (domain === 'catalog') {
+    const body = calls.find(c=>c.action==='products/upsert').body
+    assert.deepEqual([body.image_width,body.image_height],[meta.width,meta.height])
+    assert.deepEqual([body.detail_video_width,body.detail_video_height],[video.streams[0].width,video.streams[0].height])
+    assert.deepEqual(body.gallery_images.map(m=>[m.width,m.height]),[[meta.width,meta.height],[1,1]])
+    const cache = read('fresh/.d4u-upload-cache.json')
+    for (const row of Object.values(Object.values(cache)[0])) {
+      assert.ok(row.width && row.height)
+      delete row.width
+      delete row.height
+    }
+    put('fresh/.d4u-upload-cache.json',cache)
+  }
   const second = await run([...push,strict], { env: { ...env, NODE_OPTIONS } })
   assert.equal(second.summary.url_cache_hit, 3)
+  assert.ok(Object.values(Object.values(read('fresh/.d4u-upload-cache.json'))[0]).every(row=>row.width && row.height))
   assert.equal(second.summary.put_count, 0)
   assert.ok(second.media.every(m => m.cached && !m.uploaded))
   assert.ok(!fs.existsSync(log))

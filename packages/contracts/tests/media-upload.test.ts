@@ -43,9 +43,13 @@ test('image keys use bounded safe stems and never accept paths or control charac
   }
 })
 
-test('complete only takes an opaque ticket', () => {
+test('complete accepts an opaque ticket and optional paired dimensions', () => {
   const value = { upload_ticket: 'abc.' + 'x'.repeat(43) }
   assert.deepEqual(validateDirectImageUploadComplete(value), value)
+  const sized = {...value,width:400,height:800}
+  assert.deepEqual(validateDirectImageUploadComplete(sized),sized)
+  assert.equal(validateDirectImageUploadComplete({...sized,width:8193}),null)
+  assert.equal(validateDirectImageUploadComplete({...value,width:42}),null)
   for (const invalid of [null, [], {}, { upload_ticket: 1 }, { upload_ticket: 'x' }, { ...value, actor_id: 'x' }])
     assert.equal(validateDirectImageUploadComplete(invalid), null)
 })

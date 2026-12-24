@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { MedusaResponse } from '@medusajs/framework/http'
@@ -19,7 +20,7 @@ async function call(body: unknown, owner: Parameters<typeof handleR2VideoUpload>
   return result
 }
 
-test('publishes a size-bound browser R2 upload once and returns only the public video address', async t => {
+test('publishes a size-bound browser R2 upload once and returns the same rotated dimensions on retry', async t => {
   const oldEnv = process.env
   process.env = {
     BUSINESS_ENVIRONMENT: 'test', STOREFRONT_URL: 'https://testmedusa.365d4u.com',
@@ -52,6 +53,15 @@ test('publishes a size-bound browser R2 upload once and returns only the public 
       throw { $metadata: { httpStatusCode: 404 } }
     }
     if (command instanceof GetObjectCommand) {
+      if (command.input.Key === copiedKey) {
+        const data = Buffer.alloc(1000)
+        function box(p:number,size:number,kind:string) {data.writeUInt32BE(size,p);data.write(kind,p+4)}
+        box(0,12,'ftyp');box(12,136,'moov');box(20,128,'trak');box(28,92,'tkhd')
+        data.writeInt32BE(65536,80);data.writeInt32BE(-65536,88)
+        data.writeUInt32BE(640*65536,112);data.writeUInt32BE(360*65536,116)
+        box(120,28,'mdia');box(128,20,'hdlr');data.write('vide',144)
+        return {ContentLength:1000,ContentRange:'bytes 0-999/1000',Body:Readable.from([data])}
+      }
       assert.equal(command.input.Range, 'bytes=0-11')
       assert.equal(command.input.Key, upload.pathname.slice('/synthetic-bucket/'.length))
       return {
@@ -77,8 +87,8 @@ test('publishes a size-bound browser R2 upload once and returns only the public 
   })
   const first = await call({ action: 'complete', receipt: prepared.data.receipt })
   assert.equal(first.status, 200)
-  assert.ok(commands.mock.calls.at(-1)?.arguments[0] instanceof DeleteObjectCommand)
-  assert.deepEqual(first.data, { url: 'https://img.3654u.top/' + copiedKey, type: 'video' })
+  assert.ok(commands.mock.calls.at(-2)?.arguments[0] instanceof DeleteObjectCommand)
+  assert.deepEqual(first.data, { url: 'https://img.3654u.top/' + copiedKey, type: 'video', width:360,height:640 })
   assert.equal(validReviewMedia(first.data), true)
   assert.deepEqual(await call({ action: 'complete', receipt: prepared.data.receipt }), first)
   assert.equal(commands.mock.calls.filter(({ arguments: [command] }) => command instanceof CopyObjectCommand).length, 1)
@@ -117,7 +127,7 @@ test('product videos use the same immutable publication and clean up their stagi
   assert.equal(done.status, 200)
   assert.match(done.data.url, /^https:\/\/img\.3654u\.top\/test_c365\/medusa\/video-.*\.mp4$/)
   assert.deepEqual(commands.mock.calls.map(c => c.arguments[0].constructor.name),
-    ['HeadObjectCommand', 'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand'])
+    ['HeadObjectCommand', 'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand', 'GetObjectCommand'])
 })
 
 test('product upload failures explain the next step without exposing the storage provider', async t => {

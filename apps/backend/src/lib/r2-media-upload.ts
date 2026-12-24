@@ -6,9 +6,10 @@ import { Readable } from 'node:stream'
 import {
   imageUploadFilenameSlug, isImageUploadMimeType, isImageUploadSize,
   validateDirectImageUploadComplete, validateDirectImageUploadPrepare,
-  type DirectImageUploadCompleteResponse, type DirectImageUploadPrepareRequest,
+  type DirectImageUploadCompleteRequest, type DirectImageUploadCompleteResponse, type DirectImageUploadPrepareRequest,
   type DirectImageUploadPrepareResponse, type ImageUploadMimeType,
 } from '../shared/contracts/media-upload'
+import { publishedDimensions } from './media-dimensions'
 import { imageHeaderType } from './cos-media'
 import { reviewUploadAccess, type FeedbackRequest } from './feedback-access'
 import {
@@ -40,9 +41,7 @@ function invalidTicket() {
   return new UploadError(403, 'Please upload the image again.', 'INVALID_UPLOAD_TICKET')
 }
 
-function readTicket(input: unknown, owner: Owner): Ticket {
-  const request = validateDirectImageUploadComplete(input)
-  if (!request) throw invalidTicket()
+function readTicket(request: DirectImageUploadCompleteRequest, owner: Owner): Ticket {
   const [body, mac] = request.upload_ticket.split('.')
   // Compare canonical base64url text, including the final padding bits.
   if (!timingSafeEqual(Buffer.from(mac), Buffer.from(signature(body)))) throw invalidTicket()
@@ -82,15 +81,16 @@ async function prepare(storage: Storage, owner: Owner, request: DirectImageUploa
   }
 }
 
-async function complete(storage: Storage, ticket: Ticket): Promise<DirectImageUploadCompleteResponse> {
+async function complete(storage: Storage, ticket: Ticket, hint: DirectImageUploadCompleteRequest): Promise<DirectImageUploadCompleteResponse> {
   const { pending_key: staging, expected_content_type: mime, expected_size_bytes: bytes } = ticket
   const { prefix, origin, client, bucket } = storage
   if (!staging.startsWith(prefix + 'pending-media/' + ticket.scope + '-')) throw invalidTicket()
   const directory = ticket.scope === 'admin-category' ? 'category-assets/' : ''
   const key = prefix + directory + ticket.filename_slug + '-' + ticket.publication_id + '.' + extension[mime]
-  const result = { url: origin + '/' + key, key, content_type: mime, size_bytes: bytes }
+  const result = async () => ({ url: origin + '/' + key, key, content_type: mime, size_bytes: bytes,
+    ...await publishedDimensions(storage,key,hint) })
   const abortSignal = AbortSignal.timeout(30_000)
-  if (await alreadyPublished(storage, key, staging, mime, bytes, abortSignal)) return result
+  if (await alreadyPublished(storage, key, staging, mime, bytes, abortSignal)) return result()
 
   const source = { Bucket: bucket, Key: staging }
   const invalid = async (): Promise<never> => {
@@ -116,7 +116,7 @@ async function complete(storage: Storage, ticket: Ticket): Promise<DirectImageUp
   if (header.length !== length || imageHeaderType(header) !== mime) return invalid()
 
   await publish(storage, key, staging, mime, head.ETag, abortSignal)
-  return result
+  return result()
 }
 
 export async function handleR2MediaUpload(req: FeedbackRequest, res: MedusaResponse,
@@ -155,9 +155,11 @@ export async function directImageUpload(input: unknown, res: MedusaResponse, own
       const result = await prepare(storage, owner, request)
       return res.json(guestToken ? { ...result, guest_token:guestToken } : result)
     }
-    const ticket = readTicket(input, owner)
+    const request = validateDirectImageUploadComplete(input)
+    if (!request) throw invalidTicket()
+    const ticket = readTicket(request, owner)
     storage = openStorage()
-    return res.json(await complete(storage, ticket))
+    return res.json(await complete(storage, ticket, request))
   } catch (error) {
     if (error instanceof UploadError) return res.status(error.status).json({ code: error.code, message: error.message })
     if (storageStatus(error) === 404 || storageStatus(error) === 412) {

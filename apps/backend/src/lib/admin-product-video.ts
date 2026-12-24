@@ -1,5 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { normalizeComparableVideoUrl, storefrontProductVideoUrl } from '../shared/contracts'
+import { productMediaPatch } from './product-media-dimensions'
 import { bad, managementDb, validAdminMediaUrl } from './store-management'
 
 export const SAME_PRODUCT_VIDEO_ERROR =
@@ -24,126 +25,81 @@ export function adminProductVideo(value: unknown): string | null {
   return url
 }
 
-type StoredVideoMetadata = {
-  catalog_cover_video?: unknown
-  video?: unknown
-  legacy?: { video?: unknown } | null
-}
 type ProductInput = {
-  id?: unknown
-  metadata?: { catalog_cover_video?: unknown; video?: unknown; legacy?: { video?: unknown } | null }
+  id?: string
+  thumbnail?: string | null
+  images?: {url:string}[]
+  metadata?: Record<string,any> | null
 }
 
-function parseEntryVideos(product: ProductInput) {
-  const metadata = product?.metadata
-  if (!metadata || typeof metadata !== 'object') return null
-  const legacyObj =
-    metadata.legacy && typeof metadata.legacy === 'object' ? metadata.legacy : null
-  const hasCover = metadata.catalog_cover_video !== undefined
-  const hasLegacy = metadata.legacy !== undefined
-  const hasLegacyVideo = Boolean(legacyObj && legacyObj.video !== undefined)
-  const detail = hasLegacyVideo ? adminProductVideo(legacyObj!.video) : undefined
-  const cover = hasCover ? adminProductVideo(metadata.catalog_cover_video) : undefined
-  return { metadata, hasCover, hasLegacy, hasLegacyVideo, cover, detail }
+function mediaEdit(product: ProductInput) {
+  const m = product?.metadata
+  return product?.thumbnail !== undefined || Array.isArray(product?.images) ||
+    m?.catalog_cover_video !== undefined || m?.video !== undefined ||
+    m?.legacy?.video !== undefined || m?.legacy === null || Array.isArray(m?.legacy?.gallery_images)
 }
 
-function applyCheckedMetadata(
-  product: ProductInput,
-  create: boolean,
-  existing?: StoredVideoMetadata
-): StoredVideoMetadata | undefined {
-  const parsed = parseEntryVideos(product)
-  if (!parsed) return existing
-  const { metadata, hasCover, hasLegacy, cover, detail } = parsed
-
-  const effectiveCover = hasCover ? cover : (existing?.catalog_cover_video ?? null)
-  const effectiveDetail = hasLegacy
-    ? detail ?? null
-    : (existing?.legacy?.video ?? existing?.video ?? null)
-
-  assertDistinctProductVideos(effectiveCover, effectiveDetail)
-
-  if (hasCover) {
-    // Medusa's shallow metadata merge removes a key on an empty string, not null.
+async function applyCheckedMetadata(product: ProductInput, existing?: ProductInput, create = false) {
+  if (!mediaEdit(product)) return existing
+  const old = existing?.metadata ?? {}
+  const metadata = product.metadata ??= {}
+  const cover = metadata.catalog_cover_video === undefined ? undefined : adminProductVideo(metadata.catalog_cover_video)
+  const raw = metadata.legacy === null ? null : metadata.legacy?.video !== undefined ? metadata.legacy.video : metadata.video
+  const video = raw === undefined ? undefined : adminProductVideo(raw)
+  assertDistinctProductVideos(cover === undefined ? old.catalog_cover_video : cover,
+    video === undefined ? old.legacy?.video || old.video : video)
+  const detailSource = metadata.legacy?.video !== undefined ? metadata.legacy : metadata
+  const dimensions = await productMediaPatch({
+    ...metadata,catalog_cover_video:cover,video,
+    video_width:detailSource.video_width,video_height:detailSource.video_height,
+    thumbnail:product.thumbnail === undefined && create ? product.images?.[0]?.url : product.thumbnail,
+    images:product.images?.map(i=>i.url),
+    gallery_images:Array.isArray(metadata.legacy?.gallery_images)
+      ? metadata.legacy.gallery_images.filter(item=>item?.url && item.type !== 'video') : undefined,
+  },existing)
+  if (cover !== undefined) {
+    // An empty string removes a root key in Medusa's shallow merge.
     if (create && !cover) delete metadata.catalog_cover_video
     else metadata.catalog_cover_video = cover ?? ''
   }
-
-  return {
-    catalog_cover_video: effectiveCover,
-    video: metadata.video !== undefined ? metadata.video : existing?.video,
-    legacy: hasLegacy ? { video: detail ?? null } : existing?.legacy,
+  Object.assign(metadata,dimensions.root)
+  if (video !== undefined) {
+    if (metadata.video !== undefined) metadata.video = ''
+    dimensions.legacy.video = video ?? ''
   }
-}
-
-function needsExistingLookup(product: ProductInput): boolean {
-  const parsed = parseEntryVideos(product)
-  if (!parsed) return false
-  // Only need DB lookup when setting a non-empty video on one side while the other side is omitted.
-  return (Boolean(parsed.cover) && !parsed.hasLegacy) || (Boolean(parsed.detail) && !parsed.hasCover)
-}
-
-async function loadStoredProductMetadata(ids: string[]): Promise<Map<string, StoredVideoMetadata>> {
-  const uniqueIds = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0))]
-  if (!uniqueIds.length) return new Map()
-  const client = await managementDb().connect()
-  try {
-    const { rows } = await client.query<{ id: string; metadata: StoredVideoMetadata | null }>(
-      'SELECT id, metadata FROM product WHERE id = ANY($1::text[]) AND deleted_at IS NULL',
-      [uniqueIds]
-    )
-    return new Map(rows.map(row => [row.id, row.metadata ?? {}]))
-  } finally {
-    client.release()
+  if (Object.keys(dimensions.legacy).length || metadata.legacy) {
+    metadata.legacy = {...old.legacy,...metadata.legacy,...dimensions.legacy}
   }
+  return {thumbnail:product.thumbnail === undefined ? existing?.thumbnail : product.thumbnail,
+    metadata:{...old,...metadata}}
 }
 
 // Native create/update and batch routes also accept arbitrary product metadata.
-export async function validateNativeProductVideos(
-  req: MedusaRequest,
-  _res: MedusaResponse,
-  next: () => void
-) {
-  const body = (req.validatedBody ?? req.body) as ProductInput & {
-    create?: ProductInput[]
-    update?: ProductInput[]
-  }
-  const rawPath = req.originalUrl.split('?')[0].replace(/\/+$/, '')
-  const lowerPath = rawPath.toLowerCase()
-
-  if (lowerPath === '/admin/products/batch') {
-    if (Array.isArray(body?.create)) {
-      for (const product of body.create) applyCheckedMetadata(product, true)
+export async function validateNativeProductVideos(req: MedusaRequest, _res: MedusaResponse, next: () => void) {
+  const body = (req.validatedBody ?? req.body) as ProductInput & {create?:ProductInput[]; update?:ProductInput[]}
+  const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
+  const batch = path.toLowerCase() === '/admin/products/batch'
+  const create = path.toLowerCase() === '/admin/products'
+  const creates = batch ? body?.create : create ? [body] : []
+  if (Array.isArray(creates)) for (const product of creates) await applyCheckedMetadata(product,undefined,true)
+  const updates = batch ? body?.update : create ? [] : [body]
+  if (Array.isArray(updates)) {
+    const idFor = (p: ProductInput) => batch ? p?.id : req.params?.id || decodeURIComponent(path.slice('/admin/products/'.length))
+    const ids = [...new Set(updates.filter(mediaEdit).map(idFor).filter(Boolean))]
+    const stored = new Map<string,ProductInput>()
+    if (ids.length) {
+      const client = await managementDb().connect()
+      try {
+        const {rows} = await client.query<ProductInput & {id:string}>(
+          'SELECT id,thumbnail,metadata FROM product WHERE id=ANY($1::text[]) AND deleted_at IS NULL',[ids])
+        for (const row of rows) stored.set(row.id,row)
+      } finally { client.release() }
     }
-    if (Array.isArray(body?.update)) {
-      // Pre-validate syntax on all entries first, then batch-load existing metadata for partial updates.
-      const lookupIds: string[] = []
-      for (const product of body.update) {
-        if (needsExistingLookup(product) && typeof product?.id === 'string' && product.id.trim()) {
-          lookupIds.push(product.id.trim())
-        }
-      }
-      const storedById = await loadStoredProductMetadata(lookupIds)
-      for (const product of body.update) {
-        const id = typeof product?.id === 'string' && product.id.trim() ? product.id.trim() : null
-        const nextStored = applyCheckedMetadata(product, false, id ? storedById.get(id) : undefined)
-        if (id && nextStored) storedById.set(id, nextStored)
-      }
+    for (const product of updates) {
+      const id = idFor(product)
+      const result = await applyCheckedMetadata(product,id ? stored.get(id) : undefined)
+      if (id && result) stored.set(id,result)
     }
-  } else if (lowerPath === '/admin/products') {
-    applyCheckedMetadata(body, true)
-  } else {
-    const idParam =
-      typeof req.params?.id === 'string' && req.params.id.trim()
-        ? req.params.id.trim()
-        : lowerPath.startsWith('/admin/products/')
-          ? decodeURIComponent(rawPath.slice('/admin/products/'.length))
-          : null
-    let existing: StoredVideoMetadata | undefined
-    if (needsExistingLookup(body) && idParam) {
-      existing = (await loadStoredProductMetadata([idParam])).get(idParam)
-    }
-    applyCheckedMetadata(body, false, existing)
   }
   next()
 }

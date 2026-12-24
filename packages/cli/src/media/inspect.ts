@@ -17,7 +17,7 @@ export function catalogRefs(input: CatalogCliProductManifest) {
   const add = (name?: string | null, slot?: Slot) => {
     if (name) refs.push({ name, slot, remote: !!storefrontHttpsUrl(name) })
   }
-  for (const image of new Set([...(input.images ?? []), input.thumbnail])) add(image)
+  for (const image of new Set([...(input.images ?? []), ...(input.gallery_images ?? []).map(i=>i.url), input.thumbnail])) add(image)
   add(input.catalog_cover_video, 'cover')
   add(input.video, 'detail')
   return refs

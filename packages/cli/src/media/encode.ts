@@ -1,3 +1,5 @@
+import { probeDisplaySize } from '../../../contracts/src/media-probe'
+import type { UploadDimensions } from '../../../contracts/src/media-upload'
 import { execFile } from 'node:child_process'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,7 +10,11 @@ import { comment, seal, verify, xmp } from './marker'
 import type { MediaRun } from './report'
 import { digest, edge, ffmpeg, imageRecipe, limit, MiB, profiles, quality, retry, sharp, videoRecipe } from './spec'
 
-export interface Prepared {
+export function outputDimensions(data: Buffer) {
+  return probeDisplaySize(async (offset,length)=>({bytes:data.subarray(offset,offset+length),total:data.length}))
+}
+
+export interface Prepared extends UploadDimensions {
   data: Buffer; type: string; filename: string; action: string
   videoHash?: string; streamHash?: string; transcodedHash?: string; outputStream?: string
 }

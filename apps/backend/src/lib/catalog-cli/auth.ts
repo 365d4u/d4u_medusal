@@ -17,9 +17,9 @@ export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
-  const globalMin = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
-  const categoryWrite = req.method === 'POST' && req.originalUrl.startsWith('/admin/catalog-cli/categories/')
-  const minVersion = categoryWrite && compareSemver(globalMin,'0.8.0') < 0 ? '0.8.0' : globalMin
+  // Old release overrides must not accidentally readmit dimension-less writers.
+  const minVersion = isCatalogCliVersion(minimum) && compareSemver(minimum,CATALOG_CLI_DEFAULT_MIN_VERSION) > 0
+    ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)

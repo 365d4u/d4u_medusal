@@ -1,3 +1,4 @@
+import { outputDimensions } from '../media/encode'
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,7 +69,7 @@ async function upload(file: string, options: Options) {
     data = await sharp()(input).rotate().resize({width,withoutEnlargement:true}).webp({quality}).toBuffer()
     if (data.length > 10*MiB) throw new Error('Image exceeds 10 MiB')
   }
-  const binding = { category,slot,kind }
+  const binding = { category,slot,kind,...await outputDimensions(data) }
   const request = { ...binding,filename:slot+(video ? '.mp4' : '.webp'),
     content_type:video ? 'video/mp4' : 'image/webp',content_length:data.length }
   if (options['dry-run']) return output({dry_run:true,...request})

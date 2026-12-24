@@ -8,7 +8,7 @@ import {
 } from '../../../../contracts/src/catalog-cli'
 import { api, asJson, output, readJson, saveJson, type Api } from '../../runtime'
 import { UpgradeRequired } from '../../version'
-import { replaceProductMedia, uploadAssets } from '../media'
+import { cacheProductDimensions, uploadedProductMedia, uploadAssets } from '../media'
 import { catalogRefs, inputPath, safePath } from '../../media/inspect'
 import { mediaTools, type Tools } from '../../media/spec'
 import { preflight, type MediaFlags } from '../../media/plan'
@@ -68,8 +68,10 @@ async function push(client: Api, products: Awaited<ReturnType<typeof scan>>, con
     const { input } = group
     try {
       const replace = await uploadAssets(client, group, concurrency, run)
-      const payload = validateCatalogCliUpsertPayload(replaceProductMedia(input, replace))
-      pushed.push(await client.request<CatalogCliUpsertResult>('products/upsert', payload))
+      const payload = validateCatalogCliUpsertPayload(uploadedProductMedia(input, replace))
+      const result = await client.request<CatalogCliUpsertResult>('products/upsert', payload)
+      pushed.push(result)
+      cacheProductDimensions(group,payload,result)
     } catch (error) {
       if (error instanceof UpgradeRequired) throw error
       failed.push({ handle: input.handle, message: (error as Error).message })

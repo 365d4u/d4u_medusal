@@ -30,6 +30,13 @@ export interface CatalogProductCard {
   /** Exclusive video for home, catalog/waterfall, wishlist and shared cards only.
    * Never add it to the product detail gallery or use it as the detail video. */
   cover_video_url?: string | null
+  cover_video_width?: number | null
+  cover_video_height?: number | null
+  detail_video_width?: number | null
+  detail_video_height?: number | null
+  image_width?: number | null
+  image_height?: number | null
+  /** Detail media only. detail_video_width/height are aliases of video_width/height. */
   video_url: string | null
   video_width: number | null
   video_height: number | null
@@ -96,7 +103,7 @@ export interface CatalogContextResponse {
 export interface CatalogProductDetail extends Omit<CatalogProductCard, 'cover_video_url'> {
   description: string
   specifications: string
-  media: {type: 'image' | 'video'; url: string}[]
+  media: {type: 'image' | 'video'; url: string; width?: number | null; height?: number | null}[]
   options: {id: string; title: string; values: string[]}[]
   categories: {id: string; name: string; handle: string}[]
   tags: {id: string; value: string}[]
@@ -355,11 +362,14 @@ export function parseWishlistResult(value: unknown): WishlistResult {
 
 export function parseCatalogProductCard(value: unknown): CatalogProductCard {
   const r = record(value,['id','sales_channel_id','region_id','handle','title','subtitle','thumbnail','hover_image','currency_code','from_price','compare_at_price',
-    'cover_video_url','video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','favorites_count','category_handles','created_at'])
+    'cover_video_url','cover_video_width','cover_video_height','detail_video_width','detail_video_height','image_width','image_height','video_url','video_width','video_height','has_price_range','is_ready_to_ship','requires_quote','custom_pricing','in_stock','sale','rating_avg','review_count','favorites_count','category_handles','created_at'])
   const requires_quote = bool(r.requires_quote,'requires_quote')
   const custom_pricing = parseCardPricing(r.custom_pricing,requires_quote)
   const cover_video_url = r.cover_video_url == null ? null : storefrontProductVideoUrl(r.cover_video_url) ?? invalid('cover_video_url')
   const video_url = r.video_url == null ? null : storefrontHttpsUrl(r.video_url)?.href ?? invalid('video_url')
+  const cover = catalogVideoDimensions(cover_video_url && r.cover_video_width,cover_video_url && r.cover_video_height)
+  const image = catalogVideoDimensions(r.thumbnail && r.image_width,r.thumbnail && r.image_height)
+  const detail = catalogVideoDimensions(video_url && r.video_width,video_url && r.video_height)
   let sale: CatalogProductCard['sale'] = null
   if (r.sale !== null) {
     const s = record(r.sale,['active','label','ends_at','remaining','is_live'])
@@ -378,7 +388,10 @@ export function parseCatalogProductCard(value: unknown): CatalogProductCard {
     subtitle:r.subtitle===null?null:responseText(r.subtitle,'subtitle'),thumbnail:r.thumbnail===null?null:responseText(r.thumbnail,'thumbnail'),
     hover_image:r.hover_image===null?null:responseText(r.hover_image,'hover_image'),currency_code:string(r.currency_code,'currency_code',3),
     ...(r.cover_video_url !== undefined && {cover_video_url}),
-    video_url,...catalogVideoDimensions(video_url && r.video_width,video_url && r.video_height),
+    ...(r.cover_video_width !== undefined && {cover_video_width:cover.video_width,cover_video_height:cover.video_height}),
+    ...(r.image_width !== undefined && {image_width:image.video_width,image_height:image.video_height}),
+    ...(r.detail_video_width !== undefined && {detail_video_width:detail.video_width,detail_video_height:detail.video_height}),
+    video_url,...detail,
     from_price:r.from_price===null?null:major(r.from_price,'from_price'),compare_at_price:r.compare_at_price===null?null:major(r.compare_at_price,'compare_at_price'),
     has_price_range:bool(r.has_price_range,'has_price_range'),is_ready_to_ship:bool(r.is_ready_to_ship,'is_ready_to_ship'),
     requires_quote,custom_pricing,in_stock:bool(r.in_stock,'in_stock'),sale,rating_avg:rating,

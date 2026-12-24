@@ -9,7 +9,22 @@ export const DIRECT_UPLOAD_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
 export type ImageUploadMimeType = typeof IMAGE_UPLOAD_ALLOWED_MIME_TYPES[number]
 
-export interface DirectImageUploadPrepareRequest {
+export interface DisplayDimensions { width: number; height: number }
+export interface UploadDimensions { width?: number | null; height?: number | null }
+export interface DirectVideoUploadCompleteResponse extends UploadDimensions { url: string; type: 'video' }
+export interface DirectVideoUploadPrepareRequest extends UploadDimensions { action: 'prepare'; bytes: number }
+export interface DirectVideoUploadCompleteRequest extends UploadDimensions { action: 'complete'; receipt: string }
+
+export function displayDimensions(width: unknown, height: unknown): DisplayDimensions | null {
+  const valid = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 8192
+  return valid(width) && valid(height) ? { width, height } : null
+}
+
+export function validUploadDimensions({ width, height }: { width?: unknown; height?: unknown }) {
+  return (width == null && height == null) || !!displayDimensions(width,height)
+}
+
+export interface DirectImageUploadPrepareRequest extends UploadDimensions {
   filename: string
   content_type: ImageUploadMimeType
   content_length: number
@@ -23,11 +38,11 @@ export interface DirectImageUploadPrepareResponse {
   expires_in_seconds: number
 }
 
-export interface DirectImageUploadCompleteRequest {
+export interface DirectImageUploadCompleteRequest extends UploadDimensions {
   upload_ticket: string
 }
 
-export interface DirectImageUploadCompleteResponse {
+export interface DirectImageUploadCompleteResponse extends UploadDimensions {
   url: string
   key: string
   content_type: ImageUploadMimeType
@@ -54,17 +69,19 @@ export function imageUploadFilenameSlug(filename: unknown): string | null {
 
 export function validateDirectImageUploadPrepare(input: unknown): DirectImageUploadPrepareRequest | null {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.keys(input).some(k => !['filename', 'content_type', 'content_length'].includes(k))) return null
-  const { filename, content_type, content_length } = input as Record<string, unknown>
+      Object.keys(input).some(k => !['filename', 'content_type', 'content_length','width','height'].includes(k))) return null
+  const { filename, content_type, content_length, width, height } = input as Record<string, unknown>
   if (typeof filename !== 'string' || !imageUploadFilenameSlug(filename) ||
       !isImageUploadMimeType(content_type) || !isImageUploadSize(content_length)) return null
-  return { filename, content_type, content_length }
+  if (!validUploadDimensions({width,height})) return null
+  return { filename, content_type, content_length, ...displayDimensions(width,height) }
 }
 
 export function validateDirectImageUploadComplete(input: unknown): DirectImageUploadCompleteRequest | null {
-  if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
+  if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['upload_ticket','width','height'].includes(k)) ||
       !Object.prototype.hasOwnProperty.call(input, 'upload_ticket')) return null
-  const { upload_ticket } = input as Record<string, unknown>
+  const { upload_ticket, width, height } = input as Record<string, unknown>
   if (typeof upload_ticket !== 'string' || !/^[\w-]{1,2048}\.[\w-]{43}$/.test(upload_ticket)) return null
-  return { upload_ticket }
+  if (!validUploadDimensions({width,height})) return null
+  return { upload_ticket, ...displayDimensions(width,height) }
 }

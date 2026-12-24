@@ -3,6 +3,8 @@ import type { MedusaResponse } from '@medusajs/framework/http'
 import { generateEntityId } from '@medusajs/framework/utils'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
+import { validUploadDimensions, type UploadDimensions } from '../shared/contracts/media-upload'
+import { publishedDimensions } from './media-dimensions'
 import { reviewMediaType } from './cos-media'
 import {
   alreadyPublished, discardInvalid, openStorage, presignPut, publish, storageStatus, UploadError, type Storage,
@@ -59,15 +61,15 @@ async function prepare(storage: Storage, bytes: number, owner: UploadOwner, life
   }
 }
 
-async function complete(storage: Storage, receipt: Receipt, owner: UploadOwner) {
+async function complete(storage: Storage, receipt: Receipt, owner: UploadOwner, hint: UploadDimensions) {
   const { client, bucket, origin, prefix } = storage
   const key = prefix + (owner.kind === 'category'
     ? 'category-assets/' + owner.asset + '-' + receipt.filename.split('-').at(-1)
     : receipt.filename)
   const options = { abortSignal: AbortSignal.timeout(30_000) }
-  const result = { url: origin + '/' + key, type: 'video' as const }
+  const result = async () => ({ url: origin + '/' + key, type: 'video' as const, ...await publishedDimensions(storage,key,hint) })
   const staging = stagingKey(storage, receipt.filename)
-  if (await alreadyPublished(storage, key, staging, contentType, receipt.bytes, options.abortSignal)) return result
+  if (await alreadyPublished(storage, key, staging, contentType, receipt.bytes, options.abortSignal)) return result()
 
   let expectedTag: string | undefined
   if (owner.kind === 'category') {
@@ -103,14 +105,15 @@ async function complete(storage: Storage, receipt: Receipt, owner: UploadOwner) 
   }
 
   await publish(storage, key, staging, contentType, object.ETag, options.abortSignal)
-  return result
+  return result()
 }
 
 export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res: MedusaResponse, format: 'native' | 'catalog' = 'native') {
   res.setHeader('Cache-Control', 'no-store')
-  const data = body as { action?: unknown; bytes?: unknown; receipt?: unknown } | null
+  const data = body as UploadDimensions & { action?: unknown; bytes?: unknown; receipt?: unknown } | null
   let storage: Storage | undefined
   try {
+    if (data && !validUploadDimensions(data)) throw new UploadError(400,'Invalid video dimensions')
     if (owner.kind === 'category' && !/^[a-z0-9-]{1,150}$/.test(owner.asset))
       throw new UploadError(400, 'Invalid category asset')
     if (owner.kind === 'guest-store-review' && data) {
@@ -131,7 +134,7 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
     if (data?.action === 'complete') {
       const receipt = readReceipt(data.receipt, owner)
       storage = openStorage()
-      return res.json(await complete(storage, receipt, owner))
+      return res.json(await complete(storage, receipt, owner, data))
     }
     throw new UploadError(400, 'Please select an MP4 within the upload size limit.')
   } catch (error) {

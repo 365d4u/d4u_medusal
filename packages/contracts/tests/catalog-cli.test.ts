@@ -11,7 +11,7 @@ const ring = example('standard-ring')
 const pendant = example('custom-pendant')
 
 test('catalog version floor accepts stable releases and compares components numerically', () => {
-  assert.equal(CATALOG_CLI_DEFAULT_MIN_VERSION, '0.7.0')
+  assert.equal(CATALOG_CLI_DEFAULT_MIN_VERSION, '0.9.0')
   assert.equal(CATALOG_CLI_VERSION_HEADER, 'x-d4u-cli-version')
   for (const value of [null, undefined, '', 'v0.3.0', '0.03.0', '0.3', '1.0.0-rc.1', '1.0.0+dev', ' 3.0.0', '0.2.99'])
     assert.equal(compareSemver(value, CATALOG_CLI_DEFAULT_MIN_VERSION), -1)
@@ -61,4 +61,15 @@ test('publication requires explicit confirmation and concrete targets', () => {
   for (const payload of [{}, { confirm: true }, { confirm: 'true', handles: ['ring'] }, { confirm: true, handles: ['*'] }])
     assert.throws(() => publish(payload))
   assert.deepEqual(publish({ confirm: true, product_ids: ['prod_one'] }).product_ids, ['prod_one'])
+})
+
+test('catalog accepts nullable, paired display sizes only and retains legacy video aliases',()=>{
+  const payload = {...ring,cover_video_width:1,cover_video_height:8192,video_width:null,video_height:null,
+    detail_video_width:540,detail_video_height:960,image_width:300,image_height:200,
+    gallery_images:[{url:ring.images[0],width:300,height:200}]}
+  assert.deepEqual(upsert(payload),payload)
+  for (const width of ['10',0,-1,8193,null,0.5,NaN]) {
+    assert.throws(()=>upsert({...payload,image_width:width}))
+    assert.throws(()=>upsert({...payload,gallery_images:[{url:ring.images[0],width,height:100}]}))
+  }
 })

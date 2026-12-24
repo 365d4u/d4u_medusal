@@ -383,7 +383,9 @@ test('Store groups batch expanded products and redact quoted rows without changi
       assert.deepEqual(quote.metadata,{color:'gold'})
       assert.deepEqual(quote.variants[0].metadata,{size:7})
       assert.doesNotMatch(JSON.stringify(quote),/100|prices|price_set|calculated_price|catalog_pricing|legacy/)
-      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null,favorites_count:0,cover_video_url:null})
+      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null,favorites_count:0,cover_video_url:null,
+        cover_video_width:null,cover_video_height:null,video_url:null,video_width:null,video_height:null,
+        detail_video_width:null,detail_video_height:null,image_width:null,image_height:null})
       if (row.category_children) assert.deepEqual(row.category_children[0].products,[quote])
     }
     assert.deepEqual(products,[native('p1'),native('p2')])
@@ -615,12 +617,18 @@ test('standard and custom galleries never receive the catalog cover, alone or wi
   for (const id of ['p2','p4']) await upsertProductSpec(pg,{product_id:id,pricing_mode:'custom_quote',updated_by:'staff'})
   await pg.query("UPDATE product SET metadata=$1 WHERE id IN ('p1','p2')",[{catalog_cover_video:cover}])
   await pg.query("UPDATE product SET metadata=$1 WHERE id IN ('p3','p4')",[
-    {catalog_cover_video:cover,legacy:{video,video_width:720,video_height:1280}},
+    {catalog_cover_video:cover,catalog_cover_video_width:1920,catalog_cover_video_height:1080,
+     legacy:{video,video_width:720,video_height:1280,gallery_images:[{url:image,width:450,height:900}]}},
   ])
   for (const input of [{},{feed:'fresh'},{q:'Product'},{collection_id:'c'},{sort:'price'}]) {
     const result = parseCatalogProductsResponse(await get(input))
     assert.equal(result.count,4)
-    for (const card of result.products) assert.equal(card.cover_video_url,cover)
+    for (const card of result.products) {
+      assert.equal(card.cover_video_url,cover)
+      const populated = ['p3','p4'].includes(card.id)
+      assert.deepEqual([card.cover_video_width,card.cover_video_height,card.image_width,card.image_height,
+        card.detail_video_width,card.detail_video_height], populated ? [1920,1080,450,900,720,1280] : Array(6).fill(null))
+    }
   }
   for (const card of (await get()).products) {
     const hasVideo = ['p3','p4'].includes(card.id)
@@ -630,7 +638,7 @@ test('standard and custom galleries never receive the catalog cover, alone or wi
     assertSharedFields(data.product,card)
     assert.deepEqual([card.video_url,card.video_width,card.video_height],hasVideo ? [video,720,1280] : [null,null,null])
     assert.equal(data.product.video_url,hasVideo ? video : null)
-    assert.deepEqual(data.product.media,[{type:'image',url:image},...(hasVideo ? [{type:'video',url:video}] : [])])
+    assert.deepEqual(data.product.media,[{type:'image',url:image,...(hasVideo && {width:450,height:900})},...(hasVideo ? [{type:'video',url:video}] : [])])
     assert.equal(JSON.stringify(data).includes(cover),false)
   }
 })
@@ -1113,7 +1121,7 @@ test('landing catalog keeps requested order and placeholders, scopes facets, san
   await pg.exec(`CREATE TABLE product_collection(id text,title text,handle text,deleted_at timestamptz);
     INSERT INTO product_collection VALUES ('c','Summer','summer',null);
     UPDATE product SET thumbnail='https://img.3654u.top/test/1.jpg',
-      metadata='{"image_width":400,"image_height":500,"internal_note":"secret","catalog_cover_video":"https://img.3654u.top/test/a.mp4"}';
+      metadata='{"image_width":400,"image_height":500,"catalog_cover_video_width":420,"catalog_cover_video_height":820,"legacy":{"video":"https://img.3654u.top/test/b.mp4","video_width":1900,"video_height":1000},"internal_note":"secret","catalog_cover_video":"https://img.3654u.top/test/a.mp4"}';
     UPDATE product SET status='draft',title='private' WHERE id='p2';
     UPDATE product_sales_channel SET sales_channel_id='B' WHERE product_id='p3';
     UPDATE product_variant SET manage_inventory=false WHERE product_id<>'p1';
@@ -1137,6 +1145,7 @@ test('landing catalog keeps requested order and placeholders, scopes facets, san
     assert.equal(item.href,'/product/p1')
     assert.equal(item.price_cents,2500)
     assert.equal(item.image_width,400)
+    assert.deepEqual([item.cover_video_width,item.cover_video_height,item.detail_video_width,item.video_width,item.video_height],[420,820,1900,1900,1000])
     assert.equal(item.cover_video_url,'https://img.3654u.top/test/a.mp4')
     assert.equal(item.collections[0].handle,'summer')
   }
