@@ -626,7 +626,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       if (path.endsWith('/address')) return route.fulfill({ json: { cart,
         shipping_options: [{ id: 'std_free', name: 'Free shipping', amount: '0.00', is_free: true }],
       } })
-      if (req.method() !== 'GET') writes.push(path.split('/').at(-1)!)
+      if (req.method() !== 'GET' && path.includes('/checkout/')) writes.push(path.split('/').at(-1)!)
       if (path.endsWith('/prepare')) return route.fulfill({ json: { prepared: true } })
       if (path.endsWith('/payment')) return route.fulfill({ status: 409, json: { code: 'CHECKOUT_ALREADY_IN_PROGRESS' } })
       if (path.endsWith('/status') && state !== 'missing') return route.fulfill({ json: {
@@ -684,7 +684,8 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       await p.goto('/checkout/return?rt=' + rt)
       await p.getByText('Payment Approved', { exact: true }).waitFor()
       await p.getByText('No further payment is needed.', { exact: true }).waitFor()
-      assert.equal(await p.getByText('Return to Checkout', { exact: true }).count(), 0)
+      assert.equal(await p.getByRole('link', { name: 'Return to Checkout', exact: true }).count(), 0)
+      assert.equal(await p.getByTestId('checkout-return-loading').isVisible(), false)
     }
     for (const [state, label] of [['cancelled','Payment Cancelled'], ['declined','Payment Declined'], ['expired','Checkout Session Expired']]) {
       result = { state, safe_to_retry: true }
@@ -734,33 +735,48 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.waitForURL('**/checkout')
   })
 
-  it('only finishes a recovered PayPal order on an explicit click for the same ref', async () => {
+  it('returns to editable /checkout with return_ref instead of locking on awaiting_provider', async () => {
     const p = page!
     const ref = 'chk_original'
+    const cart = {
+      id: 'cart_return_ref', cart_revision: 'rev_1', currency_code: 'usd', email: sessionCustomerEmail,
+      shipping_address: SAMPLE_ADDRESS, billing_address: SAMPLE_ADDRESS, item_count: 1, promotions: [],
+      items: [{ id: 'line', product_title: 'Ring', quantity: 1, unit_price: '99.00', line_total: '99.00' }],
+      shipping_methods: [{ shipping_option_id: 'std_free' }], item_subtotal: '99.00', total: '99.00',
+      shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+    }
     const writes: string[] = []
+    const statusRefs: Array<string | null> = []
     await p.route('**/account/api/**', route => {
       const req = route.request()
       const url = new URL(req.url())
+      if (url.pathname.endsWith('/cart') || url.pathname.endsWith('/cart/bind')) return route.fulfill({ json: { cart } })
+      if (url.pathname.endsWith('/addresses')) return route.fulfill({ json: { addresses: [] } })
+      if (url.pathname.endsWith('/payment-methods')) return route.fulfill({ json: {
+        methods: FULL_POLICY_METHODS, applepay_enabled: true, applepay_hosted: false, ocean_sandbox: false, ocean: { enabled: true, threshold: 1000 },
+      } })
       if (req.method() !== 'GET') {
         writes.push(url.pathname + '?' + req.postDataJSON().ref)
-        if (writes.length === 2) return route.fulfill({ json: {
-          state: 'completed', order: { id: 'order_paypal' }, attempt_ref: ref, safe_to_retry: false,
-        } })
+        return route.fulfill({ status: 404, json: { code: 'CHECKOUT_SESSION_MISSING' } })
       }
-      if (url.pathname.endsWith('/status') && url.searchParams.get('ref') === ref) {
+      if (url.pathname.endsWith('/status')) {
+        statusRefs.push(url.searchParams.get('ref'))
         return route.fulfill({ json: {
-          state: 'awaiting_provider', attempt_ref: ref, provider_id: 'pp_paypal_paypal', safe_to_retry: false,
+          state: 'awaiting_provider', attempt_ref: ref, cart_id: cart.id, provider_id: 'pp_paypal_paypal', safe_to_retry: false,
         } })
       }
       return route.fulfill({ status: 404, json: { code: 'CHECKOUT_SESSION_MISSING' } })
     })
     await p.goto('/checkout/return?ref=' + ref)
-    await p.getByRole('button', { name: 'Check payment status' }).click()
-    const complete = '/account/api/checkout/complete?' + ref
-    assert.deepEqual(writes, [complete])
-    await p.getByRole('button', { name: 'Finish this PayPal order' }).click()
-    await p.waitForURL('**/checkout/success')
-    assert.deepEqual(writes, [complete, complete])
+    await p.waitForURL((u) => u.pathname === '/checkout')
+    await p.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    await p.waitForFunction(() => !new URL(window.location.href).searchParams.has('return_ref'))
+    assert.deepEqual(writes, ['/account/api/checkout/complete?' + ref])
+    assert.ok(statusRefs.includes(ref))
+    assert.equal(await p.getByText(/Verifying Payment Status|Payment Confirmation Pending/i).count(), 0)
+    for (const { id } of FULL_POLICY_METHODS) {
+      assert.equal(await p.getByTestId('payment-method-' + id).isDisabled(), false)
+    }
   })
 
   it('never reposts on a missing return and only accepts a receipt for the exact ref', async () => {

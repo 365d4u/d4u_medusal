@@ -433,11 +433,12 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.getByTestId('card-pay-button').click()
     await page.waitForURL(approvalPage)
     await page.goBack()
-    await page.getByText('Payment Confirmation Pending').waitFor()
+    await page.locator('[data-testid="card-pay-button"]:enabled').waitFor()
+    assert.equal(await page.getByText('Payment Confirmation Pending').count(), 0)
     assert.equal(await page.getByTestId('card-mobile-sticky-bar').count(), 0)
     assert.equal(await page.getByTestId('card-pay-button').isVisible(), true)
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
-    assert.equal(await page.getByRole('button',{ name:'Check Payment Status' }).count(), 1)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    assert.equal(await page.getByTestId('card-payment-method-ocean_card').isDisabled(), false)
   })
 
   it('/pay/inv_... unified invoice (Klarna) & /payit/[number]/[key]: strictly 1 visible Pay CTA across breakpoints, plus Apple Pay active fallback on mobile', async () => {

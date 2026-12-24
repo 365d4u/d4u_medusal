@@ -1165,7 +1165,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.statusCalls.length, 2)
   })
 
-  it('Part B4: preserves handoff on PAYMENT_PENDING & UNVERIFIED_PAYMENT, recovers via Check Payment Status, and enforces UNALLOCATED_NEEDS_REFUND lock', async () => {
+  it('Part B4: preserves the handoff while pending, allows editing, and locks UNALLOCATED_NEEDS_REFUND', async () => {
     const token = 'tok_385_pending_01'
     state.cards.set(token, makeCard('CC-385-PENDING'))
     state.intentReplies.set(token, [
@@ -1198,8 +1198,6 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     ])
     state.statusReplies.set('pi_385_pend_1', [
       { status: 200, body: { status:'pending',safe_to_retry:false } },
-      { status: 422, body: { code: 'UNVERIFIED_PAYMENT', message: 'Provider signature pending' } },
-      { status: 200, body: { status: 'settled', receipt: makeReceipt('credit_card', 'cst_pay_tr_385_pend_1') } },
     ])
 
     await page.goto(`/pay/${token}`)
@@ -1215,28 +1213,16 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.evaluate(() => {
       ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.({msg:'invalid CVV private-value'})
     })
-    await page.getByTestId('card-pending-verification').waitFor()
+    await page.getByText(/Please check your card number, expiry date and security code/i).waitFor()
     assert.equal(JSON.parse(state.statusCalls[0].rawBody).sdk_event,'validation')
     assert.doesNotMatch(state.statusCalls[0].rawBody,/CVV|private-value|provider_token|payer_id|cancelled/)
-    await page.getByText(/We need to confirm whether/).waitFor()
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
-    assert.ok(
-      await page.evaluate((tok) => Boolean(sessionStorage.getItem('d4u_card_handoff:' + tok)), token),
-      'Handoff must stay persisted while payment verification is pending'
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
+    await page.waitForFunction(
+      () => !(document.querySelector('[data-testid="card-pay-button"]') as HTMLButtonElement)?.disabled
     )
-
-    // First Check Payment Status hits 422 UNVERIFIED_PAYMENT -> stays locked without unlocking duplicate Pay
-    await page.getByTestId('card-verify-payment-button').click()
-    await page.waitForFunction(() => true)
-    await page.getByText(/do not submit a second payment/i).waitFor()
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
-    assert.equal(state.intentCalls.length, 1, 'Must never create a second intent')
-
-    // Second Check Payment Status settles cleanly!
-    await page.getByTestId('card-verify-payment-button').click()
-    await page.getByTestId('card-paid-receipt').waitFor()
-    assert.equal(state.statusCalls.length, 3)
-    assert.deepEqual(state.statusCalls.slice(1).map(c=>JSON.parse(c.rawBody)),[{},{}])
+    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), false)
+    assert.equal(state.intentCalls.length, 1)
+    assert.ok(await page.evaluate(tok => sessionStorage.getItem('d4u_card_handoff:' + tok), token))
 
     // UNALLOCATED_NEEDS_REFUND review lock persists across reload
     const reviewToken = 'tok_385_unallocated_01'
@@ -1400,9 +1386,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     }, tdsUrl)
     await page.waitForURL(tdsUrl)
 
-    // Returning to card link verifies saved handoff via stateless return confirm
+    // Returning to card link verifies saved handoff via stateless return confirm without locking unpaid pending state
     await page.goto(`/pay/${tdsToken}`)
-    await page.getByText(/bank or payment provider is still confirming/i).waitFor()
+    await page.locator('[data-testid="card-pay-button"]:enabled').waitFor()
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
     assert.equal(state.returnCalls.length, 1)
     assert.deepEqual(state.returnCalls[0], { return_ref: tdsRef })
   })
@@ -1442,40 +1429,37 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     }
   }
 
-  it('Item 471 restores a cross-device lock and requires verified cancellation plus a fresh open card', async () => {
+  it('Item 471/651 keeps unconfirmed cross-device pending_attempt unlocked and locks confirmed captured_pending_allocation', async () => {
     const token = 'tok_471_cross_device'
     const intent_id = 'pi_471_cross'
     const attempt = {intent_id,method:'klarna' as const,status:'pending_gateway',status_classification:'in_flight_or_authorized',safe_to_retry:false,can_request_cancel:true}
     state.cards.set(token,makeCard('CC-471',{pending_attempt:attempt}))
-    state.statusReplies.set(intent_id,[
-      {status:200,body:{...attempt,status:'pending',can_request_cancel:false}},
-      {status:200,body:{...attempt,status:'pending'}},
-      {status:200,body:{status:'cancelled',safe_to_retry:true,intent_id}},
-    ])
     await page.goto(`/pay/${token}`)
-    const cancel = page.getByTestId('card-cancel-payment-button')
+    await page.locator('[data-testid="card-pay-button"]:enabled').waitFor()
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
+    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), false)
+
+    // Confirmed captured_pending_allocation locks cleanly until refreshed to open/settled
+    state.cards.set(token,makeCard('CC-471',{pending_attempt:{
+      intent_id,method:'klarna' as const,status:'captured_pending_allocation',safe_to_retry:false,can_request_cancel:false,
+    }}))
+    state.statusReplies.set(intent_id,[
+      {status:200,body:{status:'settled',receipt:makeReceipt('klarna','cst_pay_tr_471')}},
+    ])
+    await page.reload()
     const check = page.getByTestId('card-verify-payment-button')
-    await cancel.waitFor()
+    await check.waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(),true)
-    await cancel.click()
-    await cancel.waitFor({state:'hidden'})
     await check.click()
-    await cancel.waitFor()
-    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/'+token)),cancel.click()])
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(),true)
-    state.cards.set(token,makeCard('CC-471'))
-    await check.click()
-    await check.waitFor({state:'hidden'})
-    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(),false)
-    assert.deepEqual(state.statusCalls.map(c=>JSON.parse(c.rawBody)),[{cancelled:true},{},{cancelled:true},{}])
+    await page.getByTestId('card-paid-receipt').waitFor()
     assert.equal(state.intentCalls.length,0)
   })
 
-  it('Item 471 stops after manual review and honours a rate-limited lookup across pageshow', async () => {
+  it('Item 471/651 stops after manual review and honours a rate-limited lookup across pageshow for confirmed capture', async () => {
     const token='tok_471_manual'
     const intent_id='pi_471_manual'
     state.cards.set(token,makeCard('CC-471-REVIEW',{pending_attempt:{
-      intent_id,status:'pending_gateway',status_classification:'in_flight_or_authorized',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,
+      intent_id,status:'captured_pending_allocation',method:'ocean_card',safe_to_retry:false,can_request_cancel:false,
     }}))
     state.statusReplies.set(intent_id,[{status:429,body:{code:'RATE_LIMITED',message:'Try later'}}])
     await page.goto(`/pay/${token}`)
@@ -1483,7 +1467,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     const response=page.waitForResponse(r=>r.url().endsWith('/pi_471_manual/status') && r.request().method()==='POST')
     await verify.click()
     assert.equal((await response).status(),429)
-    await page.getByText(/do not submit a second payment/i).waitFor()
+    await page.getByText(/could not refresh your payment status/i).waitFor()
     await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})))
     assert.equal(await verify.isDisabled(),true)
     assert.equal(state.statusCalls.length,1)
@@ -1605,7 +1589,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.statusCalls.length, 0)
   })
 
-  it('keeps a post-authorization Apple Pay close locked through duplicate callbacks and a pending reload without cancelling', async () => {
+  it('keeps an unconfirmed Apple Pay close editable through duplicate callbacks and reload without cancelling', async () => {
     await enableWallet()
     const token = 'tok_385_wallet_close'
     state.cards.set(token, makeCard('CC-385-CLOSE'))
@@ -1632,16 +1616,18 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       return sdk.__applePayCheckouts.length
     })
     assert.equal(submissions, 1)
-    await page.getByTestId('card-pending-verification').waitFor()
+    await page.getByText(/Apple Pay sheet was closed/i).waitFor()
     assert.equal(state.statusCalls.length, 1)
     assert.equal(state.statusCalls[0].intentId, reply.body.id)
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
     await page.reload()
-    await page.getByText(/bank or payment provider is still confirming/i).waitFor()
+    await page.locator('[data-testid="card-pay-button"]:enabled').waitFor()
     assert.deepEqual(state.returnCalls, [{ return_ref: reply.body.return_ref }])
     assert.equal(state.intentCalls.length, 1)
-    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), true)
     assert.ok(await page.evaluate(tok => sessionStorage.getItem('d4u_card_handoff:' + tok), token))
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
+    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), false)
   })
 
   it('invalidates a late session on account change and verifies a submitted card while clearing payer details', async () => {
@@ -1703,10 +1689,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.waitForFunction(() =>
       (window as unknown as { __oceanCheckouts: unknown[] }).__oceanCheckouts.length === 1)
     await changeAccount('after-submit')
-    await page.getByTestId('card-pending-verification').waitFor()
-    assert.equal(await page.inputValue('#card-email'), '')
+    await page.waitForFunction(() => (document.querySelector('#card-email') as HTMLInputElement).value === '')
     assert.equal(await page.inputValue('#card-shipping-first-name'), '')
     assert.equal(state.statusCalls.length, 1)
-    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
 })

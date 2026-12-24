@@ -18,13 +18,14 @@ import { formatDateTime, formatMajorDecimalCurrency } from '@/lib/format'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export function CheckoutSuccessClient() {
-  const { clearCartLocal } = useCart()
+  const { cart, clearCartLocal } = useCart()
+  const activeCartId = useRef(cart?.id)
+  activeCartId.current = cart?.id
   const [receipt, setReceipt] = useState<OrderReceiptCookiePayload | null>(null)
   const [loading, setLoading] = useState(true)
   const clearedOrderIdRef = useRef<string | null>(null)
 
   useEffect(() => {
-    clearCartLocal()
     let active = true
     void (async () => {
       try {
@@ -37,6 +38,7 @@ export function CheckoutSuccessClient() {
           if (res.order?.id && clearedOrderIdRef.current !== res.order.id) {
             clearedOrderIdRef.current = res.order.id
             if (res.order.cart_id) {
+              if (res.order.cart_id === activeCartId.current) clearCartLocal()
               clearCheckoutDraft?.({ kind: 'cart', target: res.order.cart_id })
             }
           }

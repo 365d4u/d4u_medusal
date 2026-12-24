@@ -177,6 +177,7 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
     '@/components/cart/CartProvider': { useCart: ctx },
     'next/navigation': { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
     '@/lib/account-api': {
+      fetchAccountSession: async () => ({ authenticated: true }),
       fetchAccountAddresses: async () => ({ addresses: [] }),
       createAccountAddress: async () => { calls.push('sync'); return { address: { id: 'new', ...address } } },
       ...overrides,

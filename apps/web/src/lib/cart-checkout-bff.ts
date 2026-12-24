@@ -3981,6 +3981,17 @@ function bindingForAttempt(
   }
 }
 
+// A late return may still have its signed checkout while another bag is active.
+function completedReturnCleanup(
+  request: Request, secret: string, secure: boolean, nowMs: number, paidCartId: string
+): string[] {
+  const cart = readSignedCartCookie(request, secret, nowMs).payload
+  if (cart && cart.cart_id !== paidCartId) {
+    return [buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure })]
+  }
+  return [...buildClearCartAndCheckoutHeaders(secure), cartDraftCookie('')]
+}
+
 // --- 10. GET /account/api/checkout/status & POST /account/api/checkout/complete ---
 
 function resolveBoundAttemptFromCookie(
@@ -4120,9 +4131,7 @@ export async function handleCheckoutStatusGet(
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
-      buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
-      cartDraftCookie('')
+      ...completedReturnCleanup(request, secret, secure, nowMs, view.cart_id)
     )
   } else if (view.safe_to_retry === true) {
     setCookies.push(
@@ -4285,9 +4294,7 @@ async function mutateBoundAttempt(
         } satisfies OrderReceiptCookiePayload,
         { maxAge: RECEIPT_COOKIE_MAX_AGE_SECONDS, secure, secret }
       ),
-      buildClearStorefrontCookieHeader(CART_COOKIE_NAME, { secure }),
-      buildClearStorefrontCookieHeader(CHECKOUT_COOKIE_NAME, { secure }),
-      cartDraftCookie('')
+      ...completedReturnCleanup(request, secret, secure, nowMs, view.cart_id)
     )
   } else if (view.safe_to_retry === true) {
     setCookies.push(

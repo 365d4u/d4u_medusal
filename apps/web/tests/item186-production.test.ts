@@ -526,12 +526,14 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
   })
 
-  it('recovers an early return by verifying an event with GET, then locks the original link', async () => {
-    replies.push({ ...failure, status: 400 }, unpaid, paid, { body: { invoice: {
+  it('recovers an early return by falling back to editable invoice + verifying an event with GET, then locks the original link', async () => {
+    replies.push({ ...failure, status: 400 }, unpaid, unpaid, paid, { body: { invoice: {
       ...paid.body.invoice, receipt_payment: { provider_id: card, paid_at: '2026-12-01T15:15:25Z' },
     } } }, paid)
     await page.goto(returning)
-    await page.getByText('Payment Confirmation Pending').waitFor()
+    await page.getByTestId('invoice-unpaid-checkout').waitFor()
+    assert.equal(await page.getByText('Payment Confirmation Pending').count(), 0)
+    await page.locator('[data-testid="invoice-pay-button"]:enabled').waitFor()
     for (let i = 0; !notifyStatus && i < 40; i++) await page.waitForTimeout(20)
     assert.ok(notifyStatus)
     const read = page.waitForResponse(r => r.url().endsWith('/pay/api/invoices/' + token))
@@ -545,7 +547,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.goto(link)
     await page.getByTestId('invoice-already-paid').waitFor()
     assert.equal(await pay.count(), 0)
-    assert.deepEqual(apiPaths(), ['/complete','GET','GET','GET','GET'])
+    assert.deepEqual(apiPaths(), ['/complete','GET','GET','GET','GET','GET'])
   })
 
   it('rechecks a delayed return without replaying capture when events are offline', async () => {
@@ -915,12 +917,17 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
   })
 
-  it('prevents payment and switching during a delayed refresh, then shows the receipt', async () => {
+  it('allows switching during a delayed refresh, then shows the receipt', async () => {
     const pending = gate()
     replies.push(unpaid, { ...paid, wait: pending.wait }, paid)
     await page.goto(returning)
     await refresh.click()
-    try { await blocked(pay, choosePaypal, refresh) } finally { pending.release() }
+    try {
+      assert.ok(await pay.isEnabled())
+      await choosePaypal.click()
+      assert.ok(await choosePaypal.isChecked())
+      await blocked(refresh)
+    } finally { pending.release() }
     await receipt.waitFor()
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET'])
     assert.equal(page.url(), origin + link + '/thank-you')
@@ -1040,7 +1047,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await email.inputValue(), '')
   })
 
-  it('verifies a dispatched card on account rotation without replay or an unlocked Pay button', async () => {
+  it('verifies a dispatched card on account rotation without replay or locking the next form', async () => {
     const pending = gate()
     await openCard()
     const oldFrame = await secure.elementHandle()
@@ -1049,7 +1056,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await rotateAccount()
     try {
       await verifying
-      await blocked(pay, choosePaypal, refresh)
+      await blocked(refresh)
+      assert.ok(await pay.isEnabled())
+      assert.ok(await choosePaypal.isEnabled())
       assert.equal(await email.inputValue(), '')
       assert.equal(await oldFrame?.evaluate(el => el.isConnected), false)
       assert.equal(await page.evaluate('window.submissionCount'), 1)
@@ -1083,7 +1092,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.ok(oldFrame)
       replies.push({ body: { invoice: { ...invoice, payment_choice: choice } } })
       await refresh.click()
-      await page.locator('#invoice-email:enabled').waitFor()
+      await oldFrame.waitForElementState('hidden')
       assert.equal(await oldFrame.evaluate(frame => frame.isConnected), false)
       assert.equal(await page.getByTestId('ocean-embedded-panel').count(), choice.provider_id === card ? 1 : 0)
       assert.equal(await page.getByTestId('invoice-method-' + choice.provider_id).getAttribute('aria-checked'), 'true')
@@ -1179,7 +1188,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
-  it('keeps the in-flow pay button disabled during refresh and preserves a draft on refresh', async () => {
+  it('keeps the in-flow pay button enabled during refresh and preserves a draft on refresh', async () => {
     const pending = gate()
     replies.push(unpaid, unpaid, { ...paid, wait: pending.wait }, paid)
     const now = Date.now()
@@ -1190,11 +1199,11 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await mobilePay.count(), 0)
     await street.fill('Draft St')
     await refresh.click()
-    await page.locator('#invoice-shipping-address-1:enabled').waitFor()
+    await page.locator('button:enabled', { hasText: 'Refresh Status' }).waitFor()
     assert.equal(await street.inputValue(), 'Draft St')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await refresh.click()
-    try { await blocked(pay) }
+    try { assert.ok(await pay.isEnabled()) }
     finally { pending.release() }
     await receipt.waitFor()
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
@@ -1379,15 +1388,12 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
-  it('retries a failed return with complete only, keeping the return query until confirmed', async () => {
+  it('falls back to GET on a failed return verify and immediately opens receipt when paid', async () => {
     replies.push(failure, paid, paid)
     await page.goto(returning)
-    await page.getByText('Payment Confirmation Pending').waitFor()
-    assert.equal(page.url(), origin + returning)
-    assert.doesNotMatch(await page.locator('body').innerText(), /publishable|api-key/i)
-    await page.getByRole('button', { name: 'Try Again' }).click()
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', '/complete', 'GET'])
+    assert.doesNotMatch(await page.locator('body').innerText(), /publishable|api-key/i)
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET'])
     assert.equal(page.url(), origin + link + '/thank-you')
   })
 
@@ -1466,7 +1472,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(requests,['GET /account/api/checkout/status'])
   })
 
-  it('blocks every checkout submit while a delayed status read restores a Klarna approval', async () => {
+  it('keeps checkout editable during status lookup and blocks every submit after Klarna approval', async () => {
     const pending = gate()
     const plan = 'pp_oceanpayment-klarna_oceanpayment'
     const cart = {
@@ -1506,8 +1512,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       await express.waitFor()
       assert.equal(await primary.isVisible(), true)
       assert.equal(await sticky.count(), 0)
-      await blocked(primary, express)
-      await form.evaluate(el => (el as HTMLFormElement).requestSubmit())
+      assert.ok(await primary.isEnabled())
+      assert.ok(await express.isEnabled())
     } finally { pending.release() }
     await page.getByText('Payment Approved', { exact: true }).waitFor()
     await blocked(express)

@@ -99,7 +99,9 @@ describe('Item 464 private return drafts', () => {
         return Response.json(binding === card ? open : { invoice: { status: 'failed' } })
       }
       const consume = () => handleCheckoutDraft(request(body, cookie), { env, fetchImpl })
-      const [one, two] = await Promise.all([consume(), consume()])
+      // Either concurrent reader can win the single-use grant.
+      const [one, two] = (await Promise.all([consume(), consume()])).sort((a, b) => a.status - b.status)
+      assert.equal(one.status, 200)
       assert.deepEqual(await one.json(), contact)
       assert.match(one.headers.get('set-cookie')!, /Max-Age=0/)
       assert.equal(one.headers.get('cache-control'), 'private, no-store')
