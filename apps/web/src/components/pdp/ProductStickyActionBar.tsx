@@ -335,7 +335,7 @@ export function ProductStickyActionBar({
       aria-hidden={!visible}
       data-pdp-sticky-bar="true"
       data-pdp-sticky-visible={visible ? 'true' : 'false'}
-      className={`fixed inset-x-0 bottom-0 z-[40] border-t border-[#e5e2dc] bg-white shadow-[0_-4px_20px_rgba(17,17,17,0.06)] pb-[env(safe-area-inset-bottom,0px)] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform ${
+      className={`fixed inset-x-0 bottom-[calc(71px+max(0.5rem,env(safe-area-inset-bottom,0px)))] md:bottom-0 z-[40] border-t border-[#e5e2dc] bg-white shadow-[0_-4px_20px_rgba(17,17,17,0.06)] pb-0 md:pb-[env(safe-area-inset-bottom,0px)] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform ${
         visible
           ? 'translate-y-0 opacity-100'
           : 'translate-y-full opacity-0 pointer-events-none'
@@ -362,7 +362,7 @@ export function ProductStickyActionBar({
               onClickCapture={handleQuotePanelClickCapture}
               onChannelSelect={() => closeQuoteMenu(false)}
               onNavigateLinkClick={() => closeQuoteMenu(false)}
-              className="pointer-events-auto w-[320px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-92px)]"
+              className="pointer-events-auto w-[320px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-172px)] md:max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-92px)]"
             />
           </div>
         </div>

@@ -149,8 +149,15 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
       }
     }
   }
+  if (sources.products && !isSuperAdmin)
+    sources['catalog-read'] = [...(sources['catalog-read'] ?? []), ...sources.products]
   const permissions = STAFF_PERMISSION_CODES.filter(code => sources[code])
   return { enabled:!!permissions.length,isSuperAdmin,permissions,sources }
+}
+
+// CLI-only grants remain visible in role previews but cannot enable browser access.
+export function hasAdminAccess(access: StaffEffectiveAccess) {
+  return access.isSuperAdmin || access.permissions.some(code => code !== 'content-read' && code !== 'catalog-read')
 }
 
 export function employee(directory: Directory, p: Person): StaffEmployee {

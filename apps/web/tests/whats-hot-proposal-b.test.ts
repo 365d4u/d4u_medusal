@@ -215,7 +215,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     )
   })
 
-  it('enforces unified pure-white canvas, shared 4:5 card, zero backdrop-blur, hover redline, and Customer Says mojibake guard across all 4 sections', () => {
+  it('enforces unified pure-white canvas, shared 1:1 square card, zero backdrop-blur, hover redline, and Customer Says mojibake guard across all 4 sections', () => {
     const webRoot = path.resolve(import.meta.dirname, '..')
     const read = (relPath: string) => readFileSync(path.join(webRoot, relPath), 'utf8')
     const stripComments = (src: string) =>
@@ -304,10 +304,12 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     assert.ok(cleanReviews.includes('eyebrow="VERIFIED CLIENTS"'))
     assert.ok(cleanReviews.includes('title="Customer Says"'))
 
-    // 4. Shared 4:5 EditorialShowcaseCard across Fresh Drops, What's Hot, and Collections
+    // 4. Shared 1:1 square EditorialShowcaseCard across Fresh Drops, What's Hot, and Collections
     assert.ok(cleanShelf.includes('<EditorialShowcaseCard'))
     assert.ok(cleanWhatsHot.includes('<EditorialShowcaseCard'))
-    assert.ok(cleanCard.includes('aspect-[4/5]'))
+    assert.ok(cleanCard.includes('aspect-square'))
+    assert.equal(cleanCard.includes('aspect-[4/5]'), false)
+    assert.ok(cleanCard.includes('object-cover object-center'))
     assert.ok(cleanCard.includes('lg:w-[calc((100%-54px)/4)]'))
     assert.ok(cleanCard.includes('lg:gap-[18px]'))
 

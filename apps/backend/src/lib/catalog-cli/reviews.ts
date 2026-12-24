@@ -19,6 +19,8 @@ interface Review {
   status: ReviewStatus
   review_date: string
   helpful_count?: number
+  pinned?: boolean
+  is_pinned?: boolean
   media?: { type: string; url: string }[]
 }
 const key = 'reviews'
@@ -41,13 +43,19 @@ export async function reviews(action: string, actor: Actor, body: unknown, query
     const revision = Number(doc?.revision ?? 0)
     if (action === 'status') {
       const { rows: found, missing } = lookup(queryIds(query), rows, matches)
-      return { reviews: found.map(row => summary(row, revision)), missing, revision, public_url }
+      return { reviews: found.map(row => query.detail === '1' ? {
+        ...summary(row, revision), content: row.content, pinned: row.pinned ?? row.is_pinned ?? null,
+        media: (row.media ?? []).map(({ type, url }) => ({ type, url })),
+      } : summary(row, revision)), missing, revision, public_url }
     }
-    const items = rows.map(row => ({ ...row, status: row.status || 'approved' }))
+    const rating = query.rating
+    if (rating !== undefined && (typeof rating !== 'string' || !/^[1-5]$/.test(rating))) throw bad('Invalid rating')
+    const items = rows.filter(row => rating === undefined || Number(row.rating) === Number(rating))
+      .map(row => ({ ...row, status: row.status || 'approved' }))
       .sort((a, b) => String(b.review_date).localeCompare(String(a.review_date)))
     const { rows: page, ...meta } = list(items, query, reviewStatuses,
       r => [r.id, r.source_id, r.reviewer_name, r.title, r.content, r.source_platform])
-    return { reviews: page.map(row => summary(row, revision)), ...meta, revision, public_url }
+    return { reviews: page.map(row => summary(row, revision)), ...meta, revision, public_url, ...(rating && { rating: Number(rating) }) }
   }
 
   if (action === 'upsert') {

@@ -196,7 +196,7 @@ export function ProductCard({
         className={`relative w-full ${mediaLayoutClasses} bg-[#f5f5f5] overflow-hidden rounded-[12px] isolate`}
       >
         {pillLabel ? (
-          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full border border-white/15 bg-[#111111] text-white px-[10px] py-[4px] text-[11px] font-medium tracking-[0.02em] leading-none">
             {pillLabel}
           </span>
         ) : null}
@@ -218,7 +218,7 @@ export function ProductCard({
                 sizes={sizes}
                 alt={product.title}
                 loading="lazy"
-                className="w-full h-full object-cover block opacity-100 backface-hidden"
+                className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
               />
 
               {shouldMountHover && hoverImageUrl ? (
@@ -240,7 +240,7 @@ export function ProductCard({
                     if (retryOriginalImage(event.currentTarget)) return
                     setFailedHoverSrc(hoverImageUrl)
                   }}
-                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
                     isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
                   }`}
                 />

@@ -24,6 +24,13 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.finance',
   'custom_order.admin',
   'contact-channels-edit',
+  'content-read',
+  'category-preview',
+  'category-edit',
+  'category-publish',
+  'catalog-read',
+  'landing-edit',
+  'landing-preview',
 ] as const
 
 export type StaffPermission = (typeof STAFF_PERMISSION_CODES)[number]
@@ -258,6 +265,10 @@ let staffAccessUnauthorizedHandler: UnauthorizedHandler | null = null
 
 export function registerStaffAccessUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   staffAccessUnauthorizedHandler = handler
+}
+
+export function notifyStaffAccessUnauthorized() {
+  staffAccessUnauthorizedHandler?.()
 }
 
 function parseRetryAfterSeconds(
@@ -597,6 +608,54 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     zhDesc: '查看收款账单、手工发票及支付记录',
     enDesc: 'View billing records, manual invoices and payment links',
   },
+  'catalog-read': {
+    code: 'catalog-read',
+    group: 'catalog_customers',
+    zh: '商品目录只读',
+    en: 'Catalog Read-Only',
+    zhDesc: '只读查询当前渠道的公开商品与目录信息',
+    enDesc: 'Read-only access to public catalog products in the current sales channel',
+  },
+  'category-preview': {
+    code: 'category-preview',
+    group: 'catalog_customers',
+    zh: '分类页预览',
+    en: 'Category Page Preview',
+    zhDesc: '只读查看分类页草稿内容、变更对比及受保护预览页面',
+    enDesc: 'View category page drafts, diffs, and protected preview pages (read-only)',
+  },
+  'category-edit': {
+    code: 'category-edit',
+    group: 'catalog_customers',
+    zh: '分类页编辑',
+    en: 'Category Page Edit',
+    zhDesc: '上传分类素材、创建、编辑及撤销分类页草稿与受保护预览链接（不可直接发布上线）',
+    enDesc: 'Upload category assets and create, edit, or revoke category page drafts and preview links (cannot publish live)',
+  },
+  'category-publish': {
+    code: 'category-publish',
+    group: 'catalog_customers',
+    zh: '分类页发布',
+    en: 'Category Page Publish',
+    zhDesc: '正式发布新版分类页、回滚历史版本、恢复默认模板及刷新前台缓存',
+    enDesc: 'Publish live category pages, roll back releases, reset to default template, and revalidate storefront cache',
+  },
+  'landing-edit': {
+    code: 'landing-edit',
+    group: 'catalog_customers',
+    zh: '落地页草稿编辑',
+    en: 'Landing Draft Edit',
+    zhDesc: '读取站点配置，创建、编辑、刷新及撤销落地页草稿与预览链接',
+    enDesc: 'Read storefront settings and create, edit, refresh, or revoke landing drafts and preview links',
+  },
+  'landing-preview': {
+    code: 'landing-preview',
+    group: 'catalog_customers',
+    zh: '落地页草稿预览',
+    en: 'Landing Draft Preview',
+    zhDesc: '只读查看落地页草稿内容及受保护预览页面',
+    enDesc: 'View landing drafts and protected landing preview pages (read-only)',
+  },
   products: {
     code: 'products',
     group: 'catalog_customers',
@@ -620,6 +679,14 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Customers',
     zhDesc: '查看与维护客户档案及历史订单',
     enDesc: 'View and maintain customer profiles and order history',
+  },
+  'content-read': {
+    code: 'content-read',
+    group: 'catalog_customers',
+    zh: '内容只读查阅（CLI）',
+    en: 'Read-only content access (CLI)',
+    zhDesc: '仅允许通过 d4u CLI 只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
+    enDesc: 'View products, categories, Daily and Customer Say through the d4u CLI only. No writing or publishing.',
   },
   reviews: {
     code: 'reviews',

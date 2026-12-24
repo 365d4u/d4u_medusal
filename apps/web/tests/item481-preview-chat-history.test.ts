@@ -256,6 +256,16 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
                   instagram_handle: '365d4u',
                   last_at: '2026-12-20T12:00:00.000Z',
                   crm_internal_id: 'LEAK_ME_NOT',
+                  account_label: 'support@custom365d.com',
+                  avatar_url: 'https://private.example.test/agent.jpg',
+                },
+                {
+                  key: 'W'.repeat(43), channel: 'whatsapp', instagram_handle: 'custom365d',
+                  account_label: '+1 (617) 309-7363', last_at: '2026-12-19T12:00:00.000Z',
+                },
+                {
+                  key: 'F'.repeat(43), channel: 'facebook', account_label: 'private@example.test',
+                  last_at: '2026-12-18T12:00:00.000Z',
                 },
               ],
               selected: VALID_THREAD_KEY,
@@ -306,6 +316,14 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
           channel: 'instagram',
           instagram_handle: '365d4u',
           last_at: '2026-12-20T12:00:00.000Z',
+        },
+        {
+          key: 'W'.repeat(43), channel: 'whatsapp', instagram_handle: null,
+          account_label: '+1 (617) 309-7363', last_at: '2026-12-19T12:00:00.000Z',
+        },
+        {
+          key: 'F'.repeat(43), channel: 'facebook', instagram_handle: null,
+          last_at: '2026-12-18T12:00:00.000Z',
         },
       ],
       selected: VALID_THREAD_KEY,

@@ -240,28 +240,28 @@ test('426, error codes and server minimum headers override the cache, including 
   fs.mkdirSync(join(dir, '.d4u'))
   put('product.json', sample)
   for (const [action, status, body] of [
-    ['whoami', 426, { min_version: '0.5.0', latest_version: '0.6.0' }],
-    ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.5.0', latest_version: '0.6.0' }],
+    ['whoami', 426, { min_version: '0.8.0', latest_version: '0.9.0' }],
+    ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.8.0', latest_version: '0.9.0' }],
   ]) {
-    put(path, { checked_at: Date.now(), min_version: '0.5.0' })
+    put(path, { checked_at: Date.now(), min_version: '0.8.0' })
     state.upgrade = { action, status, body }
     const result = await run(action === 'whoami' ? ['whoami'] : push, { env, code: 42 })
     assert.equal(result.code, 'CLI_UPGRADE_REQUIRED')
-    assert.equal(result.current_version, '0.5.0')
-    assert.equal(result.min_version, '0.5.0')
-    assert.equal(result.latest_version, '0.6.0')
+    assert.equal(result.current_version, '0.8.0')
+    assert.equal(result.min_version, '0.8.0')
+    assert.equal(result.latest_version, '0.9.0')
     assert.equal(result.upgrade_command, 'd4u upgrade')
     assert.ok(!fs.existsSync(join(dir, path)))
   }
   const images = ['a.gif','b.gif','c.gif','d.gif']
   for (const name of images) put(name, Buffer.concat([gif, Buffer.from(name)]))
   put('product.json', { ...sample, images })
-  state.upgrade = { action: 'media/prepare', status: 426, body: { min_version: '0.6.0' } }
-  assert.equal((await run([...push, '--concurrency', '2'], { env, code: 42 })).min_version, '0.6.0')
+  state.upgrade = { action: 'media/prepare', status: 426, body: { min_version: '0.9.0' } }
+  assert.equal((await run([...push, '--concurrency', '2'], { env, code: 42 })).min_version, '0.9.0')
   assert.ok(calls.filter(c => c.action === 'media/prepare').length <= 2)
-  state.minVersion = '0.6.0'
-  assert.equal((await run(['whoami'], { env, code: 42 })).min_version, '0.6.0')
-  put(path, { checked_at: Date.now(), min_version: '0.6.0' })
+  state.minVersion = '0.9.0'
+  assert.equal((await run(['whoami'], { env, code: 42 })).min_version, '0.9.0')
+  put(path, { checked_at: Date.now(), min_version: '0.9.0' })
   assert.equal((await run(['logout'], { env })).logged_out, true)
   assert.equal(calls.at(-1).action, 'logout')
 })

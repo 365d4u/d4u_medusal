@@ -17,6 +17,7 @@ import {
 
 type Scope = 'admin-product' | 'store-review' | 'admin-daily'
 type Owner = { scope: Scope; actor_id: string; guest?: true }
+  | { scope: 'admin-category'; actor_id: string; asset: string; guest?: never }
 type Ticket = Owner & {
   pending_key: string
   expected_content_type: ImageUploadMimeType
@@ -46,10 +47,12 @@ function readTicket(input: unknown, owner: Owner): Ticket {
   // Compare canonical base64url text, including the final padding bits.
   if (!timingSafeEqual(Buffer.from(mac), Buffer.from(signature(body)))) throw invalidTicket()
   const ticket = JSON.parse(Buffer.from(body, 'base64url').toString()) as Ticket
-  if (ticket.scope !== owner.scope || ticket.guest !== owner.guest || ticket.actor_id !== owner.actor_id ||
+  if (ticket.scope !== owner.scope ||
+      (owner.scope === 'admin-category' && ticket.filename_slug !== owner.asset) ||
+      ticket.guest !== owner.guest || ticket.actor_id !== owner.actor_id ||
       !Number.isSafeInteger(ticket.exp) || ticket.exp <= Date.now() / 1000 ||
       !isImageUploadMimeType(ticket.expected_content_type) || !isImageUploadSize(ticket.expected_size_bytes) ||
-      !/^[a-z0-9-]{1,80}$/.test(ticket.filename_slug) || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ticket.publication_id))
+      !/^[a-z0-9-]{1,150}$/.test(ticket.filename_slug) || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ticket.publication_id))
     throw invalidTicket()
   return ticket
 }
@@ -64,7 +67,7 @@ async function prepare(storage: Storage, owner: Owner, request: DirectImageUploa
     pending_key: pending,
     expected_content_type: content_type,
     expected_size_bytes: content_length,
-    filename_slug: owner.scope === 'store-review' ? 'review-' + id :
+    filename_slug: owner.scope === 'admin-category' ? owner.asset : owner.scope === 'store-review' ? 'review-' + id :
       owner.scope === 'admin-daily' ? 'daily-' + id : imageUploadFilenameSlug(filename)!,
     publication_id: generateEntityId(),
     exp: Math.floor(Date.now() / 1000) + lifetime,
@@ -83,7 +86,8 @@ async function complete(storage: Storage, ticket: Ticket): Promise<DirectImageUp
   const { pending_key: staging, expected_content_type: mime, expected_size_bytes: bytes } = ticket
   const { prefix, origin, client, bucket } = storage
   if (!staging.startsWith(prefix + 'pending-media/' + ticket.scope + '-')) throw invalidTicket()
-  const key = prefix + ticket.filename_slug + '-' + ticket.publication_id + '.' + extension[mime]
+  const directory = ticket.scope === 'admin-category' ? 'category-assets/' : ''
+  const key = prefix + directory + ticket.filename_slug + '-' + ticket.publication_id + '.' + extension[mime]
   const result = { url: origin + '/' + key, key, content_type: mime, size_bytes: bytes }
   const abortSignal = AbortSignal.timeout(30_000)
   if (await alreadyPublished(storage, key, staging, mime, bytes, abortSignal)) return result
@@ -146,7 +150,7 @@ export async function directImageUpload(input: unknown, res: MedusaResponse, own
   try {
     if (action === 'prepare') {
       const request = validateDirectImageUploadPrepare(input)
-      if (!request) throw new UploadError(400, 'Please select a supported image up to 10 MiB.', 'INVALID_MEDIA_FILE')
+      if (!request || (owner.scope === 'admin-category' && (request.content_type === 'image/gif' || !/^[a-z0-9-]{1,150}$/.test(owner.asset)))) throw new UploadError(400, 'Please select a supported image up to 10 MiB.', 'INVALID_MEDIA_FILE')
       storage = openStorage()
       const result = await prepare(storage, owner, request)
       return res.json(guestToken ? { ...result, guest_token:guestToken } : result)

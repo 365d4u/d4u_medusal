@@ -4,7 +4,13 @@
 
 登录后进入 /account/chat-history。页面只在打开、刷新、切换会话或读取更早记录时访问历史消息。切换渠道时可以选择该渠道下的不同对话。没有发送、修改、删除和已读回执操作。个人中心概览不会预取聊天。
 
-Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`。后端按工作区 1 的渠道账号 ID 匹配公开用户名，只向页面返回 `instagram_handle`，不返回账号 ID。新增或更名时需同步更新 `apps/backend/src/adapters/chat-history.ts` 中的 `instagramHandles`。未匹配时显示 `Instagram · 日期`。
+## 历史会话的我方账号
+
+客户本人和授权员工预览使用同一份会话信息。会话标题和每条我方回复按原工作区、渠道和渠道账号显示，切换会话或翻页不按当前客服、站点品牌或联系菜单重新推断。客户一侧仍显示 You 或 Customer。消息读取、附件鉴权和分页范围不变。
+
+- Instagram 使用 `instagram_handle`。工作区 1 账号 5 显示 `@custom365d`，沿用旧 Chatwoot 的 `templates/_customer_message_items.html` 为该收件箱选择的 `static/custom365d.jpg`，同一文件随官网放在 `/images/chat-custom365d.jpg`。头像缺失或加载失败时用渠道图标。
+- 其他可核实的经营账号通过可选的 `account_label` 返回 WhatsApp 业务号码、iMessage 尾号、Facebook 主页名或客服邮箱。尚未核实账号时只显示渠道，其他账号不复用 Custom365d 头像。后端和两种网页入口不接受浏览器传入的身份，不下发 CRM 账号 ID、第三方头像地址或员工信息。
+- 增加映射先核对 CRM 的工作区、原渠道账号及接入记录，维护 `apps/backend/src/adapters/chat-history.ts` 中的映射和 `packages/contracts/src/customer-tools.ts` 中允许展示的名称，并在后端执行 `npm run sync:shared`。当前映射以账号为单位，没有逐个日期的头像快照。
 
 ## 重试和排查
 

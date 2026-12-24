@@ -56,7 +56,7 @@ function timestamp(value: any, depth = 0): number {
   return ms >= Date.UTC(2000,0) && ms <= Date.UTC(2100,0) ? ms : 0
 }
 
-export function timeline(items: any[]) {
+export function timeline(items: any[], detail = false) {
   const used = new Set<string>()
   const suffixes = new Map<string, number>()
   return items.flatMap((entry, index) => {
@@ -68,13 +68,16 @@ export function timeline(items: any[]) {
     const files = fields['每日出货素材']
     const media: any[] = Array.isArray(files) ? files : Array.isArray(files?.value) ? files.value : []
     const urls = new Set<string>()
+    const slots: { type: string; url: string }[] = []
     let has_video = false
     for (const file of media) {
       const url = file?.media_url ?? file?.url ?? file?.tmp_url
       if (typeof url !== 'string' || !/^https:\/\//i.test(url) || urls.has(url)) continue
       urls.add(url)
-      if ([file.type,file.mime_type,file.file_type,file.media_type].some(v => /^video(?:\/|$)/i.test(v))
-        || /\.(mp4|mov|webm|m4v|m3u8)(?:[?#]|$)/i.test(url)) has_video = true
+      const video = [file.type,file.mime_type,file.file_type,file.media_type].some(v => /^video(?:\/|$)/i.test(v))
+        || /\.(mp4|mov|webm|m4v|m3u8)(?:[?#]|$)/i.test(url)
+      if (video) has_video = true
+      if (detail) slots.push({ type: video ? 'video' : 'image', url })
     }
     if (!id && !time && !urls.size && !fields['邮箱']) return []
     const product_code = !id ? 'ORDER-' + (index + 1) : /^[A-Za-z0-9_#./+ -]{1,120}$/.test(id) && /[a-z0-9]/i.test(id)
@@ -89,6 +92,7 @@ export function timeline(items: any[]) {
     used.add(anchor_id.toLowerCase())
     const record_id = /^[\w.:-]{1,128}$/.test(record) ? record : ''
     return [{
+      ...(detail && { media: slots }),
       source_id: record_id.replace(/^cli:/, ''), record_id, product_code, status: 'published' as const,
       completed_at: time ? new Date(time).toISOString() : null, media_count: urls.size, has_video,
       anchor_id, public_url: timelineUrl(anchor_id),

@@ -9,6 +9,7 @@
     "typecheck": "../../apps/backend/node_modules/.bin/tsc -p tsconfig.json --noEmit",
     "test": "TS_NODE_PROJECT=tsconfig.json node --require ../../apps/backend/node_modules/ts-node/register --test tests/*.test.ts"
   },
-  "dependencies": {},
-  "devDependencies": {}
+  "dependencies": {
+    "zod": "4.6.7"
+  }
 }

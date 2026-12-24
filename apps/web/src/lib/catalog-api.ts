@@ -77,6 +77,7 @@ export interface CategoryNode {
   id: string
   handle: string
   name: string
+  description?: string | null
   parentId: string | null
   pathSegments: string[]
   href: string
@@ -257,6 +258,9 @@ export interface PolicyFaqItem {
 export interface GlobalPoliciesView {
   processStandard: StructuredContentBlock[]
   processCustom: StructuredContentBlock[]
+  processFlashSale?: StructuredContentBlock[]
+  processSemiDeposit?: StructuredContentBlock[]
+  faqDescription?: StructuredContentBlock[]
   shipping: StructuredContentBlock[]
   refundReturns: StructuredContentBlock[]
   faqs: PolicyFaqItem[]
@@ -497,6 +501,7 @@ async function fetchStoreJsonDetailed(
   path: string,
   options: StorefrontFetchOptions & {
     revalidate?: number
+    tags?: string[]
     noStore?: boolean
     redirect?: RequestRedirect
     maxResponseBytes?: number
@@ -524,7 +529,7 @@ async function fetchStoreJsonDetailed(
   if (typeof timer.unref === 'function') timer.unref()
 
   try {
-    const init: RequestInit & { next?: { revalidate: number } } = {
+    const init: RequestInit & { next?: { revalidate?: number; tags?: string[] } } = {
       method: 'GET',
       headers: {
         'x-publishable-api-key': config.publishableKey,
@@ -535,8 +540,11 @@ async function fetchStoreJsonDetailed(
     if (options.redirect) init.redirect = options.redirect
     if (options.noStore) {
       init.cache = 'no-store'
-    } else if (typeof options.revalidate === 'number') {
-      init.next = { revalidate: options.revalidate }
+    } else if (typeof options.revalidate === 'number' || options.tags?.length) {
+      init.next = {
+        ...(typeof options.revalidate === 'number' ? { revalidate: options.revalidate } : {}),
+        ...(options.tags?.length ? { tags: options.tags } : {}),
+      }
     }
     const response = await fetchImpl(`${config.backendUrl}${path}`, init)
     const parsed = await readBoundedJson(response, maxBytes, {
@@ -588,6 +596,7 @@ async function fetchStoreJson(
   path: string,
   options: StorefrontFetchOptions & {
     revalidate?: number
+    tags?: string[]
     noStore?: boolean
     maxResponseBytes?: number
   } = {}
@@ -744,6 +753,7 @@ export function buildCategoryIndex(
     id: string
     handle: string
     name: string
+    description: string | null
     parentId: string | null
     rank: number
   }
@@ -761,6 +771,7 @@ export function buildCategoryIndex(
       id,
       handle,
       name,
+      description: asCleanText(rec.description, 320),
       parentId:
         typeof rec.parent_category_id === 'string' && rec.parent_category_id.trim()
           ? rec.parent_category_id.trim()
@@ -779,7 +790,14 @@ export function buildCategoryIndex(
         const name = asCleanText(rec.name, 100)
         if (!handle || !name || handle === 'uncategorized' || handle === 'default') return
         const id = rec.id !== undefined ? `legacy_${String(rec.id)}` : `legacy_${handle}`
-        rawList.push({ id, handle, name, parentId, rank: index })
+        rawList.push({
+          id,
+          handle,
+          name,
+          description: asCleanText(rec.description, 320),
+          parentId,
+          rank: index,
+        })
         if (Array.isArray(rec.children)) {
           flattenLegacy(rec.children, id)
         }
@@ -818,6 +836,7 @@ export function buildCategoryIndex(
       id: raw.id,
       handle: raw.handle,
       name: raw.name,
+      description: raw.description,
       parentId: raw.parentId,
       pathSegments,
       href: `/product-category/${pathSegments.map(encodeURIComponent).join('/')}`,
@@ -864,8 +883,8 @@ export async function fetchCategoryIndex(
     const limit = 100
     for (let page = 0; page < 5; page += 1) {
       const raw = await fetchStoreJson(
-        `/store/product-categories?limit=${limit}&offset=${offset}&fields=id,name,handle,parent_category_id,rank`,
-        { ...options, revalidate: 300 }
+        `/store/product-categories?limit=${limit}&offset=${offset}&fields=id,name,handle,description,parent_category_id,rank`,
+        { ...options, revalidate: 300, tags: ['category-index'] }
       )
       const rec = asRecord(raw)
       const batch = Array.isArray(rec?.product_categories)
@@ -883,7 +902,7 @@ export async function fetchCategoryIndex(
     fetchAllNative(),
     fetchStoreJson(
       '/store/legacy?action=category_tree_all&only_with_products=1&hide_empty=false&orderby=name&order=ASC',
-      { ...options, revalidate: 300 }
+      { ...options, revalidate: 300, tags: ['category-index'] }
     ),
   ])
 
@@ -2724,7 +2743,45 @@ export type GlobalPoliciesFetchResult =
   | { ok: true; policies: GlobalPoliciesView }
   | { ok: false; policies: GlobalPoliciesView; status: number; message?: string }
 
-function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
+// Woo uses nested shipping lists, Lark divs and standalone em/strong
+// refund headings. Keep their text in source order, never HTML attributes.
+function policyBlocks(raw: unknown): StructuredContentBlock[] {
+  if (typeof raw !== 'string') return []
+  const blocks: StructuredContentBlock[] = []
+  let list: string[] | undefined
+  let depth = 0
+  let heading = false
+  const tokens = raw
+    .replace(/<(script|style|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .split(/(<\/?(?:h[1-6]|div|section|p|li|ol|ul|br)\b[^>]*>)/gi)
+  for (const token of tokens) {
+    const boundary = /^<(\/?)(\w+)/.exec(token)
+    if (boundary && /^<[^>]+>$/.test(token)) {
+      const tag = boundary[2].toLowerCase()
+      if (tag === 'ol' || tag === 'ul') {
+        depth = Math.max(0, depth + (boundary[1] ? -1 : 1))
+        list = undefined
+      }
+      if (/^h[1-6]$/.test(tag)) heading = !boundary[1]
+      continue
+    }
+    const text = stripTagsToPlainText(token).replace(/\s+/g, ' ')
+    if (!text) continue
+    if (depth) {
+      if (!list) {
+        list = []
+        blocks.push({ type: 'list', items: list })
+      }
+      list.push(text)
+    } else {
+      const isHeading = heading || /^\s*<(em|strong)\b/i.test(token)
+      blocks.push({ type: isHeading ? 'heading' : 'paragraph', text })
+    }
+  }
+  return blocks
+}
+
+export function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
   const rec = asRecord(raw) ?? {}
 
   const parseFaqList = (list: unknown): PolicyFaqItem[] => {
@@ -2745,10 +2802,13 @@ function parseGlobalPoliciesPayload(raw: unknown): GlobalPoliciesView {
   const readyRec = asRecord(rec.ready_to_ship)
 
   return {
-    processStandard: sanitizeLegacyHtmlToBlocks(rec.process_details),
+    processStandard: policyBlocks(rec.process_details),
+    processFlashSale: policyBlocks(rec.process_details_for_flash_sale),
+    processSemiDeposit: policyBlocks(rec.process_details_for_semi_deposit),
+    faqDescription: sanitizeLegacyHtmlToBlocks(faqsRec?.description),
     processCustom: sanitizeLegacyHtmlToBlocks(rec.process_details_for_full_custom),
-    shipping: sanitizeLegacyHtmlToBlocks(rec.shipping_policy),
-    refundReturns: sanitizeLegacyHtmlToBlocks(rec.refund_returns),
+    shipping: policyBlocks(rec.shipping_policy),
+    refundReturns: policyBlocks(rec.refund_returns),
     faqs: parseFaqList(faqsRec?.items ?? rec.faqs),
     readyToShipFaqs: parseFaqList(readyRec?.faqs),
   }

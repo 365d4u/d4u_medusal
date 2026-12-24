@@ -1,9 +1,30 @@
 ---
 name: d4u-catalog
-description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高定草稿，核对价格与媒体，并在操作人确认后批量上架。适用于商品目录导入、更新、查询和发布。
+description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高定草稿，核对价格与媒体，并在操作人确认后批量上架。适用于商品和分类查阅、商品目录导入、更新、查询和发布。
 ---
 
 # 365D4U 商品运营
+
+## 只读查阅（0.5.1+）
+
+登录 365D IAM 后使用以下 GET 命令。只查阅时，得到结果即停止。列表默认每页 20 条，`--limit` 为 1–100，`--offset` 从 0 开始。脚本使用 `--json`，按 `count` 判断是否继续，下一页 offset 加 limit。
+
+管理查询使用 `product`，也可用 `catalog list --management` 或 `catalog get <handle> --management`。0.6.0 的 `catalog list/get` 默认读取当前渠道公开商品，每页默认 24 条。旧版 `catalog list` 使用 `--search`、`--category` 或 `--status` 时，以及 `catalog get prod_…` 按商品 ID 查询时，仍走管理接口，允许 `products` 或 `content-read` 查询。`content-read` 仅限旧版 CLI 内容查询，公开商品需另授 `catalog-read` 或 `products`，落地页需独立授权。用 ID 或完整 handle 查详情，核对分类、变体美元价、定金（美分）、图片及封面和详情视频。列表的 `--q` 与 `--search` 二选一，状态可选 all、draft、proposed、published、rejected。分类和父分类参数接受 ID 或 handle。
+
+```sh
+d4u product list --q ring --category rings --status published --limit 20 --offset 0 --json
+d4u catalog list --search silver
+d4u product get standard-ring --json
+d4u catalog get prod_123
+d4u category list --tree --limit 100 --json
+d4u category list --parent jewelry --q rings --offset 0
+d4u category get rings --json
+d4u category get pcat_123
+```
+
+分类只含 taxonomy 中的启用项。详情列出父类和直接子类。用 `--parent` 查看直接子类，加 `--tree` 展开所有后代。树按深度优先排列，JSON 用 `depth` 表示缩进，先筛选再分页。
+
+## 素材与录入
 
 仅需本地预压缩时使用 `d4u-media`，不登录、不推送。0.5.0 起可用 `d4u media compress --manifest ./product.json --out ./ready --dry-run --json` 预演，去掉 `--dry-run` 生成独立成品目录。后续获准推送时改用成品目录，先运行 `d4u catalog push ./ready --require-prebuilt --dry-run --json`，预检通过再按下面的授权流程执行。严格模式缺标记、摘要不符或超限会停在上传前，不要自动去掉该选项。仅在明确要求重新编码时使用互斥的 `--force-compress`。报告 `summary` 中的复用、缓存、实际编码和 PUT 次数及较低规格提示。交接保留私有 `.d4u-media.json` 以核对封面和商详视频流。
 
@@ -14,7 +35,7 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 - macOS / Linux 运行 `curl -fsS https://madmin.365d4u.com/cli/install.sh | sh`。
 - Windows PowerShell 5.1 / 7 运行 `irm https://madmin.365d4u.com/cli/install.ps1 | iex`。
 
-`d4u upgrade --check --json` 查询最低版本、最新版本和升级原因。本次最低版本为 `0.3.0`。仅有新版提示且 `force_upgrade` 为 false 时可继续。**遇到 `CLI_UPGRADE_REQUIRED`、退出码 42、HTTP 426 或 `force_upgrade` 为 true，立即停止商品操作，先提醒同事或执行 `d4u upgrade`，运行 `d4u --version` 确认达到最低版本后再继续。** 旧版没有升级命令时重跑安装脚本。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
+`d4u upgrade --check --json` 查询最低版本、最新版本和升级原因。本次最低版本为 `0.7.0`。仅有新版提示且 `force_upgrade` 为 false 时可继续。**遇到 `CLI_UPGRADE_REQUIRED`、退出码 42、HTTP 426 或 `force_upgrade` 为 true，立即停止商品操作，先提醒同事或执行 `d4u upgrade`，运行 `d4u --version` 确认达到最低版本后再继续。** 旧版没有升级命令时重跑安装脚本。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
 
 ## 登录与权限
 

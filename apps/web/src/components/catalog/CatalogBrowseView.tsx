@@ -3,7 +3,14 @@ import { X } from 'lucide-react'
 import { CatalogSearchTracker } from '@/components/tracking/CatalogSearchTracker'
 import { CategoryWaterfallGrid } from './CategoryWaterfallGrid'
 import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
-import { CatalogToolbarClient } from './CatalogControlsClient'
+import { CatalogToolbarClient, type CatalogFilterConfig } from './CatalogControlsClient'
+import type {
+  CatalogCardStyleInput,
+  CollectionColumns,
+  CollectionDensity,
+  CollectionLayoutMode,
+  CollectionPaginationMode,
+} from '@/lib/waterfall-layout'
 import {
   buildCatalogHref,
   pruneFacetsForFilterDrawer,
@@ -31,6 +38,14 @@ export interface CatalogBrowseViewProps {
   activeCategoryHandle?: string | null
   topSlot?: React.ReactNode
   categoryId?: string | null
+  layoutMode?: CollectionLayoutMode
+  columns?: Partial<CollectionColumns>
+  density?: CollectionDensity
+  paginationMode?: CollectionPaginationMode
+  cardStyle?: CatalogCardStyleInput
+  filterConfig?: CatalogFilterConfig
+  excludedProductIds?: readonly string[]
+  previewMode?: boolean
 }
 
 /**
@@ -52,6 +67,14 @@ export function CatalogBrowseView({
   activeCategoryHandle = null,
   topSlot,
   categoryId = null,
+  layoutMode,
+  columns,
+  density,
+  paginationMode,
+  cardStyle,
+  filterConfig,
+  excludedProductIds,
+  previewMode = false,
 }: CatalogBrowseViewProps) {
   const activeChips: Array<{ key: string; label: string; clearHref: string }> = []
 
@@ -125,7 +148,7 @@ export function CatalogBrowseView({
           dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
         />
       ) : null}
-      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-24 sm:pt-5 sm:pb-28">
+      <div className="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-[calc(112px+env(safe-area-inset-bottom,0px))] sm:pt-5 md:pb-28">
         {params.q ? (
           <CatalogSearchTracker
             query={params.q}
@@ -168,6 +191,9 @@ export function CatalogBrowseView({
           basePath={basePath}
           params={params}
           totalCount={result.count}
+          showPieceCount={filterConfig?.show_piece_count ?? true}
+          showSortDropdown={filterConfig?.show_sort_dropdown ?? true}
+          allowedSorts={filterConfig?.allowed_sorts}
         />
 
         {/* Active Filter Chips */}
@@ -208,6 +234,13 @@ export function CatalogBrowseView({
               initialPage={result.page}
               pageSize={result.limit}
               totalCount={result.count}
+              layoutMode={layoutMode}
+              columns={columns}
+              density={density}
+              paginationMode={paginationMode}
+              cardStyle={cardStyle}
+              excludedProductIds={excludedProductIds}
+              previewMode={previewMode}
             />
           ) : (
             <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-4">
@@ -245,6 +278,7 @@ export function CatalogBrowseView({
         params={params}
         facets={drawerFacets}
         activeCategoryHandle={activeCategoryHandle}
+        filterConfig={filterConfig}
       />
     </main>
   )

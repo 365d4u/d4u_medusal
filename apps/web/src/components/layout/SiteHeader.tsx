@@ -1318,7 +1318,7 @@ export function SiteHeader({
               }
               className="py-1.5 font-medium text-[#4d4d4d] hover:text-[#111]"
             >
-              Products
+              Product Orders
             </Link>
           </div>
         </div>

@@ -67,32 +67,41 @@ export function showConfig() {
 }
 
 const loginHint = '请运行 d4u login 登录 365D IAM'
+let command: string
+// bin.ts calls this only after an exact match against the command registry.
+export function setCommand(key: string) { command = key }
 const authPath = '/auth/staff/iam/cli/'
-class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
 
-async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal): Promise<T> {
+async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal, readOnly = false): Promise<T> {
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(url + path, {
     method: data === undefined ? 'GET' : 'POST',
-    headers: { ...cliHeaders, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
+    headers: { ...cliHeaders, 'X-D4U-CLI-Command': command, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
     redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })
-  const payload = await response.json().catch(() => null)
+  const raw = await response.json().catch(() => null)
+  const payload = readOnly && raw ? safeRead(raw, token!) : raw
   if (path !== authPath + 'logout') checkApiVersion(response, payload)
   if (!response.ok || !payload) {
-    let message = String(payload?.message || 'Invalid API response')
+    const domain = path.split('/')[3]
+    const fallback = ['landing','storefront','catalog'].includes(domain) ? ''
+      : domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
+    let message = readOnly ? '查询失败，请检查参数和服务端版本' : String(payload?.message || 'Invalid API response')
     if (response.status === 401) message = loginHint
-    if (response.status === 403) {
-      const domain = path.split('/')[3]
-      const fallback = domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
+    if (readOnly && response.status === 404) message = '未找到记录，请检查 ID、handle 或服务端版本'
+    if (readOnly && response.status === 403) message = '请联系管理员开通权限 (' + fallback + ')'
+    if (!readOnly && response.status === 403) {
       const permission = payload?.permission || (path.startsWith('/admin/catalog-cli/') && domain !== 'whoami' ? fallback : '')
       if (permission && !message.includes(permission)) message += ' (缺少权限 ' + permission + ')'
     }
     if (token) message = message.replaceAll(token, '[redacted]')
-    throw new ApiError(response.status, path.split('?')[0] + ' HTTP ' + response.status + ' ' + message)
+    const details = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload), (_, value) =>
+      token && typeof value === 'string' ? value.replaceAll(token, '[redacted]') : value) : {}
+    throw new ApiError(response.status, path.split('?')[0] + ' HTTP ' + response.status + ' ' + message, details)
   }
   return payload as T
 }
@@ -121,12 +130,28 @@ export async function logout() {
   }
 }
 
+// Never relay authentication fields, signed query strings or echoed credentials in read results.
+function safeRead(raw: unknown, token: string) {
+  return JSON.parse(JSON.stringify(raw, (key, value) => {
+    if (/^upgrade_message$|token|cookie|authorization|secret|password|api[_-]?key|private[_-]?key|signature|credential/i.test(key) || key === token || (token.length >= 8 && key.includes(token))) return
+    if (typeof value !== 'string') return value
+    return value.replaceAll(token, '[redacted]')
+      .replace(/(https?:\/\/)[^\s\/]+@/gi, '$1')
+      .replace(/https?:\/\/[^\s?#]+\?[^\s]+/gi, url => /\?product_id=[\w-]+$/.test(url) ? url : url.split('?')[0])
+      .replace(/\b(?:bearer\s+|(?:cookie|authorization|[\w-]*(?:token|secret|password|api[_-]?key))\s*[:=]\s*)[^\r\n]*/gi, '[redacted]')
+  }))
+}
+
 export function api(optional = false) {
   const { url, token } = credentials()
-  if (!token && !optional) throw new Error(loginHint)
+  if (!token && !optional) throw new ApiError(401, loginHint)
   const batch = new AbortController()
   return {
     url, configured: Boolean(token), signal: batch.signal,
+    get<T>(path: string) {
+      if (!token) throw new Error(loginHint)
+      return request<T>(url, '/admin/catalog-cli/' + path, undefined, token, undefined, batch.signal, true)
+    },
     async request<T>(path: string, data?: unknown) {
       batch.signal.throwIfAborted()
       try {

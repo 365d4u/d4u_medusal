@@ -696,8 +696,11 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     },
   ]
 
-  // Live mutable wishlist mock state for upstream /store/customers/me/wishlist
+  // Live mutable wishlist mock state for upstream /store/customers/me/wishlist & /store/guest-favorites
   const savedSet = new Set<string>()
+  const guestSavedByToken = new Map<string, Set<string>>()
+  const GUEST_MOCK_TOKEN = 'f'.repeat(64)
+  const GUEST_MOCK_EXPIRES = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
   const baseCountByProduct = new Map<string, number>(
     CATALOG_FIXTURES.map((p) => [p.id, p.favorites_count])
   )
@@ -733,6 +736,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
 
   function resetWishlistMockState() {
     savedSet.clear()
+    guestSavedByToken.clear()
     wishlistPostCount = 0
     wishlistDelayMs = 0
     failNextWishlistPost = false
@@ -747,7 +751,11 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
   function currentFavoritesCount(productId: string): number {
     const base = baseCountByProduct.get(productId) ?? 0
     if (forceDynamicDetailBaseOnly) return base
-    return base + (savedSet.has(productId) ? 1 : 0)
+    let guestCount = 0
+    for (const set of guestSavedByToken.values()) {
+      if (set.has(productId)) guestCount += 1
+    }
+    return base + (savedSet.has(productId) ? 1 : 0) + guestCount
   }
 
   function buildDetailResponse(handle: string) {
@@ -986,6 +994,78 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
           } else {
             respond()
           }
+        })
+        return
+      }
+
+      if (url.pathname === '/store/guest-favorites/session' && req.method === 'POST') {
+        if (req.headers.origin !== undefined) {
+          res.statusCode = 403
+          res.end(JSON.stringify({ code: 'FORBIDDEN' }))
+          return
+        }
+        if (!guestSavedByToken.has(GUEST_MOCK_TOKEN)) {
+          guestSavedByToken.set(GUEST_MOCK_TOKEN, new Set())
+        }
+        res.statusCode = 201
+        res.end(JSON.stringify({ token: GUEST_MOCK_TOKEN, expires_at: GUEST_MOCK_EXPIRES }))
+        return
+      }
+
+      if (url.pathname === '/store/guest-favorites' && req.method === 'GET') {
+        if (req.headers.origin !== undefined) {
+          res.statusCode = 403
+          res.end(JSON.stringify({ code: 'FORBIDDEN' }))
+          return
+        }
+        const tok = String(req.headers['x-guest-favorite-token'] ?? '')
+        const set = guestSavedByToken.get(tok)
+        if (!set) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ code: 'INVALID_GUEST_TOKEN' }))
+          return
+        }
+        res.end(JSON.stringify({ product_ids: [...set], expires_at: GUEST_MOCK_EXPIRES }))
+        return
+      }
+
+      if (url.pathname === '/store/guest-favorites' && req.method === 'POST') {
+        if (req.headers.origin !== undefined) {
+          res.statusCode = 403
+          res.end(JSON.stringify({ code: 'FORBIDDEN' }))
+          return
+        }
+        const tok = String(req.headers['x-guest-favorite-token'] ?? '')
+        const set = guestSavedByToken.get(tok)
+        if (!set) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ code: 'INVALID_GUEST_TOKEN' }))
+          return
+        }
+        let rawBody = ''
+        req.on('data', (chunk) => {
+          rawBody += chunk
+        })
+        req.on('end', () => {
+          const parsed = JSON.parse(rawBody || '{}') as {
+            product_id?: string
+            action?: 'save' | 'remove' | 'toggle'
+            expected_saved?: boolean
+          }
+          const pid = parsed.product_id ?? ''
+          const nextSaved =
+            parsed.action === 'toggle'
+              ? !parsed.expected_saved
+              : parsed.action === 'save'
+          if (nextSaved) set.add(pid)
+          else set.delete(pid)
+          res.end(
+            JSON.stringify({
+              saved: set.has(pid),
+              favorites_count: currentFavoritesCount(pid),
+              expires_at: GUEST_MOCK_EXPIRES,
+            })
+          )
         })
         return
       }
@@ -1598,7 +1678,8 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     assert.ok(pillWidth > circleWidth + 8, `expected pill expansion after 0 -> 1, got ${pillWidth}`)
     await assertLayoutHygiene(p, 'PDP zero-to-one 1440x900')
 
-    // 4. Unauthenticated visitor clicking wishlist gets 401 -> redirects to /account/login without sticking at 88
+    // 4. Item 583: Unauthenticated guest clicking wishlist stays on PDP (never redirects to login),
+    // saves via guest-favorites HttpOnly cookie, echoes red heart + count after reload, and toggles off cleanly
     await p.context().clearCookies()
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     const guestBtn = p.locator('[data-testid="pdp-wishlist-button"]').first()
@@ -1607,11 +1688,38 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       (await p.locator('[data-testid="pdp-favorites-count"]').first().textContent())?.trim(),
       '87'
     )
-    await Promise.all([
-      p.waitForURL(/\/account\/login\?next=/),
-      guestBtn.click(),
-    ])
+    await guestBtn.click()
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]') as HTMLButtonElement | null
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return (
+        btn?.getAttribute('data-saved') === 'true' &&
+        cnt?.textContent?.trim() === '88' &&
+        btn?.disabled === false
+      )
+    })
+    assert.match(p.url(), /\/product\/bespoke-diamond-lion-medallion$/)
     assert.equal(savedSet.has('prod_fav_custom_87'), false)
+    assert.equal(guestSavedByToken.get(GUEST_MOCK_TOKEN)?.has('prod_fav_custom_87'), true)
+
+    // Full reload echoes saved heart + 88 without double-counting
+    await p.reload({ waitUntil: 'networkidle' })
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]')
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return btn?.getAttribute('data-saved') === 'true' && cnt?.textContent?.trim() === '88'
+    })
+    await p.locator('[data-testid="pdp-wishlist-button"]').first().click()
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-wishlist-button"]') as HTMLButtonElement | null
+      const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
+      return (
+        btn?.getAttribute('data-saved') === 'false' &&
+        cnt?.textContent?.trim() === '87' &&
+        btn?.disabled === false
+      )
+    })
+    await assertLayoutHygiene(p, 'PDP guest like, reload echo & unlike 1440x900')
   })
 
   it('preserves confirmed wishlist state across SPA A -> B -> Back to A navigation and ignores late ?wishlist=pending replay after leaving A', async () => {

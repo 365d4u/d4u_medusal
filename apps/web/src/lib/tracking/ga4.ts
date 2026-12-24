@@ -4,7 +4,7 @@ import {
 } from './attribution.ts'
 import {
   GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, isGaClientId, isGaSessionId,
-  isContactWidgetMetadata,
+  isChatHistoryAuthProperties, isContactWidgetMetadata,
   metaProductContentId,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
@@ -102,7 +102,7 @@ const ACCOUNT_CUSTOM_ORDER_DETAIL_PATTERN = /^\/account\/custom-orders\/.+/i
 const ACCOUNT_ORDER_DETAIL_PATTERN = /^\/account\/orders\/.+/i
 const SHARE_COLLECTION_PATH_PATTERN = /^\/share-collection(?:\/.*)?$/i
 const PRIVATE_ROUTE_PREFIX_PATTERN =
-  /^\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
+  /^\/(?:pay|payit|account|preview\/landing|preview\/category|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
 
 const ALLOWED_GA4_EVENTS = new Set<DispatchedWebEvent['event_name']>([
@@ -904,6 +904,11 @@ export function mapWebEventToGa4(
         ...(event.metadata.placement && { placement: event.metadata.placement }),
         ...(event.properties.action && { action: event.properties.action }),
       } }
+    case 'chat_history_auth_click': {
+      if (loc.isPrivateRoute || !isChatHistoryAuthProperties(event.properties)) return null
+      const { placement, action, method } = event.properties
+      return { name: 'chat_history_auth_click', params: { ...baseParams, ...productParams(), placement, action, method } }
+    }
     case 'open_contact_widget': {
       if (!isContactWidgetMetadata(event.metadata)) return null
       const { placement, action } = event.metadata

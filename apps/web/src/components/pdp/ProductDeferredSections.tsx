@@ -11,6 +11,7 @@ import {
   computeStoreReviewSummary,
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
   selectCuratedStoreReviews,
+  SHOW_PDP_COMMENTS,
 } from '@/lib/pdp-reviews-qa'
 
 const SKELETON_PULSE = 'animate-pulse motion-reduce:animate-none'
@@ -329,7 +330,7 @@ export function CustomProductCommunitySkeleton() {
       className="pt-4 sm:pt-6 space-y-6"
     >
       <div className="flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 overflow-hidden pb-3.5 sm:pb-[22px]">
-        {[128, 138, 112, 68, 86].map((w, idx) => (
+        {(SHOW_PDP_COMMENTS ? [86, 112, 68, 128] : [86, 112, 68]).map((w, idx) => (
           <div
             key={idx}
             style={{ width: `${w}px` }}
@@ -373,7 +374,8 @@ export interface CustomProductCommunitySectionProps {
 
 /**
  * Independent async Server Component for the C1+C3 Custom PDP Section 3
- * (5-Pill interactive bar: Comments, Leave a Comment, How to Start, FAQ, Reviews).
+ * (Interactive pill bar: Reviews first, How to Start, FAQ, and Comments last when enabled,
+ * with Leave a Comment rendered above the comments list inside the Comments panel).
  * Streams inside its own `<Suspense>` boundary so the Lookbook Theater + Quote Bar
  * paint instantaneously.
  */

@@ -43,17 +43,19 @@ async function view(action: string, query: Query) {
     [[drafts, live]])
   const docs = new Map(rows.map(row => [row.key, row.payload]))
   const privateItems: Draft[] = docs.get(drafts)?.items ?? []
-  const publicItems = timeline(snapshot(docs.get(live)).items)
+  const detail = action === 'status' && query.detail === '1'
+  const publicItems = timeline(snapshot(docs.get(live)).items, detail)
   const byId = new Map(publicItems.map(item => [item.record_id, item]))
   const managed = new Set(privateItems.map(recordId))
   const items = [...privateItems.map(row => {
     const current = byId.get(recordId(row))
-    if (!current) return summary({ ...row, status: 'draft' })
-    return row.status === 'published' ? current : summary({ ...row, status: 'draft_changes' }, current.anchor_id)
+    if (current && row.status === 'published') return current
+    const item = summary({ ...row, status: current ? 'draft_changes' : 'draft' }, current?.anchor_id)
+    return detail ? { ...item, media: row.media.map(url => ({ type: isContentVideo(url) ? 'video' : 'image', url })) } : item
   }), ...publicItems.filter(row => !managed.has(row.record_id))]
   if (action === 'status') {
     const { rows, missing } = lookup(queryIds(query), items, (row, id) => row.source_id === id || row.record_id === id)
-    return { items: rows, missing }
+    return { items: detail ? rows.map(row => ({ ...row, title: row.product_code })) : rows, missing }
   }
   items.sort((a, b) => (b.completed_at ? Date.parse(b.completed_at) : 0) - (a.completed_at ? Date.parse(a.completed_at) : 0))
   const { rows: page, ...meta } = list(items, query, ['draft','published'], r => [r.source_id, r.record_id, r.product_code])

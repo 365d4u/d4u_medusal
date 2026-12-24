@@ -2,6 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { accountEmail, accountInput, accountNewPassword } from '../src/account'
 
+test('guest favorite actions carry retry-safe intent and never accept credentials in the body',()=>{
+  const product_id = 'prod_1'
+  for (const input of [{product_id,action:'save'},{product_id,action:'remove'},
+    ...[false,true].map(expected_saved=>({product_id,action:'toggle',expected_saved}))])
+    assert.deepEqual(accountInput.guestFavorite(input),input)
+  for (const input of [{product_id},{product_id,action:'toggle'},{product_id,action:'add'},
+    {product_id,action:'toggle',expected_saved:0},{product_id,action:'save',expected_saved:true},
+    {product_id:'bad/id',action:'save'},{product_id,action:'save',token:'secret'}])
+    assert.throws(()=>accountInput.guestFavorite(input))
+})
+
 test('only registration-capable sign-ins accept an optional, best-effort anonymous ID',()=>{
   for (const [parse,body] of [[accountInput.google,{id_token:'signed'}],
     [accountInput.verifyOtp,{email:'a@b.test',code:'001234'}]] as const) {

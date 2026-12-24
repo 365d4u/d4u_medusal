@@ -98,7 +98,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 17)
+  assert.equal(STAFF_PERMISSION_CODES.length, 24)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),
@@ -109,7 +109,8 @@ test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/
   }
   const grouped = groupPermissionCodes(STAFF_PERMISSION_CODES)
   const totalGrouped = grouped.reduce((sum, g) => sum + g.items.length, 0)
-  assert.equal(totalGrouped, 17)
+  assert.equal(totalGrouped, STAFF_PERMISSION_CODES.length)
+  assert.equal(getPermissionLabel('content-read', 'zh-CN'), '内容只读查阅（CLI）')
 })
 
 test('BFF proxy guard allowlists every Wave 1 staff-access route', () => {

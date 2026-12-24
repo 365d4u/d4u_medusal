@@ -14,11 +14,25 @@ export const MOBILE_TABBAR_GOOGLE_LOGIN_HREF =
 
 export const MOBILE_TABBAR_ACCOUNT_ROUTE = '/account' as const
 
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY =
+  'd4u_orders_tab_tooltip_seen' as const
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_PREVIEW_PARAM =
+  'preview_orders_tip' as const
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_DELAY_MS = 800 as const
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS = 5000 as const
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_EXIT_MS = 220 as const
+export const MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX = 40 as const
+
+const ORDERS_TOOLTIP_SUPPRESSED_PREFIXES = [
+  '/account/products',
+  '/account/orders',
+] as const
+
 export const MOBILE_TABBAR_HIDDEN_PREFIXES = [
-  '/product',
   '/checkout',
   '/pay',
   '/payit',
+  '/preview',
   '/account/login',
   '/account/checkout-resume',
   '/account/preview-orders',
@@ -51,7 +65,7 @@ export const MOBILE_TABBAR_ITEMS: readonly MobileTabBarItemDefinition[] = [
   },
   {
     id: 'orders',
-    label: 'Products',
+    label: 'Orders',
     href: MOBILE_TABBAR_ORDERS_HREF,
     kind: 'link',
   },
@@ -83,10 +97,9 @@ function matchesRoutePrefix(normalizedPath: string, prefix: string): boolean {
 /**
  * Single-source pure predicate controlling where the mobile (< 768px) 5-tab bar appears.
  * Automatically hidden on:
- * - Product detail pages (`/product`, `/product/*`, while keeping `/product-category/*` visible)
  * - Checkout & payment routes (`/checkout*`, `/pay*`, `/payit*`, `/account/checkout-resume*`)
  * - Standalone login (`/account/login*`)
- * - Staff read-only storefront preview (`/account/preview-orders*`, preserving Item 445 isolation)
+ * - Staff & CMS preview routes (`/preview*`, `/account/preview-orders*`, preserving Item 445 isolation)
  * - Internal tracking & not-found fallback routes (`/tracking*`, `/_not-found`)
  */
 export function shouldShowMobileBottomTabBar(
@@ -103,7 +116,7 @@ export function shouldShowMobileBottomTabBar(
 /**
  * Dual-source client route visibility guard combining Next.js `usePathname()` and
  * `window.location.pathname`, ensuring static 404 fallbacks on hidden prefixes
- * (e.g. `/pay/invalid`, `/product/missing`, `/account/preview-orders/bad`) stay hidden.
+ * (e.g. `/pay/invalid`, `/preview/missing`, `/account/preview-orders/bad`) stay hidden.
  */
 export function resolveMobileBottomTabBarVisibility(
   routerPathname: string | null | undefined,
@@ -210,4 +223,81 @@ export function shouldHideStatementVideoOnMobile(
     (matchesRoutePrefix(path, MOBILE_TABBAR_ACCOUNT_ROUTE) ||
       matchesRoutePrefix(path, MOBILE_TABBAR_BAG_HREF))
   return isHiddenPath(normalizedRouter) || isHiddenPath(normalizedBrowser)
+}
+
+/**
+ * Pure eligibility predicate for the mobile bottom Tab Bar `Orders` tooltip ("Find your order").
+ * Eligible only when the mobile Tab Bar is visible and the visitor is NOT already on
+ * `/account/products*` or `/account/orders*`.
+ */
+export function shouldShowOrdersTabTooltip(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizeMobileTabPathname(pathname)
+  if (!normalized || !shouldShowMobileBottomTabBar(normalized)) {
+    return false
+  }
+  return !ORDERS_TOOLTIP_SUPPRESSED_PREFIXES.some((prefix) =>
+    matchesRoutePrefix(normalized, prefix)
+  )
+}
+
+/**
+ * Detects `?preview_orders_tip=1` for local review/demo re-triggering without bypassing
+ * normal production sessionStorage frequency capping.
+ */
+export function hasPreviewOrdersTooltipParam(
+  search: string | null | undefined
+): boolean {
+  if (typeof search !== 'string' || !search.trim()) return false
+  try {
+    return (
+      new URLSearchParams(search).get(
+        MOBILE_TABBAR_ORDERS_TOOLTIP_PREVIEW_PARAM
+      ) === '1'
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Safely reads sessionStorage to check if the `Find your order` tooltip has already been
+ * shown or dismissed in the current visit session.
+ */
+export function hasSeenOrdersTabTooltip(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null
+  if (!target) return false
+  try {
+    return target.getItem(MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Safely persists the once-per-session flag for the `Find your order` tooltip.
+ */
+export function markOrdersTabTooltipSeen(
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null
+  if (!target) return
+  try {
+    target.setItem(MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY, '1')
+  } catch {
+    // Ignore storage quota/privacy-mode errors gracefully.
+  }
 }

@@ -135,8 +135,12 @@ export interface CatalogProductCard {
   subtitle: string | null
   href: string
   image: string | null
+  image_width?: number | null
+  image_height?: number | null
   hoverImage: string | null
   cover_video_url?: string | null
+  cover_video_width?: number | null
+  cover_video_height?: number | null
   video: string | null
   video_url: string | null
   video_width: number | null
@@ -760,6 +764,26 @@ export function projectProductCard(
       ? explicitHover
       : candidateImages.find((img) => img !== image) ?? null
   const coverVideoUrl = toSafeCoverVideoUrl(rec.cover_video_url)
+  let coverVideoWidth: number | null = null
+  let coverVideoHeight: number | null = null
+  if (coverVideoUrl) {
+    const parsedCoverWidth = parseVideoDimension(rec.cover_video_width)
+    const parsedCoverHeight = parseVideoDimension(rec.cover_video_height)
+    if (parsedCoverWidth !== null && parsedCoverHeight !== null) {
+      coverVideoWidth = parsedCoverWidth
+      coverVideoHeight = parsedCoverHeight
+    }
+  }
+  let imageWidth: number | null = null
+  let imageHeight: number | null = null
+  if (image) {
+    const parsedImageWidth = parseVideoDimension(rec.image_width)
+    const parsedImageHeight = parseVideoDimension(rec.image_height)
+    if (parsedImageWidth !== null && parsedImageHeight !== null) {
+      imageWidth = parsedImageWidth
+      imageHeight = parsedImageHeight
+    }
+  }
   const videoUrl = toSafeVideoUrl(rec.video_url) ?? toSafeVideoUrl(rec.video)
   let videoWidth: number | null = null
   let videoHeight: number | null = null
@@ -889,8 +913,14 @@ export function projectProductCard(
     subtitle,
     href,
     image,
+    ...(imageWidth !== null && imageHeight !== null
+      ? { image_width: imageWidth, image_height: imageHeight }
+      : {}),
     hoverImage,
     cover_video_url: coverVideoUrl,
+    ...(coverVideoWidth !== null && coverVideoHeight !== null
+      ? { cover_video_width: coverVideoWidth, cover_video_height: coverVideoHeight }
+      : {}),
     video: videoUrl,
     video_url: videoUrl,
     video_width: videoWidth,

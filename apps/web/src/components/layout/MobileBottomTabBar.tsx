@@ -11,6 +11,7 @@ import {
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
+  ChevronRight,
   House,
   MessageCircle,
   Package,
@@ -40,9 +41,17 @@ import {
   MOBILE_TABBAR_ME_HREF,
   MOBILE_TABBAR_MESSAGE_HREF,
   MOBILE_TABBAR_ORDERS_HREF,
+  MOBILE_TABBAR_ORDERS_TOOLTIP_DELAY_MS,
+  MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS,
+  MOBILE_TABBAR_ORDERS_TOOLTIP_EXIT_MS,
+  MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX,
   getActiveMobileTabId,
+  hasPreviewOrdersTooltipParam,
+  hasSeenOrdersTabTooltip,
+  markOrdersTabTooltipSeen,
   normalizeMobileTabPathname,
   resolveMobileBottomTabBarVisibility,
+  shouldShowOrdersTabTooltip,
 } from '@/lib/mobile-tabbar'
 import {
   createOtpCooldownState,
@@ -85,7 +94,7 @@ function smoothScrollToTop(): void {
  *   content bleed-through, framing a centered floating white capsule island
  *   (`rounded-full bg-white border border-[#E5E2DC] shadow-[0_8px_22px_rgba(11,11,11,0.10)]`).
  * - Strictly opaque solid surfaces with zero glassmorphism.
- * - 5 symmetric items: Home · Bag · [Message] · Products · Me.
+ * - 5 symmetric items: Home · Bag · [Message] · Orders · Me.
  * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
  *   ring + 1.5px champagne-gold ring (`#C5A059`), gold indicator dot, and distinct
  *   current-page state (`aria-current="page"` + active halo/indicator) on `/account/chat-history`.
@@ -107,6 +116,9 @@ export function MobileBottomTabBar() {
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [guestSheetOpen, setGuestSheetOpen] = useState(false)
   const [checkingMessageSession, setCheckingMessageSession] = useState(false)
+  const [ordersTooltipPhase, setOrdersTooltipPhase] = useState<
+    'hidden' | 'entering' | 'visible' | 'exiting'
+  >('hidden')
   const [otpState, setOtpState] = useState<OtpCooldownState>(() =>
     createOtpCooldownState()
   )
@@ -116,6 +128,14 @@ export function MobileBottomTabBar() {
   const messageProbeControllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   const wasSheetOpenRef = useRef(false)
+  const ordersTooltipPhaseRef = useRef<'hidden' | 'entering' | 'visible' | 'exiting'>('hidden')
+  ordersTooltipPhaseRef.current = ordersTooltipPhase
+  const inMemoryTooltipSeenRef = useRef(false)
+  const previewOrdersTipRef = useRef(false)
+  const tooltipDelayTimerRef = useRef<number | null>(null)
+  const tooltipHideTimerRef = useRef<number | null>(null)
+  const tooltipExitTimerRef = useRef<number | null>(null)
+  const tooltipRafRef = useRef<number | null>(null)
   const sheetId = useId()
 
   useEffect(() => {
@@ -172,6 +192,54 @@ export function MobileBottomTabBar() {
   const effectivePathnameRef = useRef(effectivePathname)
   effectivePathnameRef.current = effectivePathname
 
+  const clearOrdersTooltipTimers = useCallback(() => {
+    if (typeof window === 'undefined') return
+    if (tooltipDelayTimerRef.current !== null) {
+      window.clearTimeout(tooltipDelayTimerRef.current)
+      tooltipDelayTimerRef.current = null
+    }
+    if (tooltipHideTimerRef.current !== null) {
+      window.clearTimeout(tooltipHideTimerRef.current)
+      tooltipHideTimerRef.current = null
+    }
+    if (tooltipExitTimerRef.current !== null) {
+      window.clearTimeout(tooltipExitTimerRef.current)
+      tooltipExitTimerRef.current = null
+    }
+    if (tooltipRafRef.current !== null) {
+      window.cancelAnimationFrame(tooltipRafRef.current)
+      tooltipRafRef.current = null
+    }
+  }, [])
+
+  const dismissOrdersTooltip = useCallback(
+    (recordSeen = true, immediate = false) => {
+      clearOrdersTooltipTimers()
+      if (recordSeen && !previewOrdersTipRef.current) {
+        inMemoryTooltipSeenRef.current = true
+        markOrdersTabTooltipSeen()
+      }
+      const current = ordersTooltipPhaseRef.current
+      if (current === 'hidden') return
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (immediate || prefersReducedMotion || current === 'entering') {
+        if (mountedRef.current) setOrdersTooltipPhase('hidden')
+        return
+      }
+      if (mountedRef.current) setOrdersTooltipPhase('exiting')
+      if (typeof window !== 'undefined') {
+        tooltipExitTimerRef.current = window.setTimeout(() => {
+          tooltipExitTimerRef.current = null
+          if (mountedRef.current) setOrdersTooltipPhase('hidden')
+        }, MOBILE_TABBAR_ORDERS_TOOLTIP_EXIT_MS)
+      }
+    },
+    [clearOrdersTooltipTimers]
+  )
+
   const cancelPendingMessageOps = useCallback(() => {
     messageOpSeqRef.current += 1
     messageProbeControllerRef.current?.abort()
@@ -180,6 +248,12 @@ export function MobileBottomTabBar() {
       setCheckingMessageSession(false)
     }
   }, [])
+
+  useEffect(() => {
+    return () => {
+      clearOrdersTooltipTimers()
+    }
+  }, [clearOrdersTooltipTimers])
 
   // Cancel any in-flight Message check/post-login redirect and close guest sheet when route or visibility changes.
   useEffect(() => {
@@ -196,6 +270,7 @@ export function MobileBottomTabBar() {
       'mobile_tabbar_message',
       () => {
         setGuestSheetOpen(false)
+        dismissOrdersTooltip(true)
       }
     )
     const unsubscribeSession = subscribeSessionChanges(() => {
@@ -208,7 +283,107 @@ export function MobileBottomTabBar() {
       unsubscribeContact()
       unsubscribeSession()
     }
-  }, [visible, cancelPendingMessageOps])
+  }, [visible, cancelPendingMessageOps, dismissOrdersTooltip])
+
+  const bagDrawerOpen = Boolean(cart?.drawerOpen)
+
+  // Auto-hiding "Find your order" lightweight tooltip anchored above the Orders tab (client-only, 0 CLS).
+  useEffect(() => {
+    if (!visible || !shouldShowOrdersTabTooltip(effectivePathname)) {
+      dismissOrdersTooltip(false, true)
+      return
+    }
+    if (guestSheetOpen || bagDrawerOpen) {
+      dismissOrdersTooltip(true)
+      return
+    }
+
+    const isPreview =
+      typeof window !== 'undefined' &&
+      hasPreviewOrdersTooltipParam(window.location.search)
+    previewOrdersTipRef.current = isPreview
+
+    if (
+      !isPreview &&
+      (inMemoryTooltipSeenRef.current || hasSeenOrdersTabTooltip())
+    ) {
+      return
+    }
+
+    if (
+      typeof window !== 'undefined' &&
+      window.scrollY > MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX
+    ) {
+      if (!isPreview) {
+        inMemoryTooltipSeenRef.current = true
+        markOrdersTabTooltipSeen()
+      }
+      return
+    }
+
+    const handleScroll = () => {
+      if (window.scrollY > MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX) {
+        dismissOrdersTooltip(true)
+      }
+    }
+
+    const handleDialogFocusIn = (event: FocusEvent) => {
+      const target = event.target as Element | null
+      if (target?.closest?.('[role="dialog"]')) {
+        dismissOrdersTooltip(true)
+      }
+    }
+
+    window.addEventListener('scroll', handleScroll, { passive: true })
+    document.addEventListener('focusin', handleDialogFocusIn)
+
+    tooltipDelayTimerRef.current = window.setTimeout(() => {
+      tooltipDelayTimerRef.current = null
+      if (!mountedRef.current || !visibleRef.current) return
+      if (window.scrollY > MOBILE_TABBAR_ORDERS_TOOLTIP_SCROLL_THRESHOLD_PX) {
+        dismissOrdersTooltip(true)
+        return
+      }
+      if (!isPreview) {
+        inMemoryTooltipSeenRef.current = true
+        markOrdersTabTooltipSeen()
+      }
+
+      const prefersReducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+      if (prefersReducedMotion) {
+        setOrdersTooltipPhase('visible')
+      } else {
+        setOrdersTooltipPhase('entering')
+        tooltipRafRef.current = window.requestAnimationFrame(() => {
+          tooltipRafRef.current = null
+          if (mountedRef.current && ordersTooltipPhaseRef.current === 'entering') {
+            setOrdersTooltipPhase('visible')
+          }
+        })
+      }
+
+      tooltipHideTimerRef.current = window.setTimeout(() => {
+        tooltipHideTimerRef.current = null
+        dismissOrdersTooltip(true)
+      }, MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS)
+    }, MOBILE_TABBAR_ORDERS_TOOLTIP_DELAY_MS)
+
+    return () => {
+      window.removeEventListener('scroll', handleScroll)
+      document.removeEventListener('focusin', handleDialogFocusIn)
+      clearOrdersTooltipTimers()
+    }
+  }, [
+    visible,
+    effectivePathname,
+    guestSheetOpen,
+    bagDrawerOpen,
+    dismissOrdersTooltip,
+    clearOrdersTooltipTimers,
+  ])
 
   // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open while visible
   useEffect(() => {
@@ -241,6 +416,7 @@ export function MobileBottomTabBar() {
   }, [])
 
   const handleMessageClick = useCallback(async () => {
+    dismissOrdersTooltip(true)
     if (guestSheetOpen) {
       closeGuestSheet(true)
       return
@@ -319,6 +495,7 @@ export function MobileBottomTabBar() {
     cart,
     checkingMessageSession,
     closeGuestSheet,
+    dismissOrdersTooltip,
     guestSheetOpen,
     navigateToChatHistory,
   ])
@@ -379,6 +556,7 @@ export function MobileBottomTabBar() {
   })
 
   const handleHomeClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
@@ -392,6 +570,7 @@ export function MobileBottomTabBar() {
   }
 
   const handleBagClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
     cart?.setDrawerOpen(false)
@@ -406,6 +585,7 @@ export function MobileBottomTabBar() {
   }
 
   const handleProductsClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
@@ -418,7 +598,16 @@ export function MobileBottomTabBar() {
     }
   }
 
+  const handleOrdersTooltipClick = () => {
+    dismissOrdersTooltip(true, true)
+    cancelPendingMessageOps()
+    setGuestSheetOpen(false)
+    cart?.setDrawerOpen(false)
+    router.push(MOBILE_TABBAR_ORDERS_HREF)
+  }
+
   const handleMeClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
@@ -456,6 +645,73 @@ export function MobileBottomTabBar() {
           data-testid="mobile-bottom-tabbar-dock"
           className="relative mx-auto grid h-[56px] w-full max-w-[420px] grid-cols-5 items-center rounded-full border border-[#E5E2DC] bg-white px-1.5 shadow-[0_8px_22px_rgba(11,11,11,0.10)]"
         >
+          {ordersTooltipPhase !== 'hidden' ? (
+            <div
+              data-testid="mobile-tab-orders-tooltip-container"
+              data-phase={ordersTooltipPhase}
+              className={`pointer-events-none absolute inset-x-0 bottom-[calc(100%+16px)] z-[1] transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
+                ordersTooltipPhase === 'visible'
+                  ? 'opacity-100 translate-y-0'
+                  : 'opacity-0 translate-y-1.5'
+              }`}
+            >
+              <button
+                type="button"
+                role="status"
+                aria-label="Find My Order — Track orders, CAD & shipping"
+                data-testid="mobile-tab-orders-tooltip"
+                data-phase={ordersTooltipPhase}
+                onClick={handleOrdersTooltipClick}
+                className={`relative ml-auto flex w-[244px] max-w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-[#2C2720] bg-[#0B0B0B] px-3 py-2.5 text-left text-white shadow-[0_12px_32px_rgba(0,0,0,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A059] focus-visible:ring-offset-2 cursor-pointer ${
+                  ordersTooltipPhase === 'visible'
+                    ? 'pointer-events-auto'
+                    : 'pointer-events-none'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  data-testid="mobile-tab-orders-tooltip-badge"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#C5A059]/45 bg-[#191714] text-[#C5A059]"
+                >
+                  <Package className="h-[15px] w-[15px]" strokeWidth={1.9} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[12px] font-semibold leading-tight tracking-[0.01em] text-white">
+                    Find My Order
+                  </span>
+                  <span className="mt-0.5 block truncate text-[10.5px] leading-snug text-[#B8B3AA]">
+                    Track orders, CAD &amp; shipping
+                  </span>
+                </span>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 text-[#C5A059]"
+                  strokeWidth={2}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#1F1C17]"
+                >
+                  <span
+                    data-testid="mobile-tab-orders-tooltip-progress"
+                    style={{
+                      transitionProperty: 'transform',
+                      transitionDuration: `${MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS}ms`,
+                      transitionTimingFunction: 'linear',
+                      transform:
+                        ordersTooltipPhase === 'visible' ? 'scaleX(0)' : 'scaleX(1)',
+                    }}
+                    className="block h-full w-full origin-left bg-[#C5A059] motion-reduce:transition-none motion-reduce:!transform-none"
+                  />
+                </span>
+              </button>
+              <span
+                aria-hidden="true"
+                data-testid="mobile-tab-orders-tooltip-arrow"
+                className="pointer-events-none absolute -bottom-[5px] left-[calc(6px+(100%-12px)*0.7)] h-[10px] w-[10px] -translate-x-1/2 rotate-45 border-r border-b border-[#2C2720] bg-[#0B0B0B]"
+              />
+            </div>
+          ) : null}
           {/* Left 1: Home */}
           <Link
             href={MOBILE_TABBAR_HOME_HREF}
@@ -614,7 +870,7 @@ export function MobileBottomTabBar() {
             ) : null}
           </button>
 
-          {/* Right 1: Products */}
+          {/* Right 1: Orders */}
           <Link
             href={MOBILE_TABBAR_ORDERS_HREF}
             prefetch={false}
@@ -642,7 +898,7 @@ export function MobileBottomTabBar() {
                   : 'font-medium'
               }`}
             >
-              Products
+              Orders
             </span>
           </Link>
 

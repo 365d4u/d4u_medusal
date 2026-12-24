@@ -1094,6 +1094,46 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
     }
   })
 
+  it('shows the original business avatar and name without carrying either to other threads', async () => {
+    const at = '2025-03-18T03:53:00Z'
+    const threads = [
+      { key:'a'.repeat(43), channel:'instagram', instagram_handle:'custom365d', last_at:at },
+      { key:'b'.repeat(43), channel:'instagram', instagram_handle:'365d4u_women', last_at:at },
+      { key:'c'.repeat(43), channel:'whatsapp', instagram_handle:null, account_label:'+1 (617) 309-7363', last_at:at },
+      { key:'d'.repeat(43), channel:'whatsapp', instagram_handle:null, last_at:at },
+    ]
+    await page.route('**/account/api/chat-history*', route => {
+      const selected = new URL(route.request().url()).searchParams.get('thread') ?? threads[0].key
+      return route.fulfill({ json: { threads, selected, earlier:null, messages:[
+        { side:'customer', at, text:'Question' },
+        { side:'support', at, text:'Reply', attachment:'video' },
+      ] } })
+    })
+    await page.goto('/account/chat-history')
+    const support = page.locator('[data-side=support]')
+    const customer = page.locator('[data-side=customer]')
+    const selector = page.getByRole('combobox', { name:'Conversation' })
+    await support.getByText('@custom365d', {exact:true}).waitFor()
+    const avatar = support.locator('img[src="/images/chat-custom365d.jpg"]')
+    await avatar.evaluate((image: HTMLImageElement) => image.decode())
+    assert.equal(await customer.locator('img').count(),0)
+    assert.match(await customer.innerText(),/You/)
+    assert.doesNotMatch(await support.innerText(),/365D4U Support/)
+    await page.setViewportSize({ width:390,height:844 })
+    await checkLayout()
+    await selector.selectOption(threads[1].key)
+    await support.getByText('@365d4u_women',{exact:true}).waitFor()
+    assert.equal(await avatar.count(),0)
+    await page.getByRole('button',{ name:'WhatsApp', exact:true }).click()
+    await support.getByText('+1 (617) 309-7363',{exact:true}).waitFor()
+    await selector.selectOption(threads[3].key)
+    await support.getByText('WhatsApp',{exact:true}).waitFor()
+    assert.equal(await avatar.count(),0)
+    assert.doesNotMatch(await support.innerText(), /unverified|365d/i)
+    await checkLayout()
+    assert.deepEqual(writes,[])
+  })
+
   it('bounds the chat DOM, preserves the reading position and reuses loaded pages in both directions', async () => {
     const key = 'p'.repeat(43)
     const at = '2025-03-18T03:53:00Z'
@@ -1109,7 +1149,7 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
           media: n===30 ? Array.from({length:30},(_,j)=>({type:'image',key:'f'.repeat(43)+j})) : [] }
       })
       return route.fulfill({json:{
-        threads:[{key,channel:'instagram',instagram_handle:'primary',last_at:at}],selected:key,
+        threads:[{key,channel:'instagram',instagram_handle:'custom365d',last_at:at}],selected:key,
         earlier:pageId === 54 ? null : String(pageId+1).padStart(43,'0'), messages,
       }})
     })
@@ -1124,6 +1164,7 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
     await box.getByText('Message 1',{exact:true}).waitFor()
     assert.equal(await bubbles.count(),30)
     assert.equal(await box.locator('[data-side=support]').count(),15)
+    assert.equal(await box.getByText('@custom365d',{exact:true}).count(),15)
     assert.deepEqual(requests,[0])
     assert.equal(photos.length,0)
     const sameBubble = await box.getByText('Message 1',{exact:true}).elementHandle()
@@ -1146,6 +1187,7 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
       await box.getByText('Message '+Math.max(1,1645-pos),{exact:true}).waitFor()
     }
     assert.equal(await button('Newer messages').count(),0)
+    assert.equal(await box.getByText('@custom365d',{exact:true}).count(),45)
     assert.equal(requests.length,55)
     assert.deepEqual(writes,[])
   })
@@ -1185,7 +1227,7 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
       const nav = width === 1440
         ? page.getByRole('navigation', { name: 'Account navigation' })
         : page.getByTestId('mobile-bottom-tabbar')
-      await nav.getByRole('link', { name: 'Products' }).waitFor()
+      await nav.getByRole('link', { name: width === 1440 ? 'Product Orders' : 'Orders' }).waitFor()
       assert.equal(await page.getByRole('link', { name: /^My (Custom )?Orders$/ }).count(), 0)
     }
     await selector.selectOption(threads[1].key)

@@ -2137,8 +2137,12 @@ export function OrderDetailContent({
 
 export function OrderDetailClient({ orderId }: OrderDetailClientProps) {
   return (
-    <AccountShell activeTab="custom-orders">
-      {(ctx) => <OrderDetailContent orderId={orderId} ctx={ctx} />}
+    <AccountShell activeTab="custom-orders" hideMobileChrome>
+      {(ctx) => (
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <OrderDetailContent orderId={orderId} ctx={ctx} />
+        </div>
+      )}
     </AccountShell>
   )
 }

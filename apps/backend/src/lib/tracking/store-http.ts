@@ -9,6 +9,7 @@ import { AccountError } from '../../modules/customer-account/errors'
 
 const limit = requestLimiter()
 export async function limitTrackingIp(req: MedusaRequest,res: MedusaResponse,next: (error?: unknown)=>void) {
+  if (ignorePreview(req,res)) return
   try { await limit([['tracking:'+accountIp(req),60]]) }
   catch (error) {
     if (!(error instanceof AccountError) || error.status!==429) return next(error)
@@ -19,8 +20,30 @@ export async function limitTrackingIp(req: MedusaRequest,res: MedusaResponse,nex
   next()
 }
 
+function previewPath(value: unknown) {
+  if (typeof value !== 'string') return false
+  let decoded = value
+  // Decode both a nested landing_page query value and an encoded path.
+  for (let pass = 0; pass < 3; pass++) {
+    const path = decoded.replace(/\\/g,'/').replace(/\/+/g,'/')
+    if (/\/(?:preview\/landing|account\/preview-orders)(?:[/?#&]|$)/i.test(path)) return true
+    try { decoded = decodeURIComponent(path) } catch { break }
+  }
+  return false
+}
+
+function ignorePreview(req: MedusaRequest,res: MedusaResponse) {
+  const body = req.body as Record<string,any> | undefined
+  const preview = req.headers?.['x-d4u-preview-mode'] !== undefined ||
+    [req.headers?.referer,body?.referer,body?.page_url,body?.first_touch?.landing_page,body?.last_touch?.landing_page,
+      body?.attribution?.first_touch?.landing_page,body?.attribution?.last_touch?.landing_page].some(previewPath)
+  if (preview) res.status(202).json({ ignored: true, queued: false, code: 'PREVIEW_IGNORED' })
+  return preview
+}
+
 function store(run: (req: MedusaRequest,res: MedusaResponse,actor?: string)=>Promise<unknown>) {
   return async (req: MedusaRequest,res: MedusaResponse) => {
+    if (ignorePreview(req,res)) return
     const auth = (req as AuthenticatedMedusaRequest).auth_context
     const actor = auth?.actor_type==='customer' ? auth.actor_id : undefined
     try { await run(req,res,actor) }

@@ -1,0 +1,22 @@
+{
+  "key": "ig-pendants",
+  "site_key": "www",
+  "title": "Pendants from Instagram",
+  "blocks": [
+    {
+      "type": "stories",
+      "title": "As seen on Instagram",
+      "handles": ["pendant-example-1", "pendant-example-2", "pendant-example-3"],
+      "limit": 3
+    },
+    {
+      "type": "waterfall",
+      "title": "More pendants",
+      "category_handle": "pendants",
+      "limit": 24,
+      "sort": "featured",
+      "deduplicate_above": true,
+      "enable_filters": true
+    }
+  ]
+}

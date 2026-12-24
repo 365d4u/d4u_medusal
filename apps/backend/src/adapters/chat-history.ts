@@ -6,7 +6,7 @@ import { AccountError } from '../modules/customer-account/errors'
 import { open, seal } from '../modules/customer-account/cipher'
 import { configuredChatSources, type ChatAccount, type ChatSources } from './chat-sources'
 import type { Row } from '../modules/customization/store'
-import type { ChatHistoryPage } from '../shared/contracts/customer-tools'
+import { CHAT_ACCOUNT_LABELS as labels, type ChatHistoryPage } from '../shared/contracts/customer-tools'
 
 export type ChatQuery = { thread?: string; earlier?: string }
 const invalid = () => new AccountError(400,'INVALID_INPUT')
@@ -20,6 +20,21 @@ const instagramHandles = new Map([
   ['5', 'custom365d'],
   ['6', '365d4u_women'],
   ['9', '365d4u_ada'],
+])
+// Official workspace only. The conversation's original business account is
+// independent of the current contact menu and of any active provider route.
+const accountLabels = new Map([
+  ['whatsapp:2', labels.whatsapp.line7363],
+  ['whatsapp:20', labels.whatsapp.line7891],
+  ['imessage:14', labels.imessage.line9329],
+  ['imessage:16', labels.imessage.line9325],
+  ['imessage:17', labels.imessage.line7151],
+  ['facebook:3', labels.facebook.women],
+  ['facebook:4', labels.facebook.store],
+  ['facebook:8', labels.facebook.custom],
+  ['email:11', labels.email.custom],
+  ['email:18', labels.email.support],
+  ['email:19', labels.email.reply],
 ])
 const pageSize = 30
 const numeric = (s: unknown) => typeof s === 'string' && /^[1-9]\d{0,18}$/.test(s)
@@ -156,7 +171,11 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery): P
     const instagram_handle = source.workspace === '1' && row.channel === 'instagram'
       ? instagramHandles.get(row.account) ?? null
       : null
-    return { key, channel: row.channel, instagram_handle, last_at: new Date(row.last_at).toISOString() }
+    const account_label = source.workspace === '1' ? accountLabels.get(`${row.channel}:${row.account}`) : undefined
+    return {
+      key, channel: row.channel, instagram_handle, last_at: new Date(row.last_at).toISOString(),
+      ...(account_label && { account_label }),
+    }
   })
   if (!threads.length) return empty()
   const index = query.thread ? threads.findIndex(t => t.key === query.thread) : 0

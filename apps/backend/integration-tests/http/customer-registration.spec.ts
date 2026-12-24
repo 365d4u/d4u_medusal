@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { sign } from 'jsonwebtoken'
 import { asValue } from '@medusajs/framework/awilix'
-import { Modules } from '@medusajs/framework/utils'
+import { Modules, ProductStatus } from '@medusajs/framework/utils'
+import { createProductsWorkflow, linkSalesChannelsToApiKeyWorkflow } from '@medusajs/medusa/core-flows'
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { medusaAccount } from '../../src/adapters/medusa-account'
 import { accountService, type AccountDependencies } from '../../src/modules/customer-account/account'
@@ -23,6 +24,8 @@ medusaIntegrationTestRunner({
       const db = database(dbConfig.clientUrl)
       const customers = scope.resolve(Modules.CUSTOMER)
       const key = await scope.resolve(Modules.API_KEY).createApiKeys({title:'Accounts',type:'publishable',created_by:'test'})
+      const channel = await scope.resolve(Modules.SALES_CHANNEL).createSalesChannels({name:'Wishlist'})
+      await linkSalesChannelsToApiKeyWorkflow(scope).run({input:{id:key.id,add:[channel.id]}})
       const store = {headers:{'x-publishable-api-key':key.token}}
       const bearer = (token: string) => ({headers:{...store.headers,authorization:'Bearer '+token}})
       const email = 'alice@gmail.com'
@@ -98,12 +101,38 @@ medusaIntegrationTestRunner({
       await scope.resolve(LEGACY_CONTENT).createContentRecords({key:'wishlist:'+member.id,payload:{ids:['prod_saved']}})
       expect((await api.get('/store/customers/me/wishlist',me)).data.ids).toEqual(['prod_saved'])
       expect((await api.post('/store/customers/me/wishlist',{action:'share'},me)).data.token).toBeTruthy()
+      const profile = await scope.resolve(Modules.FULFILLMENT).createShippingProfiles({name:'Wishlist',type:'default'})
+      const {result:[product]} = await createProductsWorkflow(scope).run({input:{products:[{
+        title:'Ring',status:ProductStatus.PUBLISHED,shipping_profile_id:profile.id,sales_channels:[{id:channel.id}],
+        options:[{title:'Size',values:['7']}],
+        variants:[{title:'Ring',options:{Size:'7'},manage_inventory:false,prices:[{currency_code:'usd',amount:10}]}],
+      }]}})
+      const favorites = '/store/guest-favorites'
+      const merge = '/store/customers/me/wishlist/merge-guest'
+      expect((await api.post(favorites+'/session',{},{validateStatus:()=>true})).status).toBe(400)
+      const issued = await api.post(favorites+'/session',{},store)
+      expect(issued.status).toBe(201)
+      const anonymous = {headers:{...store.headers,'x-guest-favorite-token':issued.data.token}}
+      expect((await api.post(favorites,{product_id:product.id,action:'save'},anonymous)).data)
+        .toMatchObject({saved:true,favorites_count:1})
+      expect((await api.get(favorites,anonymous)).data.product_ids).toEqual([product.id])
+      expect((await api.post(merge,{},{...anonymous,validateStatus:()=>true})).status).toBe(401)
+      const authenticated = {headers:{...anonymous.headers,...me.headers}}
+      expect((await api.post(merge,{},authenticated)).data).toEqual({merged_count:1,
+        product_ids:['prod_saved',product.id],counts:[{product_id:product.id,favorites_count:1}]})
+      expect((await api.post(merge,{},{...authenticated,validateStatus:()=>true})).data.code).toBe('INVALID_GUEST_TOKEN')
+      expect((await api.get('/store/customers/me/wishlist',me)).data.ids).toEqual(['prod_saved',product.id])
       expect((await api.get('/store/customers/me/legacy-orders',me)).data.orders).toEqual([])
       await post('auth/otp/request',{email,purpose:'password_reset'})
       await accountService(deps).drainAuthMailOutbox()
       expect(messages.at(-1)).toMatchObject({to:email,purpose:'password_reset'})
       const reset = await post('auth/password/reset',{email,code:messages.at(-1)!.code,new_password:'ResetPassword123'})
       expect(reset.customer.id).toBe(member.id)
+      const fresh = await api.post(favorites+'/session',{},store)
+      const revokedMerge = await api.post(merge,{},{validateStatus:()=>true,
+        headers:{...me.headers,'x-guest-favorite-token':fresh.data.token}})
+      expect(revokedMerge.status).toBe(401)
+      expect(revokedMerge.data.code).toBe('SESSION_REVOKED')
       expect(await counts()).toEqual(established)
 
       const padded = await customers.createCustomers({email:'  Member@Gmail.com  ',has_account:true})

@@ -41,6 +41,8 @@ export const CRISP_EXCLUDED_PATH_PREFIXES = [
   '/checkout',
   '/account/checkout-resume',
   '/account/preview-orders',
+  '/preview/landing',
+  '/preview/category',
   '/tracking',
 ] as const
 
@@ -57,6 +59,8 @@ const CRISP_NO_SESSION_PROBE_PREFIXES = [
   '/checkout',
   '/account/checkout-resume',
   '/account/preview-orders',
+  '/preview/landing',
+  '/preview/category',
   '/tracking',
 ] as const
 

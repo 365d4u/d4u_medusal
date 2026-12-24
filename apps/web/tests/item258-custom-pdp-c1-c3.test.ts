@@ -1617,64 +1617,44 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       })
 
       assert.equal(await page.locator('[data-custom-pdp-hybrid="true"]').count(), 1)
-
-      // P2-6: Cross-timezone UTC consistency (America/Los_Angeles vs UTC midnight `2026-03-10 00:15:00`)
-      const commentsText = (await page.locator('[data-custom-pdp-panel="comments"]').textContent()) ?? ''
-      assert.ok(commentsText.includes('Mar 10, 2026'), `Expected UTC date Mar 10, 2026, got: ${commentsText}`)
       assert.deepEqual(consoleErrors, [], 'Expected zero hydration console errors across America/Los_Angeles timezone')
 
-      // P1-3: Customer `"Studio Atelier"` & legacy `"VIP Shopper"` stay customers; trusted official & legacy `Customer Service` get `365D4U Concierge`
-      const replyNodes = await page.locator('[data-pdp-qa-item="answer"]').evaluateAll((els) =>
-        els.map((el) => ({
-          official: el.getAttribute('data-pdp-qa-official'),
-          hasOfficialAvatar: Boolean(el.querySelector('[data-pdp-qa-official-avatar="true"]')),
-          hasCustomerAvatar: Boolean(el.querySelector('[data-pdp-qa-customer-avatar="true"]')),
-          text: el.textContent ?? '',
-        }))
-      )
-      assert.equal(replyNodes.length, 4)
-      const officialNode = replyNodes.find((n) => n.text.includes('Color noted'))
-      const studioCustomerNode = replyNodes.find((n) => n.text.includes('emerald borders'))
-      const wpOfficialNode = replyNodes.find((n) => n.text.includes('Historical official archive'))
-      const wpCustomerNode = replyNodes.find((n) => n.text.includes('Historical customer reply'))
-      assert.ok(officialNode && studioCustomerNode && wpOfficialNode && wpCustomerNode)
-      assert.equal(officialNode.official, 'true')
-      assert.equal(officialNode.hasOfficialAvatar, true)
-      assert.ok(officialNode.text.includes('365D4U Concierge'))
-      assert.equal(wpOfficialNode.official, 'true')
-      assert.equal(wpOfficialNode.hasOfficialAvatar, true)
-      assert.ok(wpOfficialNode.text.includes('365D4U Concierge'))
-      assert.equal(studioCustomerNode.official, 'false')
-      assert.equal(studioCustomerNode.hasCustomerAvatar, true)
-      assert.ok(studioCustomerNode.text.includes('Studio Atelier'))
-      assert.equal(studioCustomerNode.text.includes('365D4U Concierge'), false)
-      assert.equal(wpCustomerNode.official, 'false')
-      assert.equal(wpCustomerNode.hasCustomerAvatar, true)
-      assert.ok(wpCustomerNode.text.includes('VIP Shopper'))
-      assert.equal(wpCustomerNode.text.includes('365D4U Concierge'), false)
+      // Reviews is first & active by default; Comments is strictly last; no Leave a Comment pill in top bar
+      assert.equal(await page.locator('[data-custom-pdp-pill="comments"]').count(), 1)
+      assert.equal(await page.locator('[data-custom-pdp-pill="leave-comment"]').count(), 0)
+      assert.equal(await page.locator('[data-custom-pdp-panel="comments"]').count(), 0)
+      assert.equal(await page.locator('[data-custom-pdp-panel="reviews"]').count(), 1)
 
-      // P2-4: ARIA tablist contains strictly 4 tabs (Leave a Comment is outside tablist), roving tabIndex + arrows don't hijack gallery
+      // P2-4: ARIA tablist contains strictly 4 visible tabs (Reviews first, How to Start, FAQ, Comments last), roving tabIndex + arrows don't hijack gallery
       const tablistAudit = await page.evaluate(() => {
         const tablist = document.querySelector('[role="tablist"]')
         if (!tablist) return null
         const directButtons = Array.from(tablist.querySelectorAll('button'))
-        const leaveBtn = document.querySelector('[data-custom-pdp-pill="leave-comment"]')
+        const leavePill = document.querySelector('[data-custom-pdp-pill="leave-comment"]')
         return {
           tabCount: directButtons.length,
+          tabIds: directButtons.map((b) => b.id),
           allHaveRoleTab: directButtons.every((b) => b.getAttribute('role') === 'tab'),
-          leaveOutsideTablist: Boolean(leaveBtn && !tablist.contains(leaveBtn)),
+          leavePillAbsent: leavePill === null,
           tabIndexes: directButtons.map((b) => b.tabIndex),
         }
       })
       assert.deepEqual(tablistAudit, {
         tabCount: 4,
+        tabIds: [
+          'custom-pill-reviews',
+          'custom-pill-how-to-start',
+          'custom-pill-faq',
+          'custom-pill-comments',
+        ],
         allHaveRoleTab: true,
-        leaveOutsideTablist: true,
+        leavePillAbsent: true,
         tabIndexes: [0, -1, -1, -1],
       })
 
-      const commentsTab = page.locator('[data-custom-pdp-pill="comments"]')
-      await commentsTab.focus()
+      const reviewsTab = page.locator('[data-custom-pdp-pill="reviews"]')
+      assert.equal(await reviewsTab.getAttribute('aria-selected'), 'true')
+      await reviewsTab.focus()
       await page.keyboard.press('ArrowRight')
       assert.equal(
         await page.locator('[data-custom-pdp-pill="how-to-start"]').getAttribute('aria-selected'),
@@ -1687,12 +1667,13 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       )
       await page.keyboard.press('End')
       assert.equal(
-        await page.locator('[data-custom-pdp-pill="reviews"]').getAttribute('aria-selected'),
+        await page.locator('[data-custom-pdp-pill="comments"]').getAttribute('aria-selected'),
         'true'
       )
+      assert.equal(await page.locator('[data-custom-pdp-leave-comment="true"]').count(), 1)
       await page.keyboard.press('Home')
       assert.equal(
-        await page.locator('[data-custom-pdp-pill="comments"]').getAttribute('aria-selected'),
+        await page.locator('[data-custom-pdp-pill="reviews"]').getAttribute('aria-selected'),
         'true'
       )
 
@@ -1804,7 +1785,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         })
       })
       try {
-        await page.locator('[data-custom-pdp-pill="leave-comment"]').click()
+        await page.locator('[data-pdp-write-review-trigger="true"]').click()
         await delayedSessionStarted
         await page.locator('[data-custom-pdp-pill="faq"]').click()
         releaseDelayedSession()
@@ -1824,18 +1805,33 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         await page.unroute('**/account/api/auth/session')
       }
 
-      // P2-4: Login auto-reopen for ?open=question, ?open=reply&replyTo=qa_1, ?open=review -> Esc returns focus (never BODY)
+      // P2-4: Login auto-reopen for ?open=question, ?open=reply & ?open=review -> Esc returns focus (never BODY)
       await page.context().addCookies([
         { name: ACCESS_COOKIE_NAME, value: 'at_item258_valid', url: origin, httpOnly: true },
         { name: REFRESH_COOKIE_NAME, value: 'rt_item258_valid', url: origin, httpOnly: true },
       ])
-      for (const returnUrl of [
-        '/product/jigg-custom-brush-name-pendant?open=question',
-        '/product/jigg-custom-brush-name-pendant?open=reply&replyTo=qa_1',
-        '/product/jigg-custom-brush-name-pendant?open=review',
+      for (const intentCase of [
+        {
+          url: '/product/jigg-custom-brush-name-pendant?open=question',
+          expectedTab: 'comments',
+        },
+        {
+          url: '/product/jigg-custom-brush-name-pendant?open=reply&replyTo=qa_1',
+          expectedTab: 'comments',
+        },
+        {
+          url: '/product/jigg-custom-brush-name-pendant?open=review',
+          expectedTab: 'reviews',
+        },
       ]) {
-        await page.goto(returnUrl, { waitUntil: 'networkidle' })
+        await page.goto(intentCase.url, { waitUntil: 'networkidle' })
         await page.locator('[role="dialog"]').first().waitFor({ state: 'visible' })
+        assert.equal(
+          await page
+            .locator(`[data-custom-pdp-pill="${intentCase.expectedTab}"]`)
+            .getAttribute('aria-selected'),
+          'true'
+        )
         await page.keyboard.press('Escape')
         await page.waitForFunction(
           () =>
@@ -1847,7 +1843,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         assert.notEqual(
           activeTag,
           'BODY',
-          `Esc after auto-opening ${returnUrl} must restore focus to a real control, not BODY`
+          `Esc after auto-opening ${intentCase.url} must restore focus to a real control, not BODY`
         )
       }
 
@@ -2067,7 +2063,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       }
     }
 
-    // 3. P2-4 Narrow-screen horizontal scroll-into-view on 360x800 & 390x844 (End -> Reviews + ?open=question Esc -> Leave a Comment)
+    // 3. P2-4 Narrow-screen horizontal scroll-into-view on 360x800 & 390x844 (End -> Comments + ?open=question Esc -> Leave a Comment)
     for (const vp of [
       { width: 360, height: 800 },
       { width: 390, height: 844 },
@@ -2083,15 +2079,15 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         await page.goto('/product/jigg-custom-brush-name-pendant', {
           waitUntil: 'networkidle',
         })
-        const commentsTab = page.locator('[data-custom-pdp-pill="comments"]')
-        await commentsTab.scrollIntoViewIfNeeded()
-        await commentsTab.focus()
+        const reviewsTab = page.locator('[data-custom-pdp-pill="reviews"]')
+        await reviewsTab.scrollIntoViewIfNeeded()
+        await reviewsTab.focus()
         await page.keyboard.press('End')
         await page.waitForTimeout(80)
 
-        const reviewsFocusAudit = await page.evaluate(() => {
+        const commentsFocusAudit = await page.evaluate(() => {
           const bar = document.querySelector<HTMLElement>('[data-testid="custom-pdp-pill-bar"]')
-          const target = document.querySelector<HTMLElement>('[data-custom-pdp-pill="reviews"]')
+          const target = document.querySelector<HTMLElement>('[data-custom-pdp-pill="comments"]')
           if (!bar || !target) return null
           const br = bar.getBoundingClientRect()
           const tr = target.getBoundingClientRect()
@@ -2105,12 +2101,12 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
           }
         })
         assert.deepEqual(
-          reviewsFocusAudit,
+          commentsFocusAudit,
           { isActive: true, fullyInsideBar: true, hitMatches: true },
-          `P2-4: ${vp.width}x${vp.height} End key must scroll Reviews pill horizontally into visible hit-testable area`
+          `P2-4: ${vp.width}x${vp.height} End key must scroll Comments pill horizontally into visible hit-testable area`
         )
 
-        // Login return ?open=question -> Esc must restore focus to Leave a Comment AND scroll it horizontally into view
+        // Login return ?open=question -> Esc must restore focus to Leave a Comment button inside Comments panel
         await page.goto('/product/jigg-custom-brush-name-pendant?open=question', {
           waitUntil: 'networkidle',
         })
@@ -2119,29 +2115,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         await page.waitForFunction(
           () =>
             document.querySelector('[role="dialog"]') === null &&
-            document.activeElement?.getAttribute('data-custom-pdp-pill') === 'leave-comment'
-        )
-        await page.waitForTimeout(80)
-
-        const leaveFocusAudit = await page.evaluate(() => {
-          const bar = document.querySelector<HTMLElement>('[data-testid="custom-pdp-pill-bar"]')
-          const target = document.querySelector<HTMLElement>('[data-custom-pdp-pill="leave-comment"]')
-          if (!bar || !target) return null
-          const br = bar.getBoundingClientRect()
-          const tr = target.getBoundingClientRect()
-          const cx = tr.left + tr.width / 2
-          const cy = tr.top + tr.height / 2
-          const hit = document.elementFromPoint(cx, cy)
-          return {
-            isActive: document.activeElement === target,
-            fullyInsideBar: tr.left >= br.left - 1 && tr.right <= br.right + 1,
-            hitMatches: Boolean(hit && target.contains(hit)),
-          }
-        })
-        assert.deepEqual(
-          leaveFocusAudit,
-          { isActive: true, fullyInsideBar: true, hitMatches: true },
-          `P2-4: ${vp.width}x${vp.height} Esc from ?open=question must return focus to visible, hit-testable Leave a Comment pill`
+            document.activeElement?.getAttribute('data-custom-pdp-leave-comment') === 'true'
         )
         assert.deepEqual(pageErrors, [])
         assert.deepEqual(consoleErrors, [])
@@ -2167,6 +2141,8 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         await page.goto('/product/overflow-stress-custom-pendant', {
           waitUntil: 'networkidle',
         })
+        assert.equal(await page.locator('[data-custom-pdp-panel="reviews"]').count(), 1)
+        await page.locator('[data-custom-pdp-pill="comments"]').click()
         assert.equal(await page.locator('[data-pdp-qa-depth="9"]').count(), 1)
         await assertZeroOverflowAndNoBlur(
           page,

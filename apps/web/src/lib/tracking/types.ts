@@ -84,6 +84,7 @@ export {
 
 export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
 export const GA4_ONLY_EVENTS = [
+  'chat_history_auth_click',
   'newsletter_signup', 'view_cart', 'remove_from_cart', 'add_shipping_info',
   'custom_comment', 'get_price_click', 'watch_video_click', 'pdp_tab_switch', 'pdp_gallery_interact',
 ] as const
@@ -122,8 +123,30 @@ export type AdIdentifierTouchKey = (typeof AD_IDENTIFIER_TOUCH_KEYS)[number]
 
 export type TrackingPropertyValue = string | number | boolean | null | undefined
 
-export interface TrackEventInput {
-  event_name: WebTrackingEventName
+export const CHAT_HISTORY_AUTH = {
+  send_code: { placement: 'mobile_chat_drawer', action: 'send_code', method: 'email_otp' },
+  google: { placement: 'mobile_chat_drawer', action: 'google', method: 'google' },
+  password: { placement: 'mobile_chat_drawer', action: 'password', method: 'password' },
+} as const
+
+export type ChatHistoryAuthAction = keyof typeof CHAT_HISTORY_AUTH
+type ChatHistoryAuthProperties = (typeof CHAT_HISTORY_AUTH)[ChatHistoryAuthAction]
+
+export function isChatHistoryAuthProperties(
+  props: Record<string, unknown> | undefined
+): props is ChatHistoryAuthProperties {
+  return Object.values(CHAT_HISTORY_AUTH).some(({ placement, action, method }) =>
+    props?.placement === placement && props.action === action && props.method === method
+  )
+}
+
+export type TrackEventInput = StandardTrackEventInput | ({
+  event_name: 'chat_history_auth_click'
+  properties: ChatHistoryAuthProperties
+} & { [K in Exclude<keyof StandardTrackEventInput, 'event_name' | 'properties'>]?: never })
+
+interface StandardTrackEventInput {
+  event_name: Exclude<WebTrackingEventName, 'chat_history_auth_click'>
   event_id?: string
   event_time?: string
   items?: WebTrackingItem[]

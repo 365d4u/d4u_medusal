@@ -11,8 +11,8 @@ const root = dirname(scripts)
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
-  'min-version': { type: 'string', default: '0.3.0' },
-  'upgrade-message': { type: 'string', default: 'v0.5.0 新增 d4u media compress 独立离线预压缩，上传免二次压缩，支持 --require-prebuilt。' },
+  'min-version': { type: 'string', default: '0.7.0' },
+  'upgrade-message': { type: 'string', default: 'v0.8.0 新增分类页草稿预览、发布与回滚。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -50,7 +50,7 @@ try {
 
   // Inline the same downloader as "upgrade" so each installer needs only Node and npm.
   const download = buildSync({
-    bundle: true, platform: 'node', target: 'node22', write: false,
+    bundle: true, minify: true, platform: 'node', target: 'node22', write: false,
     stdin: { resolveDir: root, contents: `
       import { manifestUrl, readManifest, downloadRelease } from './src/distribution'
       const [base, file] = process.argv.slice(-2)

@@ -1,5 +1,5 @@
 import { iamConfig, iamEnabled } from '../modules/staff-iam/config'
-import { effective, readDirectory } from '../modules/staff-iam/access'
+import { effective, hasAdminAccess, readDirectory } from '../modules/staff-iam/access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
@@ -7,6 +7,11 @@ import { ORDER_FILTERS, type OrderKind } from '../shared/contracts/order-center'
 import type { StorefrontPreviewPermissions } from '../shared/contracts/customer-tools'
 
 export const STAFF_PAGES = [
+  {id:'category-preview',label:'Preview category drafts',paths:[],api:[]},
+  {id:'category-edit',label:'Edit category drafts',paths:[],api:[]},
+  {id:'category-publish',label:'Publish category pages',paths:[],api:[]},
+  {id:'landing-edit',label:'Edit landing drafts',paths:[],api:[]},
+  {id:'landing-preview',label:'Preview landing drafts',paths:[],api:[]},
   {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
   {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
@@ -51,9 +56,10 @@ export async function currentStaffGrant(id:string):Promise<StaffGrant|null>{
     const directory=await readDirectory(db,config,binding.upstream_subject)
     const p=directory.people.get(binding.upstream_subject)
     if (!p || p.userId!==id) return null
-    const { enabled,isSuperAdmin,permissions }=effective(directory,p)
+    const access=effective(directory,p)
+    const { isSuperAdmin,permissions }=access
     const has=(code:string)=>permissions.some(c=>c===code)
-    return { enabled,super_admin:isSuperAdmin,pages:STAFF_PAGES.filter(p=>has(p.id)).map(p=>p.id),
+    return { enabled:hasAdminAccess(access),super_admin:isSuperAdmin,pages:STAFF_PAGES.filter(p=>has(p.id)).map(p=>p.id),
       create_invoices:has('create_invoices'),manage_payment_limit:has('manage_payment_limit'),
       can_supervise:has('custom_order.supervisor'),custom_order_role:has('custom_order.admin')?'admin':
         has('custom_order.finance')?'finance':has('custom_order.supervisor')?'supervisor':'staff' }
@@ -137,6 +143,12 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return (method === 'GET' && resource === '/admin/customer-tools/search') ||
       (method === 'POST' && resource === '/admin/customer-tools/preview-codes' && authorizedOrderKinds(grant).length > 0)
   }
+  if (resource.startsWith('/admin/category-preview/'))
+    return method==='POST' && resource==='/admin/category-preview/handoff' &&
+      (grant.super_admin || grant.pages.some(p=>['category-preview','category-edit','category-publish'].includes(p)))
+  if (resource.startsWith('/admin/landing-preview/'))
+    return method==='POST' && resource==='/admin/landing-preview/handoff' &&
+      (grant.super_admin || grant.pages.some(p=>p==='landing-preview' || p==='landing-edit'))
   if(grant.super_admin)return true
   if (resource==='/admin/store-management/contact-channels') {
     const edit=grant.pages.includes('contact-channels-edit')

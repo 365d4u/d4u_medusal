@@ -122,6 +122,32 @@ test('Instagram threads keep their public business handles when the latest messa
   assert.equal(other.threads[0].instagram_handle,null)
 })
 
+test('business labels follow the original workspace, channel and account without exposing CRM IDs', async t => {
+  const db = await chatFixture(t)
+  const source: ChatSources = { crmId:async()=> '84001', crm:db, workspace:'1' }
+  await db.exec(`
+    INSERT INTO channel_accounts VALUES (2,1,'whatsapp'),(20,1,'whatsapp'),(8,1,'facebook'),
+      (11,1,'email'),(16,1,'imessage'),(5,1,'whatsapp'),(99,1,'apple_messages');
+    INSERT INTO channel_conversations SELECT 70000+id,84001,id,1,channel,NULL
+      FROM channel_accounts WHERE id IN (2,20,8,11,16,5,99);
+    INSERT INTO messages(id,channel_conversation_id,text_body,timeline_at)
+      SELECT id,id,'example','2026-01-01'::timestamptz + channel_account_id * interval '1 day'
+      FROM channel_conversations WHERE id>=70000;
+  `)
+  const page = await chatHistory(user,{},source)
+  assert.deepEqual(page.threads.slice(0,7).map(t=>[t.channel,t.account_label]),[
+    ['apple_messages',undefined],['whatsapp','+1 (617) 309-7891'],['imessage','•••• 9325'],
+    ['email','support@custom365d.com'],['facebook','Custom365d'],['whatsapp',undefined],
+    ['whatsapp','+1 (617) 309-7363'],
+  ])
+  assert.ok(page.threads.every(t=>t.instagram_handle === null))
+  assert.deepEqual(Object.keys(page.threads[1]).sort(),['account_label','channel','instagram_handle','key','last_at'])
+  await db.exec(`UPDATE channel_accounts SET workspace_id=2 WHERE id=20;
+    UPDATE channel_conversations SET workspace_id=2 WHERE channel_account_id=20;`)
+  const other = await chatHistory(user,{}, {...source,workspace:'2'})
+  assert.ok(other.threads.every(t=>t.account_label === undefined))
+})
+
 test('chat history scopes every page to a verified email, its CRM customer and the storefront workspace', async t => {
   const db = await chatFixture(t)
   const source: ChatSources = {

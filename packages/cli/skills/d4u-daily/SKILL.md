@@ -1,9 +1,22 @@
 ---
 name: d4u-daily
-description: 用 d4u CLI 管理 Daily Completed Customs 每日完成定制作品的草稿、时间线发布和撤回，同时影响全站出货浮卡。适用于 /timeline。
+description: 用 d4u CLI 查阅每日出货实拍，管理 Daily Completed Customs 每日完成定制作品的草稿、时间线发布和撤回，同时影响全站出货浮卡。适用于 /timeline。
 ---
 
 # 每日完成定制作品
+
+## 只读查阅（0.5.1+）
+
+登录 365D IAM 后使用以下 GET 命令。只查阅时，得到结果即停止。列表默认每页 20 条，`--limit` 为 1–100，`--offset` 从 0 开始。脚本使用 `--json`，按 `count` 判断是否继续，下一页 offset 加 limit。
+
+用 `record_id` 或 `source_id` 查每日出货实拍。状态可选 all、draft（含 draft_changes）、published。详情按原顺序列出图片和视频，`completed_at` 表示完成时间。现有数据用产品编号 `product_code` 标识关联，标题沿用该编号，不推断商品 ID。
+
+```sh
+d4u daily list --q AB --status draft --limit 20 --offset 0 --json
+d4u daily get cli:job-1 --json
+```
+
+## 素材与录入
 
 仅需本地预压缩时使用 `d4u-media`，不登录、不推送。0.5.0 起可用 `d4u media compress --manifest ./daily.json --out ./ready --dry-run --json` 预演，去掉 `--dry-run` 生成独立成品目录。后续获准推送时改用成品目录，先运行 `d4u daily push ./ready --require-prebuilt --dry-run --json`，预检通过再按下面的授权流程执行。严格模式缺标记、摘要不符或超限会停在上传前，不要自动去掉该选项。仅在明确要求重新编码时使用互斥的 `--force-compress`。报告 `summary` 中的复用、缓存、实际编码和 PUT 次数及较低规格提示。
 

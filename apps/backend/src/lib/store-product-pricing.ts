@@ -97,10 +97,10 @@ function copyGroups(row: Row, groups: Row[]): Row {
 }
 
 export function pricedStoreGroupRoute<Req extends MedusaRequest<any,any>, Res extends MedusaResponse<any>>(
-  handler: (req: Req, res: Res)=>Promise<void>
+  handler: (req: Req, res: Res)=>Promise<void>, requiredFields: string[] = []
 ) {
   return async (req: Req, res: Res) => {
-    const fields = new Set(req.queryConfig.fields)
+    const fields = new Set([...req.queryConfig.fields,...requiredFields])
     for (const field of req.queryConfig.fields) {
       const path = field.match(/^[+*]?((?:(?:category_children|parent_category)\.)*products)(?:\.|$)/)
       if (path) fields.add(path[1]+'.id')

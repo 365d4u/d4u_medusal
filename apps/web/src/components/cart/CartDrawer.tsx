@@ -8,7 +8,6 @@ import { ButtonLink } from '@/components/ui/Button'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { trackViewCart } from '@/lib/tracking'
-import { FreeShippingProgress } from './FreeShippingProgress'
 import { useCart } from './CartProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 
@@ -51,7 +50,6 @@ export function CartDrawer() {
       side="right"
       className="max-md:!z-[60]"
       title={itemCount > 0 ? `Your shopping bag (${itemCount})` : 'Your shopping bag'}
-      description="Insured delivery & taxes calculated at checkout."
     >
       <div
         data-testid="cart-drawer"
@@ -60,13 +58,6 @@ export function CartDrawer() {
         {hasItems && cart ? (
           <>
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-              <FreeShippingProgress
-                preDiscountSubtotal={cart.pre_discount_subtotal}
-                freeIntlRemaining={cart.free_intl_shipping_remaining}
-                currencyCode={cart.currency_code}
-                compact
-              />
-
               {error ? (
                 <div
                   role="alert"

@@ -31,7 +31,7 @@ export interface WhatsHotShowcaseProps {
  * - Solid surfaces only (zero backdrop-blur / glassmorphism)
  * - Editorial header row (`FEATURED SELECTION` / `What's Hot` + clean `View All ->`)
  * - Dedicated second-row `EditorialTabRail` (shared with `Collections`, single-row horizontal scroll)
- * - Shared solid-white `EditorialCarouselEdgeNav` flanking the 4:5 EditorialShowcaseCard track
+ * - Shared solid-white `EditorialCarouselEdgeNav` flanking the 1:1 EditorialShowcaseCard track
  */
 export function WhatsHotShowcase({
   tabs,
@@ -171,7 +171,7 @@ export function WhatsHotShowcase({
           shelfKind="tag"
         />
 
-        {/* Horizontal 4:5 Editorial Card Track + Solid Edge Navigation */}
+        {/* Horizontal 1:1 Editorial Card Track + Solid Edge Navigation */}
         <div
           data-editorial-rail="whats-hot"
           className="relative group/rail"

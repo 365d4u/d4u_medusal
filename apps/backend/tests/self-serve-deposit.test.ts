@@ -4,7 +4,7 @@ import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import { mergeAttribution } from '../src/modules/tracking/service'
 import { Ga4MpTrackingAdapter, ga4MpConfig } from '../src/lib/tracking/ga4-mp'
 import { TrackingDispatcher } from '../src/lib/tracking/dispatcher'
-import { startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
+import { issueSelfServeDeposit, startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
 import { cardDetail } from '../src/lib/customization-http'
 import { clerk, fixture } from './customization-fixture'
 import { createHmac } from 'node:crypto'
@@ -27,7 +27,7 @@ async function depositFixture(t: TestContext) {
   await pg.exec(`CREATE TEMP TABLE product_variant(product_id text,sku text,variant_rank int,id text,deleted_at timestamptz);
     INSERT INTO product_variant VALUES ('one','ONE-2',2,'v2',null),('one','ONE-1',1,'v1',null);
     CREATE TEMP VIEW customer AS SELECT id,email,'Jane' AS first_name,'Doe' AS last_name,'123' AS phone,null::timestamptz AS deleted_at FROM (VALUES
-      ('a','a@example.test'),('b','b@example.test'),('bad','no-mail'),('empty',null)) c(id,email);
+      ('a','a@example.test'),('b','b@example.test'),('cus_guest@example.test','guest@example.test'),('bad','no-mail'),('empty',null)) c(id,email);
     CREATE TEMP VIEW product AS SELECT id,id AS title,id AS handle,null AS thumbnail,'published' AS status,
       CASE WHEN id='deleted' THEN now() END AS deleted_at FROM (VALUES ('one'),('two'),('three'),('deleted')) p(id);
     INSERT INTO d4u_custom_product_spec (id,product_id,deposit_cents,estimated_total_min_cents,estimated_total_max_cents,self_serve_deposit_enabled)
@@ -37,6 +37,18 @@ async function depositFixture(t: TestContext) {
   })
   return { ...setup, submit }
 }
+
+test('a guest can create a sixth unpaid draft and replay it with the same session and key', async t => {
+  const { rt, pg } = await depositFixture(t)
+  const owner = { email: 'guest@example.test', session: 'browser' }
+  const issue = (key: string) => issueSelfServeDeposit(rt, { product_id: 'one', idempotency_key: key }, owner, undefined)
+  for (let i = 0; i < 5; i++) await issue('attempt-' + i)
+  const sixth = await issue('sixth')
+  assert.equal(sixth.reused, false)
+  assert.deepEqual(await issue('sixth'), { ...sixth, reused: true })
+  const drafts = await pg.query("SELECT id FROM d4u_custom_order WHERE customer_email=$1 AND status='draft'", [owner.email])
+  assert.equal(drafts.rows.length, 6)
+})
 
 test('deposit checkout exposes only the product preview and still works without one', async t => {
   const { rt, pg, submit } = await depositFixture(t)

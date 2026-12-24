@@ -1,3 +1,4 @@
+import { staffAudit } from '../lib/staff-audit'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
@@ -20,6 +21,7 @@ import { storeReviewScope } from '../lib/feedback-access'
 import { protectGenericProduct } from '../lib/generic-custom-product'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { guardLanding, guardCategory } from '../lib/landing-preview'
 import { guardPreview } from '../lib/storefront-preview'
 
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
@@ -64,11 +66,17 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
+  { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
+    middlewares: [express.json({ limit: '2kb', inflate: false })] },
+  { matcher: /^\/store\/internal\/category-preview.*$/i, bodyParser: false, middlewares: [guardCategory] },
+  { matcher: '/store/internal/category-preview/exchange', method: 'POST',
+    middlewares: [express.json({ limit: '2kb', inflate: false })] },
   { matcher: '/internal/croper/stage-media/sync', method: 'POST', bodyParser: { sizeLimit:'512kb' } },
   { matcher: /^\/api\/internal\/storefront-preview.*$/i, bodyParser: false, middlewares: [guardPreview] },
   { matcher: '/api/internal/storefront-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
-  { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/', middlewares: [staffAudit, crmIntegrationAccess] },
   { matcher: '/store/guest-deposits', method: 'POST', bodyParser: false,
     middlewares: [privateStoreHeaders, express.json({ limit: '8kb', inflate: false })] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
@@ -146,6 +154,10 @@ export default defineMiddlewares({ routes: [
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/categories/*', method: 'POST', bodyParser: { sizeLimit: '256kb' } },
+  { matcher: '/admin/category-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
+  { matcher: '/admin/catalog-cli/landing/*', method: 'POST', bodyParser: { sizeLimit: '128kb' } },
+  { matcher: '/admin/landing-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/reviews/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
@@ -172,6 +184,9 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/dispatch', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
+  { matcher: /^\/store\/guest-favorites(?:\/.*)?$/i, bodyParser: { sizeLimit: '2kb' }, middlewares: [privateAccountHeaders] },
+  { matcher: '/store/customers/me/wishlist/merge-guest', method: 'POST', bodyParser: { sizeLimit: '2kb' },
+    middlewares: [privateAccountHeaders,authenticate('customer',['session','bearer'])] },
   // Prefix middleware runs before the native /customers/me authentication
   // guard, so even an unauthenticated response stays private.
   { matcher: '/store/customers/me/active-cart', middlewares: [

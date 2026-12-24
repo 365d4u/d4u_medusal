@@ -14,6 +14,8 @@ import {
   getWishlistSessionEpoch,
   invalidateWishlistSessionState,
   isWishlistSessionEpochCurrent,
+  mergeGuestFavoritesAfterAuth,
+  seedHydratedWishlistProductIds,
   updateAccountWishlist,
   writeConfirmedWishlistState,
   type AccountWishlistResponse,
@@ -67,8 +69,14 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
     setError(null)
     void (async () => {
       try {
+        await mergeGuestFavoritesAfterAuth({ customerId: ctx.customer.id })
+        if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
+        const reqEpoch = getWishlistSessionEpoch()
         const res = await fetchAccountWishlist()
         if (!active || !mountedRef.current || activeCustomerIdRef.current !== ctx.customer.id) return
+        if (Array.isArray(res.ids)) {
+          seedHydratedWishlistProductIds(res.ids, { mode: 'member', reqEpoch })
+        }
         setProducts(Array.isArray(res.products) ? res.products : [])
       } catch (err) {
         const isCurrent =
@@ -317,8 +325,12 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
 
 export function AccountWishlistClient() {
   return (
-    <AccountShell activeTab="wishlist">
-      {(ctx) => <AccountWishlistContent ctx={ctx} />}
+    <AccountShell activeTab="wishlist" hideMobileChrome>
+      {(ctx) => (
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <AccountWishlistContent ctx={ctx} />
+        </div>
+      )}
     </AccountShell>
   )
 }

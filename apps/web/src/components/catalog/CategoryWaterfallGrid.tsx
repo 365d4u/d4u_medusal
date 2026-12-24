@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -17,23 +18,41 @@ import {
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
   computeWaterfallAspectRatio,
-  getWaterfallColumnCount,
+  computeWaterfallMetaHeightPx,
+  DEFAULT_COLLECTION_COLUMNS,
+  getCollectionColumnCount,
+  getWaterfallDensityGapPx,
+  needsWaterfallAspectProbe,
+  resolveProductCardStyle,
+  resolveWaterfallActiveMediaTarget,
+  sharedWaterfallAspectCache,
+  type CollectionColumns,
+  type CollectionDensity,
+  type CollectionLayoutMode,
+  type CollectionPaginationMode,
+  type ProductCardStyleInput,
 } from '@/lib/waterfall-layout'
 import {
   appendVirtualMasonryLayout,
   computeVirtualMasonryLayout,
+  computeWaterfallScrollAnchorDelta,
+  createWaterfallAspectBatcher,
+  DEFAULT_ASPECT_REFLOW_BATCH_MS,
   DEFAULT_VIRTUAL_OVERSCAN_ABOVE_PX,
   DEFAULT_VIRTUAL_OVERSCAN_BELOW_PX,
-  getWaterfallGapPx,
-  getWaterfallMetaHeightPx,
   queryVisibleVirtualIndices,
   reconcileRecycledSlots,
+  reflowVirtualMasonryLayout,
   type RecycledSlot,
   type VirtualMasonryLayout,
   type VirtualMasonryRect,
+  type WaterfallAspectBatcher,
 } from '@/lib/waterfall-virtualizer'
 import { WaterfallProductCard } from './WaterfallProductCard'
-import { WaterfallVideoProvider } from './WaterfallVideoContext'
+import {
+  useWaterfallVideoCoordinator,
+  WaterfallVideoProvider,
+} from './WaterfallVideoContext'
 
 export interface CategoryWaterfallGridProps {
   categoryId?: string | null
@@ -43,6 +62,23 @@ export interface CategoryWaterfallGridProps {
   initialPage: number
   pageSize: number
   totalCount: number
+  layoutMode?: CollectionLayoutMode
+  columns?: Partial<CollectionColumns>
+  density?: CollectionDensity
+  paginationMode?: CollectionPaginationMode
+  cardStyle?: ProductCardStyleInput
+  excludedProductIds?: readonly string[]
+  previewMode?: boolean
+  hidePriceAndCta?: boolean
+  onProductNavigate?: (product: CatalogProductCard) => void
+  onLoadedPageCountChange?: (loadedPages: number) => void
+  fetchPage?: (input: {
+    page: number
+    limit: number
+    offset: number
+    signal: AbortSignal
+  }) => Promise<{ products: CatalogProductCard[]; count: number }>
+  syncKey?: string
 }
 
 const useIsomorphicLayoutEffect =
@@ -50,25 +86,59 @@ const useIsomorphicLayoutEffect =
 
 const SENTINEL_PREFETCH_MARGIN_PX = 900
 
+const MOBILE_COL_CLASSES: Record<1 | 2, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-2',
+}
+const TABLET_COL_CLASSES: Record<2 | 3, string> = {
+  2: 'md:grid-cols-2',
+  3: 'md:grid-cols-3',
+}
+const DESKTOP_COL_CLASSES: Record<3 | 4 | 5, string> = {
+  3: 'lg:grid-cols-3',
+  4: 'lg:grid-cols-4',
+  5: 'lg:grid-cols-5',
+}
+const DENSITY_GAP_CLASSES: Record<CollectionDensity, string> = {
+  compact: 'gap-2.5 sm:gap-3 lg:gap-3.5',
+  balanced: 'gap-3.5 sm:gap-4 lg:gap-5',
+  airy: 'gap-4 sm:gap-5 lg:gap-6',
+}
+
 function detectClientViewportWidth(): number {
   if (typeof window === 'undefined') return 1280
   return window.innerWidth || 1280
 }
 
-function detectClientColumnCount(): 2 | 3 | 4 {
-  if (typeof window === 'undefined') return 4
+function detectClientColumnCount(
+  columns: Partial<CollectionColumns> = DEFAULT_COLLECTION_COLUMNS
+): 1 | 2 | 3 | 4 | 5 {
+  const mobile = columns.mobile ?? DEFAULT_COLLECTION_COLUMNS.mobile
+  const tablet = columns.tablet ?? DEFAULT_COLLECTION_COLUMNS.tablet
+  const desktop = columns.desktop ?? DEFAULT_COLLECTION_COLUMNS.desktop
+  if (typeof window === 'undefined') return desktop
   if (typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(min-width: 1024px)').matches) return 4
-    if (window.matchMedia('(min-width: 768px)').matches) return 3
-    return 2
+    if (window.matchMedia('(min-width: 1024px)').matches) return desktop
+    if (window.matchMedia('(min-width: 768px)').matches) return tablet
+    return mobile
   }
-  return getWaterfallColumnCount(detectClientViewportWidth())
+  return getCollectionColumnCount(detectClientViewportWidth(), columns)
 }
 
 interface RecycledWaterfallSlotProps {
   slotId: number
   item: CatalogProductCard | null
   rect: VirtualMasonryRect | null
+  needsAspectProbe?: boolean
+  onMediaAspectResolved?: (
+    productId: string,
+    mediaUrl: string,
+    ratio: number
+  ) => void
+  cardStyle?: ProductCardStyleInput
+  previewMode?: boolean
+  hidePriceAndCta?: boolean
+  onProductNavigate?: (product: CatalogProductCard) => void
 }
 
 /**
@@ -82,6 +152,12 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
   slotId,
   item,
   rect,
+  needsAspectProbe = false,
+  onMediaAspectResolved,
+  cardStyle,
+  previewMode = false,
+  hidePriceAndCta = false,
+  onProductNavigate,
 }: RecycledWaterfallSlotProps) {
   const isAssigned = item !== null && rect !== null
 
@@ -129,6 +205,12 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
         aspect={rect.aspect}
         mediaHeightPx={rect.mediaHeightPx}
         metaHeightPx={rect.metaHeightPx}
+        needsAspectProbe={needsAspectProbe}
+        onMediaAspectResolved={onMediaAspectResolved}
+        cardStyle={cardStyle}
+        previewMode={previewMode}
+        hidePriceAndCta={hidePriceAndCta}
+        onProductNavigate={onProductNavigate}
       />
     </div>
   )
@@ -154,17 +236,56 @@ export function CategoryWaterfallGrid({
   initialPage,
   pageSize,
   totalCount: initialTotalCount,
+  layoutMode = 'waterfall',
+  columns = DEFAULT_COLLECTION_COLUMNS,
+  density = 'balanced',
+  paginationMode = 'infinite_scroll',
+  cardStyle,
+  excludedProductIds,
+  previewMode = false,
+  hidePriceAndCta = false,
+  onProductNavigate,
+  onLoadedPageCountChange,
+  fetchPage,
+  syncKey,
 }: CategoryWaterfallGridProps) {
+  const parentCoordinator = useWaterfallVideoCoordinator()
+  const cardStyleKey = JSON.stringify(cardStyle ?? null)
+  const resolvedCardStyle = useMemo(
+    () => resolveProductCardStyle(cardStyle),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cardStyleKey]
+  )
+  const colMobile = columns.mobile ?? DEFAULT_COLLECTION_COLUMNS.mobile
+  const colTablet = columns.tablet ?? DEFAULT_COLLECTION_COLUMNS.tablet
+  const colDesktop = columns.desktop ?? DEFAULT_COLLECTION_COLUMNS.desktop
+  const resolvedColumns = useMemo<CollectionColumns>(
+    () => ({
+      mobile: colMobile,
+      tablet: colTablet,
+      desktop: colDesktop,
+    }),
+    [colMobile, colTablet, colDesktop]
+  )
+  const excludedKey = JSON.stringify(excludedProductIds ?? [])
+  const filteredInitialProducts = useMemo(() => {
+    const excludedSet = new Set(excludedProductIds ?? [])
+    return excludedSet.size > 0
+      ? initialProducts.filter((p) => !excludedSet.has(p.id))
+      : initialProducts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialProducts, excludedKey])
   const initialOffset = (Math.max(1, initialPage) - 1) * pageSize
   const normalizedCategoryId = categoryId?.trim() || ''
-  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}`
+  const styleSignature = `${layoutMode}|${colMobile}:${colTablet}:${colDesktop}|${density}|${cardStyleKey}|${excludedKey}`
+  const queryKey = `${basePath}|${normalizedCategoryId}|${params.sort}|${params.tag ?? ''}|${params.collection ?? ''}|${params.feed ?? ''}|${params.q ?? ''}|${initialPage}|${syncKey ?? ''}|${styleSignature}`
 
-  const [products, setProducts] = useState<CatalogProductCard[]>(initialProducts)
+  const [products, setProducts] = useState<CatalogProductCard[]>(filteredInitialProducts)
   const [totalCount, setTotalCount] = useState<number>(initialTotalCount)
   const [loadedEndOffset, setLoadedEndOffset] = useState<number>(
     initialOffset + initialProducts.length
   )
-  const [columnCount, setColumnCount] = useState<2 | 3 | 4>(4)
+  const [columnCount, setColumnCount] = useState<1 | 2 | 3 | 4 | 5>(resolvedColumns.desktop)
   const [layout, setLayout] = useState<VirtualMasonryLayout | null>(null)
   const [slots, setSlots] = useState<RecycledSlot[]>([])
   const [loadingMore, setLoadingMore] = useState(false)
@@ -175,6 +296,14 @@ export function CategoryWaterfallGrid({
 
   const productsRef = useRef(products)
   productsRef.current = products
+  const productByIdRef = useRef<Map<string, CatalogProductCard>>(new Map())
+  if (productByIdRef.current.size !== products.length) {
+    const nextById = new Map<string, CatalogProductCard>()
+    for (let i = 0; i < products.length; i += 1) {
+      nextById.set(products[i].id, products[i])
+    }
+    productByIdRef.current = nextById
+  }
   const totalCountRef = useRef(totalCount)
   totalCountRef.current = totalCount
   const loadedEndOffsetRef = useRef(loadedEndOffset)
@@ -185,6 +314,9 @@ export function CategoryWaterfallGrid({
   slotsRef.current = slots
   const loadErrorRef = useRef<string | null>(loadError)
   loadErrorRef.current = loadError
+  const measuredRatiosRef = useRef<Map<string, number>>(new Map())
+  const pendingScrollDeltaRef = useRef<number>(0)
+  const isUserInteractingScrollRef = useRef<boolean>(false)
 
   const loadingRef = useRef(false)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -196,14 +328,30 @@ export function CategoryWaterfallGrid({
   const nextPageHref = buildCatalogHref(basePath, params, { page: nextPageNumber })
 
   const syncVisibleSlotsForLayout = useCallback(
-    (activeLayout: VirtualMasonryLayout | null) => {
+    (
+      activeLayout: VirtualMasonryLayout | null,
+      overrideViewportTopPx?: number,
+      overrideViewportBottomPx?: number
+    ) => {
       const measureEl = measureRef.current
       if (!activeLayout || !measureEl || typeof window === 'undefined') return
 
-      const canvasTopInViewport = measureEl.getBoundingClientRect().top
-      const viewportHeight = window.innerHeight || 900
-      const viewportTopPx = -canvasTopInViewport
-      const viewportBottomPx = viewportHeight - canvasTopInViewport
+      let viewportTopPx: number
+      let viewportBottomPx: number
+      if (
+        typeof overrideViewportTopPx === 'number' &&
+        typeof overrideViewportBottomPx === 'number' &&
+        Number.isFinite(overrideViewportTopPx) &&
+        Number.isFinite(overrideViewportBottomPx)
+      ) {
+        viewportTopPx = overrideViewportTopPx
+        viewportBottomPx = overrideViewportBottomPx
+      } else {
+        const canvasTopInViewport = measureEl.getBoundingClientRect().top
+        const viewportHeight = window.innerHeight || 900
+        viewportTopPx = -canvasTopInViewport
+        viewportBottomPx = viewportHeight - canvasTopInViewport
+      }
 
       const visibleIndices = queryVisibleVirtualIndices(
         activeLayout,
@@ -224,8 +372,106 @@ export function CategoryWaterfallGrid({
     []
   )
 
+  const flushAspectBatchRef = useRef<(batch: ReadonlyMap<string, number>) => void>(
+    () => {}
+  )
+  flushAspectBatchRef.current = (batch) => {
+    for (const [key, ratio] of batch) {
+      measuredRatiosRef.current.set(key, ratio)
+    }
+
+    const prevLayout = layoutRef.current
+    if (!prevLayout) return
+
+    const measureEl = measureRef.current
+    const canvasTopBefore = measureEl ? measureEl.getBoundingClientRect().top : 0
+    const viewportHeight =
+      typeof window !== 'undefined' ? window.innerHeight || 900 : 900
+    const viewportTopBefore = -canvasTopBefore
+    const viewportBottomBefore = viewportHeight - canvasTopBefore
+
+    const nextLayout = reflowVirtualMasonryLayout(
+      prevLayout,
+      productsRef.current,
+      measuredRatiosRef.current
+    )
+    if (nextLayout === prevLayout) {
+      return
+    }
+
+    const scrollDeltaY = computeWaterfallScrollAnchorDelta(
+      prevLayout,
+      nextLayout,
+      viewportTopBefore,
+      viewportBottomBefore
+    )
+    if (scrollDeltaY !== 0) {
+      pendingScrollDeltaRef.current += scrollDeltaY
+    }
+
+    layoutRef.current = nextLayout
+    setLayout(nextLayout)
+    syncVisibleSlotsForLayout(
+      nextLayout,
+      viewportTopBefore + scrollDeltaY,
+      viewportBottomBefore + scrollDeltaY
+    )
+  }
+
+  const aspectBatcherRef = useRef<WaterfallAspectBatcher | null>(null)
+  if (!aspectBatcherRef.current) {
+    aspectBatcherRef.current = createWaterfallAspectBatcher(
+      (batch) => flushAspectBatchRef.current(batch),
+      { windowMs: DEFAULT_ASPECT_REFLOW_BATCH_MS }
+    )
+  }
+
+  const handleMediaAspectResolved = useCallback(
+    (productId: string, mediaUrl: string, rawRatio: number) => {
+      if (
+        layoutMode !== 'waterfall' ||
+        resolvedCardStyle.aspect_ratio !== 'natural' ||
+        !productId ||
+        !mediaUrl ||
+        !Number.isFinite(rawRatio) ||
+        rawRatio <= 0
+      ) {
+        return
+      }
+      const product = productByIdRef.current.get(productId)
+      if (!product) return
+
+      const target = resolveWaterfallActiveMediaTarget(product)
+      if (
+        target.kind === 'none' ||
+        target.hasKnownServerDimensions ||
+        !target.url ||
+        !target.aspectKey ||
+        target.url !== mediaUrl
+      ) {
+        return
+      }
+
+      const clamped = sharedWaterfallAspectCache.set(target.aspectKey, rawRatio)
+      if (clamped === null) return
+
+      const prevMeasured = measuredRatiosRef.current.get(target.aspectKey)
+      if (prevMeasured !== undefined && Math.abs(prevMeasured - clamped) <= 1e-4) {
+        return
+      }
+
+      aspectBatcherRef.current?.enqueue(target.aspectKey, clamped)
+    },
+    [layoutMode, resolvedCardStyle.aspect_ratio]
+  )
+
   const recomputeLayoutFromMeasure = useCallback(
     (items: readonly CatalogProductCard[], forceRecompute = false) => {
+      if (layoutMode === 'grid') {
+        layoutRef.current = null
+        setLayout(null)
+        return
+      }
       const measureEl = measureRef.current
       if (!measureEl || typeof window === 'undefined') return
 
@@ -233,9 +479,12 @@ export function CategoryWaterfallGrid({
       if (measuredWidth <= 0) return
 
       const viewportWidth = detectClientViewportWidth()
-      const nextCols = detectClientColumnCount()
-      const nextGapPx = getWaterfallGapPx(viewportWidth)
-      const nextMetaHeightPx = getWaterfallMetaHeightPx(viewportWidth)
+      const nextCols = detectClientColumnCount(resolvedColumns)
+      const nextGapPx = getWaterfallDensityGapPx(density, viewportWidth)
+      const nextMetaHeightPx = computeWaterfallMetaHeightPx(
+        resolvedCardStyle,
+        viewportWidth
+      )
 
       const prevLayout = layoutRef.current
       if (
@@ -245,25 +494,37 @@ export function CategoryWaterfallGrid({
         Math.abs(prevLayout.metrics.containerWidth - measuredWidth) < 1 &&
         prevLayout.metrics.colCount === nextCols &&
         prevLayout.metrics.gapPx === nextGapPx &&
-        prevLayout.metrics.metaHeightPx === nextMetaHeightPx
+        prevLayout.metrics.metaHeightPx === nextMetaHeightPx &&
+        prevLayout.metrics.aspectOverride === resolvedCardStyle.aspect_ratio
       ) {
         syncVisibleSlotsForLayout(prevLayout)
         return
       }
 
-      const nextLayout = computeVirtualMasonryLayout(items, {
-        containerWidth: measuredWidth,
-        colCount: nextCols,
-        gapPx: nextGapPx,
-        metaHeightPx: nextMetaHeightPx,
-      })
+      const nextLayout = computeVirtualMasonryLayout(
+        items,
+        {
+          containerWidth: measuredWidth,
+          colCount: nextCols,
+          gapPx: nextGapPx,
+          metaHeightPx: nextMetaHeightPx,
+          aspectOverride: resolvedCardStyle.aspect_ratio,
+        },
+        measuredRatiosRef.current
+      )
 
       layoutRef.current = nextLayout
       setColumnCount(nextCols)
       setLayout(nextLayout)
       syncVisibleSlotsForLayout(nextLayout)
     },
-    [syncVisibleSlotsForLayout]
+    [
+      layoutMode,
+      resolvedColumns,
+      density,
+      resolvedCardStyle,
+      syncVisibleSlotsForLayout,
+    ]
   )
 
   // Cleanly abort and reset state if category/sort/filter props change without remount
@@ -273,45 +534,80 @@ export function CategoryWaterfallGrid({
 
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
+    aspectBatcherRef.current?.cancel()
+    pendingScrollDeltaRef.current = 0
     loadingRef.current = false
 
     const resetOffset = initialOffset + initialProducts.length
-    productsRef.current = initialProducts
+    const nextById = new Map<string, CatalogProductCard>()
+    for (let i = 0; i < filteredInitialProducts.length; i += 1) {
+      nextById.set(filteredInitialProducts[i].id, filteredInitialProducts[i])
+    }
+    productByIdRef.current = nextById
+    const nextMeasured = new Map<string, number>()
+    sharedWaterfallAspectCache.seedInto(filteredInitialProducts, nextMeasured)
+    measuredRatiosRef.current = nextMeasured
+
+    productsRef.current = filteredInitialProducts
     totalCountRef.current = initialTotalCount
     loadedEndOffsetRef.current = resetOffset
     loadErrorRef.current = null
     slotsRef.current = []
 
-    setProducts(initialProducts)
+    setProducts(filteredInitialProducts)
     setTotalCount(initialTotalCount)
     setLoadedEndOffset(resetOffset)
     setLoadingMore(false)
     setLoadError(null)
     setSlots([])
 
-    recomputeLayoutFromMeasure(initialProducts, true)
+    recomputeLayoutFromMeasure(filteredInitialProducts, true)
   }, [
     queryKey,
     initialOffset,
     initialProducts,
+    filteredInitialProducts,
     initialTotalCount,
     recomputeLayoutFromMeasure,
   ])
 
-  // Abort any in-flight request on unmount
+  // Abort any in-flight request or pending aspect batch on unmount
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
+      aspectBatcherRef.current?.cancel()
+      pendingScrollDeltaRef.current = 0
       loadingRef.current = false
     }
   }, [])
+
+  // Apply scroll anchor compensation synchronously after reflow commits to DOM
+  useIsomorphicLayoutEffect(() => {
+    const delta = pendingScrollDeltaRef.current
+    if (delta === 0) return
+    pendingScrollDeltaRef.current = 0
+    if (
+      typeof window === 'undefined' ||
+      isUserInteractingScrollRef.current ||
+      Math.abs(delta) < 1
+    ) {
+      return
+    }
+    window.scrollBy(0, delta)
+    syncVisibleSlotsForLayout(layoutRef.current)
+  }, [layout, syncVisibleSlotsForLayout])
 
   // Measure container width before first paint & subscribe to ResizeObserver + passive scroll
   useIsomorphicLayoutEffect(() => {
     const measureEl = measureRef.current
     if (!measureEl || typeof window === 'undefined') return
 
+    // Seed client-cached aspect ratios AFTER hydration so SSR and initial hydration stay identical
+    sharedWaterfallAspectCache.seedInto(
+      productsRef.current,
+      measuredRatiosRef.current
+    )
     recomputeLayoutFromMeasure(productsRef.current, true)
 
     const scheduleScrollSync = () => {
@@ -333,6 +629,13 @@ export function CategoryWaterfallGrid({
       })
     }
 
+    const markInteractionStart = () => {
+      isUserInteractingScrollRef.current = true
+    }
+    const markInteractionEnd = () => {
+      isUserInteractingScrollRef.current = false
+    }
+
     let resizeObserver: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
@@ -343,6 +646,12 @@ export function CategoryWaterfallGrid({
 
     window.addEventListener('scroll', scheduleScrollSync, { passive: true })
     window.addEventListener('resize', handleResize, { passive: true })
+    window.addEventListener('touchstart', markInteractionStart, { passive: true })
+    window.addEventListener('touchend', markInteractionEnd, { passive: true })
+    window.addEventListener('touchcancel', markInteractionEnd, { passive: true })
+    window.addEventListener('pointerdown', markInteractionStart, { passive: true })
+    window.addEventListener('pointerup', markInteractionEnd, { passive: true })
+    window.addEventListener('pointercancel', markInteractionEnd, { passive: true })
 
     return () => {
       if (rafIdRef.current !== null) {
@@ -352,6 +661,12 @@ export function CategoryWaterfallGrid({
       resizeObserver?.disconnect()
       window.removeEventListener('scroll', scheduleScrollSync)
       window.removeEventListener('resize', handleResize)
+      window.removeEventListener('touchstart', markInteractionStart)
+      window.removeEventListener('touchend', markInteractionEnd)
+      window.removeEventListener('touchcancel', markInteractionEnd)
+      window.removeEventListener('pointerdown', markInteractionStart)
+      window.removeEventListener('pointerup', markInteractionEnd)
+      window.removeEventListener('pointercancel', markInteractionEnd)
     }
   }, [recomputeLayoutFromMeasure, syncVisibleSlotsForLayout])
 
@@ -370,33 +685,45 @@ export function CategoryWaterfallGrid({
     let shouldCheckSentinelAfterCommit = false
 
     try {
-      const qs = new URLSearchParams()
-      if (normalizedCategoryId) {
-        qs.set('category_id', normalizedCategoryId)
-      }
-      if (params.sort && params.sort !== 'menu_order') {
-        qs.set('sort', params.sort)
-      }
-      if (params.tag) qs.set('tag', params.tag)
-      if (params.collection) qs.set('collection', params.collection)
-      if (params.feed) qs.set('feed', params.feed)
-      if (params.q) qs.set('q', params.q)
-      qs.set('limit', String(pageSize))
-      qs.set('offset', String(requestOffset))
+      let payload: { products?: CatalogProductCard[]; count?: number }
 
-      const response = await fetch(`/shop/api/catalog-products?${qs.toString()}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      })
+      if (fetchPage) {
+        const requestPage = Math.floor(requestOffset / pageSize) + 1
+        payload = await fetchPage({
+          page: requestPage,
+          limit: pageSize,
+          offset: requestOffset,
+          signal: controller.signal,
+        })
+      } else {
+        const qs = new URLSearchParams()
+        if (normalizedCategoryId) {
+          qs.set('category_id', normalizedCategoryId)
+        }
+        if (params.sort && params.sort !== 'menu_order') {
+          qs.set('sort', params.sort)
+        }
+        if (params.tag) qs.set('tag', params.tag)
+        if (params.collection) qs.set('collection', params.collection)
+        if (params.feed) qs.set('feed', params.feed)
+        if (params.q) qs.set('q', params.q)
+        qs.set('limit', String(pageSize))
+        qs.set('offset', String(requestOffset))
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`)
-      }
+        const response = await fetch(`/shop/api/catalog-products?${qs.toString()}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        })
 
-      const payload = (await response.json()) as {
-        products?: CatalogProductCard[]
-        count?: number
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`)
+        }
+
+        payload = (await response.json()) as {
+          products?: CatalogProductCard[]
+          count?: number
+        }
       }
 
       if (controller.signal.aborted) return
@@ -411,14 +738,26 @@ export function CategoryWaterfallGrid({
         const nextEndOffset = requestOffset + incoming.length
         loadedEndOffsetRef.current = nextEndOffset
         setLoadedEndOffset(nextEndOffset)
+        onLoadedPageCountChange?.(Math.max(1, Math.ceil(nextEndOffset / pageSize)))
 
         totalCountRef.current = nextTotal
         setTotalCount(nextTotal)
 
         const existingIds = new Set(productsRef.current.map((p) => p.id))
-        const uniqueIncoming = incoming.filter((item) => !existingIds.has(item.id))
+        const excludeSet = new Set(excludedProductIds ?? [])
+        const uniqueIncoming = incoming.filter(
+          (item) => !existingIds.has(item.id) && !excludeSet.has(item.id)
+        )
 
         if (uniqueIncoming.length > 0) {
+          for (let i = 0; i < uniqueIncoming.length; i += 1) {
+            productByIdRef.current.set(uniqueIncoming[i].id, uniqueIncoming[i])
+          }
+          sharedWaterfallAspectCache.seedInto(
+            uniqueIncoming,
+            measuredRatiosRef.current
+          )
+
           const nextProducts = [...productsRef.current, ...uniqueIncoming]
           productsRef.current = nextProducts
           setProducts(nextProducts)
@@ -427,7 +766,8 @@ export function CategoryWaterfallGrid({
             // Append-stable incremental layout: ZERO recalculation of prior cards!
             const appendedLayout = appendVirtualMasonryLayout(
               layoutRef.current,
-              uniqueIncoming
+              uniqueIncoming,
+              measuredRatiosRef.current
             )
             layoutRef.current = appendedLayout
             setLayout(appendedLayout)
@@ -481,7 +821,9 @@ export function CategoryWaterfallGrid({
       }
     }
   }, [
+    fetchPage,
     normalizedCategoryId,
+    onLoadedPageCountChange,
     pageSize,
     params.collection,
     params.feed,
@@ -491,8 +833,9 @@ export function CategoryWaterfallGrid({
     syncVisibleSlotsForLayout,
   ])
 
-  // Bottom IntersectionObserver sentinel with 900px prefetch buffer
+  // Bottom IntersectionObserver sentinel with 900px prefetch buffer (disabled in load_more_button mode)
   useEffect(() => {
+    if (paginationMode === 'load_more_button') return
     const sentinelEl = sentinelRef.current
     if (!sentinelEl || !hasMore || loadError !== null) return
     if (typeof IntersectionObserver === 'undefined') return
@@ -540,12 +883,14 @@ export function CategoryWaterfallGrid({
       ? `Showing ${initialOffset + 1}–${shownCount.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')}`
       : `Showing ${products.length.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')}`
 
-  const isVirtualized = layout !== null
+  const isVirtualized = layoutMode === 'waterfall' && layout !== null
+  const staticGridClass = `grid ${MOBILE_COL_CLASSES[resolvedColumns.mobile]} ${TABLET_COL_CLASSES[resolvedColumns.tablet]} ${DESKTOP_COL_CLASSES[resolvedColumns.desktop]} ${DENSITY_GAP_CLASSES[density]} items-start`
 
-  return (
-    <WaterfallVideoProvider>
+  const gridContent = (
       <div
         data-waterfall-grid="true"
+        data-layout-mode={layoutMode}
+        data-card-preset={resolvedCardStyle.preset}
         data-waterfall-hydrated={isVirtualized ? 'true' : 'false'}
         data-waterfall-virtualized={isVirtualized ? 'true' : 'false'}
         data-waterfall-columns={columnCount}
@@ -554,14 +899,18 @@ export function CategoryWaterfallGrid({
         {/* Persistent measurement wrapper for ResizeObserver */}
         <div ref={measureRef} className="relative w-full">
           {!isVirtualized ? (
-            /* Zero-jump semantic SSR grid: SEO-indexable links & identical Row 1 geometry */
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4 lg:gap-5 items-start">
+            /* Zero-jump semantic SSR grid (and native grid mode): SEO-indexable links & identical Row 1 geometry */
+            <div className={staticGridClass}>
               {products.map((product, index) => (
                 <div key={product.id} className="min-w-0">
                   <WaterfallProductCard
                     product={product}
                     index={index}
-                    aspect={computeWaterfallAspectRatio(product)}
+                    aspect={computeWaterfallAspectRatio(product, resolvedCardStyle.aspect_ratio)}
+                    cardStyle={resolvedCardStyle}
+                    previewMode={previewMode}
+                    hidePriceAndCta={hidePriceAndCta}
+                    onProductNavigate={onProductNavigate}
                   />
                 </div>
               ))}
@@ -592,6 +941,20 @@ export function CategoryWaterfallGrid({
                     slotId={slot.slotId}
                     item={item}
                     rect={rect}
+                    needsAspectProbe={
+                      item
+                        ? needsWaterfallAspectProbe(
+                            item,
+                            measuredRatiosRef.current,
+                            resolvedCardStyle.aspect_ratio
+                          )
+                        : false
+                    }
+                    onMediaAspectResolved={handleMediaAspectResolved}
+                    cardStyle={resolvedCardStyle}
+                    previewMode={previewMode}
+                    hidePriceAndCta={hidePriceAndCta}
+                    onProductNavigate={onProductNavigate}
                   />
                 )
               })}
@@ -607,7 +970,7 @@ export function CategoryWaterfallGrid({
           className="h-px w-full pointer-events-none"
         />
 
-        {/* Seamless infinite-scroll status, error retry, completion footer & progressive SEO link */}
+        {/* Seamless infinite-scroll status, load-more button, error retry, completion footer & progressive SEO link */}
         <div className="mt-10 pt-6 border-t border-[#ececec] flex flex-col items-center gap-3 text-center">
           {loadError ? (
             <div role="alert" className="flex flex-col items-center gap-2.5">
@@ -628,7 +991,7 @@ export function CategoryWaterfallGrid({
               </p>
             </div>
           ) : hasMore ? (
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-2.5">
               {loadingMore ? (
                 <div
                   role="status"
@@ -644,6 +1007,23 @@ export function CategoryWaterfallGrid({
                     Loading more pieces… · {shownRangeText}
                   </span>
                 </div>
+              ) : paginationMode === 'load_more_button' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void fetchNextPage()}
+                    data-waterfall-load-more="true"
+                    className="inline-flex items-center justify-center rounded-full border border-[#111111] bg-white px-6 py-2.5 text-[13px] font-medium text-[#111111] hover:bg-[#111111] hover:text-white transition-colors cursor-pointer"
+                  >
+                    Load more pieces
+                  </button>
+                  <p
+                    data-waterfall-progress="true"
+                    className="m-0 text-[12.5px] text-[#737373] tabular-nums"
+                  >
+                    {shownRangeText}
+                  </p>
+                </>
               ) : (
                 <p
                   data-waterfall-progress="true"
@@ -695,6 +1075,11 @@ export function CategoryWaterfallGrid({
           ) : null}
         </div>
       </div>
-    </WaterfallVideoProvider>
+  )
+
+  return parentCoordinator ? (
+    gridContent
+  ) : (
+    <WaterfallVideoProvider>{gridContent}</WaterfallVideoProvider>
   )
 }

@@ -42,18 +42,21 @@ export function ProductPoliciesAccordion({
     })
   }
 
-  const processBlocks = product.isCustomQuote
-    ? policies.processCustom.length > 0
-      ? policies.processCustom
-      : policies.processStandard
-    : policies.processStandard
+  const specificProcess = product.isCustomQuote
+    ? policies.processCustom
+    : product.isFlashSale
+      ? policies.processFlashSale
+      : product.isSemiCustom
+        ? policies.processSemiDeposit
+        : undefined
+  const processBlocks = specificProcess?.length ? specificProcess : policies.processStandard
 
   if (processBlocks.length > 0) {
     sections.push({
       id: 'process',
       title: product.isCustomQuote
         ? 'Custom Production Process'
-        : 'Craftsmanship & Production Process',
+        : 'Process Details',
       content: <StructuredBlocksView blocks={processBlocks} />,
     })
   }
@@ -61,7 +64,7 @@ export function ProductPoliciesAccordion({
   if (policies.shipping.length > 0) {
     sections.push({
       id: 'shipping',
-      title: 'Shipping & Delivery Policy',
+      title: 'Shipping Policy',
       content: <StructuredBlocksView blocks={policies.shipping} />,
     })
   }
@@ -69,7 +72,7 @@ export function ProductPoliciesAccordion({
   if (policies.refundReturns.length > 0) {
     sections.push({
       id: 'refund-warranty',
-      title: 'Refund Policy & 1.5-Year Warranty',
+      title: 'Refund & Returns',
       content: <StructuredBlocksView blocks={policies.refundReturns} />,
     })
   }
@@ -82,10 +85,13 @@ export function ProductPoliciesAccordion({
   if (faqList.length > 0) {
     sections.push({
       id: 'faqs',
-      title: 'Frequently Asked Questions',
+      title: 'FAQs',
       content: (
         <div className="space-y-4">
-          {faqList.slice(0, 8).map((item, idx) => (
+          {faqList === policies.faqs && policies.faqDescription?.length ? (
+            <StructuredBlocksView blocks={policies.faqDescription} />
+          ) : null}
+          {faqList.map((item, idx) => (
             <div key={idx} className="space-y-1">
               <h4 className="m-0 text-[14px] font-semibold text-[#111111]">
                 {item.question}

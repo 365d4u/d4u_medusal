@@ -20,7 +20,7 @@ export const SITE_BRAND_ASSETS = {
 } as const
 
 export const SITE_UI_ASSETS = {
-  jewelryPlaceholder: `${ui}/placeholders/jewelry-placeholder.svg`,
+  jewelryPlaceholder: `${ui}/placeholders/placeholder-365d4u-obsidian-v2.webp`,
   // The marquee and editorial pages have different labels for the same artwork.
   // Number by original file order so both can keep their own mapping.
   settings: {

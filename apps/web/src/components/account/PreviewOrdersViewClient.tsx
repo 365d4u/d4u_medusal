@@ -89,7 +89,7 @@ function describeSyncedRoute(
     return {
       routeKind: 'products',
       storefrontPath: '/account/products',
-      pageLabel: 'Products',
+      pageLabel: 'Product Orders',
     }
   }
   if (view.kind === 'unified-detail') {
@@ -494,7 +494,7 @@ export function PreviewOrdersViewClient({
             prefetch={false}
             className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
           >
-            {allowedStudioOrders ? 'Back to Products' : 'Back to All Orders'}
+            {allowedStudioOrders ? 'Back to Product Orders' : 'Back to All Orders'}
           </Link>
         </div>
       </PageContainer>
@@ -545,7 +545,7 @@ export function PreviewOrdersViewClient({
                     prefetch={false}
                     className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
                   >
-                    {allowedStudioOrders ? 'Back to Products' : 'View All Orders'}
+                    {allowedStudioOrders ? 'Back to Product Orders' : 'View All Orders'}
                   </Link>
                 </div>
               )

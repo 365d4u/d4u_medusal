@@ -376,11 +376,12 @@ medusaIntegrationTestRunner({
       expect(pending.map(r => r.status)).toEqual([201,201,201,201,201])
       expect((await db.query('SELECT has_account FROM customer WHERE email=$1', [fresh.email])).rows).toEqual([{ has_account: false }])
       expect((await guest(fresh, 'c')).data.card_token).toBe(pending[0].data.card_token)
-      const full = await guest(fresh, 'h')
-      expect(full.status).toBe(429)
-      expectPrivate(full)
-      expect(Number(full.headers['retry-after'])).toBeGreaterThan(0)
-      expect((await db.query('SELECT id FROM d4u_custom_order WHERE customer_email=$1', [fresh.email])).rows).toHaveLength(5)
+      const sixth = await guest(fresh, 'h')
+      expect(sixth.status).toBe(201)
+      expectPrivate(sixth)
+      expect(sixth.data.reused).toBe(false)
+      expect(sixth.headers['retry-after']).toBeUndefined()
+      expect((await db.query("SELECT id FROM d4u_custom_order WHERE customer_email=$1 AND status='draft'", [fresh.email])).rows).toHaveLength(6)
 
       // Real OTP verification upgrades the same guest in place. An anonymous
       // payer cannot access the account, even after payment succeeds.

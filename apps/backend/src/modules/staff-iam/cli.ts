@@ -1,3 +1,4 @@
+import { noteAuditActor } from './audit-actor'
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { CliLoginResult, CliLoginStart, CliStaffUser } from '../../shared/contracts'
@@ -49,6 +50,7 @@ export async function cliIdentity(config: IamConfig, token?: string) {
   if (products) domains.push('catalog')
   if (access.isSuperAdmin || access.permissions.includes('reviews')) domains.push('reviews')
   if (products || access.permissions.includes('store-settings')) domains.push('daily')
+  if (!access.isSuperAdmin && access.permissions.includes('content-read')) domains.push('content_read')
   const user: CliStaffUser = {
     user_id: person.userId, name: person.name, open_id: person.openId,
     department_names: person.departmentIds.flatMap(id => directory.departments.get(id)?.name ?? []),
@@ -119,6 +121,7 @@ export async function pollCli(req: MedusaRequest, res: MedusaResponse, config: I
   const access_token = open(config.key, 'cli-handoff:' + key, tx.handoff)
   const identity = await cliIdentity(config, access_token)
   if (!identity) return failed()
+  noteAuditActor(req,identity.user)
   return reply({ status: 'approved', access_token, ...identity })
 }
 
@@ -126,8 +129,9 @@ export async function logoutCli(req: MedusaRequest, res: MedusaResponse, config:
   const sid = bearerSid(config, cliAuthorization(req))
   if (!sid) return res.status(401).json({ message: 'Run d4u login' })
   // Revoke only this local session, not other cookies with the same upstream IAM session.
-  await pool().query(`UPDATE d4u_staff_iam_session SET ${eraseTokens},revoked_reason='logout'
-    WHERE session_token_hash=$1 AND issuer=$2 AND client_id=$3 AND revoked_at IS NULL`,
+  const result = await pool().query(`UPDATE d4u_staff_iam_session SET ${eraseTokens},revoked_reason='logout'
+    WHERE session_token_hash=$1 AND issuer=$2 AND client_id=$3 AND revoked_at IS NULL RETURNING user_id`,
     [sha256(sid), config.issuer, config.clientId])
+  if (result.rows[0]) noteAuditActor(req,result.rows[0])
   return res.json({ logged_out: true })
 }

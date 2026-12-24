@@ -4,10 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import {
   ArrowRight,
-  Lock,
   Minus,
   Plus,
-  ShieldCheck,
   ShoppingBag,
   Tag,
   Trash2,
@@ -21,7 +19,6 @@ import { Card } from '@/components/ui/Card'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { trackViewCart } from '@/lib/tracking'
 import { useCart } from './CartProvider'
-import { FreeShippingProgress } from './FreeShippingProgress'
 
 export function CartPageClient() {
   const {
@@ -104,7 +101,7 @@ export function CartPageClient() {
 
   if (!cart || cart.items.length === 0) {
     return (
-      <PageContainer width="narrow" className="pb-12 md:pb-12">
+      <PageContainer width="narrow" className="pb-[calc(108px+env(safe-area-inset-bottom,0px))] md:pb-12">
         <Card padding="lg" className="my-4 sm:my-8 text-center space-y-5">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#f5f5f5] text-[#111111]">
             <ShoppingBag className="h-7 w-7" strokeWidth={1.6} />
@@ -132,7 +129,7 @@ export function CartPageClient() {
   }
 
   return (
-    <PageContainer width="default" className="py-6 sm:py-12 pb-12 md:pb-12">
+    <PageContainer width="default" className="py-6 sm:py-12 pb-[calc(108px+env(safe-area-inset-bottom,0px))] md:pb-12">
       <div className="space-y-6 sm:space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3 border-b border-[#e5e5e5] pb-4 sm:pb-5">
           <div className="space-y-1">
@@ -161,14 +158,8 @@ export function CartPageClient() {
         ) : null}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Left Column: Free Shipping Progress + Line Items */}
+          {/* Left Column: Line Items */}
           <div className="lg:col-span-8 space-y-5">
-            <FreeShippingProgress
-              preDiscountSubtotal={cart.pre_discount_subtotal}
-              freeIntlRemaining={cart.free_intl_shipping_remaining}
-              currencyCode={cart.currency_code}
-            />
-
             <Card padding="none" className="overflow-hidden">
               <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee]">
                 {cart.items.map((item) => {
@@ -201,16 +192,11 @@ export function CartPageClient() {
                             >
                               {item.product_title}
                             </Link>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#666666]">
-                              {item.variant_title ? (
+                            {item.variant_title ? (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#666666]">
                                 <span>{item.variant_title}</span>
-                              ) : null}
-                              {item.variant_sku ? (
-                                <span className="font-mono text-[#737373]">
-                                  SKU: {item.variant_sku}
-                                </span>
-                              ) : null}
-                            </div>
+                              </div>
+                            ) : null}
                             <p className="m-0 text-xs text-[#737373] tabular-nums">
                               Unit price:{' '}
                               {formatMajorDecimalCurrency(
@@ -446,17 +432,6 @@ export function CartPageClient() {
                 <span>Proceed to Checkout</span>
                 <ArrowRight className="h-4 w-4" strokeWidth={2} />
               </ButtonLink>
-
-              <div className="pt-1 space-y-1.5 text-[12px] text-[#666666]">
-                <p className="m-0 flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 text-[#111111]" strokeWidth={1.75} />
-                  <span>Encrypted PayPal, Credit/Debit Card &amp; Apple Pay</span>
-                </p>
-                <p className="m-0 flex items-center gap-2">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#111111]" strokeWidth={1.75} />
-                  <span>Insured worldwide shipping · 1.5-year free warranty</span>
-                </p>
-              </div>
             </Card>
           </div>
         </div>

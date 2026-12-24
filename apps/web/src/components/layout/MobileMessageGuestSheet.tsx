@@ -55,7 +55,7 @@ import {
   type OtpCooldownState,
 } from '@/lib/otp-cooldown-state'
 import { StoreApiError } from '@/lib/store-api'
-import { trackContact, trackOpenContactWidget } from '@/lib/tracking'
+import { trackChatHistoryAuthClick, trackContact, trackOpenContactWidget } from '@/lib/tracking'
 
 type InlineAuthStep = 'email' | 'otp' | 'password'
 
@@ -332,6 +332,7 @@ export function MobileMessageGuestSheet({
       return
     }
 
+    trackChatHistoryAuthClick('send_code')
     const res = await sendLoginOtp(false)
     if (!mountedRef.current) return
     if (res.ok) {
@@ -771,7 +772,10 @@ export function MobileMessageGuestSheet({
                         href={MOBILE_TABBAR_GOOGLE_LOGIN_HREF}
                         prefetch={false}
                         data-testid="mobile-message-google-link"
-                        onClick={() => closeSheetCleanly(false)}
+                        onClick={() => {
+                          trackChatHistoryAuthClick('google')
+                          closeSheetCleanly(false)
+                        }}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75"
                       >
                         Google
@@ -783,7 +787,10 @@ export function MobileMessageGuestSheet({
                         type="button"
                         disabled={submitting}
                         data-testid="mobile-message-switch-password"
-                        onClick={handleSwitchToPassword}
+                        onClick={() => {
+                          trackChatHistoryAuthClick('password')
+                          handleSwitchToPassword()
+                        }}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75 disabled:opacity-45 cursor-pointer"
                       >
                         Password

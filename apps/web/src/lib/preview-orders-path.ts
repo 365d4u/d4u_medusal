@@ -1,6 +1,8 @@
 import { ALLOWED_MEDIA_HOSTS } from './site-assets.ts'
 
 export const PREVIEW_ORDERS_ROOT = '/account/preview-orders'
+export const LANDING_PREVIEW_ROOT = '/preview/landing'
+export const CATEGORY_PREVIEW_ROOT = '/preview/category'
 export const PRODUCTION_PREVIEW_PARENT_ORIGIN = 'https://madmin.365d4u.com'
 export const PREVIEW_STUDIO_MEDIA_HOST = 'img.365d4u.cn'
 export const PREVIEW_ALLOWED_MEDIA_HOSTS: ReadonlySet<string> = new Set([
@@ -144,13 +146,55 @@ export function normalizePreviewPathname(
   return withLeading.replace(/\/+$/, '') || '/'
 }
 
+export function isLandingPreviewPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === LANDING_PREVIEW_ROOT ||
+    normalized.startsWith(`${LANDING_PREVIEW_ROOT}/`)
+  )
+}
+
+export function isLandingPreviewApiPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === `${LANDING_PREVIEW_ROOT}/api` ||
+    normalized.startsWith(`${LANDING_PREVIEW_ROOT}/api/`)
+  )
+}
+
+export function isCategoryPreviewPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === CATEGORY_PREVIEW_ROOT ||
+    normalized.startsWith(`${CATEGORY_PREVIEW_ROOT}/`)
+  )
+}
+
+export function isCategoryPreviewApiPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === `${CATEGORY_PREVIEW_ROOT}/api` ||
+    normalized.startsWith(`${CATEGORY_PREVIEW_ROOT}/api/`)
+  )
+}
+
 export function isStorefrontPreviewPath(
   pathname: string | null | undefined
 ): boolean {
   const normalized = normalizePreviewPathname(pathname)
   return (
     normalized === PREVIEW_ORDERS_ROOT ||
-    normalized.startsWith(`${PREVIEW_ORDERS_ROOT}/`)
+    normalized.startsWith(`${PREVIEW_ORDERS_ROOT}/`) ||
+    isLandingPreviewPath(normalized) ||
+    isCategoryPreviewPath(normalized)
   )
 }
 
@@ -264,4 +308,11 @@ export function buildStorefrontPreviewCsp(
       : PRODUCTION_PREVIEW_PARENT_ORIGIN
   const mediaOrigins = PREVIEW_TRUSTED_MEDIA_ORIGINS.join(' ')
   return `frame-ancestors ${ancestors}; form-action 'none'; base-uri 'none'; img-src 'self' data: ${mediaOrigins}; media-src 'self' ${mediaOrigins}`
+}
+
+export function buildLandingPreviewCsp(): string {
+  const mediaOrigins = [...ALLOWED_MEDIA_HOSTS]
+    .map((host) => `https://${host}`)
+    .join(' ')
+  return `frame-ancestors 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data: ${mediaOrigins}; media-src 'self' ${mediaOrigins}`
 }

@@ -1,15 +1,25 @@
 #!/usr/bin/env node
+import { categoryCommand, categoryFlags } from './commands/category'
 import { parseArgs } from 'node:util'
-import { asJson, configure, logout, output, showConfig } from './runtime'
+import { ApiError, setCommand, asJson, configure, logout, output, showConfig } from './runtime'
 import { login, whoami } from './commands/iam'
+import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
 import { compress } from './commands/compress'
 import { catalog } from './commands/catalog'
 import { skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
+import { landingCommand, landingFlags, landingError } from './commands/landing'
 
 const usage = [
+  'd4u storefront config',
+  'd4u catalog list [--ids <csv> | --handles <csv>] [--q <keyword>] [--category-id <id>] [--category-handle <handle>] [--tag-ids <csv>] [--collection-id <id>] [--new-arrivals] [--sort featured|date|price_asc|price_desc] [--limit <1..100>] [--offset <n>]',
+  'd4u catalog get <handle>',
+  'd4u landing schema',
+  'd4u landing validate <file>',
+  'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
+  'd4u landing get|status|refresh|revoke <id>',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
   'd4u skill sync [--target <dir>]',
@@ -20,6 +30,24 @@ const usage = [
   'd4u whoami',
   'd4u media compress <inputs...> --profile catalog|reviews|daily [--slot cover|detail] [--out <dir>] [--recursive] [--force] [--dry-run]',
   'd4u media compress --manifest <product.json|review.json|daily.json> [--profile <name>] [--out <dir>] [--force] [--dry-run]',
+  'd4u product list [--q <text> | --search <text>] [--category <id-or-handle>] [--status <status>] [--limit <n>] [--offset <n>]',
+  'd4u product get <id-or-handle> (management aliases: d4u catalog get/list --management)',
+  'd4u category list [--q <text>] [--parent <id-or-handle>] [--tree] [--limit <n>] [--offset <n>]',
+  'd4u category get <id-or-handle>',
+  'd4u category schema',
+  'd4u category media upload <file> --category <handle> --slot banner-desktop|banner-mobile|banner-video-desktop|banner-video-mobile [--dry-run]',
+  'd4u category update <handle> [--name <text>] [--seo-description <text>] [--active true|false] [--draft-id <id> --revision <n>] [--dry-run]',
+  'd4u category page init <handle> [--from live|default|version:<v>] --out <file>',
+  'd4u category page get <handle> [--source live|draft] [--draft-id <id>]',
+  'd4u category page validate <file> --category <handle>',
+  'd4u category page draft <handle> --file <file> [--draft-id <id> --revision <n>] [--watch] [--dry-run]',
+  'd4u category page diff <handle> --draft-id <id>',
+  'd4u category page revoke <draft-id> [--category <handle>]',
+  'd4u category page history <handle> [--limit <n>]',
+  'd4u category page publish <handle> --draft-id <id> --revision <n> --expected-live-version none|<n> [--summary <text>] --dry-run|--confirm-publish',
+  'd4u category page rollback <handle> --version <n> [--restore-entity] [--summary <text>] --dry-run|--confirm-publish',
+  'd4u category page reset <handle> [--summary <text>] --dry-run|--confirm-publish',
+  'd4u category page revalidate <handle>',
   'd4u catalog taxonomy',
   'd4u catalog validate <path> [--offline]',
   'd4u catalog push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 4]',
@@ -27,13 +55,15 @@ const usage = [
   'd4u catalog publish [handles...] [--from <file>] [--yes]',
   'd4u reviews validate <path> [--offline] [--source-platform <platform>]',
   'd4u reviews push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 1..32] [--source-platform <platform>]',
-  'd4u reviews list [--status pending|approved|spam|trash] [--q <text>] [--limit <n>] [--offset <n>]',
+  'd4u review get <id> (aliases: d4u reviews get/list, d4u customer-say get/list)',
+  'd4u review list [--rating <1..5>] [--status pending|approved|spam|trash] [--q <text>] [--limit <n>] [--offset <n>]',
   'd4u reviews status [ids...] [--from <file>]',
   'd4u reviews approve [ids...] [--from <file>] [--yes]',
   'd4u reviews hide [ids...] [--from <file>] [--yes]',
   'd4u reviews trash [ids...] [--from <file>] [--yes]',
   'd4u daily validate <path> [--offline]',
   'd4u daily push <path> [--dry-run] [--require-prebuilt | --force-compress] [--concurrency 1..32]',
+  'd4u daily get <id>',
   'd4u daily list [--status all|draft|published] [--q <text>] [--limit <n>] [--offset <n>]',
   'd4u daily status [ids...] [--from <file>]',
   'd4u daily publish [ids...] [--from <file>] [--yes]',
@@ -41,15 +71,31 @@ const usage = [
   'All commands support --json.',
 ]
 
+// Keep parseArgs failures machine-readable even before command dispatch.
+const raw = process.argv.slice(2).filter(arg => arg !== '--json')
+let landingMode = ['landing','storefront'].includes(raw[0]) || Object.hasOwn(landingFlags, raw.slice(0,2).join(' '))
+
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
+    args: raw.slice(0,3).join(' ') === 'category page rollback'
+      ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
+      name: { type: 'string' }, 'seo-description': { type: 'string' }, active: { type: 'string' },
+      'confirm-publish': { type: 'boolean' }, 'expected-live-version': { type: 'string' },
+      'restore-entity': { type: 'boolean' }, 'release-version': { type: 'string' }, summary: { type: 'string' },
+      file: { type: 'string' }, source: { type: 'string' },
+      ids: { type: 'string' }, handles: { type: 'string' }, sort: { type: 'string' },
+      'category-id': { type: 'string' }, 'category-handle': { type: 'string' },
+      'tag-ids': { type: 'string' }, 'collection-id': { type: 'string' }, 'new-arrivals': { type: 'boolean' },
+      management: { type: 'boolean' }, watch: { type: 'boolean' }, 'draft-id': { type: 'string' }, revision: { type: 'string' },
       json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' }, target: { type: 'string' },
       check: { type: 'boolean' }, force: { type: 'boolean' },
       url: { type: 'string' }, 'no-open': { type: 'boolean' }, offline: { type: 'boolean' },
+      search: { type: 'string' }, category: { type: 'string' }, parent: { type: 'string' },
+      tree: { type: 'boolean' }, rating: { type: 'string' },
       status: { type: 'string' }, q: { type: 'string' }, limit: { type: 'string' }, offset: { type: 'string' },
       profile: { type: 'string' }, slot: { type: 'string' }, out: { type: 'string' },
       recursive: { type: 'boolean' }, manifest: { type: 'string' },
@@ -62,7 +108,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'catalog validate': ['offline'], 'catalog push': pushFlags,
@@ -72,14 +118,27 @@ async function main() {
     const source = domain === 'reviews' ? ['source-platform'] : []
     allowed[domain + ' validate'] = ['offline', ...source]
     allowed[domain + ' push'] = [...pushFlags, ...source]
-    allowed[domain + ' list'] = ['status', 'q', 'limit', 'offset']
     allowed[domain + ' status'] = ['from']
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['catalog', 'reviews', 'daily']
-  const key = ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
+  const domains = ['storefront','landing',...Object.keys(readFilters)]
+  // Explicit management filters and native product IDs keep the 0.5.1 aliases.
+  // Unqualified catalog reads use public projections and never retry with a broader scope.
+  const management = command === 'catalog' && (values.management ||
+    (args[0] === 'list' && [values.search,values.status,values.category].some(v => v !== undefined)) ||
+    (args[0] === 'get' && /^prod_[a-zA-Z0-9_-]+$/.test(args[1] ?? '')))
+  for (const [domain,filters] of Object.entries(readFilters)) {
+    if (domain === 'catalog' && !management) continue
+    const extra = domain === 'catalog' ? ['management'] : []
+    allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
+    allowed[domain + ' get'] = extra
+  }
+  const key = command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
+    : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
+  landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
+  setCommand(key)
   for (const flag of Object.keys(values)) {
     if (flag !== 'json' && !allowed[key].includes(flag)) throw new Error('Unsupported flag for ' + key + ': --' + flag)
   }
@@ -91,7 +150,11 @@ async function main() {
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
   if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
+  if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
+    return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
+  if (landingMode) return landingCommand(key, args.slice(1), values)
   if (command === 'skill') return skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
   if (command === 'catalog') return catalog(args, values)
@@ -103,6 +166,13 @@ async function main() {
 }
 
 main().catch(error => {
+  if (landingMode) {
+    process.exitCode = error instanceof UpgradeRequired ? 42 : 1
+    const details = { ...(process.argv.includes('--watch') && { event: 'error' }), ...landingError(error) }
+    if (asJson) output(details)
+    else console.error(JSON.stringify(details))
+    return
+  }
   if (error instanceof UpgradeRequired) {
     process.exitCode = 42
     if (asJson) console.log(JSON.stringify(error.details))
@@ -110,6 +180,8 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson) console.log(JSON.stringify({ error: error.message }))
+  if (asJson && raw[0] === 'category' && error instanceof ApiError)
+    console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
+  else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)
 })

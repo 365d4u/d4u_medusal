@@ -803,8 +803,12 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
 
 export function AccountProfileClient() {
   return (
-    <AccountShell activeTab="profile">
-      {(ctx) => <ProfileSecurityContent ctx={ctx} />}
+    <AccountShell activeTab="profile" hideMobileChrome>
+      {(ctx) => (
+        <div className="max-md:px-4 max-md:pt-5 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))]">
+          <ProfileSecurityContent ctx={ctx} />
+        </div>
+      )}
     </AccountShell>
   )
 }

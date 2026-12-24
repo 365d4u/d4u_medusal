@@ -12,6 +12,8 @@ import {
 import { isLocalDirectHttpRequest } from '@/lib/bff-auth'
 import {
   buildStorefrontPreviewCsp,
+  isCategoryPreviewPath,
+  isLandingPreviewPath,
   isStorefrontPreviewApiPath,
   isStorefrontPreviewPath,
   resolveAllowedPreviewParentOrigins,
@@ -53,6 +55,12 @@ function attachSmsSeedCookieIfNeeded(
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
+  if (isLandingPreviewPath(pathname)) {
+    return NextResponse.next()
+  }
+  if (isCategoryPreviewPath(pathname)) {
+    return NextResponse.next()
+  }
   if (isStorefrontPreviewPath(pathname)) {
     const response = NextResponse.next()
     if (!isStorefrontPreviewApiPath(pathname)) {

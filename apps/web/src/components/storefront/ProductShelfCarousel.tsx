@@ -42,7 +42,7 @@ export interface ProductShelfCarouselProps {
  * - Shared EditorialCarouselEdgeNav (solid-white circular < > arrows flanking the card rail)
  * - Optional single-row horizontally scrollable pill rail matching What's Hot (#F7F6F3 track,
  *   #E5E2DC hairline, solid #111 active pill)
- * - Shared tall 4:5 EditorialShowcaseCard with Item 156 zero-white-flash hover swap
+ * - Shared 1:1 square EditorialShowcaseCard with Item 156 zero-white-flash hover swap
  */
 export function ProductShelfCarousel({
   sectionKey,
@@ -201,7 +201,7 @@ export function ProductShelfCarousel({
           shelfKind={shelfKind}
         />
 
-        {/* Horizontal 4:5 Editorial Product Track + Solid Edge Navigation */}
+        {/* Horizontal 1:1 Editorial Product Track + Solid Edge Navigation */}
         <div
           data-editorial-rail={sectionKey}
           className="relative group/rail"

@@ -31,6 +31,7 @@ import { POST as prepare } from '../src/api/admin/catalog-cli/media/prepare/rout
 import { POST as complete } from '../src/api/admin/catalog-cli/media/complete/route'
 import { POST as upsert } from '../src/api/admin/catalog-cli/products/upsert/route'
 import { POST as publish } from '../src/api/admin/catalog-cli/products/publish/route'
+import { GET as productsList } from '../src/api/admin/catalog-cli/products/list/route'
 import { GET as status } from '../src/api/admin/catalog-cli/products/status/route'
 
 import { POST as reviewsMediaPrepare } from '../src/api/admin/catalog-cli/reviews/media/prepare/route'
@@ -52,7 +53,7 @@ import { contentRecord } from '../src/lib/store-management'
 const example = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../packages/cli/examples', name, 'product.json'), 'utf8'))
 const ring = example('standard-ring'), pendant = example('custom-pendant')
 const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': complete,
-  'products/upsert': upsert, 'products/publish': publish, 'products/status': status,
+  'products/upsert': upsert, 'products/publish': publish, 'products/status': status, 'products/list': productsList,
   'reviews/media/prepare': reviewsMediaPrepare,
   'reviews/media/complete': reviewsMediaComplete,
   'reviews/list': reviewsList,
@@ -141,9 +142,9 @@ function response() {
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.3.0') {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.7.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
-    method: ['whoami','taxonomy','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
+    method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
       name === 'Authorization' && token ? 'Bearer ' + token : undefined }
   const res = response()
@@ -156,20 +157,20 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
 
 test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
   setup(t)
-  for (const version of [null, '0.1.0', '0.2.0', 'v0.3.0', '1.0.0-pre']) {
+  for (const version of [null, '0.1.0', '0.2.0', 'v0.7.0', '1.0.0-pre']) {
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.4.0',
-      message: '当前 d4u CLI 版本过低（需 >= 0.3.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.7.0', latest_version: '0.8.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.7.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
   process.env.D4U_CLI_LATEST_VERSION = '0.10.0'
   const allowed = await call('whoami')
   assert.equal(allowed.code, 200)
-  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.3.0')
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.7.0')
   assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.10.0')
-  process.env.D4U_CLI_MIN_VERSION = '0.4.0'
+  process.env.D4U_CLI_MIN_VERSION = '0.8.0'
   assert.equal((await call('products/upsert')).code, 426)
   assert.equal((await call('whoami', {}, {}, one, '0.10.0')).code, 200)
 })
@@ -233,7 +234,7 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   const { access_token: token, user, expires_at } = pair.find(x => x.status === 'approved')
   assert.ok(Date.parse(expires_at) > Date.now())
   assert.deepEqual(user, { user_id: 'staff-1', open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
-    is_super_admin: false, permissions: ['orders','products'], cli_domains: ['catalog','daily'] })
+    is_super_admin: false, permissions: ['orders','products','catalog-read'], cli_domains: ['catalog','daily'] })
   assert.equal(await validateSession(config, token, false, true), null)
   const me = () => call('whoami', {}, {}, token)
   assert.deepEqual((await me()).data.cli_domains, ['catalog','daily'])
@@ -506,6 +507,15 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal((await push({ ...change, status: 'draft' })).data.status, 'draft')
   const summary = (await call('products/status', { handles: p.handle + ',absent' }, scope)).data
   assert.deepEqual(summary.missing, ['absent'])
+  for (const lookup of [p.id, p.handle]) {
+    const detail = (await call('products/status', { lookup }, scope)).data.product
+    assert.equal(detail.id, p.id)
+    assert.equal(detail.price_usd, 245)
+    assert.equal(detail.variants.length, p.variants.length)
+    assert.ok(detail.variants.some((v: any) => v.price_usd === 245))
+    assert.ok(!JSON.stringify(detail).includes('cli_audit'))
+  }
+  assert.equal((await call('products/status', { lookup: 'absent' }, scope)).code, 404)
   assert.equal(summary.products[0].price_usd, 245)
   assert.equal(summary.products[0].status, 'draft')
   assert.equal(p.metadata.cli_audit.actor_id, 'alice')
@@ -581,13 +591,13 @@ test('live per-method CLI domains include active staff with no grants and deny u
   t.after(() => grant(['products']))
   for (const [permission, expected] of [
     ['super_admin', ['catalog','reviews','daily']], ['products', ['catalog','daily']],
-    ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
+    ['content-read', ['content_read']], ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
   ] as [string, string[]][]) {
     await grant(permission && permission !== 'super_admin' ? [permission] : [], permission === 'super_admin')
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.4.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.8.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -669,6 +679,15 @@ test('store reviews stay pending until confirmed, preserve identity, dates, medi
   assert.deepEqual(await contentRecord(key), { review_id: first.id, email: input.reviewer_email })
   assert.equal((await storefront('reviews')).total, 0)
   const list = (await call('reviews/list', { status: 'pending', q: 'Example' })).data
+  assert.equal((await call('products/list')).code, 403)
+  assert.equal((await call('reviews/list', { rating: '4' })).data.count, 1)
+  assert.equal((await call('reviews/list', { rating: '5' })).data.count, 0)
+  assert.equal((await call('reviews/list', { rating: '6' })).code, 400)
+  const detail = (await call('reviews/status', { ids: first.id, detail: '1' })).data.reviews[0]
+  assert.equal(detail.content, input.content)
+  assert.equal(detail.media[0].url, mediaUrl)
+  assert.equal(detail.pinned, null)
+  assert.ok(!JSON.stringify(detail).includes(input.reviewer_email))
   assert.equal(list.reviews[0].has_video, true)
   assert.equal(list.reviews[0].source_platform, 'instagram')
   const status = (await call('reviews/status', { ids: first.id + ',missing' })).data
@@ -740,6 +759,11 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await upsert({ ...input, product_code: 'site-header' })).data.status, 'draft_changes')
   assert.deepEqual(await storefront(key), live)
   const status = (await call('daily/status', { ids: 'cli:job-1,recABC,absent' })).data
+  const details = (await call('daily/status', { ids: 'job-1,recABC,job-2', detail: '1' })).data.items
+  assert.equal(details[0].title, 'site-header')
+  assert.deepEqual(details[0].media, [{ type: 'video', url: mediaUrl }])
+  assert.deepEqual(details[2].media, details[0].media)
+  assert.ok(!JSON.stringify(details).includes('legacy@example.org'))
   assert.equal(status.items[0].anchor_id, 'A-B-7')
   assert.equal(status.items[1].status, 'published')
   assert.deepEqual(status.missing, ['absent'])
@@ -757,4 +781,110 @@ test('daily isolates drafts, projects only confirmed fields, resolves duplicate 
   assert.equal((await contentRecord(key)).data.data.items.length, 1)
   assert.ok((await contentRecord(drafts)).items.every((r: any) => r.status === 'draft'))
   assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'=$1", [drafts])).rows.length, 6)
+})
+
+test('landing and public catalog enforce exact methods, live grants and no write escalation',async t=>{
+  setup(t)
+  t.after(()=>grant(['products']))
+  const rules = {
+    'GET storefront/config':['store-settings','landing-edit'],
+    'GET catalog/list':['products','catalog-read'],
+    'GET catalog/products/ring':['products','catalog-read'],
+    'GET landing/schema':['store-settings','landing-edit','landing-preview'],
+    'GET landing/ld_1':['landing-edit','landing-preview'],
+    'GET landing/ld_1/status':['landing-edit','landing-preview'],
+    'POST landing/validate':['landing-edit'],
+    'POST landing/preview':['landing-edit'],
+    'POST landing/ld_1/refresh':['landing-edit'],
+    'POST landing/ld_1/revoke':['landing-edit'],
+    'POST products/publish':['products'],
+    'GET products/list':['products','content-read'],
+    'GET products/status':['products','content-read'],
+  }
+  for (const p of ['store-settings','products','catalog-read','landing-edit','landing-preview','super_admin','tracking',
+    'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
+    const grants = p==='super_admin' ? [] : p.split('+')
+    await grant(grants,p==='super_admin')
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.7.0' }
+    await requireCliStaffAuth(req,response() as any,()=>{})
+    if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
+    for (const [key,permissions] of Object.entries(rules)) {
+      const [method,path] = key.split(' ')
+      Object.assign(req,{method,originalUrl:'/admin/catalog-cli/'+path+'?offset=0'})
+      const res = response()
+      let allowed = false
+      catalogAccess(req,res as any,()=>{ allowed=true })
+      assert.equal(allowed,p==='super_admin' || grants.some(code=>permissions.includes(code)),p+' '+key)
+      if (!allowed) assert.equal(res.code,403)
+    }
+    for (const [method,path] of [['GET','landing/preview'],['HEAD','landing/schema'],['POST','catalog/list'],
+      ['GET','landing/ld_1/revoke'],['POST','landing/ld_1/refresh/'],['GET','catalog/products/a/b']]) {
+      Object.assign(req,{method,originalUrl:'/admin/catalog-cli/'+path})
+      const res = response()
+      catalogAccess(req,res as any,()=>assert.fail('unexpected route'))
+      assert.equal(res.code,403)
+    }
+  }
+})
+
+async function productTables(t: TestContext) {
+  await pg.exec(`
+    CREATE TABLE product(id text, handle text, title text, status text, created_at timestamp DEFAULT now(), deleted_at timestamp);
+    CREATE TABLE product_category(id text, handle text, deleted_at timestamp);
+    CREATE TABLE product_category_product(product_id text, product_category_id text);
+  `)
+  t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
+}
+
+test('content-read role allows only the eight CLI reads with d4u 0.7.0', async t => {
+  const { scope } = catalog(t)
+  await productTables(t)
+  await grant([])
+  t.after(async () => {
+    await pg.exec(`
+      DELETE FROM d4u_staff_role_subject WHERE role_id='reader';
+      DELETE FROM d4u_staff_role_permission WHERE role_id='reader';
+      DELETE FROM d4u_staff_role WHERE id='reader';
+    `)
+    await grant(['products'])
+  })
+  await pg.exec(`
+    INSERT INTO d4u_staff_role VALUES ('feishu','app','reader','内容','');
+    INSERT INTO d4u_staff_role_subject VALUES ('feishu','app','reader','person','alice');
+    INSERT INTO d4u_staff_role_permission VALUES ('feishu','app','reader','content-read');
+  `)
+  const reads = new Map<keyof typeof routes, object>([
+    ['whoami', {}], ['taxonomy', {}], ['products/list', {}], ['products/status', { handles: 'absent' }],
+    ['daily/list', {}], ['daily/status', { ids: 'absent' }],
+    ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
+  ])
+  for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
+    const res = await call(path, reads.get(path), scope, one, '0.7.0')
+    assert.equal(res.code, reads.has(path) ? 200 : 403, path)
+    if (path === 'whoami') {
+      assert.deepEqual(res.data.permissions, ['content-read'])
+      assert.deepEqual(res.data.cli_domains, ['content_read'])
+    }
+  }
+})
+
+test('product list filters before pagination, orders ties, and keeps the total on empty pages', async t => {
+  setup(t)
+  await productTables(t)
+  await pg.exec(`
+    INSERT INTO product(id,handle,title,status) VALUES
+      ('b','rose','Rose ring','draft'), ('a','blue','Blue ring','draft'), ('c','other','Other','published');
+    INSERT INTO product_category VALUES ('cat1','rings',null);
+    INSERT INTO product_category_product VALUES ('a','cat1'),('b','cat1');
+  `)
+  for (const category of ['cat1', 'rings']) {
+    const filters = { category, q: 'RING', status: 'draft', limit: '1' }
+    const page = (await call('products/list', filters)).data
+    assert.equal(page.count, 2)
+    assert.equal(page.products[0].id, 'a')
+    assert.deepEqual((await call('products/list', { ...filters, offset: '2' })).data,
+      { products: [], count: 2, limit: 1, offset: 2 })
+  }
+  assert.equal((await call('products/list', { limit: '101' })).code, 400)
+  assert.equal((await call('products/list', { status: 'unknown' })).code, 400)
 })

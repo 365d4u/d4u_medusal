@@ -1,6 +1,6 @@
 import { Modules } from '@medusajs/framework/utils'
 import { audit, lockDirectory, lockSession, pool, safeAvatarUrl, transaction } from './store'
-import { effective, readDirectory } from './access'
+import { effective, hasAdminAccess, readDirectory } from './access'
 import type { Identity } from './client'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
@@ -59,7 +59,7 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
     const directory = await readDirectory(db,config,openId)
     const person = directory.people.get(openId)
     // CLI whoami is available to active staff before their first operational grant.
-    if (!person || (!effective(directory,person).enabled && !(cli && person.status === 'active'))) return deny()
+    if (!person || (!hasAdminAccess(effective(directory,person)) && !(cli && person.status === 'active'))) return deny()
     const first_name = data.user.name || person.name
     const avatar_url = safeAvatarUrl(data.user.image) ?? safeAvatarUrl(person.avatarUrl)
     let userId: string = binding?.user_id

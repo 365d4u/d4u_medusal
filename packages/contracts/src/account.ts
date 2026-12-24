@@ -60,6 +60,42 @@ export interface WishlistResult {
   /** Authoritative count for the requested product after this change. */
   favorites_count?: number
 }
+/** All requests need a Store publishable key. Send the guest credential only
+ * in this header, alongside customer authentication when merging. */
+export const guestFavoriteTokenHeader = 'x-guest-favorite-token'
+export const guestFavoriteLimit = 200
+/** POST /store/guest-favorites/session with {}. The token is returned only here. */
+export interface GuestFavoriteSession {
+  token: string
+  expires_at: string
+}
+/** GET /store/guest-favorites. Successful reads and writes renew the session. */
+export interface GuestFavorites {
+  product_ids: string[]
+  expires_at: string
+}
+/** POST /store/guest-favorites. Keep the same pre-click state on retries. */
+export type GuestFavoriteUpdate = { product_id: string } & (
+  | { action: 'save' | 'remove' }
+  | { action: 'toggle'; expected_saved: boolean }
+)
+export interface GuestFavoriteResult {
+  saved: boolean
+  favorites_count: number
+  expires_at: string
+}
+/** POST /store/customers/me/wishlist/merge-guest with {}. */
+export interface GuestFavoriteMergeResult {
+  /** New memberships only. product_ids is the entire resulting member wishlist. */
+  merged_count: number
+  product_ids: string[]
+  /** Public totals for every guest product, including duplicates. */
+  counts: Array<{ product_id: string; favorites_count: number }>
+}
+export type GuestFavoriteError = AccountRateLimited | {
+  code: 'INVALID_INPUT' | 'INVALID_GUEST_TOKEN' | 'PRODUCT_NOT_FOUND' | 'GUEST_FAVORITE_LIMIT'
+    | 'SALES_CHANNEL_REQUIRED' | 'FORBIDDEN' | 'AUTH_REQUIRED' | 'SESSION_REVOKED' | 'FAVORITES_UNAVAILABLE'
+}
 export interface AccountStandardOrderSummary {
   id: string
   display_id: string
@@ -171,6 +207,13 @@ export const accountInput = {
    */
   google: object({ id_token: string(16384) }, { ...deviceFields, anonymous_id: anonymousId, code, challenge_token: string(43, /^[A-Za-z0-9_-]{43}$/) }),
   wishlist: object({ product_id: string(128, /^[A-Za-z0-9_-]+$/) }, { action: wishlistAction }),
+  guestFavorite(value: unknown): GuestFavoriteUpdate {
+    const input = object({ product_id: token, action: wishlistAction }, { expected_saved: bool })(value)
+    const { product_id, action, expected_saved } = input
+    if (action === 'toggle' && expected_saved !== undefined) return { product_id, action, expected_saved }
+    if ((action === 'save' || action === 'remove') && expected_saved === undefined) return { product_id, action }
+    return invalid('action')
+  },
   wishlistShare: object({ action: string(5, /^share$/) }, {}),
   refresh: object({ refresh_token: token }, { device_id: deviceFields.device_id }),
   logout: object({}, { refresh_token: token, all_devices: bool, current_device: bool }),

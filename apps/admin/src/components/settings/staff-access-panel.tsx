@@ -2,8 +2,9 @@
 
 import * as React from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, RefreshCw, Shield, Users } from 'lucide-react'
+import { AlertTriangle, ClipboardList, RefreshCw, Shield, Users } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
+import { canViewStaffAuditTab } from '@/lib/staff-audit-api'
 import {
   flattenDepartmentMap,
   formatStaffAccessError,
@@ -27,6 +28,7 @@ import { DirectorySyncBar } from './staff/directory-sync-bar'
 import { EmployeePermissionsTab } from './staff/employee-permissions-tab'
 import { ImpactPreviewDialog } from './staff/impact-preview-dialog'
 import { RoleManagementTab } from './staff/role-management-tab'
+import { StaffAuditLogTab } from './staff/staff-audit-log-tab'
 
 type LoadState = 'loading' | 'loaded' | 'error'
 
@@ -40,8 +42,13 @@ interface PendingMutation {
   employeeName?: string
 }
 
-export function StaffAccessPanel() {
+export interface StaffAccessPanelProps {
+  isSuperAdmin?: boolean
+}
+
+export function StaffAccessPanel({ isSuperAdmin = false }: StaffAccessPanelProps) {
   const { locale, t } = useAdminI18n()
+  const showAuditTab = canViewStaffAuditTab(isSuperAdmin)
   const localeRef = React.useRef(locale)
   localeRef.current = locale
 
@@ -54,7 +61,8 @@ export function StaffAccessPanel() {
   // pause preview & save until a complete consistent snapshot is re-read and merged!
   const [workspaceRefreshRequired, setWorkspaceRefreshRequired] = React.useState(false)
 
-  const [activeView, setActiveView] = React.useState<'roles' | 'employees'>('roles')
+  const [activeView, setActiveView] = React.useState<'roles' | 'employees' | 'audit'>('roles')
+  const effectiveActiveView = !showAuditTab && activeView === 'audit' ? 'roles' : activeView
   const [roleDirty, setRoleDirty] = React.useState(false)
   const [employeeDirty, setEmployeeDirty] = React.useState(false)
   const editingRoleIdRef = React.useRef<string | null>(null)
@@ -707,10 +715,13 @@ export function StaffAccessPanel() {
         </div>
       )}
 
-      {/* Two Main View Tabs: keep both mounted (forceMount) so switching tabs NEVER drops unsaved drafts (P2-1 ②) */}
+      {/* View Tabs: keep roles & employees mounted (forceMount) so switching tabs NEVER drops unsaved drafts (P2-1 ②) */}
       <Tabs
-        value={activeView}
-        onValueChange={val => setActiveView(val as 'roles' | 'employees')}
+        value={effectiveActiveView}
+        onValueChange={val => {
+          if (val === 'audit' && !showAuditTab) return
+          setActiveView(val as 'roles' | 'employees' | 'audit')
+        }}
       >
         <TabsList className="h-10 bg-[#F7F6F3] border border-[#E5E2DC] p-1 dark:bg-zinc-900 dark:border-zinc-800">
           <TabsTrigger
@@ -749,6 +760,16 @@ export function StaffAccessPanel() {
               />
             )}
           </TabsTrigger>
+          {showAuditTab && (
+            <TabsTrigger
+              value="audit"
+              data-testid="staff-main-tab-audit"
+              className="gap-2 px-4 text-xs font-medium data-[state=active]:bg-[#FFFFFF] data-[state=active]:text-[#0B0B0B] dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-100"
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              {t('操作审计', 'Audit Log')}
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent
@@ -807,6 +828,15 @@ export function StaffAccessPanel() {
             refreshMergeNonce={refreshMergeNonce}
           />
         </TabsContent>
+
+        {showAuditTab && (
+          <TabsContent value="audit" className="mt-4">
+            <StaffAuditLogTab
+              active={effectiveActiveView === 'audit'}
+              isSuperAdmin={showAuditTab}
+            />
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Pre-save Impact Preview & Optimistic Lock 409 Modal */}

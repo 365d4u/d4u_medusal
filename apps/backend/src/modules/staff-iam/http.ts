@@ -1,3 +1,4 @@
+import { noteAuditActor } from './audit-actor'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { sha256 } from '../payment-shared/security'
@@ -201,9 +202,12 @@ export const logout = endpoint(async (req,res,config) => {
   const consoleBff = isTrustedConsoleBff(req,config)
   const sid = req.cookies?.[SID]
   if (sid) {
-    const { rows: [s] } = await pool().query(`SELECT issuer,iam_session_id FROM d4u_staff_iam_session
+    const { rows: [s] } = await pool().query(`SELECT issuer,iam_session_id,user_id FROM d4u_staff_iam_session
       WHERE session_token_hash=$1`, [sha256(sid)])
-    if (s) await revoke(s.issuer,s.iam_session_id,'logout')
+    if (s) {
+      noteAuditActor(req,s)
+      await revoke(s.issuer,s.iam_session_id,'logout')
+    }
   }
   // The BFF owns its cookies. Never destroy a customer session accompanying a staff logout.
   if (!consoleBff) {

@@ -20,6 +20,7 @@
       }
     ],
     "paths": {
+      "zod": ["./node_modules/zod"],
       "@/*": ["./src/*"],
       "@d4u/contracts": ["../../packages/contracts/src/index.ts"],
       "@d4u/contracts/*": ["../../packages/contracts/src/*"]

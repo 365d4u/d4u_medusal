@@ -1,4 +1,4 @@
-import { GetObjectCommand } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import type { MedusaResponse } from '@medusajs/framework/http'
 import { generateEntityId } from '@medusajs/framework/utils'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -9,22 +9,23 @@ import {
 } from './r2-direct-upload'
 
 type UploadOwner = { kind: 'review' | 'admin' | 'daily'; actorId: string }
+  | { kind: 'category'; actorId: string; asset: string }
   | { kind: 'guest-store-review'; actorId: string; guestToken?: string }
 type Receipt = { filename: string; bytes: number; expires: number }
 const contentType = 'video/mp4'
 const uploadLifetime = 15 * 60
 const videoLimits = { review: 10 * 1024 ** 2, admin: 50 * 1024 ** 2 }
-const filenamePattern = /^(review|video|daily-video)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9A-HJKMNP-TV-Z]{26}\.mp4$/
+const filenamePattern = /^(review|video|daily-video|category)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9A-HJKMNP-TV-Z]{26}\.mp4$/
 
 function validBytes(bytes: unknown, owner: UploadOwner): bytes is number {
   return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 12 &&
-    bytes <= (owner.kind === 'admin' || owner.kind === 'daily' ? videoLimits.admin : videoLimits.review)
+    bytes <= (owner.kind === 'admin' || owner.kind === 'daily' || owner.kind === 'category' ? videoLimits.admin : videoLimits.review)
 }
 
 function sign(value: string, owner: UploadOwner): Buffer {
   const secret = process.env.COOKIE_SECRET
   if (!secret) throw new Error('Medusa cookie secret is required')
-  const scope = owner.kind + ':' + owner.actorId
+  const scope = owner.kind + ':' + owner.actorId + (owner.kind === 'category' ? ':' + owner.asset : '')
   return createHmac('sha256', secret).update('medusa-r2-video:' + scope + ':' + value).digest()
 }
 
@@ -45,7 +46,9 @@ function stagingKey(storage: Storage, filename: string) {
 }
 
 async function prepare(storage: Storage, bytes: number, owner: UploadOwner, lifetime: number) {
-  const filename = [owner.kind === 'admin' ? 'video' : owner.kind === 'daily' ? 'daily-video' : 'review', randomUUID(), generateEntityId()].join('-') + '.mp4'
+  const prefix = owner.kind === 'category' ? 'category' : owner.kind === 'admin' ? 'video'
+    : owner.kind === 'daily' ? 'daily-video' : 'review'
+  const filename = [prefix,randomUUID(),generateEntityId()].join('-') + '.mp4'
   const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + lifetime * 1000 })).toString('base64url')
   const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, lifetime)
   return {
@@ -56,15 +59,27 @@ async function prepare(storage: Storage, bytes: number, owner: UploadOwner, life
   }
 }
 
-async function complete(storage: Storage, receipt: Receipt) {
+async function complete(storage: Storage, receipt: Receipt, owner: UploadOwner) {
   const { client, bucket, origin, prefix } = storage
-  const key = prefix + receipt.filename
+  const key = prefix + (owner.kind === 'category'
+    ? 'category-assets/' + owner.asset + '-' + receipt.filename.split('-').at(-1)
+    : receipt.filename)
   const options = { abortSignal: AbortSignal.timeout(30_000) }
   const result = { url: origin + '/' + key, type: 'video' as const }
   const staging = stagingKey(storage, receipt.filename)
   if (await alreadyPublished(storage, key, staging, contentType, receipt.bytes, options.abortSignal)) return result
 
+  let expectedTag: string | undefined
+  if (owner.kind === 'category') {
+    const head = await client.send(new HeadObjectCommand({Bucket:bucket,Key:staging}),options)
+    if (!head.ETag || head.ContentLength !== receipt.bytes || head.ContentType !== contentType) {
+      await discardInvalid(storage,staging)
+      throw new UploadError(409,'Uploaded video does not match the selected file.')
+    }
+    expectedTag = head.ETag
+  }
   const object = await client.send(new GetObjectCommand({
+    ...(expectedTag && { IfMatch:expectedTag }),
     Bucket: bucket,
     Key: staging,
     Range: 'bytes=0-11',
@@ -72,7 +87,7 @@ async function complete(storage: Storage, receipt: Receipt) {
     if (storageStatus(error) === 404) throw new UploadError(409, 'The video was not received. Please upload it again.')
     throw error
   })
-  if (!object.Body || !object.ETag || object.ContentLength !== 12 ||
+  if (!object.Body || !object.ETag || (expectedTag && object.ETag !== expectedTag) || object.ContentLength !== 12 ||
       object.ContentRange !== 'bytes 0-11/' + receipt.bytes || object.ContentType !== contentType) {
     if (object.Body instanceof Readable) object.Body.destroy()
     await discardInvalid(storage, staging)
@@ -96,6 +111,8 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
   const data = body as { action?: unknown; bytes?: unknown; receipt?: unknown } | null
   let storage: Storage | undefined
   try {
+    if (owner.kind === 'category' && !/^[a-z0-9-]{1,150}$/.test(owner.asset))
+      throw new UploadError(400, 'Invalid category asset')
     if (owner.kind === 'guest-store-review' && data) {
       const allowed = data.action === 'prepare' ? ['action','bytes'] : ['action','receipt']
       if (Object.keys(data).some(key => !allowed.includes(key))) {
@@ -114,10 +131,12 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
     if (data?.action === 'complete') {
       const receipt = readReceipt(data.receipt, owner)
       storage = openStorage()
-      return res.json(await complete(storage, receipt))
+      return res.json(await complete(storage, receipt, owner))
     }
     throw new UploadError(400, 'Please select an MP4 within the upload size limit.')
   } catch (error) {
+    if (owner.kind === 'category' && (storageStatus(error) === 404 || storageStatus(error) === 412))
+      return res.status(409).json({code:'UPLOAD_CONFLICT',message:'Video missing or changed. Please upload again.'})
     if (error instanceof UploadError) return res.status(error.status).json({ message: error.message })
     return res.status(502).json({ message: 'Video upload could not be confirmed. Please try again.' })
   } finally {

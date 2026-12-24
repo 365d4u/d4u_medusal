@@ -60,7 +60,7 @@ export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
                     src={v.posterUrl}
                     alt={v.title || 'Jewelry video showcase'}
                     data-lazy-video-poster="true"
-                    className="relative z-0 w-full h-full object-cover block opacity-100"
+                    className="relative z-0 w-full h-full object-cover object-center block opacity-100"
                   />
                 ) : null}
                 <LazyAmbientVideo
@@ -69,7 +69,7 @@ export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
                   active={isSlideActive}
                   allowClickToggle
                   preferences={mediaPrefs}
-                  className="absolute inset-0 w-full h-full object-cover block"
+                  className="absolute inset-0 w-full h-full object-cover object-center block"
                 />
               </div>
             )

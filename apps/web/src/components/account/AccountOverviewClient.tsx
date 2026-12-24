@@ -44,7 +44,7 @@ import { Card } from '@/components/ui/Card'
 const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
-  { title: 'Products', href: '/account/products' },
+  { title: 'Product Orders', href: '/account/products' },
   { title: 'Orders & Invoices', href: '/account/orders' },
   { title: 'Address Book', href: '/account/addresses' },
   { title: 'Profile & Security', href: '/account/profile' },

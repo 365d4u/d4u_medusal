@@ -18,6 +18,7 @@ import { POST as verifyOtp } from '../src/api/store/account/auth/otp/verify/rout
 import { POST as google } from '../src/api/store/account/auth/google/route'
 import { POST as cardIntent } from '../src/api/store/payment-cards/[token]/payment-intents/route'
 import { trackingClient } from '../src/lib/tracking/client'
+import { limitTrackingIp } from '../src/lib/tracking/store-http'
 import { metaPhone } from '../src/lib/tracking/phone'
 import { POST as storeEvent } from '../src/api/store/tracking/events/route'
 import { POST as storeAttribution } from '../src/api/store/tracking/attribution/route'
@@ -1116,4 +1117,27 @@ test('customer login retains GA hints only on the claimed public session and mat
   assert.deepEqual(await bind('other',touch),touch)
   const later = {...touch,captured_at:'2026-01-02T00:00:00.000Z'}
   assert.deepEqual(await bind('owner',later),later)
+})
+
+test('preview headers and paths short circuit both tracking endpoints before any database access',async t=>{
+  const pg = await setup(t)
+  const ignored:any={ status(code){this.code=code;return this},json(data){this.data=data} }
+  await limitTrackingIp({headers:{'x-d4u-preview-mode':'1'}} as any,ignored,()=>assert.fail('preview reached rate limiter'))
+  assert.equal(ignored.data.code,'PREVIEW_IGNORED')
+  for (const handler of [storeAttribution,storeEvent]) {
+    for (const path of ['/preview/landing/ld_1','https://www.365d4u.com/account/preview-orders?x=1','%2Fpreview%2Flanding%2Ftest']) {
+      for (const [headers,body] of [
+        [{'x-d4u-preview-mode':'1'},{}],[{referer:path},{}],[{},{page_url:path}],
+        [{},{first_touch:{landing_page:path}}],[{},{last_touch:{landing_page:path}}],
+        [{},{attribution:{first_touch:{landing_page:path}}}],[{},{attribution:{last_touch:{landing_page:path}}}],
+      ]) {
+        const res:any={ status(code){this.code=code;return this},json(data){this.data=data} }
+        await handler({headers,body,scope:{resolve:()=>assert.fail('tracking accessed')}} as any,res)
+        assert.equal(res.code,202)
+        assert.deepEqual(res.data,{ ignored:true, queued:false, code:'PREVIEW_IGNORED' })
+      }
+    }
+  }
+  assert.equal((await rows(pg)).length,0)
+  assert.equal((await pg.query('SELECT * FROM d4u_attribution_record')).rows.length,0)
 })

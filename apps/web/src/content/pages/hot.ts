@@ -1,0 +1,1006 @@
+import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
+import { normalizeFavoritesCount } from '@/lib/format'
+import type { CategoryNode } from '@/lib/catalog-api'
+import type { CatalogProductCard } from '@/lib/storefront-api'
+import { computeWaterfallAspectRatio } from '@/lib/waterfall-layout'
+
+export type HotStoryCategory =
+  | 'Nameplates'
+  | 'Initials'
+  | 'Vertical Sets'
+  | 'Custom Logos'
+  | 'Photo & Charms'
+  | 'Studio Live'
+
+export type HotMetalTone = 'Gold' | 'Rose Gold' | 'Silver'
+
+export interface HotStoryVideoItem {
+  readonly id: string
+  readonly name: string
+  readonly shortTitle: string
+  readonly category: HotStoryCategory
+  readonly categoryUrl: string
+  readonly tones: readonly HotMetalTone[]
+  readonly primaryTone: HotMetalTone | 'Multi-Tone'
+  readonly note: string
+  readonly videoUrl: string
+  readonly posterUrl: string
+  readonly width: number
+  readonly height: number
+  readonly ratio: number
+  readonly durationSec: number
+  readonly durationText: string
+}
+
+export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, string>> = {
+  Nameplates: '/product-category/high-custom/pendant',
+  Initials: '/product-category/high-custom/pendant',
+  'Vertical Sets': '/product-category/high-custom/pendant',
+  'Custom Logos': '/product-category/high-custom/pendant',
+  'Photo & Charms': '/product-category/high-custom/pendant',
+  'Studio Live': '/product-category/high-custom',
+}
+
+/**
+ * Curated display order for the flat 39-card Hot video rail on `/product-category/high-custom`.
+ * Leads with flagship 2027 drops, signature script nameplates, and bold 3D initials.
+ */
+export const HOT_STORY_VIDEO_ORDER: readonly string[] = [
+  'hot-32',
+  'hot-38',
+  'hot-04',
+  'hot-17',
+  'hot-02',
+  'hot-29',
+  'hot-33',
+  'hot-36',
+  'hot-12',
+  'hot-30',
+  'hot-01',
+  'hot-07',
+  'hot-34',
+  'hot-37',
+  'hot-08',
+  'hot-10',
+  'hot-06',
+  'hot-09',
+  'hot-25',
+  'hot-31',
+  'hot-05',
+  'hot-03',
+  'hot-13',
+  'hot-22',
+  'hot-23',
+  'hot-19',
+  'hot-20',
+  'hot-11',
+  'hot-35',
+  'hot-18',
+  'hot-21',
+  'hot-39',
+  'hot-27',
+  'hot-28',
+  'hot-14',
+  'hot-15',
+  'hot-16',
+  'hot-24',
+  'hot-26',
+] as const
+
+export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
+  {
+    "id": "hot-01",
+    "name": "Thick 3D Iced 'X' Initial",
+    "shortTitle": "3D Iced 'X' Initial",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Heavy 3D block initial on iced Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-01.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-01.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 13.84,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-02",
+    "name": "Crystal Script Heart Set",
+    "shortTitle": "Crystal Heart Script",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "925 silver & moissanite script nameplate set",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-02.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-02.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 19.85,
+    "durationText": "0:20"
+  },
+  {
+    "id": "hot-03",
+    "name": "Stacked Crown 'BR' Logo",
+    "shortTitle": "Crown 'BR' Logo",
+    "category": "Custom Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Two-tone iced block logo with crown bail",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-03.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-03.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 16.07,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-04",
+    "name": "360° Iced Script Nameplate",
+    "shortTitle": "360° Iced Script",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Full 360-degree pavé script paired with Cuban link",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-04.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-04.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 21.62,
+    "durationText": "0:22"
+  },
+  {
+    "id": "hot-05",
+    "name": "Iced Cartoon Character Logo",
+    "shortTitle": "Cartoon Custom Logo",
+    "category": "Custom Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "Custom multi-enamel & iced character pendant",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-05.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-05.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 49.32,
+    "durationText": "0:49"
+  },
+  {
+    "id": "hot-06",
+    "name": "Vertical 3-Letter Charm Sets",
+    "shortTitle": "Vertical 3-Letter",
+    "category": "Vertical Sets",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "2.7-inch vertical letter charms with rope chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-06.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-06.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 16.48,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-07",
+    "name": "Multi-Letter 'JD' Initials",
+    "shortTitle": "Block 'JD' Initials",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "Bold block initials customizable with any letters",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-07.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-07.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 11.38,
+    "durationText": "0:11"
+  },
+  {
+    "id": "hot-08",
+    "name": "Flame & Crown Initial",
+    "shortTitle": "Flame Crown Initial",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Detailed flame-sculpted custom initial pendant",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-08.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-08.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 13.81,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-09",
+    "name": "Serpent Wrap Vertical Set",
+    "shortTitle": "Serpent Vertical Set",
+    "category": "Vertical Sets",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Left or right serpent-accent vertical letter set",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-09.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-09.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 14.22,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-10",
+    "name": "Fancy Dual-Initial Sets",
+    "shortTitle": "Dual-Initial Sets",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Bold double-letter sets in yellow or rose finish",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-10.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-10.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 17,
+    "durationText": "0:17"
+  },
+  {
+    "id": "hot-11",
+    "name": "Custom Logo Charm Bracelets",
+    "shortTitle": "Logo Charm Bracelets",
+    "category": "Photo & Charms",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Infinity or Cuban bracelets with 4–5 custom charms",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-11.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-11.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.85,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-12",
+    "name": "Extra-Thick Bubble Script",
+    "shortTitle": "Thick Bubble Script",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Heavyweight domed bubble lettering with iced bail",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-12.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-12.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 34.48,
+    "durationText": "0:34"
+  },
+  {
+    "id": "hot-13",
+    "name": "Baguette Emblem Dog Tags",
+    "shortTitle": "Baguette Dog Tags",
+    "category": "Custom Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Baguette-framed custom plate pendants with free rope",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-13.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-13.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 16.67,
+    "durationText": "0:17"
+  },
+  {
+    "id": "hot-14",
+    "name": "Iced Number '26' + Infinity",
+    "shortTitle": "Number '26' Infinity",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Custom jersey number pendant on infinity chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-14.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-14.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 14.37,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-15",
+    "name": "Mix-Cut Iced Nameplate Set",
+    "shortTitle": "Mix-Cut Nameplate",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "Center mix-cut diamond effect custom name set",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-15.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-15.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 12.67,
+    "durationText": "0:13"
+  },
+  {
+    "id": "hot-16",
+    "name": "Butterfly Accent Nameplate",
+    "shortTitle": "Butterfly Nameplate",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Custom block name framed with pavé butterflies",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-16.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-16.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 13.86,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-17",
+    "name": "Iced Script & Cuban Set",
+    "shortTitle": "Script & Cuban Set",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Signature script nameplate matched with iced Cuban",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-17.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-17.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.21,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-18",
+    "name": "V2 Upgraded 3D Initials",
+    "shortTitle": "V2 3D Initials",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "New V2 sculptural depth upgrade at no extra cost",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-18.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-18.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 10.68,
+    "durationText": "0:11"
+  },
+  {
+    "id": "hot-19",
+    "name": "Angel Wing Photo Memory Set",
+    "shortTitle": "Angel Wing Memory",
+    "category": "Photo & Charms",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Custom picture medallions to keep memories close",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-19.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-19.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.95,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-20",
+    "name": "City Bridge Scape Medallion",
+    "shortTitle": "Cityscape Medallion",
+    "category": "Photo & Charms",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Custom hometown skyline medallion on Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-20.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-20.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.07,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-21",
+    "name": "Upgraded Two-Letter Logos",
+    "shortTitle": "Two-Letter Logos",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Sharp bevel-edge custom two-letter logo pieces",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-21.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-21.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 11.88,
+    "durationText": "0:12"
+  },
+  {
+    "id": "hot-22",
+    "name": "Crown Script Emblem Pendant",
+    "shortTitle": "Crown Script Emblem",
+    "category": "Custom Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Custom international lettering topped with iced crown",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-22.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-22.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 14.03,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-23",
+    "name": "Iced Cross & Crest Duo",
+    "shortTitle": "Cross & Crest Duo",
+    "category": "Custom Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "2-inch iced baguette cross and crest tag with rope",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-23.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-23.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 14.37,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-24",
+    "name": "Signature Mini Script Trio",
+    "shortTitle": "Mini Script Trio",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Everyday iced cursive nameplates with rope chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-24.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-24.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.44,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-25",
+    "name": "Stacked Vertical Size Guide",
+    "shortTitle": "Vertical Size Guide",
+    "category": "Vertical Sets",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Compare 2.7\", 3.4\", and 4.2\" vertical name stacks",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-25.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-25.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 10.5,
+    "durationText": "0:11"
+  },
+  {
+    "id": "hot-26",
+    "name": "Classic Script Name Trio",
+    "shortTitle": "Classic Script Trio",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Sleek custom name pendants ready for layering",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-26.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-26.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 21.94,
+    "durationText": "0:22"
+  },
+  {
+    "id": "hot-27",
+    "name": "Studio Guide: Rope vs Cuban",
+    "shortTitle": "Rope vs Cuban Guide",
+    "category": "Studio Live",
+    "categoryUrl": "/product-category/high-custom",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Live studio breakdown comparing rope and Cuban pairings",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-27.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-27.webp",
+    "width": 540,
+    "height": 960,
+    "ratio": 0.563,
+    "durationSec": 18.73,
+    "durationText": "0:19"
+  },
+  {
+    "id": "hot-28",
+    "name": "Studio Table: Fancy-Cut Live",
+    "shortTitle": "Fancy-Cut Studio Live",
+    "category": "Studio Live",
+    "categoryUrl": "/product-category/high-custom",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Full studio showcase of fancy-cut custom medallions",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-28.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-28.webp",
+    "width": 720,
+    "height": 1110,
+    "ratio": 0.649,
+    "durationSec": 85.8,
+    "durationText": "1:26"
+  },
+  {
+    "id": "hot-29",
+    "name": "5–6 Letter Name + Free Cross",
+    "shortTitle": "Name + Free Cross",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Custom 5–6 letter pendant bundled with rope & cross",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-29.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-29.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.18,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-30",
+    "name": "Dual Bubble Name Sets",
+    "shortTitle": "Dual Bubble Names",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Two-tone iced bubble lettering in 10+ font styles",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-30.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-30.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 23.4,
+    "durationText": "0:23"
+  },
+  {
+    "id": "hot-31",
+    "name": "Vertical Initial Trio Sets",
+    "shortTitle": "Vertical Initial Trio",
+    "category": "Vertical Sets",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Stacked vertical initials in gold, rose, and silver",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-31.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-31.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 22.41,
+    "durationText": "0:22"
+  },
+  {
+    "id": "hot-32",
+    "name": "2027 Drop: Emerald-Top 'VEGA'",
+    "shortTitle": "2027 'VEGA' Drop",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Extra-thick 2027 drop with emerald-cut top bail",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-32.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-32.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 14.37,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-33",
+    "name": "3-Inch Iced Script 'Kenny'",
+    "shortTitle": "3\" Iced Script",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Statement 3-inch script pendant with free rope chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-33.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-33.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 11.12,
+    "durationText": "0:11"
+  },
+  {
+    "id": "hot-34",
+    "name": "Winged Iced Initial 'F'",
+    "shortTitle": "Winged Initial 'F'",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Sculpted angel-wing initial with full pavé setting",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-34.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-34.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 17.27,
+    "durationText": "0:17"
+  },
+  {
+    "id": "hot-35",
+    "name": "Design-to-Real 'BABY' Block",
+    "shortTitle": "'BABY' Block CAD",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "From 3D CAD concept to finished iced block piece",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-35.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-35.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 17.85,
+    "durationText": "0:18"
+  },
+  {
+    "id": "hot-36",
+    "name": "Heavy Iced Cursive 'Cyle'",
+    "shortTitle": "Heavy Iced Cursive",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver"
+    ],
+    "primaryTone": "Silver",
+    "note": "Deep-set heavyweight cursive script in white finish",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-36.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-36.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 22.62,
+    "durationText": "0:23"
+  },
+  {
+    "id": "hot-37",
+    "name": "Classic Double Initial 'TW'",
+    "shortTitle": "Double Initial 'TW'",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Timeless interlocked double initial pendant",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-37.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-37.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 17.88,
+    "durationText": "0:18"
+  },
+  {
+    "id": "hot-38",
+    "name": "2027 Bubble Script 'Wop'",
+    "shortTitle": "Bubble Script 'Wop'",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold"
+    ],
+    "primaryTone": "Rose Gold",
+    "note": "Upgraded 2027 domed bubble script with icy shine",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-38.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-38.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 15.67,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-39",
+    "name": "Two-Tone 3-Letter Initials",
+    "shortTitle": "Two-Tone Initials",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold"
+    ],
+    "primaryTone": "Gold",
+    "note": "Custom 2–3 letter pendants with multi-color stone inlays",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-39.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-39.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.563,
+    "durationSec": 10.73,
+    "durationText": "0:11"
+  }
+] as const
+
+export const HOT_VIDEOS_BY_ID: Readonly<Record<string, HotStoryVideoItem>> = Object.freeze(
+  Object.fromEntries(HOT_VIDEOS.map((item) => [item.id, item]))
+)
+
+export const HOT_STORY_VIDEOS: readonly HotStoryVideoItem[] = Object.freeze(
+  HOT_STORY_VIDEO_ORDER.map((id) => HOT_VIDEOS_BY_ID[id]).filter(
+    (item): item is HotStoryVideoItem => Boolean(item)
+  )
+)
+
+/**
+ * Strictly matches ONLY the root `/product-category/high-custom` page, leaving
+ * child categories (`/product-category/high-custom/pendant`, etc.) and all
+ * other category roots untouched.
+ */
+export function isHighCustomRootCategory(
+  slug: readonly string[],
+  nodeHandle: string
+): boolean {
+  return (
+    slug.length === 1 &&
+    slug[0]?.trim().toLowerCase() === 'high-custom' &&
+    nodeHandle.trim().toLowerCase() === 'high-custom'
+  )
+}
+
+export function filterVisibleSubcategories(
+  subcategories: readonly CategoryNode[]
+): CategoryNode[] {
+  return subcategories.filter((child) => child.count === null || child.count > 0)
+}
+
+export function resolveHotColumnCount(viewportWidth: number): 2 | 3 | 4 {
+  if (viewportWidth < 768) return 2
+  if (viewportWidth < 1024) return 3
+  return 4
+}
+
+export interface HighCustomIndexedProduct {
+  readonly product: CatalogProductCard
+  readonly index: number
+  readonly ratio: number
+}
+
+export function distributeCatalogMasonryColumns(
+  products: readonly CatalogProductCard[],
+  columnCount: number,
+  estimatedColumnWidth: number,
+  isMobile: boolean
+): HighCustomIndexedProduct[][] {
+  const cols = Math.max(1, Math.floor(columnCount))
+  const safeWidth = estimatedColumnWidth > 0 ? estimatedColumnWidth : 280
+  const captionHeight = isMobile ? 64 : 78
+  const heights = Array.from({ length: cols }, () => 0)
+  const buckets: HighCustomIndexedProduct[][] = Array.from({ length: cols }, () => [])
+
+  products.forEach((product, index) => {
+    let shortest = 0
+    for (let c = 1; c < cols; c += 1) {
+      if (heights[c]! < heights[shortest]!) {
+        shortest = c
+      }
+    }
+    const aspect = computeWaterfallAspectRatio(product)
+    const safeRatio = aspect.ratio > 0 ? aspect.ratio : 1
+    buckets[shortest]!.push({ product, index, ratio: safeRatio })
+    heights[shortest] = heights[shortest]! + safeWidth / safeRatio + captionHeight
+  })
+
+  return buckets
+}
+
+function formatMinorOrDecimalPrice(raw: string, currencyCode: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (/^[$€£¥]/.test(trimmed)) return trimmed
+  const num = Number(trimmed)
+  if (!Number.isFinite(num)) return trimmed
+  const symbol = currencyCode.toUpperCase() === 'USD' ? '$' : `${currencyCode.toUpperCase()} `
+  const formatted = Number.isInteger(num)
+    ? num.toLocaleString('en-US')
+    : num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return `${symbol}${formatted}`
+}
+
+export function resolveHighCustomCardSubtitle(product: CatalogProductCard): string {
+  const customDisplay = resolveCustomProductPricingDisplay(product.customPricing)
+  if (customDisplay) {
+    if (customDisplay.kind === 'range' || customDisplay.kind === 'single') {
+      return customDisplay.deposit_label
+        ? `${customDisplay.primary_label} · ${customDisplay.card_secondary_label}`
+        : customDisplay.primary_label
+    }
+    if (customDisplay.kind === 'deposit_only') {
+      return customDisplay.card_secondary_label
+    }
+    return 'Custom Quote · Made to order'
+  }
+  if (product.requiresQuote) {
+    return 'Custom Quote'
+  }
+  if (product.price) {
+    const formatted = formatMinorOrDecimalPrice(product.price, product.currencyCode || 'USD')
+    if (formatted) {
+      return product.hasFromPrefix ? `From ${formatted}` : formatted
+    }
+  }
+  return 'Custom Quote'
+}
+
+export interface HighCustomCardSocialStats {
+  readonly favoritesCount: number
+  readonly showFavorites: boolean
+  readonly ratingAvg: number | null
+  readonly reviewCount: number
+  readonly showRating: boolean
+  readonly showReviewCountOnly: boolean
+}
+
+export function resolveHighCustomCardSocialStats(input: {
+  favoritesCount: unknown
+  ratingAvg: number | null | undefined
+  reviewCount: number | null | undefined
+}): HighCustomCardSocialStats {
+  const favoritesCount = normalizeFavoritesCount(input.favoritesCount)
+  const reviewCount =
+    typeof input.reviewCount === 'number' &&
+    Number.isFinite(input.reviewCount) &&
+    input.reviewCount > 0
+      ? Math.trunc(input.reviewCount)
+      : 0
+  const ratingAvg =
+    typeof input.ratingAvg === 'number' &&
+    Number.isFinite(input.ratingAvg) &&
+    input.ratingAvg >= 1 &&
+    input.ratingAvg <= 5
+      ? Math.round(input.ratingAvg * 10) / 10
+      : null
+  const showRating = ratingAvg !== null && reviewCount > 0
+  const showReviewCountOnly = !showRating && reviewCount > 0
+  return {
+    favoritesCount,
+    showFavorites: favoritesCount > 0,
+    ratingAvg,
+    reviewCount,
+    showRating,
+    showReviewCountOnly,
+  }
+}
+
+export function computeOptimisticFavoritesCount(
+  currentCount: unknown,
+  nextSaved: boolean
+): number {
+  const safeCurrent = normalizeFavoritesCount(currentCount)
+  return Math.max(0, safeCurrent + (nextSaved ? 1 : -1))
+}

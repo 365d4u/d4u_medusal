@@ -1,5 +1,6 @@
 import { readStoreOrders, requireOrderMaster } from '../modules/customer-account/store-orders'
 import { customerOrderAccess, hasFormalDecision } from '../modules/customer-account/customer-root'
+import { noteAuditActor } from '../modules/staff-iam/audit-actor'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
 import { createHmac } from 'node:crypto'
@@ -169,9 +170,10 @@ function parseRecord(raw: string | null, view?: string): PreviewGrant {
     allowed_chat_history: record.allowed_chat_history === true }
 }
 
-async function revalidate(config: IamConfig, record: PreviewGrant) {
+async function revalidate(req:MedusaRequest, config: IamConfig, record: PreviewGrant) {
   if (!await previewSessionActive(config, record.local_session_id, record.iam_session_id,
     record.actor_user_id, record.staff_open_id)) expired()
+  noteAuditActor(req,{user_id:record.actor_user_id,open_id:record.staff_open_id})
   const grant = await currentStaffGrant(record.actor_user_id)
   if (!allowsStaffRequest(grant, 'POST', issuePath)) forbidden()
   if (record.customer_scope!==await previewCustomerScope(record.customer_id)) expired()
@@ -187,7 +189,7 @@ export async function exchangePreviewCode(req: MedusaRequest, res: MedusaRespons
     if (!tokenPattern.test(code)) expired()
     const config = iamConfig()
     const record = parseRecord(await previewCache.consume(previewKey(config, 'code', code)))
-    const permissions = await revalidate(config, record)
+    const permissions = await revalidate(req,config, record)
     const customer_summary = await customerSummary(record.customer_id)
     const preview_token = randomToken(), view_id = randomToken()
     const now = Date.now()
@@ -217,7 +219,7 @@ async function readPreviewSession(req: MedusaRequest) {
   if (!token || !view || !tokenPattern.test(token) || !tokenPattern.test(view)) expired()
   const config = iamConfig()
   const session = parseRecord(await previewCache.read(previewKey(config, 'session', token)), view)
-  return { customerId: session.customer_id, viewId: view, ...await revalidate(config, session) }
+  return { customerId: session.customer_id, viewId: view, ...await revalidate(req,config, session) }
 }
 
 async function previewMailbox(customerId: string, conflict: 'STUDIO_ORDER_OWNER_CONFLICT' | 'CHAT_ACCOUNT_CONFLICT',

@@ -1,0 +1,90 @@
+import { randomUUID } from 'node:crypto'
+import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { isCatalogCliVersion, type StaffAuditLog } from '../shared/contracts'
+import { auditQueue } from '../modules/staff-iam/audit-queue'
+import { staffIam, isTrustedConsoleBff } from '../modules/staff-iam/http'
+import { iamConfig } from '../modules/staff-iam/config'
+import { cliActor, acceptsCliVersion } from './catalog-cli/auth'
+import { crmPrincipal } from './crm-integration-auth'
+import { auditActor } from '../modules/staff-iam/audit-actor'
+
+const seen = new WeakSet<object>()
+const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
+const command = /^(?:login|logout|whoami|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash))$/
+const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
+const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
+// Before Express resolves a route (including early denials), retain only known literals.
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+function target(req: MedusaRequest, path: string) {
+  const parts = path.split('/').filter(Boolean).slice(0,12)
+  const route = req.route?.path
+  const template = typeof route === 'string' && route.startsWith('/') && route.length > 1
+    ? route : '/' + parts.map(p => literals.has(p) ? p : ':id').join('/')
+  const resource = parts[parts[1] === 'catalog-cli' || parts[1] === 'internal' || parts[1] === 'staff' ? 2 : 1]
+  const body = req.body as {id?:unknown, draft_id?:unknown}
+  const id = parts.find(p => internalId.test(p)) ?? body?.id ?? body?.draft_id
+  return { route_template:template, resource_type:literals.has(resource) ? resource : null,
+    resource_id:typeof id === 'string' && internalId.test(id) ? id : null,
+    action:req.method+' '+template }
+}
+
+function identity(req: MedusaRequest, cli: boolean) {
+  const user = cliActor(req) ?? auditActor(req)
+  const iam = cli ? undefined : staffIam(req)
+  const crm = crmPrincipal(req)
+  const context = cli ? undefined : (req as any).auth_context
+  const native = ['user','invoice_staff'].includes(context?.actor_type) ? context.actor_id : null
+  let web = false
+  try { web = !!(iam || user) && isTrustedConsoleBff(req,iamConfig()) } catch { /* unconfirmed */ }
+  const name = user?.name ?? iam?.profile.display_name
+  return {
+    actor_type:cli && user ? 'cli_staff' : crm ? 'crm_integration' : iam || user || native ? 'staff' : 'anonymous',
+    actor_id:user?.user_id ?? crm?.id ?? iam?.context.actor_id ?? native ?? null,
+    actor_open_id:user?.open_id ?? iam?.openId ?? null,
+    actor_name:typeof name === 'string' && /^[\p{L}\p{M} .·'-]{1,100}$/u.test(name) ? name : null,
+    source_channel:cli ? 'cli' : crm ? 'crm' : web ? 'admin_web' : 'unknown',
+  } satisfies Partial<StaffAuditLog>
+}
+
+export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+  const rawPath = req.originalUrl.split('?')[0]
+  const path = rawPath.toLowerCase().replace(/\/+$/,'')
+  if (seen.has(req) || !/^\/(admin|store\/staff|auth\/staff|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview)(?:\/|$)/.test(path)) return next()
+  seen.add(req)
+  const cli = cliPath.test(path)
+  const lookup = path === '/admin/staff/audit-logs'
+  if (lookup) res.setHeader('Cache-Control','private, no-store')
+  const sensitive = /(?:preview|customer-tools|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
+    ['export','preview','download'].some(k => Object.hasOwn(req.query ?? {},k))
+  if (cli || ['POST','PATCH','PUT','DELETE'].includes(req.method) || (sensitive && !lookup)) {
+    const start = performance.now()
+    let done = false
+    const record = (closed: boolean) => {
+      if (done) return
+      done = true
+      try {
+        const status = closed && !res.writableFinished ? 499 : res.statusCode
+        const version = cli && req.get('x-d4u-cli-version')
+        const cmd = cli && req.get('x-d4u-cli-command')
+        const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
+        auditQueue.add({
+          id:randomUUID(), request_id:randomUUID(), occurred_at:new Date().toISOString(),
+          ...identity(req,cli), ...target(req,rawPath), http_method:req.method,
+          cli_version:valid, cli_command:cmd && cmd.length <= 64 && command.test(cmd) ? cmd : null,
+          ip_hash:null, user_agent:valid && req.get('user-agent') === 'd4u-cli/'+valid ? 'd4u-cli/'+valid : null,
+          duration_ms:Math.round(performance.now()-start), status_code:status,
+          outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
+          safe_summary_json:{ body_keys:keys(req.body), query_keys:keys(req.query),
+            ...(status >= 400 && {error_code:status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status}) },
+        })
+      } catch { console.error('staff audit capture failed') }
+    }
+    res.once('finish',() => record(false))
+    res.once('close',() => record(true))
+  }
+  if (lookup && (req.get('authorization') || req.get('x-d4u-integration-key') !== undefined))
+    return res.sendStatus(403)
+  if (cli && path !== '/auth/staff/iam/cli/logout' && !acceptsCliVersion(req,res)) return
+  next()
+}

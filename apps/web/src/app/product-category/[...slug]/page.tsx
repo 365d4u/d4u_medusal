@@ -2,6 +2,9 @@ import { cache } from 'react'
 import type { Metadata } from 'next'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
+import { CategoryPageRenderer } from '@/components/catalog/CategoryPageRenderer'
+import { HighCustomHotCatalogView } from '@/components/hot/HighCustomHotCatalogView'
+import { isHighCustomRootCategory } from '@/content/pages/hot'
 import {
   DEFAULT_SHOP_PAGE_SIZE,
   fetchCatalogBrowse,
@@ -10,10 +13,12 @@ import {
   parseShopSearchParams,
   resolveCategoryRoute,
 } from '@/lib/catalog-api'
+import { fetchCategoryPageConfig } from '@/lib/category-page-api'
 import { appendPreservedQueryParams } from '@/lib/custom-taxonomy-map'
 import {
   buildStorefrontPageMetadata,
   selectCategoryOgImage,
+  toPublicSeoImageUrl,
 } from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
@@ -42,6 +47,10 @@ const CATEGORY_DESCRIPTIONS: Record<string, string> = {
  */
 const loadCachedCategoryIndex = cache(() => fetchCategoryIndex())
 
+const loadCachedCategoryPageConfig = cache((categoryId: string) =>
+  fetchCategoryPageConfig(categoryId)
+)
+
 const loadCachedDefaultCategoryBrowse = cache((categoryId: string) =>
   loadCachedCategoryIndex().then((categoryIndex) =>
     fetchCatalogBrowse(
@@ -69,22 +78,36 @@ export async function generateMetadata({
 
   const { node } = resolution
   const rootHandle = node.pathSegments[0]
+  const [livePage, previewBrowse] = await Promise.all([
+    loadCachedCategoryPageConfig(node.id).catch(() => null),
+    loadCachedDefaultCategoryBrowse(node.id).catch(() => null),
+  ])
+
+  const liveConfig = livePage?.config ?? null
+  const title = liveConfig?.seo.meta_title?.trim() || node.name
   const description =
-    CATEGORY_DESCRIPTIONS[node.handle] ??
-    CATEGORY_DESCRIPTIONS[rootHandle] ??
+    liveConfig?.seo.meta_description?.trim() ||
+    livePage?.category.description?.trim() ||
+    node.description?.trim() ||
+    CATEGORY_DESCRIPTIONS[node.handle] ||
+    CATEGORY_DESCRIPTIONS[rootHandle] ||
     `Shop ${node.name} custom fine jewelry from 365D4U — VVS moissanite, solid 14K/18K gold, and 1.5-year free warranty.`
-  const previewBrowse = await loadCachedDefaultCategoryBrowse(node.id).catch(
-    () => null
-  )
-  const ogImageUrl = selectCategoryOgImage(previewBrowse?.products ?? [])
+
+  const firstHeroSlide = liveConfig?.sections.find(
+    (s) => s.type === 'hero_banner'
+  )?.slides[0]
+  const ogImageUrl =
+    toPublicSeoImageUrl(liveConfig?.seo.og_image_url) ??
+    toPublicSeoImageUrl(firstHeroSlide?.desktop_image_url) ??
+    selectCategoryOgImage(previewBrowse?.products ?? [])
 
   return buildStorefrontPageMetadata({
-    title: node.name,
-    ogTitle: `${node.name} | 365D4U`,
+    title,
+    ogTitle: `${title} | 365D4U`,
     description,
     canonicalPath: node.href as `/${string}`,
     imageUrl: ogImageUrl,
-    imageAlt: `${node.name} — 365D4U Fine Jewelry`,
+    imageAlt: `${title} — 365D4U Fine Jewelry`,
   })
 }
 
@@ -108,12 +131,43 @@ export default async function ProductCategoryPage({
 
   const { node, breadcrumbs } = resolution
   const browseParams = parseShopSearchParams(rawSearchParams)
+  const livePage = await loadCachedCategoryPageConfig(node.id).catch(() => null)
+  const liveConfig = livePage?.config ?? null
+
+  const mainSection = liveConfig?.sections.find(
+    (s) => s.type === 'product_collection'
+  )
+  const hasExplicitSort = rawSearchParams.sort !== undefined
+  const hasExplicitLimit = rawSearchParams.limit !== undefined
+  const isHighCustomHotView =
+    !liveConfig && isHighCustomRootCategory(slug, node.handle)
+  const rawSubParam = Array.isArray(rawSearchParams.sub)
+    ? rawSearchParams.sub[0]
+    : rawSearchParams.sub
+  const matchedInitialSub =
+    isHighCustomHotView && rawSubParam
+      ? node.children.find(
+          (child) =>
+            child.handle.toLowerCase() === rawSubParam.trim().toLowerCase()
+        ) ?? null
+      : null
+  const queryCategoryId = matchedInitialSub?.id ?? node.id
+
   const effectiveParams = {
     ...browseParams,
-    category: node.id,
+    category: queryCategoryId,
+    sort:
+      !hasExplicitSort && liveConfig?.filters.default_sort
+        ? liveConfig.filters.default_sort
+        : browseParams.sort,
+    limit:
+      !hasExplicitLimit && mainSection?.page_size
+        ? mainSection.page_size
+        : browseParams.limit,
   }
 
   const isDefaultCategoryBrowse =
+    !matchedInitialSub &&
     !effectiveParams.q &&
     !effectiveParams.tag &&
     !effectiveParams.collection &&
@@ -137,6 +191,39 @@ export default async function ProductCategoryPage({
       href: idx < breadcrumbs.length - 1 ? b.href : undefined,
     })),
   ]
+
+  if (liveConfig) {
+    return (
+      <CategoryPageRenderer
+        config={liveConfig}
+        basePath={node.href}
+        categoryName={livePage?.category.name || node.name}
+        breadcrumbs={crumbItems}
+        params={effectiveParams}
+        result={result}
+        facets={facets}
+        subcategories={node.children}
+        activeCategoryHandle={node.handle}
+        categoryId={node.id}
+        featuredCarousels={livePage?.featured_carousels ?? {}}
+      />
+    )
+  }
+
+  if (isHighCustomHotView) {
+    return (
+      <HighCustomHotCatalogView
+        basePath={node.href}
+        categoryId={node.id}
+        breadcrumbs={crumbItems}
+        params={effectiveParams}
+        result={result}
+        facets={facets}
+        subcategories={node.children}
+        initialSubcategoryHandle={matchedInitialSub?.handle ?? null}
+      />
+    )
+  }
 
   return (
     <CatalogBrowseView

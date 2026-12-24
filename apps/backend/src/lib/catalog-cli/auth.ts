@@ -1,9 +1,10 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
-  type CliStaffUser, type CliDomain, DEFAULT_CLI_LATEST_VERSION,
+  type CliStaffUser, type CliDomain, type StaffPermission, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
+import { audit, pool } from '../../modules/staff-iam/store'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
 
 // Deliberately never set auth_context or a browser session for a CLI request.
@@ -11,24 +12,32 @@ const actors = new WeakMap<object, CliStaffUser>()
 export const cliActor = (req: object) => actors.get(req)
 const unauthorized = (res: MedusaResponse) => res.status(401).json({ message: '会话无效，请运行 d4u login 重新登录' })
 
-export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Cache-Control', 'private, no-store')
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
-  const minVersion = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
+  const globalMin = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
+  const categoryWrite = req.method === 'POST' && req.originalUrl.startsWith('/admin/catalog-cli/categories/')
+  const minVersion = categoryWrite && compareSemver(globalMin,'0.8.0') < 0 ? '0.8.0' : globalMin
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)
   res.setHeader('X-D4U-CLI-Latest-Version', latestVersion)
-  if (compareSemver(current, minVersion) < 0) {
-    return res.status(426).json({
+  if (!current || current.length > 32 || compareSemver(current, minVersion) < 0) {
+    res.status(426).json({
       code: 'CLI_UPGRADE_REQUIRED',
       message: '当前 d4u CLI 版本过低（需 >= ' + minVersion + '），请先运行 d4u upgrade 升级后再继续操作。',
       current_version: current ?? null, min_version: minVersion, latest_version: latestVersion,
       upgrade_command: 'd4u upgrade',
     })
+    return false
   }
+  return true
+}
+
+export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaResponse, next: () => void) {
+  if (!acceptsCliVersion(req,res)) return
   if (!iamEnabled()) return unauthorized(res)
   try {
     const identity = await cliIdentity(iamConfig(), cliAuthorization(req))
@@ -40,35 +49,100 @@ export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaRespons
   next()
 }
 
-const routes = new Map<string, CliDomain | 'staff'>([
+const routes = new Map<string, 'staff' | readonly [CliDomain] | readonly [CliDomain, 'content_read']>([
   ['GET /admin/catalog-cli/whoami', 'staff'],
-  ['GET /admin/catalog-cli/taxonomy', 'catalog'],
-  ['POST /admin/catalog-cli/media/prepare', 'catalog'],
-  ['POST /admin/catalog-cli/media/complete', 'catalog'],
-  ['GET /admin/catalog-cli/products/status', 'catalog'],
-  ['POST /admin/catalog-cli/products/upsert', 'catalog'],
-  ['POST /admin/catalog-cli/products/publish', 'catalog'],
-  ['POST /admin/catalog-cli/reviews/media/prepare', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/media/complete', 'reviews'],
-  ['GET /admin/catalog-cli/reviews/list', 'reviews'],
-  ['GET /admin/catalog-cli/reviews/status', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/upsert', 'reviews'],
-  ['POST /admin/catalog-cli/reviews/moderate', 'reviews'],
-  ['POST /admin/catalog-cli/daily/media/prepare', 'daily'],
-  ['POST /admin/catalog-cli/daily/media/complete', 'daily'],
-  ['GET /admin/catalog-cli/daily/list', 'daily'],
-  ['GET /admin/catalog-cli/daily/status', 'daily'],
-  ['POST /admin/catalog-cli/daily/upsert', 'daily'],
-  ['POST /admin/catalog-cli/daily/publish', 'daily'],
-  ['POST /admin/catalog-cli/daily/unpublish', 'daily'],
+  ['GET /admin/catalog-cli/taxonomy', ['catalog', 'content_read']],
+  ['POST /admin/catalog-cli/media/prepare', ['catalog']],
+  ['POST /admin/catalog-cli/media/complete', ['catalog']],
+  ['GET /admin/catalog-cli/products/list', ['catalog', 'content_read']],
+  ['GET /admin/catalog-cli/products/status', ['catalog', 'content_read']],
+  ['POST /admin/catalog-cli/products/upsert', ['catalog']],
+  ['POST /admin/catalog-cli/products/publish', ['catalog']],
+  ['POST /admin/catalog-cli/reviews/media/prepare', ['reviews']],
+  ['POST /admin/catalog-cli/reviews/media/complete', ['reviews']],
+  ['GET /admin/catalog-cli/reviews/list', ['reviews', 'content_read']],
+  ['GET /admin/catalog-cli/reviews/status', ['reviews', 'content_read']],
+  ['POST /admin/catalog-cli/reviews/upsert', ['reviews']],
+  ['POST /admin/catalog-cli/reviews/moderate', ['reviews']],
+  ['POST /admin/catalog-cli/daily/media/prepare', ['daily']],
+  ['POST /admin/catalog-cli/daily/media/complete', ['daily']],
+  ['GET /admin/catalog-cli/daily/list', ['daily', 'content_read']],
+  ['GET /admin/catalog-cli/daily/status', ['daily', 'content_read']],
+  ['POST /admin/catalog-cli/daily/upsert', ['daily']],
+  ['POST /admin/catalog-cli/daily/publish', ['daily']],
+  ['POST /admin/catalog-cli/daily/unpublish', ['daily']],
 ])
 
+function landingPermissions(key: string): StaffPermission[] | undefined {
+  if (key === 'GET /admin/catalog-cli/storefront/config') return ['store-settings','landing-edit']
+  if (key === 'GET /admin/catalog-cli/catalog/list' || /^GET \/admin\/catalog-cli\/catalog\/products\/(?:[\w.-]|%[\da-fA-F]{2})+$/.test(key))
+    return ['catalog-read','products']
+  if (key === 'GET /admin/catalog-cli/landing/schema') return ['store-settings','landing-edit','landing-preview']
+  if (/^POST \/admin\/catalog-cli\/landing\/(?:validate|preview|[\w-]+\/(?:refresh|revoke))$/.test(key)) return ['landing-edit']
+  if (/^GET \/admin\/catalog-cli\/landing\/(?!validate$|preview$)[\w-]+(?:\/status)?$/.test(key)) return ['landing-edit','landing-preview']
+}
+
+export const categoryPreview: StaffPermission[] = ['category-preview','category-edit','category-publish']
+export function categoryPermissions(key: string): StaffPermission[] | undefined {
+  const route = key.replace(/^(GET|POST) \/admin\/catalog-cli\/categories\//, '$1 ')
+  if (route === key) return
+  if (/^GET (?:schema|[\w-]+\/(?:page|history))$/.test(route))
+    return ['catalog-read','content-read','products',...categoryPreview]
+  if (/^GET [\w-]+\/diff$/.test(route)) return categoryPreview
+  if (/^POST (?:media\/(?:prepare|complete)|[\w-]+\/(?:validate|draft|draft\/[\w-]+\/revoke))$/.test(route))
+    return ['category-edit']
+  if (/^POST [\w-]+\/(?:publish|rollback|reset|revalidate)$/.test(route)) return ['category-publish']
+}
+
+interface CategoryEvent {
+  target_id?: string
+  target_handle?: string
+  draft_id?: string
+  draft_revision?: number
+  from_version?: number | null
+  to_version?: number | null
+  config_sha256?: string | null
+  changed_entity_fields?: string[]
+  dry_run?: boolean
+}
+const events = new WeakMap<object,CategoryEvent>()
+export function categoryAudit(req: object, fields: CategoryEvent) {
+  events.set(req,{ ...events.get(req), ...fields })
+}
+
+// Record denied writes as well as completed ones. Never log upload tickets, preview tokens or bodies.
+function trackCategory(req: MedusaRequest,res: MedusaResponse,actor: CliStaffUser) {
+  const route = req.originalUrl.split('?')[0].split('/').slice(4)
+  const action = route[0] === 'media' ? 'media.'+route[1] : route[1] === 'draft'
+    ? 'draft.'+(route.length === 2 ? 'upsert' : 'revoke') : 'page.'+route[1]
+  res.once?.('finish',()=>{
+    const { target_id,...details } = events.get(req) ?? {}
+    const status = res.statusCode
+    void audit(pool(),iamConfig(),actor.user_id,'category.'+action,target_id ?? null,{
+      target_type:'product_category',target_handle:route[0],...details,
+      actor_open_id:actor.open_id,actor_name:actor.name,cli_version:req.get(CATALOG_CLI_VERSION_HEADER),
+      status,
+      outcome:status<400 ? 'succeeded' : status===403 ? 'forbidden_403' : status===409 ? 'conflict_409' : 'rejected_'+status,
+    }).catch(()=>console.warn('Category audit write failed'))
+  })
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
-  const domain = routes.get(req.method + ' ' + req.originalUrl.split('?')[0])
-  if (!domain) return res.status(403).json({ message: 'Outside CLI scope' })
+  const key = req.method + ' ' + req.originalUrl.split('?')[0]
+  const required = categoryPermissions(key) ?? landingPermissions(key)
+  if (required) {
+    const actor = cliActor(req)
+    if (!actor) return unauthorized(res)
+    if (req.method === 'POST' && key.startsWith('POST /admin/catalog-cli/categories/')) trackCategory(req,res,actor)
+    if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    return res.status(403).json({ permission: required.join(' or '), message: 'Missing CLI permission' })
+  }
+  const scope = routes.get(key)
+  if (!scope) return res.status(403).json({ message: 'Outside CLI scope' })
   const actor = cliActor(req)
   if (!actor) return unauthorized(res)
-  if (domain !== 'staff' && !actor.cli_domains.includes(domain)) {
+  if (scope !== 'staff' && !scope.some(domain => actor.cli_domains.includes(domain))) {
+    const [domain] = scope
     const permission = domain === 'catalog' ? 'products' : domain === 'reviews' ? 'reviews' : 'products or store-settings'
     return res.status(403).json({ permission, message: 'Missing permission: ' + permission })
   }

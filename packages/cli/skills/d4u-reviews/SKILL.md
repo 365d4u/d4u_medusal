@@ -1,9 +1,26 @@
 ---
 name: d4u-reviews
-description: 用 d4u CLI 录入真实顾客授权的店铺评价，查询 Customer Says 待审队列，按确认范围批准、隐藏或移入回收站。适用于 /customer-says 的全店评价。
+description: 用 d4u CLI 录入真实顾客授权的店铺评价，查阅 Customer Say 买家秀和 Customer Says 待审队列，按确认范围批准、隐藏或移入回收站。适用于 /customer-says 的全店评价。
 ---
 
 # Customer Says 店铺评价
+
+## 只读查阅（0.5.1+）
+
+登录 365D IAM 后使用以下 GET 命令。只查阅时，得到结果即停止。列表默认每页 20 条，`--limit` 为 1–100，`--offset` 从 0 开始。脚本使用 `--json`，按 `count` 判断是否继续，下一页 offset 加 limit。
+
+Customer Say 的 `review`、`customer-say`、`reviews` 共用 list 和 get。可按 1–5 星及 all、pending、approved、spam、trash 筛选。用 ID 或 source_id 查全文、评分、状态、图片和视频。缺少置顶信息时 `pinned` 为 null。审核操作仍只用原命令 `reviews`。
+
+```sh
+d4u review list --q ring --status approved --rating 5 --limit 20 --offset 0 --json
+d4u review get customer-1 --json
+d4u customer-say list --rating 4
+d4u customer-say get customer-1 --json
+d4u reviews list --status pending
+d4u reviews get customer-1
+```
+
+## 素材与录入
 
 仅需本地预压缩时使用 `d4u-media`，不登录、不推送。0.5.0 起可用 `d4u media compress --manifest ./review.json --out ./ready --dry-run --json` 预演，去掉 `--dry-run` 生成独立成品目录。后续获准推送时改用成品目录，先运行 `d4u reviews push ./ready --require-prebuilt --dry-run --json`，预检通过再按下面的授权流程执行。严格模式缺标记、摘要不符或超限会停在上传前，不要自动去掉该选项。仅在明确要求重新编码时使用互斥的 `--force-compress`。报告 `summary` 中的复用、缓存、实际编码和 PUT 次数及较低规格提示。
 
