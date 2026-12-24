@@ -31,7 +31,9 @@ import {
 const MAX_STOREFRONT_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 
 export const DEFAULT_TOP_ANNOUNCEMENT =
-  'New pieces from $2xx all pass diamond test'
+  '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!'
+
+export const DEFAULT_TOP_ANNOUNCEMENT_HREF = '/product-category/high-custom'
 
 export interface TopAnnouncement {
   text: string
@@ -976,7 +978,12 @@ export function projectTopAnnouncements(raw: unknown): TopAnnouncement[] {
 
 export function projectTopAnnouncement(raw: unknown): TopAnnouncement {
   const items = projectTopAnnouncements(raw)
-  return items[0] ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }
+  return (
+    items[0] ?? {
+      text: DEFAULT_TOP_ANNOUNCEMENT,
+      href: DEFAULT_TOP_ANNOUNCEMENT_HREF,
+    }
+  )
 }
 
 /**
@@ -1286,7 +1293,7 @@ export function projectHomepageSettings(raw: unknown): {
   const announcements = projectTopAnnouncements(payload)
   const announcement = announcements[0] ?? {
     text: DEFAULT_TOP_ANNOUNCEMENT,
-    href: null,
+    href: DEFAULT_TOP_ANNOUNCEMENT_HREF,
   }
 
   const slidesRaw = Array.isArray(payload.slides) ? payload.slides : []
@@ -1904,7 +1911,12 @@ export async function fetchTopAnnouncement(
   options: StorefrontFetchOptions = {}
 ): Promise<TopAnnouncement> {
   const items = await fetchTopAnnouncements(options)
-  return items[0] ?? { text: DEFAULT_TOP_ANNOUNCEMENT, href: null }
+  return (
+    items[0] ?? {
+      text: DEFAULT_TOP_ANNOUNCEMENT,
+      href: DEFAULT_TOP_ANNOUNCEMENT_HREF,
+    }
+  )
 }
 
 /**
@@ -1938,7 +1950,10 @@ export async function fetchHomepageData(
   const config = resolveStorefrontUpstreamConfig(options.env)
   if (!config) {
     return {
-      announcement: { text: DEFAULT_TOP_ANNOUNCEMENT, href: null },
+      announcement: {
+        text: DEFAULT_TOP_ANNOUNCEMENT,
+        href: DEFAULT_TOP_ANNOUNCEMENT_HREF,
+      },
       announcements: [],
       slides: [],
       statementVideo: null,

@@ -21,6 +21,7 @@ import {
   buildCatalogShelfUpstreamPath,
   DEFAULT_NAV_MENU,
   DEFAULT_TOP_ANNOUNCEMENT,
+  DEFAULT_TOP_ANNOUNCEMENT_HREF,
   fetchHomepageData,
   fetchHomeReviews,
   fetchLivestreamLink,
@@ -292,7 +293,12 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
   it('projects homepage settings, merges categories cleanly, and strips private fields from reviews', () => {
     const settings = projectHomepageSettings({
       data: {
-        top_ads: [{ text: 'New pieces from $2xx', link_url: '/semi-custom/' }],
+        top_ads: [
+          {
+            text: '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!',
+            link_url: '/semi-custom/',
+          },
+        ],
         slides: [
           {
             pc_image_url: 'https://img.3654u.top/c365/2026/04/hero-pc.jpg',
@@ -316,7 +322,10 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
       },
     })
 
-    assert.equal(settings.announcement.text, 'New pieces from $2xx')
+    assert.equal(
+      settings.announcement.text,
+      '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!'
+    )
     assert.equal(settings.announcement.href, '/product-category/high-custom')
     assert.equal(settings.slides.length, 1)
     assert.equal(settings.slides[0].href, '/shop?tag=new-arrival-2026')
@@ -403,6 +412,7 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
   it('degrades cleanly when publishable key is missing or individual endpoints fail', async () => {
     const noKeyData = await fetchHomepageData({ env: {} })
     assert.equal(noKeyData.announcement.text, DEFAULT_TOP_ANNOUNCEMENT)
+    assert.equal(noKeyData.announcement.href, DEFAULT_TOP_ANNOUNCEMENT_HREF)
     assert.deepEqual(noKeyData.slides, [])
     assert.deepEqual(noKeyData.freshDrops, [])
     assert.deepEqual(noKeyData.flashSale, [])
