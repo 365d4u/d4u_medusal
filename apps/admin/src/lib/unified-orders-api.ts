@@ -1,4 +1,5 @@
 import {
+  MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
   evaluateOrderStageMediaAccess,
@@ -7,9 +8,11 @@ import {
   manualRefundChannels,
   mapStudioStageToThresholdStageNo,
   orderStageMediaExtensions,
+  orderStageMediaKey,
   orderStageMediaMaxBytes,
   orderStageMediaOrigin,
   orderStageMediaPrefix,
+  remainingStageMediaSlots,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -54,6 +57,7 @@ import type { AdminLocale } from './i18n'
 import { resolveNavPermissions, type StaffGrantOrSession } from './permissions'
 
 export {
+  MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
   evaluateOrderStageMediaAccess,
@@ -62,9 +66,11 @@ export {
   manualRefundChannels,
   mapStudioStageToThresholdStageNo,
   orderStageMediaExtensions,
+  orderStageMediaKey,
   orderStageMediaMaxBytes,
   orderStageMediaOrigin,
   orderStageMediaPrefix,
+  remainingStageMediaSlots,
   studioStages,
   unifiedFulfillmentModes,
   unifiedOrderOrigins,
@@ -285,6 +291,10 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
   MEDIA_ALREADY_REGISTERED: {
     zh: '该素材已保存，无需重复提交。',
     en: 'This media file has already been saved.',
+  },
+  VERSION_MEDIA_LIMIT_REACHED: {
+    zh: '当前版本已达 9 个素材上限，可点击「新建版本」继续添加。',
+    en: 'This version has reached the 9-item limit. Create a new version to add more.',
   },
   INVALID_STAGE_MEDIA_REQUEST: {
     zh: '提交的素材信息无效，请检查文件格式与大小后重试。',
@@ -1220,6 +1230,45 @@ export function resolveAdminStageMediaGroups(
   })
 }
 
+export interface StageVersionCapacity {
+  usedCount: number
+  maxItems: number
+  remainingSlots: number
+  isFull: boolean
+  countLabel: string
+}
+
+/**
+ * Computes registered-item capacity for a single stage version (counting hidden items too).
+ * Defaults to shared contract `MAX_STAGE_MEDIA_PER_VERSION` (9).
+ */
+export function computeStageVersionCapacity(
+  registeredCount: number,
+  maxItemsPerVersion?: number | null
+): StageVersionCapacity {
+  const maxItems =
+    typeof maxItemsPerVersion === 'number' &&
+    Number.isSafeInteger(maxItemsPerVersion) &&
+    maxItemsPerVersion > 0
+      ? maxItemsPerVersion
+      : MAX_STAGE_MEDIA_PER_VERSION
+  const usedCount =
+    typeof registeredCount === 'number' && Number.isFinite(registeredCount) && registeredCount > 0
+      ? Math.floor(registeredCount)
+      : 0
+  const remainingSlots =
+    maxItems === MAX_STAGE_MEDIA_PER_VERSION
+      ? remainingStageMediaSlots(usedCount)
+      : Math.max(0, maxItems - usedCount)
+  return {
+    usedCount,
+    maxItems,
+    remainingSlots,
+    isFull: remainingSlots === 0,
+    countLabel: `${usedCount} / ${maxItems}`,
+  }
+}
+
 export function isStageMediaConflictError(err: unknown): boolean {
   if (!(err instanceof AdminApiError)) return false
   return (
@@ -1230,7 +1279,8 @@ export function isStageMediaConflictError(err: unknown): boolean {
     err.code === 'STAGE_VERSION_NOT_FOUND' ||
     err.code === 'UPLOAD_NOT_FOUND' ||
     err.code === 'INVALID_UPLOADED_MEDIA' ||
-    err.code === 'MEDIA_ALREADY_REGISTERED'
+    err.code === 'MEDIA_ALREADY_REGISTERED' ||
+    err.code === 'VERSION_MEDIA_LIMIT_REACHED'
   )
 }
 

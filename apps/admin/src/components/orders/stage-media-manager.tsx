@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react'
 import {
+  computeStageVersionCapacity,
   formatUnifiedOrderError,
   isStageMediaConflictError,
   translateStageMediaBucket,
@@ -181,6 +182,7 @@ export function StageMediaManager({
   const handleFilesSelected = async (
     group: OrderStageMediaGroup,
     versionNo: number,
+    currentRegisteredCount: number,
     fileList: FileList | null
   ) => {
     if (!fileList || fileList.length === 0) return
@@ -190,6 +192,29 @@ export function StageMediaManager({
     // Clear native input so selecting the same file again still triggers onChange
     const inputEl = fileInputRefs.current[bucket]
     if (inputEl) inputEl.value = ''
+
+    const capacity = computeStageVersionCapacity(
+      currentRegisteredCount,
+      group.max_items_per_version
+    )
+    if (capacity.remainingSlots === 0) {
+      const msg = t(
+        `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
+        `This version has reached the ${capacity.maxItems}-item limit. Click "New Version" to add more.`
+      )
+      setBucketErrors(prev => ({ ...prev, [bucket]: msg }))
+      toast.error(msg)
+      return
+    }
+    if (files.length > capacity.remainingSlots) {
+      const msg = t(
+        `当前版本最多还可添加 ${capacity.remainingSlots} 个素材（已使用 ${capacity.countLabel}），请减少所选文件或点击「新建版本」继续添加`,
+        `This version can accept at most ${capacity.remainingSlots} more file(s) (${capacity.countLabel} used). Select fewer files or create a new version.`
+      )
+      setBucketErrors(prev => ({ ...prev, [bucket]: msg }))
+      toast.error(msg)
+      return
+    }
 
     setBucketErrors(prev => ({ ...prev, [bucket]: undefined }))
     let uploadedCount = 0
@@ -311,6 +336,10 @@ export function StageMediaManager({
           {groups.map((group, idx) => {
             const stageLabel = translateStageMediaBucket(group.bucket, locale)
             const activeVersion = resolveActiveVersion(group)
+            const capacity = computeStageVersionCapacity(
+              activeVersion.media.length,
+              group.max_items_per_version
+            )
             const uploadState = uploadStateByBucket[group.bucket]
             const isUploading = Boolean(uploadState)
             const bucketError = bucketErrors[group.bucket]
@@ -375,7 +404,18 @@ export function StageMediaManager({
                       <Button
                         type="button"
                         size="sm"
-                        disabled={isUploading}
+                        disabled={isUploading || capacity.isFull}
+                        title={
+                          capacity.isFull
+                            ? t(
+                                `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
+                                `This version has reached the ${capacity.maxItems}-item limit. Create a new version to add more.`
+                              )
+                            : t(
+                                `添加素材（当前版本剩余 ${capacity.remainingSlots} 个名额）`,
+                                `Add media (${capacity.remainingSlots} slot(s) remaining)`
+                              )
+                        }
                         onClick={() => fileInputRefs.current[group.bucket]?.click()}
                         className="h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
                         data-testid={`stage-add-media-btn-${group.bucket}`}
@@ -398,7 +438,12 @@ export function StageMediaManager({
                         className="hidden"
                         data-testid={`stage-file-input-${group.bucket}`}
                         onChange={e =>
-                          void handleFilesSelected(group, activeVersion.version_no, e.target.files)
+                          void handleFilesSelected(
+                            group,
+                            activeVersion.version_no,
+                            activeVersion.media.length,
+                            e.target.files
+                          )
                         }
                       />
                     </div>
@@ -448,48 +493,74 @@ export function StageMediaManager({
                 {/* Version Switcher + Revision Note + Media Grid (shown when unlocked OR when historical media exists) */}
                 {group.unlocked || hasAnyMediaInGroup ? (
                   <div className="space-y-2.5">
-                    {/* Version Tabs */}
-                    <div
-                      className="flex flex-wrap items-center gap-1.5"
-                      data-testid={`stage-version-tabs-${group.bucket}`}
-                    >
-                      {group.versions.map(ver => {
-                        const isSelected = ver.version_no === activeVersion.version_no
-                        const visibleInVer = ver.media.filter(m => m.is_visible).length
-                        return (
-                          <button
-                            key={ver.version_no}
-                            type="button"
-                            onClick={() =>
-                              setSelectedVersions(prev => ({
-                                ...prev,
-                                [group.bucket]: ver.version_no,
-                              }))
-                            }
-                            data-testid={`stage-version-tab-${group.bucket}-v${ver.version_no}`}
-                            aria-pressed={isSelected}
-                            className={
-                              isSelected
-                                ? 'inline-flex items-center gap-1 rounded-md border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 font-mono text-[11px] font-semibold text-white cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
-                                : 'inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:border-[#0B0B0B] cursor-pointer dark:border-border'
-                            }
-                          >
-                            <span>v{ver.version_no}</span>
-                            {ver.media.length > 0 ? (
-                              <span
-                                className={
-                                  isSelected
-                                    ? 'text-[10px] text-white/75 dark:text-primary-foreground/75 tabular-nums'
-                                    : 'text-[10px] text-muted-foreground tabular-nums'
-                                }
-                              >
-                                ({visibleInVer}/{ver.media.length})
-                              </span>
-                            ) : null}
-                          </button>
-                        )
-                      })}
+                    {/* Version Tabs + Per-Version N / 9 Capacity Counter */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        data-testid={`stage-version-tabs-${group.bucket}`}
+                      >
+                        {group.versions.map(ver => {
+                          const isSelected = ver.version_no === activeVersion.version_no
+                          return (
+                            <button
+                              key={ver.version_no}
+                              type="button"
+                              onClick={() => {
+                                setSelectedVersions(prev => ({
+                                  ...prev,
+                                  [group.bucket]: ver.version_no,
+                                }))
+                                setBucketErrors(prev => ({ ...prev, [group.bucket]: undefined }))
+                              }}
+                              data-testid={`stage-version-tab-${group.bucket}-v${ver.version_no}`}
+                              aria-pressed={isSelected}
+                              className={
+                                isSelected
+                                  ? 'inline-flex items-center gap-1 rounded-md border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 font-mono text-[11px] font-semibold text-white cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
+                                  : 'inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:border-[#0B0B0B] cursor-pointer dark:border-border'
+                              }
+                            >
+                              <span>v{ver.version_no}</span>
+                              {ver.media.length > 0 ? (
+                                <span
+                                  className={
+                                    isSelected
+                                      ? 'text-[10px] text-white/75 dark:text-primary-foreground/75 tabular-nums'
+                                      : 'text-[10px] text-muted-foreground tabular-nums'
+                                  }
+                                >
+                                  ({ver.media.length}/{capacity.maxItems})
+                                </span>
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <span
+                        data-testid={`stage-version-capacity-${group.bucket}`}
+                        className={
+                          capacity.isFull
+                            ? 'inline-flex items-center rounded border border-[#0B0B0B] bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground tabular-nums dark:border-border dark:bg-muted'
+                            : 'inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums dark:border-border'
+                        }
+                      >
+                        {capacity.countLabel}
+                      </span>
                     </div>
+
+                    {/* Gentle Cap Notice when Active Version Reaches 9 / 9 */}
+                    {group.unlocked && capacity.isFull ? (
+                      <div
+                        className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40"
+                        data-testid={`stage-version-limit-notice-${group.bucket}`}
+                      >
+                        {t(
+                          `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
+                          `This version has reached the ${capacity.maxItems}-item limit. Click "New Version" to add more.`
+                        )}
+                      </div>
+                    ) : null}
 
                     {/* Selected Version Revision Note */}
                     {activeVersion.revision_note ? (

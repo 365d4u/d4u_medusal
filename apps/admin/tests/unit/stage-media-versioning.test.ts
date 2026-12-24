@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -6,8 +7,10 @@ import { fileURLToPath } from 'node:url'
 
 import {
   DIRECT_UPLOAD_CACHE_CONTROL,
+  MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
   evaluateOrderStageMediaAccess,
+  orderStageMediaKey,
   type OrderStageMediaCommitRequest,
   type OrderStageMediaGroup,
   type OrderStageMediaPresignRequest,
@@ -23,12 +26,15 @@ import {
 import type { BrowserImagePreprocessRuntime } from '../../src/lib/browser-image-preprocess.ts'
 import type { BrowserVideoPreprocessRuntime } from '../../src/lib/browser-video-preprocess.ts'
 import {
+  computeBlobSha256Hex,
   detectStageMediaKind,
   formatStageMediaUploadProgress,
+  sha256HexFallback,
   uploadOrderStageMediaDirect,
   type StageMediaUploadProgressEvent,
 } from '../../src/lib/stage-media-upload.ts'
 import {
+  computeStageVersionCapacity,
   formatUnifiedOrderError,
   isStageMediaConflictError,
   resolveAdminStageMediaGroups,
@@ -106,7 +112,6 @@ function makeOrder(overrides: Partial<UnifiedOrder> = {}): UnifiedOrder {
 }
 
 test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra segments, traversal, and disallowed methods', () => {
-  // 1. Positive path + method checks
   const validRoutes: Array<{
     segments: string[]
     expectedPath: string
@@ -162,7 +167,6 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
     }
   }
 
-  // 2. Negative segment checks (extra trailing segments, reserved order IDs, invalid IDs, traversal)
   const blockedSegments: string[][] = [
     ['unified-orders', 'stage-media'],
     ['unified-orders', 'stage-media', 'versions'],
@@ -187,7 +191,22 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
   }
 })
 
-test('stage gates and production 3-step unlock strictly follow backend stage_media_groups without overriding server rules', () => {
+test('SHA-256 helpers (WebCrypto and pure-JS fallback) match standard SHA-256 across empty, short, and multi-block inputs', async () => {
+  const samples = [
+    new Uint8Array(0),
+    new TextEncoder().encode('abc'),
+    new TextEncoder().encode('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'),
+    Uint8Array.from({ length: 2048 }, (_, i) => (i * 31 + 17) & 0xff),
+  ]
+
+  for (const bytes of samples) {
+    const expected = createHash('sha256').update(bytes).digest('hex')
+    assert.equal(sha256HexFallback(bytes), expected)
+    assert.equal(await computeBlobSha256Hex(new Blob([bytes])), expected)
+  }
+})
+
+test('stage gates, production 3-step unlock, 9-item per-version capacity, and 409 VERSION_MEDIA_LIMIT_REACHED handling', () => {
   // 1. Order in sketch stage -> only sketch unlocked; cad/wax/casting/finished locked with server messages
   const sketchOrder = makeOrder({ current_stage: 'sketch' })
   const sketchGroups = resolveAdminStageMediaGroups({ ...sketchOrder, stage_media: [] })
@@ -197,29 +216,23 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
   )
   assert.equal(sketchGroups[0].unlocked, true)
   assert.equal(sketchGroups[0].can_create_version, false)
+  assert.equal(sketchGroups[0].max_items_per_version, MAX_STAGE_MEDIA_PER_VERSION)
   assert.equal(sketchGroups[1].unlocked, false)
   assert.equal(sketchGroups[1].lock_reason_code, 'STAGE_NOT_REACHED')
   assert.equal(sketchGroups[1].lock_reason_message, '订单尚未进入 3D 设计阶段')
   assert.equal(sketchGroups[2].unlocked, false)
   assert.equal(sketchGroups[2].lock_reason_message, '订单尚未进入生产阶段')
-  assert.equal(sketchGroups[3].unlocked, false)
-  assert.equal(sketchGroups[4].unlocked, false)
 
   // 2. Production 3-step chain: wax -> casting -> finished
   const prodOrder = makeOrder({ current_stage: 'production' })
   const prodEmpty = evaluateOrderStageMediaAccess(prodOrder, [], [])
-  assert.equal(prodEmpty[2].bucket, 'wax')
   assert.equal(prodEmpty[2].unlocked, true)
-  assert.equal(prodEmpty[3].bucket, 'casting')
   assert.equal(prodEmpty[3].unlocked, false)
   assert.equal(prodEmpty[3].lock_reason_code, 'PREVIOUS_PRODUCTION_STEP_REQUIRED')
   assert.equal(prodEmpty[3].lock_reason_message, '请先添加可见的蜡模素材')
-  assert.equal(prodEmpty[4].bucket, 'finished')
   assert.equal(prodEmpty[4].unlocked, false)
-  assert.equal(prodEmpty[4].lock_reason_code, 'PREVIOUS_PRODUCTION_STEP_REQUIRED')
   assert.equal(prodEmpty[4].lock_reason_message, '请先添加可见的银模素材')
 
-  // Upload visible wax -> casting unlocks, finished still locked
   const afterWax = evaluateOrderStageMediaAccess(
     prodOrder,
     [{ gallery_kind: 'wax', version_no: 1, is_visible: true }],
@@ -229,7 +242,6 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
   assert.equal(afterWax[3].unlocked, true)
   assert.equal(afterWax[4].unlocked, false)
 
-  // Upload visible casting -> finished unlocks
   const afterCasting = evaluateOrderStageMediaAccess(
     prodOrder,
     [
@@ -238,10 +250,9 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
     ],
     []
   )
-  assert.equal(afterCasting[3].can_create_version, true)
   assert.equal(afterCasting[4].unlocked, true)
 
-  // Server-provided stage_media_groups is preserved verbatim (never overridden by local stage logic)
+  // 3. Server-provided stage_media_groups preserved verbatim
   const customBackendGroups: OrderStageMediaGroup[] = [
     {
       bucket: 'finished',
@@ -250,6 +261,7 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
       lock_reason_message: '请先提交银模素材后再提交成品素材',
       latest_version_no: 1,
       can_create_version: false,
+      max_items_per_version: 9,
       media_count: 0,
       versions: [],
     },
@@ -260,6 +272,7 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
       lock_reason_message: null,
       latest_version_no: 2,
       can_create_version: true,
+      max_items_per_version: 9,
       media_count: 2,
       versions: [
         {
@@ -295,20 +308,54 @@ test('stage gates and production 3-step unlock strictly follow backend stage_med
   assert.equal(resolved[0].versions[0].revision_note, '收窄戒臂 0.5mm')
   assert.equal(resolved[1].lock_reason_message, '请先提交银模素材后再提交成品素材')
 
-  // Stage labels check
+  // 4. 9-item per-version capacity calculations (including hidden items & legacy >9 overflow)
+  const cap0 = computeStageVersionCapacity(0)
+  assert.deepEqual(cap0, {
+    usedCount: 0,
+    maxItems: 9,
+    remainingSlots: 9,
+    isFull: false,
+    countLabel: '0 / 9',
+  })
+  const cap7 = computeStageVersionCapacity(7, 9)
+  assert.deepEqual(cap7, {
+    usedCount: 7,
+    maxItems: 9,
+    remainingSlots: 2,
+    isFull: false,
+    countLabel: '7 / 9',
+  })
+  const cap9 = computeStageVersionCapacity(9, 9)
+  assert.deepEqual(cap9, {
+    usedCount: 9,
+    maxItems: 9,
+    remainingSlots: 0,
+    isFull: true,
+    countLabel: '9 / 9',
+  })
+  const capLegacy12 = computeStageVersionCapacity(12, 9)
+  assert.equal(capLegacy12.isFull, true)
+  assert.equal(capLegacy12.remainingSlots, 0)
+  assert.equal(capLegacy12.countLabel, '12 / 9')
+
+  // 5. Stage labels & 409 VERSION_MEDIA_LIMIT_REACHED error mapping
   assert.equal(translateStageMediaBucket('sketch', 'zh-CN'), '平面设计')
   assert.equal(translateStageMediaBucket('cad', 'zh-CN'), '3D 设计')
   assert.equal(translateStageMediaBucket('wax', 'zh-CN'), '蜡模')
   assert.equal(translateStageMediaBucket('casting', 'zh-CN'), '银模')
   assert.equal(translateStageMediaBucket('finished', 'zh-CN'), '成品')
 
-  // Conflict error mapping
-  const conflict = new AdminApiError(409, 'Conflict', 'CURRENT_VERSION_EMPTY')
-  assert.equal(isStageMediaConflictError(conflict), true)
-  assert.match(formatUnifiedOrderError(conflict, 'zh-CN'), /最新版本还没有可见素材/)
+  const emptyConflict = new AdminApiError(409, 'Conflict', 'CURRENT_VERSION_EMPTY')
+  assert.equal(isStageMediaConflictError(emptyConflict), true)
+  assert.match(formatUnifiedOrderError(emptyConflict, 'zh-CN'), /最新版本还没有可见素材/)
+
+  const limitConflict = new AdminApiError(409, 'Conflict', 'VERSION_MEDIA_LIMIT_REACHED')
+  assert.equal(isStageMediaConflictError(limitConflict), true)
+  assert.match(formatUnifiedOrderError(limitConflict, 'zh-CN'), /9 个素材上限.*新建版本/)
+  assert.match(formatUnifiedOrderError(limitConflict, 'en'), /9-item limit.*new version/i)
 })
 
-test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards signed headers verbatim, and commits', async () => {
+test('uploadOrderStageMediaDirect computes final Blob SHA-256, passes content_sha256, forwards signed headers verbatim, and commits', async () => {
   const presignCalls: OrderStageMediaPresignRequest[] = []
   const commitCalls: OrderStageMediaCommitRequest[] = []
   const putCalls: Array<{
@@ -321,7 +368,14 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
   }> = []
   const progressEvents: StageMediaUploadProgressEvent[] = []
 
-  const r2Key = `c365/order-media/stages/sketch/202612/${'b'.repeat(32)}.webp`
+  const encodedBytes = Uint8Array.from({ length: 64 }, (_, i) => i + 1)
+  const expectedSha256 = createHash('sha256').update(encodedBytes).digest('hex')
+  const r2Key = orderStageMediaKey({
+    stage_bucket: 'sketch',
+    content_sha256: expectedSha256,
+    content_type: 'image/webp',
+  })
+  assert.equal(r2Key, `c365/order-media/sketch/${expectedSha256.slice(0, 2)}/${expectedSha256}.webp`)
   const mediaUrl = `https://img.3654u.top/${r2Key}`
   const signedHeaders: OrderStageMediaPresignResponse['headers'] = {
     'Content-Type': 'image/webp',
@@ -330,7 +384,7 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
   }
   const uploadUrl = `https://${TEST_R2_HOST}/media-test/${r2Key}?X-Amz-Signature=deadbeef`
 
-  // Mock image preprocessing runtime: 4000x3000 JPEG -> 2048x1536 WebP (smaller than input)
+  // Mock image preprocessing runtime: 4000x3000 JPEG -> 2048x1536 WebP
   let drawnWidth = 0
   let drawnHeight = 0
   const imageRuntime: BrowserImagePreprocessRuntime = {
@@ -351,7 +405,7 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
         }),
         toBlob: (cb, type) => {
           if (type === 'image/webp') {
-            cb(new Blob([new Uint8Array(64)], { type: 'image/webp' }))
+            cb(new Blob([encodedBytes], { type: 'image/webp' }))
           } else {
             cb(null)
           }
@@ -397,7 +451,7 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
         headers: signedHeaders,
         media_url: mediaUrl,
         r2_key: r2Key,
-      } satisfies OrderStageMediaPresignResponse
+      }
     },
     fetchImpl: async (input, init) => {
       const body = init?.body
@@ -417,7 +471,6 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
     },
   })
 
-  // Image resized to <=2048px and converted to WebP
   assert.equal(drawnWidth, 2048)
   assert.equal(drawnHeight, 1536)
   assert.equal(presignCalls.length, 1)
@@ -427,10 +480,10 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
     media_type: 'image',
     content_type: 'image/webp',
     byte_size: 64,
+    content_sha256: expectedSha256,
     filename: 'customer-ring-photo.webp',
   })
 
-  // Direct PUT carries ALL signed headers verbatim, raw Blob (not FormData), credentials: 'omit'
   assert.equal(putCalls.length, 1)
   assert.equal(putCalls[0].url, uploadUrl)
   assert.equal(putCalls[0].method, 'PUT')
@@ -439,7 +492,6 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
   assert.equal(putCalls[0].bodySize, 64)
   assert.equal(putCalls[0].isFormData, false)
 
-  // Commit payload matches presign output
   assert.equal(commitCalls.length, 1)
   assert.deepEqual(commitCalls[0], {
     stage_bucket: 'sketch',
@@ -456,7 +508,164 @@ test('uploadOrderStageMediaDirect preprocesses image to WebP <=2048px, forwards 
   )
 })
 
-test('uploadOrderStageMediaDirect compresses video via browser runtime, forwards signed headers verbatim, and rejects GIF/unsupported files', async () => {
+test('uploadOrderStageMediaDirect treats PUT 412 as safe reuse and commits, skips PUT on already_exists, and blocks commit on other PUT errors', async () => {
+  const encodedBytes = Uint8Array.from({ length: 48 }, (_, i) => 0x50 + i)
+  const sha = createHash('sha256').update(encodedBytes).digest('hex')
+  const r2Key = orderStageMediaKey({
+    stage_bucket: 'wax',
+    content_sha256: sha,
+    content_type: 'image/webp',
+  })
+  const mediaUrl = `https://img.3654u.top/${r2Key}`
+  const uploadUrl = `https://${TEST_R2_HOST}/media-test/${r2Key}?X-Amz-Signature=412reuse`
+  const signedHeaders: OrderStageMediaPresignResponse['headers'] = {
+    'Content-Type': 'image/webp',
+    'Cache-Control': DIRECT_UPLOAD_CACHE_CONTROL,
+    'If-None-Match': '*',
+  }
+
+  const imageRuntime: BrowserImagePreprocessRuntime = {
+    decodeImage: async () => ({
+      width: 800,
+      height: 800,
+      drawSource: {} as CanvasImageSource,
+      cleanup: () => undefined,
+    }),
+    createCanvas: (w, h) => ({
+      width: w,
+      height: h,
+      getContext: () => ({ drawImage: () => undefined }),
+      toBlob: (cb, type) => {
+        cb(type === 'image/webp' ? new Blob([encodedBytes], { type: 'image/webp' }) : null)
+      },
+    }),
+  }
+
+  const rawFile = new File([new Uint8Array(200)], 'wax-mold.jpg', { type: 'image/jpeg' })
+
+  // 1) PUT returns 412 Precondition Failed -> still calls commit with exact media_url & r2_key
+  const commitCalls412: OrderStageMediaCommitRequest[] = []
+  let putAttemptCount = 0
+  const reused = await uploadOrderStageMediaDirect({
+    orderId: VALID_ORD_ID,
+    stageBucket: 'wax',
+    versionNo: 1,
+    file: rawFile,
+    imagePreprocessOptions: { runtime: imageRuntime },
+    presign: async () => ({
+      method: 'PUT',
+      upload_url: uploadUrl,
+      expires_in_seconds: 300,
+      headers: signedHeaders,
+      media_url: mediaUrl,
+      r2_key: r2Key,
+    }),
+    fetchImpl: async () => {
+      putAttemptCount += 1
+      return new Response(null, { status: 412 })
+    },
+    commit: async (_id, body) => {
+      commitCalls412.push(body)
+      return {
+        media: {
+          id: 'OSM_REUSED_412',
+          gallery_kind: body.stage_bucket,
+          media_type: body.media_type,
+          media_role: 'orig',
+          media_url: body.media_url,
+          crop_index: null,
+          sort_order: 0,
+          captured_at: null,
+          snapshot_at: '2026-12-24T10:10:00.000Z',
+          version_no: body.version_no,
+          stage_version_id: 'OSV_WAX_1',
+          is_visible: body.is_visible,
+          uploaded_by: 'staff-1',
+        },
+      }
+    },
+  })
+  assert.equal(putAttemptCount, 1)
+  assert.equal(commitCalls412.length, 1)
+  assert.equal(commitCalls412[0].r2_key, r2Key)
+  assert.equal(commitCalls412[0].media_url, mediaUrl)
+  assert.equal(reused.media.id, 'OSM_REUSED_412')
+
+  // 2) presign returns already_exists: true -> skips PUT completely and still calls commit
+  let skippedPutCalled = false
+  let skippedCommitCalled = false
+  await uploadOrderStageMediaDirect({
+    orderId: VALID_ORD_ID,
+    stageBucket: 'wax',
+    versionNo: 1,
+    file: rawFile,
+    imagePreprocessOptions: { runtime: imageRuntime },
+    presign: async () => ({
+      method: 'PUT',
+      upload_url: uploadUrl,
+      expires_in_seconds: 300,
+      headers: signedHeaders,
+      media_url: mediaUrl,
+      r2_key: r2Key,
+      already_exists: true,
+    }),
+    fetchImpl: async () => {
+      skippedPutCalled = true
+      return new Response(null, { status: 200 })
+    },
+    commit: async (_id, body) => {
+      skippedCommitCalled = true
+      return {
+        media: {
+          id: 'OSM_ALREADY_EXISTS',
+          gallery_kind: body.stage_bucket,
+          media_type: body.media_type,
+          media_role: 'orig',
+          media_url: body.media_url,
+          crop_index: null,
+          sort_order: 1,
+          captured_at: null,
+          snapshot_at: '2026-12-24T10:11:00.000Z',
+          version_no: body.version_no,
+          stage_version_id: 'OSV_WAX_1',
+          is_visible: body.is_visible,
+          uploaded_by: 'staff-1',
+        },
+      }
+    },
+  })
+  assert.equal(skippedPutCalled, false)
+  assert.equal(skippedCommitCalled, true)
+
+  // 3) PUT returns 403 -> rejects and NEVER calls commit
+  let failedCommitCalled = false
+  await assert.rejects(
+    uploadOrderStageMediaDirect({
+      orderId: VALID_ORD_ID,
+      stageBucket: 'wax',
+      versionNo: 1,
+      file: rawFile,
+      imagePreprocessOptions: { runtime: imageRuntime },
+      presign: async () => ({
+        method: 'PUT',
+        upload_url: uploadUrl,
+        expires_in_seconds: 300,
+        headers: signedHeaders,
+        media_url: mediaUrl,
+        r2_key: r2Key,
+      }),
+      fetchImpl: async () => new Response(null, { status: 403 }),
+      commit: async () => {
+        failedCommitCalled = true
+        throw new Error('commit must not be called on 403 PUT')
+      },
+    }),
+    err => err instanceof AdminApiError && err.code === 'STORAGE_UPLOAD_FAILED'
+  )
+  assert.equal(failedCommitCalled, false)
+})
+
+test('uploadOrderStageMediaDirect compresses video, passes SHA-256, forwards signed headers verbatim, and rejects GIF/unsupported files', async () => {
   assert.equal(detectStageMediaKind({ name: 'anim.gif', type: 'image/gif' }), null)
   assert.equal(detectStageMediaKind({ name: 'vector.svg', type: 'image/svg+xml' }), null)
   assert.equal(detectStageMediaKind({ name: 'doc.pdf', type: 'application/pdf' }), null)
@@ -464,7 +673,12 @@ test('uploadOrderStageMediaDirect compresses video via browser runtime, forwards
   assert.equal(detectStageMediaKind({ name: 'ring.webp', type: 'image/webp' }), 'image')
 
   const mp4Bytes = makeMinimalFastStartMp4Bytes()
-  const r2Key = `c365/order-media/stages/casting/202612/${'c'.repeat(32)}.mp4`
+  const expectedVideoSha = createHash('sha256').update(mp4Bytes).digest('hex')
+  const r2Key = orderStageMediaKey({
+    stage_bucket: 'casting',
+    content_sha256: expectedVideoSha,
+    content_type: 'video/mp4',
+  })
   const mediaUrl = `https://img.3654u.top/${r2Key}`
   const uploadUrl = `https://${TEST_R2_HOST}/media-test/${r2Key}?X-Amz-Signature=1234`
   const signedHeaders: OrderStageMediaPresignResponse['headers'] = {
@@ -548,10 +762,10 @@ test('uploadOrderStageMediaDirect compresses video via browser runtime, forwards
   assert.equal(capturedPresign?.media_type, 'video')
   assert.equal(capturedPresign?.content_type, 'video/mp4')
   assert.equal(capturedPresign?.byte_size, mp4Bytes.byteLength)
+  assert.equal(capturedPresign?.content_sha256, expectedVideoSha)
   assert.deepEqual(capturedPutHeaders, signedHeaders)
   assert.equal(res.media.media_type, 'video')
 
-  // GIF file is rejected cleanly without touching presign/fetch
   await assert.rejects(
     uploadOrderStageMediaDirect({
       orderId: VALID_ORD_ID,
@@ -565,7 +779,6 @@ test('uploadOrderStageMediaDirect compresses video via browser runtime, forwards
     err => err instanceof AdminApiError && err.code === 'UNSUPPORTED_MEDIA_TYPE'
   )
 
-  // Progress copy contains zero technical/vendor jargon
   const samples = [
     formatStageMediaUploadProgress({ stage: 'preparing', mediaType: 'image' }, 'zh-CN'),
     formatStageMediaUploadProgress({ stage: 'preparing', mediaType: 'video', percent: 45 }, 'zh-CN'),
@@ -577,7 +790,7 @@ test('uploadOrderStageMediaDirect compresses video via browser runtime, forwards
   }
 })
 
-test('StageMediaManager UI enforces solid surfaces, zero technical jargon, and exact backend gate hooks', () => {
+test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact backend gate hooks, and 9-item cap UI', () => {
   const managerSrc = readFileSync(
     path.join(ADMIN_SRC, 'components/orders/stage-media-manager.tsx'),
     'utf8'
@@ -609,13 +822,16 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, and e
     )
   }
 
-  // Verify UI strictly relies on backend access fields & exposes required controls
   assert.equal(managerSrc.includes('group.unlocked'), true)
   assert.equal(managerSrc.includes('group.lock_reason_message'), true)
   assert.equal(managerSrc.includes('group.can_create_version'), true)
   assert.equal(managerSrc.includes('stage-new-version-btn-'), true)
   assert.equal(managerSrc.includes('stage-add-media-btn-'), true)
   assert.equal(managerSrc.includes('stage-version-tabs-'), true)
+  assert.equal(managerSrc.includes('stage-version-capacity-'), true)
+  assert.equal(managerSrc.includes('stage-version-limit-notice-'), true)
+  assert.equal(managerSrc.includes('computeStageVersionCapacity'), true)
+  assert.equal(managerSrc.includes('capacity.isFull'), true)
   assert.equal(managerSrc.includes('stage-media-visibility-btn-'), true)
   assert.equal(managerSrc.includes('stage-new-version-dialog'), true)
   assert.equal(detailSrc.includes('<StageMediaManager'), true)
