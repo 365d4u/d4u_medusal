@@ -1,14 +1,15 @@
 import { validInvoiceEmail } from '../../lib/invoice-note'
 import { CustomizationError, type Connection } from '../customization/store'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
-import { storeOrderVisibility } from './order-visibility'
+import { progressOrderVisibility } from './order-visibility'
 import type { AdminProgressOwner, StudioOrderDetail } from '../../shared/contracts'
 
 // Only the formal order owns the piece. A source number is a search alias,
 // never an authorization grant or the target of a payment.
 export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
-  o.legacy_order_no,o.title,o.current_stage,o.currency_code,o.minor_digits,
-  o.product_total_cents,o.shipping_fee_cents,o.adjustment_cents,o.grand_total_cents,o.total_paid_cents,o.paid_ratio_bps,
+  o.legacy_order_no,o.title,o.fulfillment_mode,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
+  o.product_total_cents::text,o.shipping_fee_cents::text,o.adjustment_cents::text,
+  o.grand_total_cents::text,o.total_paid_cents::text,o.paid_ratio_bps,
   CASE WHEN NOT EXISTS (SELECT 1 FROM public.d4u_order_stage_media m
     WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible) THEN o.preview_url END preview_url,
   o.sketch_at,o.cad_at,o.production_at,o.ready_at,o.shipping_at,o.delivered_at,
@@ -16,7 +17,7 @@ export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key
     CROSS JOIN LATERAL unnest(ARRAY[s.legacy_order_no,f.order_no,f.flow_product_no]) n
     WHERE s.order_id=o.id AND n IS NOT NULL) aliases
-  FROM public.d4u_order o WHERE ${storeOrderVisibility}
+  FROM public.d4u_order o WHERE ${progressOrderVisibility}
     AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
     AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
     AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
@@ -29,6 +30,9 @@ export interface ProgressOrder extends Pick<StudioOrderDetail,'order_no'|'title'
   customer_no:string
   legacy_order_no:string|null
   aliases:string[]
+  fulfillment_mode:'bespoke'
+  threshold_policy_code:string|null
+  threshold_policy_snapshot_json:Record<string,unknown>|null
   currency_code:string
   minor_digits:number
   product_total_cents:string|null
@@ -80,7 +84,10 @@ export async function billingOwner(db:Connection,root:CustomerRoot):Promise<Admi
 
 export async function progressOwner(db:Connection,orders:ProgressOrder[],issued=false):Promise<AdminProgressOwner> {
   const root=orders.length && await resolveRootCustomer(db,{customer_no:orders[0].customer_no})
-  const owner=root && orders.every(o=>root.all_customer_nos.includes(o.customer_no)) && await billingOwner(db,root)
+  const sameFamily=root && orders.every(o=>root.all_customer_nos.includes(o.customer_no))
+  if (!issued && root && !sameFamily)
+    throw new CustomizationError(400,'CROSS_CUSTOMER_NOT_ALLOWED','Select orders belonging to the same customer')
+  const owner=sameFamily && root.root_customer_no.startsWith('CUS') && await billingOwner(db,root)
   if (!owner && issued) throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
   if (!owner) throw new CustomizationError(400,'CUSTOMER_MISMATCH','Select orders belonging to one verified customer')
   return owner

@@ -7,6 +7,7 @@
 export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'custom-orders',
   'order-progress-links',
+  'short-links',
   'payment-cards',
   'order-center',
   'orders',
@@ -59,6 +60,9 @@ const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STAGE_MEDIA_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
 const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
+const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
+const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
+const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -194,6 +198,7 @@ export function validateAdminProxySegments(
 
   if (prefix === 'order-progress-links') {
     const isRoot = normalized.length === 1
+    const isOrders = normalized.length === 2 && normalized[1] === 'orders'
     const isCustomerSearch =
       normalized.length === 3 &&
       normalized[1] === 'customers' &&
@@ -201,14 +206,83 @@ export function validateAdminProxySegments(
     const isRevoke =
       normalized.length === 3 &&
       normalized[2] === 'revoke' &&
-      /^[A-Za-z0-9_-]{1,80}$/.test(normalized[1])
-    if (!isRoot && !isCustomerSearch && !isRevoke) {
+      ORDER_PROGRESS_ID_RE.test(normalized[1])
+    if (!isRoot && !isOrders && !isCustomerSearch && !isRevoke) {
       return {
         ok: false,
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message:
-          'Only order-progress-links, order-progress-links/customers/search, and order-progress-links/:id/revoke are allowlisted.',
+          'Only order-progress-links, order-progress-links/orders, order-progress-links/customers/search, and order-progress-links/:id/revoke are allowlisted.',
+      }
+    }
+    if (method !== undefined) {
+      const upper = method.trim().toUpperCase()
+      if ((isOrders || isCustomerSearch) && upper !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET is allowed for this order-progress-links endpoint.',
+          allow: 'GET',
+        }
+      }
+      if (isRoot && upper !== 'GET' && upper !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET or POST is allowed for order-progress-links.',
+          allow: 'GET, POST',
+        }
+      }
+      if (isRevoke && upper !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST is allowed for order-progress-links/:id/revoke.',
+          allow: 'POST',
+        }
+      }
+    }
+  }
+
+  if (prefix === 'short-links') {
+    const isRoot = normalized.length === 1
+    const isRevoke =
+      normalized.length === 4 &&
+      SHORT_LINK_NAMESPACE_RE.test(normalized[1]) &&
+      SHORT_LINK_CODE_RE.test(normalized[2]) &&
+      normalized[3] === 'revoke'
+    if (!isRoot && !isRevoke) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message:
+          'Only GET/POST short-links and POST short-links/:namespace/:code/revoke are allowlisted.',
+      }
+    }
+    if (method !== undefined) {
+      const upper = method.trim().toUpperCase()
+      if (isRoot && upper !== 'GET' && upper !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET or POST is allowed for short-links.',
+          allow: 'GET, POST',
+        }
+      }
+      if (isRevoke && upper !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST is allowed for short-links/:namespace/:code/revoke.',
+          allow: 'POST',
+        }
       }
     }
   }
@@ -526,6 +600,88 @@ export function validateAdminProxyMethod(
       status: 405,
       code: 'METHOD_NOT_ALLOWED',
       allow: 'GET, POST, PATCH',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'order-progress-links') {
+    const rest = adminPath.slice('/admin/order-progress-links'.length)
+    if (rest === '') {
+      if (method !== 'GET' && method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, POST',
+          message: '仅支持 GET 或 POST 请求 / Only GET or POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (rest === '/orders' || rest === '/customers/search') {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/[A-Za-z0-9_-]{1,80}\/revoke$/.test(rest)) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'short-links') {
+    const rest = adminPath.slice('/admin/short-links'.length)
+    if (rest === '') {
+      if (method !== 'GET' && method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, POST',
+          message: '仅支持 GET 或 POST 请求 / Only GET or POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/(?:p|pay|g)\/[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}\/revoke$/.test(rest)) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST',
       message: '不支持的请求方法 / Method not allowed.',
     }
   }

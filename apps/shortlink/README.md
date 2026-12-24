@@ -10,6 +10,7 @@
 | SHORTLINK_PORT | `3020` |
 | SHORTLINK_DATABASE_URL | 回退到 `DATABASE_URL`，两者至少配置一个。使用已有 PostgreSQL 的独立角色 |
 | SHORTLINK_API_TOKEN | 机器接口专用随机密钥。为空时管理接口一律返回 503 |
+| SHORTLINK_ALLOWED_HOSTS | 额外允许的 HTTPS 主机名，逗号分隔，精确匹配，不含路径、通配符和端口。默认放行 `*.365d4u.com` 的 HTTPS 标准端口 |
 | SHORTLINK_ALLOWED_ORIGINS | `https://www.365d4u.com`，逗号分隔的 HTTPS origin，不含路径、凭据、通配符 |
 | SHORTLINK_PUBLIC_BASE_URL | `https://s.365d4u.com`，供返回的 short_url 使用 |
 | SHORTLINK_FALLBACK_URL | `https://www.365d4u.com/track/expired`，运维指定的可信 HTTPS 页面 |
@@ -30,19 +31,28 @@ npm test
 npm start
 ```
 
-迁移可重放，只创建缺失的表和索引。生产用迁移角色执行一次，运行角色仅需对短链表 SELECT、INSERT、UPDATE，对点击表 INSERT 及其序列 USAGE。生产包包含 `dist/`、`scripts/`、`sql/` 和两个 npm 清单，构建后可用 `npm ci --omit=dev` 安装运行依赖。
+迁移可重放。`Migration20261224052401` 新增可空的 `title` 并扩展原短码约束，回滚保留现有短码、备注和统计。生产用迁移角色执行一次，运行角色仅需对短链表 SELECT、INSERT、UPDATE，对点击表 INSERT 及其序列 USAGE。生产包包含 `dist/`、`scripts/`、`sql/` 和两个 npm 清单，构建后可用 `npm ci --omit=dev` 安装运行依赖。
 
 ## API 与进度链接
 
 - 本机 `GET /health` 探测数据库和短链表。公开 `GET|HEAD /:namespace/:code` 返回 302。有效链接在跳转时再次校验目标 origin。失效、吊销、格式非法和不存在均回退。HEAD 与常见预览 UA 计入 bot，点击表只记录固定分类，不写 IP、原始 UA、来源页或请求参数。
-- 管理接口统一使用 `X-Shortlink-Api-Token`，JSON 上限 32 KiB。`POST /api/links` 必填 `target_url`，可选 `namespace`（默认 p）、`ttl_days`（默认 90，1 到 365 的整数）、`entity_type`、`entity_ref`、`created_by` 和全局唯一 `idempotency_key`。同一键重试返回最初的记录和 200，不延长时效或恢复已吊销的链接。需要新链接时请使用新键。业务标识使用不含个人信息的内部编号。
+- 管理接口统一使用 `X-Shortlink-Api-Token`，JSON 上限 32 KiB。`POST /api/links` 必填 `target_url`，可选 `namespace`（默认 p）、`ttl_days`（默认 90，1 到 365 的整数）、`entity_type`、`entity_ref`、`created_by` 和全局唯一 `idempotency_key`。可选 `title`（最多 512 字符）、`custom_code`（`^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$`，留空生成 8 位随机码）。同一命名空间内重复短码返回 409 `SHORT_CODE_TAKEN`。同一键对应不同目标、命名空间或指定短码返回 409 `IDEMPOTENCY_CONFLICT`。同一键重试返回最初的记录和 200，不延长时效或恢复已吊销的链接。需要新链接时请使用新键。业务标识使用不含个人信息的内部编号。
+- `GET /api/links` 可按 `namespace`、`status`（active、expired、revoked）、`q`（不区分大小写，搜索 code、title、target_url、entity_ref）筛选。返回 `{links,count,limit,offset}`，默认每页 20 条，最多 100 条，按创建时间倒序。列表含点击次数、机器人点击次数、最后点击时间和敏感目标链接。
 - `GET /api/links/:namespace/:code` 返回状态及统计，bigint 计数为十进制字符串。`POST /api/links/:namespace/:code/revoke` 吊销一条。`POST /api/links/revoke-by-entity` 接收 `entity_type` 和 `entity_ref`，返回本次吊销数量。
-- Medusa 使用独立的 `ORDER_PROGRESS_LINK_TOKEN`，在 `x-order-progress-token` 请求头鉴权。`POST /internal/order-progress-links` 接收同客 1–20 件的 `items`，每件用统一订单 `order_id` 或 `order_no` 定位，填写 `next_amount_cents`（0 为纯确认），可选 `focus_stage` 和受控的 `milestone_label`。顶层可传 `ttl_days`、`created_by`、`create_short_link`。兼容原单件 `product_no` 免付请求。返回的 `id` 用于 `POST /internal/order-progress-links/:id/revoke`。新单号、原订单号和历史产品号均可检索。多个订单匹配时，请用 `order_id` 指定订单。长链前缀取自 `STOREFRONT_PUBLIC_ORIGIN`，默认官网 HTTPS origin。
+- Medusa 使用独立的 `ORDER_PROGRESS_LINK_TOKEN`，在 `x-order-progress-token` 请求头鉴权。`POST /internal/order-progress-links` 接收同客 1–20 件的 `items`，每件用统一订单 `order_id` 或 `order_no` 定位，按 ID 可填写 `amount_cents`，兼容旧字段 `next_amount_cents`（0 为纯确认），可选 `focus_stage` 和受控的 `milestone_label`。顶层可传 `ttl_days`、`created_by`、`create_short_link`。兼容原单件 `product_no` 免付请求。返回的 `id` 用于 `POST /internal/order-progress-links/:id/revoke`。新单号、原订单号和历史产品号均可检索。多个订单匹配时，请用 `order_id` 指定订单。长链前缀取自 `STOREFRONT_PUBLIC_ORIGIN`，默认官网 HTTPS origin。
 - 在后端设置 `SHORTLINK_API_URL=http://127.0.0.1:3020`（跨主机使用私网 HTTPS origin）和相同的 `SHORTLINK_API_TOKEN` 后默认同时生成短链，实体为 `order_progress_link` 和链接 ID。吊销时按此实体同步撤销短链，如返回 `SHORTLINK_REVOKE_FAILED`，长链已失效，重试同一吊销请求即可。未配置或显式传 false 只返回长链。短链调用失败时默认降级为长链，显式传 true 则返回 502 和 `SHORTLINK_CREATE_FAILED`，不激活令牌。超时 5 秒，禁止跟随重定向。
 - **撤销访问权限必须吊销 Medusa 的进度令牌。** 单独吊销短链无法使已经打开过的长链失效。进度令牌仅存 SHA-256 摘要。短链表的 target_url 包含完整长链，进度子项和批次表含支付卡令牌。限制表、备份及日志访问，不记录请求体、响应体和跳转地址。
 - 进度链接依赖 `Migration20261224052400`。发链时保存统一客户编号、订单 ID 和当时的累计实付。客户合并、冻结、邮箱授权变更或余额变化后，原链接会重新校验。需要重新发链时，先核对客户归属和待付金额。
 - 确认后沿用 `/pay/[token]`。支付卡保留 `flow_order_milestone` 类型，订单字段为 `order_id` 和 `order_no`。结算时按每件的确认金额写入 `d4u_order_payment_link` 并更新 `d4u_order` 的累计实付。多件合付的退款接口没有逐件拆分参数，仅支持整笔退回。
 - 进度页面通过 Store 发布密钥和 JSON `{"token":"pt_…"}` 调用 `POST /store/track/resolve`，不需要客户登录。200 active 通过 `items` 展示每件的六步状态和四类素材。`POST /store/track/confirm` 接收 `token` 和 `mode`（`single` 需单元素 `item_ids`，`all` 覆盖全部未付项），有款项时返回相对路径 `payment_url`，收到 `PAYMENT_PENDING` 时先核对原卡。200 expired 与 404 not_found 引导使用下单邮箱登录官网查看永久记录。页面也应设置 no-store 和 no-referrer，屏蔽埋点和访问日志中的 token。后端每 IP、每令牌各限 30 次/分钟，按实际反代设置 `CUSTOMER_AUTH_TRUSTED_PROXIES`，仅信任明确的反代 IP。
+
+## Admin 接口与权限
+
+- `GET /admin/order-progress-links/orders?customer_no=CUS…` 使用 `custom-orders` 权限。返回根客户、`can_collect` 和同家族可推进的定制单，`preview_url` 优先展示最新可见阶段图片。单价、总额、累计实付、剩余和建议下一阶段金额均用十进制美分字符串，未定价时差额为 null。
+- `POST /admin/order-progress-links` 支持 `{"items":[{"order_id":"ORD_A","amount_cents":30000},{"order_id":"ORD_B","amount_cents":20000},{"order_id":"ORD_C","amount_cents":0}]}`。新金额字段使用整数，和旧字段二选一。跨客返回 400 `CROSS_CUSTOMER_NOT_ALLOWED`。进度读模型中的 `items[].amount_cents`、`summary.total_amount_cents` 和 `summary.remaining_amount_cents` 也是整数美分。仅正数开卡，正实付使草稿订单转为 active。
+- `GET /admin/short-links` 与机器列表接口使用相同参数和分页，允许 `short-links` 或 `custom-orders`。写操作需要 `short-links`，超管默认拥有。员工审计记录方法、路径模板和结果，省略令牌与目标。
+- `POST /admin/short-links` 使用 `g`（默认）或 `pay`，接收上述目标、备注、自定义码、有效期、实体标识和幂等键，创建人来自当前员工。账单优先使用显式幂等键，缺省使用 `entity_ref`，再回退到 `target_url`。短链管理不直接签发 `p`。
+- `POST /admin/short-links/:namespace/:code/revoke` 在 `p` 下先吊销本地进度令牌，再停用跳转。若短链服务不可用，重试同一路径即可。
 
 ## systemd 示例
 

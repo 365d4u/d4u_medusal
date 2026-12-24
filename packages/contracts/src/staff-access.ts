@@ -1,6 +1,6 @@
 export const STAFF_PERMISSION_CODES = [
   'tracking', 'email-log', 'reviews', 'product-reviews', 'store-settings', 'invoices',
-  'custom-orders', 'orders', 'products', 'products-publish', 'customers', 'inventory',
+  'custom-orders', 'short-links', 'orders', 'products', 'products-publish', 'customers', 'inventory',
   'create_invoices', 'manage_payment_limit', 'custom_order.supervisor',
   'custom_order.finance', 'custom_order.admin', 'contact-channels-edit',
   'content-read',

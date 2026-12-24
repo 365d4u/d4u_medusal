@@ -25,8 +25,15 @@ import {
   type AdminOrderProgressCreateResponse,
   type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse,
+  type AdminOrderProgressOrdersResponse,
   type AdminOrderProgressRevokeResponse,
   type AdminOrderProgressSearchResponse,
+  type AdminShortLinkCreateRequest,
+  type AdminShortLinkCreateResponse,
+  type AdminShortLinkListRequest,
+  type AdminShortLinkListResponse,
+  type AdminShortLinkRevokeResponse,
+  type ShortLinkNamespace,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentSubmittedContact,
@@ -264,6 +271,13 @@ const CODE_MESSAGES: Record<string, string> = {
   BALANCE_CHANGED: '请核对订单余额和收款金额，再生成链接 / Check the balance and payment amount before creating a link.',
   OWNER_CHANGED: '订单归属已变更，请重新搜索 / Search again to check who owns this order.',
   CUSTOMER_MISMATCH: '单条通知短链仅支持同一位客户的订单 / All selected orders must belong to the same customer.',
+  CROSS_CUSTOMER_NOT_ALLOWED: '所选订单不属于同一位客户，请重新勾选 / All selected orders must belong to the same customer.',
+  INVALID_CUSTOMER: '请选择有效的客户编号 / Please select a valid customer.',
+  SHORT_CODE_TAKEN: '该自定义短码已被占用，请更换后重试 / This short code is already taken.',
+  BLOCKED_TARGET: '目标链接域名不在允许范围内 / Target URL host is not allowed.',
+  INVALID_LINK: '请检查目标链接、短码或有效期设置 / Please check the target URL, short code, or expiry.',
+  SHORTLINK_NOT_CONFIGURED: '短链服务暂未配置，请联系管理员 / Short link service is not configured.',
+  SHORTLINK_UNAVAILABLE: '短链服务暂时不可用，请稍后重试 / Short link service is temporarily unavailable.',
   SHORTLINK_CREATE_FAILED: '短链生成失败，请稍后重试 / Short link unavailable.',
   SHORTLINK_REVOKE_FAILED: '进度链接已失效，但短链回收暂未完成，请重试吊销 / Progress link revoked; retry to finish revoking the short link.',
   INVALID_SEARCH: '请输入邮箱、CRM ID、CUS 编号或订单号 / Enter an email, CRM ID, CUS ID, or order number.',
@@ -453,13 +467,22 @@ async function requestJson<T>(
 }
 
 export const adminApi = {
-  // Order Progress & Payment Links (Item 514)
+  // Order Progress & Payment Links (Item 514 / Item 642)
   searchOrderProgressCustomers(
     q: string,
     signal?: AbortSignal
   ): Promise<AdminOrderProgressSearchResponse> {
     return requestJson<AdminOrderProgressSearchResponse>(
       `/api/admin/order-progress-links/customers/search${qs({ q })}`,
+      { signal }
+    )
+  },
+  getOrderProgressCustomerOrders(
+    customerNo: string,
+    signal?: AbortSignal
+  ): Promise<AdminOrderProgressOrdersResponse> {
+    return requestJson<AdminOrderProgressOrdersResponse>(
+      `/api/admin/order-progress-links/orders${qs({ customer_no: customerNo })}`,
       { signal }
     )
   },
@@ -489,6 +512,43 @@ export const adminApi = {
   revokeOrderProgressLink(id: string): Promise<AdminOrderProgressRevokeResponse> {
     return requestJson<AdminOrderProgressRevokeResponse>(
       `/api/admin/order-progress-links/${encodeURIComponent(id)}/revoke`,
+      {
+        method: 'POST',
+        body: {},
+      }
+    )
+  },
+
+  // Short Links (Item 642)
+  listShortLinks(
+    params: AdminShortLinkListRequest = {},
+    signal?: AbortSignal
+  ): Promise<AdminShortLinkListResponse> {
+    return requestJson<AdminShortLinkListResponse>(
+      `/api/admin/short-links${qs({
+        namespace: params.namespace,
+        status: params.status,
+        q: params.q,
+        limit: params.limit ?? 20,
+        offset: params.offset ?? 0,
+      })}`,
+      { signal }
+    )
+  },
+  createShortLink(
+    body: AdminShortLinkCreateRequest
+  ): Promise<AdminShortLinkCreateResponse> {
+    return requestJson<AdminShortLinkCreateResponse>('/api/admin/short-links', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+  revokeShortLink(
+    namespace: ShortLinkNamespace,
+    code: string
+  ): Promise<AdminShortLinkRevokeResponse> {
+    return requestJson<AdminShortLinkRevokeResponse>(
+      `/api/admin/short-links/${encodeURIComponent(namespace)}/${encodeURIComponent(code)}/revoke`,
       {
         method: 'POST',
         body: {},

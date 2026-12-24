@@ -38,9 +38,13 @@ const command = /^(?:login|logout|whoami|storefront config|category (?:schema|up
 const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress-links payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
 const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
+  if (/^\/admin\/short-links(?:\/|$)/i.test(path)) {
+    const template=/^\/admin\/short-links\/?$/i.test(path) ? '/admin/short-links' : '/admin/short-links/:namespace/:code/revoke'
+    return {route_template:template,resource_type:'short-links',resource_id:null,action:req.method+' '+template}
+  }
   const parts = path.split('/').filter(Boolean).slice(0,12)
   const route = req.route?.path
   const template = typeof route === 'string' && route.startsWith('/') && route.length > 1
@@ -83,7 +87,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
   const cli = cliPath.test(path)
   const lookup = path === '/admin/staff/audit-logs'
   if (lookup) res.setHeader('Cache-Control','private, no-store')
-  const sensitive = /(?:preview|customer-tools|customer-profiles|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
+  const sensitive = /(?:preview|short-links|customer-tools|customer-profiles|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
     ['export','preview','download'].some(k => Object.hasOwn(req.query ?? {},k))
   if (cli || ['POST','PATCH','PUT','DELETE'].includes(req.method) || (sensitive && !lookup)) {
     const start = performance.now()

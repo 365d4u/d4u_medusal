@@ -45,11 +45,17 @@ function messages() {
   ]
 }
 
-test('Backend sources do not reintroduce the former support address', () => {
+test('The former support address is confined to the historical chat account label', () => {
   const src = join(__dirname, '../src')
   for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
     if (/\.(?:[cm]?[jt]sx?|json|html|txt|md)$/i.test(file)) {
-      assert.doesNotMatch(readFileSync(join(src, file), 'utf8'), /support@custom365d\.com/i, file)
+      const source = readFileSync(join(src, file), 'utf8')
+      const matches = source.match(/support@custom365d\.com/gi) ?? []
+      if (file === join('shared','contracts','customer-tools.ts')) {
+        // This inbound account identifies historical threads. It is never an outbound contact.
+        assert.match(source, /email: \{ custom: 'support@custom365d\.com', support: 'support@365d4u\.com'/)
+        assert.equal(matches.length, 1)
+      } else assert.equal(matches.length, 0, file)
     }
   }
 })

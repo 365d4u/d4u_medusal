@@ -17,6 +17,14 @@ import { recordManualRefund } from '../src/modules/customer-account/manual-refun
 import { type CustomizationRuntime, getCard } from '../src/modules/customization/store'
 import { checkoutCard } from '../src/modules/customization/queries'
 import { POST as confirm } from '../src/api/store/track/confirm/route'
+import { reconcilePaidOrders } from '../src/jobs/reconcile-paid-orders'
+import { paymentStatusSql } from '../src/modules/customer-account/order-products'
+import { allowsStaffRequest } from '../src/lib/staff-access'
+import { GET as quickOrders } from '../src/api/admin/order-progress-links/orders/route'
+import { GET as shortList, POST as shortCreate } from '../src/api/admin/short-links/route'
+import { POST as shortRevoke } from '../src/api/admin/short-links/[namespace]/[code]/revoke/route'
+import { staffAudit } from '../src/lib/staff-audit'
+import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { GET as search } from '../src/api/admin/order-progress-links/customers/search/route'
 import { POST as create, GET as list } from '../src/api/admin/order-progress-links/route'
 import { POST as revokeAdmin } from '../src/api/admin/order-progress-links/[id]/revoke/route'
@@ -31,6 +39,7 @@ import { Migration20261223052300 } from '../src/modules/customer-account/migrati
 import { Migration20261223052301 } from '../src/modules/customer-account/migrations/Migration20261223052301'
 import { Migration20261223052303 } from '../src/modules/customer-account/migrations/Migration20261223052303'
 import { Migration20261224052304 } from '../src/modules/customer-account/migrations/Migration20261224052304'
+import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import { Migration20261224052400 } from '../src/modules/customer-account/migrations/Migration20261224052400'
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { assertPaymentCurrent } from '../src/modules/customer-account/order-payment-links'
@@ -44,6 +53,26 @@ const secret = 'local-test'
 const product = 'CD26DEC0001'
 const legacy='FLOW-2025-01'
 const initialOwner='CUS514'
+
+test('short link management grants are method-specific and logs omit searches and bearer codes',()=>{
+  const base='/admin/short-links', revoke=base+'/pay/Bill_00-1/revoke'
+  const orders={enabled:true,super_admin:false,pages:['custom-orders'],create_invoices:false,manage_payment_limit:false}
+  const manager={...orders,pages:['short-links']}
+  assert.ok(allowsStaffRequest(orders,'GET',base+'?q=test'))
+  assert.ok(!allowsStaffRequest(orders,'POST',base))
+  assert.ok(!allowsStaffRequest(orders,'POST',revoke))
+  assert.ok(!allowsStaffRequest({...orders,pages:['orders']},'GET',base))
+  for (const grant of [manager,{...orders,super_admin:true,pages:[]}]) {
+    assert.ok(allowsStaffRequest(grant,'GET',base))
+    assert.ok(allowsStaffRequest(grant,'POST',base))
+    assert.ok(allowsStaffRequest(grant,'POST',revoke))
+    assert.ok(!allowsStaffRequest(grant,'GET',revoke))
+    assert.ok(!allowsStaffRequest(grant,'POST',base+'/g/invalid!/revoke'))
+    assert.ok(!allowsStaffRequest(grant,'DELETE',base))
+  }
+  assert.equal(redactWooUrl(base+'?q=https://example.test/private'),base)
+  assert.equal(redactWooUrl(revoke),base+'/:namespace/:code/revoke')
+})
 
 async function setup(t: TestContext) {
   // By default the backend suite needs neither a network database nor a sibling build.
@@ -95,7 +124,7 @@ async function setup(t: TestContext) {
   rt.intentGateway=psp.gateway
   delete rt.gateway
   for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300,
-    Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052400,Migration20261224052400]) {
+    Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052305,Migration20261224052400,Migration20261224052400]) {
     const m = new Migration(null!,null!)
     await m.up()
     for (const sql of m.getQueries()) await db.query(String(sql))
@@ -121,7 +150,7 @@ async function setup(t: TestContext) {
     ['sketch','hidden.jpg'],['cad','crop.jpg'],['cad','private%40example.jpg']].entries()) {
     await db.query(`INSERT INTO d4u_order_stage_media(id,source_system,source_report_id,order_id,order_no,legacy_staging_id,
       gallery_kind,media_type,media_url,is_visible,snapshot_at,sort_order)
-      VALUES($1,'legacy_stage_media',$1,$2,$3,$4,$5,$6,$7,$8,now(),$9)`,
+      VALUES($1,'legacy_stage_media',$1,$2,$3,$4,$5,$6,$7,$8,'2026-12-01'::timestamptz+$9::int*interval '1 second',$9)`,
       [id+n,id,legacy,source,kind,file.endsWith('mp4')?'video':'image',cdn+file,n!==4,n])
   }
   return {db,rt,psp,id}
@@ -155,6 +184,11 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   })
   const confirmation=middlewares.routes!.find(r=>r.matcher===confirmPath)!
   app.post(confirmPath,...confirmation.middlewares as express.RequestHandler[],confirm as express.RequestHandler)
+  app.get(adminPath+'/orders',quickOrders as express.RequestHandler)
+  if (pgDir) app.use('/admin/short-links',staffAudit as express.RequestHandler)
+  app.get('/admin/short-links',shortList as express.RequestHandler)
+  app.post('/admin/short-links',express.json(),shortCreate as express.RequestHandler)
+  app.post('/admin/short-links/:namespace/:code/revoke',express.json(),shortRevoke as express.RequestHandler)
   app.get(adminPath+'/customers/search',search as express.RequestHandler)
   app.get(adminPath,list as express.RequestHandler)
   app.post(adminPath,express.json(),create as express.RequestHandler)
@@ -221,7 +255,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.doesNotMatch(JSON.stringify(projection),/private|123456|23456|customer|shipment|tracking_number|hidden.jpg|@/)
   const [piece]=projection.items
   assert.deepEqual(piece,{item_id:piece.item_id,focus_stage:'wax',order_no:product,product_title:'Ring',
-    thumbnail_url:cdn+'cover.png',current_stage:'production',milestone_label:null,next_amount_cents:0,
+    thumbnail_url:cdn+'cover.png',current_stage:'production',milestone_label:null,amount_cents:0,next_amount_cents:0,
     status:'pending',confirmed_at:null,paid_at:null,payment_url:null,
     timeline:['sketch','cad','production','ready','shipping','delivered'].map(stage=>({stage,updated_at:stage==='sketch'?'2026-12-01T00:00:00.000Z':null})),
     media_groups:[
@@ -344,11 +378,25 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
     assert.equal(historical.thresholds.policy_mode,'deposit_plus_ratio')
     assert.equal(customers[0].orders.find(o=>o.order_id===id).media_counts.cad,2)
   }
+  await result(admin+'/orders',undefined,400)
+  const quick=await result(admin+'/orders?customer_no='+initialOwner)
+  assert.equal(quick.customer_no,cus)
+  assert.equal(quick.orders.length,3)
+  const current=quick.orders.find(o=>o.order_id===id)
+  assert.equal(current.title,'Ring')
+  assert.equal(current.fulfillment_mode,'bespoke')
+  assert.equal(current.current_stage,'production')
+  assert.equal(current.preview_url,cdn+'crop.jpg')
+  assert.equal(current.product_total_cents,'123456')
+  assert.equal(current.grand_total_cents,'123456')
+  assert.equal(current.total_paid_cents,'23456')
+  assert.equal(current.remaining_cents,'100000')
+  assert.equal(current.suggested_payment_cents,'100000')
   const items=[{order_id:id,focus_stage:'sketch',next_amount_cents:0},
     {order_no:'FLOW-B',focus_stage:'cad',milestone_label:'3D Design Fee',next_amount_cents:30000},
     {order_id:third,focus_stage:'casting',milestone_label:'Final Balance',next_amount_cents:30000}]
   const foreign={order_id:other,next_amount_cents:100}
-  assert.equal((await result(admin,{items:[items[0],foreign]},400)).code,'CUSTOMER_MISMATCH')
+  assert.equal((await result(admin,{items:[items[0],foreign]},400)).code,'CROSS_CUSTOMER_NOT_ALLOWED')
   assert.equal((await result(admin,{items:[foreign]},400)).code,'BILLING_EMAIL_REQUIRED')
   await result(admin,{items:[items[1],{order_id:second,next_amount_cents:1}]},400)
   await result(admin,{items:[{...items[0],milestone_label:email}]},400)
@@ -552,6 +600,100 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
     assert.equal(checkout.amount_cents,40000)
   }
 
+  headers['x-forwarded-for']='192.0.2.30'
+  const aId=await add(cus,'CD26DEC0101'), bId=await add(initialOwner,'CD26DEC0102',10000)
+  const freeId=await add(cus,'CD26DEC0103'), cancelled=await add(cus,'CD26DEC0104')
+  await db.query("UPDATE d4u_order SET status='draft' WHERE id=ANY($1)",[[aId,freeId]])
+  await db.query("UPDATE d4u_order SET status='cancelled' WHERE id=$1",[cancelled])
+  const eligible=(await result(admin+'/orders?customer_no='+cus)).orders.map(o=>o.order_id)
+  assert.ok(eligible.includes(aId) && eligible.includes(bId) && !eligible.includes(cancelled))
+  const split=[{order_id:aId,amount_cents:30000},{order_id:bId,amount_cents:20000},{order_id:freeId,amount_cents:0}]
+  for (const amount_cents of [-1,0.1,'100',null]) await result(admin,{items:[{order_id:aId,amount_cents}]},400)
+  await result(admin,{items:[{...split[0],next_amount_cents:1}]},400)
+  await result(admin,{items:[{order_id:cancelled,amount_cents:0}]},404)
+  assert.equal((await result(admin,{items:[...split,{order_id:other,amount_cents:0}]},400)).code,'CROSS_CUSTOMER_NOT_ALLOWED')
+  const notice=await result(admin,{items:split,create_short_link:true},201)
+  const bearer=notice.track_url.split('/').pop()
+  const preview=await result(trackPath,{token:bearer})
+  assert.deepEqual(preview.items.map(i=>i.amount_cents),[30000,20000,0])
+  assert.equal(preview.summary.remaining_amount_cents,50000)
+  const approve=()=>result(path,{token:bearer,mode:'all'})
+  const approved=await approve()
+  assert.deepEqual(await approve(),approved)
+  assert.match(approved.payment_url,/^\/pay\//)
+  assert.equal(approved.total_amount_cents,50000)
+  const aggregate=await getCard(db,approved.payment_url.slice(5),true)
+  assert.deepEqual(aggregate.items_json.map(i=>{
+    assert.ok(i.item_type==='flow_order_milestone')
+    return [i.order_id,i.order_no,i.amount_cents]
+  }),
+    [[aId,'CD26DEC0101',30000],[bId,'CD26DEC0102',20000]])
+  const attempt=await start(aggregate.access_token)
+  assert.equal(attempt.amount_cents,50000)
+  await capturePaymentIntent(rt,{id:attempt.id,actor,cardToken:aggregate.access_token,body:{}})
+  const snapshot=async()=> (await db.query(`SELECT total_paid_cents::text,paid_ratio_bps,status,${paymentStatusSql}
+    FROM d4u_order WHERE id=ANY($1) ORDER BY order_no`,[[aId,bId,freeId]])).rows
+  const expected=[
+    {total_paid_cents:'30000',paid_ratio_bps:5000,status:'active',payment_status:'partially_paid'},
+    {total_paid_cents:'30000',paid_ratio_bps:5000,status:'active',payment_status:'partially_paid'},
+    {total_paid_cents:'0',paid_ratio_bps:0,status:'draft',payment_status:'unpaid'},
+  ]
+  const allocations=async()=> (await db.query(`SELECT order_id,delta_cents::text,target_kind FROM d4u_order_payment_link
+    WHERE source_kind='card' AND source_ref=$1 ORDER BY delta_cents DESC`,[aggregate.id])).rows
+  const expectedEntries=[{order_id:aId,delta_cents:'30000',target_kind:'order'},{order_id:bId,delta_cents:'20000',target_kind:'order'}]
+  assert.deepEqual(await snapshot(),expected)
+  assert.deepEqual(await allocations(),expectedEntries)
+  const settled=await result(trackPath,{token:bearer})
+  assert.equal(settled.summary.remaining_amount_cents,0)
+  assert.equal(settled.items[2].status,'confirmed_no_payment')
+  if (pgDir) {
+    assert.deepEqual(await projectPaidOrder('intent',attempt.id),{state:'verified',inserted:0})
+    assert.deepEqual(await snapshot(),expected)
+    // Simulate a missed projection on this private PG fixture, keeping the settled receipt and evidence.
+    await db.query("DELETE FROM d4u_order_payment_link WHERE source_kind='card' AND source_ref=$1",[aggregate.id])
+    await db.query("UPDATE d4u_order SET status='draft',total_paid_cents=0 WHERE id=$1",[aId])
+    await db.query("UPDATE d4u_order SET total_paid_cents=10000 WHERE id=$1",[bId])
+    for (let run=0;run<2;run++) {
+      const rescan=await reconcilePaidOrders()
+      assert.ok(rescan.scanned>0)
+      assert.equal(rescan.review,0)
+      assert.deepEqual(await snapshot(),expected)
+      assert.deepEqual(await allocations(),expectedEntries)
+    }
+    const short='/admin/short-links'
+    assert.equal((await result(short+'?namespace=p&q='+notice.id)).count,1)
+    await result(short,{target_url:notice.track_url},403)
+    headers.staff='short-links'
+    const general={target_url:'https://shop.365d4u.com/sale',custom_code:'Sale_A-1',title:'Sale link'}
+    const saved=await result(short,general,201)
+    assert.equal(saved.namespace,'g')
+    assert.equal((await result(short,general,409)).code,'SHORT_CODE_TAKEN')
+    const listed=await result(short+'?q=sale%20link&status=active&namespace=g')
+    assert.equal(listed.count,1)
+    assert.equal(listed.links[0].created_by,'staff_514')
+    await result(short+'/g/'+saved.code+'/revoke',{})
+    const bill={namespace:'pay',target_url:'https://www.365d4u.com/pay/bill-test',entity_ref:'bill-test'}
+    for (const payload of [bill,{...bill,idempotency_key:'explicit-key'}]) {
+      const pair=await Promise.all([result(short,payload,201),result(short,payload,201)])
+      assert.deepEqual(pair[0],pair[1])
+    }
+    const revoke=short+new URL(notice.short_url).pathname+'/revoke'
+    await result(revoke,{})
+    await result(revoke,{})
+    assert.equal((await result(trackPath,{token:bearer})).status,'expired')
+    await result(path,{token:bearer,mode:'all'},410)
+    const redirect=await fetch(base+new URL(notice.short_url).pathname,{redirect:'manual'})
+    assert.notEqual(redirect.headers.get('location'),notice.track_url)
+    await auditQueue.flush()
+    const audit=(await db.query("SELECT * FROM d4u_staff_audit_log WHERE resource_type='short-links' AND actor_id='staff_514'")).rows
+    assert.ok(audit.some(r=>r.http_method==='GET' && r.outcome==='success'))
+    assert.ok(audit.some(r=>r.http_method==='POST' && r.outcome==='denied'))
+    assert.ok(audit.some(r=>r.http_method==='POST' && r.status_code===201))
+    assert.ok(audit.some(r=>r.action.endsWith('/revoke') && r.outcome==='success'))
+    assert.doesNotMatch(JSON.stringify(audit),/pt_|explicit-key|bill-test|Sale_A-1/)
+  }
+
+  headers.staff='custom-orders'
   if (!pgDir) return
   headers['x-forwarded-for']='192.0.2.20'
   const settle=async(count:number)=>{

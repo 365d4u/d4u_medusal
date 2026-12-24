@@ -186,7 +186,7 @@ test('legacy product filters and both trees share snapshot IDs and nested URLs w
   t.after(()=>{if (previous === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})
   t.mock.method(database(process.env.DATABASE_URL),'query',(sql,params)=>db.query(sql,params))
   await db.exec(productSpecSchema.join(';'))
-  await db.exec(`CREATE TEMP VIEW product AS SELECT 'p' AS id,'published' AS status,null AS deleted_at,null::jsonb AS metadata;
+  await db.exec(`CREATE TEMP VIEW product AS SELECT 'p' AS id,'ring' AS handle,'published' AS status,null AS deleted_at,null::jsonb AS metadata;
     CREATE TEMP VIEW product_category AS
       SELECT id,handle,handle AS name,parent_category_id,1 AS rank,null::jsonb AS metadata,
         true AS is_active,false AS is_internal,null AS deleted_at

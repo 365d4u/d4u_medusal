@@ -1,3 +1,4 @@
+import { checkedOrigin, shortLinkRequest } from '../../lib/short-links'
 import { randomBytes } from 'node:crypto'
 import { z } from '@medusajs/framework/zod'
 import { orderProgressFocusStages, progressMilestoneLabels, studioOrderNumber, type AdminOrderProgressCreateResponse,
@@ -22,8 +23,13 @@ const options = {
   create_short_link:z.boolean().optional(),
   currency_code:z.literal('usd').default('usd'),
 }
-const item = z.object({...terms,order_id:identifier.optional(),order_no:identifier.toUpperCase().optional()})
-  .strict().refine(i=>!!i.order_id!==!!i.order_no)
+const item = z.union([
+  z.object({...terms,order_id:identifier.optional(),order_no:identifier.toUpperCase().optional()})
+    .strict().refine(i=>!!i.order_id!==!!i.order_no),
+  z.object({order_id:identifier,amount_cents:terms.next_amount_cents,
+    focus_stage:terms.focus_stage,milestone_label:terms.milestone_label}).strict()
+    .transform(({amount_cents,...i})=>({...i,order_no:undefined,next_amount_cents:amount_cents})),
+])
 export const progressInput = z.object({...options,items:z.array(item).min(1).max(20)}).strict()
 // Keep the original machine-only request usable for a single informational piece.
 export const internalProgressInput = z.union([progressInput,z.object({...options,product_no:identifier.toUpperCase(),
@@ -33,25 +39,9 @@ export const confirmInput = z.object({token:z.string().regex(/^pt_[A-Za-z0-9_-]{
   .refine(i=>i.mode==='all' || i.item_ids?.length===1)
 function fail(status:number,code:string,message:string):never { throw new CustomizationError(status,code,message) }
 
-function checkedOrigin(value: string, internal = false) {
-  const url = new URL(value)
-  const local = internal && url.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(url.hostname)
-  if ((!local && url.protocol !== 'https:') || url.href !== url.origin + '/') throw new Error('Invalid origin')
-  return url.origin
-}
-
-async function shorten(api: string, secret: string, input: {ttl_days:number;created_by:string}, id: string, target_url: string) {
-  const response = await fetch(checkedOrigin(api, true) + '/api/links', {
-    method:'POST', redirect:'error', signal:AbortSignal.timeout(5000),
-    headers:{ 'Content-Type':'application/json', 'X-Shortlink-Api-Token':secret },
-    body:JSON.stringify({ target_url, ttl_days:input.ttl_days, entity_type:'order_progress_link',
-      entity_ref:id, created_by:input.created_by, idempotency_key:id }),
-  })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error('Shortlink failed')
-  }
-  const result = await response.json() as { short_url?: unknown }
+async function shorten(input: {ttl_days:number;created_by:string}, id: string, target_url: string) {
+  const result=await shortLinkRequest<{short_url?:unknown}>('',{namespace:'p',target_url,ttl_days:input.ttl_days,
+    entity_type:'order_progress_link',entity_ref:id,created_by:input.created_by,idempotency_key:id})
   if (typeof result?.short_url !== 'string') throw new Error('Missing short URL')
   const url = new URL(result.short_url)
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
@@ -95,7 +85,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   const secret = process.env.SHORTLINK_API_TOKEN?.trim()
   let short_url:string|undefined
   if (input.create_short_link!==false && api && secret) {
-    try { short_url=await shorten(api,secret,input,id,track_url) } catch { /* Optional service, long URL still works. */ }
+    try { short_url=await shorten(input,id,track_url) } catch { /* Optional service, long URL still works. */ }
   }
   if (!short_url && input.create_short_link) fail(502,'SHORTLINK_CREATE_FAILED','Short link unavailable')
   const items = orders.map((o,n)=>({id:newId('opi'),order_id:o.order_id,order_no:o.order_no,paid_at_issue:o.total_paid_cents,
@@ -123,13 +113,8 @@ export async function revokeProgressLink(db:Connection,id:string):Promise<AdminO
   let short_link_revoked=false
   if (link.short_code) {
     try {
-      const response = await fetch(checkedOrigin(process.env.SHORTLINK_API_URL!.trim(),true)+'/api/links/revoke-by-entity',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
-        headers:{'Content-Type':'application/json','X-Shortlink-Api-Token':process.env.SHORTLINK_API_TOKEN!.trim()},
-        body:JSON.stringify({entity_type:'order_progress_link',entity_ref:id}),
-      })
-      await response.body?.cancel()
-      short_link_revoked=response.ok
+      await shortLinkRequest('/revoke-by-entity',{entity_type:'order_progress_link',entity_ref:id})
+      short_link_revoked=true
     } catch { /* Long link already revoked. Retrying this operation is safe. */ }
     if (!short_link_revoked) fail(502,'SHORTLINK_REVOKE_FAILED','Progress revoked. Retry to revoke the short URL.')
   }

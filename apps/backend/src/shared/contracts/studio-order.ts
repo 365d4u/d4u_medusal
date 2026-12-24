@@ -65,6 +65,8 @@ export interface OrderProgressSummary {
   total_amount_cents: number
 }
 export interface OrderProgressItem extends OrderProgressTerms {
+  /** Requested for this link. Older responses expose only next_amount_cents. */
+  amount_cents?: number
   item_id: string
   order_no: string
   product_title: string
@@ -102,8 +104,11 @@ export interface OrderProgressConfirmResponse {
   payment_url: string | null
 }
 export type AdminOrderProgressLinkInputItem =
-  ({ order_id: string; order_no?: never } | { order_no: string; order_id?: never }) &
-  Partial<OrderProgressTerms> & { next_amount_cents: number }
+  Partial<Omit<OrderProgressTerms, 'next_amount_cents'>> & (
+    | { order_id: string; amount_cents: number; order_no?: never; next_amount_cents?: never }
+    | (({ order_id: string; order_no?: never } | { order_no: string; order_id?: never }) &
+       { next_amount_cents: number; amount_cents?: never })
+  )
 export interface AdminOrderProgressCreateRequest {
   items: AdminOrderProgressLinkInputItem[]
   ttl_days?: number
@@ -132,6 +137,22 @@ export interface AdminProgressOrder {
   current_stage: StudioStage | null
   thumbnail_url: string | null
   media_counts: Record<OrderProgressFocusStage, number>
+}
+/** Exact decimal cents strings, consistent with the unified order API. */
+export interface AdminProgressOrderDetail extends AdminProgressOrder {
+  title: string
+  fulfillment_mode: import('./order-master').UnifiedFulfillmentMode
+  preview_url: string | null
+  product_total_cents: string | null
+  grand_total_cents: string | null
+  total_paid_cents: string
+  remaining_cents: string | null
+  suggested_payment_cents: string | null
+}
+export interface AdminOrderProgressOrdersRequest { customer_no: string }
+export interface AdminOrderProgressOrdersResponse extends AdminProgressOwner {
+  can_collect: boolean
+  orders: AdminProgressOrderDetail[]
 }
 export interface AdminOrderProgressSearchRequest { q: string }
 export interface AdminOrderProgressSearchResponse {

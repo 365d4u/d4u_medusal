@@ -23,6 +23,15 @@ test('classifies previews and stores only finite user-agent families', () => {
   assert.deepEqual(classify('GET','unknown agent'), { bot:false, family:'other' })
 })
 
+test('targets permit HTTPS subdomains and explicitly configured exact hosts only', () => {
+  const rules=configuration({SHORTLINK_ALLOWED_HOSTS:'Partner.EXAMPLE, cdn.example'})
+  for (const host of ['www.365d4u.com','sub.shop.365d4u.com','partner.example','cdn.example'])
+    assert.equal(rules.target('https://'+host+'/'), 'https://'+host+'/')
+  for (const host of ['partner.example.evil','evilpartner.example','sub.partner.example','365d4u.com.evil','x365d4u.com','www.365d4u.com:3333'])
+    assert.equal(rules.target('https://'+host+'/'), null)
+  assert.equal(config.target('https://partner.example/'),null)
+})
+
 test('retries a code collision without changing target', async () => {
   const inserts = []
   const db = { async query(sql, values) {
@@ -123,6 +132,13 @@ test('PostgreSQL 17 HTTP lifecycle', async t => {
   assert.equal(Number(stats.click_count),1)
   assert.equal(Number(stats.bot_click_count),2)
   assert.doesNotMatch(JSON.stringify(stats), /target_url|entity_ref|created_by|idempotency_key/)
+  const human = await (await api('?namespace=p&status=active&q=CD1')).json()
+  assert.equal(human.count,1)
+  assert.equal(human.links[0].click_count,1)
+  assert.equal(human.links[0].bot_click_count,2)
+  assert.ok(human.links[0].last_clicked_at)
+  assert.equal(human.links[0].short_url,link.short_url)
+  assert.ok(!('idempotency_key' in human.links[0]))
   const events = (await db.query('SELECT * FROM public.d4u_short_link_click ORDER BY is_bot')).rows
   assert.deepEqual(events.map(e => [e.is_bot,e.ua_family]),[[false,'chrome'],[true,'bot'],[true,'bot']])
   assert.doesNotMatch(JSON.stringify(events), /127\.0\.0\.1|confidential/)
@@ -141,4 +157,41 @@ test('PostgreSQL 17 HTTP lifecycle', async t => {
   const bulk = await api('/revoke-by-entity',{entity_type:input.entity_type,entity_ref:input.entity_ref})
   assert.deepEqual(await bulk.json(),{revoked:2})
   for (const other of links) await redirect('/'+other.namespace+'/'+other.code,fallback)
+  for (const custom_code of ['aa','_ab','-xy','y a','ab/','a'.repeat(33),false])
+    assert.equal((await api('',{target_url,custom_code})).status,400)
+  const custom={target_url:'https://shop.365d4u.com/special-product',namespace:'g',title:'December Campaign',
+    custom_code:'Go_42-X',entity_ref:'ref642'}
+  const created=await (await api('',custom)).json()
+  assert.equal(created.code,custom.custom_code)
+  assert.equal(created.title,custom.title)
+  await redirect('/g/'+created.code,custom.target_url)
+  const conflict=await api('',custom)
+  assert.equal(conflict.status,409)
+  assert.deepEqual(await conflict.json(),{code:'SHORT_CODE_TAKEN'})
+  for (const q of ['go_42','CAMPAIGN','special-prod','Ref642']) {
+    const page=await (await api('?namespace=g&q='+q)).json()
+    assert.deepEqual(page.links.map(l=>l.id),[created.id])
+    assert.equal(page.count,1)
+  }
+  assert.deepEqual(await (await api('?namespace=g&offset=1&limit=1')).json(),{count:1,limit:1,offset:1,links:[]})
+  for (const invalid of ['limit=0','offset=-1','limit=101','status=pending','namespace=A'])
+    assert.equal((await api('?'+invalid)).status,400)
+  const pay={...custom,namespace:'pay',custom_code:'',idempotency_key:'pay:642'}
+  const bill=await (await api('',pay)).json()
+  assert.match(bill.code,/^[A-Za-z0-9]{8}$/)
+  assert.deepEqual(await (await api('',pay)).json(),bill)
+  assert.equal((await api('',{...pay,target_url})).status,409)
+  assert.equal((await api('/g/'+created.code+'/revoke',{})).status,200)
+  await redirect('/g/'+created.code,fallback)
+  assert.equal((await (await api('?namespace=g&status=revoked')).json()).count,1)
+  assert.equal((await (await api('?namespace=p&status=expired')).json()).count,1)
+  const { Migration20261224052401 }=require('../dist/migrations/Migration20261224052401')
+  const migration=new Migration20261224052401()
+  await migration.up(db)
+  await migration.up(db)
+  await migration.down(db)
+  const preserved=(await db.query('SELECT code,title,revoked_at FROM d4u_short_link WHERE id=$1',[created.id])).rows[0]
+  assert.equal(preserved.code,created.code)
+  assert.equal(preserved.title,created.title)
+  assert.ok(preserved.revoked_at)
 })

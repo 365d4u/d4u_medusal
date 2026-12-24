@@ -9,6 +9,7 @@ import {
   Link2,
   ReceiptText,
   Scale,
+  Send,
   ShoppingBag,
   Users,
 } from 'lucide-react'
@@ -159,9 +160,17 @@ export function CommandSearch({
     }
     if (permissions.canAccessCustomOrders) {
       items.push({
-        label: t('进度通知与收款短链', 'Progress & Payment Links'),
-        keywords: 'progress track shortlink sms 进度 通知 短链 收款',
+        label: t('订单推进', 'Order Progress'),
+        keywords: 'progress track shortlink sms 订单推进 进度 通知 短链 收款',
         href: '/progress-links',
+        icon: <Send className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessShortLinks) {
+      items.push({
+        label: t('短链管理', 'Short Links'),
+        keywords: 'short links url redirect 短链 短链管理 收款链接 推广',
+        href: '/short-links',
         icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
       })
     }

@@ -54,7 +54,7 @@ export async function adminIntegrationAccess(req, res, next) {
   if (path === '/admin/customer-tools/preview-codes' && !staffIam(req))
     return res.status(403).json({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
   if (crmPrincipal(req)) return next()
-  const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|order-progress-links|shipping-fee-bills|staff-access)(?:\/|$)/i.test(path)
+  const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|order-progress-links|short-links|shipping-fee-bills|staff-access)(?:\/|$)/i.test(path)
   const grants = () => {
     if (iamEnabled() && req.auth_context?.actor_type === 'user' &&
       staffIam(req)?.context !== req.auth_context &&
