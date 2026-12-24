@@ -14,6 +14,50 @@ interface AccordionSection {
   content: React.ReactNode
 }
 
+const READY_TO_SHIP_PROCESS_HIGHLIGHTS = [
+  { label: 'Exclusive Prices', detail: 'Exceptional Value' },
+  { label: 'Only 1–3 Per Design', detail: 'Limited Availability' },
+  { label: 'Ready to Ship', detail: 'No Production Wait' },
+  { label: 'Fresh Styles', detail: 'New Designs, No Restocks' },
+] as const
+
+function ReadyToShipProcessDetails() {
+  return (
+    <div
+      data-rts-process-details="true"
+      className="min-w-0 break-words space-y-3 text-[14px] leading-[1.7] text-[#404040]"
+    >
+      <div className="space-y-1">
+        <p className="m-0 text-[12px] font-semibold uppercase tracking-[0.12em] text-[#111111]">
+          EXCLUSIVE READY-TO-SHIP
+        </p>
+        <p className="m-0 text-[15px] font-semibold text-[#111111]">
+          Premium Craftsmanship. Exclusive Prices.
+        </p>
+      </div>
+      <p className="m-0">
+        An invitation-only collection for new customers to experience our
+        craftsmanship before a custom order, and for loyal customers who want
+        something fresh without the wait.
+      </p>
+      <ul className="m-0 list-disc pl-5 space-y-1.5">
+        {READY_TO_SHIP_PROCESS_HIGHLIGHTS.map((item) => (
+          <li key={item.label}>
+            <strong className="font-semibold text-[#111111]">
+              {item.label}
+            </strong>{' '}
+            — {item.detail}
+          </li>
+        ))}
+      </ul>
+      <p className="m-0 border-t border-[#ece9e2] pt-3 text-[13px] text-[#555555]">
+        $35 International Express Shipping for Separate Shipments · Estimated
+        3–5 Business Days
+      </p>
+    </div>
+  )
+}
+
 /**
  * Accessible native `<details>/<summary>` accordions for PDP product description,
  * specifications, and global studio policies (ZERO `dangerouslySetInnerHTML`).
@@ -42,6 +86,12 @@ export function ProductPoliciesAccordion({
     })
   }
 
+  const isReadyToShipStandard =
+    Boolean(product.isReadyToShip) &&
+    !product.isCustomQuote &&
+    !product.isSemiCustom &&
+    !product.isFlashSale
+
   const specificProcess = product.isCustomQuote
     ? policies.processCustom
     : product.isFlashSale
@@ -51,7 +101,13 @@ export function ProductPoliciesAccordion({
         : undefined
   const processBlocks = specificProcess?.length ? specificProcess : policies.processStandard
 
-  if (processBlocks.length > 0) {
+  if (isReadyToShipStandard) {
+    sections.push({
+      id: 'process',
+      title: 'Process Details',
+      content: <ReadyToShipProcessDetails />,
+    })
+  } else if (processBlocks.length > 0) {
     sections.push({
       id: 'process',
       title: product.isCustomQuote
