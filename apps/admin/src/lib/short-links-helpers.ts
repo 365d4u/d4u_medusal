@@ -217,6 +217,11 @@ export function buildBillShortLinkPayload(params: {
   }
 }
 
+export function shortLinkDisplayText(value: string | null): string | null {
+  const text = value?.trim()
+  return text && !/OPL_[0-9a-f]{32}/i.test(text) ? text : null
+}
+
 export function truncateTargetUrl(url: string, maxLen = 58): string {
   const trimmed = url.trim()
   if (trimmed.length <= maxLen) return trimmed

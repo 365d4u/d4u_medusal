@@ -36,6 +36,7 @@ import {
   SHORT_LINK_TTL_PRESETS,
   translateShortLinkCategory,
   translateShortLinkStatus,
+  shortLinkDisplayText,
   truncateTargetUrl,
   type ShortLinkTtlPreset,
 } from '@/lib/short-links-helpers'
@@ -500,6 +501,8 @@ export default function ShortLinksPage() {
         ) : (
           <div className="divide-y divide-[#E5E2DC] dark:divide-border">
             {links.map((link) => {
+              const title = shortLinkDisplayText(link.title)
+              const entityRef = shortLinkDisplayText(link.entity_ref)
               const catInfo = translateShortLinkCategory(link.namespace)
               const statusInfo = translateShortLinkStatus(link.status)
               const isRevoking = revokingId === link.id
@@ -553,14 +556,14 @@ export default function ShortLinksPage() {
 
                     {/* Line 2: Title + Entity Ref + Target URL */}
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                      {link.title ? (
+                      {title ? (
                         <span className="font-medium text-[#0B0B0B] dark:text-foreground">
-                          {link.title}
+                          {title}
                         </span>
                       ) : null}
-                      {link.entity_ref ? (
+                      {entityRef ? (
                         <span className="rounded bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] text-[#595959] dark:bg-muted">
-                          {link.entity_ref}
+                          {entityRef}
                         </span>
                       ) : null}
                       <span

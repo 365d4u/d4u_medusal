@@ -36,6 +36,7 @@ import {
   SHORT_LINK_PERMANENT_TTL_DAYS,
   translateShortLinkCategory,
   translateShortLinkStatus,
+  shortLinkDisplayText,
   truncateTargetUrl,
 } from '../../src/lib/short-links-helpers.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
@@ -514,6 +515,18 @@ test('short-links helpers validate create payloads, TTL presets, custom codes, a
   assert.equal(translateShortLinkStatus('revoked').zh, '已停用')
   assert.ok(truncateTargetUrl('https://www.365d4u.com/' + 'a'.repeat(80), 40).endsWith('…'))
   assert.ok(formatShortLinkErrorMessage('SHORT_CODE_TAKEN', 'err', 'zh-CN').includes('已被占用'))
+})
+
+test('short link rows hide internal progress IDs and keep business references and titles', () => {
+  const id = 'OPL_0123456789abcdef0123456789ABCDEF'
+  assert.equal(shortLinkDisplayText(id), null)
+  assert.equal(shortLinkDisplayText(`  ${id.toUpperCase()}  `), null)
+  assert.equal(shortLinkDisplayText(`Progress ${id}`), null)
+  assert.equal(shortLinkDisplayText(null), null)
+  assert.equal(shortLinkDisplayText('  '), null)
+  assert.equal(shortLinkDisplayText('CD26DEC0101'), 'CD26DEC0101')
+  assert.equal(shortLinkDisplayText('INV-1042'), 'INV-1042')
+  assert.equal(shortLinkDisplayText('  戒指定金  '), '戒指定金')
 })
 
 test('SMS template, share URL preference, status badges, and safe thumbnail checks', () => {
