@@ -176,8 +176,10 @@ export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<str
     const expected=String(BigInt(o.total_paid_cents)+(changes.get(o.id)??0n))
     const basis=snapshot && net!==expected?'snapshot':'links'
     await db.query(`UPDATE d4u_order SET total_paid_cents=$2,version=version+1,updated_at=now(),
+      status=CASE WHEN status='draft' AND $2::bigint>0 THEN 'active' ELSE status END,
       detail_json=coalesce(detail_json,'{}')||jsonb_build_object('payment_basis',$3::text)
-      WHERE id=$1 AND (total_paid_cents<>$2 OR detail_json->>'payment_basis' IS DISTINCT FROM $3)`,
+      WHERE id=$1 AND (total_paid_cents<>$2 OR detail_json->>'payment_basis' IS DISTINCT FROM $3
+        OR (status='draft' AND $2::bigint>0))`,
       [o.id,basis==='links'?net:expected,basis])
   }
 }

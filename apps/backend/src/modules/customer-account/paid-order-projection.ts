@@ -26,15 +26,19 @@ async function root(db:Connection,no:string,preview=false) {
   return owner
 }
 
-async function customer(db:Connection,o:Row,guest:boolean) {
+async function customer(db:Connection,o:Row,standard:boolean) {
   if (o.identity_conflict) return null
+  const selfServe=o.source==='storefront_self_serve'
+  // Guest checkout may reuse a native contact by email. That is not a sign-in.
+  const anonymous=selfServe && o.spec_json?.origin==='guest_self_serve'
   const {rows:[a]}=await db.query('SELECT has_account,email FROM customer WHERE id=$1 AND deleted_at IS NULL',[o.customer_id])
-  if (a?.has_account) {
+  if (a?.has_account && !anonymous) {
     const no=await ensureWebsiteCustomerProfile(db,{medusa_customer_id:o.customer_id,email:a.email})
     return no?root(db,no):null
   }
-  if (!guest || (o.customer_id && !a) || (await db.query(
-    'SELECT 1 FROM d4u_customer_identity WHERE medusa_customer_id=$1',[o.customer_id])).rows.length) return null
+  if ((!standard && !selfServe) || (o.customer_id && !a) || (await db.query(
+    `SELECT 1 FROM d4u_customer_identity WHERE medusa_customer_id=$1 AND (NOT $2 OR status IN ('conflict','hold'))`,
+    [o.customer_id,anonymous && a?.has_account===true])).rows.length) return null
   // No identity, email, or sign-in capability. The order source is the sole dedup key.
   const no=await allocateNextCustomerNo(db)
   await db.query('INSERT INTO d4u_customer_profile(customer_no) VALUES($1)',[no])
@@ -46,6 +50,12 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
   const {rows:[prior]}=await db.query(`SELECT d.* FROM d4u_order_source s JOIN d4u_order d ON d.id=s.order_id
     WHERE s.source_system=$1 AND s.source_key=$2`,[system,o.id])
   const same=prior && (!preferred || prior.id===preferred.id)
+  if (same && !preview && o.source==='storefront_self_serve' && o.status==='active' &&
+      prior.origin==='website_checkout' && prior.status==='review' && !prior.customer_no) {
+    const owner=await customer(db,o,standard)
+    if (owner) await db.query(`UPDATE d4u_order SET customer_no=$2,status='active',version=version+1,updated_at=now()
+      WHERE id=$1 AND status='review' AND customer_no IS NULL`,[prior.id,owner])
+  }
   if (same && (preview || prior.line_items)) return String(prior.id)
   const lines=preview?null:JSON.stringify(standard?checkoutLines(o.spec_json.lines):[await customLine(db,o,scope)])
   if (same) {

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { database } from '../src/modules/payment-shared/security'
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { readUnifiedOrder } from '../src/modules/customer-account/order-master'
+import { readStoreOrders } from '../src/modules/customer-account/store-orders'
 import { assertPaymentCurrent, paymentLinks } from '../src/modules/customer-account/order-payment-links'
 import { flowClassification } from '../src/modules/customer-account/flow-order-staging-projection'
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
@@ -155,7 +156,10 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await api('/a/manual-refunds',400,{amount_cents:-1})
     const send=(key:string,status:number,input=body)=>api(path,status,input,true,'POST',{'idempotency-key':key})
     await send('wrong',409,{...body,items:[{order_id:'z',version:1,amount_cents:'1'}]})
+    assert.equal((await readUnifiedOrder(pg,'b')).status,'draft')
     assert.deepEqual(await send('one',200),{claimed_cents:'9000'})
+    assert.equal((await readUnifiedOrder(pg,'b')).status,'active')
+    assert.equal((await readUnifiedOrder(pg,'z')).status,'draft')
     await send('one',200)
     await send('one',409,{...body,reason:'changed'})
     const item={...body,items:[{order_id:'b',version:2,amount_cents:'100'}]}
@@ -240,14 +244,20 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
   await t.test('target capture, ownerless split, legacy snapshot, family binding and cancellation',async()=>{
     await native(8,10,true,true)
     await pg.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,title,status,product_total_cents,grand_total_cents,total_paid_cents)
-      VALUES ('target','CD26DEC1101','CUS1','website_admin','T','active',10000,10000,0),
+      VALUES ('target','CD26DEC1101','CUS1','website_admin','T','draft',10000,10000,0),
         ('cancel','CD26DEC1102','CUS1','website_admin','C','cancelled',10000,10000,0),
         ('old','CD26DEC1103','CUS1','legacy_custom','L','active',12000,12000,2000);
       INSERT INTO d4u_order_source(id,order_id,source_system,source_key)
         VALUES ('legacy','old','legacy_custom_order','old-co');
       UPDATE d4u_content_record SET payload=payload||'{"target_order_id":"target"}' WHERE key='invoice:8';
       UPDATE d4u_content_record SET payload=payload||'{"target_order_id":"cancel"}' WHERE key='invoice:9'`)
+    process.env.ACCOUNT_ORDER_MASTER_ENABLED='true'
+    const read=()=>accountDatabase(pg).run(work=>readStoreOrders(work,'buyer','buyer@example.test',
+      {preview:false},{query:{},id:'target'}))
+    await assert.rejects(read(),{code:'ORDER_NOT_FOUND'})
     await Promise.all([projectPaidOrder('invoice','8'),projectPaidOrder('payment','p8')])
+    const page=await read()
+    assert.ok('order' in page && page.order.status==='active' && page.order.total_paid_cents==='10000')
     const target=await paymentBillDetail(bills,{source:'medusa_invoice',ref:'8'})
     assert.equal(target.target_order_id,'target')
     assert.equal(target.payment_links?.length,1)
@@ -366,6 +376,45 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     assert.equal((await one("SELECT count(*) n FROM d4u_order WHERE fulfillment_mode='bespoke'")).n,'2')
     await pg.query("UPDATE d4u_custom_payment_card SET receipt_json='{}' WHERE id='card'")
     assert.deepEqual(await projectPaidOrder('intent','intent5'),{state:'waiting'})
+  })
+  await t.test('self-serve tranches create independent email-free customers and repair stranded guest orders on replay',async()=>{
+    await custom(13,14)
+    await pg.query(`INSERT INTO customer(id,email,has_account) VALUES ('guest','guest@example.test',false);
+      UPDATE d4u_custom_order SET customer_id='guest',customer_email='guest@example.test',
+        product_total_cents=20000,source='storefront_self_serve' WHERE id IN ('co13','co14');
+      UPDATE d4u_custom_payment_intent SET customer_id='guest',customer_email='guest@example.test'
+        WHERE id IN ('intent13','intent14')`)
+    const guests=async()=> (await pg.query(`SELECT d.order_no,d.customer_no,d.status,d.total_paid_cents,p.primary_medusa_customer_id,
+        i.email_normalized FROM d4u_order d JOIN d4u_customer_profile p USING(customer_no)
+        LEFT JOIN d4u_customer_identity i USING(customer_no)
+        WHERE d.medusa_order_id IN ('anchor13','anchor14') ORDER BY d.medusa_order_id`)).rows
+    await projectPaidOrder('intent','intent13')
+    await pg.query("UPDATE d4u_order SET customer_no=NULL,status='review' WHERE medusa_order_id='anchor13'")
+    for (const id of ['intent13','intent14']) await projectPaidOrder('intent',id)
+    const first=await guests()
+    assert.equal(new Set(first.map(g=>g.customer_no)).size,2)
+    for (const g of first) {
+      assert.match(g.order_no,/^CD/)
+      assert.match(g.customer_no,/^CUS\d+$/)
+      assert.deepEqual([g.status,g.total_paid_cents,g.primary_medusa_customer_id,g.email_normalized],['active','10000',null,null])
+    }
+    for (const id of ['intent13','intent14']) await projectPaidOrder('intent',id)
+    assert.deepEqual(await guests(),first)
+  })
+  await t.test('anonymous checkout does not inherit a member by email, and explicit conflicts stay in review',async()=>{
+    await custom(15,16)
+    await pg.query(`UPDATE d4u_custom_order SET source='storefront_self_serve',spec_json='{"origin":"guest_self_serve"}'
+      WHERE id IN ('co15','co16')`)
+    await projectPaidOrder('intent','intent15')
+    const guest=await one("SELECT customer_no,status FROM d4u_order WHERE medusa_order_id='anchor15'")
+    assert.equal(guest.status,'active')
+    assert.notEqual(guest.customer_no,'CUS1')
+    await pg.query(`INSERT INTO d4u_customer_identity(id,customer_no,medusa_customer_id,email_normalized,status)
+      VALUES ('CID_'||repeat('F',32),'CUS2','buyer','buyer@example.test','conflict')`)
+    await projectPaidOrder('intent','intent16')
+    assert.deepEqual(await one("SELECT customer_no,status FROM d4u_order WHERE medusa_order_id='anchor16'"),
+      {customer_no:null,status:'review'})
+    await pg.query("DELETE FROM d4u_customer_identity WHERE id='CID_'||repeat('F',32)")
   })
   await t.test('synthetic 147 exact K, 1 standard + 3 tranches + 143 invoices, late binding and replay',async()=>{
     const records=Array.from({length:147},(_,j)=>({product_no:'CD26JUL'+String(j+1).padStart(4,'0'),

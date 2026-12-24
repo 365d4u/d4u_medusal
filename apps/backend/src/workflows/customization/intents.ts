@@ -15,6 +15,7 @@ import { isGuestDepositCard, assertMutable, conflict, CustomizationError, forbid
   type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
 import { paymentEvent } from '../../modules/customization/outbox'
+import { projectPaidOrder } from '../../modules/customer-account/paid-order-projection'
 import { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
 import { cardRequest, prepareCard, postCard } from './card-allocation'
 import type { Command } from './orders'
@@ -465,6 +466,10 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
       const receipt = await allocate(rt, tx, current, policy)
       await update(tx, 'payment_intent', i.id, { status: 'settled', settled_at: new Date().toISOString(),
         settlement_receipt_json: receipt, failure_code: null, failure_reason: null })
+      if (process.env.PAID_ORDER_PROJECTION_ENABLED==='true') tx.afterCommit?.(async () => {
+        try { await projectPaidOrder('intent', i.id) }
+        catch { console.warn('Paid order projection deferred', { intent_id: i.id }) }
+      })
       return receipt
     })
   } catch (error) {

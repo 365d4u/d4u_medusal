@@ -121,6 +121,17 @@ test('milestone payment gates enforce full settlement for delivery and explicit 
     id:'ORD_GATE',version:2,current_stage:'shipping',status:'shipped',shipping_at:'2026-12-23T02:00:00Z'
   })
   assert.equal(delivered.version,3)
+
+  for (const fields of [
+    {fulfillment_mode:'standard',medusa_order_id:null},
+    {fulfillment_mode:'standard',medusa_order_id:'historical',origin:'legacy_flow'},
+    {fulfillment_mode:'bespoke',medusa_order_id:'custom-anchor'},
+  ]) {
+    const {work,queries}=makeWork({...fields,total_paid_cents:'123000'})
+    await updateUnifiedOrderMilestones(work,{id:'ORD_GATE',version:2,current_stage:'shipping'},{scope:null!,actorId:'staff'})
+    await updateUnifiedOrderMilestones(work,{id:'ORD_GATE',version:2,status:'cancelled'},{scope:null!,actorId:'staff'})
+    assert.ok(!queries.some(sql=>sql.includes('FROM "order"')))
+  }
 })
 
 test('listUnifiedOrders customer_profile_id filter uses exact same recursive merged-family rule as customer-profiles order_count',async()=>{

@@ -33,6 +33,11 @@ import loadMedusa from '@medusajs/medusa/loaders/index'
 import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { database } from '../src/modules/payment-shared/security'
+import { accountDatabase } from '../src/modules/customer-account/database'
+import { updateUnifiedOrderMilestones } from '../src/modules/customer-account/order-master'
+import { issueSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
+import { createPaymentIntent, confirmCustomWebhook, getIntent } from '../src/workflows/customization/intents'
+import { protocolFixture } from './custom-gateway-fixture'
 import { guardedPayPalRefund } from '../src/modules/payment-shared/refund-guard'
 import { recordOceanNotice } from '../src/modules/payment-shared/native-receipts'
 import { listAdminOrders, orderReportCTE } from '../src/lib/admin-order-report'
@@ -718,6 +723,84 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await assert.rejects(act(id,{...fulfill,items:[{id:line,quantity:3}]}),{httpStatus:409})
     return {id,auth,fulfill,inventory,level}
   }
+  await t.test('guest settlement projects a billable CD after commit and survives projection failure',{timeout:15000},async t=>{
+    const saved={...process.env}
+    t.after(()=>{process.env=saved})
+    process.env.PAID_ORDER_PROJECTION_ENABLED='true'
+    await db.query(`INSERT INTO product(id,title,handle,status) VALUES ('deposit-ring','Ring','deposit-ring','published');
+      INSERT INTO d4u_custom_product_spec(id,product_id,deposit_cents,estimated_total_min_cents,self_serve_deposit_enabled)
+      VALUES ('deposit-spec','deposit-ring',3000,5000,true)`)
+    const psp=protocolFixture()
+    const rt={...runtime,intentGateway:psp.gateway}
+    const email='guest@example.test'
+    const account=accountDatabase(db)
+    const run=account.run
+    const projections:Promise<unknown>[]=[]
+    const gate=latch()
+    t.mock.method(account,'run',(work:Parameters<typeof run>[0])=>{
+      const pending=gate.wait.then(()=>run(work))
+      projections.push(pending)
+      return pending
+    })
+    const settle=async()=>{
+      const issued=await issueSelfServeDeposit(rt,{product_id:'deposit-ring',idempotency_key:randomUUID()},
+        {email,session:randomUUID()},undefined)
+      const intent=await createPaymentIntent(rt,{actor:{type:'card',id:'guest'},id:issued.card_token,
+        body:{payment_provider:'paypal_ppcp',idempotency_key:randomUUID(),contact_version:1,email,shipping_address:address}})
+      await confirmCustomWebhook(rt,'paypal',intent.intent_no,psp.paypalNotice(intent.session!.order_id))
+      assert.equal((await getIntent(db,intent.id)).status,'settled')
+      return {issued,intent}
+    }
+    const {issued}=await settle()
+    assert.equal(projections.length,1)
+    gate.release()
+    await projections[0]
+    const {rows:[order]}=await db.query(`SELECT d.* FROM d4u_order_source s JOIN d4u_order d ON d.id=s.order_id
+      WHERE s.source_system='legacy_custom_order' AND s.source_key=$1`,[issued.draft_id])
+    assert.match(order.customer_no,/^CUS\d+$/)
+    assert.deepEqual([order.status,order.total_paid_cents],['active','3000'])
+    const bill=await createInvoice(scope,{target_order_id:order.id,items:[{title:'Balance',quantity:1,unit_price:20}]},
+      admin.id,randomUUID(),{suppressEmail:true})
+    assert.equal(bill.target_order_id,order.id)
+    assert.match(bill.payment_path,/^\/pay\/inv_/)
+    const warn=t.mock.method(console,'warn',()=>{})
+    t.mock.method(account,'run',async()=>{throw new Error('Projection unavailable')})
+    const {intent}=await settle()
+    assert.ok(warn.mock.calls.some(c=>c.arguments[1]?.intent_id===intent.id))
+    assert.ok((await getIntent(db,intent.id)).settlement_receipt_json)
+  })
+  await t.test('unified milestones settle native reservations once and cancellation leaves captured funds intact',async()=>{
+    for (const stage of ['shipping','delivered','fulfilled','cancelled'] as const) {
+      const {id,inventory,level,auth,fulfill}=await stockedPair()
+      await db.query(`INSERT INTO d4u_order(id,order_no,medusa_order_id,origin,title,status,
+        product_total_cents,grand_total_cents,total_paid_cents)
+        VALUES ($1,$1,$1,'website_checkout','Pair','active',39900,39900,39900)`,[id])
+      const advance=(version:number,stage:'shipping'|'delivered'|'cancelled')=>accountDatabase(db).run(work=>
+        updateUnifiedOrderMilestones(work,{id,version,status:stage},{scope,actorId:admin.id}))
+      if (stage==='cancelled') {
+        await advance(1,'cancelled')
+        await advance(2,'cancelled')
+        assert.equal((await orders.retrieveOrder(id)).status,'canceled')
+        assert.equal((await db.query('SELECT id FROM refund WHERE payment_id=$1',[auth.id])).rows.length,0)
+      } else if (stage==='fulfilled') {
+        await act(id,{...fulfill,items:[{...fulfill.items[0],quantity:2}]})
+        await advance(1,'shipping')
+        assert.equal((await detail(id)).fulfillment_status,'fulfilled')
+      } else {
+        if (stage==='shipping') {
+          await advance(1,'shipping')
+          assert.equal((await detail(id)).fulfillment_status,'shipped')
+          await advance(2,'shipping')
+        }
+        await advance(stage==='shipping'?3:1,'delivered')
+        assert.equal((await detail(id)).fulfillment_status,'delivered')
+        assert.equal((await db.query('SELECT id FROM order_fulfillment WHERE order_id=$1',[id])).rows.length,1)
+      }
+      const [stock]=await inventory.listInventoryLevels(level)
+      assert.equal(Number(stock.stocked_quantity),stage==='cancelled'?3:1)
+      assert.equal(Number(stock.reserved_quantity),0)
+    }
+  })
   await t.test('$399 paid order uses native reservations, two packages, two shipments and two deliveries',async()=>{
     const {id,fulfill,inventory,level}=await stockedPair()
     for(const package_id of ['one','two']) {

@@ -1,4 +1,5 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
+import { syncNativeMilestone } from '../../adapters/order-center-native'
 import { adminLine, paymentStatusSql, productFields } from './order-products'
 import { randomBytes } from 'node:crypto'
 import type { Connection } from '../customization/store'
@@ -162,19 +163,17 @@ export async function updateUnifiedOrderPricing(work:AccountWork,
 const milestones = ['current_stage','status','shipping_carrier','tracking_number','tracking_url',
   'sketch_at','cad_at','production_at','ready_at','shipping_at','delivered_at'] as const
 
-export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminUnifiedOrderMilestonesRequest & {id:string}) {
+export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminUnifiedOrderMilestonesRequest & {id:string},
+  native?:{scope:MedusaContainer,actorId:string}) {
   const keys = milestones.filter(key=>input[key]!==undefined)
   if (!Number.isInteger(input.version) || !keys.length || (input.status!==undefined && !unifiedOrderStatuses.includes(input.status)) ||
       (input.current_stage!==undefined && !studioStages.includes(input.current_stage))) invalid()
   return work.transaction(async db=>{
     const order = await readUnifiedOrder(db,input.id,input.version)
-    const shipping = input.shipping_at || input.delivered_at || input.tracking_number || input.tracking_url ||
-      input.current_stage==='shipping' || input.current_stage==='delivered' ||
-      ['shipping','shipped','delivered','completed'].includes(input.status??'')
-    if (shipping) {
-      const targetStage = input.current_stage==='delivered' || input.status==='delivered' || input.status==='completed'
-        ? 'delivered' : 'shipping'
-      const deliveryGate = evaluateUnifiedOrderStagePaymentGate(order, targetStage)
+    const delivered = input.delivered_at || input.current_stage==='delivered' || input.status==='delivered' || input.status==='completed'
+    const shipping = input.shipping_at || input.current_stage==='shipping' || input.status==='shipping' || input.status==='shipped'
+    if (shipping || delivered || input.tracking_number || input.tracking_url) {
+      const deliveryGate = evaluateUnifiedOrderStagePaymentGate(order, delivered?'delivered':'shipping')
       if (deliveryGate.is_hard_blocked)
         throw new AccountError(409,'FULL_PAYMENT_REQUIRED',undefined,{
           target_stage: deliveryGate.target_stage,
@@ -203,6 +202,9 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
     const set = keys.map((key,i)=>key+'=$'+(i+2))
     const {rows:[updated]} = await db.query<UnifiedOrder>('UPDATE public.d4u_order SET '+set.join(',')+
       ',version=version+1,updated_at=now() WHERE id=$1 RETURNING '+detail,[order.id,...keys.map(k=>input[k])])
+    const stage=input.status==='cancelled'?'cancelled':delivered?'delivered':shipping?'shipping':null
+    if (native && stage && order.fulfillment_mode==='standard' && order.medusa_order_id && order.origin!=='legacy_flow')
+      await syncNativeMilestone(db,native.scope,native.actorId,updated,stage)
     return updated
   })
 }

@@ -178,6 +178,30 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
       UPDATE d4u_content_record SET payload=payload||'{"owner_id":"c"}' WHERE key='invoice:123'`)
     assert.deepEqual(await bills(),[])
   })
+  await t.test('a targeted staff invoice needs no native source or login, and is hidden in staff preview',async()=>{
+    await pg.query(`UPDATE "order" SET customer_id=NULL WHERE id='invoice';
+      UPDATE d4u_content_record SET payload=payload||'{"owner_id":null,"target_order_id":"piece"}' WHERE key='invoice:123';
+      UPDATE d4u_staff_direct_grant SET permissions='{customers,orders,custom-orders}'`)
+    const invoices=async()=> (await get('a','/piece')).order.pending_payments.filter((p:any)=>p.payment_path.startsWith('/pay/inv_'))
+    const [bill]=await invoices()
+    assert.equal(bill.amount_cents,'500')
+    assert.equal(bill.bill_total_cents,'500')
+    assert.deepEqual((await get('b','/sku')).order.pending_payments,[])
+    await pg.query(`INSERT INTO customer(id,email,has_account) VALUES ('contact','contact@example.test',false);
+      UPDATE "order" SET customer_id='contact' WHERE id='invoice';
+      UPDATE d4u_content_record SET payload=payload||'{"owner_id":"contact"}' WHERE key='invoice:123'`)
+    assert.deepEqual(await invoices(),[bill])
+    const view=await preview('a')
+    assert.deepEqual((await (await view('/unified-orders/piece')).json()).order.pending_payments,[])
+    await pg.query("UPDATE payment_collection SET status='completed',captured_amount=5 WHERE id='pc'")
+    assert.deepEqual(await invoices(),[])
+    await pg.query(`UPDATE payment_collection SET status='not_paid',captured_amount=0 WHERE id='pc';
+      UPDATE "order" SET status='canceled' WHERE id='invoice'`)
+    assert.deepEqual(await invoices(),[])
+    await pg.query(`UPDATE "order" SET status='pending',customer_id='c' WHERE id='invoice';
+      UPDATE d4u_content_record SET payload=payload||'{"owner_id":"c"}' WHERE key='invoice:123'`)
+    assert.deepEqual(await invoices(),[])
+  })
   await t.test('money stays exact beyond Number precision and missing total stays unknown',async()=>{
     await pg.query("UPDATE d4u_order SET grand_total_cents=9007199254740997 WHERE id='sku'")
     assert.equal((await get('b','/sku')).order.balance_cents,'9007199254730997')
@@ -188,7 +212,7 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
   })
   await t.test('IAM preview can only narrow issued scope, never receives a pay capability',async()=>{
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers,orders}'")
-    const limited=await preview('b')
+    const limited=await preview('b',false)
     const page=await limited('/unified-orders')
     assert.equal(page.status,200)
     assert.equal((await page.json()).count,1)

@@ -126,16 +126,20 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
   HAVING bool_or(order_id=$4) AND count(*)=item_count AND count(DISTINCT order_id)=item_count
     AND count(amount)=item_count AND sum(amount)=total_amount_cents AND bool_and(amount<=remaining)
   ORDER BY created_at DESC,id`,[root.all_customer_nos,['bespoke'],root.active_medusa_customer_ids,r.id])
-  // Unbound staff invoices have no order-level pay link. The immutable
-  // invoice owner and native source must both match, even on a forwarded bill.
+  // A targeted invoice can have no customer, or a guest contact created by Medusa from the billing email.
+  // Older invoices still require the native source and a matching member.
   const {rows:invoices}=await db.query(`SELECT n.display_id,i.payload->>'token' token,(pc.amount*100)::bigint::text amount
-    FROM d4u_order_source s JOIN "order" n ON n.id=s.source_key AND n.deleted_at IS NULL
+    FROM "order" n
     JOIN d4u_content_record i ON i.key='invoice:'||n.display_id AND i.deleted_at IS NULL AND i.payload->>'order_id'=n.id
     JOIN order_payment_collection l ON l.order_id=n.id AND l.deleted_at IS NULL
     JOIN payment_collection pc ON pc.id=l.payment_collection_id AND pc.deleted_at IS NULL
       AND pc.id=i.payload->>'payment_collection_id'
-    WHERE s.order_id=$1 AND s.source_system='medusa_native' AND n.customer_id=ANY($2::text[])
-      AND i.payload->>'owner_id'=n.customer_id AND i.payload->>'display_id'=n.display_id::text
+    WHERE n.deleted_at IS NULL AND i.payload->>'display_id'=n.display_id::text
+      AND (i.payload->>'owner_id') IS NOT DISTINCT FROM n.customer_id
+      AND ((i.payload->>'target_order_id'=$1 AND (n.customer_id IS NULL OR n.customer_id=ANY($2::text[])
+          OR EXISTS (SELECT 1 FROM customer c WHERE c.id=n.customer_id AND NOT c.has_account AND c.deleted_at IS NULL)))
+        OR (i.payload->>'target_order_id' IS NULL AND n.customer_id=ANY($2::text[]) AND EXISTS (
+          SELECT 1 FROM d4u_order_source s WHERE s.order_id=$1 AND s.source_system='medusa_native' AND s.source_key=n.id)))
       AND n.metadata->>'is_invoice'='true' AND n.status='pending' AND NOT n.is_draft_order
       AND n.currency_code='usd' AND pc.currency_code='usd' AND i.payload->>'currency_code'='usd'
       AND pc.status='not_paid' AND pc.amount*100 BETWEEN 1 AND $3::bigint AND trunc(pc.amount*100)=pc.amount*100

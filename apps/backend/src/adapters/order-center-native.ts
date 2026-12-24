@@ -3,7 +3,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { cancelOrderWorkflow, createOrderFulfillmentWorkflow, createOrderShipmentWorkflow,
   markOrderFulfillmentAsDeliveredWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { majorAmount } from './order-refund-recovery'
-import type { OrderCommand } from '../shared/contracts'
+import type { OrderCommand, UnifiedOrder } from '../shared/contracts'
 import { conflict, type Connection, type Row } from '../modules/customization/store'
 
 // One successful capture on this payment is unambiguous. A payment total cannot
@@ -115,7 +115,7 @@ export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderComm
     case 'ship':
       // Medusa derives the shipped line quantities from this fulfillment's items (including kits).
       await createOrderShipmentWorkflow(scope).run({input:{...common,fulfillment_id:cmd.fulfillment_id!,items:[],
-        metadata:{carrier:cmd.carrier},labels:[{tracking_number:cmd.tracking_number,tracking_url:'',label_url:''}]}})
+        metadata:{carrier:cmd.carrier},labels:cmd.tracking_number?[{tracking_number:cmd.tracking_number,tracking_url:'',label_url:''}]:[]}})
       return cmd.fulfillment_id!
     case 'complete':
       await markOrderFulfillmentAsDeliveredWorkflow(scope).run({input:{orderId:row.id,
@@ -125,5 +125,42 @@ export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderComm
       await cancelOrderWorkflow(scope).run({input:{...common,canceled_by:staffId}})
       return row.id
     default: conflict('Invalid operation')
+  }
+}
+
+export async function syncNativeMilestone(db:Connection,scope:MedusaContainer,staffId:string,
+  order:UnifiedOrder,stage:'shipping'|'delivered'|'cancelled') {
+  const {rows:[native]}=await db.query(`SELECT id,version FROM "order"
+    WHERE id=$1 AND deleted_at IS NULL AND status<>'canceled'`,[order.medusa_order_id])
+  if (!native) return
+  const args=[native.id,native.version]
+  if (stage==='cancelled') {
+    // cancelOrderWorkflow also refunds captures. Only release reservations and cancel the order here.
+    const {rows}=await db.query(`SELECT item_id FROM order_item
+      WHERE order_id=$1 AND version=$2 AND deleted_at IS NULL`,args)
+    if (rows.length) await scope.resolve(Modules.INVENTORY).deleteReservationItemsByLineItem(rows.map(r=>r.item_id))
+    await scope.resolve(Modules.ORDER).cancel(native.id)
+    return
+  }
+  // One package per stock location. Kit components share a single order line.
+  const {rows:packages}=await db.query(`SELECT location_id,jsonb_agg(jsonb_build_object('id',item_id,'quantity',remaining)) items
+    FROM (SELECT DISTINCT r.location_id,i.item_id,i.quantity-i.fulfilled_quantity-i.written_off_quantity remaining
+      FROM order_item i JOIN order_line_item l ON l.id=i.item_id AND l.deleted_at IS NULL AND l.requires_shipping
+      LEFT JOIN reservation_item r ON r.line_item_id=i.item_id AND r.deleted_at IS NULL
+      WHERE i.order_id=$1 AND i.version=$2 AND i.deleted_at IS NULL) lines
+    WHERE remaining>0 GROUP BY location_id`,args)
+  const key='unified:'+order.id
+  const common={version:String(native.version),idempotency_key:key}
+  for (const {location_id,items} of packages)
+    await applyNative(scope,native,{...common,action:'fulfill',location_id,items,package_id:key},staffId,key)
+
+  // Resume our own packages after a retry, leaving existing staff fulfillments alone.
+  const {rows}=await db.query(`SELECT f.id,f.shipped_at FROM order_fulfillment l JOIN fulfillment f ON f.id=l.fulfillment_id
+    WHERE l.order_id=$1 AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.canceled_at IS NULL
+      AND f.delivered_at IS NULL AND f.metadata->>'d4u_package'=$2`,[native.id,key])
+  for (const {id,shipped_at} of rows) {
+    if (!shipped_at) await applyNative(scope,native,{...common,action:'ship',fulfillment_id:id,
+      carrier:order.shipping_carrier??'',tracking_number:order.tracking_number??''},staffId,key)
+    if (stage==='delivered') await applyNative(scope,native,{...common,action:'complete',fulfillment_id:id},staffId,key)
   }
 }

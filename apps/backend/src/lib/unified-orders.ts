@@ -76,7 +76,7 @@ export function unifiedOrders(action:'manual-refunds'|'products'|'claim'|'list'|
         if (action==='pricing') return {order:await updateUnifiedOrderPricing(work,{
           ...revise.parse(req.body),id:field.parse(req.params.id),actor_id:iam.context.actor_id})}
         if (action==='milestones') return {order:await updateUnifiedOrderMilestones(work,{
-          ...milestones.parse(req.body),id:field.parse(req.params.id)})}
+          ...milestones.parse(req.body),id:field.parse(req.params.id)},{scope:req.scope,actorId:iam.context.actor_id})}
         return work.transaction(async db=>{
           await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
           if (action==='list') return listUnifiedOrders(db,search.parse(req.query))
