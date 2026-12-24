@@ -639,6 +639,87 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     subject='first'
   })
 
+  await t.test('products-publish is status-only through the IAM router and commits an attributable audit',async () => {
+    const id = 'prod_ring', path = '/admin/products/'+id+'/status'
+    const publish = {status:'published'}, draft = {status:'draft'}
+    const second = await login('second')
+    const roles = (await request(admin+'/roles',200,root)).data
+    assert(roles.permissionCodes.includes('products-publish'))
+    assert((await request(me,200,root)).data.grant.pages.includes('products-publish'))
+    await request(path,403,second,publish,same) // products, including implied catalog-read
+    const role = {name:'Publish',description:'',permissions:['products-publish'],subjects:[]}
+    const saved = (await request(admin+'/roles',200,root,{role,revision:roles.revision},same)).data
+    const employee = {roleIds:[saved.role.id],directGrant:{isSuperAdmin:false,permissions:[]}}
+    await request(admin+'/employees',200,root,{openId:'open-second',revision:saved.revision,employee},same,'PUT')
+    assert.deepEqual((await request(me,200,second)).data.grant.pages,['products-publish'])
+    await request(path,401,'',publish,same)
+    await request(path,403,second,publish) // missing origin
+    await request('/admin/products/'+id,403,second,publish,same)
+    await request('/admin/products/'+id,403,second,undefined,same,'DELETE')
+    await request('/admin/products/'+id+'/variants',403,second,{title:'Other'},same)
+    await request('/admin/products/batch',403,second,{update:[{id,...publish}]},same)
+    for (const body of [{},[],{status:'proposed'},{status:'rejected'},{status:1},
+      ...['title','handle','metadata','variants','prices','inventory_quantity','id'].map(key=>({...publish,[key]:{}}))])
+      await request(path,400,second,body,same)
+
+    await pg.exec(`CREATE TABLE product(id text PRIMARY KEY,status text,handle text,metadata jsonb,deleted_at timestamptz);
+      CREATE TABLE product_variant(product_id text,sku text,metadata jsonb,deleted_at timestamptz);
+      INSERT INTO product VALUES ('prod_ring','draft','ring',null),('prod_custom','draft','d4u-custom-jewelry-generic',null),
+        ('prod_flag','draft','flag','{"d4u_generic_custom_product":true}'),
+        ('prod_internal','draft','internal','{"internal_only":"1"}'),
+        ('prod_sku','draft','renamed',null),('prod_variant','draft','variant',null),('prod_review','proposed','review',null);
+      INSERT INTO product_variant VALUES ('prod_sku','CUSTOM-JEWELRY-GENERIC',null),('prod_variant','sku','{"internal_only":true}')`)
+    const writes: unknown[] = []
+    scope.register('product',asValue({
+      baseRepository_:{transaction:(run:Function)=>pg.transaction(async tx=>run({
+        async execute(sql:string,args:unknown[]) {
+          let i=0
+          return (await tx.query(sql.replace(/\?/g,()=>'$'+(++i)),args)).rows
+        },
+        async flush(){},
+      }))},
+      async updateProducts(productId:string,patch:{status:string},{transactionManager}) {
+        writes.push({productId,patch})
+        return (await transactionManager.execute('UPDATE product SET status=? WHERE id=? RETURNING status',
+          [patch.status,productId]))[0]
+      },
+    }))
+    for (const key of ['custom','flag','internal','sku','variant']) {
+      const protectedPath = path.replace('prod_ring','prod_'+key)
+      await request(protectedPath,403,second,publish,same)
+      await request(protectedPath,403,root,publish,same)
+      await request(protectedPath,403,second,draft,same)
+    }
+    await request(path.replace('ring','review'),409,second,publish,same)
+    await request(path.replace('ring','missing'),404,second,publish,same)
+    const before = records.length
+    assert.deepEqual((await request(path,200,second,publish,same)).data,{product:{id,...publish}})
+    assert.deepEqual((await request(path,200,root,draft,same)).data,{product:{id,...draft}})
+    assert.equal(records.length,before) // no duplicate queue rows
+    assert.deepEqual(writes,[{productId:id,patch:publish},{productId:id,patch:draft}])
+    const rows = (await pg.query<StaffAuditLog>('SELECT * FROM d4u_staff_audit_log WHERE resource_id=$1',[id])).rows
+    assert.equal(rows.length,2)
+    for (const [who,from,to] of [['open-second','draft','published'],['open-first','published','draft']]) {
+      const row = rows.find(r=>r.actor_open_id===who)!
+      assert(row.actor_id)
+      assert.equal(row.actor_type,'staff')
+      assert.deepEqual(row.safe_summary_json,{body_keys:['status'],query_keys:[],product_id:id,before_status:from,after_status:to})
+    }
+    await pg.exec('ALTER TABLE d4u_staff_audit_log ADD CONSTRAINT reject_new_audit CHECK(false) NOT VALID')
+    await request(path,500,second,publish,same)
+    assert.deepEqual((await pg.query('SELECT status FROM product WHERE id=$1',[id])).rows,[draft])
+    await pg.exec('ALTER TABLE d4u_staff_audit_log DROP CONSTRAINT reject_new_audit')
+    await pg.query("UPDATE d4u_staff_directory_employee SET departed=true,listed=false WHERE open_id='open-second'")
+    await request(path,403,second,publish,same)
+    await pg.query("UPDATE d4u_staff_directory_employee SET departed=false,listed=true WHERE open_id='open-second'")
+    const current = (await request(admin+'/roles',200,root)).data
+    await request(admin+'/roles/'+saved.role.id,200,root,{
+      role:{...role,permissions:['catalog-read'],subjects:[{type:'person',id:'open-second'}]},revision:current.revision,
+    },same,'PUT')
+    await request(path,403,second,publish,same)
+    subject='first'
+  })
+
   await t.test('callback fails closed on invalid validation responses',async () => {
     for (mode of ['offline','500','403','malformed','schema','issuer','iam','401']) {
       const flow = await begin()

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { EntityManager } from '@medusajs/framework/mikro-orm/postgresql'
+import { productTransaction } from '../../lib/product-transaction'
 import type { IProductModuleService } from '@medusajs/framework/types'
 import { z } from 'zod'
 import { CategoryEntityPatchSchema, CategoryPageConfigV1, defaultCategoryPage, safePlainText,
@@ -64,15 +64,6 @@ function compare(draft: Draft, revision?: number) {
   if (draft.revision !== revision) throw new CategoryError(409,'REVISION_CONFLICT',{
     draft_id: draft.draft_id, current_revision: draft.revision, expected_revision: revision ?? null,
   })
-}
-
-// Use the product module's own MikroORM manager for every SQL statement and native write.
-// A separate pg client would commit the category change even if inserting the release failed.
-interface ProductTransaction {
-  baseRepository_: { transaction<T>(fn: (manager: EntityManager) => Promise<T>): Promise<T> }
-}
-function transaction<T>(products: IProductModuleService, fn: (manager: EntityManager) => Promise<T>) {
-  return (products as IProductModuleService & ProductTransaction).baseRepository_.transaction(fn)
 }
 
 export default class CategoryPageService {
@@ -172,7 +163,7 @@ export default class CategoryPageService {
       : action === 'rollback' ? { action, ...publication.rollback.parse(raw) } : { action, ...publication.reset.parse(raw) }
     if (!input.dry_run && input.confirm_publish !== true) throw new CategoryError(400,'CONFIRM_PUBLISH_REQUIRED')
     const { id } = category
-    return transaction(products,async em => {
+    return productTransaction(products,async em => {
       // Serialize the first publish too. Dry runs must never materialize a pointer.
       await em.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,0))',['category-page:'+id])
       const [pointer] = await em.execute(`SELECT active_version FROM d4u_category_page_pointer

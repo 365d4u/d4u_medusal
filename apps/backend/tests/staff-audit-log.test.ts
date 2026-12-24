@@ -6,10 +6,37 @@ import { Pool } from 'pg'
 import { Migration20261223054600 as Migration } from '../src/modules/staff-iam/migrations/Migration20261223054600'
 import { AuditQueue, auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { staffAudit } from '../src/lib/staff-audit'
+import { guardNativeProductStatus } from '../src/lib/admin-product-status'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import type { StaffAuditLog } from '../src/shared/contracts'
 
 const sensitive = 'secret@example.test'
+test('native single-product status edits guard stored internal markers and audit successful changes only',async t=>{
+  const rows:StaffAuditLog[] = []
+  t.mock.method(auditQueue,'add',(row:StaffAuditLog)=>rows.push(row))
+  const id = 'prod_native'
+  for (const status of [200,403,500]) {
+    const product = {id,status:'draft',metadata:{internal_only:status===403}}
+    const req:any = {
+      originalUrl:'/admin/products/'+id+'?fields=id',method:'POST',get:()=>undefined,
+      auth_context:{actor_type:'user',actor_id:'user_root'},body:{status:'published',metadata:{internal_only:false}},
+      scope:{resolve:()=>({retrieveProduct:async()=>product})},
+    }
+    const res:any = Object.assign(new EventEmitter(),{
+      statusCode:200,status(code:number){this.statusCode=code;return this},json(){},
+    })
+    staffAudit(req,res,()=>{})
+    await guardNativeProductStatus(req,res,()=>{assert.notEqual(status,403);res.statusCode=status})
+    res.emit('finish')
+    const row=rows.at(-1)!
+    assert.equal(row.status_code,status)
+    assert.equal(row.actor_id,'user_root')
+    if(status===200) assert.deepEqual(row.safe_summary_json,{
+      body_keys:['status','metadata'],query_keys:[],product_id:id,before_status:'draft',after_status:'published',
+    })
+    else assert.equal(row.safe_summary_json.after_status,undefined)
+  }
+})
 function request(path:string, method:string, status:number, version?:string, cmd = 'catalog list', abort = false) {
   const headers: Record<string,string|undefined> = {
     'x-d4u-cli-version':version, 'x-d4u-cli-command':cmd, authorization:sensitive, cookie:sensitive,
