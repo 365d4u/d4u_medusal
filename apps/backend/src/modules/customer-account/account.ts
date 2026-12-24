@@ -180,7 +180,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return db.run(async work => {
         await work.lock('email:' + input.email)
         const first = await verify(work,input.email,'login',input.code,() => preflightMailbox(work,input.email))
-        const customer = await native.ensure(input.email,input)
+        const customer = await native.ensure(input.email)
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
         const session = await work.transaction(tx => signIn(tx,customer.id,input,input.email))
@@ -241,7 +241,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
             }
             first = await verify(work,email,'login',input.code,() => preflightMailbox(work,email))
           } else first = await preflightMailbox(work,email)
-          if (!id) id = (await native.ensure(email)).id
+          if (!id) id = (await native.ensure(email,claims.name)).id
         }
         await work.lock('customer:' + id)
         if (rows.length) await native.assertNoMfa(id)

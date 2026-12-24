@@ -1,3 +1,4 @@
+import { googleName } from '../modules/customer-account/customer-name'
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto'
 import { accountEmail } from '../shared/contracts'
 import { AccountError } from '../modules/customer-account/errors'
@@ -89,7 +90,8 @@ export function googleVerifier(fetchKeys: typeof fetch = fetch, clock = Date.now
       const email = accountEmail(p.email)
       const domain = email.split('@')[1]
       const hosted_domain = typeof p.hd === 'string' && p.hd.length ? p.hd.toLowerCase() : null
-      return { subject: p.sub as string, email, hosted_domain,
+      const name = googleName(p)
+      return { ...(name && {name}), subject: p.sub as string, email, hosted_domain,
         ...(typeof p.nonce === 'string' && { nonce: p.nonce }),
         ...(native && { allow_nonce_less_native:true }),
         email_authoritative: domain === 'gmail.com' || domain === 'googlemail.com' || domain === hosted_domain }

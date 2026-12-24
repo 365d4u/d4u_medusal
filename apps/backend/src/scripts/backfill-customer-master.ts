@@ -1,4 +1,5 @@
-// Standalone CLI. No Medusa bootstrap, native customer writes, mail or events.
+// Standalone CLI. No Medusa bootstrap, mail or events.
+import { syncCustomerAccounts } from '../modules/customer-account/customer-sync'
 import { parseArgs } from 'node:util'
 import { Client } from 'pg'
 import type { Connection } from '../modules/customization/store'
@@ -62,7 +63,7 @@ async function standalone(db:Connection) {
 // edits, or re-create an identity consumed by a logged merge on replay.
 const identities = `INSERT INTO public.d4u_customer_identity
     (id,customer_no,email_normalized,medusa_customer_id,is_primary,status,source,source_id,snapshot_at)
-  SELECT 'CID_'||substr(e.id,5),b.customer_no,e.email_normalized,e.linked_customer_id,
+  SELECT 'CID_'||substr(e.id,5),b.customer_no,e.email_normalized,NULL,
     b.is_primary AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity p
       WHERE p.customer_no=b.customer_no AND p.status='active' AND p.is_primary),
     CASE b.email_status WHEN 'conflict_multi_cus' THEN 'conflict' WHEN 'hold_overflow' THEN 'hold'
@@ -78,13 +79,13 @@ async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
   const roots = legacyRoots(nodes)
   const summary = {mode:apply?'apply':'dry-run',legacy_profiles:nodes.length,legacy_identities:0,
     standalone_candidates:0,profiles_inserted:0,identities_inserted:0,merged_links_updated:0,
-    primary_links_updated:0,standalone_inserted:0}
+    primary_links_updated:0,standalone_inserted:0,accounts_inserted:0,identities_updated:0,profile_names_updated:0}
   if (apply) {
     await syncCustomerNoSequence(db)
     for (const batch of batches(nodes)) {
       const {rows} = await db.query(`INSERT INTO public.d4u_customer_profile
         (customer_no,crm_id,display_name,phone,contact_channel,audit_status,source)
-        SELECT flow_cus_id,crm_id,display_name,phone,contact_channel,audit_status,'legacy_flow_migration'
+        SELECT flow_cus_id,crm_id,NULL,phone,contact_channel,audit_status,'legacy_flow_migration'
         FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY($1)
         ON CONFLICT (customer_no) DO NOTHING RETURNING 1`,[batch.map(n=>n.flow_cus_id)])
       summary.profiles_inserted+=rows.length
@@ -123,15 +124,6 @@ async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
     for (const batch of batches(plan)) {
       summary.identities_inserted+=(await db.query(identities,[JSON.stringify(batch)])).rows.length
     }
-    for (const batch of batches([...primaries])) {
-      const {rows} = await db.query(`UPDATE public.d4u_customer_profile p
-        SET primary_medusa_customer_id=i.medusa_customer_id,updated_at=now()
-        FROM public.d4u_customer_identity i WHERE p.customer_no=i.customer_no AND p.customer_no=ANY($1)
-        AND p.status='active' AND p.version=1 AND p.source='legacy_flow_migration'
-        AND i.status='active' AND i.is_primary AND p.primary_medusa_customer_id IS DISTINCT FROM i.medusa_customer_id
-        RETURNING 1`,[batch])
-      summary.primary_links_updated+=rows.length
-    }
   }
   // Avoid expensive recursive plans before autovacuum first sees the bulk load.
   if (summary.profiles_inserted>=500) await db.query('ANALYZE public.d4u_customer_profile')
@@ -139,6 +131,11 @@ async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
   // The session gates cover only the legacy directory. Standalone customers
   // serialize independently with login, merge and identity writes.
   if (apply) {
+    const synced = await syncCustomerAccounts(db,true,true)
+    summary.primary_links_updated=synced.primary_links_updated
+    summary.accounts_inserted=synced.accounts_inserted
+    summary.identities_updated=synced.identities_updated
+    summary.profile_names_updated=synced.profile_names_updated
     await db.query("SELECT pg_advisory_unlock_shared(hashtextextended('d4u-flow:customer-mirror',0))")
     await db.query("SELECT pg_advisory_unlock(hashtextextended('d4u:customer-backfill',0))")
   }

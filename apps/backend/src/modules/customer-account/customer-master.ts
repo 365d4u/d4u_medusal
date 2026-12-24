@@ -1,3 +1,6 @@
+import { generateEntityId } from '@medusajs/framework/utils'
+import { emailLocalPart } from './customer-name'
+import { insertSilentCustomers, lockAccountOwners, silentOwner } from './silent-accounts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import { accountEmail, type AdminCustomerIdentity, type AdminCustomerIdentityAddRequest,
@@ -95,7 +98,7 @@ export async function ensureWebsiteCustomerProfile(db: Connection, input: Websit
     WHERE flow_email_normalized=$1 AND audit_bucket='C1_MULTI_CUS' LIMIT 1`,[email,id])).rows.length) return null
   const no = await allocateNextCustomerNo(db)
   await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,primary_medusa_customer_id,display_name)
-    VALUES($1,$2,$3)`,[no,id,input.display_name ?? null])
+    VALUES($1,$2,$3)`,[no,id,input.display_name?.trim() || emailLocalPart(email)])
   await db.query(`INSERT INTO public.d4u_customer_identity
     (id,customer_no,email_normalized,medusa_customer_id,is_primary,verified_at)
     VALUES($1,$2,$3,$4,true,CASE WHEN $5 THEN now() END)`,[cid(),no,email,id,!!input.verified])
@@ -148,7 +151,8 @@ async function promote(db:Connection,no:string,preferred?:string) {
       ORDER BY is_primary DESC,(id=$2) DESC,created_at,id LIMIT 1) AND NOT is_primary`,[no,preferred ?? null])
   await db.query(`UPDATE public.d4u_customer_profile SET version=version+1,updated_at=now(),
     primary_medusa_customer_id=(SELECT medusa_customer_id FROM public.d4u_customer_identity
-      WHERE customer_no=$1 AND is_primary AND status='active') WHERE customer_no=$1`,[no])
+      WHERE customer_no=$1 AND status='active' AND medusa_customer_id IS NOT NULL
+      ORDER BY is_primary DESC,created_at,id LIMIT 1) WHERE customer_no=$1`,[no])
 }
 
 async function write<T>(work:AccountWork,fn:(db:Connection)=>Promise<T>) {
@@ -194,19 +198,31 @@ export async function addCustomerIdentity(work:AccountWork,input:BindIdentity) {
 
 async function bindIdentity(db:Connection,input:BindIdentity):Promise<AdminCustomerIdentityResponse> {
   const email = accountEmail(input.email), no = input.customer_no
+  if (email.includes('/')) throw new AccountError(400,'INVALID_CUSTOMER_REQUEST')
+  await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('d4u-flow:customer-mirror',0))")
   await lockAccount(db,'email:'+email)
   const native = await owners(db,email)
   if (native.length>1) conflict('CUSTOMER_IDENTITY_CONFLICT')
-  const id = native[0]?.has_account ? native[0].id : null
-  const {before} = await locked(db,[no],id ?? undefined)
+  const existing = native[0]?.id
+  const {before} = await locked(db,[no],existing)
   const profile = active(before,no,input.version)
+  const owner = silentOwner(await lockAccountOwners(db,[email],[],true),email)
+  if (owner.status==='conflict' || (owner.status==='ok' && (owner.member?.id!==existing ||
+      (owner.member?.prior_cus && owner.member.prior_cus!==no)))) conflict('CUSTOMER_IDENTITY_CONFLICT')
   const { rows } = await db.query(`SELECT 1 FROM public.d4u_customer_identity
     WHERE email_normalized=$1 OR medusa_customer_id=$2
+    UNION ALL SELECT 1 FROM public.d4u_customer_profile WHERE primary_medusa_customer_id=$2 AND customer_no<>$3
     UNION ALL SELECT 1 FROM public.d4u_flow_customer_email
     WHERE email_normalized=$1 OR linked_customer_id=$2
     UNION ALL SELECT 1 FROM public.d4u_flow_order_staging
-    WHERE flow_email_normalized=$1 AND audit_bucket='C1_MULTI_CUS' LIMIT 1`,[email,id])
+    WHERE flow_email_normalized=$1 AND (audit_bucket='C1_MULTI_CUS' OR flow_cus_id<>$3)
+    LIMIT 1`,[email,existing ?? null,no])
   if (rows.length) conflict('CUSTOMER_IDENTITY_CONFLICT')
+  const id = owner.status==='guest' ? null : existing ?? generateEntityId(undefined,'cus')
+  if (id && !existing)
+    await insertSilentCustomers(db,[{id,email,cus:no,source:'admin_manual'}],randomUUID(),'customer-master-v1')
+  if (!before.identities.some(i=>i.status==='active'))
+    await db.query('UPDATE public.d4u_customer_profile SET display_name=$2 WHERE customer_no=$1',[no,emailLocalPart(email)])
   if (input.is_primary) await db.query(`UPDATE public.d4u_customer_identity SET is_primary=false,updated_at=now()
     WHERE customer_no=$1 AND status='active' AND is_primary`,[no])
   const primary = input.is_primary || !before.identities.some(i=>i.status==='active' && i.is_primary)
@@ -214,7 +230,7 @@ async function bindIdentity(db:Connection,input:BindIdentity):Promise<AdminCusto
     (id,customer_no,email_normalized,medusa_customer_id,is_primary,source,source_id)
     VALUES($1,$2,$3,$4,$5,'admin_manual',$6) RETURNING *`,[cid(),no,email,id,primary,input.actor_id])
   await promote(db,no)
-  if (id) await revokeCustomer(db,id,'customer_identity_added')
+  if (id && existing) await revokeCustomer(db,id,'customer_identity_added')
   return {identity,version:profile.version+1}
 }
 

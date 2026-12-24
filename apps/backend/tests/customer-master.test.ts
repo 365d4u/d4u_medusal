@@ -144,6 +144,14 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     assert.equal(result.profiles_inserted,14170)
     assert.equal(result.identities_inserted,13619)
     assert.equal(result.standalone_inserted,1)
+    assert.equal(result.accounts_inserted,13610)
+    assert.equal(result.identities_updated,13612)
+    assert.equal(await scalar("SELECT display_name AS n FROM d4u_customer_profile WHERE customer_no='CUS1'"),'a')
+    assert.equal(await scalar(`SELECT count(*)::int AS n FROM d4u_customer_identity i
+      JOIN customer c ON c.id=i.medusa_customer_id JOIN d4u_customer_profile p USING(customer_no)
+      WHERE c.has_account AND c.first_name=split_part(i.email_normalized,'@',1) AND c.last_name IS NULL
+        AND p.primary_medusa_customer_id=c.id AND p.display_name=c.first_name`),13610)
+    assert.equal(await scalar("SELECT count(*)::int AS n FROM d4u_customer_identity WHERE status<>'active' AND medusa_customer_id IS NOT NULL"),0)
     assert.equal(result.merged_links_updated,1)
     assert.equal(await scalar("SELECT customer_no AS n FROM d4u_customer_identity WHERE medusa_customer_id='solo'"),'CUS14170')
     assert.equal(await scalar(`SELECT count(*)::int AS n FROM d4u_flow_customer_staging s
@@ -293,6 +301,10 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     assert.equal((await api('?q=Should%20roll%20back',200)).count,0)
     const created = await api('',201,{email:'create@example.test',display_name:'Test',phone:'123'})
     const path = '/'+created.customer_no
+    const initial = (await api(path,200)).profile
+    assert.equal(initial.display_name,'create')
+    assert.match(initial.preview_medusa_customer_id,/^cus_/)
+    assert.equal(initial.primary_medusa_customer_id,initial.preview_medusa_customer_id)
     assert.match(created.customer_no,/^CUS[0-9]+$/)
     const edit = {display_name:'Edited',phone:null,contact_channel:'chat',version:created.version}
     const updated = await api(path,200,edit,true,'PATCH')
@@ -304,7 +316,7 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     assert.equal(edited.primary_email,'create@example.test')
     assert.equal(edited.order_count,0)
     assert.equal((await api('?q=create%40example.test',200)).profiles[0].order_count,0)
-    for (const q of ['CUS1','crm-1','a@example.test','Private Person','5551234567']) {
+    for (const q of ['CUS1','crm-1','a@example.test','5551234567']) {
       const data = await api('?q='+encodeURIComponent(q)+'&limit=1',200)
       assert.equal(data.profiles.length,1)
     }
@@ -326,6 +338,12 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     const added = await api('/CUS2/identities',201,{version:3,email:' New-Email@Example.Test '})
     assert.equal((await view()).status,401)
     assert.equal(added.identity.email_normalized,'new-email@example.test')
+    assert.match(added.identity.medusa_customer_id,/^cus_/)
+    // Product + chat preview is independent of the standard Orders page.
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers,custom-orders}'")
+    const silentView = await preview(added.identity.medusa_customer_id)
+    assert.deepEqual((await (await silentView()).json()).orders.map(o=>o.order_no).sort(),['CD1','CD14169','CD2'])
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers,orders,custom-orders}'")
     await api('/CUS2/identities',409,{version:4,email:'blocked@example.test'})
     await api('/CUS2/identities/'+added.identity.id+'/revoke',200,{version:4})
     const pair = {from_customer_no:'CUS5',to_customer_no:'CUS4',from_version:1,to_version:1}

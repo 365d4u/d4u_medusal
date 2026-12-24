@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { generateEntityId } from '@medusajs/framework/utils'
 import type { Connection } from '../customization/store'
 import { mailboxWhitespace } from './flow-customer-candidates'
-import { insertSilentCustomers, lockAccountOwners } from './flow-customer-import'
+import { attachImportedAccounts, blockedImportEmails } from './flow-customer-import'
+import { insertSilentCustomers, lockAccountOwners, silentOwner, type SilentCustomer } from './silent-accounts'
 import { planMirror, validateMirror, type FlowCustomerProfile, type MirrorEmail } from './flow-customer-mirror'
 import { activeGrant, directGrant, validFlowOrder } from './flow-products-read'
 
@@ -132,21 +133,22 @@ async function ensureCustomers(db:Connection,emails:MirrorEmail[],apply:boolean)
     const batch = active.slice(start,start+size)
     const run = async () => {
       const addresses = batch.map(e => e.email_normalized)
-      const {owners,identities} = await lockAccountOwners(db,addresses,[],apply)
-      const create:Parameters<typeof insertSilentCustomers>[1] = []
-      const links:{id:string,customer_id:string,email:string}[] = []
+      const state = await lockAccountOwners(db,addresses,[],apply)
+      const blocked = await blockedImportEmails(db,batch,state.owners)
+      const create:SilentCustomer[] = []
+      const links:{id:string,customer_id:string,email:string,cus:string}[] = []
       for (const {id,flow_cus_id:cus,email_normalized:email} of batch) {
-        const matches = owners.filter(o => o.email===email)
-        const [member] = matches
-        if (matches.length>1 || member?.removed || (member?.prior_cus && member.prior_cus!==cus) ||
-            identities.some(i => i.address===email && (!member || i.owner!==member.id))) {
+        const owner = silentOwner(state,email)
+        if (blocked.has(email) || owner.status==='conflict' ||
+            (owner.status==='ok' && owner.member?.prior_cus && owner.member.prior_cus!==cus)) {
           summary.blocked_conflict++
           continue
         }
-        if (member && !member.has_account) { summary.skipped_guest++; continue }
+        if (owner.status==='guest') { summary.skipped_guest++; continue }
+        const {member} = owner
         const customer_id = member?.id ?? generateEntityId(undefined,'cus')
-        if (!member) create.push({id:customer_id,cus,email,first_name:null})
-        links.push({id,customer_id,email})
+        if (!member) create.push({id:customer_id,cus,email})
+        links.push({id,customer_id,email,cus})
       }
       summary.planned_accounts += create.length
       if (!apply) return
@@ -160,6 +162,7 @@ async function ensureCustomers(db:Connection,emails:MirrorEmail[],apply:boolean)
         updated_at=now() FROM jsonb_to_recordset($1) l(id text,customer_id text)
         WHERE e.id=l.id AND e.source='flow_sync' AND e.email_status='active'
           AND e.linked_customer_id IS DISTINCT FROM l.customer_id RETURNING 1`,[JSON.stringify(links)])
+      await attachImportedAccounts(db,links)
       summary.accounts_created += create.length
       summary.accounts_linked += result.rows.length
     }
@@ -170,7 +173,7 @@ async function ensureCustomers(db:Connection,emails:MirrorEmail[],apply:boolean)
 }
 
 // Full-directory collision detection always precedes the first batch. A pinned
-// session lock spans commits, including the optional second pass for accounts.
+// session lock spans commits, including the second pass for accounts.
 export async function importCustomerMirror(db:Connection,input:FlowCustomerProfile[],options:Options={}) {
   const profiles = validateMirror(input)
   const snapshot = profiles[0].snapshot_at
@@ -191,7 +194,7 @@ export async function importCustomerMirror(db:Connection,input:FlowCustomerProfi
     const before = await coverage(db)
     const result = apply && !check.stale ? await applyDirectory(db,plan,snapshot,options.revokeMissing===true)
       : {inserted:0,updated:0,orders_backfilled:0}
-    const accounts = await ensureCustomers(db,options.ensureAccounts && !check.stale ? plan.emails : [],apply)
+    const accounts = await ensureCustomers(db,options.ensureAccounts!==false && !check.stale ? plan.emails : [],apply)
     return {mode:apply ? 'apply' : 'dry-run',stale:check.stale,customers:profiles.length,
       with_crm_id:profiles.filter(p => p.crm_id).length,email_status,...result,...accounts,
       before,after:apply ? await coverage(db) : before}

@@ -1,3 +1,4 @@
+import { emailLocalPart } from '../modules/customer-account/customer-name'
 import { createHash, randomUUID } from 'node:crypto'
 import { generateJwtToken, Modules } from '@medusajs/framework/utils'
 import type { IAuthModuleService, ICustomerModuleService, MedusaContainer } from '@medusajs/framework/types'
@@ -133,7 +134,7 @@ export function medusaAccount(scope: MedusaContainer) {
       const rows = await customers.listCustomers({ q:email },{ take:null })
       return rows.some(c => !c.deleted_at && c.email?.trim().toLowerCase() === email)
     },
-    async ensure(email: string, names?: { first_name?: string; last_name?: string }, expectedId?: string) {
+    async ensure(email: string, googleName?: string, expectedId?: string) {
       const match = expectedId ? await find(email) :
         await resolveOrEnsureCustomer(customers,{customer_email:email}).catch(mailboxFailure)
       if (!match || (expectedId && match.id !== expectedId)) throw new AccountError(409,'IDENTITY_CONFLICT')
@@ -142,18 +143,14 @@ export function medusaAccount(scope: MedusaContainer) {
       if (customer.email?.trim().toLowerCase() !== email) throw new AccountError(409,'IDENTITY_CONFLICT')
       // The resolver already prefers any existing member and rejects ambiguous
       // guests. Change both columns of the unique (email, has_account) key together.
-      const changes = {
-        ...(!customer.has_account && { has_account: true, email }),
-        ...(!customer.first_name && names?.first_name && { first_name: names.first_name }),
-        ...(!customer.last_name && names?.last_name && { last_name: names.last_name }),
-      }
-      if (!Object.keys(changes).length) return customer
+      if (customer.has_account) return customer
+      const changes = { has_account:true, email, first_name:googleName?.trim() || emailLocalPart(email), last_name:null }
       try {
         return await customers.updateCustomers(id,changes)
       } catch (error) {
         // A writer outside the account lock may have created a member. Never
         // switch owners mid-claim or retry the update against a different ID.
-        if (!customer.has_account && (await find(email))?.id !== id) throw new AccountError(409,'IDENTITY_CONFLICT')
+        if ((await find(email))?.id !== id) throw new AccountError(409,'IDENTITY_CONFLICT')
         throw error
       }
     },

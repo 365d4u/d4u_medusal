@@ -1,3 +1,4 @@
+import { emailLocalPart, googleName } from '../src/modules/customer-account/customer-name'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { accountService } from '../src/modules/customer-account/account'
@@ -16,6 +17,14 @@ async function setup(t: TestContext) {
   return { ...f, user, service: accountService(f.deps) }
 }
 
+test('registration names use a normalized mailbox or a nonempty bounded Google claim',()=>{
+  assert.equal(emailLocalPart('  User.42+Tag@Example.Test '),'user.42+tag')
+  assert.throws(()=>emailLocalPart('broken@@example.test'))
+  assert.equal(googleName({name:'  ',given_name:' Ann ',family_name:'Lee'}),'Ann Lee')
+  assert.equal(googleName({name:' \u0000 '}),undefined)
+  assert.equal(googleName({name:'A'.repeat(130)})?.length,100)
+})
+
 test('Google claims a single padded guest in place and normalizes the email in the same update',async t=>{
   const { user, users, customers, service } = await setup(t)
   const update = t.mock.method(customers,'updateCustomers')
@@ -24,7 +33,7 @@ test('Google claims a single padded guest in place and normalizes the email in t
   assert.equal(session.customer.email,email)
   assert.equal(user.has_account,true)
   assert.equal(users.length,1)
-  assert.deepEqual(update.mock.calls.map(call=>call.arguments),[[user.id,{has_account:true,email}]])
+  assert.deepEqual(update.mock.calls.map(call=>call.arguments),[[user.id,{has_account:true,email,first_name:'pre',last_name:null}]])
 })
 
 test('returning Google sign-in recognizes a padded member mailbox and verifies its credentials',async t=>{
