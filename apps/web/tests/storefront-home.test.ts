@@ -295,7 +295,7 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
       data: {
         top_ads: [
           {
-            text: '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!',
+            text: '🎊 CNY Factory Break in Feb. — Start ASAP! Only $100 Down!',
             link_url: '/semi-custom/',
           },
         ],
@@ -324,7 +324,7 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
 
     assert.equal(
       settings.announcement.text,
-      '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!'
+      '🎊 CNY Factory Break in Feb. — Start ASAP! Only $100 Down!'
     )
     assert.equal(settings.announcement.href, '/product-category/high-custom')
     assert.equal(settings.slides.length, 1)

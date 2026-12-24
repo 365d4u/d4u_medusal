@@ -1004,7 +1004,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
               data: {
                 top_ads: [
                   {
-                    text: '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!',
+                    text: '🎊 CNY Factory Break in Feb. — Start ASAP! Only $100 Down!',
                     link_url: '/semi-custom/',
                   },
                 ],

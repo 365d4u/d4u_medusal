@@ -31,7 +31,7 @@ import {
 const MAX_STOREFRONT_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 
 export const DEFAULT_TOP_ANNOUNCEMENT =
-  '🎊 CNY Factory Break in February — Start Your Custom NOW! Only $100 Down!'
+  '🎊 CNY Factory Break in Feb. — Start ASAP! Only $100 Down!'
 
 export const DEFAULT_TOP_ANNOUNCEMENT_HREF = '/product-category/high-custom'
 
