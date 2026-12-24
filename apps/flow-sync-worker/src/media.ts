@@ -36,16 +36,42 @@ async function download(url:string,path:string,limit:number,request:typeof fetch
   return size
 }
 
+export function mediaKind(header:Buffer) {
+  if (header.toString('ascii',4,8)==='ftyp') {
+    const brand=header.toString('ascii',8,12)
+    if (/^(heic|heix|hevc|hevx|heif|mif1|msf1|avif|avis)$/.test(brand)) return 'heif'
+    return 'video'
+  }
+  return header.readUInt32BE(0)===0x1a45dfa3 || header.toString('ascii',8,12)==='AVI '?'video':'image'
+}
+
+async function webp(input:string,path:string) {
+  const image=sharp(input,{limitInputPixels:40000000})
+  if (!['jpeg','png','webp','gif','heif','tiff'].includes((await image.metadata()).format??''))
+    throw new Error('Unsupported image')
+  await image.rotate().resize({width:2048,height:2048,fit:'inside',withoutEnlargement:true})
+    .webp({quality:82,effort:4}).toFile(path)
+}
+
+async function decodeHeif(input:string,png:string) {
+  if (process.platform==='darwin') {
+    try {
+      await execute('/usr/bin/sips',['-s','format','png',input,'--out',png],{timeout:60000})
+      return
+    } catch { /* Fall through to the same single-frame decoder as Linux. */ }
+  }
+  await execute('ffmpeg',['-nostdin','-v','error','-y','-protocol_whitelist','file','-format_whitelist','mov',
+    '-threads','1','-i',input,'-frames:v','1','-map_metadata','-1',png],{timeout:60000,killSignal:'SIGKILL'})
+}
+
 async function encode(input:string,dir:string) {
   const file=await open(input,'r')
   const header=Buffer.alloc(12)
   try { await file.read(header) } finally { await file.close() }
-  const video=header.toString('ascii',4,8)==='ftyp' || header.readUInt32BE(0)===0x1a45dfa3 ||
-    header.toString('ascii',8,12)==='AVI '
+  const kind=mediaKind(header),video=kind==='video'
   const path=join(dir,video?'result.mp4':'result.webp')
   if (video) {
-    // Match the repository CLI's large video profile without importing a sibling package.
-    const scale="scale='if(lte(iw,ih),trunc(min(1080,iw)/2)*2,-2)':'if(lte(iw,ih),-2,trunc(min(1080,ih)/2)*2)'"
+    const scale="scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
     await execute('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm,avi',
       '-threads','1','-i',input,'-map','0:V:0','-map','0:a:0?','-map_metadata','-1','-map_chapters','-1',
       '-map_metadata:s','-1','-vf',scale,
@@ -53,10 +79,12 @@ async function encode(input:string,dir:string) {
       '-movflags','+faststart','-c:a','aac','-b:a','128k',path],{timeout:300000,killSignal:'SIGKILL'})
   } else {
     sharp.concurrency(1)
-    const image=sharp(input,{limitInputPixels:40000000})
-    if (!['jpeg','png','webp','gif','heif','tiff'].includes((await image.metadata()).format??''))
-      throw new Error('Unsupported image')
-    await image.rotate().resize({width:2048,height:2048,fit:'inside',withoutEnlargement:true}).webp({quality:82}).toFile(path)
+    try { await webp(input,path) } catch (err) {
+      if (kind!=='heif') throw err
+      const png=join(dir,'decoded.png')
+      await decodeHeif(input,png)
+      await webp(png,path)
+    }
   }
   return {path,video}
 }

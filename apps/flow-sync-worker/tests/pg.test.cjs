@@ -31,12 +31,19 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     await realpath(process.env.FLOW_SYNC_TEST_PG_DIR))
   await assert.rejects(readOnly(url.href,c=>c.query('CREATE TABLE should_fail(n int)')),{code:'25006'})
   await flow.query(`
-    CREATE TABLE new_customers(customer_no text PRIMARY KEY,email text,crm_id text,phone text,current_contact_channel text,
+    CREATE TABLE new_customers(customer_no text PRIMARY KEY,respond_id text,email text,crm_id text,phone text,current_contact_channel text,
       updated_at timestamptz DEFAULT now(),is_deleted boolean DEFAULT false,deleted_at timestamptz,merged_into_customer_no text);
-    CREATE TABLE respond_merge(from_customer_no text,to_customer_no text,created_at timestamptz DEFAULT now());
+    CREATE TABLE respond_merge(merged_contact_id bigint,final_primary_contact_id bigint,
+      updated_at timestamptz,created_at timestamptz DEFAULT now());
+    CREATE TABLE new_product_custom_type_compat(product_no text PRIMARY KEY,custom_type text,migrated_at timestamptz);
+    CREATE TABLE new_product_all_status(product_stage text,current_stage_status text,english_label text,
+      is_active boolean DEFAULT true,sort_order int,option_id bigint);
+    CREATE TABLE new_product_after_sale_status_cache(product_no text,record_count int);
     CREATE TABLE new_products(product_no text PRIMARY KEY,custom_type text,product_name text,customer_no text,
-      product_stage text,current_stage_status text,total_price_amount numeric,shipping_fee numeric,
+      product_stage text,current_stage_status text,logistics_current_status text,total_price_amount numeric,
+      shipping_fee numeric,received numeric,
       updated_at timestamp DEFAULT (now() AT TIME ZONE 'Asia/Shanghai'));
+    CREATE VIEW new_products_with_work_fields AS SELECT p.*,received AS total_received_amount FROM new_products p;
     CREATE TABLE new_product_media(id int,product_no text,url text,category text,created_at timestamp DEFAULT
       (now() AT TIME ZONE 'Asia/Shanghai'),updated_at timestamp);
     CREATE TABLE new_product_payment_detail_allocations(product_no text,allocated_amount numeric,
@@ -44,13 +51,19 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     CREATE TABLE new_business_action_events(action text,after_data jsonb,created_at timestamptz DEFAULT now());
     INSERT INTO new_customers(customer_no,email) VALUES ('C1','Owner@example.test;site@example.test'),
       ('C2',NULL),('C3','dup@example.test'),('C4','dup@example.test');
-    INSERT INTO respond_merge(from_customer_no,to_customer_no) VALUES ('C2','C1');
+    UPDATE new_customers SET respond_id=CASE customer_no WHEN 'C1' THEN '9007199254740993'
+      WHEN 'C2' THEN '9007199254740992' ELSE '42' END, phone=repeat('1',200)||chr(1);
+    INSERT INTO respond_merge(merged_contact_id,final_primary_contact_id)
+      VALUES (9007199254740992,9007199254740993),(42,9007199254740993),(9,42),(9007199254740993,9007199254740993);
     INSERT INTO new_products(product_no,custom_type,product_name,customer_no,product_stage,total_price_amount,shipping_fee)
       VALUES ('O1','定制品','Ring','C1','生产阶段',100.01,5),('O2','standard','Other','C1','生产阶段',200,0),
-        ('O3','库存品','Other','C1','生产阶段',200,0);
+        ('O3','库存品','Other','C1','生产阶段',200,0),('O9','定制品','Conflict','C1','生产阶段',99,1);
+    INSERT INTO new_product_custom_type_compat VALUES ('O9','模版标品',now()),('O1','高定品',now()-interval '1 day');
+    UPDATE new_products SET received=17.25,product_name=repeat('T',700)||chr(1) WHERE product_no='O1';
     INSERT INTO new_product_payment_detail_allocations(product_no,allocated_amount) VALUES ('O1',10.25),('O1',2);
     INSERT INTO new_product_media(id,product_no,url,category) VALUES (1,'O1','https://img.365d4u.cn/a.jpg','发货拍照'),
-      (2,'O2','https://img.365d4u.cn/b.jpg','发货拍照'),(3,'O1','https://img.365d4u.cn/c.jpg','预览图');
+      (2,'O2','https://img.365d4u.cn/b.jpg','发货拍照'),(3,'O1','https://img.365d4u.cn/c.jpg','预览图'),
+      (4,'O9','https://img.365d4u.cn/d.jpg','发货拍照');
     INSERT INTO new_business_action_events(action,after_data)
       VALUES ('follow_up.product.delete','{"deleted_product_nos":["O1","GONE","STD"]}')`)
   await db.query(`INSERT INTO d4u_customer_profile(customer_no,source) VALUES ('C1','legacy_flow_migration');
@@ -73,6 +86,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   const before=await protectedValues()
   process.env.BATCH_SIZE='1'
   const dry=await syncOnce(true)
+  assert.equal(dry.skipped.merges,3)
   assert.deepEqual(dry.counts,{customers:4,orders:1,shipping_media:1,deleted_order_nos:2})
   assert.equal((await request('state')).streams.length,0)
   const cli=async(...args)=>{
@@ -89,24 +103,41 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   assert.equal((await one("SELECT count(*)::int n FROM d4u_customer_auth_mail_outbox")).n,0)
   assert.equal((await one("SELECT display_name FROM d4u_customer_profile WHERE customer_no='C1'")).display_name,'owner')
   assert.equal((await one("SELECT status FROM d4u_customer_profile WHERE customer_no='C2'")).status,'merged')
+  assert.equal((await one("SELECT length(phone) len FROM d4u_customer_profile WHERE customer_no='C1'")).len,128)
+  assert.equal((await one("SELECT length(title) len FROM d4u_order WHERE id='o'")).len,500)
+  assert.equal(await one("SELECT 1 FROM d4u_order WHERE order_no='O9'"),undefined)
   assert.equal((await one("SELECT status FROM d4u_order WHERE id='g'")).status,'cancelled')
   assert.equal((await one("SELECT status FROM d4u_order_progress_queue WHERE order_id='g'")).status,'dismissed')
   assert.equal((await one("SELECT status FROM d4u_order WHERE id='s'")).status,'active')
   const totals=()=>one("SELECT total_paid_cents,grand_total_cents,line_items->0->>'product_handle' product FROM d4u_order WHERE id='o'")
-  assert.deepEqual(await totals(),{total_paid_cents:'1225',grand_total_cents:'10501',product:'d4u-custom-jewelry-generic'})
-  await flow.query(`UPDATE new_products SET updated_at=updated_at-interval '1 day';
+  assert.deepEqual(await totals(),{total_paid_cents:'1725',grand_total_cents:'10501',product:'d4u-custom-jewelry-generic'})
+  await flow.query(`UPDATE new_products SET updated_at=updated_at-interval '1 day',received=18.75;
     UPDATE new_product_media SET created_at=created_at-interval '1 day';
     UPDATE new_product_payment_detail_allocations SET updated_at=now()-interval '1 day';
     INSERT INTO new_product_payment_detail_allocations(product_no,allocated_amount,updated_at) VALUES ('O1',3.60,now()-interval '9 minutes')`)
   await syncOnce()
-  assert.equal((await totals()).total_paid_cents,'1585')
+  assert.equal((await totals()).total_paid_cents,'1875')
   assert.equal((await cli('reconcile','--once')).alert,false)
-  await flow.query(`DROP TABLE respond_merge;
+  await flow.query(`DELETE FROM respond_merge;
     UPDATE new_customers SET merged_into_customer_no='C1',is_deleted=true,deleted_at=now() WHERE customer_no='C2';
-    INSERT INTO new_products(product_no,custom_type,customer_no) VALUES ('O4','bespoke','C1')`)
+    INSERT INTO new_products(product_no,custom_type,customer_no) VALUES ('O4','定制品','C1')`)
   assert.equal((await syncOnce(true,true)).count_delta,-1)
   await syncOnce()
   assert.equal((await one("SELECT status FROM d4u_customer_profile WHERE customer_no='C2'")).status,'merged')
+  assert.deepEqual(await one("SELECT product_total_cents,grand_total_cents FROM d4u_order WHERE order_no='O4'"),
+    {product_total_cents:null,grand_total_cents:null})
+  await flow.query(`INSERT INTO new_products(product_no,custom_type,customer_no,product_stage,current_stage_status)
+      VALUES ('O5','定制品','C1','客户取消',NULL),('O6','高定品','C1','已完成阶段',NULL),
+        ('O7','半定品','C1','生产阶段','external');
+    INSERT INTO new_product_all_status(product_stage,current_stage_status,english_label) VALUES ('生产阶段','external','Cancelled');
+    INSERT INTO new_product_media(id,product_no,url,category)
+      SELECT 9,product_no,'https://img.3654u.top/'||product_no||'.jpg','发货拍照' FROM new_products
+      WHERE product_no IN ('O5','O6','O7')`)
+  await syncOnce()
+  assert.deepEqual((await db.query("SELECT status FROM d4u_order WHERE order_no IN ('O5','O6','O7') ORDER BY order_no"))
+    .rows.map(r=>r.status),['cancelled','completed','cancelled'])
+  assert.equal(await one("SELECT 1 FROM d4u_order_progress_queue WHERE status='pending'"),undefined)
+  assert.equal((await syncOnce(true,true)).alert,false)
   await db.query("UPDATE d4u_flow_sync_state SET cursor_ts=now()-interval '1 day' WHERE stream_key='respond_merge'")
   assert.equal((await syncOnce(true,true)).lag_alert,true)
   const bytes=await sharp({create:{width:50,height:50,channels:3,background:'blue'}}).jpeg().toBuffer()

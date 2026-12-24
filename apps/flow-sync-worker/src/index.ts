@@ -19,7 +19,7 @@ export async function syncOnce(dry=false,reconcile=false) {
     if (!dry) await api('apply-batch',{reconcile_summary:{...source,lag_seconds,lag_alert}})
     return {order_count:source.order_count,count_delta,digest_match,lag_seconds,lag_alert,alert:lag_alert || !digest_match || !!count_delta}
   }
-  const {stream_cursors,...groups}=await readOnly(url,db=>snapshot(db,marks,integer('OVERLAP_MINUTES',10,1440)))
+  const {stream_cursors,skipped,...groups}=await readOnly(url,db=>snapshot(db,marks,integer('OVERLAP_MINUTES',10,1440)))
   const size=integer('BATCH_SIZE',100,250)
   // The last request is the only checkpoint. Any interrupted run replays idempotent pages.
   if (!dry) {
@@ -29,7 +29,7 @@ export async function syncOnce(dry=false,reconcile=false) {
     }
     await api('apply-batch',{expected_watermark,stream_cursors})
   }
-  return {dry_run:dry,counts:Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,rows.length]))}
+  return {dry_run:dry,skipped,counts:Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,rows.length]))}
 }
 
 async function main(args:string[]) {

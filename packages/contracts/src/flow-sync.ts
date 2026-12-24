@@ -13,7 +13,7 @@ const customer = z.strictObject({
 const order = z.strictObject({
   order_no:key, customer_no:key.nullable(), fulfillment_mode:z.enum(['standard','bespoke']),
   title:text(500), status:text(100).toLowerCase(), current_stage:text(100).toLowerCase().nullable(),
-  product_total_cents:cents, shipping_total_cents:cents, grand_total_cents:cents, total_paid_cents:cents,
+  product_total_cents:cents.nullable(), shipping_total_cents:cents, grand_total_cents:cents.nullable(), total_paid_cents:cents,
 })
 const media = z.strictObject({
   order_no:key, source_media_id:text(128).nullish(), source_url:text(2048).refine(value=>{

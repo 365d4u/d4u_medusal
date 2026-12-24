@@ -6,7 +6,7 @@
 
 1. 网站执行 customer-account 的 Migration20261225021500，配置 FLOW_SYNC_API_TOKEN 和 R2_PUBLIC_URL。确认网站已有隐藏草稿商品 `d4u-custom-jewelry-generic` 及 SKU `CUSTOM-JEWELRY-GENERIC`。商品缺失时批次回滚。只允许 Worker 从内网直连后端，入口不经过运营台代理。
 2. 为同步进程配置仅有目标表 SELECT 权限的 PG 账号。所有读取在同一 `BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ` 快照中完成，释放连接后才上传批次。首次无水位会扫描历史数据，先跑 dry-run 核对规模。
-3. 在目标机安装 Node 22、npm 和含 libx264、AAC 的 ffmpeg。在包目录执行 `npm ci && npm run build`。sharp 使用目标平台原生依赖，保留 optional dependencies。
+3. 在目标机安装 Node 22、npm 和含 HEIF 解码、libx264 和 AAC 的 ffmpeg 以及 ffprobe。在包目录执行 `npm ci && npm run build`。sharp 使用目标平台原生依赖，保留 optional dependencies。
 4. 使用权限 0600 的环境文件。仅在各服务间共享机器令牌，避免将数据库 URL、令牌、响应正文、原图 URL 或客户资料写入日志。
 
 | 变量 | 作用 |
@@ -43,10 +43,12 @@ node dist/index.js media --daemon
 
 dry-run 只读取水位和源快照。正式同步按客户、订单、发货素材和删单分批提交，最后一次请求提交全部流的水位。中途失败保留旧水位，下一轮可重放。单号重复、缺少归属或更新水位已过期时，后端拒绝有歧义的批次。每个环境运行一个同步 daemon。
 
-- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。识别定制品、高定品、半定品和 bespoke，标品和无法确认分类的行跳过。金额按十进制四舍五入到分，产品总额取 total_price_amount，运费取 shipping_fee，订单总额为两者之和。按变动 product_no 汇总全部 new_product_payment_detail_allocations.allocated_amount。
-- 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，合并使用 merged_into_customer_no。若存在 public.respond_merge，读取 from_customer_no/to_customer_no 或 customer_no/merged_into_customer_no 和 updated_at 或 created_at，否则以 new_customers 的合并字段与删除时间为准。删除订单事件按 action 和 after_data.deleted_product_nos 提取，并在同一快照二次排除仍存在的单号。
+- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。主分类只接受定制品、高定品、半定品。订单、媒体、对账均关联 new_product_custom_type_compat，排除非空且与主分类不属于同一履约模式的记录和测试单。
+- 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
+- 取消和完成优先于普通制作阶段。结合英文状态映射、中文阶段、阶段子状态和物流签收证据解析终态。非终态售后和未知阶段保守置 hold。标题、电话及联络渠道清除控制字符和多余空白后分别限制在 500、128、128 个 UTF-16 单元内。
+- 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，优先采用 merged_into_customer_no。respond_merge 的 merged_contact_id 和 final_primary_contact_id 分别以文本匹配 new_customers.respond_id。仅接受两端各自唯一、不同且目标唯一的归属，不据历史付款或联络信息推断归属。无法安全解析的行计入 skipped.merges。异常标识、邮箱快照、金额或媒体 URL 跳过并按类别计数。删单事件在同一快照二次排除仍存在的单号。
 - 对账比较非取消定制单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
-- 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。视频按仓库 CLI 大图视频参数转 H.264 / AAC MP4，短边最多 1080、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
+- 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。HEIC、HEIF 和 AVIF 识别为图片，sharp 解码失败后在 macOS 上尝试 sips，再由 ffmpeg 单帧解码。视频转 H.264 / AAC MP4，等比缩放到宽不超过 1080、高不超过 1920 的偶数尺寸、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
 - 单次命令退出码 0 表示成功，1 表示配置或执行错误，2 表示对账告警或本轮有转存失败。daemon 捕获异常后只输出固定错误码并等待下一轮。
 
 ## testmedusa 独立 systemd 模板
@@ -109,4 +111,4 @@ createdb flow_659
 DATABASE_URL=postgresql://postgres@127.0.0.1:56590/worker_659 npm test
 ```
 
-确认两个测试通过、跳过数为零。联测经过真实 Medusa 路由与本地对象存储模拟服务，核对只读保护、时间重叠、实付、合并与删单、网站账号和素材、进度队列及摘要告警。验收结束后停止并删除本次创建的临时集群。
+确认全部测试通过、跳过数为零。联测经过真实 Medusa 路由与本地对象存储模拟服务，核对只读保护、时间重叠、实付、合并与删单、网站账号和素材、进度队列及摘要告警。验收结束后停止并删除本次创建的临时集群。
