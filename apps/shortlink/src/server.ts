@@ -70,6 +70,7 @@ async function management(req: IncomingMessage, res: ServerResponse, path: strin
 }
 
 export function shortlinkServer(db: Pool, config: Config) {
+  const prefix = new URL(config.base).pathname.replace(/\/$/, '')
   let pendingClicks = 0
   async function handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Cache-Control', 'private, no-store')
@@ -82,7 +83,9 @@ export function shortlinkServer(db: Pool, config: Config) {
     }
     if (path === '/api/links' || path.startsWith('/api/links/')) return management(req, res, path, db, config)
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { code: 'METHOD_NOT_ALLOWED' })
-    const match = publicPath.exec(path)
+    // Proxies may preserve or strip the public prefix. Never prefix management routes.
+    const match = publicPath.exec(path) ?? (prefix && path.startsWith(prefix + '/')
+      ? publicPath.exec(path.slice(prefix.length)) : null)
     const row = match && (await db.query(`SELECT id,target_url FROM public.d4u_short_link
       WHERE namespace=$1 AND code=$2 AND revoked_at IS NULL AND expires_at>now()`, [match[1], match[2]])).rows[0]
     // Recheck on every redirect, including rows predating a change to the allowlist.

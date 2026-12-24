@@ -12,8 +12,12 @@
 | SHORTLINK_API_TOKEN | 机器接口专用随机密钥。为空时管理接口一律返回 503 |
 | SHORTLINK_ALLOWED_HOSTS | 额外允许的 HTTPS 主机名，逗号分隔，精确匹配，不含路径、通配符和端口。默认放行 `*.365d4u.com` 的 HTTPS 标准端口 |
 | SHORTLINK_ALLOWED_ORIGINS | `https://www.365d4u.com`，逗号分隔的 HTTPS origin，不含路径、凭据、通配符 |
-| SHORTLINK_PUBLIC_BASE_URL | `https://s.365d4u.com`，供返回的 short_url 使用 |
+| SHORTLINK_PUBLIC_BASE_URL | 默认 `https://s.365d4u.com`，可附加公开路径前缀，如 `https://testmedusa.365d4u.com/s` |
 | SHORTLINK_FALLBACK_URL | `https://www.365d4u.com/track/expired`，运维指定的可信 HTTPS 页面 |
+
+公开基础地址必须使用 HTTPS，末尾的单个 `/` 会自动去除。路径每段仅允许英文字母、数字、下划线和连字符。禁止凭据、查询串、片段、空路径段、点段和百分号编码。`SHORTLINK_ALLOWED_ORIGINS` 和后端的 `SHORTLINK_API_URL` 仍只接受纯 origin。
+
+配置 `SHORTLINK_PUBLIC_BASE_URL=https://testmedusa.365d4u.com/s/` 后，创建及列表接口返回的短链形如 `https://testmedusa.365d4u.com/s/p/Ab12Cd34`，同样适用于 `pay` 和 `g`。反代仅向公网开放这三个命名空间的 GET/HEAD 跳转，可保留或剥离 `/s` 前缀。管理接口和健康检查仍在内网根路径 `/api/links`、`/health`。启用前先更新 Medusa 的进度短链校验，否则旧版只接受根路径下的 `/p/<code>`。
 
 ## 本地启动
 

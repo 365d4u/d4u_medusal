@@ -9,8 +9,16 @@ function https(raw: unknown) {
 
 function origin(raw: string) {
   const url = https(raw)
-  if (!url || url.href !== url.origin + '/') throw new Error('Expected HTTPS origin')
+  if (!url || !/^https:\/\/[^/?#@]+\/?$/i.test(raw)) throw new Error('Expected HTTPS origin')
   return url.origin
+}
+
+function publicBase(raw: string) {
+  // Check the original path because URL parsing collapses dot segments.
+  const url = https(raw)
+  if (!url || !/^https:\/\/[^/?#@]+(?:\/[a-z0-9_-]+)*\/?$/i.test(raw))
+    throw new Error('Expected HTTPS shortlink base with an optional safe path')
+  return url.origin + url.pathname.replace(/\/$/, '')
 }
 
 export function configuration(env: NodeJS.ProcessEnv) {
@@ -25,7 +33,7 @@ export function configuration(env: NodeJS.ProcessEnv) {
   if (!fallback) throw new Error('Invalid fallback URL')
   return {
     fallback: fallback.href,
-    base: origin(env.SHORTLINK_PUBLIC_BASE_URL ?? 'https://s.365d4u.com'),
+    base: publicBase(env.SHORTLINK_PUBLIC_BASE_URL ?? 'https://s.365d4u.com'),
     secret: env.SHORTLINK_API_TOKEN?.trim(),
     target(raw: unknown) {
       const url = https(raw)

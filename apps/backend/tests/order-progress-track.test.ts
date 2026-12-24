@@ -280,7 +280,8 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
 
   const service = pgDir
     ? require('../../shortlink/dist/server').shortlinkServer(db,
-      require('../../shortlink/dist/config').configuration({SHORTLINK_API_TOKEN:secret}))
+      require('../../shortlink/dist/config').configuration({SHORTLINK_API_TOKEN:secret,
+        SHORTLINK_PUBLIC_BASE_URL:'https://testmedusa.365d4u.com/s/'}))
     : createServer((req,res) => {
       assert.equal(req.headers['x-shortlink-api-token'],secret)
       if (req.url==='/api/links/revoke-by-entity') { res.writeHead(200).end('{}');return }
@@ -293,7 +294,8 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   const shortened = await post(issuePath,{...input,ttl_days:1,create_short_link:true})
   assert.equal(shortened.status,201)
   const both = await shortened.json()
-  assert.match(both.short_url,/^https:\/\/s\.365d4u\.com\/p\/[a-zA-Z0-9]{8}$/)
+  assert.match(both.short_url,pgDir ? /^https:\/\/testmedusa\.365d4u\.com\/s\/p\/[a-zA-Z0-9]{8}$/
+    : /^https:\/\/s\.365d4u\.com\/p\/[a-zA-Z0-9]{8}$/)
   assert.ok(Math.abs(Date.parse(both.expires_at)-Date.now()-86400000)<10000)
   if (pgDir) {
     const redirect = await fetch(base+new URL(both.short_url).pathname,{redirect:'manual'})
@@ -317,6 +319,17 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal(degraded.status,201)
   assert.equal((await degraded.json()).short_url,undefined)
   assert.equal(calls,2)
+
+  let shortPath = '/team_1/s/p/abc123AB'
+  process.env.SHORTLINK_API_URL = await listen(t,createServer((_req,res) => {
+    res.writeHead(201).end(JSON.stringify({short_url:'https://testmedusa.365d4u.com'+shortPath}))
+  }))
+  const prefixed = await post(issuePath,{...input,create_short_link:true})
+  assert.equal(prefixed.status,201)
+  assert.equal((await prefixed.json()).short_url,'https://testmedusa.365d4u.com'+shortPath)
+  for (shortPath of ['/s/../p/abc123AB','/s//p/abc123AB','/s/pay/abc123AB','/s/p/abc123AB?','/s/p/abc123AB#','/s/p/abc']) {
+    assert.equal((await post(issuePath,{...input,create_short_link:true})).status,502)
+  }
 
   assert.equal((await post(confirmPath,{token,mode:'all'})).status,410)
   assert.equal((await post(confirmPath,{token:both.track_url.split('/').pop(),mode:'all'})).status,410)
@@ -661,7 +674,10 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       assert.deepEqual(await allocations(),expectedEntries)
     }
     const short='/admin/short-links'
-    assert.equal((await result(short+'?namespace=p&q='+notice.id)).count,1)
+    const progressLinks=await result(short+'?namespace=p&q='+notice.id)
+    assert.equal(progressLinks.count,1)
+    const progressLink=progressLinks.links[0]
+    assert.equal(progressLink.short_url,notice.short_url)
     await result(short,{target_url:notice.track_url},403)
     headers.staff='short-links'
     const general={target_url:'https://shop.365d4u.com/sale',custom_code:'Sale_A-1',title:'Sale link'}
@@ -677,7 +693,7 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       const pair=await Promise.all([result(short,payload,201),result(short,payload,201)])
       assert.deepEqual(pair[0],pair[1])
     }
-    const revoke=short+new URL(notice.short_url).pathname+'/revoke'
+    const revoke=short+'/'+progressLink.namespace+'/'+progressLink.code+'/revoke'
     await result(revoke,{})
     await result(revoke,{})
     assert.equal((await result(trackPath,{token:bearer})).status,'expired')

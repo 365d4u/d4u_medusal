@@ -14,6 +14,18 @@ const target_url = 'https://www.365d4u.com/track/test'
 const fallback = 'https://www.365d4u.com/track/expired'
 const config = configuration({ SHORTLINK_API_TOKEN: 'local-test' })
 
+test('public bases reject unsafe raw paths and allowed origins stay path-free', () => {
+  const host = 'https://testmedusa.365d4u.com'
+  assert.equal(configuration({ SHORTLINK_PUBLIC_BASE_URL: host+'/A_b-9/s/' }).base, host+'/A_b-9/s')
+  for (const raw of ['http://example.test/s','https://user:pass@example.test/s','https://@example.test/s',
+    ...['?','#','/s?foo=1','/s#frag','/.','/..','/s/../p','/s/./p','/%2e%2e/s','//','/s//','/s//p',
+      '/s/p.q','/s/a b','/s/%2F','/s/+','/s\\p','/s/中'].map(path => host+path)]) {
+    assert.throws(() => configuration({ SHORTLINK_PUBLIC_BASE_URL: raw }), /HTTPS shortlink base/, raw)
+  }
+  for (const path of ['/s','/s/','/s/..','/.','/?','/#'])
+    assert.throws(() => configuration({ SHORTLINK_ALLOWED_ORIGINS: host+path }), /HTTPS origin/)
+})
+
 test('classifies previews and stores only finite user-agent families', () => {
   for (const ua of ['WhatsApp','facebookexternalhit','Applebot','Googlebot','Slackbot','Twitterbot','Discordbot',
     'TelegramBot','LinkedInBot','Preview','curl','Wget','bot','crawler','spider']) {
@@ -68,6 +80,45 @@ function temporaryDatabase(t) {
   })
   return new Pool({connectionString:url})
 }
+
+test('PostgreSQL 17 creates, lists and redirects links with or without a public prefix', async t => {
+  const db = temporaryDatabase(t)
+  t.after(() => db.end())
+  for (const base of ['https://s.365d4u.com','https://testmedusa.365d4u.com/s']) {
+    for (const suffix of ['', '/']) {
+      const cfg = configuration({ SHORTLINK_PUBLIC_BASE_URL: base+suffix, SHORTLINK_API_TOKEN:'local-test' })
+      assert.equal(cfg.base, base)
+      const app = shortlinkServer(db, cfg)
+      app.listen(0, '127.0.0.1')
+      await once(app, 'listening')
+      const origin = 'http://127.0.0.1:'+app.address().port
+      const headers = { 'Content-Type':'application/json', 'X-Shortlink-Api-Token':'local-test' }
+      try {
+        for (const namespace of ['p','pay','g']) {
+          const res = await fetch(origin+'/api/links', {
+            method:'POST', headers, body:JSON.stringify({ namespace, target_url }),
+          })
+          assert.equal(res.status, 201)
+          const link = await res.json()
+          assert.equal(link.short_url, base+'/'+namespace+'/'+link.code)
+          const page = await (await fetch(origin+'/api/links?namespace='+namespace, { headers })).json()
+          assert.equal(page.links.find(row => row.id === link.id).short_url, link.short_url)
+          for (const path of new Set([new URL(link.short_url).pathname, '/'+namespace+'/'+link.code])) {
+            const redirect = await fetch(origin+path, { redirect:'manual' })
+            assert.equal(redirect.status, 302)
+            assert.equal(redirect.headers.get('location'), target_url)
+          }
+        }
+        for (const path of ['/s/api/links','/s/health','/wrong/p/abc123AB']) {
+          const res = await fetch(origin+path, { headers, redirect:'manual' })
+          assert.equal(res.headers.get('location'), fallback)
+        }
+      } finally {
+        await new Promise(resolve => app.close(resolve))
+      }
+    }
+  }
+})
 
 test('PostgreSQL 17 HTTP lifecycle', async t => {
   const db = temporaryDatabase(t)

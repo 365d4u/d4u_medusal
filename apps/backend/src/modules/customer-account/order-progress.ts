@@ -44,8 +44,9 @@ async function shorten(input: {ttl_days:number;created_by:string}, id: string, t
     entity_type:'order_progress_link',entity_ref:id,created_by:input.created_by,idempotency_key:id})
   if (typeof result?.short_url !== 'string') throw new Error('Missing short URL')
   const url = new URL(result.short_url)
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
-      !/^\/p\/[A-Za-z0-9]{8}$/.test(url.pathname)) throw new Error('Invalid short URL')
+  // The service returns a canonical public base, optionally mounted under a path.
+  if (url.protocol !== 'https:' || result.short_url !== url.origin + url.pathname ||
+      !/^(?:\/[A-Za-z0-9_-]+)*\/p\/[A-Za-z0-9]{8}$/.test(url.pathname)) throw new Error('Invalid short URL')
   return url.href
 }
 
