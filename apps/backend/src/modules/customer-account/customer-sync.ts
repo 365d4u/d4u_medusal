@@ -26,17 +26,21 @@ const candidates = `WITH RECURSIVE family AS (
   SELECT i.id,i.customer_no,i.email_normalized AS email,i.medusa_customer_id,f.nos AS family,
     e.linked_customer_id,
     (EXISTS (SELECT 1 FROM public.d4u_customer_identity other
-        WHERE other.email_normalized=i.email_normalized AND other.id<>i.id)
+        WHERE other.email_normalized=i.email_normalized AND other.id<>i.id AND other.status<>'revoked')
+      OR (e.id IS NULL AND EXISTS (SELECT 1 FROM public.d4u_flow_customer_email old
+        WHERE old.email_normalized=i.email_normalized AND old.email_status='revoked' AND old.flow_cus_id=ANY(f.nos)))
       OR EXISTS (SELECT 1 FROM public.d4u_flow_order_staging o
         WHERE o.flow_email_normalized=i.email_normalized
           AND (o.audit_bucket='C1_MULTI_CUS' OR NOT o.flow_cus_id=ANY(f.nos)))
       OR count(e.id) OVER (PARTITION BY i.id)>1
+      OR ($2 AND (e.id IS NULL OR i.source_id IS DISTINCT FROM e.id))
       OR (e.id IS NOT NULL AND (e.email_status<>'active' OR NOT e.flow_cus_id=ANY(f.nos)
         OR (e.crm_id IS NOT NULL AND e.crm_id IS DISTINCT FROM s.crm_id)))) AS denied
   FROM public.d4u_customer_identity i JOIN families f ON f.root=i.customer_no
-  LEFT JOIN public.d4u_flow_customer_email e ON e.email_normalized=i.email_normalized
+  LEFT JOIN public.d4u_flow_customer_email e ON e.email_normalized=i.email_normalized AND e.email_status<>'revoked'
   LEFT JOIN public.d4u_flow_customer_staging s ON s.flow_cus_id=e.flow_cus_id
-  WHERE i.status='active' ORDER BY i.customer_no,i.is_primary DESC,i.created_at,i.id`
+  WHERE i.status='active' AND (NOT $2 OR i.source='legacy_flow_migration')
+  ORDER BY i.customer_no,i.is_primary DESC,i.created_at,i.id`
 
 type Link = {id:string,customer_no:string,customer_id:string,name:string}
 async function importedNames(db:Connection, links:Link[], apply:boolean) {
@@ -78,13 +82,15 @@ export async function syncCustomerAccounts(db:Connection,apply:boolean,backfill=
         FROM public.d4u_customer_profile
         WHERE customer_no=ANY($1) ORDER BY customer_no ${apply?'FOR UPDATE':''}`,[numbers])
       const byNo = new Map(profiles.map(p=>[p.customer_no,p]))
-      const {rows:identities} = await db.query<Identity>(candidates,[numbers])
+      const {rows:identities} = await db.query<Identity>(candidates,[numbers,backfill])
       const {rows:reserved} = await db.query<{id:string,email:string|null,no:string|null}>(`
-        SELECT medusa_customer_id AS id,email_normalized AS email,customer_no AS no
+        SELECT medusa_customer_id AS id,email_normalized AS email,
+          CASE WHEN status<>'revoked' THEN customer_no END AS no
           FROM public.d4u_customer_identity WHERE medusa_customer_id=ANY($1)
         UNION ALL SELECT primary_medusa_customer_id,NULL,customer_no FROM public.d4u_customer_profile
           WHERE primary_medusa_customer_id=ANY($1)
-        UNION ALL SELECT linked_customer_id,email_normalized,flow_cus_id FROM public.d4u_flow_customer_email
+        UNION ALL SELECT linked_customer_id,email_normalized,CASE WHEN email_status<>'revoked' THEN flow_cus_id END
+          FROM public.d4u_flow_customer_email
           WHERE linked_customer_id=ANY($1)`,[state.owners.map(o=>o.id)])
       const create:SilentCustomer[] = [], links:Link[] = [], existing:Link[] = []
       const names = new Map<string,string>(), primary = new Map<string,string>()

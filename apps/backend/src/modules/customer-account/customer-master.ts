@@ -76,7 +76,8 @@ export async function ensureWebsiteCustomerProfile(db: Connection, input: Websit
     WHERE email_normalized=$1 OR medusa_customer_id=$2`,[email,id])
   if (rows.length) {
     const identity = rows.find(i => i.status==='active' && i.email_normalized===email)
-    if (!identity || rows.some(i => i.medusa_customer_id===id && i.id!==identity.id)) return null
+    if (!identity || rows.some(i => i.medusa_customer_id===id && i.id!==identity.id &&
+        (i.status!=='revoked' || i.email_normalized!==email))) return null
     const root = await resolveRootCustomer(db,{email,medusa_customer_id:id})
     if (!root) return null
     if (!identity.medusa_customer_id || (input.verified && !identity.verified_at)) {

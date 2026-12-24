@@ -19,8 +19,8 @@ export async function hasCustomerMaster(db: Connection) {
 type Lookup = { customer_no: string } | { email: string, medusa_customer_id?: string } | { medusa_customer_id: string }
 const allowed = `i.status='active'
   AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity deny
-    WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','revoked','hold'))
-  AND NOT (${deniedLegacyMailbox('i.email_normalized')})
+    WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','hold'))
+  AND NOT (${deniedLegacyMailbox('i.email_normalized',true)})
   AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
     WHERE s.flow_email_normalized=i.email_normalized AND s.audit_bucket='C1_MULTI_CUS')`
 
@@ -62,6 +62,9 @@ export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promi
     ), members AS (
       SELECT i.email_normalized,i.medusa_customer_id FROM public.d4u_customer_identity i
       WHERE i.customer_no=ANY(ARRAY(SELECT customer_no FROM family)) AND ${allowed}
+        AND NOT EXISTS (SELECT 1 FROM public.customer owner WHERE owner.id=$3
+          AND owner.metadata->>'source'='flow_import'
+          AND owner.metadata->>'flow_cus_id' NOT IN (SELECT customer_no FROM family))
         AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
           LEFT JOIN public.d4u_flow_customer_staging s ON s.flow_cus_id=e.flow_cus_id
           WHERE e.email_normalized=i.email_normalized AND e.email_status='active'
@@ -83,9 +86,13 @@ export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promi
 
 // Probe each legacy partial index separately. A manual grant may collide
 // with another active row without having been tagged by the importer.
-function deniedLegacyMailbox(key:string) {
+function deniedLegacyMailbox(key:string,masterGrant=false) {
   return `EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
-      WHERE e.email_normalized=${key} AND e.email_status<>'active')
+      WHERE e.email_normalized=${key} AND e.email_status<>'active'
+        ${masterGrant ? `AND (e.email_status<>'revoked' OR
+          (e.flow_cus_id IN (SELECT customer_no FROM family) AND NOT EXISTS (
+            SELECT 1 FROM public.d4u_flow_customer_email live
+            WHERE live.email_normalized=e.email_normalized AND live.email_status='active')))` : ''})
     OR EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
       WHERE e.email_normalized=${key} AND e.email_status='active' OFFSET 1)`
 }

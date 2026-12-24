@@ -50,7 +50,7 @@ if (process.env.CUSTOMER_SYNC_TEST_PG_DIR) test('PG17 silent account creation, c
         (2,'orphan',false,'active',NULL),(2,'duplicate',false,'active',NULL),
         (2,'other',false,'active',NULL),(2,'denied-elsewhere',false,'active',NULL),
         (3,'legacy',false,'active','import'),(4,'google',true,'active',NULL),
-        (5,'guest',true,'active',NULL),(6,'denied-elsewhere',false,'revoked',NULL),
+        (5,'guest',true,'active',NULL),(6,'denied-elsewhere',false,'hold',NULL),
         (6,'wrong-owner',false,'revoked','other')) v(n,email,is_primary,status,owner)`)
   const protectedState = async ()=>(await pg.query(`SELECT
     (SELECT json_agg(c ORDER BY id) FROM customer c WHERE id IN ('member','guest','google','other')) AS members,
@@ -98,8 +98,8 @@ if (process.env.CUSTOMER_SYNC_TEST_PG_DIR) test('PG17 silent account creation, c
 
   await t.test('later directory imports fill exact live grants and cannot resurrect a denied address',async()=>{
     await pg.query(`INSERT INTO d4u_customer_profile(customer_no,source) VALUES ('CUS7','legacy_flow_migration');
-      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,is_primary)
-        VALUES ('CID_'||upper(md5('late')),'CUS7','late@example.test',true)`)
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,is_primary,source)
+        VALUES ('CID_'||upper(md5('late')),'CUS7','late@example.test',true,'legacy_flow_migration')`)
     const input = [{flow_cus_id:'CUS7',raw_email:'late@example.test; revoked@example.test',crm_id:null,
       display_name:'Late',phone:null,contact_channel:null,merged_into_cus_id:null,source_updated_at:null,
       snapshot_at:new Date().toISOString()}]

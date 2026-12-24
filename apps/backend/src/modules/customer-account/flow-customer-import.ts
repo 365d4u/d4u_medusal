@@ -49,14 +49,18 @@ export async function blockedImportEmails(db:Connection, batch:{email_normalized
     SELECT b.email_normalized AS email FROM batch b JOIN public.d4u_flow_order_staging s
       ON s.flow_email_normalized=b.email_normalized WHERE s.audit_bucket='C1_MULTI_CUS'
     UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_flow_customer_email e USING(email_normalized)
-      WHERE e.email_status<>'active' OR e.flow_cus_id<>b.flow_cus_id
-        OR (e.linked_customer_id IS NOT NULL AND e.linked_customer_id IS DISTINCT FROM b.owner)
+      WHERE (e.email_status<>'revoked' OR e.flow_cus_id=b.flow_cus_id) AND
+        (e.email_status<>'active' OR e.flow_cus_id<>b.flow_cus_id
+          OR (e.linked_customer_id IS NOT NULL AND e.linked_customer_id IS DISTINCT FROM b.owner))
     UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_flow_customer_email e
       ON e.linked_customer_id=b.owner WHERE e.email_normalized<>b.email_normalized
     ${master ? `UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_customer_identity i USING(email_normalized)
       JOIN public.d4u_customer_profile p USING(customer_no)
-      WHERE i.status<>'active' OR p.status<>'active' OR i.customer_no<>b.flow_cus_id
-        OR (i.medusa_customer_id IS NOT NULL AND i.medusa_customer_id IS DISTINCT FROM b.owner)
+      WHERE (i.status<>'revoked' OR i.customer_no=b.flow_cus_id OR NOT EXISTS (
+          SELECT 1 FROM public.d4u_customer_identity live WHERE live.customer_no=b.flow_cus_id
+            AND live.email_normalized=b.email_normalized AND live.status='active'))
+        AND (i.status<>'active' OR p.status<>'active' OR i.customer_no<>b.flow_cus_id
+          OR (i.medusa_customer_id IS NOT NULL AND i.medusa_customer_id IS DISTINCT FROM b.owner))
       UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_customer_identity i
         ON i.medusa_customer_id=b.owner WHERE i.email_normalized<>b.email_normalized
       UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_customer_profile p
@@ -74,6 +78,7 @@ export async function attachImportedAccounts(db:Connection, links:{email:string,
       UPDATE public.d4u_customer_identity i SET medusa_customer_id=l.customer_id,updated_at=now()
       FROM jsonb_to_recordset($1) l(email text,customer_id text,cus text)
       WHERE i.email_normalized=l.email AND i.customer_no=l.cus AND i.status='active' AND i.medusa_customer_id IS NULL
+        AND i.source='legacy_flow_migration'
       RETURNING i.customer_no,i.email_normalized,i.medusa_customer_id,i.is_primary,i.created_at,i.id
     ), preferred AS (
       SELECT DISTINCT ON (customer_no) customer_no,medusa_customer_id,email_normalized FROM attached
