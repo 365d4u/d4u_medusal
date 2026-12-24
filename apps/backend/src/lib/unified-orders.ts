@@ -92,7 +92,8 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
         return work.transaction(async db=>{
           await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
           if (action==='list') return listUnifiedOrders(db,search.parse(req.query))
-          return {order:await getUnifiedOrderDetail(db,field.parse(req.params.id))}
+          const order=await getUnifiedOrderDetail(db,field.parse(req.params.id))
+          return {order,latest_progress_status:order.latest_progress_status}
         })
       })
       if (action.startsWith('media-')) markAuditCommitted(req)

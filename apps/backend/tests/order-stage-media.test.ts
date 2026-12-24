@@ -91,6 +91,8 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     VALUES ('piece','CD1','website_admin','bespoke','active','Ring',100000),
       ('old','CD2','legacy_flow','bespoke','active','Old piece',50000),
       ('other','CD3','website_admin','standard','active','Standard',10000);
+    INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS648');
+    UPDATE d4u_order SET customer_no='CUS648' WHERE id='piece';
     INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
       gallery_kind,media_type,media_url,snapshot_at)
     SELECT ext,'old','CD2','legacy',ext,'sketch',CASE WHEN ext IN ('mp4','mov','webm') THEN 'video' ELSE 'image' END,
@@ -252,6 +254,7 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     const completed = await api(path,200,{...target('finished'),media_type:'video',media_url:video.media_url,
       r2_key:video.r2_key,is_visible:true})
     assert.equal(completed.media.media_type,'video')
+    assert.equal((await detail()).latest_progress_status.notify_bucket,'finished')
     await api('/old/stage-media/'+casting.id,404,{is_visible:false},true,'PATCH')
     await patch(casting.id,false)
     await blocked(['finished'],'PREVIOUS_PRODUCTION_STEP_REQUIRED')

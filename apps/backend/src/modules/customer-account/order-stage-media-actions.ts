@@ -1,3 +1,4 @@
+import { enqueueProgressMedia } from './progress-queue'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signStageUpload, stageUploadBinding, verifyStageUpload, type StageUploadVerifier } from '../../lib/order-stage-media-upload'
 import {
@@ -131,6 +132,7 @@ export async function commitOrderStageMedia(work:AccountWork,id:string,body:unkn
         media_url,version_no,versionId,actor.actor_id,is_visible,
         version.media.reduce((n,file)=>Math.max(n,file.sort_order),-1)+1])
     if (!media) throw new AccountError(409,'MEDIA_ALREADY_REGISTERED')
+    if (is_visible) await enqueueProgressMedia(db,id,stage_bucket,versionId,version_no)
     await audit(db,id,actor,'',{stage_bucket,version_no,media_id:media.id,is_visible})
     return {media}
   })

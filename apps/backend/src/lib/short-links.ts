@@ -1,3 +1,4 @@
+import { revokeProgressNotice } from '../modules/customer-account/progress-queue'
 import { z } from '@medusajs/framework/zod'
 import { CustomizationError, type Connection } from '../modules/customization/store'
 import { sha256 } from '../modules/payment-shared/security'
@@ -60,7 +61,6 @@ export async function revokeShortLink(db:Connection,namespace:string,code:string
   if (!shortLinkNamespaces.some(n=>n===namespace) || !shortLinkCode.test(code))
     throw new CustomizationError(400,'INVALID_LINK','Check the namespace and code')
   // Revoke the bearer first. An unavailable shortener must never leave a usable track URL.
-  if (namespace==='p') await db.query(`UPDATE public.d4u_order_progress_link
-    SET revoked_at=now(),updated_at=now() WHERE short_code=$1 AND revoked_at IS NULL`,[code])
+  if (namespace==='p') await revokeProgressNotice(db,'short_code',code)
   return shortLinkRequest<AdminShortLinkRevokeResponse>('/'+namespace+'/'+code+'/revoke',{})
 }

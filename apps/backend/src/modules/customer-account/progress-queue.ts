@@ -1,0 +1,82 @@
+import { CustomizationError, type Connection } from '../customization/store'
+import type { LatestProgressStatus, OrderProgressNotifyBucket } from '../../shared/contracts'
+import { progressEligible } from './progress-owner'
+
+// Start from the current formal owner, never the stale customer_no cached at enqueue.
+export const queueRoots = `lineage AS (
+    SELECT DISTINCT customer_no AS member, customer_no, 1 AS depth FROM candidates
+    UNION ALL
+    SELECT l.member,p.merged_into_customer_no,l.depth+1
+    FROM lineage l JOIN public.d4u_customer_profile p USING(customer_no)
+    WHERE p.status='merged' AND l.depth<64
+  ), roots AS (
+    SELECT l.member,p.customer_no,p.display_name FROM lineage l
+    JOIN public.d4u_customer_profile p USING(customer_no) WHERE p.status='active'
+  )`
+
+export const inProgress = `${progressEligible}
+    AND lower(btrim(o.status)) NOT IN ('ready','shipping','shipped','delivered','completed')
+    AND coalesce(o.current_stage,'') NOT IN ('ready','shipping','delivered','completed')`
+
+export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderProgressNotifyBucket,
+  versionId:string,version:number) {
+  await db.query(`WITH RECURSIVE candidates AS (
+      SELECT o.customer_no FROM public.d4u_order o WHERE o.id=$1 AND ${inProgress}
+    ), ${queueRoots}
+    INSERT INTO public.d4u_order_progress_queue
+      (order_id,customer_no,notify_bucket,stage_version_id,version_no,trigger_source,latest_media_at)
+    SELECT $1,customer_no,$2,$3,$4,$5,now() FROM roots
+    ON CONFLICT(order_id) DO UPDATE SET customer_no=excluded.customer_no,notify_bucket=excluded.notify_bucket,
+      stage_version_id=excluded.stage_version_id,version_no=excluded.version_no,trigger_source=excluded.trigger_source,
+      status='pending',latest_media_at=now(),updated_at=now(),latest_link_id=NULL,notified_at=NULL,
+      confirmed_at=NULL,dismissed_at=NULL,dismissed_by=NULL`,
+    [id,bucket,versionId,version,version>1?'new_version':'stage_media_commit'])
+}
+
+export async function closePendingProgress(db:Connection,id:string,cancelled:boolean) {
+  await db.query(`UPDATE public.d4u_order_progress_queue SET updated_at=now(),
+      status=CASE WHEN $2 THEN 'dismissed' ELSE 'confirmed' END,
+      dismissed_at=CASE WHEN $2 THEN now() END,confirmed_at=CASE WHEN NOT $2 THEN now() END
+    WHERE order_id=$1 AND status='pending'`,[id,cancelled])
+}
+
+// Both customer confirmation and verified capture/replay can close the current notice.
+// A delayed response from an older link must never close the next revision.
+export async function confirmProgressQueue(db:Connection,selection:{link:string;ids:string[]}|{card:string}) {
+  const byCard='card' in selection
+  await db.query(`UPDATE public.d4u_order_progress_queue q SET status='confirmed',confirmed_at=now(),updated_at=now()
+    FROM public.d4u_order_progress_link_item i
+    WHERE q.order_id=i.order_id AND q.latest_link_id=i.link_id AND q.status='notified'
+      AND ${byCard?'i.payment_card_id=$1 AND i.paid_at IS NOT NULL':'i.link_id=$1 AND i.id=ANY($2::text[])'}`,
+    byCard?[selection.card]:[selection.link,selection.ids])
+}
+
+// Both the progress history and the short-link manager can revoke a bearer.
+export async function revokeProgressNotice(db:Connection,key:'id'|'short_code',value:string) {
+  const {rows}=await db.query<{id:string;revoked_at:Date;short_code:string|null}>(`WITH revoked AS (
+      UPDATE public.d4u_order_progress_link SET revoked_at=coalesce(revoked_at,now()),updated_at=now()
+      WHERE ${key}=$1 RETURNING id,revoked_at,short_code
+    ), requeued AS (
+      UPDATE public.d4u_order_progress_queue q SET status='pending',notified_at=NULL,latest_link_id=NULL,updated_at=now()
+      FROM revoked r WHERE q.latest_link_id=r.id AND q.status='notified'
+    ) SELECT * FROM revoked`,[value])
+  return rows[0]
+}
+
+export async function dismissProgressQueue(db:Connection,id:string,actor:string) {
+  const {rows}=await db.query(`UPDATE public.d4u_order_progress_queue SET status='dismissed',
+    dismissed_at=now(),dismissed_by=$2,updated_at=now() WHERE order_id=$1 AND status='pending'
+    RETURNING order_id,status AS queue_status`,[id,actor])
+  if (!rows.length) throw new CustomizationError(409,'PROGRESS_NOT_PENDING','Refresh the pending queue')
+  return rows[0]
+}
+
+export const progressStatusColumns = `q.status queue_status,q.notify_bucket,q.version_no,q.latest_link_id,
+  l.short_url latest_short_url,q.notified_at,q.confirmed_at`
+
+export async function latestProgressStatus(db:Connection,id:string) {
+  const {rows}=await db.query<LatestProgressStatus>(`SELECT ${progressStatusColumns}
+    FROM public.d4u_order_progress_queue q LEFT JOIN public.d4u_order_progress_link l ON l.id=q.latest_link_id
+    WHERE q.order_id=$1`,[id])
+  return rows[0]??null
+}

@@ -29,7 +29,7 @@ export const studioStages = ['sketch', 'cad', 'production', 'ready', 'shipping',
 export type StudioStage = typeof studioStages[number]
 
 export const orderProgressFocusStages = [
-  'sketch', 'cad', 'wax', 'casting',
+  'sketch', 'cad', 'wax', 'casting', 'finished',
 ] as const
 export type OrderProgressFocusStage = typeof orderProgressFocusStages[number]
 export interface OrderProgressTrackRequest { token: string }
@@ -40,14 +40,83 @@ export interface OrderProgressTrackOrder {
   current_stage: StudioStage | null
   stage_updates: Partial<Record<StudioStage, string>>
   preview_url: string | null
-  galleries: { kind: 'sketch' | 'cad' | 'wax' | 'casting'; media: StudioMedia[] }[]
+  galleries: { kind: OrderProgressFocusStage; media: StudioMedia[] }[]
 }
 // Public labels are a vocabulary, never arbitrary CRM text or staff notes.
 export const progressMilestoneLabels = [
   'Sketch Fee', 'Design Fee', '2D Design Fee', '3D Design Fee', 'CAD Fee', 'Wax Model Fee',
-  'Casting Fee', 'Deposit', 'Production Deposit', 'Production Payment', 'Installment', 'Final Balance',
+  'Casting Fee', 'Deposit', 'Production Deposit', 'Production Payment', 'Installment', 'Final Balance', '3D Design Payment', 'Progress Payment',
 ] as const
 export type ProgressMilestoneLabel = typeof progressMilestoneLabels[number]
+export const defaultProgressMilestoneLabels = {
+  sketch: '3D Design Payment', cad: 'Production Deposit', wax: 'Progress Payment',
+  casting: 'Progress Payment', finished: 'Final Balance',
+} as const satisfies Record<OrderProgressFocusStage, ProgressMilestoneLabel>
+
+export type OrderProgressQueueStatus = 'pending' | 'notified' | 'confirmed' | 'dismissed'
+export type OrderProgressNotifyBucket = OrderProgressFocusStage
+export type OrderProgressThresholdStatus = 'below_threshold' | 'met_threshold' | 'unpriced' | 'production_update'
+
+export interface LatestProgressStatus {
+  queue_status: OrderProgressQueueStatus
+  notify_bucket: OrderProgressNotifyBucket
+  version_no: number
+  latest_link_id: string | null
+  latest_short_url: string | null
+  notified_at: string | null
+  confirmed_at: string | null
+}
+
+/** Money uses exact decimal cents strings, as in unified orders. */
+export interface AdminOrderProgressQueueItem extends LatestProgressStatus {
+  order_id: string
+  order_no: string
+  title: string
+  customer_no: string
+  customer_name: string | null
+  current_stage: StudioStage | null
+  stage_version_id: string | null
+  trigger_source: string
+  threshold_status: OrderProgressThresholdStatus
+  product_total_cents: string | null
+  grand_total_cents: string | null
+  total_paid_cents: string
+  remaining_cents: string | null
+  target_threshold_cents: string | null
+  suggested_amount_cents: string
+  media_count: number
+  preview_url: string | null
+  latest_media_at: string | null
+  updated_at: string
+}
+export interface AdminOrderProgressQueueCustomerGroup {
+  customer_no: string
+  customer_name: string | null
+  customer_email: string | null
+  can_collect: boolean
+  orders: AdminOrderProgressQueueItem[]
+  total_suggested_cents: string
+  latest_media_at: string | null
+}
+export interface AdminOrderProgressQueueRequest {
+  status?: Exclude<OrderProgressQueueStatus, 'dismissed'> | 'all'
+  bucket?: OrderProgressNotifyBucket | 'all'
+  q?: string
+  limit?: number
+  offset?: number
+}
+export interface AdminOrderProgressQueueResponse {
+  groups: AdminOrderProgressQueueCustomerGroup[]
+  counts: {
+    pending: number
+    notified: number
+    confirmed: number
+    by_bucket: Record<OrderProgressNotifyBucket, number>
+  }
+  total_orders: number
+  total_customers: number
+}
+export interface AdminOrderProgressDismissResponse { order_id: string; queue_status: 'dismissed' }
 export type OrderProgressStatus = 'pending' | 'confirmed_unpaid' | 'confirmed_no_payment' | 'paid'
 export interface OrderProgressTerms {
   focus_stage: OrderProgressFocusStage | null
@@ -157,7 +226,13 @@ export interface AdminOrderProgressSearchRequest { q: string }
 export interface AdminOrderProgressSearchResponse {
   customers: (AdminProgressOwner & { can_collect: boolean; orders: AdminProgressOrder[] })[]
 }
-export interface AdminOrderProgressListRequest { limit?: number; offset?: number }
+export interface AdminOrderProgressListRequest {
+  limit?: number
+  offset?: number
+  customer_no?: string
+  status?: 'all' | 'active' | 'revoked' | 'expired'
+  q?: string
+}
 export interface AdminOrderProgressListResponse {
   count: number
   limit: number

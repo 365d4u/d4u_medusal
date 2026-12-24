@@ -6,6 +6,14 @@ import type { AdminProgressOwner, StudioOrderDetail } from '../../shared/contrac
 
 // Only the formal order owns the piece. A source number is a search alias,
 // never an authorization grant or the target of a payment.
+export const progressEligible = `${progressOrderVisibility}
+    AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
+    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
+    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
+      LEFT JOIN public.d4u_flow_order_staging f ON f.id=s.source_key
+      WHERE s.order_id=o.id AND s.source_system='flow_staging'
+        AND (f.id IS NULL OR f.audit_bucket IN ('C1_MULTI_CUS','BAD_ORDER_NO')))`
+
 export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
   o.legacy_order_no,o.title,o.fulfillment_mode,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
   o.product_total_cents::text,o.shipping_fee_cents::text,o.adjustment_cents::text,
@@ -17,13 +25,7 @@ export const progressOrders = `SELECT o.id order_id,o.customer_no,upper(btrim(o.
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key
     CROSS JOIN LATERAL unnest(ARRAY[s.legacy_order_no,f.order_no,f.flow_product_no]) n
     WHERE s.order_id=o.id AND n IS NOT NULL) aliases
-  FROM public.d4u_order o WHERE ${progressOrderVisibility}
-    AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
-    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
-    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
-      LEFT JOIN public.d4u_flow_order_staging f ON f.id=s.source_key
-      WHERE s.order_id=o.id AND s.source_system='flow_staging'
-        AND (f.id IS NULL OR f.audit_bucket IN ('C1_MULTI_CUS','BAD_ORDER_NO')))`
+  FROM public.d4u_order o WHERE ${progressEligible}`
 
 export interface ProgressOrder extends Pick<StudioOrderDetail,'order_no'|'title'|'preview_url'|'current_stage'> {
   order_id:string
@@ -100,7 +102,23 @@ export function assertSameOwner(link:AdminProgressOwner,current:AdminProgressOwn
 }
 
 export function checkCharge(order:ProgressOrder,cents:number,paidAtIssue=order.total_paid_cents) {
-  if (cents && (order.currency_code!=='usd' || order.minor_digits!==2 || order.grand_total_cents===null ||
-      paidAtIssue!==order.total_paid_cents || BigInt(order.total_paid_cents)+BigInt(cents)>BigInt(order.grand_total_cents)))
+  if (!cents) return
+  if (order.grand_total_cents===null)
+    throw new CustomizationError(400,'ORDER_PRICE_REQUIRED','Set an order price before requesting a payment')
+  if (order.currency_code!=='usd' || order.minor_digits!==2 ||
+      paidAtIssue!==order.total_paid_cents || BigInt(order.total_paid_cents)+BigInt(cents)>BigInt(order.grand_total_cents))
     throw new CustomizationError(409,'BALANCE_CHANGED','Check the outstanding balance and issue a new link')
+}
+
+export function remainingCents(order:Pick<ProgressOrder,'grand_total_cents'|'total_paid_cents'>) {
+  if (order.grand_total_cents===null) return null
+  const due=BigInt(order.grand_total_cents)-BigInt(order.total_paid_cents)
+  return due>0n ? due : 0n
+}
+
+export function currentCharge(order:ProgressOrder,issued:number) {
+  const due=remainingCents(order)
+  const cents=due===null ? 0 : due<BigInt(issued) ? Number(due) : issued
+  checkCharge(order,cents)
+  return cents
 }

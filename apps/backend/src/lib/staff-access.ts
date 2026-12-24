@@ -21,7 +21,7 @@ export const STAFF_PAGES = [
   {id:'contact-channels-edit',label:'Edit contact channels',paths:['/settings/contact-channels'],api:[]},
   {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
   {id:'short-links',label:'短链管理',paths:['/short-links'],api:[]},
-  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards','order-progress-links']},
+  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders','/order-progress'],api:['custom-orders','payment-cards','order-progress-links']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'products-publish',label:'商品上架/下架',paths:[],api:[]},
@@ -129,6 +129,11 @@ export function canPublishProducts(grant?: StaffGrant | null) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/order-progress-queue(?:\/|$)/.test(resource)) {
+    return (grant.super_admin || grant.pages.includes('custom-orders')) &&
+      ((method==='GET' && /^\/admin\/order-progress-queue\/?$/.test(resource)) ||
+       (method==='POST' && /^\/admin\/order-progress-queue\/[A-Za-z0-9_-]{1,128}\/dismiss\/?$/.test(resource)))
+  }
   if (/^\/admin\/short-links(?:\/|$)/.test(resource)) {
     const manage=grant.super_admin || grant.pages.includes('short-links')
     if (/^\/admin\/short-links\/?$/.test(resource))

@@ -41,15 +41,19 @@ export function visibleOrderMediaBatch(db:Connection,ids:string[]) {
   return ownedOrderMediaBatch(db,ids,false)
 }
 
+// Reuse the exact same ownership checks during cold start. The caller supplies files.
+export const ownedMediaCtes = `batch AS (
+    SELECT * FROM files WHERE source_system<>'website_admin'
+  ), ${owners}, owned AS (
+    SELECT order_id,${mediaColumns} FROM resolved WHERE owner_id=order_id
+    UNION ALL SELECT order_id,${mediaColumns} FROM files WHERE source_system='website_admin'
+  )`
+
 async function ownedOrderMediaBatch(db:Connection,ids:string[],includeHidden:boolean) {
   const {rows} = await db.query<OwnedMedia & {order_id:string}>(`WITH files AS (
       SELECT * FROM public.d4u_order_stage_media WHERE order_id=ANY($1::text[]) AND (is_visible OR $2)
-    ), batch AS (
-      SELECT * FROM files WHERE source_system<>'website_admin'
-    ), ${owners}
-    SELECT order_id,${mediaColumns} FROM resolved WHERE owner_id=order_id
-    UNION ALL SELECT order_id,${mediaColumns} FROM files WHERE source_system='website_admin'
-    ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids,includeHidden])
+    ), ${ownedMediaCtes}
+    SELECT * FROM owned ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids,includeHidden])
   return rows
 }
 

@@ -1,3 +1,4 @@
+import { checkCharge } from '../../modules/customer-account/progress-owner'
 import { assertNoPending } from '../../modules/customization/card-recovery'
 import { randomBytes } from 'node:crypto'
 import { assertPhysicalJewelryAnchor, assertPaymentCardItem, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU,
@@ -50,7 +51,10 @@ export async function validateFlowCard(db:Connection,rt:CustomizationRuntime,car
   if (!link || link.customer_id!==card.customer_id || link.customer_email!==card.customer_email ||
       card.currency_code!==link.currency_code) invalid()
   // The primary billing account may be bound to a different piece on this link.
-  await currentOrders(db,link,await readItems(db,[link.id]),lock)
+  const allocations=await readItems(db,[link.id])
+  const orders=await currentOrders(db,link,allocations,lock)
+  for (const i of allocations) if (i.payment_card_id===card.id)
+    checkCharge(orders.get(i.order_id)!,i.next_amount_cents,i.card_paid_cents)
   // Distinct links for one piece have distinct allocation IDs. Serialize on
   // the formal orders above, then include sibling allocations in recovery.
   if (lock) {

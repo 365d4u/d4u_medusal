@@ -1,14 +1,15 @@
 import { checkedOrigin, shortLinkRequest } from '../../lib/short-links'
 import { randomBytes } from 'node:crypto'
 import { z } from '@medusajs/framework/zod'
-import { orderProgressFocusStages, progressMilestoneLabels, studioOrderNumber, type AdminOrderProgressCreateResponse,
+import { defaultProgressMilestoneLabels, orderProgressFocusStages, progressMilestoneLabels, studioOrderNumber, type AdminOrderProgressCreateResponse,
   type AdminOrderProgressRevokeResponse, type OrderProgressConfirmRequest, type OrderProgressConfirmResponse } from '../../shared/contracts'
 import { CustomizationError, newId, type Connection, type CustomizationRuntime } from '../customization/store'
 import { assertNoPending } from '../customization/card-recovery'
 import { sha256 } from '../payment-shared/security'
 import { issueFlowCard } from '../../workflows/customization/flow-card'
-import { checkCharge, matchNumbers, orderNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { currentOrders, display, readItems, readLink } from './progress-read'
+import { assertSameOwner, checkCharge, matchNumbers, orderNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { confirmProgressQueue, revokeProgressNotice } from './progress-queue'
+import { currentOrders, display, mediaGroups, readItems, readLink, repriceProgressItems } from './progress-read'
 export { resolveProgressLink, listProgressLinks, searchProgressCustomers } from './progress-read'
 
 const identifier = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f-\x9f]+$/)
@@ -51,7 +52,8 @@ async function shorten(input: {ttl_days:number;created_by:string}, id: string, t
 }
 
 export async function issueProgressLink(db:Connection,raw:unknown,
-  ensure?:CustomizationRuntime['acl']['resolveOrEnsureCustomer']):Promise<AdminOrderProgressCreateResponse> {
+  ensure?:CustomizationRuntime['acl']['resolveOrEnsureCustomer'],
+  transaction?:CustomizationRuntime['transaction']):Promise<AdminOrderProgressCreateResponse> {
   const parsed = internalProgressInput.safeParse(raw)
   if (!parsed.success) fail(400,'INVALID_REQUEST','Select 1–20 orders with valid stages and amounts')
   const input = parsed.data
@@ -89,27 +91,66 @@ export async function issueProgressLink(db:Connection,raw:unknown,
     try { short_url=await shorten(input,id,track_url) } catch { /* Optional service, long URL still works. */ }
   }
   if (!short_url && input.create_short_link) fail(502,'SHORTLINK_CREATE_FAILED','Short link unavailable')
-  const items = orders.map((o,n)=>({id:newId('opi'),order_id:o.order_id,order_no:o.order_no,paid_at_issue:o.total_paid_cents,
-    focus_stage:entries[n].focus_stage,milestone_label:entries[n].milestone_label,next_amount_cents:entries[n].next_amount_cents,sort_order:n}))
-  // A single statement activates the credential and all of its allocations atomically.
-  const {rows:[link]} = await db.query<{expires_at:Date}>(`WITH link AS (
-    INSERT INTO public.d4u_order_progress_link
-      (id,token_hash,customer_id,customer_email,customer_no,crm_id,currency_code,short_code,short_url,expires_at,created_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '24 hours',$11) RETURNING id,expires_at
-    ), items AS (
-      INSERT INTO public.d4u_order_progress_link_item
-        (id,link_id,order_id,order_no,paid_at_issue,focus_stage,milestone_label,next_amount_cents,sort_order)
-      SELECT x.id,l.id,x.order_id,x.order_no,x.paid_at_issue,x.focus_stage,x.milestone_label,x.next_amount_cents,x.sort_order
-      FROM link l CROSS JOIN jsonb_to_recordset($12::jsonb) x(id text,order_id text,order_no text,paid_at_issue bigint,
-        focus_stage text,milestone_label text,next_amount_cents int,sort_order int)
-    ) SELECT expires_at FROM link`,[id,sha256(token),owner.customer_id,owner.customer_email,owner.customer_no,owner.crm_id,
-    input.currency_code,short_url?.slice(-8) ?? null,short_url ?? null,input.ttl_days,input.created_by,JSON.stringify(items)])
-  return {id,track_url,expires_at:link.expires_at.toISOString(),...(short_url && {short_url})}
+  // Do not hold order locks across customer provisioning or shortener I/O.
+  // Admin issuance serializes with uploads and rechecks prices after those calls.
+  async function activate(tx:Connection) {
+    if (transaction) {
+      const fresh=await tx.query<ProgressOrder>(progressOrders+' AND o.id=ANY($1::text[]) ORDER BY o.id FOR UPDATE OF o',
+        [orders.map(o=>o.order_id)])
+      if (fresh.rows.length!==orders.length) fail(409,'OWNER_CHANGED','Refresh the selected orders')
+      assertSameOwner(owner,await progressOwner(tx,fresh.rows,true),entries.some(i=>i.next_amount_cents>0))
+      for (const [n,order] of orders.entries()) {
+        const current=fresh.rows.find(o=>o.order_id===order.order_id)!
+        if (current.order_no!==order.order_no) fail(409,'OWNER_CHANGED','Refresh the selected orders')
+        checkCharge(current,entries[n].next_amount_cents)
+        orders[n]=current
+      }
+    }
+    const {latest,stages}=await mediaGroups(tx,orders)
+    const items = orders.map((o,n)=>{
+      const entry=entries[n]
+      const focus_stage=entry.focus_stage??latest.get(o.order_id)?.kind??null
+      const bucket=focus_stage??(o.current_stage==='cad'?'cad':o.current_stage==='production'?'wax':
+        o.current_stage && o.current_stage!=='sketch'?'finished':'sketch')
+      const media=stages.get(o.order_id+':'+bucket)
+      return {id:newId('opi'),order_id:o.order_id,order_no:o.order_no,paid_at_issue:o.total_paid_cents,
+        focus_stage,notify_bucket:bucket,version_no:media?.version_no??1,stage_version_id:media?.stage_version_id,
+        latest_media_at:media?new Date(media.at):null,
+        milestone_label:entry.milestone_label??(entry.next_amount_cents?defaultProgressMilestoneLabels[bucket]:null),
+        next_amount_cents:entry.next_amount_cents,sort_order:n}
+    })
+    // A single statement activates the credential and all of its allocations atomically.
+    const {rows:[link]} = await tx.query<{expires_at:Date}>(`WITH link AS (
+      INSERT INTO public.d4u_order_progress_link
+        (id,token_hash,customer_id,customer_email,customer_no,crm_id,currency_code,short_code,short_url,expires_at,created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '24 hours',$11) RETURNING id,expires_at
+      ), terms AS (
+        SELECT * FROM jsonb_to_recordset($12::jsonb) x(id text,order_id text,order_no text,paid_at_issue bigint,
+          focus_stage text,milestone_label text,next_amount_cents int,sort_order int,notify_bucket text,
+          version_no int,stage_version_id text,latest_media_at timestamptz)
+      ), items AS (
+        INSERT INTO public.d4u_order_progress_link_item
+          (id,link_id,order_id,order_no,paid_at_issue,focus_stage,milestone_label,next_amount_cents,sort_order)
+        SELECT x.id,l.id,x.order_id,x.order_no,x.paid_at_issue,x.focus_stage,x.milestone_label,x.next_amount_cents,x.sort_order
+        FROM link l CROSS JOIN terms x
+      ), notified AS (
+        INSERT INTO public.d4u_order_progress_queue
+          (order_id,customer_no,notify_bucket,version_no,stage_version_id,latest_media_at,status,trigger_source,latest_link_id,notified_at)
+        SELECT x.order_id,$5,x.notify_bucket,x.version_no,x.stage_version_id,x.latest_media_at,'notified','manual',l.id,now()
+        FROM link l CROSS JOIN terms x ORDER BY x.order_id
+        ON CONFLICT(order_id) DO UPDATE SET customer_no=excluded.customer_no,notify_bucket=excluded.notify_bucket,
+          version_no=excluded.version_no,stage_version_id=excluded.stage_version_id,latest_media_at=excluded.latest_media_at,
+          status='notified',latest_link_id=excluded.latest_link_id,notified_at=now(),confirmed_at=NULL,
+          dismissed_at=NULL,dismissed_by=NULL,updated_at=now()
+      ) SELECT expires_at FROM link`,[id,sha256(token),owner.customer_id,owner.customer_email,owner.customer_no,owner.crm_id,
+      input.currency_code,short_url?.slice(-8) ?? null,short_url ?? null,input.ttl_days,input.created_by,JSON.stringify(items)])
+    return {id,track_url,expires_at:link.expires_at.toISOString(),...(short_url && {short_url})}
+  }
+  return transaction?transaction(activate):activate(db)
 }
 
 export async function revokeProgressLink(db:Connection,id:string):Promise<AdminOrderProgressRevokeResponse> {
-  const {rows:[link]} = await db.query(`UPDATE public.d4u_order_progress_link SET revoked_at=coalesce(revoked_at,now()),updated_at=now()
-    WHERE id=$1 RETURNING id,revoked_at,short_code`,[id])
+  const link=await revokeProgressNotice(db,'id',id)
   if (!link) fail(404,'NOT_FOUND','Link not found')
   let short_link_revoked=false
   if (link.short_code) {
@@ -142,25 +183,34 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
     if (link.expires_at.getTime()<=Date.now()) fail(410,'EXPIRED','Link expired')
     if (item_ids?.some(id=>!rows.some(i=>i.id===id))) fail(400,'INVALID_ITEM','Unknown item')
     const orders = await currentOrders(tx,link,rows,true)
+    repriceProgressItems(rows,orders)
     const selected = rows.filter(i=>mode==='all' || i.id===item_ids![0])
     const unpaid = selected.filter(i=>!i.settled)
     const charges = unpaid.filter(i=>i.next_amount_cents>0)
     const ids = unpaid.map(i=>i.id)
+    await confirmProgressQueue(tx,{link:link.id,ids:selected.map(i=>i.id)})
     if (!unpaid.length) return {status:'paid',item_ids:selected.map(i=>i.id),total_amount_cents:0,payment_url:null}
-    await tx.query(`UPDATE public.d4u_order_progress_link_item SET confirmed_at=now(),updated_at=now()
-      WHERE id=ANY($1::text[]) AND confirmed_at IS NULL`,[ids])
-    if (!charges.length) return {status:'confirmed_no_payment',item_ids:ids,total_amount_cents:0,payment_url:null}
+    await tx.query(`UPDATE public.d4u_order_progress_link_item i SET confirmed_at=coalesce(i.confirmed_at,now()),
+      issued_amount_cents=coalesce(i.issued_amount_cents,i.next_amount_cents),next_amount_cents=x.cents,
+      card_paid_cents=x.paid,updated_at=now(),
+      payment_card_id=CASE WHEN x.cents>0 THEN i.payment_card_id END,
+      payment_card_token=CASE WHEN x.cents>0 THEN i.payment_card_token END
+      FROM jsonb_to_recordset($1::jsonb) x(id text,cents int,paid bigint) WHERE i.id=x.id`,
+      [JSON.stringify(unpaid.map(i=>({id:i.id,cents:i.next_amount_cents,paid:orders.get(i.order_id)!.total_paid_cents})))])
     const key = charges.map(i=>i.id).sort().join(',')
     const first = charges[0]
     const batch = (await tx.query(`SELECT payment_card_id FROM public.d4u_order_progress_confirm_batch
       WHERE link_id=$1 AND item_ids_key=$2`,[link.id,key])).rows[0]
-    if (first.payable && charges.every(i=>i.payment_card_id===first.payment_card_id && i.payable)) {
+    // A different card that just dropped to zero must also pass the in-flight
+    // guard before it can be retired, even if the remaining card is reusable.
+    if (first?.payable && unpaid.every(i=>!i.payment_card_id || i.payment_card_id===first.payment_card_id) &&
+        charges.every(i=>i.payment_card_id===first.payment_card_id && i.payable)) {
       const bound = rows.filter(i=>i.payment_card_id===first.payment_card_id)
       if (mode==='single' || (batch?.payment_card_id===first.payment_card_id && bound.length===charges.length))
         return {status:'confirmed_unpaid',item_ids:mode==='all'?ids:bound.map(i=>i.id),
           total_amount_cents:bound.reduce((sum,i)=>sum+i.next_amount_cents,0),payment_url:'/pay/'+first.payment_card_token}
     }
-    for (const id of new Set(charges.flatMap(i=>i.payment_card_id?[i.payment_card_id]:[]))) {
+    for (const id of new Set(unpaid.flatMap(i=>i.payment_card_id?[i.payment_card_id]:[]))) {
       const old = cards.find(c=>c.id===id)
       if (!old || old.paid_at || old.provider_payment_id || !['open','expired','cancelled'].includes(old.status))
         fail(409,'PAYMENT_PENDING','Check the previous payment first')
@@ -168,6 +218,7 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
       await tx.query(`UPDATE d4u_custom_payment_card SET status='cancelled',version=version+1,updated_at=now()
         WHERE id=$1 AND status='open'`,[id])
     }
+    if (!charges.length) return {status:'confirmed_no_payment',item_ids:ids,total_amount_cents:0,payment_url:null}
     if (!link.customer_id || !link.customer_email) fail(400,'BILLING_EMAIL_REQUIRED','Missing billing customer')
     const card = await issueFlowCard(tx,rt,{...link,customer_id:link.customer_id,customer_email:link.customer_email},charges.map(i=>{
       const {product_title,thumbnail_url}=display(orders.get(i.order_id)!)

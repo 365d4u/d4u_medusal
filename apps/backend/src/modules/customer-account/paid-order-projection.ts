@@ -1,3 +1,4 @@
+import { confirmProgressQueue } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { checkoutLines, customLine } from './order-products'
 import { randomBytes } from 'node:crypto'
@@ -240,6 +241,7 @@ async function projectFacts(db:Connection,source:Source,ref:string,mode:Mode,pos
         if (!flow && (c.kind==='invoice' || c.parts.some(p=>p.progressOrder))) for (const o of orders)
           changes.set(o.id,ledger.balance('order:'+o.id)-before.get(o.id)!)
         await refreshPaid(db,orders,changes)
+        if (c.parts.some(p=>p.progressOrder)) await confirmProgressQueue(db,{card:c.ref})
       }
     }
     return result??{state:'verified',inserted}

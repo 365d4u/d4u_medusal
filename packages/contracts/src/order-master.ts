@@ -257,7 +257,13 @@ export interface AdminUnifiedOrderListResponse {
 }
 export interface AdminUnifiedOrderResponse { order: UnifiedOrder }
 export interface AdminUnifiedOrderDetailResponse {
-  order: UnifiedOrder & { stage_media: UnifiedOrderStageMedia[], stage_media_groups: OrderStageMediaGroup[], payment_links?: OrderPaymentLink[] }
+  latest_progress_status?: import('./studio-order').LatestProgressStatus | null
+  order: UnifiedOrder & {
+    stage_media: UnifiedOrderStageMedia[]
+    stage_media_groups: OrderStageMediaGroup[]
+    payment_links?: OrderPaymentLink[]
+    latest_progress_status?: import('./studio-order').LatestProgressStatus | null
+  }
 }
 
 export const manualRefundChannels = ['paypal_manual','oceanpayment_manual','bank_transfer','other'] as const

@@ -3,8 +3,8 @@ import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
-import { assertSameOwner, billingOwner, checkCharge, matchNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse,
+import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, progressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
 
@@ -25,6 +25,8 @@ export interface LinkItem extends OrderProgressTerms {
   order_id:string
   order_no:string
   paid_at_issue:string
+  issued_amount_cents:number
+  card_paid_cents:string
   confirmed_at:Date|null
   paid_at:Date|null
   payment_card_id:string|null
@@ -37,7 +39,9 @@ export async function readLink(db:Connection,token:string,lock=false) {
     FROM public.d4u_order_progress_link WHERE token_hash=$1 ${lock?'FOR UPDATE':''}`,[sha256(token)])).rows[0]
 }
 export async function readItems(db:Connection,ids:string[],lock=false) {
-  return (await db.query<LinkItem>(`SELECT i.*,i.paid_at_issue::text AS paid_at_issue,coalesce(i.paid_at,c.paid_at) AS paid_at,
+  return (await db.query<LinkItem>(`SELECT i.*,i.paid_at_issue::text AS paid_at_issue,
+    coalesce(i.issued_amount_cents,i.next_amount_cents) AS issued_amount_cents,
+    coalesce(i.card_paid_cents,i.paid_at_issue)::text AS card_paid_cents,coalesce(i.paid_at,c.paid_at) AS paid_at,
     c.status='paid' OR i.paid_at IS NOT NULL AS settled,
     c.status='open' AND c.access_token=i.payment_card_token AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS payable
     FROM public.d4u_order_progress_link_item i
@@ -52,13 +56,30 @@ export async function currentOrders(db:Connection,link:Link,items:LinkItem[],loc
   if (!items.length || rows.length!==items.length || items.some(i=>!rows.some(o=>o.order_id===i.order_id && o.order_no===i.order_no)))
     throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
   assertSameOwner(link,await progressOwner(db,rows,true),items.some(i=>i.next_amount_cents>0))
-  const orders=new Map(rows.map(o=>[o.order_id,o]))
-  for (const item of items) if (!item.settled)
-    checkCharge(orders.get(item.order_id)!,item.next_amount_cents,item.paid_at_issue)
-  return orders
+  return new Map(rows.map(o=>[o.order_id,o]))
 }
 
-const titlePattern = /^(?:custom |engagement |wedding |diamond |gold |silver )?(?:jewelry|ring|band|necklace|bracelet|pendant|earrings?)$/i
+// Reprice the offer only. An existing checkout is immutable and must still
+// match its own paid snapshot, including every member of a combined card.
+export function repriceProgressItems(items:LinkItem[],orders:Map<string,ProgressOrder>) {
+  const stale=new Set<string>()
+  for (const item of items) {
+    if (item.settled) continue
+    const order=orders.get(item.order_id)!
+    const cents=currentCharge(order,item.issued_amount_cents)
+    if (item.payment_card_id && (cents!==item.next_amount_cents || item.card_paid_cents!==order.total_paid_cents))
+      stale.add(item.payment_card_id)
+    item.next_amount_cents=cents
+  }
+  for (const item of items) if (item.payment_card_id && stale.has(item.payment_card_id)) item.payable=false
+}
+
+function productTitle(value:string) {
+  const title=value.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu,' ').trim()
+  if (!title || /^(?:(?:ORD|OPL)_[\w-]+|CD\d[\w-]*)$/i.test(title) || /\S+@\S+\.\S+/.test(title))
+    return 'Custom Jewelry'
+  return title.slice(0,120).replace(/[\ud800-\udbff]$/,'').trimEnd()
+}
 const cdn = 'https://img.3654u.top/'
 function publicAsset(url:string) {
   return url.startsWith(cdn) && !/@|%40|%25/i.test(url)
@@ -67,26 +88,43 @@ export function display(order:ProgressOrder) {
   const preview = studioMedia(order.preview_url)
   return {
     order_no:studioOrderNumber.test(order.order_no) ? order.order_no : '',
-    product_title:titlePattern.test(order.title) ? order.title : 'Custom jewelry',
+    product_title:productTitle(order.title),
     thumbnail_url:preview?.type==='image' && publicAsset(preview.url) ? preview.url : null,
     current_stage:order.current_stage && studioStages.includes(order.current_stage) ? order.current_stage : null,
   }
 }
-async function mediaGroups(db:Connection,orders:ProgressOrder[]) {
+export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'>[]) {
+  type StageMedia={kind:OrderProgressFocusStage;at:number;version_no:number;stage_version_id:string|null;preview_url:string|null}
+  const latest=new Map<string,StageMedia>()
+  const stages=new Map<string,StageMedia>()
   const previews=new Map<string,{at:number;url:string}>()
   const groups=new Map(orders.map(o=>[o.order_id,orderProgressFocusStages.map(kind=>({
     kind,media:[] as OrderProgressTrackItem['media_groups'][number]['media'],
   }))]))
-  for (const row of await visibleOrderMediaBatch(db,[...groups.keys()])) {
+  const files=await visibleOrderMediaBatch(db,[...groups.keys()])
+  const timestamp=(file:typeof files[number])=>new Date(file.captured_at??file.snapshot_at).getTime()
+  // Staff uploads have no captured_at. Keep their newest files in the capped public galleries.
+  for (const row of files.sort((a,b)=>timestamp(a)-timestamp(b))) {
     if (!publicAsset(row.media_url)) continue
     const media=studioMedia(row.media_url)
     if (media?.type!==row.media_type) continue
-    groups.get(row.order_id)?.find(g=>g.kind===row.gallery_kind)?.media.push(media)
-    const at=new Date(row.captured_at ?? row.snapshot_at).getTime()
-    if (media.type==='image' && at>=(previews.get(row.order_id)?.at ?? -Infinity))
+    const group=groups.get(row.order_id)?.find(g=>g.kind===row.gallery_kind)
+    if (!group) continue
+    group.media.push(media)
+    const at=timestamp(row)
+    const key=row.order_id+':'+group.kind
+    const stage=stages.get(key)
+    const current={kind:group.kind,at,version_no:row.version_no,stage_version_id:row.stage_version_id,
+      preview_url:media.type==='image'?media.url:stage?.preview_url??null}
+    stages.set(key,current)
+    const previous=latest.get(row.order_id)
+    if (!previous || at>previous.at || (at===previous.at &&
+        orderProgressFocusStages.indexOf(group.kind)>orderProgressFocusStages.indexOf(previous.kind)))
+      latest.set(row.order_id,current)
+    if (media.type==='image')
       previews.set(row.order_id,{at,url:media.url})
   }
-  return {groups,previews}
+  return {groups,previews,latest,stages}
 }
 function projection(i:LinkItem,order:ProgressOrder): OrderProgressItem {
   return {item_id:i.id,...display(order),focus_stage:i.focus_stage,milestone_label:i.milestone_label,
@@ -108,13 +146,14 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
   const rows = await readItems(db,[link.id])
   try {
     const orders = await currentOrders(db,link,rows)
-    const {groups}=await mediaGroups(db,[...orders.values()])
+    repriceProgressItems(rows,orders)
+    const {groups,latest}=await mediaGroups(db,[...orders.values()])
     const items:OrderProgressTrackItem[] = rows.map(row=>{
       const order = orders.get(row.order_id)!
       const item = projection(row,order)
-      return {...item,
+      return {...item,focus_stage:item.focus_stage??latest.get(row.order_id)?.kind??null,
         timeline:studioStages.map(stage=>({stage,updated_at:order[`${stage}_at`]?.toISOString()??null})),
-        media_groups:groups.get(row.order_id)!.map(g=>({...g,media:g.media.slice(0,24)})),
+        media_groups:groups.get(row.order_id)!.map(g=>({...g,media:g.media.slice(-24)})),
         payment_url:item.status==='confirmed_unpaid' && row.payable ? '/pay/'+row.payment_card_token : null}
     })
     return {status:'active',link_id:link.id,currency_code:link.currency_code,expires_at:link.expires_at.toISOString(),
@@ -125,10 +164,21 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
   }
 }
 
-export async function listProgressLinks(db:Connection,limit:number,offset:number):Promise<AdminOrderProgressListResponse> {
-  const {rows:[{count}]} = await db.query('SELECT count(*)::int AS count FROM public.d4u_order_progress_link')
-  const {rows} = await db.query<Link>(`SELECT *,expires_at<=now() AS expired FROM public.d4u_order_progress_link
-    ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`,[limit,offset])
+export async function listProgressLinks(db:Connection,limit:number,offset:number,
+  filters:AdminOrderProgressListRequest={}):Promise<AdminOrderProgressListResponse> {
+  const root=filters.customer_no && await resolveRootCustomer(db,{customer_no:filters.customer_no.toUpperCase()})
+  const params=[root?root.all_customer_nos:filters.customer_no?[filters.customer_no.toUpperCase()]:null,
+    filters.status??'all',filters.q??'']
+  const from=` FROM public.d4u_order_progress_link l
+    WHERE ($1::text[] IS NULL OR l.customer_no=ANY($1)) AND ($2='all' OR $2=CASE
+      WHEN l.revoked_at IS NOT NULL THEN 'revoked' WHEN l.expires_at<=now() THEN 'expired' ELSE 'active' END)
+    AND ($3='' OR strpos(lower(concat_ws(' ',l.id,l.short_url,l.customer_no,l.customer_email,l.crm_id)),lower($3))>0
+      OR EXISTS (SELECT 1 FROM public.d4u_order_progress_link_item i JOIN public.d4u_order o ON o.id=i.order_id
+        LEFT JOIN public.d4u_customer_profile p ON p.customer_no=o.customer_no
+        WHERE i.link_id=l.id AND strpos(lower(concat_ws(' ',i.order_no,o.legacy_order_no,o.title,p.display_name)),lower($3))>0))`
+  const {rows:[{count}]} = await db.query('SELECT count(*)::int AS count'+from,params)
+  const {rows} = await db.query<Link>('SELECT l.*,l.expires_at<=now() AS expired'+from+
+    ' ORDER BY l.created_at DESC,l.id LIMIT $4 OFFSET $5',[...params,limit,offset])
   const all = await readItems(db,rows.map(l=>l.id))
   const {rows:orders} = await db.query<ProgressOrder>(`SELECT id AS order_id,order_no,title,current_stage,CASE WHEN NOT EXISTS (
       SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible
@@ -173,12 +223,11 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
     ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
   const {groups,previews}=await mediaGroups(db,rows)
   const orders=rows.map(o=>{
-    const media_counts={sketch:0,cad:0,wax:0,casting:0}
+    const media_counts={sketch:0,cad:0,wax:0,casting:0,finished:0}
     for (const g of groups.get(o.order_id)!) media_counts[g.kind]=g.media.length
     const view=display(o)
     const thresholds=o.currency_code==='usd' && o.minor_digits===2 ? computeUnifiedOrderStageThresholds(o):null
-    const due=o.grand_total_cents===null ? null : BigInt(o.grand_total_cents)-BigInt(o.total_paid_cents)
-    const remaining=due===null ? null : due>0n ? due : 0n
+    const remaining=remainingCents(o)
     // Suggest the next monetary milestone, including full settlement before shipping.
     const next=view.current_stage ? Math.min(mapStudioStageToThresholdStageNo(view.current_stage),3) : 0
     const shortfall=thresholds?.stages[next].shortfall_cents

@@ -1,3 +1,4 @@
+import { closePendingProgress, latestProgressStatus } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { syncNativeMilestone } from '../../adapters/order-center-native'
 import { adminLine, paymentStatusSql, productFields } from './order-products'
@@ -203,6 +204,8 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
     const {rows:[updated]} = await db.query<UnifiedOrder>('UPDATE public.d4u_order SET '+set.join(',')+
       ',version=version+1,updated_at=now() WHERE id=$1 RETURNING '+detail,[order.id,...keys.map(k=>input[k])])
     const stage=input.status==='cancelled'?'cancelled':delivered?'delivered':shipping?'shipping':null
+    if (stage || input.current_stage==='ready' || input.status==='ready' || input.ready_at)
+      await closePendingProgress(db,order.id,stage==='cancelled')
     if (native && stage && order.fulfillment_mode==='standard' && order.medusa_order_id && order.origin!=='legacy_flow')
       await syncNativeMilestone(db,native.scope,native.actorId,updated,stage)
     return updated
@@ -242,6 +245,6 @@ export async function listUnifiedOrders(db:Connection,input:AdminUnifiedOrderQue
 export async function getUnifiedOrderDetail(db:Connection,id:string) {
   const order = await readUnifiedOrder(db,id)
   const files = await ownedOrderMedia(db,id,true)
-  return {...order,stage_media:files.filter(m=>m.is_visible),
+  return {...order,latest_progress_status:await latestProgressStatus(db,id),stage_media:files.filter(m=>m.is_visible),
     stage_media_groups:await listOrderStageMediaGroups(db,order,files),payment_links:await paymentLinks(db,{order:id})}
 }

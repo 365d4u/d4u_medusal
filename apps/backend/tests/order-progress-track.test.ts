@@ -20,6 +20,9 @@ import { POST as confirm } from '../src/api/store/track/confirm/route'
 import { reconcilePaidOrders } from '../src/jobs/reconcile-paid-orders'
 import { paymentStatusSql } from '../src/modules/customer-account/order-products'
 import { allowsStaffRequest } from '../src/lib/staff-access'
+import { exerciseProgressQueue } from './order-progress-queue-fixture'
+import { GET as queue } from '../src/api/admin/order-progress-queue/route'
+import { POST as dismiss } from '../src/api/admin/order-progress-queue/[orderId]/dismiss/route'
 import { GET as quickOrders } from '../src/api/admin/order-progress-links/orders/route'
 import { GET as shortList, POST as shortCreate } from '../src/api/admin/short-links/route'
 import { POST as shortRevoke } from '../src/api/admin/short-links/[namespace]/[code]/revoke/route'
@@ -41,6 +44,7 @@ import { Migration20261223052303 } from '../src/modules/customer-account/migrati
 import { Migration20261224052304 } from '../src/modules/customer-account/migrations/Migration20261224052304'
 import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import { Migration20261224052400 } from '../src/modules/customer-account/migrations/Migration20261224052400'
+import { Migration20261224064800 } from '../src/modules/customer-account/migrations/Migration20261224064800'
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { assertPaymentCurrent } from '../src/modules/customer-account/order-payment-links'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
@@ -124,14 +128,17 @@ async function setup(t: TestContext) {
   rt.intentGateway=psp.gateway
   delete rt.gateway
   for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300,
-    Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052305,Migration20261224052400,Migration20261224052400]) {
+    Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052305,Migration20261224052400,Migration20261224052400,
+    Migration20261224064800,Migration20261224064800]) {
     const m = new Migration(null!,null!)
     await m.up()
     for (const sql of m.getQueries()) await db.query(String(sql))
   }
-  const rollback = new Migration20261224052400(null!,null!)
-  await rollback.down()
-  assert.deepEqual(rollback.getQueries(),[])
+  for (const Migration of [Migration20261224052400,Migration20261224064800]) {
+    const rollback = new Migration(null!,null!)
+    await rollback.down()
+    assert.deepEqual(rollback.getQueries(),[])
+  }
   const id = 'ORD_'+randomBytes(16).toString('hex').toUpperCase()
   const details = { current_stage:'production',stage_updates:{sketch:'2026-12-01',cad:'private',email:'private'},
     galleries:[{kind:'sketch',media:[{url:cdn+'hidden.jpg'}]}],
@@ -184,6 +191,9 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   })
   const confirmation=middlewares.routes!.find(r=>r.matcher===confirmPath)!
   app.post(confirmPath,...confirmation.middlewares as express.RequestHandler[],confirm as express.RequestHandler)
+  const queuePath='/admin/order-progress-queue'
+  app.get(queuePath,queue as express.RequestHandler)
+  app.post(queuePath+'/:orderId/dismiss',express.json(),staffAudit as express.RequestHandler,dismiss as express.RequestHandler)
   app.get(adminPath+'/orders',quickOrders as express.RequestHandler)
   if (pgDir) app.use('/admin/short-links',staffAudit as express.RequestHandler)
   app.get('/admin/short-links',shortList as express.RequestHandler)
@@ -260,7 +270,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
     timeline:['sketch','cad','production','ready','shipping','delivered'].map(stage=>({stage,updated_at:stage==='sketch'?'2026-12-01T00:00:00.000Z':null})),
     media_groups:[
       {kind:'sketch',media:[image('flat.png')]},{kind:'cad',media:[image('cad.png'),image('crop.jpg')]},
-      {kind:'wax',media:[image('wax.png')]},{kind:'casting',media:[{type:'video',url:cdn+'cast.mp4'}]},
+      {kind:'wax',media:[image('wax.png')]},{kind:'casting',media:[{type:'video',url:cdn+'cast.mp4'}]},{kind:'finished',media:[]},
     ],
   })
   assert.equal((await post(confirmPath,{token,mode:'all',extra:'x'.repeat(2048)})).status,413)
@@ -270,7 +280,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   await db.query(`UPDATE public.d4u_order SET title='private@example.test',status='private',
     preview_url='https://img.365d4u.cn/private.png' WHERE order_no=$1`,[product])
   const protectedOrder = (await (await track(token)).json()).items[0]
-  assert.equal(protectedOrder.product_title,'Custom jewelry')
+  assert.equal(protectedOrder.product_title,'Custom Jewelry')
   assert.equal(protectedOrder.status,'confirmed_no_payment')
   assert.equal(protectedOrder.thumbnail_url,null)
   assert.equal((await post(issuePath+'/'+link.id+'/revoke',{})).status,200)
@@ -335,6 +345,8 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal((await post(confirmPath,{token:both.track_url.split('/').pop(),mode:'all'})).status,410)
   process.env.SHORTLINK_API_URL=base
   await exercisePayments(t,{db,rt,psp,id},origin,adminPath,confirmPath,base)
+  if (pgDir) await t.test('PG17 queue lifecycle, backfill, ownership and repricing',()=>
+    exerciseProgressQueue(db,origin))
   const unknown = () => 'pt_'+randomBytes(32).toString('base64url')
   const fixed = unknown()
   for (let i=0;i<30;i++) {
@@ -484,8 +496,11 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   await db.query('UPDATE d4u_custom_payment_card SET total_amount_cents=60000 WHERE id=$1',[card.id])
   const intent=await start(card.access_token)
   assert.equal(intent.amount_cents,60000)
+  // A legacy notified row missing its customer-confirm event must close on verified settlement.
+  await db.query("UPDATE d4u_order_progress_queue SET status='notified',confirmed_at=null WHERE order_id=$1",[second])
   const paid=await capturePaymentIntent(rt,{id:intent.id,actor,cardToken:card.access_token,body:{}})
   assert.equal(paid.card.status,'paid')
+  assert.equal((await db.query('SELECT status FROM d4u_order_progress_queue WHERE order_id=$1',[second])).rows[0].status,'confirmed')
   const balances=async()=> (await db.query(`SELECT total_paid_cents::text paid,paid_ratio_bps ratio
     FROM d4u_order WHERE id=ANY($1::text[]) ORDER BY order_no`,[[second,third]])).rows
   const projected=[{paid:'40000',ratio:6667},{paid:'30000',ratio:5000}]
@@ -542,6 +557,9 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   const nextData=await result(trackPath,{token:nextToken})
   const fee=await result(path,{token:nextToken,mode:'single',item_ids:[nextData.items[1].item_id]})
   const inFlight=await start(fee.payment_url.slice(5))
+  await db.query('UPDATE d4u_order SET total_paid_cents=grand_total_cents WHERE id=$1',[second])
+  assert.equal((await result(path,{token:nextToken,mode:'all'},409)).code,'PAYMENT_PENDING')
+  await db.query('UPDATE d4u_order SET total_paid_cents=0 WHERE id=$1',[second])
   assert.equal((await result(path,{token:nextToken,mode:'all'},409)).code,'PAYMENT_PENDING')
   assert.equal(await cardCount(),3)
   await capturePaymentIntent(rt,{id:inFlight.id,actor,cardToken:fee.payment_url.slice(5),body:{}})
@@ -565,8 +583,8 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   await result(admin+'/'+next.id+'/revoke',{})
   await assert.rejects(start(replacement.payment_url.slice(5)),{httpStatus:409})
 
-  // A second notification for the same order cannot fund it concurrently,
-  // and becomes stale after the original card settles, even with balance due.
+  // Sibling checkouts cannot fund the same order concurrently. After settlement
+  // the stale card stays blocked but its link may issue a smaller replacement.
   headers['x-forwarded-for']='192.0.2.19'
   const sibling=async()=>{
     const notice=await result(admin,{items:[items[2]],create_short_link:false},201)
@@ -579,9 +597,18 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   await assert.rejects(start(b.access),{code:'PAYMENT_PENDING'})
   await capturePaymentIntent(rt,{id:pending.id,actor,cardToken:a.access,body:{}})
   await assert.rejects(start(b.access),{code:'BALANCE_CHANGED'})
-  await result(trackPath,{token:b.token},404)
-  await result(path,{token:b.token,mode:'all'},409)
+  const repriced=await result(trackPath,{token:b.token})
+  assert.equal(repriced.items[0].payment_url,null)
+  assert.equal(repriced.items[0].next_amount_cents,20000)
+  const freshCard=await result(path,{token:b.token,mode:'all'})
+  assert.equal(freshCard.total_amount_cents,20000)
+  assert.notEqual(freshCard.payment_url,'/pay/'+b.access)
   assert.deepEqual(await balances(),projected)
+  const adjustedToken=freshCard.payment_url.slice(5)
+  const adjusted=await start(adjustedToken)
+  await capturePaymentIntent(rt,{id:adjusted.id,actor,cardToken:adjustedToken,body:{}})
+  assert.equal((await balances())[0].paid,'60000')
+  assert.equal((await result(trackPath,{token:b.token})).items[0].status,'paid')
 
   // Exercise the maximum card size on every non-PayPal rail. The approved
   // terminal and redirect are simulated, while the real line limits apply.
