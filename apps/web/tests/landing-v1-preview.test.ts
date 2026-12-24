@@ -12,7 +12,7 @@ import {
 } from '../../../packages/contracts/src/landing.ts'
 import nextConfig from '../next.config.ts'
 import robots from '../src/app/robots.ts'
-import { isCrispExcludedRoute, shouldProbeCustomerSessionForCrisp } from '../src/lib/crisp.ts'
+import { isContactChannelsExcludedRoute } from '../src/lib/contact-channels-routes.ts'
 import {
   buildAdminLandingHandoffUrl,
   buildLandingPreviewSessionCookie,
@@ -305,8 +305,7 @@ describe('Landing V1 M3: Dual-layer tracking hard interception & anti-indexing/c
     assert.equal(isLandingPreviewApiPath('/preview/landing/api/drf_123'), true)
     assert.equal(isStorefrontPreviewPath('/preview/landing/drf_123'), true)
 
-    assert.equal(isCrispExcludedRoute('/preview/landing/drf_123'), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/preview/landing/drf_123'), false)
+    assert.equal(isContactChannelsExcludedRoute('/preview/landing/drf_123'), true)
     assert.equal(shouldSetSmsSeedForRequest('/preview/landing/drf_123', 'GET'), false)
     assert.equal(shouldShowMobileBottomTabBar('/preview/landing/drf_123'), false)
 

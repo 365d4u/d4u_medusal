@@ -29,10 +29,7 @@ import {
 } from '../src/lib/category-preview-bff.ts'
 import * as seoMetadata from '../src/lib/seo-metadata.ts'
 import * as waterfallFloatingFilter from '../src/lib/waterfall-floating-filter.ts'
-import {
-  isCrispExcludedRoute,
-  shouldProbeCustomerSessionForCrisp,
-} from '../src/lib/crisp.ts'
+import { isContactChannelsExcludedRoute } from '../src/lib/contact-channels-routes.ts'
 import { shouldShowMobileBottomTabBar } from '../src/lib/mobile-tabbar.ts'
 import {
   isCategoryPreviewApiPath,
@@ -365,12 +362,11 @@ describe('Item 548: Declarative Category Page (0.00 CLS, Silent Fallback, Revali
     assert.equal(unauthSnap.status, 401)
   })
 
-  it('isolates /preview/category across path predicates, Crisp, GA4, Clarity, robots.ts, next.config.ts, and enforces zero backdrop effects', async () => {
+  it('isolates /preview/category across path predicates, contact channels, GA4, Clarity, robots.ts, next.config.ts, and enforces zero backdrop effects', async () => {
     assert.equal(isCategoryPreviewPath('/preview/category/cpd_123'), true)
     assert.equal(isCategoryPreviewApiPath('/preview/category/api/exchange'), true)
     assert.equal(isStorefrontPreviewPath('/preview/category/cpd_123'), true)
-    assert.equal(isCrispExcludedRoute('/preview/category/cpd_123'), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/preview/category/cpd_123'), false)
+    assert.equal(isContactChannelsExcludedRoute('/preview/category/cpd_123'), true)
     assert.equal(shouldSetSmsSeedForRequest('/preview/category/cpd_123', 'GET'), false)
     assert.equal(shouldShowMobileBottomTabBar('/preview/category/cpd_123'), false)
     assert.equal(isSensitivePrivacyRoute('/preview/category/cpd_123'), true)

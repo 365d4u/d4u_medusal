@@ -14,10 +14,6 @@ import {
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import {
-  useCrispUiState,
-  useIsCrispEnabled,
-} from '@/components/chat/CrispChatProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
@@ -26,7 +22,7 @@ import {
 } from '@/components/storefront/ContactChannelMenuPanel'
 import { OrderHelp } from './OrderHelp'
 import orderHelpStyles from './OrderHelp.module.css'
-import { isCrispExcludedRoute } from '@/lib/crisp'
+import { isContactChannelsExcludedRoute } from '@/lib/contact-channels-routes'
 import {
   FLOATING_CONTACT_OPEN_EVENT,
   isFloatingContactExternalTriggerTarget,
@@ -192,9 +188,6 @@ function isElementFocusableAndVisible(
 export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
   const contactChannels = useContactChannels()
-  const isCrispEnabled = useIsCrispEnabled()
-  const { unreadCount: rawUnreadCount, chatOpen } = useCrispUiState()
-  const unreadCount = isCrispEnabled ? rawUnreadCount : 0
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
@@ -236,7 +229,8 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     normalizedRouterPathname !== '/_not-found'
 
   const isHardIsolatedPath =
-    isCrispExcludedRoute(pathname) || isCrispExcludedRoute(browserPathname)
+    isContactChannelsExcludedRoute(pathname) ||
+    isContactChannelsExcludedRoute(browserPathname)
 
   const routeLayoutMode: FloatingContactLayoutMode = !mounted
     ? 'hidden'
@@ -616,7 +610,6 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const showContact = layoutMode !== 'hidden'
   const showOrderHelp =
     dockMode !== 'hidden' &&
-    !(isCrispEnabled && chatOpen) &&
     !hideOrderHelpForMobileTabBar
   const dockContextValue = useMemo(
     () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
@@ -706,13 +699,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
             setOpen(true)
           }
         }}
-        aria-label={
-          open
-            ? 'Close contact concierge'
-            : unreadCount > 0
-              ? `Contact us (${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'})`
-              : 'Contact us'
-        }
+        aria-label={open ? 'Close contact concierge' : 'Contact us'}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
@@ -734,15 +721,6 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           }`}
           strokeWidth={2.2}
         />
-        {unreadCount > 0 ? (
-          <span
-            data-testid="floating-contact-unread-dot"
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-white bg-[#111111] px-1 text-[10px] font-bold leading-none text-white tabular-nums"
-          >
-            {unreadCount > 9 ? '9+' : unreadCount}
-          </span>
-        ) : null}
       </button>
     </aside>
   )

@@ -31,11 +31,6 @@ import {
   parseAnonymousId,
 } from './tracking/attribution.ts'
 import { normalizeFavoritesCount } from './format.ts'
-import {
-  notifyCrispCustomerAuthenticated,
-  notifyCrispCustomerLoggedOut,
-  runWithLocalCrispSessionNotification,
-} from './crisp.ts'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -848,13 +843,10 @@ function onAccountAuthSuccess(
       ? result.customer.id.trim()
       : null
   bumpAccountAuthEpoch(true, customerId)
-  notifyCrispCustomerAuthenticated(result?.customer)
 
   emittingLocalAccountSessionChange = true
   try {
-    runWithLocalCrispSessionNotification(() => {
-      notifySessionChanged()
-    })
+    notifySessionChanged()
   } finally {
     emittingLocalAccountSessionChange = false
   }
@@ -1052,12 +1044,9 @@ export async function logoutAccount(
     clearLegacyCustomerSessionStorage()
     clearConfirmedWishlistState()
     markCustomerAttributionLoggedOut()
-    notifyCrispCustomerLoggedOut()
     emittingLocalAccountSessionChange = true
     try {
-      runWithLocalCrispSessionNotification(() => {
-        notifySessionChanged()
-      })
+      notifySessionChanged()
     } finally {
       emittingLocalAccountSessionChange = false
     }
@@ -1108,13 +1097,6 @@ export async function updateAccountProfile(
   })
   const updatedId =
     typeof updated?.id === 'string' && updated.id.trim() ? updated.id.trim() : null
-  if (
-    accountAuthEpoch === startEpoch &&
-    accountSessionActive !== false &&
-    (!startCustomerId || !updatedId || updatedId === startCustomerId)
-  ) {
-    notifyCrispCustomerAuthenticated(updated)
-  }
   return updated
 }
 

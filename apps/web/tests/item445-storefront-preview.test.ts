@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import nextConfig from '../next.config.ts'
-import { isCrispExcludedRoute, shouldProbeCustomerSessionForCrisp } from '../src/lib/crisp.ts'
+import { isContactChannelsExcludedRoute } from '../src/lib/contact-channels-routes.ts'
 import { ALLOWED_MEDIA_HOSTS, toSafeMediaUrl } from '../src/lib/media-url.ts'
 import {
   buildPreviewSessionCookie,
@@ -53,7 +53,7 @@ const VALID_43_VIEW = 'V'.repeat(43)
 const VALID_43_CODE = 'C'.repeat(43)
 
 describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () => {
-  it('isolates /account/preview-orders from Crisp, SMS seed, tracking navigation, and event dispatcher', () => {
+  it('isolates /account/preview-orders from contact channels, SMS seed, tracking navigation, and event dispatcher', () => {
     assert.equal(isStorefrontPreviewPath('/account/preview-orders'), true)
     assert.equal(isStorefrontPreviewPath('/account/preview-orders/'), true)
     assert.equal(isStorefrontPreviewPath(`/account/preview-orders/${VALID_43_VIEW}`), true)
@@ -74,9 +74,8 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     )
     assert.equal(isStorefrontPreviewViewPath('/account/orders'), false)
 
-    assert.equal(isCrispExcludedRoute('/account/preview-orders'), true)
-    assert.equal(isCrispExcludedRoute(`/account/preview-orders/${VALID_43_VIEW}`), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/account/preview-orders'), false)
+    assert.equal(isContactChannelsExcludedRoute('/account/preview-orders'), true)
+    assert.equal(isContactChannelsExcludedRoute(`/account/preview-orders/${VALID_43_VIEW}`), true)
     assert.equal(shouldSetSmsSeedForRequest('/account/preview-orders', 'GET'), false)
     assert.equal(
       shouldSetSmsSeedForRequest(`/account/preview-orders/${VALID_43_VIEW}`, 'GET'),

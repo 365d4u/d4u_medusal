@@ -20,10 +20,6 @@ import {
   X,
 } from 'lucide-react'
 import { useOptionalCart } from '@/components/cart/CartProvider'
-import {
-  useCrispUiState,
-  useIsCrispEnabled,
-} from '@/components/chat/CrispChatProvider'
 import { MobileMessageGuestSheet } from '@/components/layout/MobileMessageGuestSheet'
 import {
   fetchAccountSession,
@@ -107,9 +103,6 @@ export function MobileBottomTabBar() {
   const pathname = usePathname()
   const router = useRouter()
   const cart = useOptionalCart()
-  const isCrispEnabled = useIsCrispEnabled()
-  const { unreadCount: rawUnreadCount } = useCrispUiState()
-  const unreadCount = isCrispEnabled ? rawUnreadCount : 0
 
   const [mounted, setMounted] = useState(false)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
@@ -790,13 +783,7 @@ export function MobileBottomTabBar() {
             ref={messageButtonRef}
             type="button"
             onClick={() => void handleMessageClick()}
-            aria-label={
-              guestSheetOpen
-                ? 'Close message menu'
-                : unreadCount > 0
-                  ? `Message (${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'})`
-                  : 'Message'
-            }
+            aria-label={guestSheetOpen ? 'Close message menu' : 'Message'}
             aria-current={isMessageCurrent ? 'page' : undefined}
             aria-expanded={isOnChatHistoryRoute ? undefined : guestSheetOpen}
             aria-haspopup={isOnChatHistoryRoute ? undefined : 'dialog'}
@@ -832,23 +819,13 @@ export function MobileBottomTabBar() {
                     }`}
                     strokeWidth={isMessageCurrent ? 2.2 : 1.95}
                   />
-                  {unreadCount > 0 ? (
-                    <span
-                      data-testid="mobile-tab-message-unread-badge"
-                      aria-hidden="true"
-                      className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full border-[1.5px] border-white bg-[#C5A059] px-1 text-[9px] font-bold leading-none text-[#0B0B0B] tabular-nums"
-                    >
-                      {unreadCount > 9 ? '9+' : unreadCount}
-                    </span>
-                  ) : (
-                    <span
-                      data-testid="mobile-tab-message-gold-dot"
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
-                        isMessageCurrent ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
-                      }`}
-                    />
-                  )}
+                  <span
+                    data-testid="mobile-tab-message-gold-dot"
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
+                      isMessageCurrent ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
+                    }`}
+                  />
                 </>
               )}
             </span>

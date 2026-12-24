@@ -14,7 +14,6 @@ import { contactCopyListener } from '@/lib/tracking/contact-copy'
 import { usePathname } from 'next/navigation'
 import {
   CONTACT_CHANNELS_API_PATH,
-  CONTACT_CHANNELS_CRISP_MAX_AGE_MS,
   CONTACT_CHANNELS_FETCH_TIMEOUT_MS,
   CONTACT_CHANNELS_POLL_INTERVAL_MS,
   DEFAULT_CONTACT_CHANNELS_VIEW,
@@ -22,7 +21,7 @@ import {
   SMS_SEED_COOKIE_NAME,
   WA_PIN_COOKIE_NAME,
   buildFallbackContactChannelsResponse,
-  filterSurfacesByAvailability,
+  isContactChannelsExcludedRoute,
   parseStorefrontContactChannelsResponse,
   persistClientContactPin,
   readContactPinCookie,
@@ -30,7 +29,6 @@ import {
   type ResolvedContactChannelsView,
   type StorefrontContactChannelsResponse,
 } from '@/lib/contact-channels'
-import { isCrispExcludedRoute } from '@/lib/crisp'
 
 const ContactChannelsContext = createContext<ResolvedContactChannelsView>(
   DEFAULT_CONTACT_CHANNELS_VIEW
@@ -48,7 +46,8 @@ function getEffectiveBrowserPath(routerPathname: string | null): string {
 function isRouteHardExcluded(routerPathname: string | null): boolean {
   const browserPath = getEffectiveBrowserPath(routerPathname)
   return (
-    isCrispExcludedRoute(browserPath) || isCrispExcludedRoute(routerPathname)
+    isContactChannelsExcludedRoute(browserPath) ||
+    isContactChannelsExcludedRoute(routerPathname)
   )
 }
 
@@ -102,43 +101,24 @@ function applyClientPins(
   return view
 }
 
-function failCloseCrispOnPayload(
-  payload: StorefrontContactChannelsResponse
-): StorefrontContactChannelsResponse {
-  if (!payload.crisp_enabled && payload.crisp_website_id === null) {
-    return payload
-  }
-  return {
-    ...payload,
-    crisp_enabled: false,
-    crisp_website_id: null,
-    surfaces: filterSurfacesByAvailability(
-      payload.surfaces,
-      payload.channels,
-      false
-    ),
-  }
-}
-
 export interface ContactChannelsProviderProps {
   children?: ReactNode
   pollIntervalMs?: number
   fetchTimeoutMs?: number
-  crispMaxAgeMs?: number
 }
 
 /**
  * Single storefront contact-channels runtime provider (mounted in root `layout.tsx`).
  *
  * - SSR and first client hydration ALWAYS render `DEFAULT_CONTACT_CHANNELS_VIEW`
- *   (Crisp strictly OFF, deterministic operational fallbacks, zero cookie/random/DOM reads)
+ *   (deterministic operational fallbacks, zero cookie/random/DOM reads)
  *   preserving 34/34 static SSG routes and zero React #418 hydration errors.
  * - On hard-isolated routes (`/pay*`, `/payit*`, `/checkout*`, `/account/checkout-resume*`,
  *   `/tracking*`): performs ZERO `/shop/api/contact-channels` fetches.
  * - On eligible routes: performs ONE immediate uncached fetch on mount, refreshes every
  *   30s while visible, and immediately revalidates on `visibilitychange` (visible),
  *   `pageshow` (including bfcache `event.persisted`), `focus`, and `online`, with a 5s
- *   request timeout and a 45s hard local expiry on Crisp ON state.
+ *   request timeout.
  * - Resolves dual independent sticky pools (`_d4u_sms_pin` + `_d4u_sms_seed` for SMS,
  *   independent `_d4u_wa_pin` for WhatsApp) with in-memory fallback if cookies are blocked.
  */
@@ -146,7 +126,6 @@ export function ContactChannelsProvider({
   children,
   pollIntervalMs = CONTACT_CHANNELS_POLL_INTERVAL_MS,
   fetchTimeoutMs = CONTACT_CHANNELS_FETCH_TIMEOUT_MS,
-  crispMaxAgeMs = CONTACT_CHANNELS_CRISP_MAX_AGE_MS,
 }: ContactChannelsProviderProps) {
   const pathname = usePathname()
   const pathnameRef = useRef(pathname)
@@ -163,8 +142,6 @@ export function ContactChannelsProvider({
     sms: null,
     whatsapp: null,
   })
-  const crispConfirmedAtRef = useRef<number | null>(null)
-  const crispExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const inflightRef = useRef<{
     controller: AbortController | null
     startedAt: number
@@ -172,99 +149,27 @@ export function ContactChannelsProvider({
   } | null>(null)
   const fetchSeqRef = useRef(0)
 
-  const clearCrispExpiryTimer = useCallback(() => {
-    if (crispExpiryTimerRef.current !== null) {
-      clearTimeout(crispExpiryTimerRef.current)
-      crispExpiryTimerRef.current = null
-    }
-  }, [])
-
-  const expireCrispImmediately = useCallback(() => {
-    clearCrispExpiryTimer()
-    crispConfirmedAtRef.current = null
-    const closedPayload = failCloseCrispOnPayload(latestPayloadRef.current)
-    latestPayloadRef.current = closedPayload
-    setView(
-      applyClientPins(
-        closedPayload,
-        getEffectiveBrowserPath(pathnameRef.current),
-        memoryPinsRef.current
-      )
-    )
-  }, [clearCrispExpiryTimer])
-
-  const scheduleCrispExpiry = useCallback(
-    (confirmedAtMs: number) => {
-      clearCrispExpiryTimer()
-      crispConfirmedAtRef.current = confirmedAtMs
-      const remainingMs = confirmedAtMs + crispMaxAgeMs - Date.now()
-      if (remainingMs <= 0) {
-        expireCrispImmediately()
-        return
-      }
-      crispExpiryTimerRef.current = setTimeout(() => {
-        expireCrispImmediately()
-      }, remainingMs)
-    },
-    [clearCrispExpiryTimer, crispMaxAgeMs, expireCrispImmediately]
-  )
-
   // Keep hard-excluded state reactive across router pathname changes without
   // re-fetching on ordinary eligible-to-eligible SPA transitions.
-  const isRouterExcluded = isCrispExcludedRoute(pathname)
+  const isRouterExcluded = isContactChannelsExcludedRoute(pathname)
 
   useEffect(() => {
     if (isRouteHardExcluded(pathname)) {
-      clearCrispExpiryTimer()
-      crispConfirmedAtRef.current = null
       inflightRef.current?.controller?.abort()
       inflightRef.current = null
-      setView((prev) => {
-        if (!prev.crispEnabled && prev.crispWebsiteId === null) return prev
-        return {
-          ...prev,
-          crispEnabled: false,
-          crispWebsiteId: null,
-          surfaces: {
-            ...prev.surfaces,
-            quick: prev.surfaces.quick.filter((id) => id !== 'live_chat'),
-            contact: prev.surfaces.contact.filter((id) => id !== 'live_chat'),
-          },
-        }
-      })
       return
     }
 
     let unmounted = false
 
-    const commitPayload = (
-      payload: StorefrontContactChannelsResponse,
-      requestStartedAt: number
-    ) => {
+    const commitPayload = (payload: StorefrontContactChannelsResponse) => {
       if (unmounted) return
-      if (isRouteHardExcluded(pathnameRef.current)) {
-        clearCrispExpiryTimer()
-        crispConfirmedAtRef.current = null
-        return
-      }
+      if (isRouteHardExcluded(pathnameRef.current)) return
 
-      const alreadyExpired =
-        payload.crisp_enabled && Date.now() - requestStartedAt >= crispMaxAgeMs
-      const effectivePayload = alreadyExpired
-        ? failCloseCrispOnPayload(payload)
-        : payload
-
-      latestPayloadRef.current = effectivePayload
-      if (effectivePayload.crisp_enabled && effectivePayload.crisp_website_id) {
-        scheduleCrispExpiry(requestStartedAt)
-      } else {
-        clearCrispExpiryTimer()
-        crispConfirmedAtRef.current = null
-      }
-
+      latestPayloadRef.current = payload
       setView(
         applyClientPins(
-          effectivePayload,
+          payload,
           getEffectiveBrowserPath(pathnameRef.current),
           memoryPinsRef.current
         )
@@ -276,14 +181,6 @@ export function ContactChannelsProvider({
       if (isRouteHardExcluded(pathnameRef.current)) return
 
       const now = Date.now()
-      // Enforce 45s hard local expiry on Crisp ON before issuing/awaiting refresh.
-      if (
-        crispConfirmedAtRef.current !== null &&
-        now - crispConfirmedAtRef.current >= crispMaxAgeMs
-      ) {
-        expireCrispImmediately()
-      }
-
       const active = inflightRef.current
       if (
         active &&
@@ -329,19 +226,15 @@ export function ContactChannelsProvider({
           if (isRouteHardExcluded(pathnameRef.current)) return
 
           if (parsed) {
-            commitPayload(parsed, requestStartedAt)
+            commitPayload(parsed)
             return
           }
 
-          // Fail closed on Crisp when fetch fails/times out/returns corrupt JSON;
-          // preserve safe operational channels without throwing.
+          // Preserve safe operational channels without throwing when fetch fails/times out.
           const fallback = timedOut
-            ? failCloseCrispOnPayload(latestPayloadRef.current)
+            ? latestPayloadRef.current
             : buildFallbackContactChannelsResponse({ degraded: true })
-          commitPayload(
-            { ...fallback, degraded: true },
-            requestStartedAt
-          )
+          commitPayload({ ...fallback, degraded: true })
         })
     }
 
@@ -391,7 +284,6 @@ export function ContactChannelsProvider({
     return () => {
       unmounted = true
       clearInterval(pollTimer)
-      clearCrispExpiryTimer()
       inflightRef.current?.controller?.abort()
       inflightRef.current = null
       document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -402,34 +294,9 @@ export function ContactChannelsProvider({
     // Intentionally depend ONLY on `isRouterExcluded` (plus timing config) so
     // SPA transitions between eligible storefront pages do not fire duplicate fetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    isRouterExcluded,
-    pollIntervalMs,
-    fetchTimeoutMs,
-    crispMaxAgeMs,
-    clearCrispExpiryTimer,
-    expireCrispImmediately,
-    scheduleCrispExpiry,
-  ])
+  }, [isRouterExcluded, pollIntervalMs, fetchTimeoutMs])
 
-  const contextValue = useMemo<ResolvedContactChannelsView>(() => {
-    if (!isCrispExcludedRoute(pathname)) {
-      return view
-    }
-    if (!view.crispEnabled && view.crispWebsiteId === null) {
-      return view
-    }
-    return {
-      ...view,
-      crispEnabled: false,
-      crispWebsiteId: null,
-      surfaces: {
-        ...view.surfaces,
-        quick: view.surfaces.quick.filter((id) => id !== 'live_chat'),
-        contact: view.surfaces.contact.filter((id) => id !== 'live_chat'),
-      },
-    }
-  }, [pathname, view])
+  const contextValue = useMemo<ResolvedContactChannelsView>(() => view, [view])
 
   useEffect(() => {
     const listener = contactCopyListener(contextValue)

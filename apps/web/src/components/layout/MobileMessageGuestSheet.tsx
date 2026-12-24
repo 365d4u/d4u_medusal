@@ -12,11 +12,7 @@ import {
   type SetStateAction,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight, MessageSquare, X } from 'lucide-react'
-import {
-  useCrispUiState,
-  useIsCrispEnabled,
-} from '@/components/chat/CrispChatProvider'
+import { ChevronRight, X } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import {
   ChannelGlyph,
@@ -41,7 +37,6 @@ import {
   getResolvedChannelDefinition,
   type ContactChannelId,
 } from '@/lib/contact-channels'
-import { openCrispChat } from '@/lib/crisp'
 import { MOBILE_TABBAR_GOOGLE_LOGIN_HREF } from '@/lib/mobile-tabbar'
 import {
   createOtpCooldownState,
@@ -55,23 +50,14 @@ import {
   type OtpCooldownState,
 } from '@/lib/otp-cooldown-state'
 import { StoreApiError } from '@/lib/store-api'
-import { trackChatHistoryAuthClick, trackContact, trackOpenContactWidget } from '@/lib/tracking'
+import { trackChatHistoryAuthClick, trackOpenContactWidget } from '@/lib/tracking'
 
 type InlineAuthStep = 'email' | 'otp' | 'password'
 
-type QuickSheetEntry =
-  | { kind: 'live_chat'; id: 'live_chat' }
-  | {
-      kind: 'direct'
-      id: 'sms' | 'whatsapp' | 'phone' | 'email'
-      channel: ContactChannelDefinition
-    }
-
-function formatFallbackMethodNames(names: string[]): string {
-  if (names.length === 0) return ''
-  if (names.length === 1) return names[0]!
-  if (names.length === 2) return `${names[0]} or ${names[1]}`
-  return `${names.slice(0, -1).join(', ')}, or ${names[names.length - 1]}`
+type QuickSheetEntry = {
+  kind: 'direct'
+  id: 'sms' | 'whatsapp' | 'phone' | 'email'
+  channel: ContactChannelDefinition
 }
 
 function getChannelSubtitle(channel: ContactChannelDefinition): string {
@@ -103,7 +89,7 @@ export interface MobileMessageGuestSheetProps {
  * - Strictly opaque solid surfaces (#FFFFFF / #0B0B0B / #F7F6F3 / #E5E2DC) with centered
  *   downward pointer and `#0B0B0B/45` scrim (zero glassmorphism).
  * - Upper section: authentic live `Contact us` channels from `ContactChannelsProvider`
- *   (Live Chat + iMessage/SMS + WhatsApp + Call us + optional Item 419 Email Support),
+ *   (iMessage/SMS + WhatsApp + Call us + optional Item 419 Email Support),
  *   preserving live switches, sticky rotation, and Item 455 `OpenContactWidget` + `Contact` tracking.
  * - Lower warm-stone card (explicitly masked with `data-clarity-mask="true"`, immediately visible
  *   without tab switching): in-place 2-step email verification sign-in/sign-up flow with
@@ -123,8 +109,6 @@ export function MobileMessageGuestSheet({
   const passwordInputId = useId()
 
   const contactChannels = useContactChannels()
-  const showLiveChat = useIsCrispEnabled()
-  const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
   const optInUrl = PROTECTED_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
 
   const [authStep, setAuthStep] = useState<InlineAuthStep>('email')
@@ -208,12 +192,6 @@ export function MobileMessageGuestSheet({
     const out: QuickSheetEntry[] = []
     for (const rawId of contactChannels.surfaces.quick) {
       const channelId = rawId as ContactChannelId
-      if (channelId === 'live_chat') {
-        if (showLiveChat) {
-          out.push({ kind: 'live_chat', id: 'live_chat' })
-        }
-        continue
-      }
       if (
         channelId === 'sms' ||
         channelId === 'whatsapp' ||
@@ -227,19 +205,7 @@ export function MobileMessageGuestSheet({
       }
     }
     return out
-  }, [contactChannels, showLiveChat])
-
-  const liveChatFallbackList = useMemo(() => {
-    const names: string[] = []
-    for (const entry of quickEntries) {
-      if (entry.kind !== 'direct') continue
-      if (entry.id === 'sms') names.push('SMS')
-      else if (entry.id === 'whatsapp') names.push('WhatsApp')
-      else if (entry.id === 'phone') names.push('phone')
-      else if (entry.id === 'email') names.push('email')
-    }
-    return formatFallbackMethodNames(names)
-  }, [quickEntries])
+  }, [contactChannels])
 
   const normalizedEmail = normalizeAccountEmail(email)
   const loginOtpStatus = getOtpStatus(otpState, normalizedEmail, 'login', nowTickMs)
@@ -559,80 +525,6 @@ export function MobileMessageGuestSheet({
               {quickEntries.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
                   {quickEntries.map((entry) => {
-                    if (entry.kind === 'live_chat') {
-                      return (
-                        <div key="live_chat">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const opened = openCrispChat()
-                              if (opened) {
-                                trackContact({
-                                  placement: 'mobile_chat_drawer',
-                                  channel: 'live_chat',
-                                  pageType: 'mobile_chat_drawer',
-                                })
-                                closeSheetCleanly(false)
-                              }
-                            }}
-                            data-contact-channel-action="true"
-                            data-contact-channel-id="live_chat"
-                            data-testid="mobile-message-channel-live-chat"
-                            className="group flex w-full items-center gap-2.5 rounded-xl border border-[#ECEAE4] bg-white px-2.5 py-[7px] text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
-                          >
-                            <span className="relative inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-white">
-                              <MessageSquare
-                                aria-hidden="true"
-                                className="h-[16px] w-[16px]"
-                                strokeWidth={1.9}
-                              />
-                              <span
-                                aria-hidden="true"
-                                className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#16A34A]"
-                              />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex items-center gap-1.5">
-                                <span className="block text-[13px] font-bold leading-tight text-[#0B0B0B]">
-                                  Live Chat
-                                </span>
-                                {unreadCount > 0 ? (
-                                  <span
-                                    aria-label={`${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}`}
-                                    className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#0B0B0B] px-1 text-[9.5px] font-semibold leading-none text-white tabular-nums"
-                                  >
-                                    {unreadCount > 9 ? '9+' : unreadCount}
-                                  </span>
-                                ) : null}
-                              </span>
-                              <span className="mt-0.5 block truncate text-[11px] leading-tight text-[#6E6A63]">
-                                Instant reply from our team
-                              </span>
-                            </span>
-                            <ChevronRight
-                              aria-hidden="true"
-                              className="h-4 w-4 shrink-0 text-[#8A867E] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#0B0B0B]"
-                              strokeWidth={2}
-                            />
-                          </button>
-                          {loadFailed ? (
-                            <p
-                              role="status"
-                              className="m-0 mt-1.5 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-[11px] leading-[1.4] text-[#555555]"
-                            >
-                              {liveChatFallbackList
-                                ? canRetryLoad
-                                  ? `Unable to connect. Tap Live Chat to retry, or reach us via ${liveChatFallbackList} below.`
-                                  : `Live chat is unavailable right now. Please reach us via ${liveChatFallbackList} below.`
-                                : canRetryLoad
-                                  ? 'Unable to connect. Tap Live Chat to retry, or visit our Contact page below.'
-                                  : 'Live chat is unavailable right now. Please visit our Contact page below.'}
-                            </p>
-                          ) : null}
-                        </div>
-                      )
-                    }
-
                     const resolvedChannel = entry.channel
                     return (
                       <TrackedContactLink

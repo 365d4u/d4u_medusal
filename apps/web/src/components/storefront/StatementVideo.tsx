@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
 import { useStorefrontDockState } from '@/components/storefront/FloatingContactWidget'
-import { isCrispExcludedRoute } from '@/lib/crisp'
+import { isContactChannelsExcludedRoute } from '@/lib/contact-channels-routes'
 import { shouldHideStatementVideoOnMobile } from '@/lib/mobile-tabbar'
 import type { LivestreamLink } from '@/lib/storefront-api'
 
@@ -88,8 +88,8 @@ export function StatementVideo() {
   const excluded =
     isMobileViewport === null ||
     hiddenOnMobileAccount ||
-    isCrispExcludedRoute(pathname) ||
-    isCrispExcludedRoute(effectiveBrowserPath)
+    isContactChannelsExcludedRoute(pathname) ||
+    isContactChannelsExcludedRoute(effectiveBrowserPath)
   const link = useLivestreamLink(excluded)
   // Wait for the initial setting so live visitors never see the recorded-video action first.
   if (excluded || link === undefined) return null

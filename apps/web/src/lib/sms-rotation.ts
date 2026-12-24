@@ -1,4 +1,4 @@
-import { isCrispExcludedRoute } from './crisp.ts'
+import { isContactChannelsExcludedRoute } from './contact-channels-routes.ts'
 
 export const SMS_SEED_COOKIE_NAME = '_d4u_sms_seed'
 export const SMS_PIN_COOKIE_NAME = '_d4u_sms_pin'
@@ -290,7 +290,7 @@ export function shouldSetSmsSeedForRequest(
   const upperMethod = method.toUpperCase()
   if (upperMethod !== 'GET' && upperMethod !== 'HEAD') return false
   if (!pathname || !pathname.startsWith('/')) return false
-  if (isCrispExcludedRoute(pathname)) return false
+  if (isContactChannelsExcludedRoute(pathname)) return false
 
   const lower = pathname.toLowerCase()
   if (
@@ -322,5 +322,5 @@ export function shouldSetSmsSeedForRequest(
 export function isSmsRotationClientExcludedRoute(
   pathname: string | null | undefined
 ): boolean {
-  return isCrispExcludedRoute(pathname)
+  return isContactChannelsExcludedRoute(pathname)
 }
