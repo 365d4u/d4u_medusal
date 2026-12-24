@@ -24,14 +24,11 @@ import {
   isOrderEligibleForQuickProgressLink,
   isSafePreviewThumbnailUrl,
   mergeProgressCustomerCandidates,
-  MILESTONE_LABEL_OPTIONS,
   NOTIFY_BUCKET_FILTER_OPTIONS,
   parseProgressAmountCents,
   PROGRESS_LINK_MAX_ITEMS,
-  resolveDefaultMilestoneLabel,
   resolvePreferredShareUrl,
   summarizeProgressDraft,
-  translateMilestoneLabel,
   translateProgressItemStatus,
   translateProgressLinkStatus,
   translateQueueStatus,
@@ -271,7 +268,7 @@ test('short-links and custom-orders IAM permissions gate access and management a
   assert.equal(withoutEither.canManageShortLinks, false)
 })
 
-test('order progress helpers support 5 buckets including finished, 4 default milestone labels, unpriced $0 lock, and omit focus_stage', () => {
+test('order progress helpers support 5 buckets including finished, unpriced $0 lock, and omit focus_stage & milestone_label', () => {
   assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS.length, 6)
   assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS[5]?.value, 'finished')
   assert.equal(NOTIFY_BUCKET_FILTER_OPTIONS[5]?.labelZh, '成品')
@@ -284,16 +281,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
   assert.equal(formatNotifyBucketBadge('sketch', 2, 'zh'), '平面稿 · v2')
   assert.equal(formatNotifyBucketBadge('finished', 1, 'zh'), '成品 · v1')
   assert.equal(formatNotifyBucketBadge('finished', 1, 'en'), 'Finished Piece · v1')
-
-  assert.equal(MILESTONE_LABEL_OPTIONS.length, 4)
-  assert.equal(resolveDefaultMilestoneLabel('sketch'), '3D Design Payment')
-  assert.equal(resolveDefaultMilestoneLabel('cad'), 'Production Deposit')
-  assert.equal(resolveDefaultMilestoneLabel('wax'), 'Progress Payment')
-  assert.equal(resolveDefaultMilestoneLabel('casting'), 'Progress Payment')
-  assert.equal(resolveDefaultMilestoneLabel('finished'), 'Final Balance')
-  // Historical labels remain readable
-  assert.equal(translateMilestoneLabel('CAD Fee')?.zh, 'CAD 建模费')
-  assert.equal(translateMilestoneLabel('3D Design Payment')?.zh, '3D 设计款')
 
   assert.equal(translateTriggerSource('stage_media_commit').zh, '新素材')
   assert.equal(translateTriggerSource('new_version').zh, '新版本')
@@ -324,7 +311,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
     true
   )
   assert.equal(queueDraft.amount_input, '400')
-  assert.equal(queueDraft.milestone_label, 'Final Balance')
   assert.equal(queueDraft.is_unpriced, false)
 
   const unpricedQueueDraft = createDraftFromQueueItem(
@@ -354,7 +340,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
   )
   assert.equal(initialDraft.amount_input, '300')
   assert.equal(initialDraft.notify_bucket, 'cad')
-  assert.equal(initialDraft.milestone_label, 'Production Deposit')
 
   assert.equal(parseProgressAmountCents(''), 0)
   assert.equal(parseProgressAmountCents('0'), 0)
@@ -369,13 +354,12 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
   assert.equal(checkDraftExceedsRemaining(0, '0'), false)
   assert.equal(checkDraftExceedsRemaining(30000, null), false)
 
-  // Multi-order payload: omits focus_stage, omits milestone_label on $0, locks unpriced to $0
+  // Multi-order payload: omits focus_stage AND milestone_label on all items, locks unpriced to $0
   const drafts: ProgressLinkOrderDraft[] = [
     {
       order_id: 'ORD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       order_no: 'CD001',
       notify_bucket: 'sketch',
-      milestone_label: '3D Design Payment',
       amount_input: '0',
       remaining_cents: '40000',
       is_unpriced: false,
@@ -384,7 +368,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
       order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
       order_no: 'CD002',
       notify_bucket: 'cad',
-      milestone_label: null,
       amount_input: '300.00',
       remaining_cents: '50000',
       is_unpriced: false,
@@ -393,7 +376,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
       order_id: 'ORD_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
       order_no: 'CD003',
       notify_bucket: 'finished',
-      milestone_label: 'Final Balance',
       amount_input: '200',
       remaining_cents: null,
       is_unpriced: true,
@@ -426,7 +408,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
         {
           order_id: 'ORD_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
           amount_cents: 30000,
-          milestone_label: 'Production Deposit',
         },
         {
           order_id: 'ORD_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
@@ -497,7 +478,6 @@ test('order progress helpers support 5 buckets including finished, 4 default mil
   const tooMany = Array.from({ length: PROGRESS_LINK_MAX_ITEMS + 1 }, (_, i) => ({
     order_id: `ORD_${String(i).padStart(32, '0')}`,
     order_no: `CD${i}`,
-    milestone_label: null,
     amount_input: '0',
   }))
   assert.equal(buildProgressLinkCreatePayload({ drafts: tooMany, canCollect: true }).ok, false)
@@ -544,7 +524,6 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
   assert.equal(sketchPreset.activeBucket, 'sketch')
   assert.equal(sketchPreset.visibleMediaCount, 1)
   assert.equal(sketchPreset.draft.amount_input, '200')
-  assert.equal(sketchPreset.draft.milestone_label, '3D Design Payment')
 
   // CAD visible media -> Policy B production threshold (60% = $600), paid $300 -> suggested $300
   const cadPreset = computeQuickProgressPresetFromOrder(
@@ -560,7 +539,6 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
   assert.equal(cadPreset.activeBucket, 'cad')
   assert.equal(cadPreset.visibleMediaCount, 2)
   assert.equal(cadPreset.draft.amount_input, '300')
-  assert.equal(cadPreset.draft.milestone_label, 'Production Deposit')
 
   // Wax / casting -> $0 production update
   const waxPreset = computeQuickProgressPresetFromOrder(
@@ -585,7 +563,6 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
   )
   assert.equal(finishedPreset.activeBucket, 'finished')
   assert.equal(finishedPreset.draft.amount_input, '700')
-  assert.equal(finishedPreset.draft.milestone_label, 'Final Balance')
 
   // 0 visible media reports visibleMediaCount = 0
   const zeroMediaPreset = computeQuickProgressPresetFromOrder(
@@ -864,4 +841,24 @@ test('order-progress, unified-order detail, and short-links UI sources contain z
     const src = readFileSync(path.join(ADMIN_SRC_DIR, rel), 'utf8')
     assert.doesNotMatch(src, forbiddenUiCopy, `${rel} must not contain engineering jargon`)
   }
+
+  // Ensure zero stage-payment allocation dropdowns or milestone_label controls remain on /order-progress or order detail quick creator
+  const orderProgressSrc = readFileSync(
+    path.join(ADMIN_SRC_DIR, 'app/(console)/order-progress/page.tsx'),
+    'utf8'
+  )
+  assert.doesNotMatch(
+    orderProgressSrc,
+    /SelectTrigger|milestone_label|3D\s*设计款|生产定金|进度款|Progress Payment|3D Design Payment|Production Deposit/,
+    'order-progress page must not render any stage-payment allocation dropdown or label'
+  )
+  const orderDetailSrc = readFileSync(
+    path.join(ADMIN_SRC_DIR, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  assert.doesNotMatch(
+    orderDetailSrc,
+    /milestone_label|autoMilestone|3D\s*设计款|进度款|Progress Payment|3D Design Payment/,
+    'unified-order-detail-sheet must not render any stage-payment allocation label in quick progress creator'
+  )
 })

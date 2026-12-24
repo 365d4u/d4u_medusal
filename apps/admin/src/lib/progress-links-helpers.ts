@@ -1,14 +1,11 @@
 import {
-  defaultProgressMilestoneLabels,
   orderProgressFocusStages,
-  progressMilestoneLabels,
   type AdminOrderProgressCreateRequest,
   type AdminOrderProgressCreateResponse,
   type AdminOrderProgressLinkInputItem,
   type AdminOrderProgressListResponse,
   type AdminOrderProgressQueueItem,
   type AdminOrderProgressSearchResponse,
-  type AdminProgressOrder,
   type AdminProgressOrderDetail,
   type LatestProgressStatus,
   type OrderProgressFocusStage,
@@ -16,7 +13,6 @@ import {
   type OrderProgressQueueStatus,
   type OrderProgressStatus,
   type OrderProgressThresholdStatus,
-  type ProgressMilestoneLabel,
   type StudioStage,
 } from '../../../../packages/contracts/src/studio-order.ts'
 import {
@@ -68,56 +64,6 @@ export const FOCUS_STAGE_OPTIONS: readonly {
   { value: 'finished', labelZh: '成品', labelEn: 'Finished Piece' },
   { value: 'none', labelZh: '不置顶', labelEn: 'Auto' },
 ] as const
-
-/**
- * Concise 4-option milestone label menu aligned 1:1 with `defaultProgressMilestoneLabels`.
- * Historical labels remain readable via `translateMilestoneLabel`.
- */
-export const MILESTONE_LABEL_OPTIONS: readonly {
-  value: ProgressMilestoneLabel
-  labelZh: string
-  labelEn: string
-}[] = [
-  { value: '3D Design Payment', labelZh: '3D 设计款', labelEn: '3D Design Payment' },
-  { value: 'Production Deposit', labelZh: '生产定金', labelEn: 'Production Deposit' },
-  { value: 'Progress Payment', labelZh: '进度款', labelEn: 'Progress Payment' },
-  { value: 'Final Balance', labelZh: '尾款', labelEn: 'Final Balance' },
-] as const
-
-const ALL_MILESTONE_LABELS_ZH: Readonly<Record<ProgressMilestoneLabel, string>> = Object.freeze({
-  'Sketch Fee': '平面图费',
-  'Design Fee': '设计费',
-  '2D Design Fee': '2D 设计费',
-  '3D Design Fee': '3D 设计费',
-  'CAD Fee': 'CAD 建模费',
-  'Wax Model Fee': '蜡模费',
-  'Casting Fee': '铸造费',
-  Deposit: '定金',
-  'Production Deposit': '生产定金',
-  'Production Payment': '生产款',
-  Installment: '分期款',
-  'Final Balance': '尾款',
-  '3D Design Payment': '3D 设计款',
-  'Progress Payment': '进度款',
-})
-
-export function translateMilestoneLabel(
-  label: ProgressMilestoneLabel | null | undefined
-): { zh: string; en: string } | null {
-  if (!label) return null
-  const zh = ALL_MILESTONE_LABELS_ZH[label]
-  if (!zh) return { zh: label, en: label }
-  return { zh, en: label }
-}
-
-export function resolveDefaultMilestoneLabel(
-  bucket: OrderProgressNotifyBucket | null | undefined
-): ProgressMilestoneLabel {
-  if (bucket && bucket in defaultProgressMilestoneLabels) {
-    return defaultProgressMilestoneLabels[bucket]
-  }
-  return 'Progress Payment'
-}
 
 export const STAGE_LABELS_BILINGUAL: Readonly<
   Record<StudioStage, { zh: string; en: string }>
@@ -202,7 +148,6 @@ export interface ProgressLinkOrderDraft {
   order_id: string
   order_no: string
   notify_bucket?: OrderProgressNotifyBucket | null
-  milestone_label: ProgressMilestoneLabel | null
   amount_input: string
   suggested_amount_input?: string
   remaining_cents?: string | null
@@ -421,7 +366,6 @@ export function computeQuickProgressPresetFromOrder(
       order_id: order.id,
       order_no: order.order_no,
       notify_bucket: activeBucket,
-      milestone_label: resolveDefaultMilestoneLabel(activeBucket),
       amount_input: suggestedInput,
       suggested_amount_input: suggestedInput,
       remaining_cents: remainingCents,
@@ -449,7 +393,6 @@ export function createDraftFromQueueItem(
     order_id: item.order_id,
     order_no: item.order_no,
     notify_bucket: item.notify_bucket,
-    milestone_label: resolveDefaultMilestoneLabel(item.notify_bucket),
     amount_input: suggested,
     suggested_amount_input: suggested,
     remaining_cents: item.remaining_cents ?? null,
@@ -477,7 +420,6 @@ export function createInitialOrderDraft(
     order_id: order.order_id,
     order_no: order.order_no,
     notify_bucket: inferredBucket,
-    milestone_label: resolveDefaultMilestoneLabel(inferredBucket),
     amount_input: suggested,
     suggested_amount_input: suggested,
     remaining_cents: order.remaining_cents ?? null,
@@ -702,30 +644,13 @@ export function buildProgressLinkCreatePayload(params: {
       }
     }
 
-    if (cents > 0) {
-      const resolvedLabel =
-        draft.milestone_label ?? resolveDefaultMilestoneLabel(draft.notify_bucket)
-      if (!(progressMilestoneLabels as readonly string[]).includes(resolvedLabel)) {
-        return {
-          ok: false,
-          errorZh: '请选择有效的款项说明',
-          errorEn: 'Select a valid milestone label.',
-        }
-      }
-      totalAmountCents += cents
-      // Omit focus_stage so backend automatically highlights the latest visible stage media.
-      items.push({
-        order_id: draft.order_id,
-        amount_cents: cents,
-        milestone_label: resolvedLabel,
-      })
-    } else {
-      // For $0 confirmation, omit milestone_label and focus_stage.
-      items.push({
-        order_id: draft.order_id,
-        amount_cents: 0,
-      })
-    }
+    totalAmountCents += cents
+    // Omit focus_stage and milestone_label: payments credit the order's unified payment pool
+    // and the backend silently resolves default display metadata.
+    items.push({
+      order_id: draft.order_id,
+      amount_cents: cents,
+    })
   }
 
   return {

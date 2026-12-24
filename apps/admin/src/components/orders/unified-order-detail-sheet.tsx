@@ -39,9 +39,7 @@ import {
   isOrderEligibleForQuickProgressLink,
   parseProgressAmountCents,
   PROGRESS_LINK_DEFAULT_TTL_DAYS,
-  resolveDefaultMilestoneLabel,
   resolvePreferredShareUrl,
-  translateMilestoneLabel,
   translateQueueStatus,
 } from '@/lib/progress-links-helpers'
 import {
@@ -1092,11 +1090,6 @@ export function UnifiedOrderDetailSheet({
                             )
                           const suggestedInput =
                             quickProgressPreset.draft.suggested_amount_input ?? '0'
-                          const autoMilestoneLabel = resolveDefaultMilestoneLabel(
-                            quickProgressPreset.activeBucket
-                          )
-                          const autoMilestoneDisplay =
-                            translateMilestoneLabel(autoMilestoneLabel)
                           const shareUrl = quickProgressResult
                             ? resolvePreferredShareUrl(quickProgressResult.response)
                             : ''
@@ -1182,14 +1175,6 @@ export function UnifiedOrderDetailSheet({
                                     >
                                       {t('$0 仅确认', '$0 Confirm Only')}
                                     </Button>
-                                  ) : null}
-
-                                  {!lockedZero && parsedCents !== null && parsedCents > 0 ? (
-                                    <span className="rounded border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-[11px] text-muted-foreground">
-                                      {autoMilestoneDisplay
-                                        ? t(autoMilestoneDisplay.zh, autoMilestoneDisplay.en)
-                                        : autoMilestoneLabel}
-                                    </span>
                                   ) : null}
                                 </div>
 

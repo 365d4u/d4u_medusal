@@ -8,7 +8,6 @@ import {
   Ban,
   Check,
   CheckCircle2,
-  ChevronDown,
   Copy,
   ExternalLink,
   Gem,
@@ -18,7 +17,6 @@ import {
   Search,
   Send,
   ShieldAlert,
-  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import type {
@@ -30,7 +28,6 @@ import type {
   AdminOrderProgressQueueResponse,
   AdminProgressOrderDetail,
   OrderProgressNotifyBucket,
-  ProgressMilestoneLabel,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import { formatMoney } from '@/lib/format'
@@ -48,18 +45,14 @@ import {
   isOrderCollectionLocked,
   isSafePreviewThumbnailUrl,
   mergeProgressCustomerCandidates,
-  MILESTONE_LABEL_OPTIONS,
   NOTIFY_BUCKET_FILTER_OPTIONS,
   parseProgressAmountCents,
   PROGRESS_LINK_DEFAULT_TTL_DAYS,
   PROGRESS_LINK_MAX_ITEMS,
-  resolveDefaultMilestoneLabel,
   resolvePreferredShareUrl,
   summarizeProgressDraft,
-  translateMilestoneLabel,
   translateProgressItemStatus,
   translateProgressLinkStatus,
-  translateQueueStatus,
   translateTriggerSource,
   type ProgressCustomerCandidate,
   type ProgressLinkOrderDraft,
@@ -78,13 +71,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
 type TopTab = 'pending' | 'notified' | 'confirmed' | 'history'
@@ -171,7 +157,6 @@ function OrderProgressWorkbenchInner() {
   const [draftByOrderId, setDraftByOrderId] = React.useState<
     Record<string, ProgressLinkOrderDraft>
   >({})
-  const [expandedLabelOrderIds, setExpandedLabelOrderIds] = React.useState<Record<string, boolean>>({})
 
   // Link creation & result
   const [creating, setCreating] = React.useState(false)
@@ -205,7 +190,6 @@ function OrderProgressWorkbenchInner() {
   const [manualOrdersData, setManualOrdersData] =
     React.useState<AdminOrderProgressOrdersResponse | null>(null)
   const [manualDrafts, setManualDrafts] = React.useState<Record<string, ProgressLinkOrderDraft>>({})
-  const [manualExpandedLabels, setManualExpandedLabels] = React.useState<Record<string, boolean>>({})
   const [manualCreateError, setManualCreateError] = React.useState<string | null>(null)
   const [manualCreating, setManualCreating] = React.useState(false)
 
@@ -263,7 +247,6 @@ function OrderProgressWorkbenchInner() {
       setManualOrdersError(null)
       setManualOrdersData(null)
       setManualDrafts({})
-      setManualExpandedLabels({})
       setManualCreateError(null)
 
       try {
@@ -448,7 +431,6 @@ function OrderProgressWorkbenchInner() {
     setSelectedCustomerNo(null)
     setSelectedCustomerCanCollect(true)
     setDraftByOrderId({})
-    setExpandedLabelOrderIds({})
     setCreateError(null)
   }, [])
 
@@ -468,7 +450,6 @@ function OrderProgressWorkbenchInner() {
       setDraftByOrderId({
         [order.order_id]: createDraftFromQueueItem(order, group.can_collect),
       })
-      setExpandedLabelOrderIds({})
       toast.info(
         t(
           `已切换至客户 ${group.customer_no}（单条推进链仅限同一客户）`,
@@ -531,7 +512,6 @@ function OrderProgressWorkbenchInner() {
     setSelectedCustomerNo(group.customer_no)
     setSelectedCustomerCanCollect(group.can_collect)
     setDraftByOrderId(nextDrafts)
-    setExpandedLabelOrderIds({})
 
     if (switching) {
       toast.info(
@@ -566,7 +546,6 @@ function OrderProgressWorkbenchInner() {
       setSelectedCustomerNo(group.customer_no)
       setSelectedCustomerCanCollect(group.can_collect)
       setDraftByOrderId({ [order.order_id]: { ...base, ...patch } })
-      setExpandedLabelOrderIds({})
       toast.info(
         t(
           `已切换至客户 ${group.customer_no}（单条推进链仅限同一客户）`,
@@ -1353,12 +1332,6 @@ function OrderProgressWorkbenchInner() {
                           locale === 'en' ? 'en' : 'zh'
                         )
                         const thresholdGap = computeThresholdShortfallCents(order)
-                        const showLabelControls = !lockedZero && parsedCents !== null && parsedCents > 0
-                        const labelExpanded = Boolean(expandedLabelOrderIds[order.order_id])
-                        const resolvedMilestone =
-                          activeDraft.milestone_label ??
-                          resolveDefaultMilestoneLabel(order.notify_bucket)
-                        const milestoneDisplay = translateMilestoneLabel(resolvedMilestone)
                         const suggestedInput =
                           activeDraft.suggested_amount_input ??
                           createDraftFromQueueItem(order, group.can_collect).suggested_amount_input ??
@@ -1566,7 +1539,7 @@ function OrderProgressWorkbenchInner() {
                                 ) : null}
                               </div>
 
-                              {/* Inline hints & optional milestone label micro-adjust (only when > $0) */}
+                              {/* Inline hints */}
                               {isUnpriced ? (
                                 <span
                                   data-testid={`queue-unpriced-hint-${order.order_id}`}
@@ -1586,53 +1559,6 @@ function OrderProgressWorkbenchInner() {
                                 <span className="text-[11px] text-red-600">
                                   {t('超出剩余待付金额', 'Exceeds remaining balance')}
                                 </span>
-                              ) : showLabelControls ? (
-                                <div className="flex items-center gap-1.5">
-                                  {!labelExpanded ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedLabelOrderIds((prev) => ({
-                                          ...prev,
-                                          [order.order_id]: true,
-                                        }))
-                                      }
-                                      data-testid={`queue-label-toggle-${order.order_id}`}
-                                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                                    >
-                                      <SlidersHorizontal className="h-3 w-3" />
-                                      <span>
-                                        {milestoneDisplay
-                                          ? t(milestoneDisplay.zh, milestoneDisplay.en)
-                                          : resolvedMilestone}
-                                      </span>
-                                      <ChevronDown className="h-3 w-3" />
-                                    </button>
-                                  ) : (
-                                    <Select
-                                      value={resolvedMilestone}
-                                      onValueChange={(val) =>
-                                        updateQueueDraft(group, order, {
-                                          milestone_label: val as ProgressMilestoneLabel,
-                                        })
-                                      }
-                                    >
-                                      <SelectTrigger
-                                        className="h-7 w-40 border-[#E5E2DC] bg-[#FFFFFF] text-[11px]"
-                                        data-testid={`queue-label-select-${order.order_id}`}
-                                      >
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        {MILESTONE_LABEL_OPTIONS.map((opt) => (
-                                          <SelectItem key={opt.value} value={opt.value}>
-                                            {t(opt.labelZh, opt.labelEn)}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                  )}
-                                </div>
                               ) : null}
                             </div>
                           </div>
@@ -2018,7 +1944,6 @@ function OrderProgressWorkbenchInner() {
                       {link.items.map((item) => {
                         const itemStatus = translateProgressItemStatus(item.status)
                         const itemAmountCents = item.amount_cents ?? item.next_amount_cents
-                        const labelInfo = translateMilestoneLabel(item.milestone_label)
                         return (
                           <div
                             key={item.item_id}
@@ -2030,11 +1955,6 @@ function OrderProgressWorkbenchInner() {
                             {item.product_title ? (
                               <span className="max-w-[160px] truncate text-muted-foreground">
                                 {item.product_title}
-                              </span>
-                            ) : null}
-                            {labelInfo && itemAmountCents > 0 ? (
-                              <span className="text-muted-foreground">
-                                · {t(labelInfo.zh, labelInfo.en)}
                               </span>
                             ) : null}
                             <span className="font-medium text-[#0B0B0B] dark:text-foreground tabular-nums">
@@ -2278,11 +2198,6 @@ function OrderProgressWorkbenchInner() {
                       const isOver =
                         !lockedZero &&
                         checkDraftExceedsRemaining(parsedCents, order.remaining_cents)
-                      const showLabel = !lockedZero && parsedCents !== null && parsedCents > 0
-                      const labelExpanded = Boolean(manualExpandedLabels[order.order_id])
-                      const resolvedLabel =
-                        draft.milestone_label ?? resolveDefaultMilestoneLabel(draft.notify_bucket)
-                      const labelDisplay = translateMilestoneLabel(resolvedLabel)
                       const suggested =
                         draft.suggested_amount_input ??
                         createInitialOrderDraft(order, manualOrdersData.can_collect)
@@ -2384,46 +2299,6 @@ function OrderProgressWorkbenchInner() {
                               <span className="text-[11px] text-red-600">
                                 {t('超出余款', 'Exceeds remaining')}
                               </span>
-                            ) : showLabel ? (
-                              !labelExpanded ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setManualExpandedLabels((prev) => ({
-                                      ...prev,
-                                      [order.order_id]: true,
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                                >
-                                  <span>
-                                    {labelDisplay
-                                      ? t(labelDisplay.zh, labelDisplay.en)
-                                      : resolvedLabel}
-                                  </span>
-                                  <ChevronDown className="h-3 w-3" />
-                                </button>
-                              ) : (
-                                <Select
-                                  value={resolvedLabel}
-                                  onValueChange={(val) =>
-                                    updateManualDraft(order, {
-                                      milestone_label: val as ProgressMilestoneLabel,
-                                    })
-                                  }
-                                >
-                                  <SelectTrigger className="h-7 w-36 border-[#E5E2DC] bg-[#FFFFFF] text-[11px]">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {MILESTONE_LABEL_OPTIONS.map((opt) => (
-                                      <SelectItem key={opt.value} value={opt.value}>
-                                        {t(opt.labelZh, opt.labelEn)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              )
                             ) : null}
                           </div>
                         </div>
