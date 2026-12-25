@@ -22,8 +22,6 @@ import {
 } from '../src/lib/bff-auth.ts'
 import {
   projectCanonicalProductDetail,
-  projectHydratedWishlistProduct,
-  projectProductDetail,
 } from '../src/lib/catalog-api.ts'
 import {
   formatFavoritesAriaLabel,
@@ -145,7 +143,7 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     assert.equal(formatFavoritesAriaLabel(1240), '1,240 favorites')
   })
 
-  it('passes favorites_count through projectProductCard, projectCanonicalProductDetail, projectProductDetail, and projectHydratedWishlistProduct with 0 fallback', () => {
+  it('passes favorites_count through projectProductCard and projectCanonicalProductDetail with 0 fallback', () => {
     const positiveCard = projectProductCard({
       id: 'prod_fav_1',
       handle: 'diamond-pendant',
@@ -253,30 +251,6 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     )
     assert.ok(canonicalMissingDetail)
     assert.equal(canonicalMissingDetail.favoritesCount, 0)
-
-    const nativeDetail = projectProductDetail(
-      {
-        id: 'prod_native_42',
-        handle: 'native-ring',
-        title: 'Native Ring',
-        requires_quote: true,
-        favorites_count: 42,
-      },
-      []
-    )
-    assert.ok(nativeDetail)
-    assert.equal(nativeDetail.favoritesCount, 42)
-
-    const hydratedWishlist = projectHydratedWishlistProduct({
-      id: 'prod_wish_1240',
-      handle: 'wish-chain',
-      title: 'Wish Chain',
-      requires_quote: true,
-      favorites_count: 1240,
-      variants: [],
-    })
-    assert.ok(hydratedWishlist)
-    assert.equal(hydratedWishlist.favoritesCount, 1240)
   })
 
   it('preserves authoritative favorites_count through POST/GET /account/api/wishlist BFF and account-api helpers', async () => {

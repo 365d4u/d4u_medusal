@@ -20,7 +20,6 @@ import {
   fetchCatalogProductsPage,
   fetchSharedWishlist,
   hydrateWishlistProducts,
-  projectHydratedWishlistProduct,
 } from '../src/lib/catalog-api.ts'
 import { handleCatalogProductsQuery } from '../src/lib/catalog-products-bff.ts'
 import { handleCatalogShelfQuery } from '../src/lib/catalog-shelf-bff.ts'
@@ -628,43 +627,7 @@ describe('Item 636: Full-pipeline data projection, ProductCard grid, CategoryFea
     })
     assertDimsPreserved(detailAliasProjected, 'projectProductCard detail alias')
 
-    // 2. projectHydratedWishlistProduct: top-level priority + metadata/legacy fallback
-    const nativeTopLevel = projectHydratedWishlistProduct({
-      ...rawUpstreamProduct,
-      metadata: {
-        catalog_cover_video: COVER_9X16,
-        catalog_cover_video_width: 500,
-        catalog_cover_video_height: 500,
-        image_width: 500,
-        image_height: 500,
-        legacy: { video: DETAIL_4X5, video_width: 500, video_height: 500 },
-      },
-      variants: [{ calculated_price: { calculated_amount: 399, currency_code: 'usd' } }],
-    })
-    assertDimsPreserved(nativeTopLevel, 'projectHydratedWishlistProduct top-level')
-
-    const nativeMetadataFallback = projectHydratedWishlistProduct({
-      id: 'prod_01ITEM636META0000000001',
-      handle: 'meta-piece',
-      title: 'Meta Piece',
-      thumbnail: IMG_4X5,
-      metadata: {
-        image_width: 800,
-        image_height: 1000,
-        catalog_cover_video: COVER_9X16,
-        catalog_cover_video_width: 720,
-        catalog_cover_video_height: 1280,
-        legacy: {
-          video: DETAIL_4X5,
-          video_width: 960,
-          video_height: 1200,
-        },
-      },
-      variants: [{ calculated_price: { calculated_amount: 399, currency_code: 'usd' } }],
-    })
-    assertDimsPreserved(nativeMetadataFallback, 'projectHydratedWishlistProduct metadata fallback')
-
-    // 3. Catalog browse, catalog products page/BFF, catalog shelf BFF, wishlist hydration/BFF, shared wishlist, category carousels
+    // 2. Catalog browse, catalog products page/BFF, catalog shelf BFF, wishlist hydration/BFF, shared wishlist, category carousels
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input)
       if (url.includes('/store/customers/me/wishlist')) {

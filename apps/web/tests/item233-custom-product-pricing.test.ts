@@ -15,8 +15,6 @@ import {
 } from '../../../packages/contracts/src/custom-product-pricing.ts'
 import {
   projectCanonicalProductDetail,
-  projectHydratedWishlistProduct,
-  projectProductDetail,
 } from '../src/lib/catalog-api.ts'
 import {
   buildProductJsonLd,
@@ -245,7 +243,7 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
     }
   })
 
-  it('passes custom_pricing through projectProductCard, projectCanonicalProductDetail, projectProductDetail, and projectHydratedWishlistProduct without affecting standard items', () => {
+  it('passes custom_pricing through projectProductCard and projectCanonicalProductDetail without affecting standard items', () => {
     const customCard = projectProductCard({
       id: 'prod_custom_card',
       handle: 'custom-pendant',
@@ -306,23 +304,6 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
       null
     )
     assert.equal(
-      projectHydratedWishlistProduct({
-        id: 'prod_conflict_wish',
-        handle: 'conflict-wish',
-        title: 'Conflicting Wishlist Piece',
-        requires_quote: false,
-        custom_pricing: PRICING_DEPOSIT_ONLY,
-        variants: [
-          {
-            id: 'var_conflict',
-            title: 'Default',
-            calculated_price: { calculated_amount: 100, currency_code: 'usd' },
-          },
-        ],
-      }),
-      null
-    )
-    assert.equal(
       projectCanonicalProductDetail(
         {
           id: 'prod_conflict_pdp',
@@ -366,25 +347,6 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
           ],
         },
         { id: 'reg_usd', name: 'US', currency_code: 'usd' }
-      ),
-      null
-    )
-    assert.equal(
-      projectProductDetail(
-        {
-          id: 'prod_conflict_native',
-          handle: 'conflict-native',
-          title: 'Conflicting Native PDP',
-          requires_quote: false,
-          custom_pricing: PRICING_DEPOSIT_ONLY,
-        },
-        [
-          {
-            id: 'var_conflict_50',
-            title: 'Default',
-            calculated_price: { calculated_amount: 50, currency_code: 'usd' },
-          },
-        ]
       ),
       null
     )
@@ -472,33 +434,6 @@ describe('Item 233 Wave 2B: Unit & Contract invariants (DTO pass-through, shared
     assert.ok(canonicalDetail)
     assert.equal(canonicalDetail.isCustomQuote, true)
     assert.deepEqual(canonicalDetail.customPricing, PRICING_RANGE_DEPOSIT)
-
-    // Legacy Store product detail + wishlist hydration pass custom_pricing
-    const legacyDetail = projectProductDetail(
-      {
-        id: 'prod_store_native',
-        handle: 'native-custom',
-        title: 'Native Custom Piece',
-        requires_quote: true,
-        custom_pricing: PRICING_DEPOSIT_ONLY,
-      },
-      []
-    )
-    assert.ok(legacyDetail)
-    assert.equal(legacyDetail.isCustomQuote, true)
-    assert.deepEqual(legacyDetail.customPricing, PRICING_DEPOSIT_ONLY)
-
-    const hydratedWishlist = projectHydratedWishlistProduct({
-      id: 'prod_wish_custom',
-      handle: 'wish-custom',
-      title: 'Saved Custom Pendant',
-      requires_quote: true,
-      custom_pricing: PRICING_SINGLE_DEPOSIT,
-      variants: [],
-    })
-    assert.ok(hydratedWishlist)
-    assert.equal(hydratedWishlist.requiresQuote, true)
-    assert.deepEqual(hydratedWishlist.customPricing, PRICING_SINGLE_DEPOSIT)
   })
 
   it('strictly prevents starter deposits ($50/$100) or misleading Offer.price from entering Schema.org Product JSON-LD', () => {

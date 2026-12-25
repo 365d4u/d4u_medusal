@@ -23,7 +23,6 @@ export interface NavPermissions {
   canAccessPaymentWorkbench: boolean
   canAccessLegacyWp: boolean
   canAccessLegacyInvoices: boolean
-  canAccessLegacyOrders: boolean
   canAccessPromotions: boolean
   canAdjustInventory: boolean
   canAccessProducts: boolean
@@ -143,7 +142,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessPaymentWorkbench: false,
       canAccessLegacyWp: false,
       canAccessLegacyInvoices: false,
-      canAccessLegacyOrders: false,
       canAccessPromotions: false,
       canAdjustInventory: false,
       canAccessProducts: false,
@@ -224,7 +222,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessPaymentWorkbench: paymentWorkbench,
     canAccessLegacyWp: legacyWp,
     canAccessLegacyInvoices: legacyInvoices,
-    canAccessLegacyOrders: legacyWp || legacyInvoices,
     canAccessPromotions: superAdmin || pages.has('promotions'),
     canAdjustInventory: superAdmin || pages.has('inventory'),
     canAccessProducts: products,

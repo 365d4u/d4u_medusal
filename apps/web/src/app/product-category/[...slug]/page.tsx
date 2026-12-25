@@ -36,12 +36,8 @@ interface CategoryPageProps {
 const CATEGORY_DESCRIPTIONS: Record<string, string> = {
   'high-custom':
     'One-of-a-kind bespoke commissions designed from scratch with 2D sketches, 3D CAD mockups, and direct bench previews. Request a custom quote for tailored pricing.',
-  'semi-custom':
-    'Signature 365D4U fine jewelry silhouettes ready to personalize by metal, finish, and size with transparent full-payment pricing.',
   'ready-to-ship':
     'In-stock diamond-tested pieces crafted and ready for express insured dispatch.',
-  fullsemi:
-    'Bespoke and signature signets, iced bands, and statement rings engineered for crisp fit and maximum brilliance.',
 }
 
 /**
