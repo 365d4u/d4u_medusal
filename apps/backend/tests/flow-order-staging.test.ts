@@ -7,6 +7,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
+import { historicalMailboxCollision } from '../src/modules/customer-account/customer-root'
 import { projectFlowProduct, type FlowProduct } from '../src/modules/customer-account/flow-order-staging-projection'
 import { exportSnapshot, flowPageSql } from '../src/scripts/export-flow-staging-from-biz'
 
@@ -17,6 +18,22 @@ const example = (product_no: string, customer_no: string | null, email: string |
 })
 const sample = example(' #cd100 ', 'cus001', '  Buyer+Tag@example.test ')
 const cdn = 'https://img.365d4u.cn/'
+
+test('historical C1 requires a collision and only known order warnings',async t=>{
+  const db=new PGlite()
+  t.after(()=>db.close())
+  const allows=async(flags:unknown[]) => (await db.query<{ok:boolean}>(`SELECT ${historicalMailboxCollision} AS ok
+    FROM (SELECT 'hold' AS link_source,NULL::text AS linked_customer_id,'CUS013555' AS flow_cus_id,
+      $1::jsonb AS issue_flags) s`,[JSON.stringify(flags)])).rows[0].ok
+  const collision='multi_cus_same_email'
+  assert.equal(await allows([collision]),true)
+  assert.equal(await allows([collision,'paid_gt_total']),true)
+  assert.equal(await allows(['missing_status',collision,'negative_paid','no_preview_image']),true)
+  assert.equal(await allows(['paid_gt_total']),false)
+  for (const flag of ['bad_email','missing_email','multi_email_overflow','multi_email_in_field',
+    'multi_medusa_same_email','no_customer_no','invalid_customer_no','bad_order_no','unknown',null,{}])
+    assert.equal(await allows([collision,'paid_gt_total',flag]),false,String(flag))
+})
 
 test('projection keeps negative receipts and terminal status, allowlists detail and checks all media', () => {
   const row = projectFlowProduct({...sample, total_received_amount:'-0.03', product_name:'<b></b>',

@@ -76,6 +76,9 @@ export async function reconcileFlowConflicts(db:Connection,snapshot:Snapshot) {
     JOIN public.d4u_customer_profile p ON p.customer_no=c.cus
     WHERE i.email_normalized=c.email AND i.customer_no=c.cus AND i.status='conflict'
       AND p.status='active' AND p.source='legacy_flow_migration' AND ${automatic}
+      AND p.audit_status IN ('ok','clean','no_email','conflict_multi_cus')
+      AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging s
+        WHERE s.flow_cus_id=c.cus AND s.audit_status NOT IN ('ok','no_email','conflict_multi_cus'))
       AND (i.medusa_customer_id IS NULL OR i.medusa_customer_id=c.member)
       AND (c.prior IS NULL OR c.prior=c.cus OR EXISTS (SELECT 1 FROM public.d4u_customer_profile merged
         WHERE merged.customer_no=c.prior AND merged.status='merged' AND merged.merged_into_customer_no=c.cus))
