@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { Pool } from 'pg'
 import { z, ZodError } from 'zod'
 import { ChatError, type Config } from '../config'
-import { crmSyncEvent } from '../contracts'
+import { crmSyncEvent, unsupportedCrmChannel } from '../contracts'
 import type { Streams } from '../stream'
 import { ingest } from './events'
 
@@ -17,6 +17,7 @@ export function decodeEvent(c:Config,routingKey:string,body:Buffer) {
   const data = z.record(z.string(),z.unknown()).parse(raw.data ?? raw.payload ?? raw)
   if ((data.workspace_id!==undefined && String(data.workspace_id)!==c.CRM_WORKSPACE_ID) ||
       (raw.schema_version!==undefined && raw.schema_version!==1)) throw new ChatError(400,'INVALID_ENVELOPE')
+  if (type==='customer.visible_message.upserted' && unsupportedCrmChannel(data.channel)) return
   for (const field of ['type','event_type','event_id','schema_version','workspace_id']) delete data[field]
   if (raw.revision!==undefined && data.revision===undefined) data.revision=raw.revision
   const event = crmSyncEvent.parse({type,data})
@@ -56,7 +57,7 @@ export async function consume(config:Config,pool:Pool,streams:Streams) {
       let retry:boolean|undefined
       try {
         const event = decodeEvent(config,msg.fields.routingKey,msg.content)
-        await ingest(pool,streams,event)
+        if (event) await ingest(pool,streams,event)
       } catch (e) {
         // One delayed broker redelivery for transient failures. Poison messages go to the DLX.
         retry = !msg.fields.redelivered && !(e instanceof SyntaxError || e instanceof ZodError ||

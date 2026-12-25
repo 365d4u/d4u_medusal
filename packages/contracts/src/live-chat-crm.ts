@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
+import { chatAttachment, chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
 const numeric = z.int().nonnegative().transform(String)
@@ -41,16 +41,25 @@ const content = {
     description:z.string().max(2000).optional()})).max(20).default([]),
   reply_to_external_message_id:crmReference.nullish(),reply_to_crm_message_id:reference.nullish(),
 }
-const visibleFields = z.strictObject({
-  ...target,...content,account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
+// Only the customer-visible feeds accept provider-specific kinds. Never map private records to text.
+const providerKind = z.string().trim().min(1).refine(value=>
+  !/(^|[\s_.:-])(note|internal|private|ticket|complaint|failed)([\s_.:-]|$)/i.test(value))
+const optionalMediaUrl = z.union([z.literal('').transform(()=>undefined),z.url().max(8192)]).nullish()
+// Project only fields needed by the media proxy. Nullable provider metadata and sender details stay private.
+const visibleAttachment = z.object({
+  type:z.string().trim().min(1).transform(value=>chatAttachment.shape.type.safeParse(value).data ?? 'file'),
+  url:optionalMediaUrl,originalUrl:optionalMediaUrl,media_state:mediaState.nullish(),
+})
+export const crmVisibleMessage = z.strictObject({
+  ...target,...content,kind:providerKind,attachments:z.array(visibleAttachment).max(30).default([]),
+  media_state:mediaState.nullish(),account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
+  workspace_id:reference.optional(),cus_code:z.string().nullish(),sender:z.object({}).optional(),
   status:z.enum(['received','sent','delivered','read']).optional(),
   is_edited:z.boolean().default(false),edited_at:instant.nullish(),
   sender_role:z.enum(['customer','support']).optional(),
 }).refine(m=>!m.status || (m.direction==='inbound')===(m.status==='received'))
   .refine(m=>!m.sender_role || (m.direction==='inbound')===(m.sender_role==='customer'))
-const hasContent = (m:z.infer<typeof visibleFields>)=>
-  !!m.text?.trim() || m.attachments.length>0 || m.cards.length>0 || !!m.media_state
-export const crmVisibleMessage = visibleFields.refine(hasContent)
+  .transform(m=>({...m,kind:kind.safeParse(m.kind).data ?? (m.attachments.length?'file':'text')}))
 export const crmOutbound = z.strictObject({
   ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
   external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
@@ -77,10 +86,12 @@ export const crmSyncEvent = z.discriminatedUnion('type',[
     medusa_customer_id:liveChatKey,crm_id:crmId,from_crm_id:crmId.nullish(),
   })}),
 ])
-// Open API adds routing metadata. Discard sender details and keep MQ validation strict.
-const historyMessages = z.array(visibleFields.safeExtend({
-  workspace_id:reference.optional(),cus_code:z.string().nullish(),sender:z.object({}).optional(),
-}).refine(m=>m.text===null || hasContent(m))).max(50)
+// Skip only unrecognized channels. Malformed messages on supported channels still fail validation.
+const supportedChannels = new Set<string>(liveChatChannel.options)
+export const unsupportedCrmChannel = (value:unknown)=>typeof value==='string' && value.length>0 && !supportedChannels.has(value)
+const historyMessages = z.array(z.union([
+  crmVisibleMessage,z.object({channel:z.string().refine(unsupportedCrmChannel)}).transform(()=>null),
+])).max(50).transform(rows=>rows.filter(row=>row!==null))
 const historyCursor = z.string().max(2048).nullish()
 export const crmHistoryPage = z.union([
   z.object({canonical_crm_id:crmId.optional(),data:historyMessages,nextCursor:historyCursor})

@@ -16,8 +16,26 @@ test('cursor precision, strict requests, size limits and private event rejection
   const m = {canonical_crm_id:'1',crm_message_id:'2',crm_conversation_id:'3',direction:'outbound',
     channel:'email',status:'sent',kind:'text',text:'hello',occurred_at:new Date().toISOString()}
   assert.equal(crmVisibleMessage.parse(m).text,'hello')
-  for (const extra of [{status:'failed'},{kind:'note'},{operator_id:'a'},{email:'staff@test.test'},{internal_note:'secret'}])
+  for (const extra of [{status:'failed'},{kind:'note'},{kind:'internal_note'},{kind:'ticket'},{kind:'complaint'},
+    {kind:''},{attachments:[{type:''}]},{operator_id:'a'},{email:'staff@test.test'},{internal_note:'secret'}])
     assert.throws(()=>crmSyncEvent.parse({type:'customer.visible_message.upserted',data:{...m,...extra}}))
+})
+
+test('visible feed normalizes provider kinds while retaining supported media types',()=>{
+  const base = {canonical_crm_id:'1',crm_message_id:'2',crm_conversation_id:'3',direction:'inbound',
+    channel:'instagram',text:null,occurred_at:'2026-01-01T00:00:00Z'}
+  for (const kind of ['share','sticker','story_reply','story_mention','reel','unknown']) {
+    assert.equal(crmVisibleMessage.parse({...base,kind}).kind,'text')
+    const message = crmVisibleMessage.parse({...base,kind,attachments:[{type:kind,url:'',media_state:null}]})
+    assert.equal(message.kind,'file')
+    assert.equal(message.attachments[0].type,'file')
+    assert.equal(message.attachments[0].url,undefined)
+  }
+  for (const kind of ['image','audio','video','file']) {
+    const message = crmVisibleMessage.parse({...base,kind,attachments:[{type:kind}]})
+    assert.equal(message.kind,kind)
+    assert.equal(message.attachments[0].type,kind)
+  }
 })
 
 test('signature binds exact bytes, timestamp and secret',()=>{
