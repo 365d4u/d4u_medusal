@@ -1,3 +1,4 @@
+import { MedusaError } from '@medusajs/framework/utils'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -304,11 +305,14 @@ function alertPending(row:Row) {
 
 async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, row: Row, caller: CheckoutCaller, secret: string) {
   let failed = false
+  let cartChanged = false
   const trace = new CheckoutInitialization(row.attempt_ref)
   try {
     await checkoutInitialization.run(trace,()=>native.initiate(cart,row,caller.ip,secret))
   } catch (error) {
     failed = true
+    cartChanged = (error instanceof CheckoutError && error.code==='CART_CHANGED') ||
+      (error instanceof MedusaError && error.message==='CART_CHANGED')
     trace.log(row.provider_id,error)
   }
   const saved = (await db.query(`SELECT * FROM ${table} WHERE id=$1`,[row.id])).rows[0]
@@ -319,7 +323,10 @@ async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, ro
     result.state='awaiting_provider'
   if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating')
     result.state = saved.gateway_binding || saved.order_id || trace.session ? 'verifying' : 'declined'
-  await persist(db,native,saved,result,failed ? 'SESSION_INITIALIZATION_FAILED' : undefined, failed ? trace.unissuedSession : undefined)
+  // Never let a late workflow error override an uncertain or captured payment.
+  const failure = cartChanged && safeToRetry(result) ? 'CART_CHANGED' : failed ? 'SESSION_INITIALIZATION_FAILED' : undefined
+  await persist(db,native,saved,result,failure,failed ? trace.unissuedSession : undefined)
+  if (cartChanged && safeToRetry(result)) throw new CheckoutError(409,'CART_CHANGED')
   return view(saved,result,secret)
 }
 
@@ -374,9 +381,9 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
     if (owner && caller.capability) await db.query(`UPDATE ${table} SET capability_hash=$2,updated_at=now() WHERE id=$1`,
       [prior.id,sha256(caller.capability)])
     if (needsOriginalCart(result.state) && revision !== prior.cart_revision) {
-      // The exact fingerprint and capability (or cart and attempt owner) are verified above.
-      // Reconcile the original reference without resuming payment against a different cart.
-      return view({...prior,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
+      // Keep the authorized original attempt available to readStatus, but
+      // do not resume it or report a pending charge for a stale cart.
+      throw new CheckoutError(409,'CART_CHANGED',revision)
     }
     if (!same && reusable) await db.query(`UPDATE ${table} SET idempotency_aliases=idempotency_aliases || jsonb_build_array($2::text)
       WHERE id=$1`,[prior.id,key])
