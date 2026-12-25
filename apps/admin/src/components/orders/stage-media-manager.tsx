@@ -9,7 +9,6 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
-  Lock,
   MessageSquareText,
   Play,
   Plus,
@@ -131,7 +130,7 @@ export function StageMediaManager({
   }
 
   const handleOpenNewVersionDialog = (group: OrderStageMediaGroup) => {
-    if (!group.unlocked || !group.can_create_version) return
+    if (!group.can_create_version) return
     setNewVersionTarget(group)
     setRevisionNoteInput('')
     setNewVersionError(null)
@@ -291,7 +290,7 @@ export function StageMediaManager({
   }
 
   const handleDelete = async (media: StageMediaItem) => {
-    if (togglingMediaId || !window.confirm(t('删除这份成品素材？', 'Delete this finished piece file?'))) return
+    if (togglingMediaId || !window.confirm(t('删除这份素材？', 'Delete this file?'))) return
     setTogglingMediaId(media.id)
     try {
       await unifiedOrdersApi.deleteStageMedia(orderId, media.id)
@@ -350,6 +349,7 @@ export function StageMediaManager({
 
         <div className="space-y-3">
           {groups.map((group, idx) => {
+            const unlocked = !finishedOnly || group.unlocked
             const stageLabel = translateStageMediaBucket(group.bucket, locale)
             const activeVersion = resolveActiveVersion(group)
             const capacity = computeStageVersionCapacity(
@@ -365,9 +365,9 @@ export function StageMediaManager({
               <div
                 key={group.bucket}
                 data-testid={`stage-media-bucket-${group.bucket}`}
-                data-unlocked={group.unlocked ? 'true' : 'false'}
+                data-unlocked={unlocked ? 'true' : 'false'}
                 className={
-                  group.unlocked
+                  unlocked
                     ? 'rounded-lg border border-[#E5E2DC] bg-background p-3.5 space-y-3 dark:border-border'
                     : 'rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 space-y-2.5 dark:border-border dark:bg-muted/30'
                 }
@@ -378,23 +378,12 @@ export function StageMediaManager({
                     <span className="text-xs font-semibold text-foreground">
                       {finishedOnly ? stageLabel : `${idx + 1}. ${stageLabel}`}
                     </span>
-                    {group.unlocked ? (
-                      <Badge variant="muted" className="px-1.5 py-0 text-[10px] tabular-nums">
-                        {t(`可见 ${group.media_count}`, `${group.media_count} visible`)}
-                      </Badge>
-                    ) : (
-                      <span
-                        className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground dark:border-border"
-                        data-testid={`stage-locked-badge-${group.bucket}`}
-                      >
-                        <Lock className="h-2.5 w-2.5" />
-                        {t('未解锁', 'Locked')}
-                      </span>
-                    )}
+                    <Badge variant="muted" className="px-1.5 py-0 text-[10px] tabular-nums">
+                      {t(`可见 ${group.media_count}`, `${group.media_count} visible`)}
+                    </Badge>
                   </div>
 
-                  {/* Unlocked Action Buttons ONLY (never shown when locked) */}
-                  {group.unlocked ? (
+                  {unlocked ? (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
@@ -467,13 +456,12 @@ export function StageMediaManager({
                 </div>
 
                 {/* Locked Reason Message from Backend */}
-                {!group.unlocked ? (
+                {!unlocked ? (
                   <p
                     className="text-xs text-muted-foreground"
                     data-testid={`stage-lock-reason-${group.bucket}`}
                   >
-                    {group.lock_reason_message ||
-                      t('当前阶段暂未解锁', 'This stage is currently locked.')}
+                    {group.lock_reason_message || t('订单已取消', 'Order cancelled')}
                   </p>
                 ) : null}
 
@@ -507,7 +495,7 @@ export function StageMediaManager({
                 ) : null}
 
                 {/* Version Switcher + Revision Note + Media Grid (shown when unlocked OR when historical media exists) */}
-                {group.unlocked || hasAnyMediaInGroup ? (
+                {unlocked || hasAnyMediaInGroup ? (
                   <div className="space-y-2.5">
                     {/* Version Tabs + Per-Version N / 9 Capacity Counter */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -566,7 +554,7 @@ export function StageMediaManager({
                     </div>
 
                     {/* Gentle Cap Notice when Active Version Reaches 9 / 9 */}
-                    {group.unlocked && capacity.isFull ? (
+                    {unlocked && capacity.isFull ? (
                       <div
                         className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40"
                         data-testid={`stage-version-limit-notice-${group.bucket}`}
@@ -619,7 +607,7 @@ export function StageMediaManager({
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                         {activeVersion.media.map(media => {
                           const isBusy = togglingMediaId === media.id
-                          const canToggle = group.unlocked || media.is_visible
+                          const canToggle = unlocked || media.is_visible
                           return (
                             <div
                               key={media.id}
@@ -686,18 +674,16 @@ export function StageMediaManager({
                                     ? t('公开', 'Visible')
                                     : t('已隐藏', 'Hidden')}
                                 </span>
-                                {finishedOnly ? (
-                                  <button
-                                    type="button"
-                                    aria-label={t('删除素材', 'Delete media')}
-                                    disabled={Boolean(togglingMediaId) || isUploading}
-                                    onClick={() => void handleDelete(media)}
-                                    data-testid={`stage-media-delete-btn-${media.id}`}
-                                    className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                ) : null}
+                                <button
+                                  type="button"
+                                  aria-label={t('删除素材', 'Delete media')}
+                                  disabled={Boolean(togglingMediaId) || isUploading}
+                                  onClick={() => void handleDelete(media)}
+                                  data-testid={`stage-media-delete-btn-${media.id}`}
+                                  className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
                                 {canToggle ? (
                                   <button
                                     type="button"

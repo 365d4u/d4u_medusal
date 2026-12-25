@@ -9,7 +9,6 @@ import {
   DIRECT_UPLOAD_CACHE_CONTROL,
   MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
-  evaluateOrderStageMediaAccess,
   orderStageMediaKey,
   type OrderStageMediaCommitRequest,
   type OrderStageMediaGroup,
@@ -218,53 +217,20 @@ test('standard details expose only finished media, even with legacy groups', () 
   assert.deepEqual(actual, groups)
 })
 
-test('stage gates, production 3-step unlock, 9-item per-version capacity, and 409 VERSION_MEDIA_LIMIT_REACHED handling', () => {
-  // 1. Order in sketch stage -> only sketch unlocked; cad/wax/casting/finished locked with server messages
-  const sketchOrder = makeOrder({ current_stage: 'sketch' })
-  const sketchGroups = resolveAdminStageMediaGroups({ ...sketchOrder, stage_media: [] })
-  assert.deepEqual(
-    sketchGroups.map(g => g.bucket),
-    [...ORDER_STAGE_MEDIA_BUCKETS]
-  )
-  assert.equal(sketchGroups[0].unlocked, true)
-  assert.equal(sketchGroups[0].can_create_version, false)
-  assert.equal(sketchGroups[0].max_items_per_version, MAX_STAGE_MEDIA_PER_VERSION)
-  assert.equal(sketchGroups[1].unlocked, false)
-  assert.equal(sketchGroups[1].lock_reason_code, 'STAGE_NOT_REACHED')
-  assert.equal(sketchGroups[1].lock_reason_message, '订单尚未进入 3D 设计阶段')
-  assert.equal(sketchGroups[2].unlocked, false)
-  assert.equal(sketchGroups[2].lock_reason_message, '订单尚未进入生产阶段')
+test('bespoke buckets are independent of progress and standard orders remain finished-only', () => {
+  for (const current_stage of [null, 'sketch', 'cad', 'production', 'ready', 'shipping', 'delivered'] as const) {
+    const order = makeOrder({ current_stage })
+    const groups = resolveAdminStageMediaGroups({ ...order, stage_media: [] })
+    assert.deepEqual(groups.map(g => g.bucket), [...ORDER_STAGE_MEDIA_BUCKETS])
+    assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
+    assert.ok(groups.every(g => !g.can_create_version && g.max_items_per_version === MAX_STAGE_MEDIA_PER_VERSION))
+    const standard = resolveAdminStageMediaGroups({ ...order, fulfillment_mode: 'standard', stage_media_groups: groups })
+    assert.deepEqual(standard.map(g => g.bucket), ['finished'])
+  }
+})
 
-  // 2. Production 3-step chain: wax -> casting -> finished
-  const prodOrder = makeOrder({ current_stage: 'production' })
-  const prodEmpty = evaluateOrderStageMediaAccess(prodOrder, [], [])
-  assert.equal(prodEmpty[2].unlocked, true)
-  assert.equal(prodEmpty[3].unlocked, false)
-  assert.equal(prodEmpty[3].lock_reason_code, 'PREVIOUS_PRODUCTION_STEP_REQUIRED')
-  assert.equal(prodEmpty[3].lock_reason_message, '请先添加可见的蜡模素材')
-  assert.equal(prodEmpty[4].unlocked, false)
-  assert.equal(prodEmpty[4].lock_reason_message, '请先添加可见的银模素材')
-
-  const afterWax = evaluateOrderStageMediaAccess(
-    prodOrder,
-    [{ gallery_kind: 'wax', version_no: 1, is_visible: true }],
-    []
-  )
-  assert.equal(afterWax[2].can_create_version, true)
-  assert.equal(afterWax[3].unlocked, true)
-  assert.equal(afterWax[4].unlocked, false)
-
-  const afterCasting = evaluateOrderStageMediaAccess(
-    prodOrder,
-    [
-      { gallery_kind: 'wax', version_no: 1, is_visible: true },
-      { gallery_kind: 'casting', version_no: 1, is_visible: true },
-    ],
-    []
-  )
-  assert.equal(afterCasting[4].unlocked, true)
-
-  // 3. Server-provided stage_media_groups preserved verbatim
+test('legacy bespoke locks are ignored while version history and capacity are preserved', () => {
+  const prodOrder = makeOrder({ current_stage: 'sketch', status: 'cancelled' })
   const customBackendGroups: OrderStageMediaGroup[] = [
     {
       bucket: 'finished',
@@ -318,7 +284,9 @@ test('stage gates, production 3-step unlock, 9-item per-version capacity, and 40
   )
   assert.equal(resolved[0].latest_version_no, 2)
   assert.equal(resolved[0].versions[0].revision_note, '收窄戒臂 0.5mm')
-  assert.equal(resolved[1].lock_reason_message, '请先提交银模素材后再提交成品素材')
+  assert.equal(resolved[1].unlocked, true)
+  assert.equal(resolved[1].lock_reason_message, null)
+  assert.equal(resolved[1].can_create_version, false)
 
   // 4. 9-item per-version capacity calculations (including hidden items & legacy >9 overflow)
   const cap0 = computeStageVersionCapacity(0)
@@ -834,7 +802,9 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact
     )
   }
 
-  assert.equal(managerSrc.includes('group.unlocked'), true)
+  assert.equal(managerSrc.includes('!finishedOnly || group.unlocked'), true)
+  assert.equal(managerSrc.includes('stage-locked-badge-'), false)
+  assert.equal(managerSrc.includes('stage-media-delete-btn-'), true)
   assert.equal(managerSrc.includes('group.lock_reason_message'), true)
   assert.equal(managerSrc.includes('group.can_create_version'), true)
   assert.equal(managerSrc.includes('stage-new-version-btn-'), true)

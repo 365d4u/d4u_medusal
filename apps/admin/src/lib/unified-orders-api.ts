@@ -1179,12 +1179,7 @@ export function translateStageMediaBucket(
   }
 }
 
-/**
- * Resolves permitted stage-media groups directly from backend
- * `stage_media_groups` without re-implementing or overriding server gates.
- * Falls back to `@d4u/contracts` `evaluateOrderStageMediaAccess` only when
- * `stage_media_groups` is absent on legacy payloads.
- */
+// Keep server version history and discard obsolete bespoke stage locks on legacy payloads.
 export function resolveAdminStageMediaGroups(
   order: Pick<UnifiedOrder, 'fulfillment_mode' | 'current_stage' | 'status'> & {
     stage_media?: UnifiedOrderStageMedia[]
@@ -1201,7 +1196,19 @@ export function resolveAdminStageMediaGroups(
     const ordered: OrderStageMediaGroup[] = []
     for (const bucket of orderMediaBuckets(order.fulfillment_mode)) {
       const existing = byBucket.get(bucket)
-      if (existing) ordered.push(existing)
+      if (!existing) continue
+      if (order.fulfillment_mode === 'bespoke' && !existing.unlocked) {
+        const latest = existing.versions.find(v => v.version_no === existing.latest_version_no)
+        ordered.push({
+          ...existing,
+          unlocked: true,
+          lock_reason_code: null,
+          lock_reason_message: null,
+          can_create_version: Boolean(latest?.media.some(file => file.is_visible)),
+        })
+      } else {
+        ordered.push(existing)
+      }
     }
     if (ordered.length > 0) return ordered
   }

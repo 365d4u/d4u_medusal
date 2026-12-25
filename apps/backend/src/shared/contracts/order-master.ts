@@ -139,31 +139,17 @@ type MediaRef = { gallery_kind: string, version_no: number, is_visible: boolean 
 export function evaluateOrderStageMediaAccess(
   order: StageMediaOrder, media: readonly MediaRef[] = [], versions: readonly VersionRef[] = []
 ): OrderStageMediaAccess[] {
-  const stage = studioStages.indexOf(order.current_stage || 'sketch')
-  const cancelled = ['cancelled','canceled'].includes(order.status.trim().toLowerCase())
-  const bespoke = order.fulfillment_mode === 'bespoke'
+  const unlocked = order.fulfillment_mode === 'bespoke' ||
+    !['cancelled','canceled'].includes(order.status.trim().toLowerCase())
   const counts = new Map<string,number>()
   for (const file of media) if (file.is_visible)
     counts.set(file.gallery_kind,(counts.get(file.gallery_kind) ?? 0)+1)
   return orderMediaBuckets(order.fulfillment_mode).map(bucket => {
-    const production = bucket !== 'sketch' && bucket !== 'cad'
-    const required = production ? 'production' : bucket
-    const previous = bucket === 'casting' ? 'wax' : bucket === 'finished' ? 'casting' : null
-    let lock_reason_code: OrderStageMediaAccess['lock_reason_code'] = null
-    let lock_reason_message: string | null = null
-    if (cancelled || (bespoke && stage < studioStages.indexOf(required))) {
-      lock_reason_code = 'STAGE_NOT_REACHED'
-      lock_reason_message = cancelled ? '订单已取消'
-        : required === 'production' ? '订单尚未进入生产阶段'
-        : required === 'cad' ? '订单尚未进入 3D 设计阶段' : '订单阶段无效'
-    } else if (bespoke && previous && !counts.get(previous)) {
-      lock_reason_code = 'PREVIOUS_PRODUCTION_STEP_REQUIRED'
-      lock_reason_message = previous === 'wax' ? '请先添加可见的蜡模素材' : '请先添加可见的银模素材'
-    }
     const latest_version_no = versions.reduce((n,v) =>
       v.stage_bucket === bucket ? Math.max(n,v.version_no) : n,1)
-    const unlocked = lock_reason_code === null
-    return {bucket,unlocked,lock_reason_code,lock_reason_message,latest_version_no,
+    return {bucket,unlocked,latest_version_no,
+      lock_reason_code:unlocked ? null : 'STAGE_NOT_REACHED',
+      lock_reason_message:unlocked ? null : '订单已取消',
       max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
       can_create_version:unlocked && media.some(m => m.gallery_kind === bucket &&
         m.version_no === latest_version_no && m.is_visible),media_count:counts.get(bucket) ?? 0}

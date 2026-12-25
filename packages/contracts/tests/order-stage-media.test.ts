@@ -9,28 +9,28 @@ import {
 const order:StageMediaOrder = {fulfillment_mode:'bespoke',status:'active',current_stage:null}
 const file = (gallery_kind:string,version_no=1,is_visible=true)=>({gallery_kind,version_no,is_visible})
 
-test('five stage gates follow recorded milestones, even after payment or cancellation',()=>{
+test('bespoke media is independent of order stage, status and previous uploads',()=>{
   for (const current_stage of [null,'sketch','cad','production','ready','shipping','delivered'] as const) {
-    const access = evaluateOrderStageMediaAccess({...order,current_stage},[file('wax'),file('casting')])
-    assert.deepEqual(access.map(a=>a.bucket),ORDER_STAGE_MEDIA_BUCKETS)
-    const n = !current_stage || current_stage==='sketch' ? 1 : current_stage==='cad' ? 2 : 5
-    assert.deepEqual(access.map(a=>a.unlocked),ORDER_STAGE_MEDIA_BUCKETS.map((_,i)=>i<n))
-    for (const a of access) assert.equal(a.lock_reason_code,a.unlocked ? null : 'STAGE_NOT_REACHED')
-  }
-  for (const input of (['bespoke','standard'] as const).map(fulfillment_mode=>({...order,fulfillment_mode,status:'cancelled'}))) {
-    assert.ok(evaluateOrderStageMediaAccess({...input,current_stage:'delivered'},[file('wax'),file('casting')])
-      .every(a=>!a.unlocked && !a.can_create_version))
+    for (const status of ['active','cancelled','canceled','completed']) {
+      const input = {...order,current_stage,status}
+      const access = evaluateOrderStageMediaAccess(input)
+      assert.deepEqual(access.map(a=>a.bucket),ORDER_STAGE_MEDIA_BUCKETS)
+      assert.ok(access.every(a=>a.unlocked && !a.lock_reason_code && !a.lock_reason_message))
+      for (const bucket of ORDER_STAGE_MEDIA_BUCKETS)
+        assert.ok(evaluateOrderStageMediaAccess(input,[file(bucket)]).find(a=>a.bucket===bucket)?.can_create_version)
+    }
   }
 })
 
 test('standard orders only accept finished pieces without production prerequisites',()=>{
   const standard={...order,fulfillment_mode:'standard' as const}
+  assert.equal(evaluateOrderStageMediaAccess({...standard,status:'cancelled'})[0].unlocked,false)
   const access=evaluateOrderStageMediaAccess(standard,[file('cad'),file('finished')])
   assert.deepEqual(access.map(a=>[a.bucket,a.unlocked,a.can_create_version,a.media_count]),[['finished',true,true,1]])
   assert.equal(evaluateOrderStageMediaAccess(standard,[file('finished',1,false)])[0].can_create_version,false)
 })
 
-test('visible files from any version unlock the next step, only the newest can enable a revision',()=>{
+test('only visible files in the newest version enable a revision of that bucket',()=>{
   const production = {...order,current_stage:'production' as const}
   const access = evaluateOrderStageMediaAccess(production,[file('wax'),file('wax',2,false),file('casting',1,false)],
     [{stage_bucket:'wax',version_no:2}])
@@ -38,8 +38,8 @@ test('visible files from any version unlock the next step, only the newest can e
   assert.equal(access[2].latest_version_no,2)
   assert.equal(access[2].can_create_version,false)
   assert.equal(access[3].unlocked,true)
-  assert.equal(access[4].lock_reason_code,'PREVIOUS_PRODUCTION_STEP_REQUIRED')
-  assert.equal(evaluateOrderStageMediaAccess(production,[file('wax',1,false)])[3].unlocked,false)
+  assert.equal(access[4].lock_reason_code,null)
+  assert.equal(evaluateOrderStageMediaAccess(production,[file('wax',1,false)])[3].unlocked,true)
   assert.equal(evaluateOrderStageMediaAccess(order,[file('sketch')])[0].can_create_version,true)
 })
 
