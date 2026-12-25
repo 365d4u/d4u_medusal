@@ -14,8 +14,11 @@ const kind = z.enum(['text','media'])
 const deliveryStatus = z.enum(['queued','sent','delivered','failed'])
 export const liveChatClaims = z.object({
   sub:liveChatKey, flow_crm_id:crmId.nullable(), cus_code:liveChatKey.nullable(),
-  display_name:z.string().max(200), verified_email:z.email(), exp:z.int(), iat:z.int(),
+  display_name:z.string().max(200), verified_email:z.email().nullable(), allow_crm_history:z.boolean().default(true),
+  exp:z.int(), iat:z.int(),
 }).refine(v => v.exp > v.iat && v.exp - v.iat <= 600)
+  .refine(v => v.allow_crm_history ? v.verified_email!==null :
+    v.verified_email===null && v.flow_crm_id===null && v.cus_code===null)
 export const chatSessionResponse = z.discriminatedUnion('enabled',[
   z.strictObject({enabled:z.literal(true),token:z.string(),expires_at:instant,chat_api_base_url:z.url()}),
   z.strictObject({enabled:z.literal(false),token:z.null(),expires_at:z.null(),chat_api_base_url:z.null()}),

@@ -33,20 +33,20 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     await bind(pool,req.customer)
   })
   app.get('/bootstrap',async req=>({
-    unreadCount:await unread(pool,req.customer),channels:liveChatChannel.options,realtime:true,
+    unreadCount:await unread(pool,req.customer),channels:req.customer.allow_crm_history ? liveChatChannel.options : ['web_live_chat'],realtime:true,
     uploads:{mimeTypes:liveChatMime.options,maxBytes:liveChatMaxBytes,maxAttachments:5},
   }))
   app.get('/messages',async req=>{
     const q = chatPageQuery.parse(req.query)
     const a = req.customer
-    await backfill(pool,config,a)
+    if (a.allow_crm_history) await backfill(pool,config,a)
     // Timeline pagination follows event time, including older messages imported after live sends.
     // after_seq is the monotonic catch-up feed, like SSE.
-    const {rows} = await pool.query(`SELECT m.* ${visible} AND ($3='all' OR m.channel=$3)
-      AND ($4::bigint IS NULL OR (m.occurred_at,m.sequence_id)<(
-        SELECT occurred_at,sequence_id FROM chat_messages WHERE medusa_customer_id=$1 AND sequence_id=$4))
-      AND ($5::bigint IS NULL OR m.sequence_id>$5)
-      ORDER BY ${q.after_seq?'m.sequence_id ASC':'m.occurred_at DESC,m.sequence_id DESC'} LIMIT $6`,
+    const {rows} = await pool.query(`SELECT m.* ${visible} AND ($4='all' OR m.channel=$4)
+      AND ($5::bigint IS NULL OR (m.occurred_at,m.sequence_id)<(
+        SELECT m.occurred_at,m.sequence_id ${visible} AND m.sequence_id=$5))
+      AND ($6::bigint IS NULL OR m.sequence_id>$6)
+      ORDER BY ${q.after_seq?'m.sequence_id ASC':'m.occurred_at DESC,m.sequence_id DESC'} LIMIT $7`,
       [...scope(a),q.channel,q.before_seq,q.after_seq,q.limit+1])
     const page = rows.slice(0,q.limit).map(publicMessage)
     return {messages:q.after_seq?page:page.reverse(),hasMore:rows.length>q.limit}
@@ -59,20 +59,21 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     if (key!==undefined && key!==data.client_message_id) throw new ChatError(400,'INVALID_KEY')
     await streams.limit(a.sub,'send',30)
     const {message,changed} = await enqueue(pool,a,data,config.LIVE_CHAT_MAX_ATTEMPTS)
-    if (changed) await streams.publish(a.sub,a.flow_crm_id,{type:'message.upserted',message})
+    if (changed) await streams.publish(a.sub,a,{type:'message.upserted',message})
     return reply.code(201).send(message)
   })
   app.post('/read',async req=>{
     const a = req.customer
     const {last_read_sequence_id:seq} = chatRead.parse(req.body)
-    const {rows:[cursor]} = await pool.query(`INSERT INTO chat_read_cursors(medusa_customer_id,last_read_sequence_id)
-      SELECT $1,$3::bigint WHERE $3::bigint=0 OR EXISTS(SELECT 1 ${visible} AND m.sequence_id=$3)
+    const column = a.allow_crm_history ? 'last_read_sequence_id' : 'web_read_sequence_id'
+    const {rows:[cursor]} = await pool.query(`INSERT INTO chat_read_cursors(medusa_customer_id,${column})
+      SELECT $1,$4::bigint WHERE $4::bigint=0 OR EXISTS(SELECT 1 ${visible} AND m.sequence_id=$4)
       ON CONFLICT(medusa_customer_id) DO UPDATE SET updated_at=now(),
-        last_read_sequence_id=greatest(chat_read_cursors.last_read_sequence_id,excluded.last_read_sequence_id)
-      RETURNING last_read_sequence_id`,[...scope(a),seq])
+        ${column}=greatest(chat_read_cursors.${column},excluded.${column})
+      RETURNING ${column} AS last_read_sequence_id`,[...scope(a),seq])
     if (!cursor) throw new ChatError(400,'INVALID_CURSOR')
     const unreadCount = await unread(pool,a)
-    await streams.publish(a.sub,a.flow_crm_id,{type:'unread.updated',unreadCount})
+    await streams.publish(a.sub,a,{type:'unread.updated',unreadCount})
     return {lastReadSequenceId:cursor.last_read_sequence_id,unreadCount}
   })
   app.post('/uploads/prepare',async req=>{

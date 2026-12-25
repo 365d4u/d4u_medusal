@@ -45,14 +45,38 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
     ? null
     : queryProductContext ?? liveChat?.pendingProductContext ?? null
 
-  if (
-    !liveChat ||
-    liveChat.availability === 'disabled' ||
-    liveChat.availability === 'forbidden' ||
-    liveChat.availability === 'unavailable' ||
-    liveChat.availability === 'guest'
-  ) {
+  if (liveChat?.availability === 'disabled') {
     return <AccountChatHistory ctx={ctx} />
+  }
+
+  if (!liveChat || liveChat.availability === 'unavailable' ||
+      liveChat.availability === 'forbidden' || liveChat.availability === 'guest') {
+    const guest = liveChat?.availability === 'guest'
+    const forbidden = liveChat?.availability === 'forbidden'
+    return (
+      <div className="flex min-h-[300px] items-center justify-center px-4">
+        <div className="max-w-sm rounded-2xl border border-[#E5E2DC] bg-white p-6 text-center">
+          <p role="status" className="m-0 text-sm text-[#383632]">
+            {guest ? 'Sign in to continue your conversation.'
+              : forbidden ? 'Chat is unavailable for this account. Please contact us for help.'
+              : 'We couldn’t open your messages. Please try again.'}
+          </p>
+          {!forbidden && (
+            <button
+              type="button"
+              className="mt-4 rounded-full bg-[#0B0B0B] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#222222]"
+              onClick={() => {
+                if (guest) ctx.redirectToLogin('expired')
+                else if (liveChat) void liveChat.refreshAvailability({ force: true })
+                else window.location.reload()
+              }}
+            >
+              {guest ? 'Sign in' : 'Try again'}
+            </button>
+          )}
+        </div>
+      </div>
+    )
   }
 
   if (liveChat.availability === 'idle' || liveChat.availability === 'loading') {

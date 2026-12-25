@@ -22,7 +22,7 @@ npm start
 
 | 位置 | 变量 | 说明 |
 | --- | --- | --- |
-| Medusa | `LIVE_CHAT_API_BASE_URL`, `LIVE_CHAT_JWT_SECRET` | 两者都未设置时返回 enabled=false。API 地址使用 HTTPS，开发允许 loopback HTTP。沿用原有 Flow 查找凭据 FLOW_STUDIO_ORDERS_TOKEN。 |
+| Medusa | `LIVE_CHAT_API_BASE_URL`, `LIVE_CHAT_JWT_SECRET` | 两者都未设置时返回 enabled=false。API 地址使用 HTTPS，开发允许 loopback HTTP。签发只查本地数据，无需 FLOW_STUDIO_ORDERS_TOKEN。 |
 | 服务 | `LIVE_CHAT_JWT_SECRET`, `CRM_LIVE_CHAT_WEBHOOK_SECRET` | 前者与 Medusa 一致，后者仅与 CRM 共享。各自独立随机生成，至少 32 字节。 |
 | 服务 | `LIVE_CHAT_DATABASE_URL` 或 `DATABASE_URL`, `LIVE_CHAT_REDIS_URL` | 使用独立数据库、独立 Redis 访问权限，隔离各环境。 |
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
@@ -41,6 +41,8 @@ npm start
 3. POST /messages 提交 text、upload_ids、context 及 client_message_id。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
 4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
 5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
+
+JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。新增字段由 chat-service 启动时在独立聊天库幂等迁移。
 
 ## CRM v1
 

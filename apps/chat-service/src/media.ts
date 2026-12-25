@@ -76,7 +76,7 @@ export class Media {
     reply.header('Referrer-Policy','no-referrer')
     if (m) return reply.redirect(await this.signed(m.object_key,300),302)
     const {rows:[history]} = await this.pool.query(`SELECT m.attachments_json ${visible}
-      AND NOT m.is_local AND m.attachments_json @> $3::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
+      AND NOT m.is_local AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
     const file = history?.attachments_json.find((v:{uploadId:string})=>v.uploadId===id)
     if (!file || file.mediaState!=='ready' || !file.originalUrl) throw missing()
     const target = new URL(file.originalUrl)

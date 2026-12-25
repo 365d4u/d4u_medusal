@@ -1,6 +1,6 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {chatPageQuery,chatSend,chatSequence,crmVisibleMessage,crmSyncEvent,chatUploadPrepare} = require('../dist/apps/chat-service/src/contracts')
+const {liveChatClaims,chatPageQuery,chatSend,chatSequence,crmVisibleMessage,crmSyncEvent,chatUploadPrepare} = require('../dist/apps/chat-service/src/contracts')
 const {config} = require('../dist/apps/chat-service/src/config')
 const {database} = require('../dist/apps/chat-service/src/db/migrate')
 const {signature,authenticate} = require('../dist/apps/chat-service/src/crm-bridge/signature')
@@ -32,4 +32,14 @@ test('production refuses mocks and migration refuses unrelated database names',(
   assert.throws(()=>database('postgres://localhost/medusa'))
   assert.throws(()=>config({NODE_ENV:'production',CRM_WORKSPACE_ID:'1',CRM_LIVE_CHAT_ACCOUNT_ID:'wlc_official',LIVE_CHAT_REDIS_URL:'redis://localhost',
     LIVE_CHAT_JWT_SECRET:'s'.repeat(32),CRM_LIVE_CHAT_WEBHOOK_SECRET:'t'.repeat(32),CRM_LIVE_CHAT_DRY_RUN:'true'}))
+})
+
+test('legacy chat tokens default to history, web-only grants cannot carry CRM identifiers',()=>{
+  const claims = {sub:'account',verified_email:'account@example.test',flow_crm_id:null,cus_code:null,
+    display_name:'Customer',iat:1,exp:601}
+  assert.equal(liveChatClaims.parse(claims).allow_crm_history,true)
+  const limited = {...claims,allow_crm_history:false,verified_email:null}
+  assert.equal(liveChatClaims.parse(limited).allow_crm_history,false)
+  for (const extra of [{verified_email:claims.verified_email},{flow_crm_id:'1'},{cus_code:'CUS1'}])
+    assert.throws(()=>liveChatClaims.parse({...limited,...extra}))
 })

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+
+test('account messages renders legacy history only after an explicit disabled response', () => {
+  const source = readFileSync(new URL('../src/components/account/AccountMessagesClient.tsx', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  })
+  let availability: string | null = null
+  const mocks: Record<string, unknown> = {
+    react: React,
+    'next/dynamic': { default: () => () => 'Live composer' },
+    'next/navigation': { useSearchParams: () => new URLSearchParams() },
+    'lucide-react': { Loader2: () => null },
+    '@/components/live-chat/LiveChatProvider': {
+      useOptionalLiveChat: () => availability && { availability, enabled: availability === 'enabled' },
+    },
+    '@/lib/live-chat': { LiveChatTokenManager: class {}, parseProductContextFromSearchParams: () => null },
+    './AccountShell': { AccountShell: ({ children }: { children: (ctx: unknown) => React.ReactNode }) =>
+      children({ customer: { id: 'new' } }) },
+    './AccountChatHistory': { AccountChatHistory: () => 'Legacy history' },
+  }
+  const exports = {} as { AccountMessagesClient: React.FC }
+  new Function('require', 'exports', 'React', outputText)((name: string) => mocks[name], exports, React)
+  const render = (state: string | null) => {
+    availability = state
+    return renderToStaticMarkup(React.createElement(exports.AccountMessagesClient))
+  }
+  for (const state of [null, 'idle', 'loading', 'guest', 'forbidden', 'unavailable', 'enabled']) {
+    assert.doesNotMatch(render(state), /Legacy history/)
+  }
+  assert.match(render('disabled'), /Legacy history/)
+  assert.match(render('unavailable'), /Try again/)
+  assert.match(render('forbidden'), /Chat is unavailable for this account/)
+  assert.match(render('guest'), /Sign in/)
+  assert.match(render('enabled'), /Live composer/)
+})
+
+test('an empty conversation has a writable composer on the account page and in the drawer', () => {
+  const source = readFileSync(new URL('../src/components/live-chat/OmniLiveChat.tsx', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  })
+  const mocks: Record<string, unknown> = {
+    react: React,
+    'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+    'next/navigation': { useRouter: () => ({}) },
+    'lucide-react': new Proxy({}, { get: () => () => null }),
+    '@/components/contact/ContactChannelsProvider': { useContactChannels: () => ({ surfaces: { quick: [] } }) },
+    '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+    '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+    '@/lib/live-chat': { sanitizeProductContext: () => null, formatChannelFilterLabel: String },
+    '@/hooks/useOmniChat': { useOmniChat: () => ({
+      availableChannels: ['web_live_chat'], messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
+    }) },
+  }
+  const exports = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+  new Function('require', 'exports', 'React', outputText)((name: string) => mocks[name] ?? {}, exports, React)
+  for (const variant of ['page', 'drawer']) {
+    const html = renderToStaticMarkup(React.createElement(exports.OmniLiveChat, { variant, enabled: true }))
+    assert.match(html, /How can we help today/)
+    const input = html.match(/<textarea[^>]+>/)?.[0] ?? ''
+    assert.match(input, /live-chat-input/)
+    assert.doesNotMatch(input, /disabled|readonly/i)
+    assert.match(html, /live-chat-send-btn/)
+  }
+})

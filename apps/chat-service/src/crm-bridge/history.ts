@@ -9,9 +9,9 @@ export async function backfill(pool:Pool,c:Config,a:LiveChatClaims) {
   const flow = a.flow_crm_id
   const base = c.CRM_OPEN_API_BASE_URL
   const token = c.CRM_OPEN_API_BEARER_TOKEN
-  if (!flow || !base || !token) return
+  if (!a.allow_crm_history || !flow || !base || !token) return
   await transaction(pool,async tx=>{
-    const {rows:[b]} = await tx.query(`SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 AND flow_crm_id=$2
+    const {rows:[b]} = await tx.query(`SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 AND flow_crm_id=$2 AND allow_crm_history
       AND (history_backfilled_at IS NULL OR history_backfill_crm_id IS DISTINCT FROM coalesce(merged_flow_crm_id,flow_crm_id)) FOR UPDATE`,[a.sub,flow])
     if (!b) return
     const crm = b.merged_flow_crm_id ?? flow
