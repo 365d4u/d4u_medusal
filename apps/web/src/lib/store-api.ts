@@ -1,5 +1,6 @@
 import {
   assertCardPaymentAddress,
+  hasOceanAddressText,
   assertCardPaymentContact,
   type CardPaymentAddress,
   type CardPaymentChannel,
@@ -1369,13 +1370,13 @@ export function validateBillingAddressFields(
     .filter(Boolean)
     .join(' ')
 
-  if (!firstName) {
+  if (!hasOceanAddressText(firstName)) {
     errors.first_name = 'Enter the cardholder first name.'
   } else if (codePointLength(firstName) > 50) {
     errors.first_name = 'First name must be 50 characters or fewer.'
   }
 
-  if (!lastName) {
+  if (!hasOceanAddressText(lastName)) {
     errors.last_name = 'Enter the cardholder last name.'
   } else if (codePointLength(lastName) > 50) {
     errors.last_name = 'Last name must be 50 characters or fewer.'
@@ -1391,7 +1392,7 @@ export function validateBillingAddressFields(
     }
   }
 
-  if (!phone) {
+  if (!hasOceanAddressText(phone)) {
     errors.phone = 'Enter a contact phone number for verification.'
   } else if (codePointLength(clean.phone) > 50) {
     errors.phone = 'Phone number must be 50 characters or fewer.'
@@ -1401,7 +1402,7 @@ export function validateBillingAddressFields(
     errors.country_code = 'Select a valid 2-letter billing country.'
   }
 
-  if (!address1) {
+  if (!hasOceanAddressText(address1)) {
     errors.address_1 = 'Enter your billing street address.'
   } else if (codePointLength(combinedAddress) > 500) {
     errors.address_1 =

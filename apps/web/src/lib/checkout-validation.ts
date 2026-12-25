@@ -1,3 +1,5 @@
+import { hasOceanAddressText } from '../../../../packages/contracts/src/card-payment-contact.ts'
+
 export const CA_PROVINCES: Record<string, string> = {
   AB: 'Alberta',
   BC: 'British Columbia',
@@ -98,14 +100,6 @@ export function codePointLength(value: string): number {
   return Array.from(value).length
 }
 
-/** Used only to check for nonempty input. Keep punctuation in payer names. */
-export function cleanOceanHostedText(value: string): string {
-  return value
-    .replace(/[\u0000-\u001f\u007f"<>`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 export function validateCheckoutEmail(
   value: string,
   options: ValidateEmailOptions = {}
@@ -152,7 +146,7 @@ export function validateCheckoutPhone(
     return 'Enter a valid phone number with area or country code.'
   }
   const clean = value.trim()
-  if (!clean || (ocean && !cleanOceanHostedText(clean))) {
+  if (!clean || (ocean && !hasOceanAddressText(clean))) {
     return 'Enter your phone number.'
   }
   const limit = ocean
@@ -270,7 +264,7 @@ export function validateCheckoutAddress(
   }
 
   if (!errors.first_name) {
-    if (!firstName || (ocean && !cleanOceanHostedText(firstName))) {
+    if (!firstName || (ocean && !hasOceanAddressText(firstName))) {
       errors.first_name =
         kind === 'billing' ? 'Enter first name.' : 'Enter your first name.'
     } else if (codePointLength(firstName) > limitFor('first_name')) {
@@ -279,7 +273,7 @@ export function validateCheckoutAddress(
   }
 
   if (!errors.last_name) {
-    if (!lastName || (ocean && !cleanOceanHostedText(lastName))) {
+    if (!lastName || (ocean && !hasOceanAddressText(lastName))) {
       errors.last_name =
         kind === 'billing' ? 'Enter last name.' : 'Enter your last name.'
     } else if (codePointLength(lastName) > limitFor('last_name')) {
@@ -295,7 +289,7 @@ export function validateCheckoutAddress(
 
   if (!errors.address_1) {
     const joinedStreet = [address1, address2].filter(Boolean).join(' ')
-    if (!address1 || (ocean && !cleanOceanHostedText(address1))) {
+    if (!address1 || (ocean && !hasOceanAddressText(address1))) {
       errors.address_1 = 'Enter your street address.'
     } else if (codePointLength(address1) > limitFor('address_1')) {
       errors.address_1 = `Street address must be ${limitFor('address_1')} characters or fewer.`

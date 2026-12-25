@@ -19,6 +19,20 @@ test('only a matching card or wallet opt-in with v1 contact and explicit terms c
   }
 })
 
+test('Ocean preserves international names and apostrophes but rejects symbol-only billing text', () => {
+  const shipping_address = { ...address, first_name: '陈', last_name: "O'Brien" }
+  const contact = assertCardPaymentContact({ ...input, shipping_address }, 'ocean_card')!
+  assert.equal(contact.billing_address.first_name, '陈')
+  assert.equal(contact.billing_address.last_name, "O'Brien")
+  for (const key of ['first_name', 'last_name', 'address_1', 'phone']) {
+    for (const value of ["'''", '—+♥']) {
+      assert.throws(() => assertCardPaymentContact({
+        ...input, shipping_address: { ...address, [key]: value },
+      }, 'ocean_card'), ContractValidationError)
+    }
+  }
+})
+
 test('card v1 derives the hidden billing address, normalizes stable retry fields and excludes legacy requests',()=>{
   for (const provider of ['ocean_applepay','ocean_card','paypal_ppcp','klarna','afterpay'] as const) {
     const v = assertCardPaymentContact(input,provider)!

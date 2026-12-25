@@ -104,6 +104,13 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       phone: '+1 (212) 555-0194',
     }
     assert.deepEqual(validateCheckoutAddress(baseUS), {})
+    assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: '陈', last_name: "O'Brien" }, { ocean: true }), {})
+    assert.equal(validateCheckoutEmail("o'brien@example.test", { ocean: true }), null)
+    for (const value of ["'''", '—+♥']) {
+      for (const key of ['first_name', 'last_name', 'address_1', 'phone'] as const) {
+        assert.ok(validateCheckoutAddress({ ...baseUS, [key]: value }, { ocean: true })[key])
+      }
+    }
     assert.ok(validateCheckoutAddress({ ...baseUS, first_name: "'" }, { ocean: true }).first_name)
     assert.ok(validateCheckoutAddress({ ...baseUS, address_1: '""' }, { ocean: true }).address_1)
     assert.ok(

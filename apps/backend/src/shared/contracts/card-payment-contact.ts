@@ -67,13 +67,23 @@ function text(value: unknown, field: string, max: number, optional = false) {
   return normalized
 }
 
+/** Check for meaningful content without rewriting punctuation or restricting names to Latin script. */
+export function hasOceanAddressText(value: unknown): boolean {
+  return typeof value === 'string' && /[\p{L}\p{N}]/u.test(value)
+}
+
 /** PayPal fields max 200. Ocean limits above apply to each address and joined street max 500. */
 export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix = 'shipping_address'): CardPaymentAddress {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some(k => !Object.prototype.hasOwnProperty.call(limits,k))) invalid(prefix)
   const input = value as Record<string, unknown>
-  const field = (key: keyof CardPaymentAddress, optional = false) =>
-    text(input[key], prefix + '.' + key, ocean ? limits[key] : 200, optional)
+  const field = (key: keyof CardPaymentAddress, optional = false) => {
+    const value = text(input[key], prefix + '.' + key, ocean ? limits[key] : 200, optional)
+    if (ocean && ['first_name', 'last_name', 'address_1', 'phone'].includes(key) && !hasOceanAddressText(value)) {
+      invalid(prefix + '.' + key)
+    }
+    return value
+  }
   const country_code = field('country_code').toLowerCase()
   if (!/^[a-z]{2}$/.test(country_code)) invalid(prefix + '.country_code')
   const address_1 = field('address_1'), address_2 = field('address_2',true)

@@ -36,6 +36,11 @@ test('hosted checkout preserves apostrophes and 100-character emails without pas
   assert.equal(billing.billing_ip,'')
   assert.equal(billing.billing_email,email)
   assert.equal(billing.billing_lastName,address.last_name)
+  for (const key of ['first_name', 'last_name', 'address_1', 'phone']) {
+    for (const value of ["'''", '—+♥']) {
+      assert.equal(oceanHostedBillingFields({ ...address, [key]: value },email,'203.0.113.5'),null)
+    }
+  }
   assert.equal(oceanHostedBillingFields(address,email+'s','203.0.113.5'),null)
 })
 

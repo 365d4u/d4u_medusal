@@ -1,7 +1,12 @@
+import { hasOceanAddressText } from '../../shared/contracts/card-payment-contact'
 import { publicIp } from '../../lib/client-ip'
 import { signOceanHostedRequest, signRequest } from './protocol'
 
 const clean = (value: unknown) => String(value || '').trim()
+
+function hasRequiredBillingText(address: Record<string, unknown>) {
+  return [address.first_name, address.last_name, address.address_1, address.phone].every(hasOceanAddressText)
+}
 
 export function oceanHostedBillingFields(address: Record<string, string>, email: unknown, ip: unknown) {
   const fields = {
@@ -11,8 +16,7 @@ export function oceanHostedBillingFields(address: Record<string, string>, email:
     billing_address: [address.address_1, address.address_2].filter(Boolean).join(' '),
     billing_ip: publicIp(ip),
   }
-  if (!fields.billing_firstName || !fields.billing_lastName || !fields.billing_email ||
-      !clean(address.address_1) || !clean(fields.billing_phone) || !/^[A-Z]{2}$/.test(fields.billing_country) ||
+  if (!hasRequiredBillingText(address) || !fields.billing_email || !/^[A-Z]{2}$/.test(fields.billing_country) ||
       (['US', 'CA'].includes(fields.billing_country) && !fields.billing_state.trim())) return null
   const limits = { billing_firstName: 50, billing_lastName: 50, billing_email: 100, billing_phone: 50,
     billing_state: 100, billing_city: 500, billing_address: 500, billing_zip: 50 }
@@ -47,7 +51,7 @@ export function oceanSessionFields(credentials: { account: string; terminal: str
   const email = clean(input.email)
   const ip = publicIp(input.ip)
   if (!ip) console.warn('Oceanpayment checkout missing public client IP')
-  if (!email || Array.from(email).length > 100 || !address.first_name || !address.last_name || !address.address_1 || !address.phone) throw new Error("Complete billing address, email and phone are required")
+  if (!email || Array.from(email).length > 100 || !hasRequiredBillingText(address)) throw new Error("Complete billing address, email and phone are required")
   const fields: Record<string, string> = {
     account: credentials.account, terminal: credentials.terminal, methods: input.method,
     order_number: id, order_currency: input.currency_code.toUpperCase(), order_amount: input.amount, order_notes: "",

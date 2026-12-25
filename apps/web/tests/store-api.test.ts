@@ -587,6 +587,9 @@ describe('Oceanpayment Hosted billing validation, billing hash, and inFlightCapt
       null
     )
 
+    assert.equal(validateBillingAddress({ ...sanitizedCard, last_name: "O'Brien" }), null)
+    assert.ok(validateBillingAddress({ ...sanitizedCard, first_name: "'''" }))
+
     // Single-order sanitization omits billing email
     const sanitizedOrder = sanitizeBillingAddress(baseUs, { includeEmail: false })
     assert.equal('email' in sanitizedOrder, false)
