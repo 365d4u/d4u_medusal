@@ -21,7 +21,7 @@ export function flowSyncApi(action:'state'|'apply-batch'|'media-transferred') {
       if (!input.success) return res.status(400).json({code:'FLOW_SYNC_INVALID'})
       const data=input.data
       const result=await accountDatabase(pool()).run(work=>work.transaction<unknown>(async db=>{
-        if ('media_limit' in data) return syncState(db,data.media_limit,data.claim==='1',data.reconcile==='1')
+        if ('media_limit' in data) return syncState(db,data.media_limit,data.claim==='1',data.reconcile==='1',data.conflicts==='1')
         if ('job_id' in data) return finishTransfer(db,data)
         return applyFlowBatch(db,data)
       }))

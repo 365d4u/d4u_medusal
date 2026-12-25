@@ -1,18 +1,16 @@
 import { denyTransition, isCustomOrderAdminMutationsEnabled } from './flow-transition-guards'
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { customerOrderAttribution } from '../adapters/order-center-query'
 import type { Connection } from '../modules/customization/store'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { createCustomerProfile, updateCustomerProfile, previewCustomerMerge,
   addCustomerIdentity, mergeCustomerProfiles, resolveRootCustomer, revokeCustomerIdentity } from '../modules/customer-account/customer-master'
 import { resolveCustomerProfileOrderNos } from '../modules/customer-account/customer-root'
-import { familyOrderGrant, validFlowOrder } from '../modules/customer-account/flow-products-read'
 import { staffIam } from '../modules/staff-iam/http'
 import { pool } from '../modules/staff-iam/store'
 import { AccountInputError, type AdminCustomerIdentity, type AdminCustomerMergeLog,
   type AdminCustomerProfileSummary, type AdminCustomerProfileListResponse, type AdminCustomerProfileDetailResponse } from '../shared/contracts'
-import { allowsStaffRequest, authorizedOrderKinds, type StaffGrant } from './staff-access'
+import { allowsStaffRequest, type StaffGrant } from './staff-access'
 
 function invalid():never { throw new AccountError(400,'INVALID_CUSTOMER_REQUEST') }
 
@@ -116,25 +114,27 @@ async function detail(db:Connection,no:string,grant:StaffGrant):Promise<AdminCus
   if (!profile) throw new AccountError(404,'CUSTOMER_NOT_FOUND')
   const root = await resolveRootCustomer(db,{customer_no:no})
   const family = root?.all_customer_nos ?? [no]
-  const identities = (await db.query<AdminCustomerIdentity>(`SELECT * FROM public.d4u_customer_identity
-    WHERE customer_no=ANY($1) ORDER BY is_primary DESC,customer_no,email_normalized`,[family])).rows
+  const identities = (await db.query<AdminCustomerIdentity>(`SELECT i.*,
+      coalesce(array_agg(DISTINCT peer.customer_no ORDER BY peer.customer_no)
+        FILTER (WHERE peer.customer_no IS NOT NULL),'{}') AS conflict_peer_customer_nos
+    FROM public.d4u_customer_identity i
+    LEFT JOIN public.d4u_customer_identity peer ON i.status='conflict'
+      AND peer.email_normalized=i.email_normalized AND peer.customer_no<>i.customer_no
+      AND peer.status IN ('active','conflict')
+    WHERE i.customer_no=ANY($1) GROUP BY i.id
+    ORDER BY i.is_primary DESC,i.customer_no,i.email_normalized`,[family])).rows
   const merge_logs = (await db.query<AdminCustomerMergeLog>(`SELECT id,request_id,from_customer_no,to_customer_no,
     actor_id,reason,evidence_ref,moved_identities_count,created_at FROM public.d4u_customer_merge_log
     WHERE from_customer_no=ANY($1) OR to_customer_no=ANY($1) ORDER BY created_at DESC,id`,[family])).rows
-  const kinds = authorizedOrderKinds(grant)
-  const flow_count = kinds.includes('custom') ? (await db.query(`SELECT count(*)::int AS n
-    FROM public.d4u_flow_order_staging s WHERE ${validFlowOrder} AND ${familyOrderGrant('$1::text[]')}`,[family])).rows[0].n : null
-  const native_count = kinds.length ? (await db.query(`SELECT count(*)::int AS n FROM (${customerOrderAttribution}) v
-    WHERE customer_id=ANY($2)`,[kinds,root?.active_medusa_customer_ids ?? []])).rows[0].n : null
   const includeOrderCount = canReadUnifiedOrders(grant)
-  const order_count = includeOrderCount
-    ? (await hasUnifiedOrderTable(db)
-      ? (await db.query<{n:number}>(
-        'SELECT count(*)::int AS n FROM public.d4u_order WHERE deleted_at IS NULL AND customer_no=ANY($1)',
-        [await resolveCustomerProfileOrderNos(db,no)]
-      )).rows[0].n
-      : 0)
-    : null
+  const empty = includeOrderCount ? 0 : null
+  const {order_count,flow_count,native_count} = includeOrderCount && await hasUnifiedOrderTable(db)
+    ? (await db.query<{order_count:number,flow_count:number,native_count:number}>(`SELECT count(*)::int AS order_count,
+        count(*) FILTER (WHERE fulfillment_mode='bespoke')::int AS flow_count,
+        count(*) FILTER (WHERE fulfillment_mode='standard')::int AS native_count
+      FROM public.d4u_order WHERE deleted_at IS NULL AND customer_no=ANY($1)`,
+      [await resolveCustomerProfileOrderNos(db,no)])).rows[0]
+    : {order_count:empty,flow_count:empty,native_count:empty}
   return {profile:{...profile,order_count,root_customer_no:root?.root_customer_no ?? null,identities,merge_logs,
     merged_from_customer_nos:family.filter(n=>n!==(root?.root_customer_no ?? no)),order_stats:{flow_count,native_count}}}
 }

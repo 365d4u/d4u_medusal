@@ -48,6 +48,7 @@ dry-run 只读取水位和源快照。正式同步按客户、订单、发货素
 - new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。主分类只接受定制品、高定品、半定品。订单、媒体、对账均关联 new_product_custom_type_compat，排除非空且与主分类不属于同一履约模式的记录和测试单。
 - 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
 - 取消和完成优先于普通制作阶段。结合英文状态映射、中文阶段、阶段子状态和物流签收证据解析终态。非终态售后和未知阶段保守置 hold。标题、电话及联络渠道清除控制字符和多余空白后分别限制在 500、128、128 个 UTF-16 单元内。
+- 每轮同步通过 `state?conflicts=1` 获取本地冲突邮箱。在同一只读快照中查询这些邮箱的全部活跃归属和全库多客冲突集，客户增量提交后按邮箱分页发送 `conflict_snapshot`。即使没有客户更新也会对账。每个邮箱的归属不可拆页，空数组表示已无人持有。仅在确认唯一归属、账号与凭据一致、无其他有效身份或独立拒绝记录后恢复。已验证身份、人工撤销和订单挂起状态保留。新后端兼容旧同步请求，升级 worker 前须先升级后端。
 - 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，优先采用 merged_into_customer_no。respond_merge 的 merged_contact_id 和 final_primary_contact_id 分别以文本匹配 new_customers.respond_id。仅接受两端各自唯一、不同且目标唯一的归属，不据历史付款或联络信息推断归属。无法安全解析的行计入 skipped.merges。异常标识、邮箱快照、金额或媒体 URL 跳过并按类别计数。删单事件在同一快照二次排除仍存在的单号。
 - 对账比较非取消定制单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
 - 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。HEIC、HEIF 和 AVIF 识别为图片，sharp 解码失败后在 macOS 上尝试 sips，再由 ffmpeg 单帧解码。视频转 H.264 / AAC MP4，等比缩放到宽不超过 1080、高不超过 1920 的偶数尺寸、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。

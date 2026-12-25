@@ -346,7 +346,7 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     const {profile} = await api('/CUS2',200)
     assert.equal(profile.identities.length,2)
     assert.equal(profile.merge_logs.length,1)
-    assert.equal(profile.order_stats.flow_count,3)
+    assert.equal(profile.order_stats.flow_count,0)
     // The fixture contains only Flow staging rows, no unified orders.
     assert.equal(profile.order_count,0)
     assert.equal((await api('/CUS1',200)).profile.order_count,0)
@@ -354,6 +354,33 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     assert.equal(profile.order_stats.native_count,0)
     assert.deepEqual(profile.merged_from_customer_nos,['CUS1','CUS14169'])
     await api('/CUS2/identities',400,{version:3,email:'bad'})
+    await t.test('detail matches the unified family scope even for conflict profiles, with peers under the customer grant',async()=>{
+      await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,customer_no,title,deleted_at)
+        VALUES ('a','a','legacy_flow','bespoke','CUS1','Ring',NULL),
+          ('b','b','website_checkout','standard','CUS14169','Band',NULL),
+          ('c','c','legacy_flow','bespoke','CUS2','Ring',NULL),
+          ('d','d','website_checkout','standard','CUS3','Band',NULL),
+          ('e','e','website_checkout','standard','CUS3','Hidden',now());
+        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status)
+          VALUES ('CID_'||repeat('7',32),'CUS9','blocked@example.test','revoked'),
+            ('CID_'||repeat('8',32),'CUS10','blocked@example.test','active')`)
+      try {
+        for (const pages of ['customers,orders','customers,custom-orders','customers']) {
+          await pg.query('UPDATE d4u_staff_direct_grant SET permissions=$1',[pages.split(',')])
+          for (const [no,bespoke,standard] of [['CUS2',2,1],['CUS1',1,0],['CUS3',0,1]] as const) {
+            const current=(await api('/'+no,200)).profile
+            const visible=pages!=='customers'
+            assert.equal(current.order_count,visible?bespoke+standard:null)
+            assert.deepEqual(current.order_stats,{flow_count:visible?bespoke:null,native_count:visible?standard:null})
+            if (no==='CUS3') assert.deepEqual(current.identities[0].conflict_peer_customer_nos,['CUS10','CUS4'])
+          }
+        }
+      } finally {
+        await pg.query(`DELETE FROM d4u_customer_identity WHERE id IN ('CID_'||repeat('7',32),'CID_'||repeat('8',32));
+          DELETE FROM d4u_order WHERE id IN ('a','b','c','d','e');
+          UPDATE d4u_staff_direct_grant SET permissions='{customers,orders,custom-orders}'`)
+      }
+    })
     const view = await preview('b')
     const page = await view()
     assert.equal(page.status,200)
@@ -393,7 +420,7 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
         SELECT 'FS_'||upper(md5(k)),k,k,cus,'crm-1',k,'New','A1_LINKED'
         FROM (VALUES ('CRM_ONLY',NULL),('FOREIGN_CUS','CUS3'),('BOTH_KEYS','CUS1')) AS v(k,cus)`)
       const current = (await api('/CUS2',200)).profile
-      assert.equal(current.order_stats.flow_count,5)
+      assert.equal(current.order_stats.flow_count,0)
       assert.equal(current.order_count,0)
       assert.equal((await api('?q=b%40example.test',200)).profiles[0].order_count,0)
       const added = await api('/CUS2/identities',201,{version:current.version,email:email('alias')})
@@ -438,7 +465,7 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
         UPDATE d4u_flow_customer_staging SET crm_id='crm-1' WHERE flow_cus_id='CUS12'`)
       assert.equal(await mirrorDetail(pg,'b',email('b'),'CRM_ONLY'),null)
       assert.equal(await mirrorDetail(pg,'b',email('b'),'BOTH_KEYS'),null)
-      assert.equal((await api('/CUS2',200)).profile.order_stats.flow_count,3)
+      assert.equal((await api('/CUS2',200)).profile.order_stats.flow_count,0)
     })
   })
 

@@ -96,4 +96,60 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
   assert.equal((await one("SELECT status FROM d4u_customer_profile")).status,'hold')
   assert.equal((await state()).failed_media_jobs,1)
   assert.equal((await state()).media_jobs.length,0)
+
+  await t.test('conflict inventory is opt-in, rejects stale or contradictory evidence, and preserves protected decisions',async()=>{
+    await db.query(`INSERT INTO d4u_customer_profile(customer_no,source,audit_status)
+        VALUES ('WIN','legacy_flow_migration','conflict_multi_cus'),('OTHER','website','ok'),
+          ('OLD','legacy_flow_migration','conflict_multi_cus');
+      INSERT INTO customer(id,email,has_account) VALUES ('taken','taken@example.test',true),
+        ('occupied','occupied@example.test',true),('guest','guest@example.test',false);
+      UPDATE d4u_customer_profile SET primary_medusa_customer_id='occupied' WHERE customer_no='OTHER';
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source,medusa_customer_id,verified_at)
+        VALUES ('CID_'||upper(md5('taken')),'OTHER','other@example.test','active','website_auth','taken',now()),
+          ('CID_'||upper(md5('verified')),'OTHER','verified@example.test','active','website_auth',NULL,now()),
+          ('CID_'||upper(md5('manual')),'OTHER','manual@example.test','conflict','admin_manual',NULL,NULL),
+          ('CID_'||upper(md5('protected')),'OLD','protected@example.test','conflict','flow',NULL,now()),
+          ('CID_'||upper(md5('explicit')),'WIN','explicit@example.test','revoked','flow',NULL,NULL);
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
+        SELECT 'CID_'||upper(md5('win'||n)),'WIN',n||'@example.test','conflict','flow'
+        FROM unnest(ARRAY['taken','occupied','guest','verified','manual','protected','shared','free','orphan','gone','denied']) n;
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
+        SELECT 'CID_'||upper(md5('old'||n)),'OLD',n||'@example.test','conflict','flow'
+        FROM unnest(ARRAY['shared','gone','explicit']) n;
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,
+          order_no,status,audit_bucket,link_source,issue_flags)
+        VALUES ('FS_'||repeat('C',32),'other','other','CUS123','denied@example.test',
+          'old','old','C1_MULTI_CUS','hold','["multi_cus_same_email","invalid_customer_no"]');
+      INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized)
+        VALUES ('orphan','someone','google','subject','orphan@example.test')`)
+    const protectedRows=async()=>(await db.query(`SELECT * FROM d4u_customer_identity
+      WHERE source IN ('website_auth','admin_manual') OR verified_at IS NOT NULL ORDER BY id`)).rows
+    const before=await protectedRows()
+    assert.equal((await state()).conflict_emails,undefined)
+    const inventory=async()=>(await request('state?conflicts=1')).conflict_emails as string[]
+    const emails=await inventory()
+    assert.equal(emails.length,12)
+    const expected_watermark=(await state()).streams[0].cursor_ts
+    const owners=emails.map(email=>({email,customer_nos:email==='shared@example.test'?['WIN','OLD']:
+      email==='gone@example.test'?[]:['WIN']}))
+    const conflict_snapshot={snapshot_at:new Date().toISOString(),conflict_emails:['shared@example.test'],owners}
+    await request('apply-batch',{expected_watermark:null,conflict_snapshot},409)
+    await request('apply-batch',{expected_watermark,conflict_snapshot:{...conflict_snapshot,conflict_emails:[]}},400)
+    await request('apply-batch',{customers:[{customer_no:'WIN',emails:['free@example.test']}]})
+    assert.deepEqual(await inventory(),emails)
+    await request('apply-batch',{expected_watermark,conflict_snapshot})
+    const ids=async()=>(await db.query(`SELECT * FROM d4u_customer_identity WHERE customer_no='WIN' ORDER BY id`)).rows
+    const first=await ids()
+    for (const row of first) {
+      const name=row.email_normalized.split('@')[0]
+      assert.equal(row.status,name==='free'?'active':['explicit','gone'].includes(name)?'revoked':'conflict',name)
+      assert.equal(row.is_primary,name==='free')
+    }
+    assert.equal((await one("SELECT audit_status FROM d4u_customer_profile WHERE customer_no='WIN'")).audit_status,'conflict_multi_cus')
+    assert.equal((await one("SELECT count(*)::int n FROM customer WHERE email LIKE '%@example.test' AND metadata->>'flow_cus_id'='WIN'")).n,1)
+    assert.deepEqual(await protectedRows(),before)
+    await request('apply-batch',{expected_watermark,conflict_snapshot})
+    assert.deepEqual(await ids(),first)
+    assert.equal(await one('SELECT 1 FROM d4u_customer_auth_mail_outbox'),undefined)
+  })
 })

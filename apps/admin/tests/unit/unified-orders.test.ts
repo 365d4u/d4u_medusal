@@ -16,6 +16,7 @@ import {
   buildCancelOrderPayload,
   buildCreateUnifiedOrderPayload,
   buildCustomerOrdersHref,
+  parseUnifiedOrdersMode,
   buildLogisticsUpdatePayload,
   buildStageAdvancePopoverModel,
   buildUnifiedOrdersClearCustomerUrl,
@@ -1642,4 +1643,14 @@ test('Item 523 Phase 5B: mandatory product binding on create order and ownerless
   assert.equal(detailSheetSrc.includes('initialTargetOrder='), true)
   assert.equal(listPageSrc.includes('order-generic-product-badge-'), true)
   assert.equal(/backdrop-blur|backdrop-filter/i.test(createDialogSrc), false)
+})
+
+test('customer stat cards open the matching unified order mode within the customer filter', () => {
+  for (const mode of ['standard', 'bespoke'] as const) {
+    const url = new URL(buildCustomerOrdersHref('cus009138', mode), 'https://example.test')
+    assert.equal(url.pathname, '/unified-orders')
+    assert.equal(url.searchParams.get('customer_profile_id'), 'CUS009138')
+    assert.equal(parseUnifiedOrdersMode(url.searchParams), mode)
+  }
+  assert.equal(parseUnifiedOrdersMode(new URLSearchParams('fulfillment_mode=broken')), 'all')
 })

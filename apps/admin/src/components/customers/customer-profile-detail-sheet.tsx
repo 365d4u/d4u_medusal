@@ -30,7 +30,6 @@ import {
   resolveCustomerProfilePreviewCustomerId,
   resolveStorefrontPreviewAccess,
   toStorefrontPreviewCustomerItem,
-  translateCustomerIdentityStatus,
   translateCustomerProfileSource,
   translateCustomerProfileStatus,
   type AdminCustomerIdentity,
@@ -68,6 +67,7 @@ import {
   CustomerProfileMergeDialog,
   type MergeDirection,
 } from './customer-profile-merge-dialog'
+import { identityStatusLabel } from './identity-status-label'
 import { StorefrontOrdersDialog } from './storefront-orders-dialog'
 
 interface CustomerProfileDetailSheetProps {
@@ -735,38 +735,37 @@ export function CustomerProfileDetailSheet({
                       ) : null}
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div
-                        className="rounded-xl border border-border bg-card p-3.5"
-                        data-testid="order-stats-flow"
-                      >
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          <span>{t('定制单', 'Bespoke Orders')}</span>
-                        </div>
-                        <div className="mt-1.5 text-xl font-semibold tabular-nums text-foreground">
-                          {profile.order_stats.flow_count === null ? (
-                            <span className="text-xs font-normal text-muted-foreground">—</span>
-                          ) : (
-                            profile.order_stats.flow_count
-                          )}
-                        </div>
-                      </div>
-                      <div
-                        className="rounded-xl border border-border bg-card p-3.5"
-                        data-testid="order-stats-native"
-                      >
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <ShoppingBag className="h-3.5 w-3.5" />
-                          <span>{t('网站订单', 'Website Orders')}</span>
-                        </div>
-                        <div className="mt-1.5 text-xl font-semibold tabular-nums text-foreground">
-                          {profile.order_stats.native_count === null ? (
-                            <span className="text-xs font-normal text-muted-foreground">—</span>
-                          ) : (
-                            profile.order_stats.native_count
-                          )}
-                        </div>
-                      </div>
+                      {([
+                        { mode: 'bespoke', label: t('定制单', 'Bespoke Orders'), Icon: Sparkles,
+                          count: profile.order_stats.flow_count, testId: 'order-stats-flow' },
+                        { mode: 'standard', label: t('标品单', 'Standard Orders'), Icon: ShoppingBag,
+                          count: profile.order_stats.native_count, testId: 'order-stats-native' },
+                      ] as const).map(({ mode, label, Icon, count, testId }) => {
+                        const card = (
+                          <>
+                            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <Icon className="h-3.5 w-3.5" />
+                              {label}
+                            </div>
+                            <div className="mt-1.5 text-xl font-semibold tabular-nums text-foreground">
+                              {permissions.canAccessUnifiedOrders ? count ?? '—' : '—'}
+                            </div>
+                          </>
+                        )
+                        const style = 'rounded-xl border border-[#E5E2DC] bg-white p-3.5 dark:border-border dark:bg-card'
+                        return permissions.canAccessUnifiedOrders && count != null ? (
+                          <Link
+                            key={mode}
+                            href={buildCustomerOrdersHref(profile.customer_no, mode)}
+                            className={style + ' transition-colors hover:border-[#0b0b0b]'}
+                            data-testid={testId}
+                          >
+                            {card}
+                          </Link>
+                        ) : (
+                          <div key={mode} className={style} data-testid={testId}>{card}</div>
+                        )
+                      })}
                     </div>
                   </section>
 
@@ -818,9 +817,9 @@ export function CustomerProfileDetailSheet({
                                   ) : null}
                                   <Badge
                                     variant={identityStatusBadgeVariant(identity.status)}
-                                    className="text-[10px] px-2 py-0"
+                                    className="flex-wrap text-[10px] px-2 py-0"
                                   >
-                                    {translateCustomerIdentityStatus(identity.status, locale)}
+                                    {identityStatusLabel(identity, locale, onSelectCustomerNo)}
                                   </Badge>
                                   {identity.customer_no !== profile.customer_no ? (
                                     <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">

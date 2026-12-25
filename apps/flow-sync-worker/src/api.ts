@@ -2,6 +2,7 @@ export interface Job {job_id:string,source_url:string,lease:string}
 export interface State {
   streams:{stream_key:string,cursor_ts:string|null}[]
   media_jobs:Job[]
+  conflict_emails?:string[]
   summary?:{order_count:number,order_digest:string}
 }
 export function required(name:string) {

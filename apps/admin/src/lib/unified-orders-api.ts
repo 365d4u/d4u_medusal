@@ -2139,12 +2139,18 @@ export function resolveStableClaimIdempotencyKey(
   }
 }
 
-export function buildCustomerOrdersHref(customerNo: string): string {
+export function parseUnifiedOrdersMode(params: Pick<URLSearchParams, 'get'>) {
+  const value = params.get('fulfillment_mode')
+  return value === 'bespoke' || value === 'standard' ? value : 'all'
+}
+
+export function buildCustomerOrdersHref(customerNo: string, mode?: UnifiedFulfillmentMode): string {
   const code = customerNo.trim().toUpperCase()
   const params = new URLSearchParams({
     customer_profile_id: code,
     customer_code: code,
   })
+  if (mode) params.set('fulfillment_mode', mode)
   return `/unified-orders?${params.toString()}`
 }
 

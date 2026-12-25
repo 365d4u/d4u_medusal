@@ -20,9 +20,9 @@ test('customer resolution ignores ambiguous contacts, missing owners and self me
   let i=0
   const result=await snapshot({async query(){
     return {rows:[[{cutoff:new Date()}],[
-      {old_no:'A',new_no:'B',unambiguous:true},{old_no:'C',new_no:'D',unambiguous:false},
-      {old_no:null,new_no:'A',unambiguous:true},{old_no:'C',new_no:'C',unambiguous:true}],
-      ['A','B','C'].map(customer_no=>({customer_no,emails:[],conflict_emails:[]})),[],[],[],[]][i++]}
+      {old_no:'A',new_no:'B',changed:true,unambiguous:true},{old_no:'C',new_no:'D',changed:true,unambiguous:false},
+      {old_no:null,new_no:'A',changed:true,unambiguous:true},{old_no:'C',new_no:'C',changed:true,unambiguous:true}],
+      [],['A','B','C'].map(customer_no=>({customer_no,emails:[],conflict_emails:[]})),[],[],[],[]][i++]}
   }},{},10)
   assert.deepEqual(result.customers.map(c=>c.merged_into_customer_no),['B',null,null])
   assert.equal(result.skipped.merges,3)
@@ -51,4 +51,24 @@ test('terminal phases, substatuses, label overrides and delivery evidence cannot
   assert.equal(progress({product_stage:'生产阶段',english_label:'Cancelled'}).status,'cancelled')
   assert.equal(progress({product_stage:'已完成阶段',after_sale:true}).status,'completed')
   assert.equal(progress({product_stage:'生产阶段',after_sale:true}).status,'hold')
+})
+
+test('conflict ownership is complete without customer deltas and refuses ambiguous keys',async()=>{
+  const cutoff=new Date()
+  const snapshotFor=(customer_nos)=>{
+    const queries=[[{cutoff}],[],[
+      {email:'shared@example.test',customer_nos},
+      {email:'one@example.test',customer_nos:['cus3']},
+    ],[],[],[],[],[]]
+    return snapshot({async query(){return {rows:queries.shift()}}},{},10,['gone@example.test','one@example.test'])
+  }
+  const result=await snapshotFor(['cus1','CUS2'])
+  assert.deepEqual(result.customers,[])
+  assert.deepEqual(result.conflict_snapshot,{
+    snapshot_at:cutoff.toISOString(),conflict_emails:['shared@example.test'],
+    owners:[{email:'gone@example.test',customer_nos:[]},{email:'one@example.test',customer_nos:['CUS3']},
+      {email:'shared@example.test',customer_nos:['CUS1','CUS2']}],
+  })
+  await assert.rejects(snapshotFor(['CUS1','cus1']),/Ambiguous directory key/)
+  await assert.rejects(snapshotFor(['CUS1',null]),/Ambiguous directory key/)
 })

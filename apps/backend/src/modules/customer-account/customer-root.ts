@@ -17,12 +17,20 @@ export async function hasCustomerMaster(db: Connection) {
 // A profile lookup is for internal use only. Mailbox callers must also
 // establish ownership through account authentication or the preview guard.
 type Lookup = { customer_no: string } | { email: string, medusa_customer_id?: string } | { medusa_customer_id: string }
+// Only the single, historical duplicate-mailbox flag can be superseded by
+// newer live directory evidence. The held order itself never becomes a grant.
+export const historicalMailboxCollision = `s.link_source='hold' AND s.linked_customer_id IS NULL
+  AND s.flow_cus_id IS NOT NULL AND s.flow_cus_id ~ '^CUS[0-9]+$'
+  AND s.issue_flags='["multi_cus_same_email"]'::jsonb`
+
 const allowed = `i.status='active'
   AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity deny
     WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','hold'))
   AND NOT (${deniedLegacyMailbox('i.email_normalized',true)})
   AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
-    WHERE s.flow_email_normalized=i.email_normalized AND s.audit_bucket='C1_MULTI_CUS')`
+    WHERE s.flow_email_normalized=i.email_normalized AND s.audit_bucket='C1_MULTI_CUS'
+      AND NOT (i.source='flow_reconciled' AND i.medusa_customer_id IS NOT NULL
+        AND i.snapshot_at IS NOT NULL AND i.snapshot_at>s.updated_at AND ${historicalMailboxCollision}))`
 
 // Traverse upwards first, then walk all branches from that root. A cycle,
 // missing node, excessive depth or frozen parent cannot yield an active root.
