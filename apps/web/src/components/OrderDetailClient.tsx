@@ -106,7 +106,7 @@ const DEFAULT_BILLING: BillingAddressInput = {
 }
 
 const ARTIFACT_KIND_LABELS: Record<string, string> = {
-  concept_sketch: 'Concept Sketch',
+  concept_sketch: 'Sketch',
   cad_3d_render: '3D CAD Preview',
   wax_model: 'Wax Model',
   production_qc_photo: 'Studio Bench Inspection',
@@ -135,7 +135,7 @@ function orderStatusBadge(order: PublicCustomOrder): {
     return { label: 'Deposit Received · Onboarding', variant: 'dark' }
   }
   const labels = [
-    'Stage 1 · Concept Sketch',
+    'Stage 1 · Sketch',
     'Stage 2 · 3D CAD Design',
     'Stage 3 · In Production',
     'Stage 4 · Ready for Insured Delivery',

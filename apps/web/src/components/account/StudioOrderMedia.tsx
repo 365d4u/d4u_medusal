@@ -22,7 +22,7 @@ import {
 import type { StudioMedia, StudioOrderDetail } from '@d4u/contracts/studio-order'
 
 const labels = {
-  sketch: '2D Design',
+  sketch: 'Sketch',
   cad: '3D Design',
   wax: 'Wax Mold',
   casting: 'Silver Mold & Casting',

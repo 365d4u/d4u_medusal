@@ -97,7 +97,11 @@ function StudioOrderList({
               <span className="text-xs font-semibold tracking-wider text-[#595959] break-all tabular-nums">
                 Order #{order.order_no}
               </span>
-              {order.status && <Badge variant="neutral">{order.status}</Badge>}
+              {order.status && (
+                <Badge variant="neutral">
+                  {order.status.replace(/^flat design\b/i, 'Sketch')}
+                </Badge>
+              )}
             </div>
             <div className="flex items-center gap-4">
               {order.preview_url && (

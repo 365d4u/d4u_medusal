@@ -137,7 +137,7 @@ test('storefront prefers 5-bucket stage_media_groups, defaults to latest version
   assert.deepEqual(
     display.stageMediaGroups.map((g) => [g.stage, g.label]),
     [
-      ['sketch', '2D Design'],
+      ['sketch', 'Sketch'],
       ['wax', 'Wax Mold'],
       ['casting', 'Silver Mold'],
     ]

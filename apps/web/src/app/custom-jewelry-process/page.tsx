@@ -42,7 +42,7 @@ export default function CustomJewelryProcessPage() {
         {
           label: 'Client Approvals',
           value: '3 Checkpoints',
-          note: '2D sketch, 3D mock-up & final video',
+          note: 'Sketch, 3D mock-up & final video',
         },
         {
           label: 'Production Updates',

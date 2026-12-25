@@ -119,9 +119,9 @@ const EMPTY_STORE_REVIEWS: PublicReviewsPage = {
 const CUSTOM_PROCESS_STEPS = [
   {
     number: '01',
-    label: '2D Sketch',
+    label: 'Sketch',
     detail:
-      'Share your idea, size, and metal for a quote and 2D sketch.',
+      'Share your idea, size, and metal for a quote and sketch.',
   },
   {
     number: '02',

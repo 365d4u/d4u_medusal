@@ -92,7 +92,7 @@ const FULFILLMENT_STATUS_OPTIONS: ReadonlyArray<{
 
 const CUSTOM_STAGE_LABELS: Record<number, string> = {
   0: 'Onboarding',
-  1: 'Stage 1 · Concept Sketch',
+  1: 'Stage 1 · Sketch',
   2: 'Stage 2 · 3D CAD Design',
   3: 'Stage 3 · In Production',
   4: 'Stage 4 · Ready for Delivery',
