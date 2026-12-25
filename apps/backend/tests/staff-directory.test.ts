@@ -15,9 +15,17 @@ import { currentStaffGrant, STAFF_PAGES } from '../src/lib/staff-access'
 import { bootstrap } from '../src/scripts/bootstrap-staff-iam-admins'
 import { STAFF_PERMISSION_CODES, type StaffChange, type StaffPreview } from '../src/shared/contracts'
 
-test('content and catalog CLI grants do not enable browser login without a browser permission', () => {
+test('content, catalog and Stories CLI grants cannot enable browser login', () => {
   const access = { enabled:true, isSuperAdmin:false, sources:{} }
   assert.equal(hasAdminAccess({...access,permissions:['content-read','catalog-read']}),false)
+  const stories = ['stories-read','stories-edit','stories-publish'] as const
+  for (const code of stories) {
+    assert.equal(hasAdminAccess({...access,permissions:[code]}),false)
+    assert.equal(hasAdminAccess({...access,permissions:[code,'content-read','catalog-read']}),false)
+    assert.equal(hasAdminAccess({...access,permissions:[code,'orders']}),true)
+  }
+  assert.equal(hasAdminAccess({...access,permissions:[...stories,'catalog-read','content-read']}),false)
+  assert.equal(hasAdminAccess({...access,isSuperAdmin:true,permissions:[...stories]}),true)
   assert.equal(hasAdminAccess({...access,permissions:['content-read','landing-preview']}),true)
   assert.equal(hasAdminAccess({...access,permissions:['content-read','landing-edit']}),true)
 })

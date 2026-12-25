@@ -618,11 +618,21 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await request('/admin/catalog-cli/whoami',200,'',undefined,bearer)
     await request('/admin/catalog-cli/products/upsert',403,'',{},bearer)
     await request('/admin/catalog-cli/stories',403,'',undefined,bearer)
+    const storyRole = { ...role,permissions:['stories-edit','catalog-read','content-read'] }
+    const storyEditor = (await request(admin+'/roles/'+saved.role.id,200,root,
+      {revision:reader.revision,role:storyRole},same,'PUT')).data
+    const storyLogin = await begin()
+    const refused = await request(storyLogin.path,302,storyLogin.tx)
+    assert.equal(refused.location,'/app/login?iam_error=access_denied')
+    assert.equal(sidHeader(refused.res),'')
+    await request('/admin/orders',403,second)
+    await request('/admin/catalog-cli/stories',200,'',undefined,bearer)
+    await request('/admin/catalog-cli/stories/homepage/publish',403,'',{},bearer)
     await request('/admin/orders',401,'',{},bearer)
     await request(cli+'/logout',200,'',{},bearer)
     const editorRole = { ...role,permissions:['contact-channels-edit'] }
     let revision = (await request(admin+'/roles/'+saved.role.id,200,root,
-      {revision:reader.revision,role:editorRole},same,'PUT')).data.revision
+      {revision:storyEditor.revision,role:editorRole},same,'PUT')).data.revision
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['contact-channels-edit'])
     const inherited = (await request(contacts,200,second)).data
     assert.deepEqual(inherited,originalSettings)
