@@ -10,7 +10,7 @@ const {tasks} = require('../dist/apps/chat-service/src/worker/deliver')
 const {signature} = require('../dist/apps/chat-service/src/crm-bridge/signature')
 const {ingest} = require('../dist/apps/chat-service/src/crm-bridge/events')
 const {decodeEvent,consume} = require('../dist/apps/chat-service/src/crm-bridge/mq-consumer')
-const {chatBootstrap,chatPage,chatUploadPrepared} = require('../dist/apps/chat-service/src/contracts')
+const {chatBootstrap,chatPage,chatUploadPrepared,crmOutbound} = require('../dist/apps/chat-service/src/contracts')
 
 test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:90000},async t=>{
   const db = await local(t)
@@ -285,6 +285,51 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       } finally { clearTimeout(timer) }
     }}
   }
+  await t.test('signed operator.message.sent v1 pushes once over SSE and supports replay and confirmation',async()=>{
+    const auth = token('crm-v1','84910')
+    await req(auth,'bootstrap')
+    const [binding] = await sql("SELECT external_conversation_id FROM chat_customer_bindings WHERE medusa_customer_id='crm-v1'")
+    const data = {
+      schema_version:1,event_type:'operator.message.sent',idempotency_key:'send-v1',send_command_id:'154',
+      crm_message_id:'98154',crm_conversation_id:'98000',external_conversation_id:binding.external_conversation_id,
+      canonical_crm_id:'84910',medusa_customer_id:'crm-v1',account_id:'live_chat_testing',channel:'live_chat',
+      kind:'text',text:'Your item is ready',attachments:[],reply_to_external_message_id:null,
+      reply_to_crm_message_id:null,cards:[],occurred_at:new Date().toISOString(),
+      sender:{role:'operator',display_name:'Private Name',id:'staff-id',email:'private@example.test'},
+    }
+    const media = crmOutbound.parse({...data,schema_version:undefined,medusa_customer_id:null,kind:'image',text:null,
+      attachments:[{type:'image',url:null}],sender:{...data.sender,display_name:null}})
+    assert.deepEqual(media.sender,{role:'operator',display_name:null})
+    for (const invalid of [{schema_version:2},{event_type:'operator.message.failed'},{internal_note:'private'},
+      {sender:{...data.sender,role:'customer'}}])
+      assert.equal((await webhook({...data,...invalid})).statusCode,400)
+    const stream = await open(auth,'0')
+    try {
+      const first = await webhook(data)
+      assert.equal(first.statusCode,200,first.body)
+      const receipt = first.json()
+      assert.match(receipt.external_message_id,/^wlc_out_/)
+      assert.deepEqual(receipt,{ok:true,deduplicated:false,external_message_id:receipt.external_message_id,occurred_at:data.occurred_at})
+      const pushed = await stream.next()
+      assert.match(pushed,/event: message\.upserted/)
+      assert.doesNotMatch(pushed,/Private Name|staff-id|private@example.test/)
+      const {message} = JSON.parse(pushed.split('data: ')[1])
+      assert.equal(message.text,data.text)
+      assert.equal(message.senderDisplayName,'365D4U Support')
+      assert.match(await stream.next(),/"unreadCount":1/)
+      const replay = await webhook(Object.fromEntries(Object.entries(data).reverse()))
+      assert.equal(replay.statusCode,200,replay.body)
+      assert.deepEqual(replay.json(),{...receipt,deduplicated:true})
+      const lookup = await webhook(null,undefined,secret,'outbound/'+data.idempotency_key)
+      assert.equal(lookup.statusCode,200)
+      assert.deepEqual(lookup.json(),{ok:true,found:true,external_message_id:receipt.external_message_id,
+        crm_message_id:data.crm_message_id,occurred_at:data.occurred_at})
+      assert.equal((await webhook({...data,text:'changed'})).statusCode,409)
+      await req(auth,'read',{last_read_sequence_id:message.sequenceId})
+      assert.match(await stream.next(),/"unreadCount":0/)
+      assert.equal((await req(auth,'messages')).messages.length,1)
+    } finally { stream.abort() }
+  })
   await t.test('SSE replay and Redis fan-out are isolated per customer and release listeners',async()=>{
     const replay = await send(alice,'catchup','catch up')
     const first = await open(alice,String(BigInt(replay.sequenceId)-1n))
