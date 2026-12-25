@@ -14,6 +14,7 @@ import {
   consumeChatEventStream,
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
+  formatChannelFilterLabel,
   formatExternalChannelBadge,
   isCopyFreeOfTechnicalJargon,
   isLiveChatPaymentRoute,
@@ -41,7 +42,7 @@ const WEB_SRC = path.resolve(__dirname, '../src')
 function makeMessage(overrides: Partial<OmniChatMessage> = {}): OmniChatMessage {
   return {
     id: 'msg_server_1',
-    channel: 'web_live_chat',
+    channel: 'live_chat',
     direction: 'inbound',
     senderRole: 'customer',
     senderDisplayName: 'Alex',
@@ -129,15 +130,16 @@ describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream E
 
     let state = { messages: [m1] as ClientChatMessage[], unreadCount: 0, needsResync: false }
 
-    // Upsert respecting active channel filter ('web_live_chat' ignores whatsapp)
-    const filteredOut = applyStreamEvent(state, { type: 'message.upserted', message: m2 }, 'web_live_chat')
+    // Upsert respecting active channel filter ('live_chat' ignores whatsapp)
+    const filteredOut = applyStreamEvent(state, { type: 'message.upserted', message: m2 }, 'live_chat')
     assert.equal(filteredOut.messages.length, 1)
 
     // Upsert on 'all' adds message
     state = applyStreamEvent(state, { type: 'message.upserted', message: m2 }, 'all')
     assert.equal(state.messages.length, 2)
     assert.equal(formatExternalChannelBadge(state.messages[1]!.channel), 'via WhatsApp')
-    assert.equal(formatExternalChannelBadge('web_live_chat'), null)
+    assert.equal(formatChannelFilterLabel('live_chat'), 'Live Chat')
+    assert.equal(formatExternalChannelBadge('live_chat'), 'via Live Chat')
 
     // Status update
     state = applyStreamEvent(state, { type: 'message.status', id: 'm1', deliveryStatus: 'delivered' }, 'all')

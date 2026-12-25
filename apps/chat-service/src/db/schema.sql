@@ -11,7 +11,7 @@ CREATE INDEX IF NOT EXISTS chat_live ON chat_customer_bindings(live_chat_crm_id)
 CREATE TABLE IF NOT EXISTS chat_messages (
   sequence_id BIGSERIAL PRIMARY KEY, id TEXT UNIQUE NOT NULL,
   medusa_customer_id TEXT NOT NULL REFERENCES chat_customer_bindings, crm_id TEXT,
-  channel TEXT NOT NULL CHECK(channel IN ('web_live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages')),
+  channel TEXT NOT NULL CONSTRAINT chat_messages_live_chat_channel_check CHECK(channel IN ('live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages')),
   direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
   sender_role TEXT NOT NULL CHECK(sender_role IN ('customer','support')),
   sender_display_name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('text','media')),

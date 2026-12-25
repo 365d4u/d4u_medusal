@@ -26,7 +26,7 @@ npm start
 | 服务 | `LIVE_CHAT_JWT_SECRET`, `CRM_LIVE_CHAT_WEBHOOK_SECRET` | 前者与 Medusa 一致，后者仅与 CRM 共享。各自独立随机生成，至少 32 字节。 |
 | 服务 | `LIVE_CHAT_DATABASE_URL` 或 `DATABASE_URL`, `LIVE_CHAT_REDIS_URL` | 使用独立数据库、独立 Redis 访问权限，隔离各环境。 |
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
-| CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、wlc_testing、https://crm-hooks.365d4u.com/webhooks/v1/web-live-chat/testing-inbox 。生产用 1、wlc_official、https://crm-hooks.365d4u.com/webhooks/v1/web-live-chat/inbox 。 |
+| CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、live_chat_testing、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、live_chat_official、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭。真实回流需要开启并提供 AMQPS 凭据，vhost 为 crm_customer_events。持久化 topic 交换机 365d.customer_events.v1，按 workspace.&lt;id&gt;.customer.# 绑定。默认队列 d4u.live-chat.&lt;id&gt;。由 broker 配置死信策略。断连退出供进程管理器重启。 |
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_BEARER_TOKEN`, `CRM_MEDIA_ORIGINS` | 以当前工作区只读 Bearer 访问 /open-api/v1/customers/:id/visible-messages，limit=50，响应按 messages 和 next_cursor 解析。省略任一 API 凭据则跳过。失败回滚，后续请求重试。CRM 媒体仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
@@ -45,6 +45,8 @@ npm start
 JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。新增字段由 chat-service 启动时在独立聊天库幂等迁移。
 
 ## CRM v1
+
+官网和移动端共用渠道 `live_chat`，显示名为 Live Chat。升级时同步切换对应工作区的账号和上行 URL。启动或执行 `npm run migrate` 时，服务会在独立聊天库中更新旧消息渠道和 CHECK 约束，保留消息、会话和幂等标识。
 
 [线协议](../../packages/contracts/src/live-chat-crm.ts) 使用 X-Chat-Timestamp 十位 Unix 秒和 X-Chat-Signature，值为 sha256= 加 HMAC-SHA256 小写十六进制。签名输入为时间戳、一个点及原始请求字节。GET 使用空正文。允许时差 300 秒。
 

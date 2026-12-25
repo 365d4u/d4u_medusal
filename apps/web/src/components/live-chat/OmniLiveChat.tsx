@@ -464,7 +464,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     ? 'Sending…'
     : isFailed
       ? null
-      : mine && message.channel === 'web_live_chat'
+      : mine && message.channel === 'live_chat'
         ? message.deliveryStatus === 'delivered'
           ? 'Delivered'
           : message.deliveryStatus === 'sent'
@@ -756,7 +756,7 @@ export function OmniLiveChat({
 
   const filterOptions = useMemo<LiveChatChannelFilter[]>(() => {
     const ordered: LiveChatChannel[] = [
-      'web_live_chat',
+      'live_chat',
       'whatsapp',
       'instagram',
       'imessage',

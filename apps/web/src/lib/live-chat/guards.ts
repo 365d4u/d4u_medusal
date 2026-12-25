@@ -464,7 +464,7 @@ export function mergeMessages(
     const prev = byId.get(next.id)
     const carried =
       prev ??
-      (optimisticCarry && next.direction === 'inbound' && next.channel === 'web_live_chat'
+      (optimisticCarry && next.direction === 'inbound' && next.channel === 'live_chat'
         ? optimisticCarry
         : undefined)
     byId.set(next.id, {
@@ -588,7 +588,7 @@ export function applyStreamEvent(
 }
 
 export const CHANNEL_DISPLAY_NAMES: Readonly<Record<LiveChatChannel, string>> = {
-  web_live_chat: 'Website',
+  live_chat: 'Live Chat',
   whatsapp: 'WhatsApp',
   instagram: 'Instagram',
   imessage: 'iMessage',
@@ -604,8 +604,7 @@ export function formatChannelFilterLabel(channel: 'all' | LiveChatChannel): stri
   return CHANNEL_DISPLAY_NAMES[channel] ?? 'Messages'
 }
 
-export function formatExternalChannelBadge(channel: LiveChatChannel): string | null {
-  if (channel === 'web_live_chat') return null
+export function formatExternalChannelBadge(channel: LiveChatChannel): string {
   return `via ${CHANNEL_DISPLAY_NAMES[channel]}`
 }
 

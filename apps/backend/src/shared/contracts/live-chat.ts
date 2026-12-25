@@ -1,7 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
 
-export const liveChatChannel = z.enum(['web_live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages'])
+export const liveChatChannel = z.enum(['live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages'])
 export const liveChatMime = z.enum(['image/jpeg','image/png','image/webp','image/gif'])
 export const liveChatMaxBytes = 10 * 1024 * 1024
 export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)

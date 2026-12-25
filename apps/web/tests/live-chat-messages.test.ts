@@ -55,7 +55,7 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
     '@/lib/live-chat': { sanitizeProductContext: () => null, formatChannelFilterLabel: String },
     '@/hooks/useOmniChat': { useOmniChat: () => ({
-      availableChannels: ['web_live_chat'], messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
+      availableChannels: ['live_chat'], messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
     }) },
   }
   const exports = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }

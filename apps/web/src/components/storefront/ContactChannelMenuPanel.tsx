@@ -396,7 +396,7 @@ export function ContactChannelMenuPanel({
                 liveChat?.openLiveChat(resolvedProductContext)
               }}
               data-contact-channel-action="true"
-              data-contact-channel-id="web_live_chat"
+              data-contact-channel-id="live_chat"
               data-testid={`${testIdPrefix}-channel-live-chat`}
               className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
             >

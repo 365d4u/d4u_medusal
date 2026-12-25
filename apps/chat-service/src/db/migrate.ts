@@ -26,12 +26,13 @@ export async function transaction<T>(pool:Pool, work:(tx:PoolClient)=>Promise<T>
 }
 
 export async function migrate(pool:Pool) {
-  const sql = await readFile(join(__dirname,'schema.sql'),'utf8')
+  const scripts = await Promise.all(['schema.sql','rename-live-chat-channel.sql'].map(file=>
+    readFile(join(__dirname,file),'utf8')))
   await transaction(pool,async tx=>{
     const {rows:[row]} = await tx.query('SELECT current_database() AS db')
     if (row.db!=='d4u_live_chat') throw Error('Incorrect database')
     await tx.query("SELECT pg_advisory_xact_lock(hashtext('live-chat-migration'))")
-    await tx.query(sql)
+    for (const sql of scripts) await tx.query(sql)
   })
   await runMigrations({pgPool:pool})
 }
