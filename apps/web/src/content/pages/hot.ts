@@ -10,6 +10,8 @@ import {
 export type HotStoryCategory =
   | 'Nameplates'
   | 'Initials'
+  | 'Vertical'
+  | 'Logos'
   | 'Vertical Sets'
   | 'Custom Logos'
   | 'Photo & Charms'
@@ -21,11 +23,11 @@ export interface HotStoryVideoItem {
   readonly id: string
   readonly name: string
   readonly shortTitle: string
-  readonly category: HotStoryCategory
+  readonly category: string
   readonly categoryUrl: string
-  readonly tones: readonly HotMetalTone[]
-  readonly primaryTone: HotMetalTone | 'Multi-Tone'
-  readonly note: string
+  readonly tones: readonly string[]
+  readonly primaryTone: string
+  readonly note?: string
   readonly videoUrl: string
   readonly posterUrl: string
   readonly width: number
@@ -38,6 +40,8 @@ export interface HotStoryVideoItem {
 export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, string>> = {
   Nameplates: '/product-category/high-custom/pendant',
   Initials: '/product-category/high-custom/pendant',
+  Vertical: '/product-category/high-custom/pendant',
+  Logos: '/product-category/high-custom/pendant',
   'Vertical Sets': '/product-category/high-custom/pendant',
   'Custom Logos': '/product-category/high-custom/pendant',
   'Photo & Charms': '/product-category/high-custom/pendant',
@@ -45,10 +49,24 @@ export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, strin
 }
 
 /**
- * Curated display order for the flat 39-card Hot video rail on `/product-category/high-custom`.
- * Leads with flagship 2027 drops, signature script nameplates, and bold 3D initials.
+ * Curated display order for the flat 53-card Hot video rail on `/product-category/high-custom`.
+ * The December 24 releases precede the original curated lineup.
  */
 export const HOT_STORY_VIDEO_ORDER: readonly string[] = [
+  'hot-40',
+  'hot-41',
+  'hot-42',
+  'hot-43',
+  'hot-44',
+  'hot-45',
+  'hot-46',
+  'hot-47',
+  'hot-48',
+  'hot-49',
+  'hot-50',
+  'hot-51',
+  'hot-52',
+  'hot-53',
   'hot-32',
   'hot-38',
   'hot-04',
@@ -847,6 +865,290 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
     "ratio": 0.563,
     "durationSec": 10.73,
     "durationText": "0:11"
+  },
+  {
+    "id": "hot-40",
+    "name": "The Hottest Snake-Wrap 'COBRA' Set",
+    "shortTitle": "Hottest Snake 'COBRA'",
+    "category": "Vertical",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "Vertical iced COBRA pendant wrapped in rose-gold diamond snake on Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-40.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-40.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 16.28,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-41",
+    "name": "3D Layered 'SS' Iced Cuban Pendant",
+    "shortTitle": "3D Layered 'SS' Pendant",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "3D layered custom SS initial pendant from CAD to finished iced piece",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-41.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-41.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 18.81,
+    "durationText": "0:19"
+  },
+  {
+    "id": "hot-42",
+    "name": "Custom Script Nameplate Sets From $400",
+    "shortTitle": "Script Sets From $400",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Custom script nameplate sets starting from $400 in gold, rose gold & silver",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-42.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-42.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.83,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-43",
+    "name": "3-Inch 5–6 Letter 'SWERV' Custom ($590)",
+    "shortTitle": "3\" 'SWERV' $590 Custom",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "3-inch 5–6 letter custom two-tone iced nameplate set at $590",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-43.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-43.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.11,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-44",
+    "name": "AI Design to Final Piece – 'J$D' Pendant",
+    "shortTitle": "AI to Reality 'J$D'",
+    "category": "Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Custom J$D emblem turned from AI concept directly into iced final piece",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-44.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-44.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 14.37,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-45",
+    "name": "Any 2-Letter Custom Sets From $4XX",
+    "shortTitle": "Any 2 Letters From $4XX",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold",
+      "Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Any 2-letter iced custom pendants on Cuban chains starting from $4XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-45.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-45.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 14.88,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-46",
+    "name": "2.5-Inch Butterfly Heart 'LEAH' ($5XX)",
+    "shortTitle": "2.5\" Butterfly 'LEAH'",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "2.5-inch butterfly accented rose-gold & diamond heart-bail nameplate",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-46.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-46.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.97,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-47",
+    "name": "Vertical 'GVPC' Pendant + $399 Cuban",
+    "shortTitle": "Vertical 'GVPC' + Cuban",
+    "category": "Vertical",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "4-letter vertical iced pendant paired with $399 Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-47.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-47.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.49,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-48",
+    "name": "Custom Special-Design 'TS' Set From $6XX",
+    "shortTitle": "Iced Gothic 'TS' ($6XX)",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "All-iced rose-gold & silver Gothic two-letter custom pendant set from $6XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-48.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-48.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 16.74,
+    "durationText": "0:17"
+  },
+  {
+    "id": "hot-49",
+    "name": "Gothic Cross-Accent 'BY' + Free Rope",
+    "shortTitle": "Cross-Cut 'BY' + Rope",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "Two-tone Gothic cross-cut double initial with free rope chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-49.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-49.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 22.94,
+    "durationText": "0:23"
+  },
+  {
+    "id": "hot-50",
+    "name": "For Him & For Her Custom Iced Pendants",
+    "shortTitle": "For Him & For Her Ice",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Holiday custom couple pendant picks for him and for her",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-50.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-50.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 13.49,
+    "durationText": "0:13"
+  },
+  {
+    "id": "hot-51",
+    "name": "More Ice, More Choices – Sets From $4XX",
+    "shortTitle": "More Ice Sets From $4XX",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Studio host showcase of ready-to-customize iced Cuban sets from $4XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-51.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-51.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 21.31,
+    "durationText": "0:21"
+  },
+  {
+    "id": "hot-52",
+    "name": "Customize Before CNY – Free Gifts & Sets",
+    "shortTitle": "CNY Custom + Free Gifts",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Pre-CNY custom jewelry slots with free gifts showcase",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-52.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-52.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 17.79,
+    "durationText": "0:18"
+  },
+  {
+    "id": "hot-53",
+    "name": "Christmas Giveaway Party – Win Custom Ice",
+    "shortTitle": "Holiday Giveaway Party",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Holiday giveaway party wall of custom iced pendants",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-53.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-53.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 21.31,
+    "durationText": "0:21"
   }
 ] as const
 

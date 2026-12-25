@@ -17,6 +17,7 @@ import {
   formatAuditOutcomeLabel,
   formatAuditResource,
   formatAuditSourceLabel,
+  formatStoriesAudit,
   formatAuditTimestamp,
   formatSafeSummary,
   formatStaffAuditError,
@@ -159,8 +160,9 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
   const rangeEnd = totalCount > 0 ? Math.min(offset + logs.length, totalCount) : 0
 
   const selectedActor = selectedLog ? formatAuditActor(selectedLog, locale) : null
+  const story = selectedLog ? formatStoriesAudit(selectedLog, locale) : null
   const selectedResource = selectedLog
-    ? formatAuditResource(selectedLog.resource_type, selectedLog.resource_id)
+    ? story?.resource ?? formatAuditResource(selectedLog.resource_type, selectedLog.resource_id)
     : null
   const selectedSummary = selectedLog ? formatSafeSummary(selectedLog.safe_summary_json) : null
 
@@ -334,7 +336,8 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
             <TableBody>
               {logs.map(log => {
                 const actor = formatAuditActor(log, locale)
-                const resource = formatAuditResource(log.resource_type, log.resource_id)
+                const storyRow = formatStoriesAudit(log, locale)
+                const resource = storyRow?.resource ?? formatAuditResource(log.resource_type, log.resource_id)
                 const sourceLabel = formatAuditSourceLabel(
                   log.source_channel,
                   log.cli_version,
@@ -382,9 +385,9 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
                       <div className="flex flex-col gap-0.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-xs font-medium text-[#0B0B0B] dark:text-zinc-100">
-                            {log.action}
+                            {storyRow?.action ?? log.action}
                           </span>
-                          {log.cli_command && (
+                          {!storyRow && log.cli_command && (
                             <span className="rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0 text-[11px] font-mono text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
                               {log.cli_command}
                             </span>
@@ -519,10 +522,10 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
                     </dd>
 
                     <dt className="text-zinc-500 dark:text-zinc-400">
-                      {t('方法与路由', 'Method & Route')}
+                      {story ? t('操作', 'Action') : t('方法与路由', 'Method & Route')}
                     </dt>
                     <dd className="font-mono text-[#0B0B0B] break-all dark:text-zinc-100">
-                      {selectedLog.http_method} {selectedLog.route_template}
+                      {story?.action ?? `${selectedLog.http_method} ${selectedLog.route_template}`}
                     </dd>
 
                     {selectedResource && (
@@ -536,12 +539,14 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
                       </>
                     )}
 
-                    <dt className="text-zinc-500 dark:text-zinc-400">
-                      {t('CLI 命令', 'CLI Command')}
-                    </dt>
-                    <dd className="font-mono text-[#0B0B0B] break-all dark:text-zinc-100">
-                      {selectedLog.cli_command || '—'}
-                    </dd>
+                    {!story && selectedLog.cli_command && (
+                      <>
+                        <dt className="text-zinc-500 dark:text-zinc-400">{t('操作指令', 'Command')}</dt>
+                        <dd className="font-mono text-[#0B0B0B] break-all dark:text-zinc-100">
+                          {selectedLog.cli_command}
+                        </dd>
+                      </>
+                    )}
 
                     <dt className="text-zinc-500 dark:text-zinc-400">
                       {t('请求编号', 'Request ID')}
@@ -556,7 +561,7 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
                       {t('摘要信息', 'Summary')}
                     </div>
 
-                    {selectedSummary.hasContent ? (
+                    {story ? <p>{story.summary}</p> : selectedSummary.hasContent ? (
                       <div className="space-y-2.5">
                         {selectedSummary.errorCode && (
                           <div className="flex items-center gap-2">

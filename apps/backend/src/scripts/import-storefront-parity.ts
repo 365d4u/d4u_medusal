@@ -1,3 +1,4 @@
+import { requireLegacyImport } from '../lib/legacy-import'
 import fs from 'node:fs'
 import type {ExecArgs} from '@medusajs/framework/types'
 import {Modules} from '@medusajs/framework/utils'
@@ -6,7 +7,7 @@ import {LEGACY_CONTENT} from '../modules/legacy-content'
 
 // Explicit catalog-only migration. No orders, reviews, payments, or outbound jobs.
 export default async function migrate({container}:ExecArgs){
- if(process.env.BUSINESS_ENVIRONMENT!=='test')throw Error('This release is restricted to the test store')
+  requireLegacyImport('import-storefront-parity')
  const input=JSON.parse(fs.readFileSync(process.env.STOREFRONT_PARITY_FILE!,'utf8'))
  const product:any=container.resolve(Modules.PRODUCT),pricing:any=container.resolve(Modules.PRICING),query:any=container.resolve('query'),content:any=container.resolve(LEGACY_CONTENT)
  const {data:products}=await query.graph({entity:'product',fields:['id','metadata','variants.id','variants.title','variants.metadata','variants.price_set.id','variants.price_set.prices.*'],pagination:{take:2000}})

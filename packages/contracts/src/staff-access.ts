@@ -10,6 +10,7 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.finance', 'custom_order.admin', 'contact-channels-edit',
   'content-read',
   'category-preview', 'category-edit', 'category-publish',
+  'stories-read', 'stories-edit', 'stories-publish',
   'catalog-read', 'landing-edit', 'landing-preview', 'promotions',
   'store-settings-edit', 'email-manage', 'tracking-manage',
 ] as const

@@ -75,10 +75,10 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
 
-async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal, readOnly = false): Promise<T> {
+async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal, readOnly = false, method?: 'PUT'|'DELETE'): Promise<T> {
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(url + path, {
-    method: data === undefined ? 'GET' : 'POST',
+    method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: { ...cliHeaders, 'X-D4U-CLI-Command': command, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
     redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
@@ -153,10 +153,10 @@ export function api(optional = false) {
       if (!token) throw new Error(loginHint)
       return request<T>(url, '/admin/catalog-cli/' + path, undefined, token, undefined, batch.signal, true)
     },
-    async request<T>(path: string, data?: unknown) {
+    async request<T>(path: string, data?: unknown, method?: 'PUT'|'DELETE') {
       batch.signal.throwIfAborted()
       try {
-        return await request<T>(url, '/admin/catalog-cli/' + path, data, token, undefined, batch.signal)
+        return await request<T>(url, '/admin/catalog-cli/' + path, data, token, undefined, batch.signal, false, method)
       } catch (error) {
         if (error instanceof UpgradeRequired) batch.abort(error)
         throw error

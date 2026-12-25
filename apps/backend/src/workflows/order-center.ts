@@ -3,11 +3,11 @@ import { recordShippingOverride, shippingGuard } from '../modules/customization/
 import { createHash } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { OrderAccess } from '../adapters/order-center-query'
-import { historicalRefundBasis, refundBasis, reconcileNativeRefund, type RefundOutcome } from '../adapters/order-refund-recovery'
-import { applyNative, validateNative } from '../adapters/order-center-native'
+import { denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
+import { requireUnpaidCancellation, applyNative, validateNative } from '../adapters/order-center-native'
 import { ContractValidationError, parseOrderCommand, parseOrderId, type OrderCommand, type OrderCommandReceipt } from '../shared/contracts'
 import { businessEnvironment } from '../modules/payment-shared/environment'
-import { assertRefundLimit, authoritativeOrder, checkCustomOrder } from '../modules/customization/order-authority'
+import { authoritativeOrder, checkCustomOrder } from '../modules/customization/order-authority'
 import { recoverOrderEffect } from '../modules/customization/order-recovery'
 import { summary } from '../modules/customization/order-center'
 import { conflict, CustomizationError, forbidden, getOrder, newId, staffCapabilities,
@@ -16,7 +16,6 @@ import { cancelCustomOrder, decideQuote, reviseCustomQuote } from './customizati
 import { completeCustomOrder, reviewCustomArtifact, shipCustomOrder } from './customization/fulfillment'
 import { recordCustomPayment } from './customization/payments'
 import { createPaymentIntent, getIntent, intentView } from './customization/intents'
-import { refundOrder } from './customization/refunds'
 
 function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value,(_k,v)=>
@@ -41,7 +40,7 @@ function authorize(actor: Actor,access: OrderAccess,row: Row,cmd: OrderCommand) 
   // projection still checks stock, address, payment, risk and cancellation eligibility.
   if (row.order_kind==='standard' && access.nativeFulfillment && nativeFulfillmentAction(cmd.action)) return
   if (row.order_kind==='custom' ? !access.manage : !access.nativeAdmin || !actor.is_superadmin) forbidden()
-  const needsFinance=['refund','record_payment'].includes(cmd.action) ||
+  const needsFinance=cmd.action==='record_payment' ||
     (cmd.action==='cancel' && (row.order_kind!=='custom' || row.custom_stage===4))
   if (needsFinance && (!access.finance || !staffCapabilities(actor).can_finance)) forbidden()
 }
@@ -49,14 +48,7 @@ function authorize(actor: Actor,access: OrderAccess,row: Row,cmd: OrderCommand) 
 function validateAmount(row: Row,cmd: OrderCommand) {
   if (!('amount_minor' in cmd)) return
   if (!row.priced || row.currency_code!==cmd.currency_code) conflict('Currency or ledger changed')
-  if (cmd.action!=='refund') {
-    if (cmd.amount_minor>Number(row.total)-Number(row.net)) conflict('Amount exceeds balance')
-    return
-  }
-  assertRefundLimit(row,cmd.amount_minor)
-  const allocation=row.allocations?.find((a:Row)=>a.allocation_id===cmd.allocation_id)
-  if (!allocation || cmd.amount_minor>Number(allocation.captured_minor)-Number(allocation.refunded_minor)-Number(allocation.reserved_minor))
-    conflict('Refund exceeds original allocation')
+  if (cmd.amount_minor>Number(row.total)-Number(row.net)) conflict('Amount exceeds balance')
 }
 
 // All local writes use the already locked transaction. Gateway workflows keep
@@ -112,10 +104,11 @@ interface Claim {
   replay: boolean
   external: boolean
   rejected?: boolean
-  basis?: Row
 }
 
-async function finish(db: Connection,receipt: OrderCommandReceipt,outcome: RefundOutcome=receipt.status) {
+type ActionOutcome = 'pending' | 'applied' | 'rejected' | 'uncertain'
+
+async function finish(db: Connection,receipt: OrderCommandReceipt,outcome: ActionOutcome=receipt.status) {
   const state=outcome==='pending'?'running':outcome
   const result={...receipt,status:outcome==='applied'?'applied':'pending'} as OrderCommandReceipt
   const params=[receipt.action_id,state,receipt.resource_id??null,result]
@@ -132,16 +125,15 @@ async function finish(db: Connection,receipt: OrderCommandReceipt,outcome: Refun
   return actual.state as string
 }
 
-async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess,id: string,cmd: OrderCommand,reasonId?: string): Promise<Claim> {
+async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess,id: string,cmd: OrderCommand): Promise<Claim> {
   const owner=[businessEnvironment(),actor.type,actor.id,cmd.idempotency_key]
-  const hash=digest(reasonId ? [id,cmd,reasonId] : [id,cmd])
+  const hash=digest([id,cmd])
   return rt.transaction(async tx=>{
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[digest(owner)])
     const prior=(await tx.query(`SELECT * FROM d4u_order_action WHERE business_env=$1 AND actor_type=$2
       AND actor_id=$3 AND request_key=$4 FOR UPDATE`,owner)).rows[0]
     if (prior && prior.request_hash!==hash) conflict('Key already bound')
-    // A rejected refund can briefly own this reservation lock. Let shipment
-    // observe its committed outcome before re-reading all gates and the version.
+    // Wait for concurrent reservations to commit before rechecking shipment gates.
     if (cmd.action==='ship') await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['oc:'+id])
     else {
       const lock=await tx.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
@@ -151,19 +143,15 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const row=await authoritativeOrder(tx,id,access)
     authorize(actor,access,row,cmd)
     if (actor.type==='staff' && row.order_kind==='custom' &&
-        (['propose_quote','confirm_quote','void_quote','record_payment','ship','complete','cancel'].includes(cmd.action) ||
-          (cmd.action==='refund' && cmd.offline_reference!==undefined)))
+        ['propose_quote','confirm_quote','void_quote','record_payment','ship','complete','cancel'].includes(cmd.action))
       requireCustomOrderAdminMutations()
     if (prior) {
       if (prior.state==='applied' && prior.result.status!=='pending') return {receipt:prior.result,row,replay:true,external:false}
       if (prior.state==='rejected') conflict('Original operation was rejected')
-      const {basis,shippingOverride,...saved}=prior.result
+      const {shippingOverride,...saved}=prior.result
       if (prior.state==='applied' && saved.status==='pending') {
         await tx.query("UPDATE d4u_order_action SET state='running' WHERE id=$1",[prior.id])
       }
-      if (cmd.action==='refund' && row.order_kind!=='custom')
-        return {receipt:saved,row,replay:true,external:true,
-          basis:basis??await historicalRefundBasis(tx,row,cmd,prior.id)}
       const observed=await recoverOrderEffect(tx,row,prior.id,cmd)
       if (observed) {
         const receipt={...saved,resource_id:observed.resource_id}
@@ -184,6 +172,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       }
       pending()
     }
+    if (cmd.action==='cancel' && row.order_kind!=='custom') requireUnpaidCancellation(row)
     const projection=summary(row,access)
     if (projection.version!==cmd.version) throw new ContractValidationError('ORDER_VERSION_CONFLICT','Refresh the order')
     if (!projection.allowed_actions.includes(cmd.action)) conflict('Order action blocked')
@@ -191,11 +180,10 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const custom=row.order_kind==='custom'
     const native=cmd.action==='set_address' || (!custom && cmd.action!=='verify_address')
     if (native) await validateNative(tx,row,cmd)
-    const basis=native && cmd.action==='refund' ? await refundBasis(tx,row,cmd,reasonId) : undefined
-    const external=native || ['pay','refund','cancel'].includes(cmd.action)
+    const external=native || ['pay','cancel'].includes(cmd.action)
     const key=newId('oca')
     const receipt: OrderCommandReceipt={action_id:key,order_id:id,previous_version:cmd.version,action:cmd.action,status:'applied'}
-    if (!native && !['pay','refund'].includes(cmd.action))
+    if (!native && cmd.action!=='pay')
       receipt.resource_id=await local(boundRuntime(rt,key,tx),tx,actor,row,cmd,key)
     const shippingOverride = native && (cmd.action==='fulfill' || cmd.action==='ship')
       ? await shippingGuard(tx,'native_order',id,cmd,actor.id,cmd.action,key) : undefined
@@ -210,79 +198,22 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       action,previous_version,state,resource_id,address_digest,evidence_hash,result)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [...owner,key,id,hash,cmd.action,cmd.version,external?'running':'applied',receipt.resource_id??null,
-        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',basis,shippingOverride}:receipt])
+        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',shippingOverride}:receipt])
     if (cmd.action==='verify_address') tx.observeOrder?.(id)
-    return {receipt,row,replay:false,external,basis}
+    return {receipt,row,replay:false,external}
   })
-}
-
-// The durable claim fences other keys and native writers. This second lock
-// separates observation from repair, even across processes. It is scoped to
-// the actual workflow, independent of whether the caller is still connected.
-async function runNativeRefund(rt: CustomizationRuntime,scope: MedusaContainer,actor: Actor,access: OrderAccess,
-  cmd: Extract<OrderCommand,{action:'refund'}>,claim: Claim) {
-  const {receipt,row,basis,replay}=claim
-  const key=receipt.action_id
-  const outcome=await rt.transaction(async db=>{
-    if (!basis) pending()
-    // A replay can arrive between the durable COMMIT and the first workflow
-    // step. There is no effect to repair yet and no authority to issue one.
-    if (replay && !(await db.query('SELECT 1 FROM refund WHERE payment_id=$1 AND idempotency_key=$2',
-      [cmd.allocation_id,key])).rows.length) pending()
-    const {rows:[lock]}=await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',
-      ['oc:refund:'+key])
-    if (!lock.acquired) {
-      if (!replay || await reconcileNativeRefund(db,scope,row,key,cmd,basis,'observe')!=='pending') pending()
-      return 'running'
-    }
-    const {rows:[prior]}=await db.query('SELECT state,result FROM d4u_order_action WHERE id=$1',[key])
-    if (prior.state==='applied') {
-      Object.assign(receipt,prior.result)
-      return 'applied'
-    }
-    if (prior.state==='rejected') return 'rejected'
-    const current=await authoritativeOrder(db,row.id,access)
-    if (current.busy_id!==key || current.order_kind!==row.order_kind || current.order_kind==='custom') pending()
-    if (!replay) {
-      current.busy_id=null
-      const view=summary(current,access)
-      if (view.version!==cmd.version || !view.allowed_actions.includes('refund'))
-        return finish(rt.reader,receipt,'rejected')
-      validateAmount(current,cmd)
-      await validateNative(db,current,cmd)
-      try {
-        await applyNative(scope,current,cmd,actor.id,key,basis.reasonId)
-      } catch {
-        // The provider, transaction or credit may have committed. Observe
-        // without retrying any step until a separate authenticated replay.
-      }
-    }
-    receipt.resource_id=cmd.allocation_id
-    const observed=await reconcileNativeRefund(db,scope,current,key,cmd,basis,replay?'repair':'verify')
-      .catch(()=>'uncertain' as const)
-    if (observed==='applied') {
-      const after=await authoritativeOrder(db,row.id,access)
-      if (!after.priced || after.uncertain || Number(after.reserved)!==0 ||
-          Number(after.refunded)!==basis.refunded+cmd.amount_minor || Number(after.total)!==basis.total-basis.credit)
-        return finish(rt.reader,receipt,'uncertain')
-    }
-    return finish(rt.reader,receipt,observed)
-  })
-  if (outcome==='rejected') conflict('Original operation was rejected')
-  if (outcome==='uncertain') pending()
-  return receipt
 }
 
 export async function executeOrderCommand(rt: CustomizationRuntime,scope: MedusaContainer,actor: Actor,
-  access: OrderAccess,orderId: string,input: unknown,ip?: string,reasonId?: string): Promise<OrderCommandReceipt> {
+  access: OrderAccess,orderId: string,input: unknown,ip?: string): Promise<OrderCommandReceipt> {
+  // Reject before reserving an action, including a retry of a historical key.
+  if ((input as Row | null)?.action==='refund') denyAutomaticRefund()
   const id=parseOrderId(orderId)
   const cmd=parseOrderCommand(input)
   if (!actor.id.trim() || actor.type==='card') forbidden()
-  const claim=await reserve(rt,actor,access,id,cmd,reasonId)
+  const claim=await reserve(rt,actor,access,id,cmd)
   if (claim.rejected) conflict('Original operation was rejected')
   const {receipt,row,replay,external}=claim
-  if (external && cmd.action==='refund' && row.order_kind!=='custom')
-    return runNativeRefund(rt,scope,actor,access,cmd,claim)
   const key=receipt.action_id
   if (external && !replay) {
     const custom=row.order_kind==='custom'
@@ -296,12 +227,6 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
           amount_cents:cmd.amount_minor,currency_code:cmd.currency_code,payment_provider:cmd.payment_provider,
           return_path:cmd.return_path,billing_address:cmd.billing_address,idempotency_key:key,expected_version:row.custom_version}})
         receipt.resource_id=checkout.id
-      } else if (custom && cmd.action==='refund') {
-        const refund=await refundOrder(runtime,{actor,id:row.custom_id,body:{tranche_id:cmd.allocation_id,amount_cents:cmd.amount_minor,
-          reason:cmd.reason,offline_reference:cmd.offline_reference,idempotency_key:key}})
-        receipt.resource_id=refund.id
-        if (refund.status==='pending') receipt.status='pending'
-        if (refund.status==='failed') conflict('Refund failed')
       } else {
         validating=true
         const current=await authoritativeOrder(rt.reader,id,access)
@@ -317,7 +242,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         receipt.resource_id=await applyNative(scope,current,cmd,actor.id,key)
       }
     } catch (error) {
-      const rejected=custom && ['pay','refund'].includes(cmd.action) &&
+      const rejected=custom && cmd.action==='pay' &&
         (error instanceof CustomizationError || error instanceof ContractValidationError) && error.httpStatus<500
       if (validating) {
         // The native workflow was never called. Release only our unissued
@@ -328,15 +253,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
         })
         throw error
       }
-      let outcome: RefundOutcome=rejected?'rejected':'uncertain'
-      if (custom && cmd.action==='refund') {
-        const current=await authoritativeOrder(rt.reader,id,access)
-        const observed=await recoverOrderEffect(rt.reader,current,key,cmd)
-        if (observed) {
-          receipt.resource_id=observed.resource_id
-          outcome=observed.status
-        }
-      }
+      const outcome: ActionOutcome=rejected?'rejected':'uncertain'
       const actual=await finish(rt.reader,receipt,outcome)
       if (actual==='applied' || actual==='running') return receipt
       if (actual==='rejected') {

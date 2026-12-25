@@ -1,3 +1,4 @@
+import { openCartSelector } from '../../lib/storefront-order-source'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { defaultStoreCartFields } from '@medusajs/medusa/api/store/carts/query-config'
@@ -18,6 +19,7 @@ interface CartHeader {
   region_id: string | null
   currency_code: string
   customer_id: string | null
+  email: string | null
   has_account: boolean | null
   deleted_at: Date | null
   retired_to: string | null
@@ -38,7 +40,7 @@ const inCheckout = `EXISTS (SELECT 1 FROM d4u_storefront_checkout_attempt a
 
 async function cartHeader(db: Connection, id: string, channels: string[], forUpdate = false) {
   const {rows:[cart]} = await db.query<CartHeader>(`SELECT c.id,c.sales_channel_id,c.region_id,c.currency_code,
-      c.customer_id,u.has_account,c.deleted_at,c.metadata->>'d4u_cart_merge_into' AS retired_to,
+      c.customer_id,c.email,u.has_account,c.deleted_at,c.metadata->>'d4u_cart_merge_into' AS retired_to,
       c.metadata->'d4u_cart_merge_pending' AS pending,c.metadata->'d4u_attribution_v1' AS attribution,
       (${inCheckout}) AS in_checkout
     FROM cart c LEFT JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL
@@ -79,8 +81,10 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
     await scope.resolve(Modules.WORKFLOW_ENGINE).run(refreshCartItemsWorkflowId,{
       input:{cart_id:id,force_refresh:true,promo_codes},
     })
-    await db.query(`UPDATE cart SET metadata=metadata-'d4u_cart_merge_pending',updated_at=now()
-      WHERE id=$1 AND customer_id=$2 AND deleted_at IS NULL`,[id,actor])
+    // Medusa mergeMetadata removes keys whose patch value is the empty string.
+    const updated = await scope.resolve(Modules.CART).updateCarts(openCartSelector(id,{customer_id:actor}),
+      {metadata:{d4u_cart_merge_pending:''}})
+    if (updated.length !== 1) throw new CheckoutError(409,'CART_CHANGED')
   }
 
   async function project(id: string, extraFields: string[] = []) {
@@ -128,8 +132,11 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
       const metadata = {d4u_cart_merge_pending:codes,
         ...(Object.keys(attribution).length && {d4u_attribution_v1:attribution})}
 
-      // Move whole lines, preserving customizations and IDs. Retire folded
-      // and unavailable lines and the guest cart in the very same commit.
+      // Atomic merge exception (Medusa 2.23). The Cart module accepts a
+      // MikroORM transaction manager, not the pg client holding both cart
+      // and line FOR UPDATE locks. Independent module calls would wait on
+      // these locks or expose moved lines before guest retirement. Keep
+      // only the move, retirement and refresh fence in this transaction.
       await tx.query(`UPDATE cart_line_item i SET cart_id=$1,quantity=x.quantity,updated_at=now()
         FROM jsonb_to_recordset($2::jsonb) AS x(id text,quantity integer)
         WHERE i.id=x.id AND i.deleted_at IS NULL`,[id,JSON.stringify(plan.changes)])
@@ -157,10 +164,9 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
         if (!current || current.deleted_at || current.customer_id!==actor) throw new CheckoutError(404,'CART_NOT_FOUND')
       }
       if (current.pending) await refresh(current.id,current.pending)
-      if (!current.in_checkout && typeof customer.email === 'string' && customer.email.trim()) {
-        await db.query(`UPDATE cart SET email=$2,updated_at=now()
-          WHERE id=$1 AND customer_id=$3 AND (email IS NULL OR btrim(email)='') AND deleted_at IS NULL`,
-          [current.id, customer.email.trim(), actor])
+      if (!current.in_checkout && !current.email?.trim() && typeof customer.email === 'string' && customer.email.trim()) {
+        await scope.resolve(Modules.CART).updateCarts(openCartSelector(current.id,
+          {customer_id:actor,email:current.email}), {email:customer.email.trim()})
       }
       return {...await project(current.id,fields),merged:false}
     }

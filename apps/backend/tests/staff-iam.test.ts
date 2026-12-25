@@ -1,3 +1,6 @@
+import { exerciseStories } from './stories-route-fixture'
+import StoriesService from '../src/modules/stories/service'
+import { Migration20261225071200 as StoriesMigration } from '../src/modules/stories/migrations/Migration20261225071200'
 import { Migration20261223054600 as AuditMigration } from '../src/modules/staff-iam/migrations/Migration20261223054600'
 import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import type { StaffAuditLog } from '../src/shared/contracts'
@@ -207,7 +210,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   await pg.exec(staffTables)
   await nativeReadFixture(pg)
   async function migrate(direction: 'up'|'down') {
-    const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!),new ConsoleMigration(null!,null!),new DirectoryMigration(null!,null!),new AuditMigration(null!,null!)]
+    const migrations = [new Migration(null!,null!),new LifetimeMigration(null!,null!),new ConsoleMigration(null!,null!),new DirectoryMigration(null!,null!),new AuditMigration(null!,null!),new StoriesMigration(null!,null!)]
     for (const migration of direction === 'up' ? migrations : migrations.reverse()) {
       await migration[direction]()
       for (const sql of migration.getQueries()) await pg.query(String(sql))
@@ -329,6 +332,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const created = new Map<string,string | undefined>()
   const updates: { id: string, avatar_url: string, checkedOut: boolean }[] = []
   const services = {
+    stories:new StoriesService(),
     configModule:configManager.loadConfig({ projectConfig:{ projectConfig:{ http:{
       jwtSecret:env.JWT_SECRET,cookieSecret:env.COOKIE_SECRET,adminCors:base,storeCors:base,authCors:base,
     } } },baseDir:process.cwd() }),
@@ -376,7 +380,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   let adminId = ''
   const cookie = (res: Response, name: string) => res.headers.getSetCookie().find(c => c.startsWith(name+'='))?.split(';')[0] ?? ''
   async function request(path: string, status: number | number[], jar = '', body?: any, headers: Record<string,string> = {}, method?:string) {
-    const res = await fetch(base+path,{ redirect:'manual',headers:{ cookie:jar,'content-type':'application/json',...(path.includes('/iam/cli/') && {'x-d4u-cli-version':'0.9.0'}),...headers },
+    const res = await fetch(base+path,{ redirect:'manual',headers:{ cookie:jar,'content-type':'application/json',...(path.includes('/iam/cli/') && {'x-d4u-cli-version':'0.10.0'}),...headers },
       method: method ?? (body !== undefined ? 'POST':'GET'),body:typeof body === 'string' ? body : JSON.stringify(body) })
     const text = await res.text()
     if (Array.isArray(status)) assert(status.includes(res.status),path.split('?')[0]+' status '+res.status)
@@ -498,7 +502,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await request(me,401)
   })
 
-  await t.test('CLI and browser sessions remain isolated through Medusa routing and shared IAM callback',async () => {
+  await t.test('CLI and browser sessions remain isolated through Medusa routing and shared IAM callback',async t => {
     const cli = prefix+'/cli', whoami = '/admin/catalog-cli/whoami'
     for (const path of [cli+'/start',cli+'/poll']) {
       const before = records.length
@@ -518,7 +522,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     sensitive.push(access_token)
     const bearer = { authorization:'Bearer '+access_token }
     const count = validations
-    const version = { 'x-d4u-cli-version':'0.9.0','x-d4u-cli-command':'whoami' }
+    const version = { 'x-d4u-cli-version':'0.10.0','x-d4u-cli-command':'whoami' }
     assert.equal((await request(whoami,426,'',undefined,bearer)).data.code,'CLI_UPGRADE_REQUIRED')
     await request(whoami,426,'',undefined,{ ...bearer,'x-d4u-cli-version':'0.2.0' })
     await request(whoami,401,root,undefined,version)
@@ -527,7 +531,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(read.actor_id,adminId)
     assert.equal(read.actor_name,'First')
     assert.equal(read.cli_command,'whoami')
-    assert.equal(read.cli_version,'0.9.0')
+    assert.equal(read.cli_version,'0.10.0')
     assert.equal(read.source_channel,'cli')
     await request('/admin/catalog-cli/products/upsert',[400,422],'',{},{...bearer,...version,'x-d4u-cli-command':'catalog push'})
     assert.equal(records.at(-1)?.actor_id,adminId)
@@ -543,6 +547,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(page.data.logs[0].actor_id,adminId)
     assert.equal((await request(audit+'?offset=1',200,root)).data.logs.length,0)
     await request(audit+'?limit=101',400,root)
+    await t.test('Stories API with CLI IAM, PGlite, audit and signed revalidation',async subtest=>{
+      await exerciseStories(subtest,pg,request,adminId,root,bearer,version)
+    })
     for (const domain of ['reviews','daily']) {
       for (const action of ['prepare','complete']) {
         await request('/admin/catalog-cli/'+domain+'/media/'+action,413,'',{ extra:'x'.repeat(4096) },{ ...bearer,...version })
@@ -607,14 +614,25 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(sidHeader((await request(flow.path,200,flow.tx)).res),'')
     const { access_token,user } = (await request(cli+'/poll',200,'',{poll_id,poll_secret})).data
     assert.deepEqual(user.cli_domains,['content_read'])
-    const bearer = {authorization:'Bearer '+access_token,'x-d4u-cli-version':'0.9.0'}
+    const bearer = {authorization:'Bearer '+access_token,'x-d4u-cli-version':'0.10.0'}
     await request('/admin/catalog-cli/whoami',200,'',undefined,bearer)
     await request('/admin/catalog-cli/products/upsert',403,'',{},bearer)
+    await request('/admin/catalog-cli/stories',403,'',undefined,bearer)
+    const storyRole = { ...role,permissions:['stories-edit','catalog-read','content-read'] }
+    const storyEditor = (await request(admin+'/roles/'+saved.role.id,200,root,
+      {revision:reader.revision,role:storyRole},same,'PUT')).data
+    const storyLogin = await begin()
+    const refused = await request(storyLogin.path,302,storyLogin.tx)
+    assert.equal(refused.location,'/app/login?iam_error=access_denied')
+    assert.equal(sidHeader(refused.res),'')
+    await request('/admin/orders',403,second)
+    await request('/admin/catalog-cli/stories',200,'',undefined,bearer)
+    await request('/admin/catalog-cli/stories/homepage/publish',403,'',{},bearer)
     await request('/admin/orders',401,'',{},bearer)
     await request(cli+'/logout',200,'',{},bearer)
     const editorRole = { ...role,permissions:['contact-channels-edit'] }
     let revision = (await request(admin+'/roles/'+saved.role.id,200,root,
-      {revision:reader.revision,role:editorRole},same,'PUT')).data.revision
+      {revision:storyEditor.revision,role:editorRole},same,'PUT')).data.revision
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['contact-channels-edit'])
     const inherited = (await request(contacts,200,second)).data
     assert.deepEqual(inherited,originalSettings)
@@ -633,7 +651,8 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       await request(contacts,edit ? 200 : 403,second,{revision:published.version,value:published.value},same)
     }
     const all = (await request(admin+'/roles',200,root)).data.permissionCodes
-    assert.equal(all.length,30)
+    assert.equal(all.length,33)
+    assert.ok(['stories-read','stories-edit','stories-publish'].every(code => all.includes(code)))
     await request('/admin/promotions',403,second)
     await request('/admin/price-lists',403,second,{},same)
     revision = (await request(employee,200,root,{openId,revision,employee:{
@@ -1264,7 +1283,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       const basic = credentials(device.password)
       assert.equal((await request(profile,200,'',undefined,basic)).data.email,email)
       await request('/admin/orders',401,jar,undefined,basic)
-      await request('/admin/catalog-cli/whoami',401,jar,undefined,{...basic,'x-d4u-cli-version':'0.9.0'})
+      await request('/admin/catalog-cli/whoami',401,jar,undefined,{...basic,'x-d4u-cli-version':'0.10.0'})
       adminId = id
       const native = cookie((await request('/fixture/emailpass',200)).res,'connect.sid')
       await request('/admin/orders',403,native)

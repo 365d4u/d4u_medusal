@@ -515,17 +515,22 @@ test('organic cart attribution survives Apple Pay and reaches the standard order
     INSERT INTO cart(id,completed_at) VALUES ('closed',now());
     INSERT INTO d4u_attribution_record VALUES ('cart','shop','{"landing_page":"/"}','{"referrer":"https://www.google.com/"}'),
       ('customer','shop',null,'{"utm_source":"elsewhere"}')`)
-  for (const id of ['shop','direct','campaign','closed']) await recordCartSource(pg,id,'session-'+id)
+  const resolveCart = () => ({async updateCarts(selector,patch) {
+    assert.equal(selector.completed_at,null)
+    await pg.query("UPDATE cart SET metadata=coalesce(metadata,'{}'::jsonb)||$2::jsonb,updated_at=now() WHERE id=$1",
+      [selector.id,JSON.stringify(patch.metadata)])
+  }} as any)
+  for (const id of ['shop','direct','campaign','closed']) await recordCartSource(pg,id,'session-'+id,resolveCart)
   const carts=async()=> (await pg.query<Row>('SELECT id,metadata,updated_at::text FROM cart ORDER BY id')).rows
   const initial=await carts()
   assert.deepEqual(initial.map(r=>r.metadata?._wc_order_attribution_source_type),['utm',undefined,'typein','organic'])
-  await recordCartSource(pg,'shop','session-shop')
+  await recordCartSource(pg,'shop','session-shop',resolveCart)
   assert.deepEqual(await carts(),initial)
   await freezePaymentContact(pg,{session_id:'session-shop',collection_id:'pc',target_type:'cart',target_id:'shop',
     provider_id:'pp_oceanpayment-applepay_oceanpayment',payment_version:initial[3].updated_at,amount:399,currency_code:'usd',
     email:'buyer@example.test',shipping_address:{},billing_address:{}})
   await pg.exec(`UPDATE d4u_attribution_record SET last_touch_json='{"utm_source":"later"}' WHERE entity_type='cart'`)
-  await recordCartSource(pg,'shop','session-shop')
+  await recordCartSource(pg,'shop','session-shop',resolveCart)
   assert.deepEqual(await carts(),initial)
   const metadata=initial[3].metadata
   assert.deepEqual(metadata,{checkout_note:'gift',_wc_order_attribution_source_type:'organic'})

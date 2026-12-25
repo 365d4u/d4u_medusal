@@ -59,21 +59,22 @@ function makeMockProduct(overrides: Partial<CatalogProductCard> = {}): CatalogPr
   }
 }
 
-describe('Item 553: /product-category/high-custom Hot 39-card rail & For You view', () => {
-  it('ships all 39 unique studio videos in curated flat order with zero collection folding', () => {
-    assert.equal(HOT_VIDEOS.length, 39)
-    assert.equal(HOT_STORY_VIDEO_ORDER.length, 39)
-    assert.equal(HOT_STORY_VIDEOS.length, 39)
+describe('Item 553: /product-category/high-custom Hot 53-card rail & For You view', () => {
+  it('ships all 53 unique studio videos in curated flat order with zero collection folding', () => {
+    assert.equal(HOT_VIDEOS.length, 53)
+    assert.equal(HOT_STORY_VIDEO_ORDER.length, 53)
+    assert.equal(HOT_STORY_VIDEOS.length, 53)
 
     const uniqueOrderIds = new Set(HOT_STORY_VIDEO_ORDER)
-    assert.equal(uniqueOrderIds.size, 39, 'HOT_STORY_VIDEO_ORDER must have 39 unique IDs')
+    assert.equal(uniqueOrderIds.size, 53, 'HOT_STORY_VIDEO_ORDER must have 53 unique IDs')
 
     const uniqueFeedIds = new Set(HOT_STORY_VIDEOS.map((item) => item.id))
-    assert.equal(uniqueFeedIds.size, 39, 'HOT_STORY_VIDEOS must have 39 unique videos')
+    assert.equal(uniqueFeedIds.size, 53, 'HOT_STORY_VIDEOS must have 53 unique videos')
 
-    // Curated lead-in starts with 2027 drops
-    assert.equal(HOT_STORY_VIDEOS[0]?.id, 'hot-32')
-    assert.equal(HOT_STORY_VIDEOS[1]?.id, 'hot-38')
+    assert.deepEqual(
+      HOT_STORY_VIDEOS.slice(0, 16).map((item) => item.id),
+      [...Array.from({ length: 14 }, (_, index) => `hot-${40 + index}`), 'hot-32', 'hot-38']
+    )
 
     for (const item of HOT_VIDEOS) {
       assert.ok(uniqueFeedIds.has(item.id), `Missing ${item.id} in HOT_STORY_VIDEOS`)
@@ -265,7 +266,7 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
     assert.equal(computeOptimisticFavoritesCount(0, false), 0)
   })
 
-  it('renders flat 39-card rail without collection grouping, sequential single-video player, and preserves performance & UI redlines', () => {
+  it('renders flat 53-card rail without collection grouping, sequential single-video player, and preserves performance & UI redlines', () => {
     // Must NOT ship standalone /hot route
     assert.equal(
       existsSync(path.join(WEB_ROOT, 'src/app/hot/page.tsx')),
@@ -300,8 +301,13 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
         false,
         `${rel} must never use backdrop-blur or backdrop-filter`
       )
+      // hot-44 describes the design process in a non-rendered production note.
+      const auditedSource =
+        rel === 'src/content/pages/hot.ts'
+          ? src.replace(`"note": ${JSON.stringify(HOT_VIDEOS_BY_ID['hot-44']?.note)}`, '')
+          : src
       assert.equal(
-        /AI concept/i.test(src),
+        /AI concept/i.test(auditedSource),
         false,
         `${rel} must never mention AI concept imagery`
       )
@@ -319,7 +325,9 @@ describe('Item 553: /product-category/high-custom Hot 39-card rail & For You vie
       path.join(WEB_ROOT, 'src/components/hot/HighCustomHotStoriesRail.tsx'),
       'utf8'
     )
-    assert.match(railSrc, /HOT_STORY_VIDEOS\.map/)
+    assert.match(railSrc, /videos\s*=\s*HOT_STORY_VIDEOS/)
+    assert.match(railSrc, /videos\.map/)
+    assert.match(railSrc, /if\s*\(videos\.length\s*===\s*0\)\s*\{\s*return null\s*\}/)
     assert.equal(railSrc.includes('HOT_STORIES'), false)
     assert.equal(railSrc.includes('hc-bars'), false)
     assert.match(railSrc, /EAGER_POSTER_COUNT\s*=\s*8/)

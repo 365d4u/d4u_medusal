@@ -59,7 +59,7 @@ export default async function exercise({container:scope}: ExecArgs) {
   const grant = (permission: string) => db.query("UPDATE d4u_staff_direct_grant SET permissions=$1 WHERE open_id='alice'",[[permission]])
   const { id } = await scope.resolve(Modules.PRODUCT).createProductCategories({handle:'rings',name:'Rings',is_active:true})
   const ctx = { scope, publishable_key_context:{sales_channel_ids:['channel']} }
-  async function call(action: Parameters<typeof categoryRoute>[0],body: any = {},version='0.9.0') {
+  async function call(action: Parameters<typeof categoryRoute>[0],body: any = {},version='0.10.0') {
     const get = ['schema','page','history','diff'].includes(action)
     const suffix = action === 'schema' ? action : ['prepare','complete'].includes(action) ? 'media/'+action :
       'rings/'+(action === 'revoke' ? 'draft/'+body.draft_id+'/revoke' : action)

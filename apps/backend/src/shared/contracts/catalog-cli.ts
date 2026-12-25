@@ -32,8 +32,8 @@ export type CliLoginResult =
   | { status: 'approved'; access_token: string; expires_at: string; user: CliStaffUser }
 
 export const CATALOG_CLI_VIDEO_MAX_BYTES = 50 * 1024 * 1024
-export const D4U_CLI_MIN_VERSION = '0.9.0'
-export const D4U_CLI_LATEST_VERSION = '0.9.0'
+export const D4U_CLI_MIN_VERSION = '0.10.0'
+export const D4U_CLI_LATEST_VERSION = '0.10.0'
 export const DEFAULT_CLI_MIN_VERSION = D4U_CLI_MIN_VERSION
 export const DEFAULT_CLI_LATEST_VERSION = D4U_CLI_LATEST_VERSION
 export const CATALOG_CLI_DEFAULT_MIN_VERSION = DEFAULT_CLI_MIN_VERSION

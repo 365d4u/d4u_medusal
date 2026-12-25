@@ -22,7 +22,6 @@
     "pretest:payments": "npm run sync:shared",
     "build": "medusa build",
     "seed": "medusa exec ./src/scripts/seed.ts",
-    "import:woo-contract": "medusa exec ./src/scripts/import-woocommerce-contract.ts",
     "start": "medusa start",
     "dev": "medusa develop",
     "test:integration:http": "TEST_TYPE=integration:http NODE_OPTIONS=--experimental-vm-modules jest --silent=false --runInBand --forceExit",

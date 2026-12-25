@@ -1,3 +1,4 @@
+import { hasConsoleAccess } from '@/lib/permissions'
 import { NextResponse } from 'next/server'
 import {
   getMedusaBackendUrl,
@@ -119,7 +120,7 @@ export async function GET(request: Request) {
   }
 
   // Fail closed when grant is null or disabled (unassigned staff account -> Admin Access Pending)
-  const pendingAccess = !meJson.grant || meJson.grant.enabled !== true
+  const pendingAccess = !hasConsoleAccess(meJson.grant)
 
   let userInfo: {
     id?: string
@@ -172,7 +173,7 @@ export async function GET(request: Request) {
       pending_access: pendingAccess,
       ...(pendingAccess ? { code: 'ADMIN_ACCESS_PENDING' } : {}),
       auth_mode: auth.mode,
-      grant: meJson.grant ?? null,
+      grant: pendingAccess ? null : meJson.grant,
       auth_provider:
         meJson.auth_provider ?? (auth.mode === 'staff_iam' ? 'staff_iam' : 'emailpass'),
       iam_profile: meJson.iam_profile ?? null,

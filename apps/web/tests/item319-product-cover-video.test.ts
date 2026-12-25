@@ -12,8 +12,6 @@ import { ACCESS_COOKIE_NAME } from '../src/lib/bff-auth.ts'
 import {
   fetchSharedWishlist,
   projectCanonicalProductDetail,
-  projectHydratedWishlistProduct,
-  projectProductDetail,
 } from '../src/lib/catalog-api.ts'
 import { handleCatalogShelfQuery } from '../src/lib/catalog-shelf-bff.ts'
 import { toSafeCoverVideoUrl } from '../src/lib/media-url.ts'
@@ -212,23 +210,7 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     assert.equal(withoutCover.cssAspectRatio, '1080 / 1920')
   })
 
-  it('preserves cover_video_url through catalog shelf BFF, wishlist BFF, shared wishlist, and hydrated product projection', async () => {
-    const hydratedFromNative = projectHydratedWishlistProduct({
-      id: 'prod_native_wish',
-      handle: 'native-wish',
-      title: 'Native Wish Piece',
-      thumbnail: THUMB_A,
-      cover_video_url: COVER_VIDEO_A,
-      metadata: {
-        catalog_cover_video: COVER_VIDEO_A,
-        legacy: { video: DETAIL_VIDEO_B },
-      },
-      variants: [{ calculated_price: { calculated_amount: 420, currency_code: 'usd' } }],
-    })
-    assert.ok(hydratedFromNative)
-    assert.equal(hydratedFromNative.cover_video_url, COVER_VIDEO_A)
-    assert.equal(hydratedFromNative.video_url, DETAIL_VIDEO_B)
-
+  it('preserves cover_video_url through catalog shelf BFF, wishlist BFF, and shared wishlist', async () => {
     // Catalog shelf BFF preserves cover_video_url
     const shelfRes = await handleCatalogShelfQuery(
       new Request('https://www.365d4u.com/shop/api/catalog-shelf?kind=tag&key=best-sellers'),
@@ -337,39 +319,7 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
     assert.equal(wishJson.products[0]?.cover_video_url, COVER_VIDEO_B)
   })
 
-  it('strictly excludes cover_video_url / metadata.catalog_cover_video from both legacy and canonical PDP projections', () => {
-    const legacyDetail = projectProductDetail(
-      {
-        id: 'prod_pdp_legacy',
-        handle: 'pdp-legacy',
-        title: 'Legacy PDP Test',
-        thumbnail: THUMB_A,
-        images: [{ url: THUMB_A }],
-        cover_video_url: COVER_VIDEO_A,
-        metadata: {
-          catalog_cover_video: COVER_VIDEO_A,
-          legacy: { video: DETAIL_VIDEO_B },
-        },
-      },
-      [
-        {
-          id: 'v1',
-          title: 'Default',
-          calculated_price: { calculated_amount: 300, currency_code: 'usd' },
-        },
-      ]
-    )
-    assert.ok(legacyDetail)
-    assert.equal(
-      legacyDetail.media.some((m) => m.url === COVER_VIDEO_A),
-      false,
-      'Legacy PDP media MUST NOT include cover video'
-    )
-    assert.equal(
-      legacyDetail.media.some((m) => m.type === 'video' && m.url === DETAIL_VIDEO_B),
-      true
-    )
-
+  it('strictly excludes cover_video_url / metadata.catalog_cover_video from the canonical PDP projection', () => {
     const canonicalDetail = projectCanonicalProductDetail(
       {
         id: 'prod_pdp_canon',

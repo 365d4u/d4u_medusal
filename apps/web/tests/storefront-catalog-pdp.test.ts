@@ -12,7 +12,7 @@ import {
   fetchShopFacets,
   fetchStoreReviews,
   parseShopSearchParams,
-  projectProductDetail,
+  projectCanonicalProductDetail,
   pruneFacetsForFilterDrawer,
   resolveCategoryRoute,
   resolveLegacyCategoryShortcut,
@@ -226,6 +226,7 @@ describe('Step 2B-2b: PDP Canonical Wave 1 Detail, Deposit SKU Filtering & High-
               rating_avg: null,
               review_count: 0,
               category_handles: ['semi-custom'],
+              metadata: {legacy: {category_slugs: ['high-custom']}},
               created_at: '2025-12-01T00:00:00.000Z',
               description: '<p>Hand-set VVS ring</p><script>alert(1)</script>',
               specifications: '925 Sterling Silver',
@@ -318,7 +319,7 @@ describe('Step 2B-2b: PDP Canonical Wave 1 Detail, Deposit SKU Filtering & High-
   })
 
   it('isolates high-custom products to Custom Quote even if legacy variant has $50 deposit amount', () => {
-    const projected = projectProductDetail(
+    const projected = projectCanonicalProductDetail(
       {
         id: 'prod_hc_1',
         handle: '2mm-custom-name-tennis-chain',
@@ -326,18 +327,14 @@ describe('Step 2B-2b: PDP Canonical Wave 1 Detail, Deposit SKU Filtering & High-
         thumbnail: 'https://img.3654u.top/c365/2026/09/tennis.jpg',
         categories: [{ id: 'pcat_hc', handle: 'high-custom', name: 'Custom' }],
         options: [{ id: 'opt_1', title: 'Option', values: [{ value: 'Default' }] }],
-        metadata: { legacy: { id: 170014, is_ready_to_ship: false } },
+        requires_quote: true,
+        from_price: null,
+        currency_code: 'usd',
+        sales_channel_id: 'sc_primary',
+        region_id: 'reg_usd',
+        variants: [{ id: 'var_hc', title: 'Default', price: '50.00', in_stock: true }],
       },
-      [
-        {
-          id: 'var_hc',
-          title: 'Default',
-          sku: 'WP-170014',
-          metadata: { requires_quote: false },
-          options: [{ option_id: 'opt_1', value: 'Default' }],
-          calculated_price: { calculated_amount: 50, original_amount: 50, currency_code: 'usd' },
-        },
-      ]
+      { id: 'reg_usd', currency_code: 'usd' }
     )
 
     assert.ok(projected)
@@ -810,6 +807,7 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
                     rating_avg: null,
                     review_count: 0,
                     category_handles: ['semi-custom'],
+              metadata: {legacy: {category_slugs: ['high-custom']}},
                     created_at: '2026-09-01T00:00:00.000Z',
                   },
                 ],

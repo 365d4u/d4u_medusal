@@ -384,6 +384,9 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
   })
 
   await t.test('WordPress archive uses the normalized prefix, ignores old names and respects denials',async t=>{
+    const oldEnv = process.env
+    process.env = {...oldEnv, NODE_ENV:'test', BUSINESS_ENVIRONMENT:'test', CONFIRM_LEGACY_IMPORT:'import-history'}
+    t.after(()=>{process.env=oldEnv})
     const previous = process.env.WORDPRESS_HISTORY_DIR
     t.after(()=>{ if (previous===undefined) delete process.env.WORDPRESS_HISTORY_DIR
       else process.env.WORDPRESS_HISTORY_DIR=previous })

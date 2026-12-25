@@ -27,11 +27,18 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       coalesce(e.session_id,r.payload->>'session'),e.amount_minor,e.currency_code,'external_review',r.payload->>'event',NULL,r.updated_at
     FROM d4u_content_record r LEFT JOIN d4u_payment_gateway_evidence e ON e.business_env=$1 AND e.gateway_family='paypal'
       AND e.psp_transaction_id=r.payload->>'capture'
-    WHERE r.key LIKE 'paypal-exception:%' AND r.payload->>'env'=$1 AND r.deleted_at IS NULL
+    WHERE r.key LIKE 'paypal-exception:%' AND r.payload->>'env'=$1 AND r.deleted_at IS NULL AND r.payload->>'event_id' IS NULL
     UNION ALL
     SELECT 'refund','paypal',capture_id,'refund',request_key,session_id,amount_minor,lower(currency_code),
       status,NULL,psp_refund_id,updated_at FROM d4u_payment_refund_guard
       WHERE business_env=$1 AND status IN ('pending_reconciliation','in_progress')
+    UNION ALL
+    SELECT 'external_notice',payload->>'family',payload->>'capture','notice',
+      coalesce(payload->>'dispute',payload->>'event_id',key),coalesce(payload->>'reference',payload->>'session'),
+      (payload->>'amount_minor')::numeric,payload->>'currency','pending_reconciliation',payload->>'event',payload->>'refund',updated_at
+    FROM d4u_content_record WHERE deleted_at IS NULL AND (
+      key LIKE 'psp-notice:'||$1||':%' OR
+      (key LIKE 'paypal-exception:%' AND payload->>'env'=$1 AND payload->>'event_id' IS NOT NULL))
     UNION ALL
     SELECT 'checkout',e.gateway_family,e.psp_transaction_id,'storefront_checkout',a.cart_id,a.payment_session_id,
       (a.amount_major::numeric*100)::bigint,a.currency_code,a.recovery_status,a.failure_code,NULL,a.updated_at

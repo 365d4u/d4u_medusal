@@ -1,3 +1,4 @@
+import { container } from '@medusajs/framework'
 import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
@@ -772,6 +773,38 @@ test('Item 499 COMPLETED evidence recovers an interrupted order without another 
   assert.equal(f.gateway.captures,0)
 })
 
+test('Item 698 a live expired Ocean session requires a signed lookup before switching',async t=>{
+  const f=await checkout(t), attempt=await f.start(ocean,'old')
+  const session_id=f.carts.cart.payment_collection.payment_sessions[0].id
+  const binding={amount:'10.00',method:'Credit Card',currency:'USD',session_id,attempt_ref:attempt.attempt_ref,config_revision:'3'}
+  const cfg=environmentConnections({OCEAN_ACCOUNT:'acc',OCEAN_TERMINAL:'term',OCEAN_SECURE_CODE:'fixture'} as NodeJS.ProcessEnv)
+  cfg.revision=3
+  await f.pg.query("INSERT INTO d4u_content_record(id,key,payload) VALUES('snap','settings:payment-connections:version:3',$1)",[encryptConnections(cfg,secret)])
+  await f.pg.query('UPDATE payment_session SET data=$1',[{binding,seal:seal(binding,secret)}])
+  await f.elapse(30)
+  const paypalFetch=globalThis.fetch
+  let verified=false, calls=0
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (String(url).includes('paypal.com')) return paypalFetch(url,init)
+    const params=new URLSearchParams(init.body)
+    assert.equal(new URL(url).pathname,'/service/check/normal')
+    assert.equal(params.get('terminal'),'term')
+    assert.equal(params.get('order_number'),session_id)
+    calls++
+    const row={account:'acc',terminal:'term',order_number:session_id,order_currency:'USD',order_amount:'10.00',
+      order_sourceUrl:'',payment_id:'',payment_results:'2',payment_dateTime:'',auth_status:'0'}
+    const signValue=sha256(Object.values(row).join('')+(verified?'fixture':'wrong'))
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  assert.equal((await f.request(GET,attempt)).safe_to_retry,false)
+  await assert.rejects(f.start(paypal,'new'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  verified=true
+  assert.equal((await f.request(GET,attempt)).safe_to_retry,true)
+  assert.equal((await f.start(paypal,'new')).state,'awaiting_provider')
+  assert.equal(calls,4)
+})
+
 async function expiredPayPal(t:TestContext) {
   const f=await checkout(t), first=await f.start(paypal,'old')
   const session=f.carts.cart.payment_collection.payment_sessions[0]
@@ -916,7 +949,7 @@ async function providerInitialization(t: TestContext, method=paypal) {
     ALTER TABLE cart ADD COLUMN metadata jsonb, ADD COLUMN completed_at timestamptz,
       ADD COLUMN updated_at timestamptz DEFAULT now(), ADD COLUMN email text, ADD COLUMN customer_id text,
       ADD COLUMN shipping_address_id text, ADD COLUMN billing_address_id text;
-    ALTER TABLE product_variant ADD COLUMN allow_backorder boolean DEFAULT false;
+    ALTER TABLE product_variant ADD COLUMN allow_backorder boolean DEFAULT false, ADD COLUMN manage_inventory boolean DEFAULT false;
     ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 10, ADD COLUMN currency_code text DEFAULT 'usd';
     CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
     CREATE TABLE cart_address(id text,deleted_at timestamptz);
@@ -924,6 +957,14 @@ async function providerInitialization(t: TestContext, method=paypal) {
     INSERT INTO product_sales_channel VALUES ('prod','channel',null);
     INSERT INTO cart_line_item VALUES ('cart','prod','var',null,1,10);
     UPDATE cart_payment_collection SET payment_collection_id='pc_cart'`)
+  t.mock.method(container,'resolve',(key:string)=>{
+    assert.equal(key,Modules.CART)
+    return {updateCarts:async(selector,patch)=>{
+      assert.deepEqual(selector,{id:'cart',completed_at:null})
+      await f.pg.query(`UPDATE cart SET metadata=coalesce(metadata,'{}') || $2::jsonb,updated_at=now()
+        WHERE id=$1 AND completed_at IS NULL`,[selector.id,JSON.stringify(patch.metadata)])
+    }}
+  })
   const Provider=method===paypal ? PayPal : method===ocean ? Ocean : OceanApplePayProvider
   const provider=new Provider({}, {database_url:f.url,session_secret:secret,
     account:'fixture',terminal:'fixture',secure_code:'fixture',backend_url:'https://backend.example.test',storefront_url:'https://store.example.test',
@@ -942,6 +983,8 @@ async function providerInitialization(t: TestContext, method=paypal) {
     assert.equal(body.purchase_units[0].amount.value,f.carts.cart.total.toFixed(2))
     assert.equal(body.purchase_units[0].shipping.address.country_code,'US')
     assert.equal(body.payment_source.paypal.experience_context.shipping_preference,'SET_PROVIDED_ADDRESS')
+    assert.equal(body.purchase_units[0].amount.currency_code,'USD')
+    assert.equal(body.payment_source.paypal.experience_context.user_action,'PAY_NOW')
     return calls.respond()
   })
   let session=''
@@ -1110,12 +1153,26 @@ test('Item 698 stale Medusa line returns HTTP 409 CART_CHANGED before any order 
   assert.equal((await f.pg.query('SELECT id FROM d4u_catalog_sale_hold')).rows.length,0)
 })
 
-test('Item 698 native sessions retain imported price validation and managed sessions still reject unpublished items',async t=>{
+test('Item 698 native sessions use Medusa pricing and managed sessions still reject unpublished items',async t=>{
   const f=await legacyRing(t,paypal)
   await f.pg.query("INSERT INTO payment_session VALUES ('native','pc_cart',$1,'pending','{}',null)",[paypal])
-  await assert.rejects(assertCatalogSession(f.url,'native'),/The offer or product price has changed/)
+  await assertCatalogSession(f.url,'native',false,false,f.scope)
+  f.item.variant.calculated_price.calculated_amount=329
+  await assert.rejects(assertCatalogSession(f.url,'native',false,false,f.scope),/CART_CHANGED/)
   await f.pg.exec("UPDATE product SET status='draft'")
   await assert.rejects(assertCatalogSession(f.url,'native',true,true),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
+})
+
+test('native sessions reserve active sale quota and reject quantities beyond the current limit',async t=>{
+  const f=await providerInitialization(t,paypal)
+  await f.pg.query("INSERT INTO payment_session VALUES ('native','pc_cart',$1,'pending','{}',null)",[paypal])
+  await f.pg.exec('UPDATE cart_line_item SET quantity=2')
+  await assert.rejects(assertCatalogSession(f.url,'native',false,false,f.scope),/SALE_QUOTA_EXHAUSTED/)
+  await f.pg.exec('UPDATE cart_line_item SET quantity=1')
+  await assertCatalogSession(f.url,'native',false,false,f.scope)
+  await assertCatalogSession(f.url,'native',false,false,f.scope)
+  assert.deepEqual((await f.pg.query('SELECT attempt_id,quantity FROM d4u_catalog_sale_hold')).rows,
+    [{attempt_id:'native:native',quantity:1}])
 })
 
 test('Item 698 a typed CART_CHANGED during initialization releases the unpaid attempt and reaches the caller',async t=>{

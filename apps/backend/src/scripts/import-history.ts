@@ -1,3 +1,4 @@
+import { requireLegacyImport } from '../lib/legacy-import'
 import { lockAccountOwners, silentOwner } from "../modules/customer-account/silent-accounts"
 import { ensureWebsiteCustomerProfile } from "../modules/customer-account/customer-master"
 import { emailLocalPart } from "../modules/customer-account/customer-name"
@@ -13,6 +14,7 @@ import { LEGACY_CONTENT } from "../modules/legacy-content"
 // Historical customer files may contain password_hash. Never import that
 // credential into Medusa. Existing WordPress identities remain archival only.
 export default async function importHistory({container}:ExecArgs){
+  requireLegacyImport('import-history')
   if(!process.env.WORDPRESS_HISTORY_DIR)throw new Error("WORDPRESS_HISTORY_DIR required")
   const read=(file:string)=>JSON.parse(fs.readFileSync(path.join(process.env.WORDPRESS_HISTORY_DIR!,file+".json"),"utf8"))
   const customers=container.resolve(Modules.CUSTOMER)
@@ -63,7 +65,7 @@ export default async function importHistory({container}:ExecArgs){
   try{
     for(let start=0;start<orders.length;start+=500){
       const batch=orders.slice(start,start+500).map((o:any)=>({id:`legacy_order_${o.id}`,key:`order:${o.id}`,payload:{...o,legacy_customer_id:o.customer_id,customer_id:mapping[o.customer_id]||null,addresses:addresses[o.id]||[],items:items[o.id]||[]}}))
-      await pool.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) SELECT id,key,payload,now(),now() FROM jsonb_to_recordset($1::jsonb) AS x(id text,key text,payload jsonb) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=excluded.payload,updated_at=now()`,[JSON.stringify(batch)])
+      await pool.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) SELECT id,key,payload,now(),now() FROM jsonb_to_recordset($1::jsonb) AS x(id text,key text,payload jsonb) ON CONFLICT DO NOTHING`,[JSON.stringify(batch)])
       if(start%5000===0)logger.info(`Archived ${Math.min(start+500,orders.length)} historical orders`)
     }
     await pool.query(`CREATE INDEX IF NOT EXISTS d4u_legacy_order_customer ON d4u_content_record ((payload->>'customer_id')) WHERE key LIKE 'order:%' AND deleted_at IS NULL`)

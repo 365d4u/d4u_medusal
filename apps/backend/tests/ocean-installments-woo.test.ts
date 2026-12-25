@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fundsSchema } from '../src/modules/payment-shared/schema'
+import { recordEvidence } from '../src/modules/payment-shared/evidence'
 import { PGlite } from '@electric-sql/pglite'
 import { GET, POST } from '../src/api/webhooks/woo-legacy/[gateway]/route'
 import {
-  availablePlans, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyPlanIdentity,
+  availablePlans, planCredentials, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyPlanIdentity,
 } from '../src/modules/oceanpayment/installments'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { database, sha256 } from '../src/modules/payment-shared/security'
@@ -46,6 +48,10 @@ for (const plan of plans) {
     ['OCEAN_' + plan.method.toUpperCase() + '_ENABLED']: 'true',
   }
   test(plan.method + ' eligibility, exact item totals and verified redirect', async () => {
+    const native = 'OCEAN_' + plan.method.toUpperCase()
+    assert.deepEqual(planCredentials(plan,env),credentials)
+    assert.deepEqual(planCredentials(plan,{...env,[native+'_ACCOUNT']:'native',[native+'_TERMINAL']:' ',
+      [native+'_SECURE_CODE']:'new'}),{account:'native',terminal:credentials.terminal,code:'new'})
     const ocean = { enabled: true, environment: 'production' }
     assert.deepEqual(availablePlans(ocean, env).map(p => p.id), [plan.id])
     assert.deepEqual(availablePlans({ ...ocean, environment: 'sandbox' }, env), [])
@@ -131,7 +137,7 @@ for (const plan of plans) {
     const returned = await invoke('GET', gateway + '-return')
     assert.equal(returned.code, 303)
     assert.match(returned.path, /^\/pay\/inv_/)
-    const bill = async () => (await pg.query<{payload: any}>('SELECT payload FROM d4u_content_record')).rows[0].payload
+    const bill = async () => (await pg.query<{payload: any}>("SELECT payload FROM d4u_content_record WHERE key='order:100123'")).rows[0].payload
     assert.equal((await bill()).status, 'wc-pending')
     assert.equal((await invoke('POST', gateway)).value, 'receive-ok')
     const saved = await bill()
@@ -140,6 +146,29 @@ for (const plan of plans) {
     assert.equal((await invoke('POST', gateway)).code, 200)
     assert.deepEqual(await bill(), saved)
     assert.equal((await pg.query('SELECT * FROM d4u_woo_receipt')).rows.length, 1)
+    // Converted invoices share the same one-winner ledger with native debits.
+    for (const sql of fundsSchema) await pg.query(sql)
+    await pg.exec(`CREATE TABLE payment(payment_collection_id text,captured_at timestamptz,deleted_at timestamptz);
+      UPDATE d4u_content_record SET payload='{"currency":"USD","total_amount":"12.01","status":"wc-pending","medusa_invoice_id":"ord"}'`)
+    const invoice = {display_id:100123,created_by:'api:woo-bill',token:'b'.repeat(64),order_id:'ord',
+      payment_collection_id:'pc',amount:'12.01',currency_code:'usd'}
+    await pg.query("INSERT INTO d4u_content_record VALUES ('invoice:100123',$1)",[{...invoice,token:'wrong'}])
+    assert.equal((await invoke('POST',gateway)).code,400)
+    await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE key='invoice:100123'",[invoice])
+    const native = () => pg.transaction(tx=>recordEvidence(tx,{family:'paypal',id:'native-capture',targetType:'invoice',
+      targetRef:'ord',session:'payses_native',amount:1201n,currency:'USD'}))
+    const nativeFirst = gateway==='klarna'
+    if (nativeFirst) assert.equal(await native(),'allocated')
+    assert.equal((await invoke('POST',gateway)).code,200)
+    assert.equal((await invoke('POST',gateway)).code,200)
+    if (!nativeFirst) assert.equal(await native(),'unallocated_extra_capture')
+    assert.equal((await bill()).legacy_receipt_review,true)
+    assert.equal((await bill()).status,nativeFirst?'wc-pending':'wc-processing')
+    const evidence=await pg.query("SELECT session_id,allocation_status FROM d4u_payment_gateway_evidence ORDER BY allocation_status")
+    assert.deepEqual(evidence.rows,[
+      {session_id:nativeFirst?'payses_native':'woo:100123',allocation_status:'allocated'},
+      {session_id:nativeFirst?'woo:100123':'payses_native',allocation_status:'unallocated_extra_capture'},
+    ])
     process.env.WOO_INVOICE_LINKS_ENABLED = 'false'
     assert.equal((await invoke('POST', gateway)).code, 200)
     process.env.WOO_LEGACY_WEBHOOKS_ENABLED = 'false'

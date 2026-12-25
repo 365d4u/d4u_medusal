@@ -95,6 +95,8 @@ for (const plan of plans) {
       payment_collections:[{id:saved.payment_collection_id,payments:[],payment_sessions:[]}]}
     let contacts=0,requests=0
     t.mock.method(database(env.DATABASE_URL),'query',async(sql:string,args:any[])=>{
+      if(sql.startsWith('SELECT payload FROM d4u_content_record')&&args[0]==='order:195385')
+        return {rows:[{payload:{status:'wc-pending',total_amount:1200,currency:'USD'}}]}
       if(sql.startsWith('SELECT payload FROM d4u_content_record')&&args[0]==='invoice:195385')return {rows:[{payload:saved}]}
       if(sql.startsWith('UPDATE d4u_content_record'))saved=JSON.parse(args[1])
       if(sql.includes('d4u_order_action a'))return {rows:[order]}

@@ -157,7 +157,7 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   const rows = await productVariants(db,products.map(p=>p.id),projection)
   const variants = rows.filter(v=>v.price_set_id && standardVariant(v,byProduct.get(v.product_id)))
   const priceSets = Array.from(new Set<string>(variants.map(v=>v.price_set_id).filter(Boolean)))
-  const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder && v.metadata?.source_stock_status !== 'outofstock').map(v=>v.id)
+  const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder).map(v=>v.id)
   const grouped = new Map<string,any[]>()
   const limited = new Set<string>()
   for (const v of variants) {

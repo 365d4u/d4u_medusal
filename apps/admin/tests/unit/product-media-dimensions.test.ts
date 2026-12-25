@@ -25,7 +25,7 @@ test('native creation and image replacement keep dimensions with their URL and r
     thumbnail: 'poster',
     images: [{ id: 'img1', url: 'poster' }, { id: 'img2', url: 'side' }],
     metadata: { ...created.metadata, custom: 123, legacy: {
-      ...created.metadata.legacy as object, note: 'keep',
+      ...created.metadata.legacy as object, note: 'keep', seckill: { total: 10 }, sale_price_list_id: 'old',
       gallery_images: [clip, { ...poster, alt: 'first' }, { url: 'side', width: '500', height: '300' }],
     } },
   }
