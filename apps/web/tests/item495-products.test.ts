@@ -67,7 +67,8 @@ test('Account and preview keep direct stage media in the shared zoom and playbac
     assert.deepEqual((await fetchStudioOrder(key,undefined,fetchImpl)).galleries,galleries)
   }
   const media = readFileSync(new URL('../src/components/account/StudioOrderMedia.tsx',import.meta.url),'utf8')
-  for (const label of ['2D Design','3D Design','Wax Mold','Silver Mold & Casting']) assert.ok(media.includes(label))
-  assert.match(media,/<Dialog\.Content[\s\S]*<video [^>]*src=\{item.url\} controls playsInline preload="(?:metadata|none)"/)
-  assert.match(media,/<Dialog\.Content[\s\S]*<img [^>]*object-contain[^>]*src=\{item.url\}/)
+  for (const label of ['Sketch','3D Design','Wax Mold','Silver Mold & Casting']) assert.ok(media.includes(label))
+  assert.equal(media.includes('2D Design'), false)
+  assert.match(media,/<Dialog\.Content[\s\S]*<video[\s\S]*?src=\{(?:currentItem|item)\.url\}[\s\S]*?controls[\s\S]*?playsInline[\s\S]*?preload="(?:metadata|none)"/)
+  assert.match(media,/<Dialog\.Content[\s\S]*<img[\s\S]*?src=\{(?:currentItem|item)\.url\}[\s\S]*?object-contain/)
 })

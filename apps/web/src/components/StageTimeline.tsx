@@ -13,7 +13,7 @@ const STAGE_COPY: Record<
   { title: string; subtitle: string }
 > = {
   1: {
-    title: 'Concept Sketch',
+    title: 'Sketch',
     subtitle: 'Complimentary hand-drawn proportions & stone direction',
   },
   2: {

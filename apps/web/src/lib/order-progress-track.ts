@@ -84,7 +84,7 @@ export const ORDER_TRACK_STAGE_LABELS: Readonly<Record<StudioStage, string>> = O
 
 export const ORDER_TRACK_GALLERY_LABELS: Readonly<Record<OrderTrackGalleryKind, string>> =
   Object.freeze({
-    sketch: '2D Design',
+    sketch: 'Sketch',
     cad: '3D Design',
     wax: 'Wax Mold',
     casting: 'Silver Mold & Casting',

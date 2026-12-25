@@ -40,6 +40,10 @@ import {
   shouldShowOrdersTabTooltip,
 } from '../src/lib/mobile-tabbar.ts'
 import {
+  UNIFIED_MEDIA_STAGE_LABELS,
+  UNIFIED_STAGE_LABELS,
+  UNIFIED_STAGE_MEDIA_BUCKET_LABELS,
+  UNIFIED_THRESHOLD_STAGE_LABELS,
   aggregateUnifiedOrderCurrencies,
   formatBespokePaymentSummaryLine,
   formatBespokeProgressPercent,
@@ -492,11 +496,17 @@ test('Standard orders use minimalist e-commerce summary; bespoke keeps progress/
     '$420.00 paid of $1,230.00 · $810.00 remaining'
   )
   assert.equal(bespokeCustomer.milestones.length, 6)
+  assert.equal(bespokeCustomer.milestones[0].label, 'Sketch')
   assert.equal(bespokeCustomer.milestones[1].state, 'current')
   assert.deepEqual(
     bespokeCustomer.stageMediaGroups.map((g) => g.stage),
     ['sketch', 'cad', 'production']
   )
+  assert.equal(bespokeCustomer.stageMediaGroups[0].label, 'Sketch')
+  assert.equal(UNIFIED_STAGE_LABELS.sketch, 'Sketch')
+  assert.equal(UNIFIED_MEDIA_STAGE_LABELS.sketch, 'Sketch')
+  assert.equal(UNIFIED_STAGE_MEDIA_BUCKET_LABELS.sketch, 'Sketch')
+  assert.equal(UNIFIED_THRESHOLD_STAGE_LABELS[1], 'Sketch')
   assert.equal(bespokeCustomer.pendingPayments.length, 1)
   assert.equal(bespokeCustomer.pendingPayments[0].payment_path, '/pay/inv_abc123')
 

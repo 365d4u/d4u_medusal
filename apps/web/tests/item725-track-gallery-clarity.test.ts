@@ -52,13 +52,13 @@ test('Item 725: StudioStageGallery renders full-resolution hero stage, Original 
   const html = renderToStaticMarkup(
     React.createElement(StudioStageGallery, {
       media: singleMedia,
-      label: '2D Design',
+      label: 'Sketch',
     })
   )
 
   assert.match(html, /data-testid="studio-stage-gallery"/)
   assert.match(html, /data-testid="studio-stage-hero-trigger"/)
-  assert.match(html, /aria-label="Open 2D Design · 1"/)
+  assert.match(html, /aria-label="Open Sketch · 1"/)
   assert.match(html, /src="https:\/\/img\.3654u\.top\/c365\/order-media\/sketch\/23\/full-res-front\.webp"/)
   assert.match(html, /data-testid="studio-stage-zoom-btn"/)
   assert.match(html, /data-testid="studio-stage-original-link"/)
@@ -151,4 +151,7 @@ test('Item 725: gallery & lightbox sources obey solid-surface redline (0 backdro
   assert.equal(mediaSrc.includes('studio-lightbox-next'), true)
   assert.equal(trackSrc.includes('<StudioStageGallery'), true)
   assert.equal(detailSrc.includes('<StudioStageGallery'), true)
+  // Item 731: Sketch stage & gallery labels are unified to 'Sketch' (zero '2D Design' drift)
+  assert.equal(mediaSrc.includes("sketch: 'Sketch'"), true)
+  assert.equal(mediaSrc.includes('2D Design'), false)
 })

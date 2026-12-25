@@ -47,7 +47,7 @@ export interface SelfServeDepositModalProps {
 }
 
 const FOUR_STAGE_ASSURANCE = [
-  { num: '01', label: '2D Sketch' },
+  { num: '01', label: 'Sketch' },
   { num: '02', label: '3D CAD' },
   { num: '03', label: 'Crafting' },
   { num: '04', label: 'Insured Ship' },

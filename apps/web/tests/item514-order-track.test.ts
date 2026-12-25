@@ -22,6 +22,7 @@ import {
   ORDER_TRACK_MAX_RESPONSE_BYTES,
   ORDER_TRACK_METADATA,
   ORDER_TRACK_SIGN_IN_HREF,
+  ORDER_TRACK_STAGE_LABELS,
   ORDER_TRACK_TITLE,
   computeTrackSummary,
   confirmOrderProgressTrack,
@@ -702,6 +703,8 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
 
   it('supports 5th finished bucket (Finished Piece), real product titles, and platform-neutral expired copy', async () => {
     assert.deepEqual(ORDER_TRACK_GALLERY_KINDS, ['sketch', 'cad', 'wax', 'casting', 'finished'])
+    assert.equal(ORDER_TRACK_STAGE_LABELS.sketch, 'Sketch')
+    assert.equal(ORDER_TRACK_GALLERY_LABELS.sketch, 'Sketch')
     assert.equal(ORDER_TRACK_GALLERY_LABELS.finished, 'Finished Piece')
 
     const withFinished = sanitizeTrackResponse({
@@ -1356,7 +1359,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       'true'
     )
     await cadCard.getByTestId('track-gallery-body-sketch').waitFor({ state: 'visible' })
-    await cadCard.getByRole('button', { name: 'Open 2D Design · 1' }).click()
+    await cadCard.getByRole('button', { name: 'Open Sketch · 1' }).click()
     await imgDialog.waitFor({ state: 'visible' })
     assert.equal(
       await imgDialog.locator('img').getAttribute('src'),
@@ -1632,7 +1635,8 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       .getByTestId('track-item-milestone-opi_sketch_free')
       .innerText()
     assert.equal(zeroMilestoneText.includes('·'), false)
-    assert.ok(zeroMilestoneText.includes('2D Design Update'))
+    assert.ok(zeroMilestoneText.includes('Sketch Update'))
+    assert.equal(zeroMilestoneText.includes('2D Design'), false)
     assert.ok(zeroMilestoneText.includes('Ready to Review'))
     assert.equal(await page!.getByTestId('track-item-no-payment-hint-opi_sketch_free').count(), 0)
     assert.equal(await page!.getByTestId('track-mobile-summary-bar').count(), 0)
