@@ -1,3 +1,4 @@
+import { cartKey, customKeys, hasUnifiedPayments, invoiceKey, lockTarget } from './target'
 import { paymentAlert } from '../../lib/payment-alerts'
 import type { Connection } from '../customization/store'
 import { businessEnvironment } from './environment'
@@ -13,7 +14,47 @@ type Capture = {
   amount: bigint
   currency: string
   extra?: boolean
+  custom?: {id:string; card:string|null; selected:string[]; versions:Record<string,number>; started:Date|string}
   invoiceContact?: {number:string; email?:string}
+}
+
+// Both generations hold the same sorted target locks here. A card can
+// settle once. For a later tranche, require a *completed* earlier settlement
+// and a newer snapshot of every shared order. Orphan evidence fails closed.
+async function priorCustomCapture(db:Connection,c:Capture) {
+  const source=c.custom
+  if (!source) throw new Error('Missing custom payment snapshot')
+  const env=businessEnvironment()
+  const {rows}=await db.query(`SELECT intent_no,payment_card_id AS card,selected_order_ids_json AS selected,
+      order_versions_json AS versions,status,settled_at FROM d4u_custom_payment_intent
+    WHERE deleted_at IS NULL AND id<>$1 AND (payment_card_id=$2 OR custom_order_id=ANY($3::text[])
+      OR selected_order_ids_json ?| $3::text[])
+      AND (provider_payment_id IS NOT NULL OR captured_at IS NOT NULL OR verified_capture_json IS NOT NULL
+        OR settlement_receipt_json IS NOT NULL OR status IN ('captured_pending_allocation','settled','unallocated_needs_refund'))
+      AND COALESCE(failure_code,'') NOT IN ('ADDITIONAL_CAPTURE','unallocated_extra_capture','CAPTURE_REFUNDED')`,
+    [source.id,source.card,source.selected])
+  if (await hasUnifiedPayments(db)) {
+    const siblings=await db.query(`SELECT intent_no,CASE WHEN target_type='payment_card' THEN target_id END AS card,
+        plan_json->'selected' AS selected,plan_json->'versions' AS versions,status,settled_at
+      FROM d4u_payment_intent WHERE business_env=$1 AND id<>$2 AND resource_keys && $3::text[]
+        AND (status IN ('captured_pending_fulfillment','settled') OR
+          (status='manual_review_required' AND COALESCE(failure_code,'')<>'unallocated_extra_capture'))`,
+      [env,source.id,customKeys(source.card,source.selected)])
+    rows.push(...siblings.rows)
+  }
+  const earlier:string[]=[]
+  for (const row of rows) {
+    if ((source.card && source.card===row.card) || row.status!=='settled' || !row.settled_at ||
+        new Date(row.settled_at).getTime()>new Date(source.started).getTime()) return true
+    const shared=source.selected.filter(id=>row.selected?.includes(id))
+    if (!shared.length || shared.some(id=>!(source.versions?.[id]>row.versions?.[id]))) return true
+    earlier.push(row.intent_no)
+  }
+  return !!(await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1
+    AND target_type='custom_order' AND target_ref=$2 AND (gateway_family,psp_transaction_id)<>($3,$4)
+    AND (allocation_status='manual_resolution_required' OR
+      (allocation_status='allocated' AND NOT (session_id=ANY($5::text[])))) LIMIT 1`,
+    [env,c.targetRef,c.family,c.id,earlier])).rows.length
 }
 
 // Caller holds a transaction. The PSP identity is global across all three
@@ -22,8 +63,10 @@ export async function recordEvidence(db: Connection, c: Capture) {
   if (typeof c.id!=='string' || !c.id.trim() || c.id!==c.id.trim()) throw new Error('Invalid PSP transaction')
   const env = businessEnvironment()
   let extra = c.extra
-  if (c.targetType!=='custom_order') {
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify([env,c.targetType,c.targetRef])])
+  if (c.targetType==='custom_order') {
+    extra ||= await priorCustomCapture(db,c)
+  } else {
+    await lockTarget(db,[c.targetType==='invoice'?invoiceKey(c.targetRef):cartKey(c.targetRef)])
     const prior = await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1
       AND target_type=$2 AND target_ref=$3 AND allocation_status IN ('allocated','manual_resolution_required')`,
       [env,c.targetType,c.targetRef])

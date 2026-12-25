@@ -30,6 +30,7 @@ export type Result = {orderId?:string; display:string}
 export interface FulfillmentAdapter {
   resolve(input:UnifiedResolve, create?:UnifiedCreate):Promise<Quote>
   validate(intent:Intent):Promise<void>
+  retireSessions?(sessions:Row[]):Promise<void>
   reserve?(db:Connection,quote:Quote,intent:Intent):Promise<void>
   fulfill(intent:Intent):Promise<Result>
 }

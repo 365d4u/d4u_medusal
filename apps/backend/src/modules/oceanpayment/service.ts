@@ -1,4 +1,4 @@
-import { localPosting } from '../unified-payment/posting'
+import { localPosting, localRetirement } from '../unified-payment/posting'
 import { postingEvidence } from '../storefront-checkout/posting'
 import { isOceanAdjustment, recordExternalNotice } from '../payment-shared/external-notices'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
@@ -139,7 +139,10 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
   async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> {
     if (input.data?.unified_posting) throw new Error('Captured posting cannot be cancelled')
     if ((await this.getPaymentStatus(input)).status === PaymentSessionStatus.CAPTURED) throw new Error("Captured payment requires a refund"); return { data: input.data } }
-  async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
+  async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> {
+    if (localRetirement(this.providerId,input.data)) return {data:input.data}
+    return this.cancelPayment(input)
+  }
   // Includes Medusa complete-cart compensation after a captured payment.
   async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
     denyAutomaticRefund()

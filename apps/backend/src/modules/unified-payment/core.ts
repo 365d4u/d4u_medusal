@@ -14,7 +14,8 @@ import { recordExternalNotice } from '../payment-shared/external-notices'
 import { equal, sha256 } from '../payment-shared/security'
 import { absent, changed, enabled, isCustom, isPlan, PaymentError, provider, retryable,
   type FulfillmentAdapter, type Intent, type Observation, type Psp, type Quote } from './types'
-import { current, freeze, guardLegacy, intent, lockTarget, retire, transaction } from './store'
+import { lockTarget } from '../payment-shared/target'
+import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
 type Context={pool:Pool; secret:string; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
@@ -66,9 +67,18 @@ export class UnifiedPaymentCore {
     const adapter=this.ctx.adapter(adapterType(r))
     const q=await adapter.resolve(r,r)
     const fingerprint=sha256(JSON.stringify(r))
-    const replay=(i:Intent)=>{
+    const replay=async(i:Intent)=>{
       if (!same(i,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
       if (i.idempotency_key===key && i.request_fingerprint!==fingerprint) throw new PaymentError('IDEMPOTENCY_CONFLICT')
+      if (i.idempotency_key===key && i.status==='awaiting_customer') {
+        i=await transaction(pool,async db=>{
+          await lockTarget(db,i.resource_keys)
+          const live=await intent(db,i.id)
+          if (live.status==='awaiting_customer')
+            await guardLegacy(db,{type:live.target_type,id:live.target_id,plan:live.plan_json})
+          return live
+        })
+      }
       return this.view(i,i.idempotency_key===key)
     }
     const prior=await current(pool,q,key)
@@ -82,7 +92,7 @@ export class UnifiedPaymentCore {
         await lockTarget(db,q.resources)
         const old=await current(db,q,key)
         if (old) return {old}
-        await guardLegacy(db,q)
+        await guardLegacy(db,q,adapter.retireSessions?.bind(adapter))
         const id='upi_'+randomBytes(18).toString('base64url')
         const no='d4u_pi_'+randomBytes(14).toString('hex')
         const expires=new Date(Math.min(q.expires?.getTime()??Infinity,Date.now()+(q.type==='cart'?15:30)*60000))
@@ -175,8 +185,11 @@ export class UnifiedPaymentCore {
       [i.id,randomUUID(),i.version])
     if (!leased) throw new LostLease()
     try {
-      await guardLegacy(pool,{type:i.target_type,id:i.target_id,plan:i.plan_json})
       await adapter(i.target_type).validate(leased)
+      await transaction(pool,async db=>{
+        await lockTarget(db,i.resource_keys)
+        await guardLegacy(db,{type:i.target_type,id:i.target_id,plan:i.plan_json})
+      })
     } catch (error) {
       if (error instanceof PaymentError || invalidTarget(error)) {
         await transaction(pool,db=>retire(db,leased,'cancelled',error instanceof PaymentError?error.code:'TARGET_AMOUNT_CHANGED'))
@@ -262,16 +275,14 @@ export class UnifiedPaymentCore {
       await lockTarget(db,source.resource_keys)
       const i=await intent(db,source.id,true)
       if (i.provider_payment_id===c.provider_payment_id && final(i)) return i
-      const extra=!!i.provider_payment_id || (isCustom(i.target_type) && !!(await db.query(`
-        SELECT 1 FROM d4u_payment_intent WHERE business_env=$1 AND id<>$2 AND resource_keys && $3
-         AND (status='captured_pending_fulfillment' OR (status='settled' AND
-          (target_id=$4 AND target_type='payment_card' OR settled_at>$5))) LIMIT 1`,
-        [this.env,i.id,i.resource_keys,i.target_id,i.created_at])).rows.length)
+      const custom=isCustom(i.target_type)?{id:i.id,card:i.target_type==='payment_card'?i.target_id:null,
+        selected:i.plan_json.selected,versions:i.plan_json.versions,started:i.created_at}:undefined
       let result:string
       try {
         result=await recordEvidence(db,{family:i.channel==='paypal'?'paypal':'ocean',id:c.provider_payment_id,
           targetType:isCustom(i.target_type)?'custom_order':i.target_type==='invoice'?'invoice':'storefront_checkout',
-          targetRef:i.target_id,session:i.intent_no,amount:BigInt(c.captured_amount_cents),currency:c.currency_code,extra})
+          targetRef:i.target_id,session:i.intent_no,amount:BigInt(c.captured_amount_cents),currency:c.currency_code,
+          extra:!!i.provider_payment_id,custom})
       } catch (error) {
         if (!(error instanceof Error && error.message==='Gateway transaction already assigned')) throw error
         result='transaction_conflict'

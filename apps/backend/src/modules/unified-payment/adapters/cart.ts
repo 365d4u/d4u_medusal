@@ -10,7 +10,8 @@ import { cartRevision, checkoutNative } from '../../storefront-checkout/cart'
 import { CheckoutError } from '../../storefront-checkout/database'
 import { reserveSales, settleCapturedHolds } from '../../storefront-checkout/holds'
 import { postingFact } from '../payment-fact'
-import { postLocally } from '../posting'
+import { cartKey } from '../../payment-shared/target'
+import { postLocally, retireCartSessions } from '../posting'
 import { transaction } from '../store'
 import { absent, changed, PaymentError, type FulfillmentAdapter, type Intent, type Quote } from '../types'
 
@@ -26,11 +27,12 @@ export class CartCheckoutAdapter implements FulfillmentAdapter {
     const {data}=await this.scope.resolve('query').graph({entity:'region_payment_provider',
       filters:{region_id:cart.region_id},fields:['payment_provider.id','payment_provider.is_enabled']})
     return {type:'cart',id:cart.id,display:cart.id,revision:cartRevision(cart),cents:Number(minorUnits(cart.total)),
-      currency:cart.currency_code.toLowerCase(),resources:['cart:'+cart.id],owner:cart.email,customer:cart.customer_id,
+      currency:cart.currency_code.toLowerCase(),resources:[cartKey(cart.id)],owner:cart.email,customer:cart.customer_id,
       contact:{email:cart.email,shipping_address:cart.shipping_address,billing_address:cart.billing_address,same_address:false},
       available:data.flatMap(p=>p.payment_provider?.is_enabled?[p.payment_provider.id]:[]),
       items:installmentItems(cart,true),plan:{actor:cart.customer?.has_account?cart.customer_id:null},cart,paid:!!cart.completed_at}
   }
+  retireSessions(sessions:import('../../customization/store').Row[]) {return retireCartSessions(this.scope,sessions)}
   async reserve(db:Connection,q:Quote,i:Intent) {await reserveSales(db,q.cart,i.id,i.expires_at)}
   async validate(i:Intent) {
     const cart=await this.native.cart(i.target_id)

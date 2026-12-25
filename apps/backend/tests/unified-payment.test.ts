@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { unifiedIntentStatusSchema } from '../src/shared/contracts'
 import { enabled, retryable, type Quote } from '../src/modules/unified-payment/types'
 import { eligible, UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
-import { localPosting } from '../src/modules/unified-payment/posting'
+import { blockedByUnified, customKeys, lockTarget } from '../src/modules/payment-shared/target'
+import type { Connection } from '../src/modules/customization/store'
+import { localPosting, localRetirement, postLocally, retireCartSessions } from '../src/modules/unified-payment/posting'
 import { paypalReference, unifiedReference } from '../src/modules/unified-payment/webhooks'
 
 test('entry flags fail closed and installments require two US addresses and USD',()=>{
@@ -23,4 +25,49 @@ test('retry policy, webhook ownership and offline posting guards',async()=>{
   assert.equal(await paypalReference({resource:{custom_id:'d4u_pi_1'}}),'d4u_pi_1')
   await assert.rejects(localPosting({session_id:'payses_x',unified_posting:'upi_x'},'pp_paypal_paypal','authorize'),/INVALID_POSTING/)
   assert.throws(()=>new UnifiedPspGateway().refundPayment(),/AUTOMATIC_PSP_REFUND_DISABLED/)
+})
+
+test('legacy probes tolerate a missing migration only and acquire canonical keys in one order',async()=>{
+  for (const missing of [false,true]) {
+    const db={query:async(sql:string)=>{
+      assert.match(sql,/to_regclass/)
+      if (missing) throw Object.assign(new Error('undefined_table'),{code:'42P01'})
+      return {rows:[{installed:false}]}
+    }} as Connection
+    assert.equal(await blockedByUnified(db,['cart:1'],undefined,true),false)
+  }
+  await assert.rejects(blockedByUnified({query:async()=>{throw new Error('offline')}},['cart:1']),/offline/)
+  const keys=customKeys('c',['b','a','a'])
+  assert.deepEqual(keys,['card:c','custom:a','custom:b'])
+  await lockTarget({query:async(sql,params)=>{
+    assert.match(sql,/pg_advisory_xact_lock/)
+    assert.deepEqual(params?.[1],keys)
+    return {rows:[]}
+  }},['custom:a','custom:b','card:c','custom:a'])
+})
+
+test('local retirement is limited to a matching server-selected provider, binding and payload',async()=>{
+  const provider_id='pp_paypal_paypal',id='payses_1',data={binding:{session_id:id}}
+  assert.equal(localRetirement(provider_id,data),false)
+  let calls=0
+  const scope={resolve:()=>({async deletePaymentSession(session:string){
+    calls++
+    assert.equal(session,id)
+    assert.throws(()=>localRetirement(provider_id,{...data,capture_id:'paid'}),/LEGACY_PAYMENT_IN_PROGRESS/)
+    assert.throws(()=>localRetirement('other',data),/LEGACY_PAYMENT_IN_PROGRESS/)
+    assert.equal(localRetirement(provider_id,data),true)
+  }})} as any
+  await assert.rejects(retireCartSessions(scope,[{provider_id:'other',id,data}]),/LEGACY_PAYMENT_IN_PROGRESS/)
+  await retireCartSessions(scope,[{provider_id,id,data}])
+  assert.equal(calls,1)
+  assert.equal(localRetirement(provider_id,data),false)
+})
+
+test('an alien session cannot enter posting or create a replacement after a debit',async()=>{
+  for (const target_type of ['cart','invoice']) for (const status of ['pending','pending_authorization','authorized','captured','error']) {
+    const row={id:'upi_owner',target_type,provider_id:'pp_paypal_paypal'} as any
+    const alien={id:'payses_other',provider_id:row.provider_id,status,data:status==='error'?{capture_id:'prior'}:{}}
+    const scope={resolve:()=>({listPaymentSessions:async()=>[alien]})} as any
+    await assert.rejects(postLocally(scope,null!,row,'pc',async()=>assert.fail('posted')),/POSTING_SESSION_CONFLICT/)
+  }
 })

@@ -10,6 +10,7 @@ import { progress } from '../../customization/queries'
 import { getCard, getOrder, guestDepositCardPrefix, insert, isGuestDepositCard, ordersById, requireDirectPaymentAccess,
   update, type Connection, type CustomizationRuntime, type PaymentCard } from '../../customization/store'
 import { cardContactFingerprint } from '../../payment-shared/payment-contact'
+import { customKeys } from '../../payment-shared/target'
 import { sha256 } from '../../payment-shared/security'
 import { gatewayInput } from '../gateway'
 import { intent } from '../store'
@@ -68,20 +69,20 @@ export class CustomCardAdapter implements FulfillmentAdapter {
       return {type:'custom_order',id:order.id,display:order.order_no,cents,currency:order.currency_code,
         owner:order.customer_email,customer:order.customer_id,contact:payer,
         revision:sha256(JSON.stringify([order.id,order.version,cents,remaining,order.currency_code])),
-        resources:['custom:'+order.id],plan:{selected:[order.id],versions:{[order.id]:order.version}}}
+        resources:customKeys(null,[order.id]),plan:{selected:[order.id],versions:{[order.id]:order.version}}}
     }
     let card:PaymentCard, depositRevision:string|undefined
     if (target.kind==='self_serve_deposit') {
       const deposit=await this.deposit(target,create)
       if (!deposit.card) return {type:'payment_card',id:deposit.id,display:target.handle,cents:deposit.cents,
-        currency:deposit.currency,revision:deposit.revision,resources:['card:'+deposit.id],plan:{},contact:payer}
+        currency:deposit.currency,revision:deposit.revision,resources:customKeys(deposit.id,[]),plan:{},contact:payer}
       card=deposit.card
       depositRevision=deposit.revision
     } else if (target.kind==='payment_card') card=await getCard(rt.reader,target.token,true)
     else absent()
     const selected=[...(target.kind==='payment_card' && target.selected_order_ids || card.items_json.map(paymentTargetId))].sort()
     const base={type:'payment_card' as const,id:card.id,display:card.card_no,currency:card.currency_code,
-      resources:['card:'+card.id,...selected.map(id=>'custom:'+id)].sort(),contact:payer}
+      resources:customKeys(card.id,selected),contact:payer}
     if (card.status==='paid') return {...base,plan:{},paid:true,cents:card.total_amount_cents,revision:sha256(card.id)}
     const {orders,plan}=await prepareCard(rt,rt.reader,card,cardRequest(card,{...fields,selected_order_ids:selected}),false)
     const versions=Object.fromEntries(orders.filter(o=>selected.includes(o.id)).map(o=>[o.id,o.version]))

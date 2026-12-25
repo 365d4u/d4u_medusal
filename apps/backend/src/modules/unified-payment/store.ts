@@ -1,6 +1,7 @@
 import type { Pool } from 'pg'
 import { accountDatabase } from '../customer-account/database'
-import type { Connection } from '../customization/store'
+import { cartKey, invoiceKey, legacyClaimKey } from '../payment-shared/target'
+import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
 import { freezePaymentContact } from '../payment-shared/payment-contact'
 import { formatCentsToMajorString } from '../../shared/contracts'
@@ -8,11 +9,6 @@ import { absent, isCustom, provider, PaymentError, type Intent, type Quote } fro
 
 export function transaction<T>(pool:Pool,work:(db:Connection)=>Promise<T>) {
   return accountDatabase(pool).run(session=>session.transaction(work))
-}
-
-export async function lockTarget(db:Connection,keys:string[]) {
-  await db.query(`SELECT pg_advisory_xact_lock(hashtextextended($1||resource,0))
-    FROM unnest($2::text[]) AS resource ORDER BY resource`,['d4u:pay-target:'+businessEnvironment()+':',keys])
 }
 
 export async function intent(db:Connection,id:string,lock=false) {
@@ -32,34 +28,72 @@ export async function current(db:Connection,q:Quote,key?:string) {
 
 // The selected card items and direct tranches share the same resource namespace.
 // Settled direct tranches have already reduced the outstanding balance.
-export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>) {
-  const conflict=isCustom(q.type)?await db.query(`SELECT 1 FROM d4u_custom_payment_intent i
-    WHERE i.deleted_at IS NULL AND (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR
-      selected_order_ids_json ?| $2::text[]) AND
-      (status IN ('captured_pending_allocation','unallocated_needs_refund') OR
-       (status='settled' AND payment_card_id=$1) OR (status<>'settled' AND
-       (provider_payment_id IS NOT NULL OR capture_lease_until IS NOT NULL OR
-        gateway_session_json#>>'{recovery,authorized}'='true' OR
-        (status='pending_gateway' AND provider_session_id IS NOT NULL)))) LIMIT 1`,
-    [q.type==='payment_card'?q.id:null,q.plan.selected]):await db.query(`
-    WITH linked AS (
-      SELECT payment_collection_id AS id FROM cart_payment_collection WHERE $1='cart' AND cart_id=$2 AND deleted_at IS NULL
-      UNION SELECT payment_collection_id FROM order_payment_collection WHERE $1='invoice' AND order_id=$2 AND deleted_at IS NULL
+export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>,
+  retireSessions?:(sessions:Row[])=>Promise<void>) {
+  const blocked=()=>{throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')}
+  if (isCustom(q.type)) {
+    const {rows}=await db.query(`SELECT 1 FROM d4u_custom_payment_intent i
+      WHERE i.deleted_at IS NULL AND (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR
+        selected_order_ids_json ?| $2::text[]) AND
+        (status IN ('created','pending_gateway','captured_pending_allocation','unallocated_needs_refund') OR
+         (status='failed' AND COALESCE(failure_code,'') NOT IN ('SESSION_LOCAL_FAILED','PAYMENT_FAILED')) OR
+         (status='settled' AND (payment_card_id=$1 OR EXISTS (
+           SELECT 1 FROM unnest($2::text[]) AS t(id) WHERE i.selected_order_ids_json ? t.id
+             AND COALESCE((i.order_versions_json->>t.id)::bigint>=($4::jsonb->>t.id)::bigint,true)))) OR (status<>'settled' AND
+         (provider_payment_id IS NOT NULL OR capture_lease_until IS NOT NULL OR
+          gateway_session_json#>>'{recovery,authorized}'='true' OR
+          (status='expired' AND provider_session_id IS NOT NULL AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))))
+      UNION ALL SELECT 1 FROM d4u_payment_gateway_evidence e WHERE business_env=$3 AND target_type='custom_order'
+        AND ((target_ref=$1 AND allocation_status<>'resolved') OR
+          (target_ref=ANY($2::text[]) AND (allocation_status='manual_resolution_required' OR
+            (allocation_status='allocated' AND NOT EXISTS (
+              SELECT 1 FROM d4u_custom_payment_intent p WHERE p.intent_no=e.session_id AND p.deleted_at IS NULL
+                AND p.status='settled' AND p.provider_payment_id=e.psp_transaction_id AND p.custom_order_id=e.target_ref
+                AND (p.order_versions_json->>e.target_ref)::bigint<($4::jsonb->>e.target_ref)::bigint))))) LIMIT 1`,
+      [q.type==='payment_card'?q.id:null,q.plan.selected,businessEnvironment(),q.plan.versions])
+    if (rows.length) blocked()
+    return
+  }
+  const cart=q.type==='cart'
+  const sessions=cart && retireSessions?(await db.query(`SELECT s.id,s.provider_id,s.data FROM cart_payment_collection c
+    JOIN payment_session s ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
+    WHERE c.cart_id=$1 AND c.deleted_at IS NULL ORDER BY s.id`,[q.id])).rows:[]
+  const {rows}=await db.query(`WITH linked AS (
+      SELECT payment_collection_id AS id FROM cart_payment_collection WHERE $1 AND cart_id=$2 AND deleted_at IS NULL
+      UNION SELECT payment_collection_id FROM order_payment_collection WHERE NOT $1 AND order_id=$2 AND deleted_at IS NULL
     )
-    SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE $1='cart' AND a.cart_id=$2 AND a.deleted_at IS NULL
-      AND (a.state IN ('captured_order_pending','completed','verifying') OR a.gateway_binding->>'clearing'='true')
+    SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE $1 AND a.cart_id=$2 AND a.deleted_at IS NULL
+      AND (a.state IN ('initiating','awaiting_provider','captured_order_pending','completed','verifying')
+        OR a.gateway_binding->>'clearing'='true' OR a.recovery_status='manual_resolution_required'
+        OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
+          r.key IN ('klarna-approval:'||a.payment_session_id,'afterpay-approval:'||a.payment_session_id)))
+    UNION ALL SELECT 1 FROM d4u_content_record WHERE key=$5 AND deleted_at IS NULL AND (payload->>'until')::timestamptz>now()
     UNION ALL SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$3 AND target_type=$4
       AND (target_ref=$2 OR target_ref IN (SELECT id FROM linked)) AND allocation_status<>'resolved'
     UNION ALL SELECT 1 FROM linked l JOIN payment_collection c ON c.id=l.id
-      LEFT JOIN payment_session s ON s.payment_collection_id=c.id
-      LEFT JOIN d4u_content_record r ON r.key IN ('ocean-receipt:'||s.id,'paypal-receipt:'||s.id) AND r.deleted_at IS NULL
-      WHERE c.captured_amount>0 OR c.authorized_amount>0 OR s.status IN ('authorized','captured','pending_authorization')
-        OR r.payload->>'status' IN ('pending','completed') OR r.payload->>'payment_status'='1'
-        OR (coalesce(r.payload->>'payment_status','-1')<>'0' AND s.status NOT IN ('canceled','error') AND
-          EXISTS (SELECT 1 FROM d4u_content_record k WHERE k.deleted_at IS NULL AND
-            k.key IN ('klarna-approval:'||s.id,'afterpay-approval:'||s.id) AND k.payload->>'environment'=$3))
-    LIMIT 1`,[q.type,q.id,businessEnvironment(),q.type==='cart'?'storefront_checkout':'invoice'])
-  if (conflict.rows.length) throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')
+      LEFT JOIN payment_session s ON s.payment_collection_id=c.id AND s.deleted_at IS NULL
+      LEFT JOIN d4u_storefront_checkout_attempt a ON a.payment_session_id=s.id AND a.deleted_at IS NULL
+        AND a.cart_id=$2 AND a.payment_collection_id=c.id AND a.provider_id=s.provider_id
+      WHERE c.captured_amount>0 OR c.authorized_amount>0 OR c.refunded_amount>0
+        OR EXISTS (SELECT 1 FROM payment p WHERE p.payment_collection_id=c.id AND p.deleted_at IS NULL)
+        OR (s.id IS NOT NULL AND (
+          ($1 AND NOT (s.id=ANY($6::text[]))) OR s.authorized_at IS NOT NULL
+          OR s.data ?| ARRAY['authorization_id','capture_id','ocean_payment_id','unified_posting','posting']
+          OR (s.data#>>'{binding,attempt_ref}' IS NOT NULL AND s.data#>>'{binding,attempt_ref}' IS DISTINCT FROM a.attempt_ref)
+          OR NOT (s.status IN ('canceled','error') OR ($1 AND s.status='pending' AND
+            coalesce(a.state IN ('cancelled','expired','declined'),false)))
+          OR EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=s.id AND e.business_env=$3)
+          OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
+            r.key IN ('ocean-receipt:'||s.id,'paypal-receipt:'||s.id,'klarna-approval:'||s.id,'afterpay-approval:'||s.id))))
+    LIMIT 1`,[cart,q.id,businessEnvironment(),cart?'storefront_checkout':'invoice',legacyClaimKey(cart?cartKey(q.id):invoiceKey(q.id)),sessions.map(s=>s.id)])
+  if (rows.length) blocked()
+  if (sessions.length) {
+    if (!retireSessions) return blocked()
+    await retireSessions(sessions)
+    // A module deletion uses its own connection. Re-read the entire fence
+    // under the same target lock before publishing any PSP action.
+    await guardLegacy(db,q)
+  }
 }
 
 export async function freeze(db:Connection,q:Quote,i:Intent) {

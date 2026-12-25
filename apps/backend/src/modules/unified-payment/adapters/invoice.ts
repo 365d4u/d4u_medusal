@@ -6,6 +6,7 @@ import { invoiceOrderSnapshot, invoiceRecord, invoiceRecordByToken, invoiceStatu
 import { resolveWooInvoice } from '../../../lib/woo-invoice-links'
 import { assertCardPaymentContact, type UnifiedCreate, type UnifiedResolve } from '../../../shared/contracts'
 import { installmentItems } from '../../oceanpayment/installments'
+import { invoiceKey } from '../../payment-shared/target'
 import { minorUnits } from '../../payment-shared/money-amount'
 import { sha256 } from '../../payment-shared/security'
 import { postingFact } from '../payment-fact'
@@ -27,7 +28,7 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     const revision=sha256(JSON.stringify([String(record.display_id),cents,record.currency_code,paymentVersion,
       record.contact_version??0,record.target_order_id??null]))
     return {type:'invoice',id:order.id,display:String(record.display_id),revision,cents,currency:record.currency_code,
-      customer:order.customer_id,owner:order.email,resources:['invoice:'+order.id],items:installmentItems(order),
+      customer:order.customer_id,owner:order.email,resources:[invoiceKey(order.id)],items:installmentItems(order),
       paid:!['unpaid','failed'].includes(status),plan:{collection:collection.id,paymentVersion,exempt:order.metadata.no_ocean_limit===true}}
   }
   async resolve({target,contact}:UnifiedResolve,create?:UnifiedCreate):Promise<Quote> {
@@ -38,7 +39,7 @@ export class InvoiceAdapter implements FulfillmentAdapter {
       create?provider(create.channel):'paypal_ppcp')
     if (woo?.view) {
       const v=woo.view,cents=Number(minorUnits(v.amount)),display=String(v.display_id)
-      return {type:'invoice',id:v.id,display,cents,currency:v.currency_code,plan:{},resources:['invoice:'+v.id],
+      return {type:'invoice',id:v.id,display,cents,currency:v.currency_code,plan:{},resources:[invoiceKey(v.id)],
         paid:v.status!=='unpaid',contact:payer,revision:sha256(JSON.stringify([display,cents,v.currency_code,0,0,null]))}
     }
     const record=woo?.record??(legacy?await invoiceRecord(target.number,target.key):await invoiceRecordByToken(target.token))

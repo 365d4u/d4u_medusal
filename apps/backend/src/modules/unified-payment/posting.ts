@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { Row } from '../customization/store'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules, PaymentSessionStatus } from '@medusajs/framework/utils'
@@ -7,6 +9,26 @@ import { minorUnits } from '../payment-shared/money-amount'
 import { businessEnvironment } from '../payment-shared/environment'
 import { PaymentError, type Intent } from './types'
 import { intent, transaction } from './store'
+
+// The Payment Module calls deletePayment before deleting its session. A
+// server-only scope permits precisely the prechecked provider/data pair,
+// never a flag supplied via Store API. Unknown providers cannot enter it.
+const retiring=new AsyncLocalStorage<Row>()
+export function localRetirement(provider:string,data:unknown) {
+  const session=retiring.getStore()
+  if (!session) return false
+  if (session.provider_id!==provider || !isDeepStrictEqual(session.data,data) ||
+      (session.data?.binding && session.data.binding.session_id!==session.id))
+    throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')
+  return true
+}
+export async function retireCartSessions(scope:MedusaContainer,sessions:Row[]) {
+  const supported=['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',
+    'pp_oceanpayment-klarna_oceanpayment','pp_oceanpayment-afterpay_oceanpayment','pp_system_default']
+  if (sessions.some(s=>!supported.includes(s.provider_id))) throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')
+  const service=scope.resolve(Modules.PAYMENT)
+  for (const s of sessions) await retiring.run(s,()=>service.deletePaymentSession(s.id))
+}
 
 // A PSP-free path through the region's existing provider IDs. No proof goes in
 // a Store request, workflow input or public session. The durable mapping alone
@@ -57,8 +79,15 @@ export async function postLocally<T>(scope:MedusaContainer,pool:Pool,row:Intent,
     const service=scope.resolve(Modules.PAYMENT)
     const sessions=await service.listPaymentSessions({payment_collection_id:collection})
     const matching=sessions.filter(s=>s.data?.unified_posting===row.id && s.provider_id===row.provider_id)
+    const foreign=sessions.filter(s=>s.id!==matching[0]?.id)
     if (matching.length>1 || (row.posting_session_id && matching[0]?.id!==row.posting_session_id) ||
-        (row.target_type==='cart' && sessions.some(s=>s.id!==matching[0]?.id)))
+        foreign.some(s=>row.target_type==='cart' || s.authorized_at || !['error','canceled'].includes(s.status) ||
+          s.data?.capture_id || s.data?.ocean_payment_id || s.data?.authorization_id || s.data?.unified_posting) ||
+        (foreign.length && (await pool.query(`SELECT 1 FROM unnest($1::text[]) AS other(id)
+          WHERE EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$2 AND session_id=other.id)
+          OR EXISTS (SELECT 1 FROM d4u_content_record WHERE deleted_at IS NULL AND
+            key IN ('ocean-receipt:'||other.id,'paypal-receipt:'||other.id,'klarna-approval:'||other.id,'afterpay-approval:'||other.id))
+          LIMIT 1`,[foreign.map(s=>s.id),row.business_env])).rows.length))
       throw new PaymentError('POSTING_SESSION_CONFLICT')
     // Unlike createPaymentSessionsWorkflow, this service call never deletes a
     // legacy invoice's other sessions. Recover a crash after create by mapping.

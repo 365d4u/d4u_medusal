@@ -2,6 +2,7 @@ import { notifyInstallmentChange } from '../../lib/klarna-notifications'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { isOceanAdjustment, isPayPalAdjustment, recordExternalNotice } from '../../modules/payment-shared/external-notices'
 import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
+import { blockedByUnified, customKeys, lockTarget } from '../../modules/payment-shared/target'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
 import { assertCardOceanMode, assertCardPaymentContact } from '../../shared/contracts'
@@ -200,6 +201,11 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       conflict('Saved payment contact differs')
     return saved
   }
+  const guard=async (tx:Connection)=>{
+    if (await blockedByUnified(tx,customKeys(card?.id??null,selected),undefined,true))
+      throw new CustomizationError(409,'PAYMENT_PENDING','Please check the previous payment first.')
+  }
+  await rt.transaction(guard)
   let intent = await prior(rt.reader)
   if (!intent) {
     if (order) assertMutable(order)
@@ -209,6 +215,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     // switch payment methods or update contact details without hitting a deadlock.
     if (card && cardInput) {
       const rawExisting = await pendingIntent(rt.reader, card.id, selected)
+      if (rawExisting && 'unified' in rawExisting) conflict('Payment pending')
       const existing = rawExisting ? normalized(rawExisting) : undefined
       if (existing && existing.payment_card_id === card.id &&
           ['pending_gateway', 'expired'].includes(existing.status) &&
@@ -229,6 +236,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     }
     const config = await gateway.lockConfig(provider)
     intent = await rt.transaction(async tx => {
+      await guard(tx)
       const locked = card ? await getCard(tx, card.id, false, true) : await getOrder(tx, target.id, true)
       if (card && locked.access_token !== card.access_token) notFound()
       const previous = await prior(tx)
@@ -285,6 +293,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   }
   if (intent.failure_code==='SESSION_LOCAL_FAILED') {
     intent = await rt.transaction(async tx=>{
+      await guard(tx)
       if (card) await getCard(tx,card.id,false,true)
       if (card) await assertNoPending(tx,card.id,selected,intent!.id)
       await tx.query(`UPDATE d4u_custom_payment_intent SET status='created',failure_code=NULL,updated_at=now()
@@ -419,6 +428,7 @@ export async function prepareAllocation(rt: CustomizationRuntime, tx: Transactio
   }
   const order = await getOrder(tx, i.custom_order_id!, true)
   requireDirectPaymentAccess(order, actor)
+  if (i.order_versions_json?.[order.id]!==order.version) conflict('Payment allocation changed')
   await tx.checkOrder?.(order,capturedAt?'post_capture':'capture',i.amount_cents,i.id)
   await validateSingle(rt, tx, order, fields)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
@@ -459,12 +469,14 @@ async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) 
   return normalized(failed)
 }
 
-// Commit evidence before attempting any native promotion. A second debit owns its own refund reservation and outbox event.
+// Commit evidence before promotion. An extra debit remains unallocated and generates a review event.
 async function rememberCapture(rt: CustomizationRuntime, id: string, capture: VerifiedCapture) {
   const observed = Date.now()
   const providerTime = Date.parse(capture.captured_at ?? '')
   const capturedAt = new Date(Number.isFinite(providerTime) && providerTime<=observed+300_000 ? providerTime : observed).toISOString()
   return rt.transaction(async tx => {
+    const source=await getIntent(tx,id)
+    await lockTarget(tx,customKeys(source.payment_card_id,source.selected_order_ids_json))
     const i = await getIntent(tx, id, true)
     if (!capture.provider_payment_id || capture.captured_amount_cents !== i.amount_cents || capture.currency_code !== i.currency_code)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Payment differs from the saved intent')
@@ -472,6 +484,7 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       family:isOcean(i.payment_provider)?'ocean':'paypal', id:capture.provider_payment_id, targetType:'custom_order',
       targetRef:i.custom_order_id ?? i.payment_card_id!, session:i.intent_no, amount:BigInt(i.amount_cents),
       currency:i.currency_code, extra,
+      custom:{id:i.id,card:i.payment_card_id,selected:i.selected_order_ids_json,versions:i.order_versions_json,started:i.created_at},
     })
     if (i.provider_payment_id === capture.provider_payment_id) {
       await record(false)
@@ -499,11 +512,12 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       return markUnallocated(tx, exception, 'ADDITIONAL_CAPTURE')
     }
     await claimCapture(tx, i.payment_provider, capture.provider_payment_id)
-    await record(false)
+    const allocation=await record(false)
     const saved = normalized(await update<PaymentIntent>(tx, 'payment_intent', i.id, { ...evidence,
       ...(i.gateway_session_json?.recovery && {gateway_session_json:{...i.gateway_session_json,
         recovery:{...recovery(i),classification:'captured',manual_review:false,next_recovery_at:null,rounds:0}}}),
       status: 'captured_pending_allocation', capture_lease_until: null }))
+    if (allocation==='unallocated_extra_capture') return markUnallocated(tx,saved,'ADDITIONAL_CAPTURE')
     return (i.status === 'expired' && !i.payment_card_id) || closed(i) ? markUnallocated(tx, saved, 'INTENT_CLOSED') : saved
   })
 }
@@ -554,6 +568,9 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
 
 async function reserveCapture(rt: CustomizationRuntime, id: string, approvedSession?: string) {
   return rt.transaction(async tx => {
+    const source=await getIntent(tx,id)
+    if (await blockedByUnified(tx,customKeys(source.payment_card_id,source.selected_order_ids_json),undefined,true))
+      conflict('Payment pending')
     const i = await getIntent(tx, id, true)
     if (approvedSession && (i.provider_session_id !== approvedSession || recovery(i).retired ||
         (i.payment_card_id && await pendingIntent(tx,i.payment_card_id,i.selected_order_ids_json,i.id))))
@@ -788,6 +805,8 @@ export async function dispatchWallet(rt: CustomizationRuntime, command: Command)
   if (supplied.length !== expected.length || !timingSafeEqual(supplied,expected)) notFound()
   await checkoutIntent(rt,i)
   return rt.transaction(async tx => {
+    if (await blockedByUnified(tx,customKeys(i.payment_card_id,i.selected_order_ids_json),undefined,true))
+      conflict('Payment pending')
     await getCard(tx,i.payment_card_id!,false,true)
     const current = await getIntent(tx,i.id,true)
     if (current.status !== 'pending_gateway' || !recovery(current).prepared || paid(current) ||

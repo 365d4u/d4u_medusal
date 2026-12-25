@@ -2,7 +2,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { ExecArgs } from '@medusajs/framework/types'
-import { Modules } from '@medusajs/framework/utils'
+import { withCartLock } from '../src/modules/storefront-checkout/database'
+import { createAttempt } from '../src/modules/storefront-checkout/attempts'
+import { beginStorefrontCapture } from '../src/modules/storefront-checkout/receipts'
+import { checkoutNative,cartRevision } from '../src/modules/storefront-checkout/cart'
+import { managedCheckoutError } from '../src/lib/storefront-cart-access'
+import { blockedByUnified } from '../src/modules/payment-shared/target'
+import { pendingIntent } from '../src/modules/customization/card-recovery'
+import { Modules,PaymentSessionStatus } from '@medusajs/framework/utils'
 import { addToCartWorkflow, updateProductVariantsWorkflow, createCartWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow,
   createStoresWorkflow, addShippingMethodToCartWorkflow } from '@medusajs/medusa/core-flows'
 import legacyExpiry from '../src/jobs/storefront-checkout-expiry'
@@ -13,7 +20,7 @@ import { createPaymentIntent, confirmCustomWebhook } from '../src/workflows/cust
 import { drainPaidNotifications } from '../src/lib/paid-notifications'
 import { prepareCustomerRetry } from '../src/lib/klarna-notifications'
 import configure from '../src/scripts/configure-store'
-import { createInvoice, invoiceRecord, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
+import { allocatedInvoice,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { paymentCore } from '../src/modules/unified-payment/runtime'
@@ -27,6 +34,7 @@ const address={first_name:'Test',last_name:'Checkout',address_1:'1 Main St',city
   country_code:'us',postal_code:'98101',province:'WA'}
 const contact={email:'payer@example.test',shipping_address:address}
 const env={
+  CUSTOM_STOREFRONT_URL:'https://localhost',
   UNIFIED_PAYMENT_INVOICE_ENABLED:'true',UNIFIED_PAYMENT_CART_ENABLED:'true',UNIFIED_PAYMENT_CARD_ENABLED:'true',
   OCEAN_ENABLED:'true',OCEAN_ACCOUNT:'fixture',OCEAN_TERMINAL:'card',OCEAN_SECURE_CODE:'test-key',OCEAN_PUBLIC_KEY:'test-public',
   OCEAN_APPLEPAY_TERMINAL:'apple',OCEAN_APPLEPAY_SECURE_CODE:'test-key',APPLEPAY_ENABLED:'true',
@@ -63,7 +71,7 @@ function transport(assertUnlocked:(ref:string)=>Promise<void>) {
       await assertUnlocked(body.purchase_units[0].custom_id)
       const id='PAYPAL'+orders.size
       const order={id,status:'CREATED',purchase_units:[{...body.purchase_units[0],payee:{merchant_id:'fixture'}}],
-        links:[{rel:'approve',href:'https://approve.invalid/'+id}]}
+        links:[{rel:'approve',href:'https://www.paypal.com/checkoutnow?token='+id}]}
       orders.set(id,order)
       return Response.json(order)
     }
@@ -118,6 +126,7 @@ export default async function run(args:ExecArgs) {
   }
   await migration('up')
   await migration('down')
+  assert.equal(await blockedByUnified(db,['cart:unmigrated'],undefined,true),false)
   await migration('up')
   console.info('PASS migration up/down/up')
   // The production operations audit sink is provisioned independently of Medusa migrations.
@@ -136,6 +145,16 @@ export default async function run(args:ExecArgs) {
   const psp=transport(async no=>{
     // A second connection can immediately acquire every target lock while
     // the actual protocol client is waiting for its HTTP response.
+    if (no.startsWith('payses_')) {
+      const probe=await one(`SELECT pg_try_advisory_xact_lock(hashtextextended(
+        'd4u:pay-target:test:'||COALESCE('cart:'||l.cart_id,'invoice:'||o.order_id),0))
+        AND (l.cart_id IS NULL OR pg_try_advisory_xact_lock(hashtextextended(
+        'd4u-account:storefront-cart:'||l.cart_id,0))) unlocked FROM payment_session s
+        LEFT JOIN cart_payment_collection l ON l.payment_collection_id=s.payment_collection_id
+        LEFT JOIN order_payment_collection o ON o.payment_collection_id=s.payment_collection_id WHERE s.id=$1`,[no])
+      if (probe?.unlocked!==true) held.push(no)
+      return
+    }
     const probe=await one(`SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(
       'd4u:pay-target:'||business_env||':'||resource,0))) unlocked FROM d4u_payment_intent,
       LATERAL unnest(resource_keys) resource WHERE intent_no=$1`,[no])
@@ -383,6 +402,97 @@ export default async function run(args:ExecArgs) {
       {code:'LEGACY_PAYMENT_IN_PROGRESS'})
     console.info('PASS legacy captured checkout prevents second generation debit')
 
+    const native=checkoutNative(container)
+    const legacyCart=async(cart_id:string,provider_id='pp_paypal_paypal')=>{
+      const cart_revision=cartRevision(await native.cart(cart_id))
+      return withCartLock(cart_id,work=>createAttempt(work,native,{cart_id,cart_revision,provider_id},
+        randomUUID(),{channels:[channel.id],ip:'8.8.8.8'},process.env.COOKIE_SECRET!))
+    }
+    const startUnpaid=async()=>{
+      const target=await cart()
+      await legacyCart(target.cart_id)
+      const attempt=await one('SELECT * FROM d4u_storefront_checkout_attempt WHERE cart_id=$1',[target.cart_id])
+      assert.equal(attempt.state,'awaiting_provider',attempt.failure_code)
+      assert.ok(attempt.payment_session_id)
+      return {target,attempt}
+    }
+    psp.approve(false)
+    for (const state of ['cancelled','expired','declined','canceled','error']) {
+      const target=await cart()
+      const coll=await native.collection(await native.cart(target.cart_id))
+      if (state==='canceled' || state==='error') {
+        const input={provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}}
+        const s=await payment.createPaymentSession(coll,input)
+        await payment.updatePaymentSession({...input,id:s.id,status:state==='error'?PaymentSessionStatus.ERROR:PaymentSessionStatus.CANCELED})
+      } else {
+        await legacyCart(target.cart_id,state==='declined'?'pp_oceanpayment_oceanpayment':'pp_paypal_paypal')
+        const old=await one('SELECT * FROM d4u_storefront_checkout_attempt WHERE cart_id=$1',[target.cart_id])
+        assert.equal(old.state,'awaiting_provider',old.failure_code)
+        await db.query('UPDATE d4u_storefront_checkout_attempt SET state=$1 WHERE id=$2',[state,old.id])
+      }
+      const calls=psp.requests.length
+      const started=await create(target,'ocean_card')
+      assert.equal(psp.requests.length,calls,'retirement must be offline')
+      assert.equal((await payment.listPaymentSessions({payment_collection_id:coll})).length,0)
+      const posted=await notice(started.ref)
+      assert.equal(posted.status,'settled',JSON.stringify(posted.error))
+      assert.equal((await one('SELECT count(*) n FROM order_cart WHERE cart_id=$1',[target.cart_id])).n,'1')
+      assert.equal((await payment.listPaymentSessions({payment_collection_id:coll})).length,1)
+    }
+    console.info('PASS P0-1 offline native retirement, five terminal states, five real completeCartWorkflow orders')
+    const waiting=await startUnpaid()
+    const blockLegacy=async(target:UnifiedTargetLocator)=>{
+      const input={version:1 as const,contact,target}
+      const quote=await core.resolve(input)
+      const before=psp.requests.length
+      await assert.rejects(core.create({...input,...quote,channel:'paypal',platform:'web'},randomUUID()),
+        {code:'LEGACY_PAYMENT_IN_PROGRESS'})
+      assert.equal(psp.requests.length,before)
+    }
+    await blockLegacy(waiting.target)
+    await db.query("UPDATE d4u_storefront_checkout_attempt SET state='initiating' WHERE id=$1",[waiting.attempt.id])
+    await blockLegacy(waiting.target)
+    await db.query("UPDATE d4u_storefront_checkout_attempt SET state='declined' WHERE id=$1",[waiting.attempt.id])
+    await db.query("INSERT INTO d4u_content_record(id,key,payload) VALUES ('pending-approval',$1,'{}')",
+      ['klarna-approval:'+waiting.attempt.payment_session_id])
+    await blockLegacy(waiting.target)
+    await db.query("DELETE FROM d4u_content_record WHERE id='pending-approval'")
+    await db.query("UPDATE d4u_storefront_checkout_attempt SET deleted_at=now() WHERE id=$1",[waiting.attempt.id])
+    await blockLegacy(waiting.target)
+    const authorized=await cart()
+    const coll=await native.collection(await native.cart(authorized.cart_id))
+    const paidSession=await payment.createPaymentSession(coll,{provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}})
+    await payment.authorizePaymentSession(paidSession.id,{})
+    await blockLegacy(authorized)
+    console.info('PASS P0-1 initiating, awaiting_provider, orphan pending, installment marker and authorized blocked before PSP')
+    const waitingInvoice=await createInvoice(container,{email:contact.email,items:[{title:'Ring',quantity:1,unit_price:150}]},
+      'test',randomUUID(),{suppressEmail:true})
+    const waitingBill=await invoiceRecord(String(waitingInvoice.display_id))
+    await beginInvoicePayment(container,waitingBill,{...contact,provider_id:'pp_paypal_paypal'},'8.8.8.8')
+    await blockLegacy({kind:'invoice',token:invoiceUnifiedToken(waitingBill)})
+    const lastMoment=await cart()
+    const approved=await create(lastMoment,'paypal')
+    await payment.createPaymentSession(await native.collection(await native.cart(lastMoment.cart_id)),{
+      provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}})
+    psp.approve()
+    const oldCount=psp.captures.length
+    assert.equal((await confirm(approved.return_token!)).error?.code,'LEGACY_PAYMENT_IN_PROGRESS')
+    assert.equal(psp.captures.length,oldCount)
+    console.info('PASS P0-2 pending invoice PayPal and last-moment native cart session, zero captures')
+    psp.approve(false)
+    for (let n=0;n<3;n++) {
+      const shared=await cart()
+      const competing=await Promise.allSettled([legacyCart(shared.cart_id),create(shared,'ocean_card')])
+      assert.equal(competing.filter(r=>r.status==='fulfilled').length,1)
+      const failed=competing.find(r=>r.status==='rejected')
+      assert.ok(failed && ['LEGACY_PAYMENT_IN_PROGRESS','PAYMENT_IN_PROGRESS'].includes(failed.reason.code))
+      assert.equal((await one(`SELECT count(*) n FROM (
+        SELECT id FROM d4u_storefront_checkout_attempt WHERE cart_id=$1 AND state='awaiting_provider'
+        UNION ALL SELECT id FROM d4u_payment_intent WHERE target_id=$1 AND status='awaiting_customer') s`,[shared.cart_id])).n,'1')
+    }
+    psp.approve()
+    console.info('PASS P0-2 three concurrent v1/v2 cart creation races, one winner each')
+
     async function klarna(target:UnifiedTargetLocator) {
       const bare=await create(target,'klarna')
       const back=await confirm(bare.return_token!)
@@ -462,7 +572,9 @@ export default async function run(args:ExecArgs) {
       FROM d4u_payment_intent WHERE id=$1`,[legacyRow.id])
     await assert.rejects(core.create({...oldCardInput,...oldCardQuote,platform:'web',channel:'paypal'},randomUUID()),
       {code:'LEGACY_PAYMENT_IN_PROGRESS'})
-    console.info('PASS previous-generation payment card authorization guard')
+    await db.query("UPDATE d4u_custom_payment_intent SET status='created',provider_session_id=NULL,gateway_session_json=NULL WHERE id='legacy'")
+    await blockLegacy(oldCard)
+    console.info('PASS previous-generation payment card authorization and unpublished created guard')
     const v1Target=deposit()
     const initial=await create(v1Target,'ocean_card')
     await core.cancel(initial.ref,initial.capability_token!)
@@ -472,9 +584,10 @@ export default async function run(args:ExecArgs) {
     await createPaymentIntent(rt,{actor:{type:'card',id:target_id},id:access_token,ip:'8.8.8.8',
       body:{...contact,contact_version:1,same_address:true,payment_provider:'klarna',idempotency_key:randomUUID()}})
     const saved=await one('SELECT * FROM d4u_custom_payment_intent WHERE payment_card_id=$1',[target_id])
-    const legacyNotice=async(status:string)=>{
+    const legacyNotice=async(status:string,legacy=saved)=>{
+      const saved=legacy
       const body:Row={account:'fixture',terminal:'klarna',methods:'Klarna',order_number:saved.intent_no,order_currency:'USD',
-        order_amount:'150.00',payment_id:saved.provider_session_id,notice_type:'transaction',response_type:'1',
+        order_amount:(Number(saved.amount_cents)/100).toFixed(2),payment_id:saved.provider_session_id,notice_type:'transaction',response_type:'1',
         payment_authType:'1',payment_status:status,payment_details:status==='-1'?'80000:Approved':'decline'}
       body.signValue=signature(body,RESPONSE_FIELDS)
       await confirmCustomWebhook(rt,'ocean',saved.intent_no,{body,headers:{}})
@@ -514,6 +627,128 @@ export default async function run(args:ExecArgs) {
     assert.equal((await one('SELECT count(*) n FROM d4u_order_payment_link WHERE external_tx_id=$1',[additional.provider_payment_id])).n,'1')
     console.info('PASS authenticated direct custom tranche after deposit and guest refusal')
     assert.match(JSON.stringify(psp.alerts),/重复扣款/)
+
+    const legacyCustom=async(id:string,card:boolean)=>{
+      const actor=card?{type:'card' as const,id}:{type:'customer' as const,id:member.id}
+      const token=card?(await one('SELECT access_token FROM d4u_custom_payment_card WHERE id=$1',[id])).access_token:id
+      return createPaymentIntent(rt,{actor,id:token,ip:'8.8.8.8',body:{...contact,billing_address:address,
+        ...(card?{contact_version:1,same_address:true}:{amount_cents:5000}),payment_provider:'klarna',idempotency_key:randomUUID()}})
+    }
+    const memberStart=async(target=direct)=>{
+      const input={version:1 as const,target,contact:{...contact,email:member.email!}}
+      return memberCore.create({...input,...await memberCore.resolve(input),channel:'ocean_card',platform:'android'},randomUUID())
+    }
+    const fenced=await cart()
+    const fenceColl=await native.collection(await native.cart(fenced.cart_id))
+    const cartFence=await create(fenced,'ocean_card')
+    const invoiceFence=await create(await invoice(),'ocean_card')
+    const billRecord=await invoiceRecord((await intent(db,invoiceFence.ref)).target_display_ref)
+    const cardFence=await create(deposit(),'ocean_card')
+    const cardRow=await intent(db,cardFence.ref)
+    const directFence=await memberStart()
+    const ids=[cartFence.ref,invoiceFence.ref,cardFence.ref,directFence.ref]
+    // Simulate a callback from an attempt handed to a browser before cutover.
+    await db.query(`INSERT INTO d4u_storefront_checkout_attempt
+        (id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,cart_id,cart_revision,provider_id,return_profile,
+         amount_major,currency_code,state,expires_at,payment_session_id,payment_collection_id)
+      VALUES ('rollback','rollback','unused','rollback','rollback',$1,'rev','pp_paypal_paypal','web',
+        '150.00','usd','awaiting_provider',now()+interval '5 minutes','old-session',$2)`,[fenced.cart_id,fenceColl])
+    const assertNoOldCapture=()=>assert.rejects(beginStorefrontCapture(url.href,'rollback','old-session'),/no longer eligible/)
+    const assertNoInvoice=async()=>{
+      assert.equal(await allocatedInvoice(billRecord.order_id),true)
+      await assert.rejects(beginInvoicePayment(container,billRecord,{},'8.8.8.8'),/not been confirmed/)
+      await assert.rejects(changeInvoicePaymentMethod(container,billRecord,{}),/not been confirmed/)
+    }
+    process.env.UNIFIED_PAYMENT_CART_ENABLED=process.env.UNIFIED_PAYMENT_CARD_ENABLED=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='false'
+    for (const status of ['created','awaiting_customer','capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
+      await db.query(`UPDATE d4u_payment_intent SET status=$2,captured_at=now(),provider_payment_id='mock-'||id,
+        verified_capture_json='{}' WHERE id=ANY($1::text[])`,[ids,status])
+      const count=psp.requests.length
+      assert.equal(await managedCheckoutError(db,fenced.cart_id,'cart'),'PAYMENT_IN_PROGRESS')
+      assert.equal(await managedCheckoutError(db,fenceColl,'collection'),'PAYMENT_IN_PROGRESS')
+      await assert.rejects(legacyCart(fenced.cart_id),{code:'PAYMENT_IN_PROGRESS'})
+      await assertNoOldCapture()
+      await assertNoInvoice()
+      for (const c of [false,true]) {
+        const id=c?cardRow.target_id:orderId
+        assert.ok(await pendingIntent(db,c?id:null,c?cardRow.plan_json.selected:[id]))
+        await assert.rejects(legacyCustom(id,c),{code:'PAYMENT_PENDING'})
+      }
+      assert.equal(psp.requests.length,count)
+    }
+    await db.query("UPDATE d4u_payment_intent SET status='cancelled',captured_at=NULL,provider_payment_id=NULL,verified_capture_json=NULL WHERE id=ANY($1::text[])",[ids])
+    for (const [type,id] of [['storefront_checkout',fenced.cart_id],['invoice',billRecord.order_id]]) {
+      await db.query(`INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,
+        target_ref,session_id,amount_minor,currency_code,allocation_status)
+        VALUES ('test','ocean',$1,$2,$3,'prior',15000,'usd','manual_resolution_required')`,['prior-'+type,type,id])
+    }
+    await assertNoOldCapture()
+    await assertNoInvoice()
+    process.env.UNIFIED_PAYMENT_CART_ENABLED=process.env.UNIFIED_PAYMENT_CARD_ENABLED=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='true'
+    console.info('PASS P0-2 disabled flags, all four target types, six active v2 states, legacy captures and manual evidence fences')
+
+    const race=deposit()
+    const seed=await create(race,'ocean_card')
+    const raceCard=(await intent(db,seed.ref)).target_id
+    await core.cancel(seed.ref,seed.capability_token!)
+    const racers=await Promise.allSettled([legacyCustom(raceCard,true),create(race,'ocean_card')])
+    assert.equal(racers.filter(r=>r.status==='fulfilled').length,1,JSON.stringify(racers))
+    assert.equal((await one(`SELECT count(*) n FROM (
+      SELECT id FROM d4u_custom_payment_intent WHERE payment_card_id=$1 AND status IN ('created','pending_gateway')
+      UNION ALL SELECT id FROM d4u_payment_intent WHERE target_id=$1 AND status IN ('created','awaiting_customer')) s`,[raceCard])).n,'1')
+    console.info('PASS P0-2 simultaneous v1/v2 card creation, one winner')
+
+    const extras=()=>psp.alerts.filter(a=>JSON.stringify(a).includes('重复扣款')).length
+    const assertExtra=async(no:string,before:number)=>{
+      assert.equal((await one('SELECT allocation_status FROM d4u_payment_gateway_evidence WHERE session_id=$1',[no])).allocation_status,
+        'unallocated_extra_capture')
+      assert.equal(extras(),before+1)
+    }
+    const priorCard=deposit()
+    const delayed=await create(priorCard,'ocean_card')
+    const delayedRow=await intent(db,delayed.ref)
+    await core.cancel(delayed.ref,delayed.capability_token!)
+    await legacyCustom(delayedRow.target_id,true)
+    const v1Paid=await one('SELECT * FROM d4u_custom_payment_intent WHERE payment_card_id=$1',[delayedRow.target_id])
+    await legacyNotice('1',v1Paid)
+    const previous=extras()
+    assert.equal((await notice(delayed.ref)).error?.code,'unallocated_extra_capture')
+    await assertExtra(delayedRow.intent_no,previous)
+    assert.equal((await one('SELECT count(*) n FROM d4u_custom_payment_tranche WHERE payment_card_id=$1',[delayedRow.target_id])).n,'1')
+    console.info('PASS P0-2 v1 card winner, late v2 debit isolated and alerted')
+
+    await legacyCustom(orderId,false)
+    const oldDirect=await one("SELECT * FROM d4u_custom_payment_intent WHERE custom_order_id=$1 AND status='pending_gateway'",[orderId])
+    await db.query("UPDATE d4u_custom_payment_intent SET status='cancelled' WHERE id=$1",[oldDirect.id])
+    const won=await memberPay(direct,'ocean_card')
+    assert.deepEqual(won.plan_json.versions,oldDirect.order_versions_json)
+    const beforeLate=extras()
+    await assert.rejects(legacyNotice('1',oldDirect),{code:'UNALLOCATED_NEEDS_REFUND'})
+    await assertExtra(oldDirect.intent_no,beforeLate)
+    assert.equal(Number((await one('SELECT paid_total_cents FROM d4u_custom_order WHERE id=$1',[orderId])).paid_total_cents),25000)
+    console.info('PASS P0-2 v2 tranche winner, same-version late v1 debit isolated and alerted')
+
+    const manualTarget=deposit()
+    const late=await create(manualTarget,'ocean_card')
+    await core.cancel(late.ref,late.capability_token!)
+    const primary=await create(manualTarget,'ocean_card')
+    assert.equal((await notice(primary.ref,'1',undefined,'151.00')).status,'manual_review_required')
+    // Simulate missing evidence on a pre-repair record: the sibling alone must be decisive.
+    await db.query('DELETE FROM d4u_payment_gateway_evidence WHERE session_id=$1',[(await intent(db,primary.ref)).intent_no])
+    const beforeExtra=extras()
+    assert.equal((await notice(late.ref)).error?.code,'unallocated_extra_capture')
+    await assertExtra((await intent(db,late.ref)).intent_no,beforeExtra)
+    const manualOrder=(await memberPay(deposit(),'ocean_card')).plan_json.selected[0]
+    const manualDirect={...direct,custom_order_id:manualOrder}
+    const oldTranche=await memberStart(manualDirect)
+    await memberCore.cancel(oldTranche.ref,oldTranche.capability_token!)
+    const newTranche=await memberStart(manualDirect)
+    assert.equal((await notice(newTranche.ref,'1',undefined,'51.00')).status,'manual_review_required')
+    const extraTranches=extras()
+    assert.equal((await notice(oldTranche.ref)).error?.code,'unallocated_extra_capture')
+    await assertExtra((await intent(db,oldTranche.ref)).intent_no,extraTranches)
+    assert.equal(Number((await one('SELECT paid_total_cents FROM d4u_custom_order WHERE id=$1',[manualOrder])).paid_total_cents),15000)
+    console.info('PASS P0-2 v2 manual siblings on card and direct tranche, second charges isolated and alerted')
     assert.match(JSON.stringify(psp.alerts),/人工核对入账/)
     const setPrice=async(amount:number,sale:boolean)=>{
       await updateProductVariantsWorkflow(container).run({input:{product_variants:[{id:variant.id,

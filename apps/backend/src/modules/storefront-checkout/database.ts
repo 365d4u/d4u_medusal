@@ -1,3 +1,5 @@
+import { setTimeout as wait } from 'node:timers/promises'
+import { blockedByUnified, cartKey, claimLegacy, legacyClaimKey, lockTarget } from '../payment-shared/target'
 import type { AccountWork } from '../customer-account/database'
 import { accountDatabase } from '../customer-account/database'
 import { database } from '../payment-shared/security'
@@ -25,14 +27,50 @@ async function withStorefrontLocks<T>(fn: (db: AccountWork) => Promise<T>) {
   }
 }
 
-export function lockCart(db: AccountWork, cartId: string) {
-  return db.lock('storefront-cart:'+cartId)
+// The receipt store predates the unified table. A rolling migration must
+// not reintroduce an advisory lock spanning provider I/O on old workers.
+async function hasReceiptStore(db:AccountWork) {
+  return !!(await db.query(`SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('d4u_content_record')
+    AND attname='payload' AND NOT attisdropped`)).rows.length
+}
+const editKey=(id:string)=>'storefront-cart:'+id
+export async function lockCart(db: AccountWork, cartId: string) {
+  await db.lock(editKey(cartId))
+  if (!await hasReceiptStore(db)) return
+  // Edits/merges still serialize on the existing session lock. A checkout
+  // releases that lock after publishing its claim and needs no lock to clear it.
+  const deadline=Date.now()+10000
+  while ((await db.query(`SELECT 1 FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL
+    AND (payload->>'until')::timestamptz>clock_timestamp()`,[legacyClaimKey(cartKey(cartId))])).rows.length) {
+    if (Date.now()>=deadline) throw new CheckoutError(503,'CART_BUSY')
+    await wait(30)
+  }
 }
 
-export function withCartLock<T>(cartId: string, fn: (db: AccountWork) => Promise<T>) {
+export function withCartLock<T>(cartId: string, fn: (db: AccountWork) => Promise<T>, payment=true) {
   return withStorefrontLocks(async db=>{
-    await lockCart(db,cartId)
-    return fn(db)
+    if (!payment || !await hasReceiptStore(db)) {
+      await lockCart(db,cartId)
+      return fn(db)
+    }
+    // Fixed order: edit barrier -> target -> lease. No advisory lock or
+    // transaction survives into a checkout workflow or a provider callback.
+    const deadline=Date.now()+10000
+    const key=cartKey(cartId)
+    do {
+      const release=await db.transaction(async tx=>{
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['d4u-account:'+editKey(cartId)])
+        await lockTarget(tx,[key])
+        if (await blockedByUnified(tx,[key])) throw new CheckoutError(409,'PAYMENT_IN_PROGRESS')
+        return claimLegacy(tx,key)
+      })
+      if (release) {
+        try {return await fn(db)}
+        finally {await release(db)}
+      }
+      await wait(30)
+    } while (Date.now()<deadline)
+    throw new CheckoutError(503,'CART_BUSY')
   })
 }
 

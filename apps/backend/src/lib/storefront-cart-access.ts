@@ -1,3 +1,4 @@
+import { blockedByUnified, cartKey, invoiceKey, withLegacyClaim } from '../modules/payment-shared/target'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
 import { database } from '../modules/payment-shared/security'
@@ -153,7 +154,9 @@ export function mergeCartAttribution(previous: Partial<Record<keyof AttributionV
 
 // Storefront-managed sessions can only be replaced or completed through the
 // capability-bearing facade. Verified gateway webhooks call native workflows directly.
-async function managedCheckoutError(db: Connection, key: string, source: 'cart' | 'collection') {
+export async function managedCheckoutError(db: Connection, key: string, source: 'cart' | 'collection') {
+  const cart=source==='cart'?key:await collectionCart(db,key)
+  if (cart && await blockedByUnified(db,[cartKey(cart)])) return 'PAYMENT_IN_PROGRESS'
   const {rows} = await db.query(`SELECT 1 FROM d4u_storefront_checkout_attempt
     WHERE ${source === 'cart' ? 'cart_id' : 'payment_collection_id'}=$1 AND deleted_at IS NULL AND state NOT IN ('declined','cancelled') LIMIT 1`,[key])
   if (rows.length) return 'USE_CHECKOUT_ATTEMPT'
@@ -195,14 +198,19 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
       if (source === 'complete' || source === 'collection') {
         const code = await managedCheckoutError(db,req.params.id,source === 'complete' ? 'cart' : 'collection')
         if (code) return res.status(409).json({code})
+        const pool=database(process.env.DATABASE_URL!)
+        const busy=():never=>{throw new CheckoutError(409,'PAYMENT_IN_PROGRESS')}
+        if (!id && source==='collection') {
+          const {rows:[order]}=await pool.query('SELECT order_id FROM order_payment_collection WHERE payment_collection_id=$1 AND deleted_at IS NULL',[req.params.id])
+          if (order) return withLegacyClaim(pool,invoiceKey(order.order_id),busy,()=>write(req,res,db))
+        }
       }
       return write(req,res,db)
     }
-    // Invoice payment collections have no associated cart.
-    if (!id && source === 'collection') return execute(database(process.env.DATABASE_URL!))
-    if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
     try {
-      return await withCartLock(id,execute)
+      if (!id && source==='collection') return await execute(database(process.env.DATABASE_URL!))
+      if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
+      return await withCartLock(id,execute,source!=='path')
     } catch (error) {
       if (error instanceof CheckoutError) return res.status(error.status).json({code:error.code})
       throw error

@@ -1,6 +1,7 @@
 import { checkoutInitialization, type CheckoutInitialization } from './initialization'
 import { businessEnvironment } from '../payment-shared/environment'
-import { localPosting } from '../unified-payment/posting'
+import { assertNativeSessionAvailable } from '../payment-shared/target'
+import { localPosting, localRetirement } from '../unified-payment/posting'
 import { postingEvidence } from '../storefront-checkout/posting'
 import { paypalEventCapture, paypalException, recordPaypalException } from './events'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
@@ -167,6 +168,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     if (order.status === 'APPROVED' && !order.purchase_units[0].payments?.captures?.length &&
         !order.purchase_units[0].payments?.authorizations?.length) {
       if (binding.attempt_ref) await beginStorefrontCapture(this.options.database_url,binding.attempt_ref,binding.session_id)
+      else await assertNativeSessionAvailable(database(this.options.database_url),binding.session_id)
       if (invoice) {
         // Fence superseded invoice PayPal orders so a stale return can NEVER capture after a switch/re-submit.
         const {rows} = await database(this.options.database_url).query(`SELECT 1
@@ -178,7 +180,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
             AND coalesce(i.payload->>'payment_version','0')=$4
             AND coalesce(s.data->>'invoice_payment_version','0')=$4
             AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$5
-              AND e.target_type='invoice' AND e.target_ref=i.payload->>'order_id' AND e.allocation_status='allocated')`,
+              AND e.target_type='invoice' AND e.target_ref=i.payload->>'order_id' AND e.allocation_status IN ('allocated','manual_resolution_required'))`,
         [binding.session_id,String(input.data!.invoice_number),binding.order_id,String(input.data?.invoice_payment_version ?? 0),businessEnvironment()])
         if (rows.length!==1) return {status:PaymentSessionStatus.ERROR,data:input.data}
       }
@@ -238,7 +240,10 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     if (status === PaymentSessionStatus.PENDING_AUTHORIZATION) throw new Error('PayPal payment is awaiting confirmation. Please do not pay again.')
     return { data: input.data }
   }
-  async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
+  async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> {
+    if (localRetirement('pp_paypal_paypal',input.data)) return {data:input.data}
+    return this.cancelPayment(input)
+  }
   // Includes Medusa complete-cart compensation after a captured payment.
   async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
     denyAutomaticRefund()
