@@ -322,7 +322,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal((await sql("SELECT count(*)::int AS n FROM chat_messages WHERE medusa_customer_id='old'"))[0].n,2)
     assert.equal(historyReads,2)
   })
-  await t.test('OAuth history retries only the denied cursor and commits both pages once',async test=>{
+  await t.test('OAuth history retries only the denied nextCursor and stores both CRM data pages once',async test=>{
     const requests = []
     let grants = 0
     const api = await server((req,res)=>{
@@ -330,8 +330,17 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       const cursor = new URL(req.url,'http://localhost').searchParams.get('cursor')
       requests.push([cursor,req.headers.authorization,req.headers['x-workspace-id']])
       if (cursor && grants===1) { res.statusCode=401; return res.end() }
-      const record = {...event,canonical_crm_id:'84002',crm_message_id:cursor?'8022':'8021'}
-      res.end(JSON.stringify({messages:[record],next_cursor:cursor?null:'next+page'}))
+      const record = {
+        canonical_crm_id:'84002',workspace_id:'2',crm_message_id:cursor?'8022':'8021',crm_conversation_id:'8020',
+        channel:cursor?'live_chat':'whatsapp',direction:'outbound',kind:cursor?'image':'text',
+        text:cursor?null:'Support reply',attachments:cursor?[{type:'image'}]:[],sender:{display_name:'Private Name'},
+        external_message_id:null,medusa_customer_id:cursor?'oauth':null,cus_code:cursor?'C123':null,
+        revision:2,is_edited:false,edited_at:null,occurred_at:'2026-01-01T00:00:00Z',
+      }
+      const data = cursor ? [{...record,cards:[{title:'Order'}]},
+        {...record,crm_message_id:'8023',medusa_customer_id:'other'},
+        {...record,crm_message_id:'8024',account_id:'live_chat_official'}] : [record]
+      res.end(JSON.stringify({canonical_crm_id:'84002',data,nextCursor:cursor?null:'next+page'}))
     })
     test.after(()=>api.http.close())
     const oauth = await createApp(pool,{...c,CRM_OPEN_API_BASE_URL:api.url,CRM_OPEN_API_RESOURCE:api.url+'/open-api',CRM_OPEN_API_CLIENT_ID:'local-id',
@@ -344,6 +353,12 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal(result.json().messages.length,2)
     }
     assert.equal(grants,2)
+    const saved = await sql(`SELECT crm_message_id,channel,text,cards_json,sender_display_name FROM chat_messages
+      WHERE medusa_customer_id='oauth' AND is_history ORDER BY crm_message_id`)
+    assert.deepEqual(saved,[
+      {crm_message_id:'8021',channel:'whatsapp',text:'Support reply',cards_json:[],sender_display_name:'365D4U Support'},
+      {crm_message_id:'8022',channel:'live_chat',text:null,cards_json:[{title:'Order'}],sender_display_name:'365D4U Support'},
+    ])
     assert.deepEqual(requests,[[null,'Bearer access1','2'],['next+page','Bearer access1','2'],['next+page','Bearer access2','2']])
   })
   await t.test('customer merge updates local binding, never transfers messages to another Medusa account',async()=>{

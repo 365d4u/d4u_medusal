@@ -14,6 +14,30 @@ const env = {
 }
 const oauth = {CRM_OPEN_API_CLIENT_ID:'id+1',CRM_OPEN_API_CLIENT_SECRET:'secret&=2'}
 
+test('history normalizes CRM data and nextCursor, strips sender details and checks the response scope',async t=>{
+  const row = {
+    workspace_id:'2',canonical_crm_id:'237094',crm_conversation_id:'510',crm_message_id:'511',
+    channel:'whatsapp',direction:'outbound',kind:'text',text:null,attachments:[],
+    sender:{role:'agent',display_name:'Private Name',email:'private@example.test'},
+    revision:3,is_edited:false,edited_at:null,occurred_at:'2026-01-01T00:00:00Z',
+    cus_code:null,medusa_customer_id:null,external_message_id:null,
+  }
+  const page = {canonical_crm_id:'237094',data:[row],nextCursor:'opaque+cursor'}
+  const replies = [page,{data:[],nextCursor:null},{data:[]},{...page,canonical_crm_id:'99'},
+    {...page,data:[{...row,workspace_id:'1'}]}]
+  const mock = await server((req,res)=>res.end(JSON.stringify(replies.shift())))
+  t.after(()=>mock.http.close())
+  const read = historyClient(config({...env,CRM_OPEN_API_BASE_URL:mock.url,CRM_OPEN_API_BEARER_TOKEN:'fixed'}))
+  const load = ()=>read('237094',undefined,new AbortController().signal)
+  const first = await load()
+  assert.equal(first.next_cursor,'opaque+cursor')
+  assert.deepEqual(first.messages,[{...row,sender:{},revision:'3',cards:[]}])
+  assert.equal((await load()).next_cursor,null)
+  assert.equal((await load()).next_cursor,undefined)
+  await assert.rejects(load(),/scope mismatch/)
+  await assert.rejects(load(),/scope mismatch/)
+})
+
 test('history exchanges form credentials once per concurrent batch and renews 60 seconds early',async t=>{
   let now = Date.now()
   t.mock.method(Date,'now',()=>now)

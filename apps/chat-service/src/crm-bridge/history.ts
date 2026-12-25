@@ -20,8 +20,10 @@ export async function backfill(pool:Pool,c:Config,a:LiveChatClaims,readPage:Retu
     for (;;) {
       const page = await readPage(crm,cursor,signal)
       for (const d of page.messages) {
-        if (d.canonical_crm_id!==crm || (d.medusa_customer_id && d.medusa_customer_id!==a.sub) ||
-          (d.channel==='live_chat' && d.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)) continue
+        if (d.canonical_crm_id!==crm || (d.medusa_customer_id && d.medusa_customer_id!==a.sub)) continue
+        // Open API identifies the live chat account by workspace when account_id is absent.
+        if (d.channel==='live_chat' && (d.account_id == null
+          ? d.workspace_id!==c.CRM_WORKSPACE_ID : d.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)) continue
         await insertVisible(tx,b,d,true)
       }
       if (!page.next_cursor) break
