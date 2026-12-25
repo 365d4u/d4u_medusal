@@ -5,7 +5,7 @@ import { mediaOnce } from './media'
 
 export async function syncOnce(dry=false,reconcile=false) {
   const api=apiClient()
-  const state=await api<State>('state?media_limit=0'+(reconcile?'&reconcile=1':''))
+  const state=await api<State>('state?media_limit=0'+(reconcile?'&reconcile=1':'&conflicts=1'))
   const marks:Watermarks=Object.fromEntries(state.streams.map(s=>[s.stream_key,s.cursor_ts]))
   const times=streams.map(s=>marks[s]).filter((t):t is string=>!!t).map(Date.parse)
   const expected_watermark=times.length?new Date(Math.max(...times)).toISOString():null
@@ -19,11 +19,19 @@ export async function syncOnce(dry=false,reconcile=false) {
     if (!dry) await api('apply-batch',{reconcile_summary:{...source,lag_seconds,lag_alert}})
     return {order_count:source.order_count,count_delta,digest_match,lag_seconds,lag_alert,alert:lag_alert || !digest_match || !!count_delta}
   }
-  const {stream_cursors,skipped,...groups}=await readOnly(url,db=>snapshot(db,marks,integer('OVERLAP_MINUTES',10,1440)))
+  if (!state.conflict_emails) throw new Error('Missing conflict inventory')
+  const {stream_cursors,skipped,conflict_snapshot,...groups}=await readOnly(url,db=>
+    snapshot(db,marks,integer('OVERLAP_MINUTES',10,1440),state.conflict_emails))
   const size=integer('BATCH_SIZE',100,250)
   // The last request is the only checkpoint. Any interrupted run replays idempotent pages.
   if (!dry) {
-    for (const [name,rows] of Object.entries(groups)) {
+    const {customers,...orders}=groups
+    const {owners,...evidence}=conflict_snapshot
+    for (let i=0;i<customers.length;i+=size)
+      await api('apply-batch',{expected_watermark,customers:customers.slice(i,i+size)})
+    for (let i=0;i<owners.length;i+=size)
+      await api('apply-batch',{expected_watermark,conflict_snapshot:{...evidence,owners:owners.slice(i,i+size)}})
+    for (const [name,rows] of Object.entries(orders)) {
       for (let i=0;i<rows.length;i+=size)
         await api('apply-batch',{expected_watermark,[name]:rows.slice(i,i+size)})
     }

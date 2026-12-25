@@ -31,13 +31,27 @@ const cursor = z.strictObject({
   stream_key:z.enum(flowStreams),cursor_ts:timestamp,cursor_text:text(128).nullish(),
   cursor_bigint:z.string().regex(/^\d{1,19}$/).nullish(), rows:cents.optional(),
 })
+// Each page carries complete owner sets for its addresses. An omitted address
+// is unknown, only an explicit [] certifies that it has no remaining owner.
+const address = text(254).toLowerCase()
+const conflictSnapshot = z.strictObject({
+  snapshot_at:timestamp,
+  conflict_emails:z.array(address).max(10000),
+  owners:z.array(z.strictObject({email:address,customer_nos:z.array(key).max(1000)})).min(1).max(250),
+}).refine(({conflict_emails,owners})=>{
+  const conflicts=new Set(conflict_emails)
+  return new Set(owners.map(o=>o.email)).size===owners.length && owners.every(({email,customer_nos})=>
+    new Set(customer_nos).size===customer_nos.length && conflicts.has(email)===(customer_nos.length>1))
+})
 export const flowBatch = z.strictObject({
   customers:z.array(customer).max(250).default([]), orders:z.array(order).max(250).default([]),
   deleted_order_nos:z.array(key).max(250).default([]), shipping_media:z.array(media).max(250).default([]),
   stream_cursors:z.array(cursor).max(flowStreams.length).default([]),
   expected_watermark:timestamp.nullish(),
+  conflict_snapshot:conflictSnapshot.optional(),
   reconcile_summary:z.strictObject({order_count:cents,order_digest:hash,lag_seconds:cents,lag_alert:z.boolean()}).optional(),
-})
+}).refine(b=>!b.conflict_snapshot || (!b.customers.length && b.expected_watermark!==undefined &&
+  (b.expected_watermark===null || Date.parse(b.conflict_snapshot.snapshot_at)>=Date.parse(b.expected_watermark))))
 export type FlowBatch = z.infer<typeof flowBatch>
 export const flowMediaKey = /^c365\/order-media\/finished\/([0-9a-f]{2})\/([0-9a-f]{64})\.(webp|mp4)$/
 const receipt = {job_id:text(128),lease:text(128).optional()}
@@ -50,11 +64,13 @@ export const flowTransfer = z.discriminatedUnion('status',[
 export type FlowTransfer = z.infer<typeof flowTransfer>
 export const flowStateQuery = z.strictObject({
   media_limit:z.string().regex(/^\d{1,3}$/).transform(Number).pipe(z.number().max(100)).default(20),
+  conflicts:z.enum(['0','1']).default('0'),
   claim:z.enum(['0','1']).default('0'),reconcile:z.enum(['0','1']).default('0'),
 })
 export interface FlowSyncState {
   streams:{stream_key:string,cursor_ts:string|null,cursor_text:string|null,cursor_bigint:string|null,
     last_success_at:string|null,consecutive_failures:number}[]
+  conflict_emails?:string[]
   pending_media_jobs:number
   failed_media_jobs:number
   media_jobs:{job_id:string,source_url:string,lease?:string}[]

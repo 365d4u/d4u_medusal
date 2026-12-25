@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { identityStatusLabel } from '../../src/components/customers/identity-status-label.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -1207,4 +1209,19 @@ test('Item 659 Stage 2: unrelated customer features (secondary emails, conflict 
   assert.equal(mergeDialog.includes('if (!canMergeCustomers)'), true)
   assert.equal(mergeDialog.includes('if (!canMergeCustomers) return null'), true)
   assert.equal(mergeDialog.includes('isCustomerMergeTransitionDenied'), true)
+})
+
+test('conflict badges render each peer as a switch to that profile, with a compact fallback', () => {
+  const selected: string[] = []
+  const select = (no: string) => selected.push(no)
+  const row = makeIdentity({ status: 'conflict', conflict_peer_customer_nos: ['CUS009138', 'CUS014099'] })
+  const nodes = identityStatusLabel(row, 'zh-CN', select)
+  assert.ok(Array.isArray(nodes))
+  assert.match(renderToStaticMarkup(nodes), /^与 <button.*CUS009138.*CUS014099.* 冲突$/)
+  for (const node of nodes) {
+    if (typeof node !== 'string') node.props.onClick()
+  }
+  assert.deepEqual(selected, row.conflict_peer_customer_nos)
+  assert.equal(identityStatusLabel({ ...row, conflict_peer_customer_nos: [] }, 'zh-CN', select), '冲突')
+  assert.equal(identityStatusLabel({ ...row, status: 'active' }, 'zh-CN', select), '正常')
 })

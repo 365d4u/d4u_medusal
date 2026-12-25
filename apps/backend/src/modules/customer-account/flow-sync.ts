@@ -14,14 +14,16 @@ async function orderSummary(db:Connection) {
       WHERE fulfillment_mode='bespoke' AND deleted_at IS NULL AND NOT is_test AND status NOT IN ('cancelled','canceled')) o`)).rows[0]
 }
 
-export async function syncState(db:Connection,limit:number,claim:boolean,reconcile:boolean):Promise<FlowSyncState> {
+export async function syncState(db:Connection,limit:number,claim:boolean,reconcile:boolean,conflicts=false):Promise<FlowSyncState> {
   const {rows:streams}=await db.query<FlowSyncState['streams'][number]>(`SELECT stream_key,cursor_ts,cursor_text,
       cursor_bigint::text,last_run_at,last_success_at,consecutive_failures,last_stats
     FROM public.d4u_flow_sync_state ORDER BY stream_key`)
   const {rows:[counts]}=await db.query<{pending_media_jobs:number,failed_media_jobs:number}>(`SELECT
     count(*) FILTER (WHERE status='pending')::int pending_media_jobs,
     count(*) FILTER (WHERE status='failed')::int failed_media_jobs FROM public.d4u_media_transfer_job`)
-  return {streams,...counts,media_jobs:await pendingTransfers(db,limit,claim),
+  const conflict_emails=conflicts?(await db.query<{email_normalized:string}>(`SELECT DISTINCT email_normalized
+    FROM public.d4u_customer_identity WHERE status='conflict' ORDER BY email_normalized`)).rows.map(r=>r.email_normalized):undefined
+  return {streams,conflict_emails,...counts,media_jobs:await pendingTransfers(db,limit,claim),
     summary:reconcile?await orderSummary(db):undefined}
 }
 
@@ -84,7 +86,7 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
       FROM public.d4u_flow_sync_state WHERE stream_key<>'reconcile'`,[batch.expected_watermark])
     if (!current.ok) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
-  await syncFlowCustomers(db,batch.customers)
+  await syncFlowCustomers(db,batch.customers,batch.conflict_snapshot)
   await syncOrders(db,batch)
   if (batch.reconcile_summary) {
     const actual=await orderSummary(db), source=batch.reconcile_summary

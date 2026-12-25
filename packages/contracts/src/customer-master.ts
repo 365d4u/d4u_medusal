@@ -29,6 +29,7 @@ export interface AdminCustomerIdentity {
   medusa_customer_id: string | null
   is_primary: boolean
   status: CustomerIdentityStatus
+  readonly conflict_peer_customer_nos?: string[]
   verified_at: string | null
   source: string
   source_id: string | null
@@ -84,7 +85,7 @@ export interface AdminCustomerProfileDetail extends AdminCustomerProfileSummary 
   identities: AdminCustomerIdentity[]
   merged_from_customer_nos: string[]
   merge_logs: AdminCustomerMergeLog[]
-  /** Counts are independent, may overlap and are null without the corresponding order grant. */
+  /** Unified bespoke and standard counts respectively. Legacy keys retained for clients. */
   order_stats: { flow_count: number | null, native_count: number | null }
 }
 export interface AdminCustomerProfileDetailResponse { profile: AdminCustomerProfileDetail }

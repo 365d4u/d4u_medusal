@@ -4,10 +4,15 @@ import type { FlowBatch } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
 import { emailLocalPart } from './customer-name'
 import { inspectFlowEmail } from './flow-customer-candidates'
+import { reconcileFlowConflicts } from './flow-sync-conflicts'
 import { blockedImportEmails } from './flow-customer-import'
 import { insertSilentCustomers, lockAccountOwners, silentOwner, type SilentCustomer } from './silent-accounts'
 
-export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers']) {
+export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot']) {
+  if (snapshot) {
+    const {affected,preferred}=await reconcileFlowConflicts(db,snapshot)
+    return refreshPrimary(db,affected,preferred)
+  }
   if (!customers.length) return
   // Resolve ownership at source precision, including updates within one millisecond.
   // Older workers omit updated_at. Break ties by customer number, never page order.
@@ -62,14 +67,14 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
   // Retire only our own grants. Never reactivate an explicit operator revocation.
   await db.query(`UPDATE public.d4u_customer_identity i SET status='revoked',is_primary=false,updated_at=now()
     FROM jsonb_to_recordset($1) c(customer_no text,emails text[],status text)
-    WHERE i.customer_no=c.customer_no AND i.source='flow' AND i.verified_at IS NULL AND i.status='active'
+    WHERE i.customer_no=c.customer_no AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL AND i.status='active'
       AND (c.status<>'active' OR NOT i.email_normalized=ANY(c.emails))`,[JSON.stringify(profiles)])
   const blocked=await blockedImportEmails(db,claims,state.owners)
   const create:SilentCustomer[]=[]
   for (const {email_normalized:email,flow_cus_id:cus,conflict} of claims) {
     if (conflict || (counts.get(email)??0)>1) {
       await db.query(`UPDATE public.d4u_customer_identity SET status='conflict',is_primary=false,updated_at=now()
-        WHERE email_normalized=$1 AND source='flow' AND verified_at IS NULL AND status='active'`,[email])
+        WHERE email_normalized=$1 AND source IN ('flow','flow_reconciled') AND verified_at IS NULL AND status='active'`,[email])
       continue
     }
     const owner=silentOwner(state,email)
@@ -85,15 +90,19 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     if (rows.length && !owner.member) create.push({id,email,cus})
   }
   await insertSilentCustomers(db,create,randomUUID(),'flow-sync-v1')
+  await refreshPrimary(db,profiles.map(p=>p.customer_no))
+}
+
+async function refreshPrimary(db:Connection,numbers:string[],preferred:string[]=[]) {
   // If the previous primary disappeared, promote only a Flow-owned, unverified row.
   await db.query(`WITH candidates AS (
       SELECT DISTINCT ON (i.customer_no) i.id FROM public.d4u_customer_identity i
-      WHERE i.customer_no=ANY($1) AND i.status='active' AND i.source='flow' AND i.verified_at IS NULL
+      WHERE i.customer_no=ANY($1) AND i.status='active' AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity live
           WHERE live.customer_no=i.customer_no AND live.status='active' AND live.is_primary)
-      ORDER BY i.customer_no,i.created_at,i.id)
+      ORDER BY i.customer_no,(i.medusa_customer_id=ANY($2)) DESC NULLS LAST,i.created_at,i.id)
     UPDATE public.d4u_customer_identity SET is_primary=true,updated_at=now() WHERE id IN (SELECT id FROM candidates)`,
-    [profiles.map(p=>p.customer_no)])
+    [numbers,preferred])
   // Release stale primary pointers only when they belonged to a retired Flow identity.
   await db.query(`WITH choice AS (
       SELECT p.customer_no,(SELECT i.medusa_customer_id FROM public.d4u_customer_identity i
@@ -101,9 +110,10 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
         ORDER BY i.is_primary DESC,i.created_at,i.id LIMIT 1) AS owner
       FROM public.d4u_customer_profile p WHERE p.customer_no=ANY($1) AND p.source='legacy_flow_migration'
         AND (p.primary_medusa_customer_id IS NULL OR EXISTS (SELECT 1 FROM public.d4u_customer_identity old
-          WHERE old.customer_no=p.customer_no AND old.source='flow' AND old.status<>'active'
+          WHERE old.customer_no=p.customer_no AND old.source IN ('flow','flow_reconciled','legacy_flow_migration')
+            AND old.verified_at IS NULL AND old.status<>'active'
             AND old.medusa_customer_id=p.primary_medusa_customer_id)))
     UPDATE public.d4u_customer_profile p SET primary_medusa_customer_id=c.owner,updated_at=now(),version=version+1
     FROM choice c WHERE p.customer_no=c.customer_no AND p.primary_medusa_customer_id IS DISTINCT FROM c.owner`,
-    [profiles.map(p=>p.customer_no)])
+    [numbers])
 }

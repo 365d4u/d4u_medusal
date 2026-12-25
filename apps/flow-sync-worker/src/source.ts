@@ -43,48 +43,66 @@ export async function readOnly<T>(url:string,read:(client:Client)=>Promise<T>) {
   } finally { await client.end() }
 }
 
-export async function snapshot(db:Client,marks:Watermarks,overlap:number) {
+export async function snapshot(db:Client,marks:Watermarks,overlap:number,inventory:string[]=[]) {
   const end:Date=(await db.query('SELECT transaction_timestamp() cutoff')).rows[0].cutoff
   const bounds=(name:Stream)=>[marks[name]?new Date(Date.parse(marks[name]!)-overlap*60000):'-infinity',end]
   // Respond IDs are bigint in the feed but free text in the directory. Compare
   // as text, never cast user-entered data or round IDs through JS numbers.
-  const {rows:merges}=await db.query<{old_no:string|null,new_no:string|null,unambiguous:boolean}>(`WITH owners AS MATERIALIZED (
+  const {rows:merges}=await db.query<{old_no:string|null,new_no:string|null,unambiguous:boolean,changed:boolean}>(`WITH owners AS MATERIALIZED (
       SELECT btrim(respond_id) contact,min(customer_no) no,max(greatest(updated_at,deleted_at)) changed
       FROM public.new_customers WHERE nullif(btrim(respond_id),'') IS NOT NULL
       GROUP BY 1 HAVING count(DISTINCT customer_no)=1
     ), targets AS (
       SELECT merged_contact_id FROM public.respond_merge GROUP BY 1 HAVING count(DISTINCT final_primary_contact_id)=1
     )
-    SELECT src.no old_no,dst.no new_no,t.merged_contact_id IS NOT NULL unambiguous
+    SELECT src.no old_no,dst.no new_no,t.merged_contact_id IS NOT NULL unambiguous,
+      greatest(m.created_at,m.updated_at) BETWEEN $1 AND $2 OR src.changed BETWEEN $3 AND $4 AS changed
     FROM public.respond_merge m LEFT JOIN targets t USING(merged_contact_id)
     LEFT JOIN owners src ON src.contact=m.merged_contact_id::text
-    LEFT JOIN owners dst ON dst.contact=m.final_primary_contact_id::text
-    WHERE greatest(m.created_at,m.updated_at) BETWEEN $1 AND $2 OR src.changed BETWEEN $3 AND $4`,
+    LEFT JOIN owners dst ON dst.contact=m.final_primary_contact_id::text`,
     [...bounds('respond_merge'),...bounds('new_customers')])
   const mergeMap=new Map<string,string>()
+  const changedMerges=new Set<string>()
   let skipped_merges=0
   for (const m of merges) {
     const from=key(m.old_no),to=key(m.new_no)
-    if (!m.unambiguous || !from || !to || from===to) { skipped_merges++; continue }
+    if (!m.unambiguous || !from || !to || from===to) { if (m.changed) skipped_merges++; continue }
     mergeMap.set(from,to)
+    if (m.changed) { changedMerges.add(from); changedMerges.add(to) }
   }
-  const {rows:directory}=await db.query<DirectoryRow>(`WITH directory AS MATERIALIZED (
-      SELECT customer_no, ARRAY(SELECT lower(addr) FROM
-        regexp_split_to_table(coalesce(email,''),'[[:space:],;/，；、]+') WITH ORDINALITY a(addr,ord)
-        WHERE addr<>'' GROUP BY lower(addr) ORDER BY min(ord)) emails,
-        coalesce(is_deleted,false) is_deleted,deleted_at,merged_into_customer_no,updated_at,
-        nullif(btrim(crm_id),'') crm_id,nullif(btrim(phone),'') phone,nullif(btrim(current_contact_channel),'') contact_channel
-      FROM public.new_customers
-    ), collisions AS MATERIALIZED (
-      SELECT e FROM directory CROSS JOIN LATERAL unnest(emails) e
-      WHERE NOT is_deleted AND deleted_at IS NULL AND merged_into_customer_no IS NULL GROUP BY e HAVING count(*)>1
+  // Use the same tokenization for the delta and the complete live directory.
+  // In particular a trailing full stop must not turn a duplicate into a sole owner.
+  const spaces='\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+  const tokens=`regexp_split_to_table(coalesce(email,''),'[[:space:]${spaces},;/／，；、]+') WITH ORDINALITY a(addr,ord)`
+  const normalized="lower(rtrim(addr,'.。'))"
+  const mailbox="^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+[.][^@[:space:][:cntrl:]]+$"
+  const {rows:claims}=await db.query<{email:string,customer_nos:string[]}>(`WITH live AS (
+      SELECT customer_no,${normalized} email FROM public.new_customers CROSS JOIN LATERAL ${tokens}
+      WHERE NOT coalesce(is_deleted,false) AND deleted_at IS NULL AND merged_into_customer_no IS NULL
+        AND NOT upper(btrim(customer_no))=ANY($1::text[])
     )
-    SELECT customer_no,emails,is_deleted,deleted_at,merged_into_customer_no,crm_id,phone,contact_channel,
-      to_json(updated_at) AS updated_at,
-      ARRAY(SELECT e FROM unnest(emails) e WHERE e IN (SELECT e FROM collisions)) conflict_emails
-    FROM directory WHERE greatest(updated_at,deleted_at) BETWEEN $1 AND $2 OR customer_no=ANY($3::text[])
-    ORDER BY customer_no`,[...bounds('new_customers'),[...mergeMap.keys(),...mergeMap.values()]])
-  const customers=directory.map(row=>customer(row,mergeMap)).filter(r=>r!==null)
+    SELECT email,array_agg(DISTINCT customer_no ORDER BY customer_no) customer_nos FROM live
+    WHERE length(email) BETWEEN 3 AND 254 AND email ~ '${mailbox}'
+    GROUP BY email HAVING count(DISTINCT customer_no)>1 OR email=ANY($2::text[])
+    ORDER BY email`,[[...mergeMap.keys()],inventory])
+  const ownership=new Map(inventory.map(email=>[email,[] as string[]]))
+  const collisions=new Set<string>()
+  for (const {email,customer_nos} of claims) {
+    const nos=customer_nos.map(n=>key(n))
+    if (nos.some(n=>!n) || new Set(nos).size!==nos.length) throw new Error('Ambiguous directory key')
+    ownership.set(email,nos as string[])
+    if (nos.length>1) collisions.add(email)
+  }
+  const conflict_snapshot={snapshot_at:end.toISOString(),conflict_emails:[...collisions],
+    owners:[...ownership].map(([email,customer_nos])=>({email,customer_nos}))}
+  const {rows:directory}=await db.query<DirectoryRow>(`SELECT customer_no,
+      ARRAY(SELECT ${normalized} FROM ${tokens} WHERE ${normalized} ~ '${mailbox}' GROUP BY ${normalized} ORDER BY min(ord)) emails,
+      coalesce(is_deleted,false) is_deleted,deleted_at,merged_into_customer_no,to_json(updated_at) updated_at,
+      nullif(btrim(crm_id),'') crm_id,nullif(btrim(phone),'') phone,nullif(btrim(current_contact_channel),'') contact_channel
+    FROM public.new_customers WHERE greatest(updated_at,deleted_at) BETWEEN $1 AND $2 OR customer_no=ANY($3::text[])
+    ORDER BY customer_no`,[...bounds('new_customers'),[...changedMerges]])
+  const customers=directory.map(row=>customer({...row,conflict_emails:row.emails.filter(e=>collisions.has(e))},mergeMap))
+    .filter(r=>r!==null)
 
   const {rows:payments}=await db.query(`SELECT DISTINCT product_no FROM public.new_product_payment_detail_allocations
     WHERE greatest(updated_at,synced_at) BETWEEN $1 AND $2`,bounds('new_product_payment_detail_allocations'))
@@ -112,11 +130,11 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number) {
   const deleted_order_nos=events.length?(await db.query(`SELECT no FROM unnest($1::text[]) no
     WHERE NOT EXISTS (SELECT FROM public.new_products p WHERE upper(btrim(p.product_no))=upper(no))`,
     [events.map(r=>r.no)])).rows.map(r=>key(r.no)).filter(n=>n!==null):[]
-  const counts=[customers.length,merges.length,orders.length,payments.length,shipping_media.length,events.length]
+  const counts=[customers.length,merges.filter(m=>m.changed).length,orders.length,payments.length,shipping_media.length,events.length]
   const stream_cursors=streams.map((stream_key,i)=>({stream_key,cursor_ts:end.toISOString(),rows:counts[i]}))
   const skipped={merges:skipped_merges,customers:directory.length-customers.length,
     orders:products.length-orders.length,shipping_media:media.length-shipping_media.length}
-  return {customers,orders,shipping_media,deleted_order_nos,stream_cursors,skipped}
+  return {conflict_snapshot,customers,orders,shipping_media,deleted_order_nos,stream_cursors,skipped}
 }
 
 export async function summary(db:Client) {

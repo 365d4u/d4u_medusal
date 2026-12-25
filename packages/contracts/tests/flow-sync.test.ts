@@ -16,3 +16,24 @@ test('Flow wire contract is bounded and accepts only explicit ownership and comp
   assert.equal(flowTransfer.safeParse({job_id:'job',status:'succeeded'}).success,false)
   assert.equal(flowTransfer.safeParse({job_id:'job',status:'failed'}).success,true)
 })
+
+test('conflict snapshots require one complete, consistent ownership set per key and a watermark',()=>{
+  const email='case@example.test',snapshot_at=new Date().toISOString()
+  const parse=(owners:unknown[],conflict_emails?:string[])=>flowBatch.safeParse({
+    expected_watermark:null,conflict_snapshot:{snapshot_at,owners,conflict_emails},
+  }).success
+  const single={email,customer_nos:['CUS1']}
+  const multiple={email,customer_nos:['CUS1','CUS2']}
+  assert.ok(parse([single],[]))
+  assert.ok(parse([{email,customer_nos:[]}],[]))
+  assert.ok(parse([multiple],[email]))
+  assert.ok(!parse([single]))
+  assert.ok(!parse([single],[email]))
+  assert.ok(!parse([multiple],[]))
+  assert.ok(!parse([{email}],[]))
+  assert.ok(!parse([single,{...single,email:email.toUpperCase()}],[]))
+  assert.ok(!parse([{email,customer_nos:['cus1','CUS1']}],[email]))
+  const conflict_snapshot={snapshot_at,owners:[single],conflict_emails:[]}
+  assert.ok(!flowBatch.safeParse({conflict_snapshot}).success)
+  assert.ok(!flowBatch.safeParse({conflict_snapshot,expected_watermark:new Date(Date.parse(snapshot_at)+1).toISOString()}).success)
+})

@@ -21,6 +21,7 @@ import {
   formatBigIntUsd,
   formatUnifiedOrderError,
   parseUnifiedOrdersCustomerFilter,
+  parseUnifiedOrdersMode,
   shouldShowPaymentProgressBar,
   translateFulfillmentMode,
   translateStudioStage,
@@ -104,7 +105,7 @@ function UnifiedOrdersPageContent() {
     initialCustomerFilter.customerCode
   )
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all')
-  const [modeFilter, setModeFilter] = React.useState<ModeFilter>('all')
+  const [modeFilter, setModeFilter] = React.useState<ModeFilter>(() => parseUnifiedOrdersMode(searchParams))
   const [offset, setOffset] = React.useState(0)
 
   const [loading, setLoading] = React.useState(true)
@@ -150,6 +151,8 @@ function UnifiedOrdersPageContent() {
     const qParam = (searchParams.get('q') || '').trim()
     const openIdParam = (searchParams.get('openId') || '').trim()
     const nextCustomer = parseUnifiedOrdersCustomerFilter(searchParams)
+    setModeFilter(parseUnifiedOrdersMode(searchParams))
+    setOffset(0)
     if (qParam && qParam !== submittedQ) {
       setSearchInput(qParam)
       setSubmittedQ(qParam)

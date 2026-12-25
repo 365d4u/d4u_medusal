@@ -1,0 +1,119 @@
+import { randomBytes,randomUUID } from 'node:crypto'
+import { generateEntityId } from '@medusajs/framework/utils'
+import type { FlowBatch } from '../../shared/contracts'
+import type { Connection } from '../customization/store'
+import { historicalMailboxCollision } from './customer-root'
+import { inspectFlowEmail } from './flow-customer-candidates'
+import { insertSilentCustomers,lockAccountOwners,silentOwner,type SilentCustomer } from './silent-accounts'
+
+type Snapshot=NonNullable<FlowBatch['conflict_snapshot']>
+const directory='jsonb_to_recordset($1) d(email text,customer_nos text[])'
+// Backfill copied both automated and manual mirror records under the same source.
+const automatic=`i.source IN ('flow','legacy_flow_migration','flow_reconciled') AND i.verified_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email manual
+    WHERE manual.id=i.source_id AND manual.source='admin_manual')`
+
+// Run in the same serialized transaction as the watermark check. Only a complete
+// mailbox snapshot can retire conflicts. Never infer ownership from a delta page.
+export async function reconcileFlowConflicts(db:Connection,snapshot:Snapshot) {
+  const conflicts=new Set(snapshot.conflict_emails)
+  const owners=snapshot.owners.filter(o=>inspectFlowEmail(o.email).email===o.email)
+  const emails=owners.map(o=>o.email).sort()
+  const data=JSON.stringify(owners)
+  await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('d4u-flow:customer-mirror',0))")
+  await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('d4u:customer-backfill',0))")
+  const state=await lockAccountOwners(db,emails,[],true)
+  // Match the profile-before-identity lock order of staff edits and merges.
+  const {rows:profiles}=await db.query<{customer_no:string}>(`SELECT customer_no FROM public.d4u_customer_profile
+    WHERE customer_no=ANY($1) OR customer_no IN (
+      SELECT customer_no FROM public.d4u_customer_identity WHERE email_normalized=ANY($2))
+    ORDER BY customer_no FOR UPDATE`,[owners.flatMap(o=>o.customer_nos),emails])
+  const affected=profiles.map(p=>p.customer_no)
+  const {rows:existing}=await db.query<{email_normalized:string}>(`SELECT email_normalized
+    FROM public.d4u_customer_identity WHERE email_normalized=ANY($1) AND status='conflict'
+    ORDER BY customer_no,id FOR UPDATE`,[emails])
+  const pending=new Set(existing.map(i=>i.email_normalized))
+
+  // Record both sides of new collisions. A missing survivor stays in the retry
+  // inventory if account ownership cannot be established on this run.
+  const claims=owners.flatMap(({email,customer_nos})=>conflicts.has(email) || pending.has(email)
+    ?customer_nos.map(customer_no=>({id:'CID_'+randomBytes(16).toString('hex').toUpperCase(),customer_no,email})) :[])
+  await db.query(`INSERT INTO public.d4u_customer_identity(id,customer_no,email_normalized,status,source,snapshot_at)
+    SELECT c.id,c.customer_no,c.email,'conflict','flow',now()
+    FROM jsonb_to_recordset($1) c(id text,customer_no text,email text)
+    JOIN public.d4u_customer_profile p USING(customer_no)
+    WHERE p.status='active' AND p.source='legacy_flow_migration'
+    ON CONFLICT(customer_no,email_normalized) DO NOTHING`,[JSON.stringify(claims)])
+  await db.query(`UPDATE public.d4u_customer_identity i SET status='conflict',is_primary=false,updated_at=now()
+    FROM ${directory} WHERE i.email_normalized=d.email AND cardinality(d.customer_nos)>1
+      AND i.customer_no=ANY(d.customer_nos) AND i.status='active' AND ${automatic}`,[data])
+  // The storefront also checks the legacy mirror. Only retire the exact
+  // automatic mirror of a losing conflict. Never release a verified address.
+  await db.query(`WITH retired AS (
+      UPDATE public.d4u_customer_identity i SET status='revoked',is_primary=false,updated_at=now()
+      FROM ${directory} WHERE i.email_normalized=d.email AND NOT i.customer_no=ANY(d.customer_nos)
+        AND i.status='conflict' AND ${automatic}
+      RETURNING i.customer_no,i.email_normalized
+    )
+    UPDATE public.d4u_flow_customer_email e SET email_status='revoked',is_primary=false,snapshot_at=now(),updated_at=now()
+    FROM retired r WHERE e.email_normalized=r.email_normalized AND e.flow_cus_id=r.customer_no
+      AND e.source='flow_sync' AND e.email_status IN ('active','conflict_multi_cus')`,[data])
+
+  const candidates=owners.flatMap(({email,customer_nos})=>{
+    if (!pending.has(email) || conflicts.has(email) || customer_nos.length!==1) return []
+    const [cus]=customer_nos
+    const owner=silentOwner(state,email)
+    if (owner.status!=='ok') return []
+    return [{email,cus,member:owner.member?.id,prior:owner.member?.prior_cus,id:owner.member?.id??generateEntityId(undefined,'cus')}]
+  })
+  // Keep independent denials (manual decisions, holds, foreign account links,
+  // credentials, and ambiguous order staging). A revoked peer is not an owner.
+  const {rows:promoted}=await db.query<SilentCustomer & {member:string|null}>(`
+    UPDATE public.d4u_customer_identity i SET status='active',is_primary=false,medusa_customer_id=c.id,
+      source='flow_reconciled',
+      snapshot_at=least($2::timestamptz,now()),updated_at=now()
+    FROM jsonb_to_recordset($1) c(email text,cus text,id text,member text,prior text)
+    JOIN public.d4u_customer_profile p ON p.customer_no=c.cus
+    WHERE i.email_normalized=c.email AND i.customer_no=c.cus AND i.status='conflict'
+      AND p.status='active' AND p.source='legacy_flow_migration' AND ${automatic}
+      AND (i.medusa_customer_id IS NULL OR i.medusa_customer_id=c.member)
+      AND (c.prior IS NULL OR c.prior=c.cus OR EXISTS (SELECT 1 FROM public.d4u_customer_profile merged
+        WHERE merged.customer_no=c.prior AND merged.status='merged' AND merged.merged_into_customer_no=c.cus))
+      AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity other WHERE other.id<>i.id
+        AND ((other.email_normalized=c.email AND other.status<>'revoked')
+          OR (other.medusa_customer_id=c.id AND other.email_normalized<>c.email)))
+      AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_profile other
+        WHERE other.primary_medusa_customer_id=c.id AND other.status='active' AND other.customer_no<>c.cus)
+      AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
+        LEFT JOIN public.d4u_flow_customer_staging s ON s.flow_cus_id=e.flow_cus_id
+        WHERE (e.linked_customer_id=c.id AND e.email_normalized<>c.email)
+          OR (e.email_normalized=c.email AND (e.email_status<>'revoked' OR e.flow_cus_id=c.cus)
+            AND (e.flow_cus_id<>c.cus OR e.email_status NOT IN ('active','conflict_multi_cus')
+              OR e.source<>'flow_sync' OR (e.crm_id IS NOT NULL AND e.crm_id IS DISTINCT FROM s.crm_id)
+              OR (e.linked_customer_id IS NOT NULL AND e.linked_customer_id IS DISTINCT FROM c.member))))
+      AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
+        WHERE s.flow_email_normalized=c.email AND s.audit_bucket='C1_MULTI_CUS'
+          AND NOT (s.updated_at<least($2::timestamptz,now()) AND ${historicalMailboxCollision}))
+    RETURNING c.email,c.cus,c.id,c.member`,[JSON.stringify(candidates),snapshot.snapshot_at])
+  await insertSilentCustomers(db,promoted.filter(c=>!c.member),randomUUID(),'flow-sync-v1')
+  await db.query(`UPDATE public.d4u_flow_customer_email e SET email_status='active',linked_customer_id=c.id,snapshot_at=now(),updated_at=now()
+    FROM jsonb_to_recordset($1) c(email text,cus text,id text)
+    WHERE e.email_normalized=c.email AND e.flow_cus_id=c.cus AND e.source='flow_sync'
+      AND e.email_status='conflict_multi_cus'`,[JSON.stringify(promoted)])
+  await db.query(`WITH decisions AS (
+      SELECT p.customer_no,CASE WHEN bool_or(i.status='conflict') THEN 'conflict_multi_cus'
+        WHEN bool_or(i.status='active') THEN 'ok' ELSE 'no_email' END AS audit
+      FROM public.d4u_customer_profile p JOIN public.d4u_customer_identity i USING(customer_no)
+      WHERE p.customer_no=ANY($1) AND p.source='legacy_flow_migration'
+        AND p.audit_status IN ('ok','no_email','conflict_multi_cus')
+      GROUP BY p.customer_no
+    )
+    UPDATE public.d4u_customer_profile p SET audit_status=d.audit,version=p.version+1,updated_at=now()
+    FROM decisions d WHERE p.customer_no=d.customer_no AND p.audit_status<>d.audit`,[affected])
+  await db.query(`UPDATE public.d4u_flow_customer_staging s SET audit_status=p.audit_status,updated_at=now()
+    FROM public.d4u_customer_profile p WHERE s.flow_cus_id=p.customer_no AND p.customer_no=ANY($1)
+      AND s.audit_status='conflict_multi_cus' AND p.audit_status IN ('ok','no_email')
+      AND p.source='legacy_flow_migration' AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email e
+        WHERE e.flow_cus_id=s.flow_cus_id AND e.email_status IN ('conflict_multi_cus','hold_overflow'))`,[affected])
+  return {affected,preferred:promoted.map(c=>c.id)}
+}

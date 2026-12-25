@@ -82,7 +82,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
       ('self','o','O1','website_admin','staff','finished','image','https://img.3654u.top/self.jpg',now(),3)`)
   const protectedValues=()=>one(`SELECT md5(row_to_json(i)::text) identity,md5(row_to_json(m)::text) media,
       (SELECT md5(row_to_json(p)::text) FROM provider_identity p WHERE p.id='login') credential
-    FROM d4u_customer_identity i CROSS JOIN d4u_order_stage_media m WHERE i.source='website_auth' AND m.id='self'`)
+    FROM d4u_customer_identity i CROSS JOIN d4u_order_stage_media m WHERE i.source='website_auth' AND i.customer_no='C1' AND m.id='self'`)
   const before=await protectedValues()
   await flow.query("UPDATE new_customers SET updated_at=date_trunc('second',now())-interval '1.123456 seconds' WHERE customer_no='C1'")
   const source=await readOnly(url.href,db=>snapshot(db,{},10))
@@ -160,6 +160,111 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   assert.equal((await mediaOnce((url,opts)=>fetch(origin+new URL(url).pathname,opts))).succeeded,1)
   assert.ok(uploaded)
   assert.deepEqual(await readdir(dir),[])
+  await t.test('unchanged survivors and pre-existing conflicts resolve on the normal incremental run',async()=>{
+    const member='cus_01M36V7JEQR1X8T489TD5ZFR9B'
+    await flow.query(`INSERT INTO new_customers(customer_no,email,updated_at) VALUES
+      ('CUS009138','clear@example.test',now()-interval '30 days'),
+      ('CUS013555','CLEAR@example.test;clear@example.test',now()-interval '30 days'),
+      ('CUS014120','merged@example.test',now()-interval '30 days'),
+      ('CUS014099','merged@example.test',now()-interval '30 days'),
+      ('CUS015000','old@example.test',now()-interval '30 days'),
+      ('CUS015001',NULL,now()-interval '30 days');
+      UPDATE new_customers SET email='',updated_at=now() WHERE customer_no='CUS009138';
+      UPDATE new_customers SET is_deleted=true,merged_into_customer_no='CUS014099',updated_at=now()
+        WHERE customer_no='CUS014120';
+      UPDATE new_customers SET updated_at=now()-interval '30 days' WHERE customer_no IN ('C3','C4');
+      UPDATE new_customers SET email='invalid'||chr(160)||'DUP@example.test。' WHERE customer_no='C4'`)
+    await db.query(`INSERT INTO customer(id,email,has_account) VALUES ('${member}','clear@example.test',true);
+      INSERT INTO auth_identity(id,app_metadata) VALUES ('clear-auth','{"customer_id":"${member}"}');
+      INSERT INTO provider_identity(id,entity_id,provider,auth_identity_id,provider_metadata)
+        VALUES ('clear-login','clear@example.test','customer-emailpass','clear-auth','{"password":"keep"}');
+      INSERT INTO d4u_customer_auth_identity(id,customer_id,provider,provider_subject,email_normalized)
+        VALUES ('google','${member}','google','keep-google','clear@example.test');
+      INSERT INTO d4u_customer_profile(customer_no,source,audit_status)
+        SELECT n,'legacy_flow_migration','conflict_multi_cus' FROM unnest(ARRAY[
+          'CUS009138','CUS013555','CUS014120','CUS014099','CUS015000','CUS015001']) n;
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,
+        order_no,status,audit_bucket,link_source,issue_flags)
+        VALUES ('FS_'||repeat('D',32),'old','old','CUS009138','clear@example.test',
+          'old','old','C1_MULTI_CUS','hold','["multi_cus_same_email"]');
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,audit_status)
+        SELECT customer_no,audit_status FROM d4u_customer_profile WHERE customer_no LIKE 'CUS%';
+      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,email_status)
+        SELECT 'FCE_'||upper(md5(flow_cus_id)),flow_cus_id,
+          CASE WHEN flow_cus_id IN ('CUS009138','CUS013555') THEN 'clear'
+            WHEN flow_cus_id IN ('CUS014099','CUS014120') THEN 'merged' ELSE 'old' END||'@example.test',
+          'conflict_multi_cus' FROM d4u_flow_customer_staging;
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source,source_id)
+        SELECT 'CID_'||substr(id,5),flow_cus_id,email_normalized,'conflict','legacy_flow_migration',id
+        FROM d4u_flow_customer_email WHERE flow_cus_id<>'CUS015000'`)
+    const creds=()=>one(`SELECT row_to_json(p) password,row_to_json(g) google FROM provider_identity p
+      CROSS JOIN d4u_customer_auth_identity g WHERE p.id='clear-login'`)
+    const saved=await creds()
+    const inventory=(await request('state?conflicts=1')).conflict_emails
+    const delta=await readOnly(url.href,c=>snapshot(c,{new_customers:new Date().toISOString()},10,inventory))
+    assert.deepEqual(delta.customers.find(c=>c.customer_no==='CUS009138').emails,[])
+    assert.equal(delta.customers.some(c=>['CUS013555','CUS014099','CUS015000','CUS015001'].includes(c.customer_no)),false)
+    assert.deepEqual(delta.conflict_snapshot.conflict_emails,['dup@example.test'])
+    assert.equal(process.env.BATCH_SIZE,'1')
+    await syncOnce()
+    const result=async()=>(await db.query(`SELECT customer_no,i.status,i.is_primary,i.medusa_customer_id,
+        p.primary_medusa_customer_id,p.audit_status,p.version,i.updated_at
+      FROM d4u_customer_identity i JOIN d4u_customer_profile p USING(customer_no)
+      WHERE customer_no LIKE 'CUS%' ORDER BY customer_no`)).rows
+    const first=await result()
+    assert.equal(first.length,6)
+    for (const row of first) {
+      const active=['CUS013555','CUS014099','CUS015000'].includes(row.customer_no)
+      assert.equal(row.status,active?'active':'revoked')
+      assert.equal(row.is_primary,active)
+      assert.equal(row.audit_status,active?'ok':'no_email')
+      assert.equal(row.medusa_customer_id,row.primary_medusa_customer_id)
+      if (active) assert.ok(row.medusa_customer_id)
+    }
+    assert.equal(first[1].medusa_customer_id,member)
+    assert.equal((await one("SELECT first_name FROM customer WHERE email='merged@example.test'")).first_name,'merged')
+    const {customerOrderAccess}=require('../../backend/src/modules/customer-account/customer-root.ts')
+    assert.equal((await customerOrderAccess(db,member,'clear@example.test')).root_customer_no,'CUS013555')
+    assert.equal((await one("SELECT link_source FROM d4u_flow_order_staging WHERE source_key='old'")).link_source,'hold')
+    assert.deepEqual((await request('state?conflicts=1')).conflict_emails,['dup@example.test'])
+    assert.equal(await one("SELECT 1 FROM customer WHERE email='dup@example.test'"),undefined)
+    await syncOnce()
+    assert.deepEqual(await result(),first)
+    assert.deepEqual(await creds(),saved)
+    await db.query("UPDATE d4u_flow_order_staging SET updated_at=now() WHERE source_key='old'")
+    assert.equal(await customerOrderAccess(db,member,'clear@example.test'),null)
+    for (const table of ['d4u_customer_auth_mail_outbox','d4u_custom_outbox_event','d4u_tracking_outbox_event'])
+      assert.equal(await one('SELECT 1 FROM '+table),undefined)
+  })
+  await t.test('one ordinary sync repairs 46 historical pairs with no customer delta across page boundaries',async()=>{
+    process.env.BATCH_SIZE='17'
+    await flow.query(`UPDATE new_customers SET updated_at=now()-interval '30 days',deleted_at=NULL;
+      INSERT INTO new_customers(customer_no,email,updated_at)
+      SELECT 'CUS'||n,CASE WHEN n<20047 THEN 'batch'||n||'@example.test' END,now()-interval '30 days'
+      FROM generate_series(20001,20092) n`)
+    await db.query(`INSERT INTO d4u_customer_profile(customer_no,source,audit_status)
+      SELECT 'CUS'||n,'legacy_flow_migration','conflict_multi_cus' FROM generate_series(20001,20092) n;
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source,status)
+      SELECT 'CID_'||upper(md5(n::text)),'CUS'||n,'batch'||(20001+(n-20001)%46)||'@example.test','flow','conflict'
+      FROM generate_series(20001,20092) n;
+      UPDATE d4u_customer_identity SET is_primary=true WHERE customer_no='CUS20001';
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source,status,is_primary,verified_at)
+      VALUES ('CID_'||repeat('9',32),'CUS20001','primary@example.test','website_auth','active',true,now()),
+        ('CID_'||repeat('8',32),'CUS20047','kept@example.test','website_auth','active',true,now())`)
+    assert.equal((await syncOnce()).counts.customers,0)
+    const totals=()=>one(`SELECT count(*) FILTER (WHERE i.status='active' AND i.medusa_customer_id IS NOT NULL
+      AND p.audit_status='ok')::int AS linked,count(*) FILTER (WHERE i.status='revoked')::int AS retired,
+      count(*) FILTER (WHERE i.is_primary)::int AS primaries,sum(p.version) versions
+      FROM d4u_customer_identity i JOIN d4u_customer_profile p USING(customer_no)
+      WHERE i.email_normalized LIKE 'batch%@example.test'`)
+    const first=await totals()
+    assert.deepEqual([first.linked,first.retired,first.primaries],[46,46,45])
+    assert.equal((await one("SELECT audit_status FROM d4u_customer_profile WHERE customer_no='CUS20047'")).audit_status,'ok')
+    await syncOnce()
+    assert.deepEqual(await totals(),first)
+    assert.equal((await one("SELECT count(*)::int n FROM customer WHERE email LIKE 'batch%@example.test'")).n,46)
+    assert.equal(await one("SELECT 1 FROM d4u_customer_auth_mail_outbox"),undefined)
+  })
   await request('apply-batch',{customers:[{customer_no:'C1',emails:['owner@example.test']}]})
   assert.deepEqual(await protectedValues(),before)
   assert.deepEqual(await one("SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id='o'"),
