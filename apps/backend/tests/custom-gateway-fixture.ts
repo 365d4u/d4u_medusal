@@ -23,7 +23,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
   const orders = new Map<string, Row>(), refunds = new Map<string, Row>()
   const oceanOrders = new Map<string, Row | Row[]>()
   const operations: string[] = []
-  const calls = { paypal404:'', missingPaymentInfo:false, failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
+  const calls = { declineCapture:false, paypal404:'', missingPaymentInfo:false, failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
   const signed = (fields: Row, keys: string[], secret: string) => sha(keys.map(k => fields[k] ?? '').join('') + secret)
   const capture = (order: Row, id = 'CAP-' + order.id) => {
     const unit = order.purchase_units[0]
@@ -108,6 +108,8 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       if (calls.paypal404) return Response.json({name:calls.paypal404},{status:404})
       const order = orders.get(path.split('/')[4])!
       assert.equal(order.revision, rev)
+      if (path.endsWith('/capture') && calls.declineCapture)
+        return Response.json({details:[{issue:'INSTRUMENT_DECLINED'}]},{status:422})
       if (path.endsWith('/capture')) capture(order)
       return json(order)
     }

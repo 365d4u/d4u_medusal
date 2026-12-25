@@ -89,8 +89,14 @@ export function checkoutNative(scope: MedusaContainer) {
       await createPaymentSessionsWorkflow(scope).run({input:{provider_id:attempt.provider_id,payment_collection_id:attempt.payment_collection_id,
         ...(cart.customer?.has_account && {customer_id:cart.customer_id}),
         data:{...profile,return_profile:'next_storefront',profile_proof:seal(profile,secret),email:cart.email,
-          ...(installmentProvider(attempt.provider_id) && {installment_items:installmentItems(cart,true),shipping_address:cart.shipping_address}),
+          shipping_address:cart.shipping_address,installment_items:installmentItems(cart,true),
           ip_address:ip,billing_address:cart.billing_address ?? cart.shipping_address}}})
+    },
+    async restoreCapturedSession(attempt:any) {
+      const posting={attempt_ref:attempt.attempt_ref,session_id:attempt.payment_session_id}
+      await createPaymentSessionsWorkflow(scope).run({input:{provider_id:attempt.provider_id,
+        payment_collection_id:attempt.payment_collection_id,
+        data:{posting,posting_proof:seal(posting,process.env.COOKIE_SECRET!)}}})
     },
     async finish(id: string) {
       await scope.resolve(Modules.WORKFLOW_ENGINE).run(completeCartWorkflowId,{input:{id},throwOnError:false})

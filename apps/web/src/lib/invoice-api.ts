@@ -419,7 +419,7 @@ export function describeInvoiceError(err: unknown): string {
       return 'This invoice is closed for payment. Please check the latest order status.'
     }
     if (/cancellation has not been confirmed/i.test(err.message)) {
-      return 'Cancellation has not been confirmed. Check the payment status before paying again.'
+      return 'We’re checking your previous payment. Please refresh in a moment.'
     }
     if (/payment method is no longer available/i.test(err.message)) {
       return 'This payment method is unavailable. Please select another method.'

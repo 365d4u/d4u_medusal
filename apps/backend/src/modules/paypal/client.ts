@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 type Credentials = { client_id: string; client_secret: string; environment: string; config_revision?: string }
 
 const refundDeclines = new Set(['REFUND_TIME_LIMIT_EXCEEDED', 'CAPTURE_FULLY_REFUNDED', 'TRANSACTION_REFUSED',
@@ -36,7 +38,7 @@ export class PayPalRefundDeclined extends Error {
 }
 
 export class PayPalCaptureDeclined extends PayPalRequestError {
-  constructor() { super(422) }
+  constructor(readonly issue='INSTRUMENT_DECLINED') { super(422) }
 }
 
 export class PayPalClient {
@@ -62,14 +64,14 @@ export class PayPalClient {
     const response = await this.transport(base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
+      body: body === undefined ? undefined : body instanceof RawVerification ? body.json : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
     if (!response.ok) {
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
         const error = await response.json().catch(() => null)
-        if (Array.isArray(error?.details) && error.details.some(detail => captureDeclines.has(detail?.issue)))
-          throw new PayPalCaptureDeclined()
+        const decline=Array.isArray(error?.details) && error.details.find(detail=>captureDeclines.has(detail?.issue))
+        if (decline) throw new PayPalCaptureDeclined(decline.issue)
       }
       if (response.status >= 400 && response.status < 500 && method === 'POST' && route.endsWith('/refund')) {
         const error = await response.json().catch(() => null)
@@ -83,7 +85,15 @@ export class PayPalClient {
   }
 }
 
-export function webhookVerification(webhook_id: string, headers: Record<string, unknown>, event: unknown) {
-  return { auth_algo: headers['paypal-auth-algo'], cert_url: headers['paypal-cert-url'], transmission_id: headers['paypal-transmission-id'],
-    transmission_sig: headers['paypal-transmission-sig'], transmission_time: headers['paypal-transmission-time'], webhook_id, webhook_event: event }
+class RawVerification { constructor(readonly json: string) {} }
+
+export function webhookVerification(webhook_id: string, headers: Record<string, unknown>, event: unknown, raw?: string | Buffer) {
+  const fields = { auth_algo: headers['paypal-auth-algo'], cert_url: headers['paypal-cert-url'], transmission_id: headers['paypal-transmission-id'],
+    transmission_sig: headers['paypal-transmission-sig'], transmission_time: headers['paypal-transmission-time'], webhook_id }
+  const json = raw?.toString()
+  if (!json) return {...fields,webhook_event:event}
+  // Verify and consume the same event, preserving whitespace and number spelling.
+  if (!isDeepStrictEqual(JSON.parse(json),event)) throw new Error('PayPal webhook body mismatch')
+  return new RawVerification(JSON.stringify(fields).slice(0,-1)+',"webhook_event":'+json+'}')
+
 }

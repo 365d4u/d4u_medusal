@@ -65,13 +65,15 @@ test('PayPal invoice eCheck stays pending until verified settlement or denial', 
   const event = (event_type: string) => ({ headers: {}, rawData: '', data: { event_type, resource: {
     id: capture.id, amount, supplementary_data: { related_ids: { order_id: binding.order_id } },
   } } })
+  assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.PENDING'))).action,'not_supported')
+  assert.deepEqual(receipts.pop(),{status:'pending',reason:'ECHECK'})
   capture.status = 'DECLINED'
   validSignature = false
   await assert.rejects(provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED')), /signature/)
   assert.deepEqual(receipts, [])
   validSignature = true
   assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED'))).action, 'not_supported')
-  assert.deepEqual(receipts.pop(), { status: 'failed' })
+  assert.deepEqual(receipts.pop(), { status: 'failed',safe_to_retry:true })
 
   capture.status = 'COMPLETED'
   assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.COMPLETED'))).action, 'captured')

@@ -717,8 +717,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const oceanHook = (body:Row) => fetch(base+'/webhooks/oceanpayment',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
   const invalidHook = async (body:Row) => {
     const response = await oceanHook(body)
-    assert.equal(response.status,422)
-    return response.json()
+    assert.equal(response.status,400)
+    return response.text()
   }
   const unknown = await invalidHook({...oceanEvent.body,order_number:'d4u_ci_00000000-0000-0000-0000-000000000000'})
   assert.deepEqual(await invalidHook({...oceanEvent.body,order_number:session.intent_no}),unknown)

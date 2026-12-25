@@ -3,7 +3,9 @@ import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
 import { limitPaymentReturns } from '../src/lib/payment-return-limit'
 import { POST as postReturn } from '../src/api/store/checkout/attempts/return-confirm/route'
 import { Migration20261223110000 as ReturnMigration } from '../src/modules/storefront-checkout/migrations/Migration20261223110000'
-import { claimRecoveries } from '../src/modules/storefront-checkout/recovery'
+import { pollOceanSessions } from '../src/modules/oceanpayment/reconcile'
+import { recordNativeCapture } from '../src/modules/payment-shared/native-receipts'
+import { claimRecoveries, recoverStorefrontCheckouts } from '../src/modules/storefront-checkout/recovery'
 import recoverJob from '../src/jobs/storefront-checkout-recovery'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -27,6 +29,8 @@ const secret = 'fixture-checkout-secret'
 async function checkout(t: TestContext) {
   const {pg,work} = await checkoutFixture()
   t.after(()=>pg.close())
+  await pg.exec(`ALTER TABLE d4u_content_record ADD created_at timestamptz DEFAULT now(),ADD updated_at timestamptz DEFAULT now();
+    CREATE UNIQUE INDEX fixture_records ON d4u_content_record(key) WHERE deleted_at IS NULL`)
   const url = 'postgres://fixture-'+randomUUID()
   process.env.DATABASE_URL = url
   process.env.COOKIE_SECRET = secret
@@ -43,7 +47,7 @@ async function checkout(t: TestContext) {
   const orders = new Map<string,any>()
   const provider = new PayPal({}, {database_url:url,session_secret:secret,storefront_url:'',runtime_config:true,
     client_id:'',client_secret:'',webhook_id:'',environment:'sandbox'})
-  const gateway = {status:'CREATED',captures:0,oauth:0,unknown:false,reads:0,verified:0,amount:'10.00',customId:'',currency:'USD'}
+  const gateway = {decline:false,status:'CREATED',captures:0,oauth:0,unknown:false,reads:0,verified:0,amount:'10.00',customId:'',currency:'USD'}
   t.mock.method(globalThis,'fetch',async (input: string, init: RequestInit)=>{
     const endpoint = new URL(input)
     assert.equal(endpoint.origin,'https://api-m.sandbox.paypal.com')
@@ -62,6 +66,7 @@ async function checkout(t: TestContext) {
     const amount = {value:gateway.amount,currency_code:gateway.currency}
     if (init.method==='POST') {
       gateway.captures++
+      if (gateway.decline) return Response.json({details:[{issue:'INSTRUMENT_DECLINED'}]},{status:422})
       if (gateway.unknown) throw Error('Interrupted capture response')
       gateway.status = 'COMPLETED'
     }
@@ -128,7 +133,7 @@ async function checkout(t: TestContext) {
     for (const table of ['d4u_catalog_sale_hold','d4u_storefront_checkout_attempt'])
       await pg.query(`UPDATE ${table} SET expires_at=expires_at-$1*interval '1 minute',updated_at=updated_at-$1*interval '1 minute'`,[minutes])
   }
-  return {pg,work,url,scope,carts,gateway,workflow,start,request,input,hold,elapse,native}
+  return {pg,work,url,scope,carts,gateway,workflow,start,request,input,hold,elapse,native,provider}
 }
 
 test('only the verified registered cart and attempt owner can rotate a lost capability',async t=>{
@@ -239,20 +244,32 @@ for (const method of [paypal,ocean]) test('unpaid '+method+' completion retains 
   assert.equal(f.gateway.oauth,1)
 })
 
-test('uncertain PayPal capture reserves only through the fixed verification grace',async t=>{
+test('PayPal 422 with APPROVED but no captures releases verifying and the reservation',async t=>{
+  const f=await checkout(t),first=await f.start(paypal,'decline')
+  f.gateway.status='APPROVED'
+  f.gateway.decline=true
+  const result=await f.request(postComplete,first)
+  assert.equal(result.state,'declined')
+  assert.equal(result.safe_to_retry,true)
+  assert.equal((await f.hold(first.attempt_ref)).status,'released')
+  assert.equal((await f.start(ocean,'new')).state,'awaiting_provider')
+  assert.equal(f.gateway.captures,1)
+})
+
+test('a PayPal approval reserves through the six hour clearing window without a second charge',async t=>{
   const f = await checkout(t), first = await f.start(paypal,'uncertain')
   f.gateway.status='APPROVED'
   f.gateway.unknown=true
   const verifying=await f.request(postComplete,first)
   assert.equal(verifying.state,'verifying')
   assert.equal(verifying.safe_to_retry,false)
-  await f.elapse(16)
+  await f.elapse(240)
   await expire(f.scope)
   assert.equal((await f.hold(first.attempt_ref)).status,'held')
-  assert.equal((await f.request(postComplete,first)).state,'verifying')
+  assert.equal((await f.request(GET,first)).state,'verifying')
   assert.equal(f.gateway.captures,1)
   assert.equal(Number((await saleHoldUsage(f.work,['prod']))[0].variant_reserved),1)
-  await f.elapse(5)
+  await f.elapse(126)
   assert.deepEqual(await saleHoldUsage(f.work,['prod']),[])
   await expire(f.scope)
   assert.equal((await f.hold(first.attempt_ref)).status,'expired')
@@ -326,7 +343,7 @@ test('an on-time capture can finish after both deadlines without converting twic
   await f.elapse(20)
   t.mock.method(Date,'now',()=> (end+300)*1000)
   const timely = await f.hold(ref)
-  assert.ok(timely.updated_at<=timely.expires_at && timely.expires_at.getTime()<Date.now())
+  assert.ok(timely.updated_at<=timely.expires_at && timely.expires_at.getTime()>Date.now())
   await recordCheckoutReceipt(f.url,ref,f.carts.cart.payment_collection.payment_sessions[0].id,true)
   await expire(f.scope)
   const completed=await f.request(postComplete,first)
@@ -337,8 +354,18 @@ test('an on-time capture can finish after both deadlines without converting twic
   assert.equal(f.gateway.captures,1)
 })
 
-test('a late captured receipt leaves the quota available and requires reconciliation',async t=>{
+test('a late captured receipt reclaims available quota and completes the original order',async t=>{
+  const f=await checkout(t),first=await f.start(ocean,'late-available')
+  await f.elapse(16)
+  const id=f.carts.cart.payment_collection.payment_sessions[0].id
+  assert.equal(await recordCheckoutReceipt(f.url,first.attempt_ref,id,true),true)
+  assert.equal((await f.hold(first.attempt_ref)).status,'converted')
+  assert.equal((await f.request(postComplete,first)).state,'completed')
+})
+
+test('a late captured receipt cannot take depleted quota',async t=>{
   const f = await checkout(t), first = await f.start(ocean,'late')
+  await f.pg.query("UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill,total}','0')")
   await f.elapse(16)
   const id = f.carts.cart.payment_collection.payment_sessions[0].id
   assert.equal(await recordCheckoutReceipt(f.url,first.attempt_ref,id,true),false)
@@ -359,6 +386,65 @@ test('order validation requires all limited lines and rejects historical convers
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
   await f.pg.query('UPDATE d4u_catalog_sale_hold SET deleted_at=now()')
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
+})
+
+test('checkout check/normal recovers a missing Ocean debit after the original hold elapsed',async t=>{
+  const oldEnv={...process.env}
+  t.after(()=>{process.env=oldEnv})
+  const f=await checkout(t)
+  const attempt=await f.start(ocean,'lost-hook')
+  Object.assign(process.env,{OCEAN_ACCOUNT:'acc',OCEAN_TERMINAL:'term',OCEAN_SECURE_CODE:secret,OCEAN_ENVIRONMENT:'sandbox'})
+  const session=f.carts.cart.payment_collection.payment_sessions[0]
+  const binding={...session.data.binding,method:'Credit Card'}
+  const data={binding,seal:seal(binding,secret)}
+  await f.pg.query("UPDATE payment_session SET data=$1,created_at=now()-interval '3 hours'",[data])
+  session.data=data
+  await f.elapse(180)
+  await f.pg.exec("UPDATE d4u_catalog_sale_hold SET status='expired'; UPDATE d4u_storefront_checkout_attempt SET state='expired'")
+  let calls=0
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls++
+    assert.match(String(url),/test-query.*check\/normal$/)
+    const row={account:'acc',terminal:'term',order_number:session.id,order_currency:'USD',order_amount:'10.00',
+      order_sourceUrl:'',payment_id:'debit',payment_results:'1',payment_dateTime:'2026-12-25 06:00:00',auth_status:'0'}
+    const signValue=sha256(Object.values(row).join('')+secret)
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  await pollOceanSessions('checkout')
+  await pollOceanSessions('checkout')
+  assert.equal(calls,1)
+  assert.equal((await f.hold(attempt.attempt_ref)).status,'converted')
+  await recoverJob(f.scope)
+  assert.equal((await f.request(GET,attempt)).state,'completed')
+})
+
+test('a replaced session posts the allocated debit once while a second debit goes to reconciliation',async t=>{
+  const f=await checkout(t)
+  const attempt=await f.start(paypal,'switched')
+  f.gateway.status='APPROVED'
+  f.workflow.interruptOnce=true
+  assert.equal((await f.request(postComplete,attempt)).state,'captured_order_pending')
+  const collection=f.carts.cart.payment_collection
+  const old=collection.payment_sessions[0]
+  await f.pg.query('UPDATE d4u_storefront_checkout_attempt SET gateway_binding=$1',[old.data])
+  await f.pg.exec(`ALTER TABLE payment_session ADD amount numeric DEFAULT 10, ADD currency_code text DEFAULT 'usd';
+    DELETE FROM payment_session;
+    INSERT INTO payment_session VALUES ('payses_other','pc_cart','pp_oceanpayment_oceanpayment','pending','{}',NULL);
+    INSERT INTO cart_payment_collection VALUES ('cart','pc_cart',NULL)`)
+  collection.payment_sessions=[{id:'payses_other',provider_id:ocean,data:{}}]
+  assert.equal(await recordNativeCapture(f.url,{session_id:'payses_other',amount:'10.00',currency:'USD'},'ocean','extra'),false)
+  await recoverStorefrontCheckouts(f.work,{...f.native,restoreCapturedSession:async row=>{
+    const posting={attempt_ref:row.attempt_ref,session_id:row.payment_session_id}
+    const data={session_id:'payses_post',posting,posting_proof:seal(posting,secret)}
+    await f.pg.query("INSERT INTO payment_session VALUES ('payses_post','pc_cart',$1,'pending',$2,null)",[paypal,data])
+    const result=await f.provider.initiatePayment({amount:10,currency_code:'usd',data})
+    collection.payment_sessions=[{id:'payses_post',provider_id:paypal,data:result.data}]
+  }})
+  const {rows}=await f.pg.query<any>('SELECT allocation_status FROM d4u_payment_gateway_evidence ORDER BY allocation_status')
+  assert.deepEqual(rows.map(r=>r.allocation_status),['allocated','unallocated_extra_capture'])
+  assert.equal((await f.pg.query<any>('SELECT state FROM d4u_storefront_checkout_attempt')).rows[0].state,'completed')
+  assert.equal(f.gateway.captures,1)
 })
 
 test('two recovery workers can claim an interrupted browser payment only once and never capture again',async t=>{
@@ -387,7 +473,7 @@ for (const issue of ['cart','quota','sold-out','exhausted']) test('recovery reco
   await f.request(postComplete,attempt)
   if(issue==='cart') f.carts.cart.total=20
   if(issue==='sold-out') f.carts.cart.items[0].product.metadata.legacy.seckill.total=0
-  if(issue==='quota') await f.pg.query("UPDATE d4u_catalog_sale_hold SET status='expired'")
+  if(issue==='quota') await f.pg.exec("UPDATE d4u_catalog_sale_hold SET status='expired'; UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill,total}','0')")
   if(issue==='exhausted') {
     f.gateway.status='APPROVED'
     await recoverJob(f.scope)

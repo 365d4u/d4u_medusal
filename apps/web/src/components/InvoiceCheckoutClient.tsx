@@ -170,7 +170,6 @@ export function InvoiceCheckoutClient({
   tokenRef.current = token
   const invoiceRef = useRef<PublicInvoiceView | null>(null)
   invoiceRef.current = invoice
-  const klarnaHoldRef = useRef<string | null>(null)
   const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
@@ -515,15 +514,8 @@ export function InvoiceCheckoutClient({
         throw new Error()
       }
       setHoldRefreshFailed(false)
-      if (loaded.status === 'unpaid' && klarnaHoldRef.current === loaded.id) {
-        setLoadError(null)
-        return
-      }
-      klarnaHoldRef.current =
-        loaded.status === 'approved' ||
-        (loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna')
-          ? loaded.id
-          : null
+      const current = invoiceRef.current
+      if (current?.id === loaded.id && canPayInvoice(loaded.status) && loaded.payment_choice.version < current.payment_choice.version) return
       if (receiptMode || !canPayInvoice(loaded.status)) {
         disableAndClearInvoiceDraft()
       } else {
@@ -609,7 +601,6 @@ export function InvoiceCheckoutClient({
         if (
           !formHydratedRef.current &&
           !receiptMode &&
-          !klarnaHoldRef.current &&
           canPayInvoice(latest.status) &&
           (kind === 'load' || kind === 'verify')
         ) {
@@ -646,7 +637,7 @@ export function InvoiceCheckoutClient({
           setInvoice(null)
           disableAndClearInvoiceDraft()
         }
-        if (kind === 'refresh' && klarnaHoldRef.current) {
+        if (kind === 'refresh' && ['on_hold','approved'].includes(invoiceRef.current?.status ?? '')) {
           setHoldRefreshFailed(true)
           return
         }
@@ -736,7 +727,7 @@ export function InvoiceCheckoutClient({
         const { invoice: next } = await fetchInvoiceByToken(token)
         if (stopped || terminalRef.current) return
         if (next.status === 'on_hold' || next.status === 'approved') setHoldRefreshFailed(false)
-        if (next.status === 'unpaid' || next.status === status) return
+        if (next.status === status && next.payment_choice.version === invoiceRef.current?.payment_choice.version) return
         if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
         const owner = begin('refresh')
         if (!owner) {
@@ -777,7 +768,7 @@ export function InvoiceCheckoutClient({
       events.addEventListener('payment-status', (event) => {
         try {
           const current = JSON.parse(event.data).status
-          if (current !== status && current !== 'unpaid') void check()
+          if (current !== status) void check()
         } catch {
           // Fallback read still runs.
         }

@@ -428,7 +428,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 },
       payment_methods: [...methods, { id: klarna, enabled: true, label: 'Klarna' }] }
     const held = { body: { invoice: { ...order, status: 'on_hold' } } }
-    replies.push(held, failure, { body: { invoice: order } }, held, { body: { invoice: { ...order, status: 'failed' } } })
+    replies.push(held, failure, held, held, { body: { invoice: { ...order, status: 'failed' } } })
     await page.goto(returning)
     const hold = page.getByRole('heading', { name: 'On Hold', exact: true })
     await hold.waitFor()
@@ -457,10 +457,22 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET', 'GET'])
   })
 
-  for (const outcome of ['failed','paid']) it('keeps Klarna approval locked until '+outcome, async () => {
+  it('restores checkout when the current Klarna version is released to unpaid', async () => {
+    const order={...invoice,payment_choice:{provider_id:'pp_oceanpayment-klarna_oceanpayment',version:3},
+      payment_methods:[...methods,{id:'pp_oceanpayment-klarna_oceanpayment',enabled:true,label:'Klarna'}]}
+    replies.push({body:{invoice:{...order,status:'on_hold'}}},{body:{invoice:{...order,status:'unpaid'}}})
+    await page.goto(returning)
+    await page.getByRole('heading',{name:'On Hold',exact:true}).waitFor()
+    await refresh.click()
+    await pay.waitFor()
+    assert.ok(await pay.isEnabled())
+    assert.ok(await choosePaypal.isVisible())
+  })
+
+  for (const outcome of ['failed','paid']) it('ignores a stale invoice version during Klarna approval until '+outcome, async () => {
     await page.setViewportSize({width:393,height:852})
     const klarna='pp_oceanpayment-klarna_oceanpayment'
-    const order={...invoice,payment_choice:{provider_id:klarna,version:1},
+    const order={...invoice,payment_choice:{provider_id:klarna,version:2},
       payment_methods:[...methods,{id:klarna,enabled:true,label:'Klarna'}]}
     const approved={body:{invoice:{...order,status:'approved'}}}
     replies.push({body:{invoice:{...order,status:'on_hold'}}},approved,unpaid,failure,approved,

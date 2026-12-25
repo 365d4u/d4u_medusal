@@ -36,6 +36,37 @@ async function setup(t: { after(fn: () => Promise<void>): void }) {
   return { ...f, psp, session, capture }
 }
 
+test('a verified PayPal instrument decline frees the lease and allows immediate card switching',async t=>{
+  const {pg,rt,draft,card,session,psp}=await setup(t)
+  const issued=await card([{custom_order_id:(await draft()).id,amount_cents:300}])
+  const first=await session(issued.access_token,'first',{},holder)
+  const order=psp.orders.get(first.session!.order_id)!
+  assert.equal(order.payment_source.paypal.experience_context.brand_name,'365D4U')
+  assert.equal(order.payment_source.paypal.experience_context.shipping_preference,'NO_SHIPPING')
+  psp.calls.declineCapture=true
+  const result=await confirmPaymentReturn(rt,{actor:holder,body:{return_ref:first.return_ref,provider_token:order.id}})
+  assert.equal(result.safe_to_retry,true)
+  const saved=await getIntent(pg,first.id)
+  assert.equal(saved.capture_lease_until,null)
+  assert.equal(saved.gateway_session_json!.recovery?.authorized,false)
+  const next=await session(issued.access_token,'second',{payment_provider:'ocean_card',billing_address:billing},holder)
+  assert.equal(next.status,'pending_gateway')
+})
+
+test('a pending card notification followed by a verified cancellation immediately frees the card',async t=>{
+  const {rt,draft,card,session,psp,pg}=await setup(t)
+  const issued=await card([{custom_order_id:(await draft()).id,amount_cents:300}])
+  for (const code of ['50008','80101','80005']) {
+    const i=await session(issued.access_token,code,{payment_provider:'ocean_card',billing_address:billing},holder)
+    const notice=(payment_status:string)=>confirmCustomWebhook(rt,'ocean',i.intent_no,psp.oceanNotice(i.session!.fields,code,
+      {payment_status,payment_details:code+':Cancelled'}))
+    await assert.rejects(notice('-1'),{code:'PAYMENT_PENDING'})
+    assert.equal((await getIntent(pg,i.id)).gateway_session_json!.recovery?.authorized,false)
+    await notice('0')
+    assert.equal((await confirmPaymentReturn(rt,{actor:holder,body:{return_ref:i.return_ref}})).safe_to_retry,true)
+  }
+})
+
 test('Single PayPal Intent pins revision, verifies payee and captured amount, allocates and refunds the captured tranche exactly once', async t => {
   const { rt, draft, session, capture, psp, pg } = await setup(t)
   const o = await draft()

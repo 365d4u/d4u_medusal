@@ -12,6 +12,8 @@ export type Observation = {
   capture?: VerifiedCapture
   closableTrade?: string
   authorized?: boolean
+  authorizedTrades?: string[]
+  closedTrades?: string[]
   declined?: boolean
 }
 
@@ -26,6 +28,8 @@ export type Recovery = {
   webhook_seen?: boolean
   prepared?: boolean
   dispatched?: boolean
+  authorized_trades?: string[]
+  clearing_until?: string
   retired?: boolean
 }
 
@@ -57,7 +61,7 @@ export async function pendingIntent(db: Connection, cardId: string | null, ids: 
     WHERE deleted_at IS NULL AND id IS DISTINCT FROM $3 AND
       (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR selected_order_ids_json ?| $2::text[])
       AND (status IN ('created','pending_gateway','captured_pending_allocation','unallocated_needs_refund')
-        OR (status='failed' AND failure_code IS DISTINCT FROM 'PAYMENT_FAILED')
+        OR (status='failed' AND failure_code IS DISTINCT FROM 'PAYMENT_FAILED' AND failure_code IS DISTINCT FROM 'SESSION_LOCAL_FAILED')
         OR (status='expired' AND provider_session_id IS NOT NULL AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))
     ORDER BY (payment_card_id=$1) DESC NULLS LAST, provider_payment_id IS NOT NULL DESC, created_at DESC LIMIT 1`,
   [cardId,ids,except ?? null])).rows[0]

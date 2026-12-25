@@ -12,13 +12,13 @@ export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
   const sessions = (cart.payment_collection?.payment_sessions ?? []).map(s=>s.id)
   const {rows:[attempt]} = await db.query(`SELECT * FROM d4u_storefront_checkout_attempt WHERE cart_id=$1 AND deleted_at IS NULL
     AND (payment_session_id=ANY($2::text[]) OR state IN ('initiating','awaiting_provider','verifying','captured_order_pending'))
-    ORDER BY (payment_session_id=ANY($2::text[])) DESC NULLS LAST,created_at DESC LIMIT 1`,[cart.id,sessions])
+    ORDER BY (state='captured_order_pending') DESC,(payment_session_id=ANY($2::text[])) DESC NULLS LAST,created_at DESC LIMIT 1`,[cart.id,sessions])
   let standardLines: any[] = []
   const paid = attempt?.state === 'captured_order_pending'
   if (attempt) {
     if (attempt.recovery_status==='manual_resolution_required')
       throw new MedusaError(MedusaError.Types.CONFLICT,'MANUAL_RESOLUTION_REQUIRED')
-    if (sessions.length !== 1 || sessions[0] !== attempt.payment_session_id)
+    if (sessions.length !== 1 || (sessions[0] !== attempt.payment_session_id && (!paid || sessions[0]!==attempt.gateway_binding?.posting_session)))
       throw new MedusaError(MedusaError.Types.CONFLICT,'PAYMENT_SESSION_CHANGED')
     const native = checkoutNative(scope)
     const current = await native.cart(cart.id)

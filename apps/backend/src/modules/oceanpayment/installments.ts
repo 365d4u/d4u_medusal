@@ -46,7 +46,25 @@ export function installmentItems(order:any, cart = false): Item[] {
 export function installmentLines(items:Item[], total:string, method:Plan['method']) {
   const rows:Record<string,string>[] = [], products:string[][] = []
   let sum = 0
-  if (!Array.isArray(items) || items.length > 100) throw new Error('Invalid installment items')
+  const target = minor(total)
+  if (!Array.isArray(items) || !Number.isSafeInteger(target) || target<=0 || amount(target)!==total || total.length>10)
+    throw new Error('Invalid installment items')
+  const subtotal = items.reduce((n,item)=>n+item.cents,0)
+  if (!Number.isSafeInteger(subtotal) || !items.some(item=>item.type==='1')) throw new Error('Invalid installment items')
+  // Distribute discounts/partial payments across the original lines. Cumulative
+  // rounding conserves every cent without negative prices or unsupported row types.
+  if (subtotal>target) {
+    let running=0, allocated=0
+    items=items.map(item=>{
+      running+=item.cents
+      const next=Number((BigInt(running)*BigInt(target)+BigInt(Math.floor(subtotal/2)))/BigInt(subtotal))
+      const cents=next-allocated
+      allocated=next
+      return {...item,cents,tax:Math.min(cents,Math.round(item.tax*target/subtotal))}
+    })
+  } else if (subtotal<target) {
+    items=[...items,{type:'4',title:'Shipping and adjustments',sku:'adjustment',quantity:1,cents:target-subtotal,tax:0}]
+  }
   for (const {type,title,sku,quantity,cents,tax} of items) {
     if (!['1','4'].includes(type) || !title || !sku || !Number.isSafeInteger(quantity) || quantity<1 ||
         !Number.isSafeInteger(cents) || !Number.isSafeInteger(tax) || tax<0 || cents<tax)
@@ -60,18 +78,19 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
       if (!count) continue
       const groupTax = price===unit ? Math.round(tax*count/quantity) : remaining
       remaining -= groupTax
-      rows.push({type,title,sku,quantity:String(count),price:amount(price),total_amount:amount(price*count),
+      rows.push({type,title:Array.from(title).slice(0,255).join(''),sku:Array.from(sku).slice(0,100).join(''),quantity:String(count),price:amount(price),total_amount:amount(price*count),
         taxRate:rate,taxPrice:amount(groupTax),
         ...(method==='Klarna' ? {image_url:'',product_url:'',remark:''} : {})})
       if (type==='1') products.push([title.replace(/,/g,' '),sku.replace(/,/g,' '),String(count),amount(price)])
     }
   }
-  if (!products.length || !Number.isSafeInteger(sum) || sum<=0 || amount(sum)!==total || total.length>10)
-    throw new Error('Installment totals do not match')
-  const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify({...rows})}
+  if (!products.length || sum!==target) throw new Error('Invalid installment items')
+  if (rows.length>100) return installmentLines([{type:'1',title:'Jewelry order',sku:'bundle',quantity:1,cents:target,tax:0}],total,method)
+  const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify(rows)}
   for (const [i,key] of ['productName','productSku','productNum','productPrice'].entries()) {
     fields[key] = products.map(p=>p[i]).join(',')
-    if (Array.from(fields[key]).length > (i===2 ? 50 : 500)) throw new Error('Installment order exceeds gateway limits')
+    if (Array.from(fields[key]).length > (i===2 ? 50 : 500))
+      return {...fields,productName:'Jewelry order',productSku:'bundle',productNum:'1',productPrice:total}
   }
   return fields
 }

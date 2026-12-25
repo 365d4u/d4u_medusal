@@ -211,7 +211,7 @@ for (const plan of plans) {
     assert.equal(fields.ship_country,'US')
     assert.equal(JSON.parse(request(invoice).itemList)[0].title,'Custom ring')
     const lines=JSON.parse(fields.itemList)
-    assert(!Array.isArray(lines))
+    assert(Array.isArray(lines))
     assert.equal(lines[0].total_amount,'20.01')
     assert.equal(lines[1].type,'4')
     const split = JSON.parse(request([{...cart[0],quantity:2},cart[1]]).itemList)
@@ -219,7 +219,7 @@ for (const plan of plans) {
     assert.equal(split[1].price,'10.01')
     assert.throws(()=>request(cart,'ca'))
     assert.throws(()=>request(cart,'us','eur'))
-    assert.throws(()=>request([cart[0]]))
+    assert.equal(JSON.parse(request([cart[0]]).itemList)[1].total_amount,'1.00')
     const result=await sendTrade(fields,credentials.code,async(url,init)=>{
       assert.equal(url,'https://secure.oceanpayment.com/gateway/service/sendTrade')
       assert.equal(init?.redirect,'error')

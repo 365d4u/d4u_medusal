@@ -1,3 +1,4 @@
+import { pollOceanSessions } from '../modules/oceanpayment/reconcile'
 import { recoverPayPalAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import type { MedusaContainer } from '@medusajs/framework/types'
@@ -18,6 +19,7 @@ const checkPayPal = `a.provider_id='pp_paypal_paypal' AND a.state='awaiting_prov
 
 export default async function expireStorefrontCheckouts(container: MedusaContainer) {
   const db = database(process.env.DATABASE_URL!)
+  await pollOceanSessions('checkout')
   // No row locks across provider I/O. Unapproved orders expire immediately. An
   // unavailable lookup can be retried only within the fixed verification grace.
   const {rows} = await db.query(`SELECT a.id,a.cart_id,a.payment_session_id FROM d4u_storefront_checkout_attempt a

@@ -5,9 +5,11 @@ import { checkoutFixture } from './storefront-fixture'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { oceanInvoiceReference, oceanSessionId } from '../src/modules/payment-shared/invoice-reference'
 import { RESPONSE_FIELDS, signRequest, signOceanHostedRequest } from '../src/modules/oceanpayment/protocol'
+import { pollOceanSessions, retryInvoicePosting } from '../src/modules/oceanpayment/reconcile'
 import { cancelOceanCheckout } from '../src/modules/oceanpayment/cancel-checkout'
 import Ocean, { OceanApplePayProvider, OceanAfterpayProvider, OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
+import { PayPalCaptureDeclined } from '../src/modules/paypal/client'
 import PayPal from '../src/modules/paypal/service'
 
 const secret='invoice-test', number='200033', card='pp_oceanpayment_oceanpayment'
@@ -49,6 +51,44 @@ function notice(ref:string,extra:Record<string,string>={}) {
   fields.signValue=sha256(RESPONSE_FIELDS.map(k=>fields[k]??'').join('')+secret)
   return {data:fields,headers:{},rawData:''}
 }
+
+test('signed Ocean polling recovers a prior invoice version and replays its allocated receipt without a second charge',async t=>{
+  const {pg,options,create,save}=await setup(t)
+  process.env.COOKIE_SECRET=secret
+  const provider=new Ocean({},options), id='payses_poll'
+  await create(id,card)
+  const session=await provider.initiatePayment(input(id))
+  await save(id,session.data)
+  await pg.exec(`CREATE TABLE payment_collection(id text,deleted_at timestamptz,amount numeric,captured_amount numeric);
+    INSERT INTO payment_collection VALUES('pc200033',null,10,0);
+    CREATE TABLE "order"(id text,deleted_at timestamptz,canceled_at timestamptz);
+    INSERT INTO "order" VALUES ('ord200033',null,null);
+    UPDATE payment_session SET created_at=now()-interval '3 hours';
+    UPDATE d4u_content_record SET payload=payload||'{"payment_version":3}' WHERE key='invoice:200033'`)
+  let calls=0
+  t.mock.method(globalThis,'fetch',async (url)=>{
+    assert.match(String(url),/check\/normal$/)
+    calls++
+    const row={account:'acc',terminal:'term',order_number:number,order_currency:'USD',order_amount:'10.00',
+      order_sourceUrl:'',payment_id:'ocean_paid',payment_results:'1',payment_dateTime:'2026-12-24 22:20:15',auth_status:'3'}
+    const signValue=sha256(Object.values(row).join('')+secret)
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  let posts=0
+  await pollOceanSessions('invoice',async()=>{posts++;throw Error('workflow unavailable')})
+  assert.equal(posts,1)
+  await pg.exec("UPDATE d4u_payment_gateway_evidence SET updated_at=now()-interval '3 minutes'")
+  await retryInvoicePosting(async record=>{
+    assert.equal(record.order_id,'ord200033')
+    assert.equal((await provider.authorizePayment({data:session.data})).data?.ocean_payment_id,'ocean_paid')
+    posts++
+    await pg.exec('UPDATE payment_collection SET captured_amount=10')
+  })
+  await retryInvoicePosting(async()=>{posts++})
+  assert.equal(posts,2)
+  assert.equal(calls,1)
+})
 
 test('card sends the invoice, verifies callbacks, keeps raw receipts by session and isolates retries',async t=>{
   const {pg,url,options,create,save}=await setup(t)
@@ -97,11 +137,59 @@ test('card sends the invoice, verifies callbacks, keeps raw receipts by session 
     assert.equal(init.body.get('order_number'),number+'-02')
     return new Response('<response/>')
   })
-  assert.equal(await cancelOceanCheckout(attempt.data!,secret),false)
+  assert.equal(await cancelOceanCheckout(attempt.data!,secret),'uncertain')
+})
+
+test('PayPal refusal requires a readback and advances the request sequence only on definite decline',async t=>{
+  const {options,create,save}=await setup(t)
+  const id='payses_retry', pp=new PayPal({},options)
+  await create(id,'pp_paypal_paypal')
+  let unit:any,readback='APPROVED'
+  const requests:string[]=[]
+  t.mock.method(pp as any,'request',async(path,method,body,key)=>{
+    if (path==='/v2/checkout/orders') {
+      unit=body.purchase_units[0]
+      assert.equal(body.payment_source.paypal.experience_context.shipping_preference,'SET_PROVIDED_ADDRESS')
+      assert.equal(unit.shipping.name.full_name,'Test Buyer')
+      return {id:'ORDER'}
+    }
+    if (method==='POST') {
+      requests.push(key)
+      if (requests.length===2) throw Error('lost response')
+      if (requests.length===3) readback='PENDING'
+      throw new PayPalCaptureDeclined()
+    }
+    return {id:'ORDER',status:'APPROVED',purchase_units:[{...unit,payments:{captures:readback==='PENDING'?
+      [{id:'cap',status:'PENDING',amount:unit.amount}]:[]}}]}
+  })
+  const request=input(id)
+  const created=await pp.initiatePayment({...request,data:{...request.data,shipping_address:address}})
+  const data={...created.data,invoice_number:number,invoice_payment_version:0}
+  await save(id,data)
+  assert.equal((await pp.authorizePayment({data})).data?.safe_to_retry,true)
+  await assert.rejects(pp.authorizePayment({data}),/lost response/)
+  assert.equal((await pp.authorizePayment({data})).status,'pending_authorization')
+  assert.notEqual(requests[0],requests[1])
+  assert.equal(requests[1],requests[2])
+  assert.match(requests[1],/-2$/)
+})
+
+test('signed non-transaction notices do not require a transaction amount or status',async t=>{
+  const {options,create,save}=await setup(t)
+  const id='payses_other',provider=new Ocean({},options)
+  await create(id,card)
+  const attempt=await provider.initiatePayment(input(id))
+  await save(id,attempt.data)
+  const payload=notice(number,{notice_type:'refund',payment_status:'other',order_amount:'',payment_id:''})
+  assert.equal((await provider.getWebhookActionAndData(payload)).action,'not_supported')
+  const external=notice('external-ref',{notice_type:'refund',payment_status:'',order_amount:'',payment_id:''})
+  assert.equal((await provider.getWebhookActionAndData(external)).action,'not_supported')
+  payload.data.signValue='bad'
+  await assert.rejects(provider.getWebhookActionAndData(payload),/signature/)
 })
 
 test('PayPal sends invoice_id independently of custom_id and capture callbacks still use the session',async t=>{
-  const {options,create,save}=await setup(t)
+  const {pg,options,create,save}=await setup(t)
   const id='payses_pp', pp=new PayPal({},options)
   await create(id,'pp_paypal_paypal')
   let unit:any
@@ -117,11 +205,27 @@ test('PayPal sends invoice_id independently of custom_id and capture callbacks s
   assert.equal(unit.custom_id,id)
   assert.equal(unit.invoice_id,number)
   await save(id,result.data)
-  const hook={headers:{},rawData:'',data:{event_type:'PAYMENT.CAPTURE.COMPLETED',resource:{id:'cap',custom_id:id,amount:unit.amount}}}
+  const hook={headers:{},rawData:'',data:{event_type:'PAYMENT.CAPTURE.COMPLETED',resource:{id:'cap',supplementary_data:{related_ids:{order_id:'ORDER'}},amount:unit.amount}}}
   unit.invoice_id='200034'
   await assert.rejects(pp.getWebhookActionAndData(hook),/invoice mismatch/)
   unit.invoice_id=number
   assert.equal((await pp.getWebhookActionAndData(hook)).data?.session_id,id)
+  for (const [type,resource] of [
+    ['PAYMENT.CAPTURE.REFUNDED',{id:'ref',links:[{rel:'up',href:'https://example.test/v2/payments/captures/cap'}]}],
+    ['PAYMENT.CAPTURE.REVERSED',{id:'cap'}],
+    ['CUSTOMER.DISPUTE.CREATED',{dispute_id:'dispute',disputed_transactions:[{seller_transaction_id:'cap'}]}],
+  ] as const) {
+    const event={headers:{},rawData:'',data:{event_type:type,id:'id-'+type,resource:{...resource,reason:'private'}}}
+    for (let i=0;i<2;i++) assert.equal((await pp.getWebhookActionAndData(event)).action,'not_supported')
+  }
+  const records=await pg.query<any>("SELECT payload FROM d4u_content_record WHERE key LIKE 'paypal-exception:%'")
+  assert.equal(records.rows.length,3)
+  for (const {payload} of records.rows) {
+    assert.equal(payload.capture,'cap')
+    assert.equal(payload.session,id)
+    assert.ok(!JSON.stringify(payload).includes('private'))
+  }
+  assert.deepEqual((await pg.query("SELECT allocation_status FROM d4u_payment_gateway_evidence")).rows,[{allocation_status:'allocated'}])
 })
 
 test('hosted Apple Pay separates migrated Woo numbers and both installment gateways sign invoice numbers',async t=>{

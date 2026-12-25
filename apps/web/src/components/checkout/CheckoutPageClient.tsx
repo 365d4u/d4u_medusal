@@ -1235,6 +1235,7 @@ export function CheckoutPageClient() {
     void reset().catch(() => {
       if (!current()) return
       queuedKlarnaReturn.current = null
+      setPaymentError('We’re checking your previous payment. Please try again shortly.')
       supersededAttemptRefs.current.add(original.attempt_ref)
       if (latestAttemptRef.current === original.attempt_ref) {
         latestAttemptRef.current = null
@@ -2508,9 +2509,19 @@ export function CheckoutPageClient() {
               providerManuallySelectedRef.current = true
               restoredProviderRef.current = nextProvider
               if (activeAttempt && activeAttempt.provider_id !== nextProvider) {
-                void cancelCheckoutPayment(activeAttempt.attempt_ref, activeAttempt.provider_id).catch(
-                  () => {}
-                )
+                const sequence = submitOpSeqRef.current
+                const checking = () => {
+                  if (sequence === submitOpSeqRef.current && latestCartRef.current?.id === activeAttempt.cart_id &&
+                      restoredProviderRef.current === nextProvider) {
+                    setPaymentError('We’re checking your previous payment. Please try again shortly.')
+                  }
+                }
+                void cancelCheckoutPayment(activeAttempt.attempt_ref, activeAttempt.provider_id)
+                  .then(result => {
+                    if (paymentConfirmed(result) || result.klarna_approved || result.afterpay_approved) restoreAttempt(result)
+                    else if (!result.safe_to_retry) checking()
+                  })
+                  .catch(checking)
               }
               setActiveAttempt(null)
               setPendingAttempt(null)

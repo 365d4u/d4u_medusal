@@ -72,18 +72,20 @@ medusaIntegrationTestRunner({
       const back = new URL(fields.backUrl)
       expect([back.pathname,back.searchParams.get('target'),back.searchParams.get('ref')]).toEqual(['/pay/callback','card',intent.return_ref])
       const confirm = () => api.post('/store/payment-cards/returns/confirm',{return_ref:intent.return_ref},store)
-      const notify = (signature?:string) => {
-        const {body:notice} = psp.oceanNotice(fields,'op-winner')
+      const notify = (signature?:string,extra:Record<string,string>={}) => {
+        const {body:notice} = psp.oceanNotice(fields,'op-winner',extra)
         if (signature) notice.signValue = signature
         const xml = '<response>'+Object.entries(notice).map(([k,v])=>`<${k}>${String(v).replaceAll('&','&amp;')}</${k}>`).join('')+'</response>'
         return api.post('/webhooks/oceanpayment',xml,{headers:{'content-type':'application/xml'},validateStatus:()=>true})
       }
-      expect((await notify('invalid')).status).toBe(422)
+      expect((await notify('invalid')).status).toBe(400)
+      expect((await notify(undefined,{notice_type:'refund',payment_status:'other'})).data).toBe('receive-ok')
       expect((await confirm()).data).toEqual({
         status:'pending',intent_id:intent.id,method:'ocean_card',status_classification:'incomplete_or_empty',
         safe_to_retry:false,can_request_cancel:false,manual_review:false,retry_after_seconds:5,
       })
       expect((await db.query('SELECT 1 FROM d4u_custom_payment_tranche')).rows).toHaveLength(0)
+      expect((await notify(undefined,{notice_type:'transaction',payment_status:'-1'})).data).toBe('receive-ok')
       psp.oceanOrders.set(intent.intent_no,{...queryRow(fields),payment_id:'op-winner',payment_results:'1'})
       const [browser,hook,returned] = await Promise.all([capture(intent.id),notify(),confirm()])
       expect([browser.status,hook.status,hook.data,returned.status]).toEqual([200,200,'receive-ok',200])

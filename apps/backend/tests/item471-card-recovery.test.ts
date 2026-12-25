@@ -73,10 +73,9 @@ test('471 • 2130ms card callback, no paymentInfo, expired lookup backoff and l
   for (const field of [intent.id,intent.intent_no,intent.return_ref!,contact.email,'signValue','<paymentInfo>'])
     assert.ok(!logs.join('').includes(field))
   await assert.rejects(start('other'),{code:'PAYMENT_PENDING'})
-  await assert.rejects(confirmCustomWebhook(rt,'ocean',intent.intent_no,psp.oceanNotice(intent.session!.fields,'late')),
-    {code:'UNALLOCATED_NEEDS_REFUND'})
-  assert.equal((await check(intent.id)).status,'unallocated_needs_refund')
-  await assert.rejects(start('still-blocked'),{code:'PAYMENT_PENDING'})
+  await confirmCustomWebhook(rt,'ocean',intent.intent_no,psp.oceanNotice(intent.session!.fields,'late'))
+  assert.equal((await check(intent.id)).status,'settled')
+  assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=(SELECT payment_card_id FROM d4u_custom_payment_intent WHERE id=$1)',[intent.id])).rows.length,1)
 })
 
 test('471 • Draft across devices, signed miss vs malformed, 3DS, confirmed closure and preauthorization',async t=>{
@@ -117,6 +116,8 @@ test('471 • Draft across devices, signed miss vs malformed, 3DS, confirmed clo
   assert.equal((await check(next.id)).status_classification,'in_flight_or_authorized')
   psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'x',payment_results:'0',auth_status:'0'})
   assert.equal((await check(next.id,{cancelled:true})).safe_to_retry,false)
+  psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'hold',payment_results:'0',auth_status:'0'})
+  assert.equal((await check(next.id,{cancelled:true})).safe_to_retry,true)
 })
 
 test('471 • Apple Pay preview can be revoked before signing, never after dispatch',async t=>{

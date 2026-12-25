@@ -182,7 +182,7 @@ export function describeCheckoutError(error: unknown): string {
       case 'PAYMENT_SESSION_ALREADY_EXISTS':
         return 'A payment is pending. Check its status before paying again.'
       case 'CANCELLATION_UNCONFIRMED':
-        return `Cancellation has not been confirmed. Please check the payment status or contact ${SITE_CONTACT_CONFIG.email.displayValue} before paying again.`
+        return 'We’re checking your previous payment. Please check its status again in a moment.'
       case 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT':
         return 'One or more pieces in your bag are no longer eligible for standard online checkout (out of stock or custom-quote only). Please review your bag.'
       case 'SALE_EXPIRED':

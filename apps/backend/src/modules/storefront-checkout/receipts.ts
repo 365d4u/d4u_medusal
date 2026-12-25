@@ -1,7 +1,7 @@
 import type { Connection } from '../customization/store'
 import { database } from '../payment-shared/security'
 import { accountDatabase } from '../customer-account/database'
-import { lockHeldSaleProducts, lostSaleHold, settleCapturedHolds, verificationGraceMs } from './holds'
+import { extendClearingWindow, lockHeldSaleProducts, lostSaleHold, settleCapturedHolds, verificationGraceMs } from './holds'
 
 export async function recordCheckoutReceipt(url: string, ref: string, sessionId: string, captured: boolean) {
   return accountDatabase(database(url)).run(work=>work.transaction(db=>applyCheckoutReceipt(db,ref,sessionId,captured)))
@@ -29,11 +29,13 @@ export async function applyCheckoutReceipt(db: Connection, ref: string, sessionI
   return true
 }
 
-export async function beginStorefrontCapture(url: string, ref: string, sessionId: string) {
+export async function beginStorefrontCapture(url: string, ref: string, sessionId: string, pending=false) {
+  if (pending) return accountDatabase(database(url)).run(work=>work.transaction(db=>extendClearingWindow(db,ref,sessionId)))
   const {rows} = await database(url).query(`UPDATE d4u_storefront_checkout_attempt SET state='verifying',updated_at=now()
     WHERE attempt_ref=$1 AND payment_session_id=$2 AND deleted_at IS NULL AND recovery_status='pending'
     AND (expires_at>now() OR (provider_id='pp_paypal_paypal' AND state='verifying'
       AND expires_at + ${verificationGraceMs} * interval '1 millisecond' > now()))
     AND state IN ('awaiting_provider','verifying') RETURNING id`,[ref,sessionId])
   if (!rows.length) throw new Error('Checkout is no longer eligible for capture')
+  await accountDatabase(database(url)).run(work=>work.transaction(db=>extendClearingWindow(db,ref,sessionId)))
 }

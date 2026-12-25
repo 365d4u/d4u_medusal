@@ -57,7 +57,11 @@ for (const plan of plans) {
     const fields: Record<string,string> = installmentRequest(credentials, input, plan.method, input.address, items)
     assert.equal(fields.productPrice, '5.00,5.01')
     assert.equal(JSON.parse(fields.itemList)['2'].type, '4')
-    assert.throws(() => installmentRequest(credentials, { ...input, amount: '12.00' }, plan.method, input.address, items), /totals/)
+    for (const amount of ['12.00','12.02','2.01','25.00']) {
+      const lines=JSON.parse(installmentRequest(credentials,{...input,amount},plan.method,input.address,items).itemList)
+      assert.ok(Array.isArray(lines))
+      assert.equal(lines.reduce((sum,row)=>sum+Math.round(Number(row.price)*100)*Number(row.quantity),0),Math.round(Number(amount)*100))
+    }
     assert.throws(() => installmentRequest(credentials, { ...input, currency_code: 'cad' }, plan.method, input.address, items), /market/)
     const approval = 'https://secure.oceanpayment.com/approve'
     const respond = (pay_url: string) => async () => {

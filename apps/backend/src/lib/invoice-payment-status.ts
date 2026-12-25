@@ -3,7 +3,7 @@ import { KLARNA_PROVIDER, installmentApproved, isOceanCustomerCancellation, ocea
 
 type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
-type Receipt = { payment_details?: string; payment_status?: string; payment_authType?: string; status?: string; reason?: string }
+type Receipt = { query_closed?:boolean; payment_details?: string; payment_status?: string; payment_authType?: string; status?: string; reason?: string }
 type InvoiceSelection = {
   amount: number
   payment_provider?: string
@@ -66,10 +66,10 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
       !['canceled','error'].includes(session.status) && Number(session.data.binding?.amount)===Number(record.amount) &&
       installmentApproved(session.id,session.provider_id,session.data.binding,receipt)
   })) return {status:'approved'}
-  // A verified card, wallet or installment receipt can arrive before Medusa
-  // records the capture, including for a previous selection.
+  // Pending evidence belongs to a single selection. A late debit still wins
+  // through the allocation ledger even when its payment version is retired.
   if (sessions.some(session => {
-    if (!session.provider_id.startsWith('pp_oceanpayment')) return false
+    if (!session.provider_id.startsWith('pp_oceanpayment') || !currentInvoiceSession(record,session)) return false
     const receipt = receipts[invoiceAttemptKey(session)]
     if (installmentProvider(session.provider_id)) {
       // A canceled payment session supersedes an old pending notice, never a success.
@@ -80,12 +80,12 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
     }
     return receipt && oceanFinality('notification',receipt,session.data?.binding)!=='declined'
   })) return {status:'on_hold'}
-  const held = sessions.map(session => receipts[invoiceAttemptKey(session)])
+  const held = sessions.filter(s=>currentInvoiceSession(record,s)).map(session => receipts[invoiceAttemptKey(session)])
     .find(receipt => receipt?.status === 'pending' || receipt?.status === 'completed')
   if (held) return { status: 'on_hold', ...(held.reason === 'ECHECK' ? { payment_reason: 'echeck' } : {}) }
 
   const latest = latestInvoiceAttempt(record, sessions)
-  if (latest?.provider_id.startsWith('pp_oceanpayment') && isOceanCustomerCancellation(receipts[invoiceAttemptKey(latest)]))
+  if (latest?.provider_id.startsWith('pp_oceanpayment') && (receipts[invoiceAttemptKey(latest)]?.query_closed || isOceanCustomerCancellation(receipts[invoiceAttemptKey(latest)])))
     return { status: 'unpaid' }
   return { status: latest && invoiceAttemptFailed(latest, receipts) ? 'failed' : 'unpaid' }
 }

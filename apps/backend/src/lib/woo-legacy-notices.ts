@@ -14,7 +14,7 @@ type Result={number:string,method:string,transaction:string,amount:string,curren
   state:'captured'|'pending'|'declined'|'refunded',ref?:string}
 
 // Only older Woo sessions use this protocol. New sessions use native provider webhooks.
-async function oldPayPal(event:any,headers:Record<string,string>):Promise<Result|null>{
+async function oldPayPal(event:any,headers:Record<string,string>,raw:Buffer):Promise<Result|null>{
   const resource=event?.resource
   const ref=resource?.supplementary_data?.related_ids?.order_id
   const capture=resource?.supplementary_data?.related_ids?.capture_id||resource?.id
@@ -27,7 +27,7 @@ async function oldPayPal(event:any,headers:Record<string,string>):Promise<Result
   const opts={client_id:env.PAYPAL_CLIENT_ID!,client_secret:env.PAYPAL_CLIENT_SECRET!,environment:env.PAYPAL_ENVIRONMENT!}
   if(!env.WOO_PAYPAL_WEBHOOK_ID||!headers['paypal-transmission-sig'])return invalid()
   const checked=await paypal.request(opts,'/v1/notifications/verify-webhook-signature','POST',
-    webhookVerification(env.WOO_PAYPAL_WEBHOOK_ID,headers,event))
+    webhookVerification(env.WOO_PAYPAL_WEBHOOK_ID,headers,event,raw))
   if(checked.verification_status!=='SUCCESS')return invalid()
   const paid=await paypal.request(opts,'/v2/payments/captures/'+capture)
   if(paid.id!==capture||paid.supplementary_data?.related_ids?.order_id!==ref)return invalid()
@@ -52,7 +52,9 @@ export function oldOcean(gateway:string,data:any,env:NodeJS.ProcessEnv=process.e
   const account=letter?env[prefix+'_ACCOUNT']:env.OCEAN_ACCOUNT
   verifyNotification(data,account!,env[prefix+'_TERMINAL']!,env[prefix+'_SECURE_CODE']!)
   return {number,method,transaction:String(data.payment_id),amount:data.order_amount,currency:data.order_currency,
-    state:oceanFinality('notification',data),...(letter?{ref}:{})}
+    state:oceanFinality('notification',data,letter ? {
+      session_id:ref,order_number:ref,trade_id:data.payment_id,method:letter==='K'?'Klarna':'Afterpay',
+    } : undefined),...(letter?{ref}:{})}
 }
 
 async function persist(r:Result,returning:boolean){
@@ -105,7 +107,7 @@ export async function legacyGatewayResult(req:any){
   const data=req.method==='GET'?req.query:raw.startsWith('<')?
     new XMLParser({parseTagValue:false,trimValues:false}).parse(raw).response:
     raw.startsWith('{')?JSON.parse(raw):Object.fromEntries(new URLSearchParams(raw))
-  const r=gateway==='paypal'?await oldPayPal(data,req.headers):oldOcean(gateway.replace(/-return$/,''),data)
+  const r=gateway==='paypal'?await oldPayPal(data,req.headers,req.body):oldOcean(gateway.replace(/-return$/,''),data)
   if(!r)return null
   return req.scope.resolve(Modules.LOCKING).execute('woo-bill:'+r.number,()=>persist(r,returning),{timeout:30})
 }

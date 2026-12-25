@@ -1,3 +1,4 @@
+import { postingEvidence } from '../storefront-checkout/posting'
 import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
 import { managedInvoice, oceanInvoiceReference, oceanSessionId } from '../payment-shared/invoice-reference'
 import { oceanFinality } from '../payment-shared/ocean-finality'
@@ -7,7 +8,8 @@ import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medus
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { oceanHostedSessionFields, oceanSessionFields } from './session'
 import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
-import { oceanXml, verifyNotification } from "./protocol"
+import { verifyOceanQuery } from './order-api'
+import { oceanXml, verifyNotification, verifyNotificationSignature } from "./protocol"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 import { installmentRequest, planCredentials, plans, sendTrade, verifyPlanIdentity } from './installments'
 
@@ -27,6 +29,10 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     return this.method === "ApplePay" ? { account: options.account, terminal: options.applepay_terminal || options.terminal, code: options.applepay_secure_code || options.secure_code } : { account: options.account, terminal: options.terminal, code: options.secure_code }
   }
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
+    if (input.data?.posting) {
+      const data=await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data,input.amount,input.currency_code)
+      return {id:String(data.session_id),status:PaymentSessionStatus.PENDING,data}
+    }
     await assertMethodEnabled(this.providerId,this.options.database_url)
     const options = await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, undefined, true)
     const id = String(input.data?.session_id || input.context?.idempotency_key || "")
@@ -59,6 +65,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const fields = buildFields(this.credentials(options), { id: orderNumber, address, method: this.method, amount: decimal(input.amount),
       currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
       storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
+      shipping:input.data?.shipping_address as Record<string,unknown>,items:input.data?.installment_items as any,
       noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
     const binding = { session_id: id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
@@ -78,17 +85,32 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const { rows } = await database(this.options.database_url).query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL", ["ocean-receipt:" + binding.session_id])
     if (!rows[0]) return null
     const receipt = rows[0].payload
-    verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
+    if (receipt.query_evidence) {
+      const row=receipt.query_evidence
+      verifyOceanQuery(row,credentials)
+      if (oceanFinality('query',row)!=='captured' || row.payment_id!==receipt.payment_id ||
+          row.order_number!==receipt.order_number || row.order_currency!==receipt.order_currency ||
+          decimal(row.order_amount)!==binding.amount || receipt.payment_status!=='1' || receipt.payment_authType!=='0')
+        throw new Error('Oceanpayment query mismatch')
+    } else if (receipt.query_closed===true && receipt.payment_status==='0') {
+      return {receipt,binding,state:'declined' as const}
+    } else verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
     verifyPlanIdentity(this.method,binding,receipt)
     if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number ?? binding.session_id)) throw new Error("Receipt does not match the signed session")
     return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
+    if (input.data?.posting) {
+      await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data)
+      return {status:PaymentSessionStatus.CAPTURED}
+    }
     const state = (await this.receipt(input.data))?.state
     return { status: state==='captured' ? PaymentSessionStatus.CAPTURED :
       state==='declined' ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
   }
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
+    if (input.data?.posting) return {status:PaymentSessionStatus.CAPTURED,
+      data:await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data)}
     const verified = await this.receipt(input.data)
     if (verified?.state!=='captured') return {
       status:verified?.state==='declined'?PaymentSessionStatus.ERROR:PaymentSessionStatus.PENDING, data:input.data,
@@ -116,11 +138,27 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
       const xml = typeof fields === "string" ? fields : String(payload.rawData)
       fields = oceanXml(xml)
     }
+    if (!fields || typeof fields!=='object' || Array.isArray(fields) || 'query_evidence' in fields || 'query_closed' in fields ||
+        Object.values(fields).some(value=>!['string','number'].includes(typeof value))) throw new Error('Invalid Oceanpayment field')
+    if (fields.notice_type && fields.notice_type!=='transaction') {
+      // Refunds and other non-sale notices can reference a gateway-only order.
+      // Prefer its pinned merchant when the original session is available.
+      const sessionId=await oceanSessionId(this.options.database_url,fields.order_number).catch(error=>{
+        if (error instanceof Error && ['Invalid merchant order number','Unknown merchant order number'].includes(error.message)) return
+        throw error
+      })
+      const saved=sessionId && (await database(this.options.database_url).query(
+        `SELECT data FROM payment_session WHERE id=$1 UNION ALL SELECT gateway_binding AS data
+          FROM d4u_storefront_checkout_attempt WHERE payment_session_id=$1 AND deleted_at IS NULL LIMIT 1`,[sessionId])).rows[0]
+      const original=this.credentials(await configuredPaymentOptions(this.method==='ApplePay'?'applepay':'ocean',this.options,saved?.data))
+      verifyNotificationSignature(fields,original.account,original.terminal,original.code)
+      return {action:'not_supported'}
+    }
     const sessionId = await oceanSessionId(this.options.database_url, fields.order_number)
+    if (typeof fields.order_currency!=='string') throw new Error('Invalid Oceanpayment field')
     const session = await verifySession(this.options.database_url, sessionId, this.providerId, fields.order_amount, fields.order_currency)
     const credentials = this.credentials(await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, session.data))
     verifyNotification(fields, credentials.account, credentials.terminal, credentials.code)
-    if (fields.notice_type && fields.notice_type !== "transaction") return { action: "not_supported" }
     const binding = this.binding(session.data)
     verifyPlanIdentity(this.method,binding,fields)
     if (binding.session_id !== sessionId || (binding.order_number ?? binding.session_id) !== fields.order_number) throw new Error("Session mismatch")

@@ -38,7 +38,8 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
   const legacyAmounts = boundIntent?.amount_overrides_json
   if (legacyAmounts && Object.keys(legacyAmounts).length && (!at || !boundIntent?.verified_capture_json))
     throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Start a new fixed-amount checkout')
-  const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
+  const received = at && boundIntent?.verified_capture_json && boundIntent.provider_payment_id && boundIntent.payment_card_id===card.id
+  const expiredAfterCapture = card.status === 'expired' && received && !card.receipt_json && !card.paid_at && !card.provider_payment_id
   if (card.status !== 'open' && !expiredAfterCapture) throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
   const flow = card.items_json.filter(item => item.item_type === 'flow_order_milestone')
   const custom = card.items_json.filter(item => item.item_type !== 'shipping_fee_bill' && item.item_type !== 'flow_order_milestone')
@@ -59,7 +60,7 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
       card.items_json.some(i => !selected.has(paymentTargetId(i)) && i.allow_customer_deselect === false))
     throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID','Invalid payment selection')
   const live = await snapshots(rt, db, orders.filter(o => selected.has(o.id)), card.customer_id)
-  const expiresAt = card.expires_at ? new Date(card.expires_at).toISOString() : undefined
+  const expiresAt = !received && card.expires_at ? new Date(card.expires_at).toISOString() : undefined
   let allocations: ReturnType<typeof planCombinedPaymentAllocations>['allocations'] = []
   if (!selectedOrders.length && expiresAt && new Date(expiresAt).getTime() <= (at ? Date.parse(at) : Date.now()))
     throw new CardConflict([{ reason: 'CARD_EXPIRED' }])

@@ -63,6 +63,7 @@ test('the three native providers bind the new return profile to a saved session,
 })
 test('only authoritative declines or voids release holds; expired Ocean payment can still be reported as captured',async t=>{
   const {pg,work}=await checkoutFixture();t.after(()=>pg.close())
+  await pg.exec('ALTER TABLE d4u_content_record ADD updated_at timestamptz DEFAULT now(), ADD created_at timestamptz DEFAULT now()')
   const url='postgres://terminal-fixture'
   process.env.DATABASE_URL=url
   t.mock.method(database(url),'query',pg.query.bind(pg))

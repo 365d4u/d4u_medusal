@@ -53,11 +53,12 @@ async function verified(db: AccountWork, native: CheckoutNative, row: Row) {
     }
     evidence = await allocated(db,row)
   }
-  const binding = session?.data?.binding
-  if (!session || session.deleted_at || session.provider_id!==row.provider_id || session.payment_collection_id!==row.payment_collection_id ||
+  const saved=session && !session.deleted_at ? session.data : row.gateway_binding
+  const binding = saved?.binding
+  if ((session && (session.provider_id!==row.provider_id || session.payment_collection_id!==row.payment_collection_id)) ||
       !binding || binding.session_id!==row.payment_session_id || binding.attempt_ref!==row.attempt_ref ||
       binding.amount!==row.amount_major || binding.currency!==row.currency_code.toUpperCase() ||
-      !equal(session.data.seal ?? '',seal(binding,process.env.COOKIE_SECRET!)))
+      !equal(saved.seal ?? '',seal(binding,process.env.COOKIE_SECRET!)))
     throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
   if (!evidence || evidence.gateway_family!==(paypal?'paypal':'ocean') ||
       BigInt(evidence.amount_minor)!==minorUnits(row.amount_major) || evidence.currency_code!==row.currency_code.toLowerCase())
@@ -99,11 +100,25 @@ async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
   try {
     await verified(db,native,row)
     const cart = await native.cart(row.cart_id)
-    const sessions = cart.payment_collection?.payment_sessions ?? []
+    let sessions = cart.payment_collection?.payment_sessions ?? []
     if (cart.completed_at || cartRevision(cart)!==row.cart_revision) throw new CheckoutError(409,'CART_CHANGED')
-    if (cart.payment_collection?.id!==row.payment_collection_id || sessions.length!==1 ||
-        sessions[0].id!==row.payment_session_id || sessions[0].provider_id!==row.provider_id)
-      throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+    if (cart.payment_collection?.id!==row.payment_collection_id) throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+    const matches=()=>sessions.length===1 && sessions[0].provider_id===row.provider_id &&
+      [row.payment_session_id,row.gateway_binding?.posting_session].includes(sessions[0].id)
+    if (!matches()) {
+      if (!row.gateway_binding?.binding) throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+      const alias=async()=> (await db.query(`SELECT id FROM payment_session WHERE payment_collection_id=$1
+        AND provider_id=$2 AND data#>>'{posting,session_id}'=$3 AND deleted_at IS NULL`,
+        [row.payment_collection_id,row.provider_id,row.payment_session_id])).rows[0]?.id
+      if (!await alias()) await native.restoreCapturedSession(row)
+      const posting=await alias()
+      if (!posting) throw new Error('Checkout posting session unavailable')
+      await db.query(`UPDATE ${attempts} SET gateway_binding=gateway_binding || jsonb_build_object('posting_session',$2::text)
+        WHERE id=$1 AND recovery_lease_token=$3`,[row.id,posting,row.recovery_lease_token])
+      row.gateway_binding.posting_session=posting
+      sessions=(await native.cart(row.cart_id)).payment_collection?.payment_sessions ?? []
+      if (!matches()) throw new Error('Checkout posting session changed')
+    }
     await db.transaction(async tx=>{
       await lockHeldSaleProducts(tx,row.attempt_ref)
       const owned = await tx.query(`SELECT id FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2

@@ -21,6 +21,29 @@ const operations = {
   },
 }
 type Credentials = { account: string; terminal: string; code: string }
+export function verifyOceanQuery(row:Fields, credentials:Credentials) {
+  const expected=sha256(['account','terminal',...operations['check/normal'].response].map(k=>row[k]??'').join('')+credentials.code)
+  if (row.account!==credentials.account || row.terminal!==credentials.terminal ||
+      !/^[0-9a-f]{64}$/i.test(row.signValue) || !equal(row.signValue.toLowerCase(),expected))
+    throw new Error('Unverified Oceanpayment query')
+}
+
+async function boundedXml(response:Response) {
+  const reader=response.body?.getReader()
+  if (!reader) throw new Error('Missing Oceanpayment response')
+  const chunks:Buffer[]=[]
+  let size=0
+  for (;;) {
+    const {done,value}=await reader.read()
+    if (done) return Buffer.concat(chunks).toString('utf8')
+    if ((size+=value.byteLength)>65536) {
+      await reader.cancel()
+      throw new Error('Oversized Oceanpayment response')
+    }
+    chunks.push(Buffer.from(value))
+  }
+}
+
 type ExpectedPayment = { amount: string; currency: string }
 type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number,
   distinguishDecline?: boolean, expected?: ExpectedPayment]
@@ -40,7 +63,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/xml' },
     body: new URLSearchParams({ ...request, signValue: signature(request, operations[operation].request) }) })
   if (!response.ok) throw new Error('Oceanpayment request failed')
-  const xml = await response.text()
+  const xml = await boundedXml(response)
   if (/<!DOCTYPE|<!ENTITY/i.test(xml) || XMLValidator.validate(xml) !== true) throw new Error('Invalid Oceanpayment response')
   const parsed = new XMLParser({ parseTagValue: false, trimValues: false }).parse(xml).response
   const verify = (row: Fields) => {
@@ -57,7 +80,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
   const rows: Fields[] = Array.isArray(parsed.paymentInfo) ? parsed.paymentInfo : [parsed.paymentInfo]
   for (const row of rows) {
     try {
-      verify(row)
+      verifyOceanQuery(row,credentials)
       // A decline retires the embedded attempt. Bind every transaction before
       // deciding finality. A signed "no such order" carries no funds or amount.
       if (expected && !(row.payment_results === '2' && !row.payment_id) &&

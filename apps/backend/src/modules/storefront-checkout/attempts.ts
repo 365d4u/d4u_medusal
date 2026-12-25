@@ -1,8 +1,8 @@
 import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnToken, storefrontReturnUrls, storefrontTokenPattern } from '../payment-shared/security'
-import { closePendingInstallment, installmentProvider, planCredentials } from '../oceanpayment/installments'
-import { cancelOceanCheckout } from '../oceanpayment/cancel-checkout'
+import { installmentProvider } from '../oceanpayment/installments'
+import { cancelOceanCheckout, retiredOcean, type OceanResult } from '../oceanpayment/cancel-checkout'
 import { open } from '../customer-account/cipher'
 import type { AccountWork } from '../customer-account/database'
 import type { Connection, Row } from '../customization/store'
@@ -48,11 +48,11 @@ const settledOrApproved = (result: Observation) =>
 const oceanState = (session?: Row) => oceanFinality('notification',session?.ocean_receipt,session?.data?.binding)
 const captured = (session?: Row) => session?.captured || oceanState(session) === 'captured'
 
-async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string): Promise<boolean> {
+async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string): Promise<OceanResult> {
   const plan = installmentProvider(row.provider_id)
   const method = plan?.method ?? (row.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' :
     row.provider_id==='pp_oceanpayment_oceanpayment' ? 'Credit Card' : undefined)
-  if (!method) return false
+  if (!method) return 'uncertain'
   const session = await sessionEvidence(db, row)
   const binding = session?.data?.binding
   if (!session || session.deleted_at || session.status !== 'pending' || session.captured ||
@@ -61,12 +61,9 @@ async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string):
       binding.method !== method || binding.amount !== decimal(row.amount_major) ||
       binding.currency !== row.currency_code.toUpperCase() ||
       (plan && typeof binding.trade_id !== 'string')) {
-    return false
+    return 'uncertain'
   }
   try {
-    if (plan) {
-      return await closePendingInstallment(planCredentials(plan), binding.order_number ?? binding.session_id, binding.trade_id)
-    }
     return await cancelOceanCheckout(session.data, secret, session.ocean_receipt)
   } catch (error) {
     console.warn(JSON.stringify({
@@ -74,7 +71,7 @@ async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string):
       provider_id: row.provider_id,
       error_name: error instanceof Error ? error.name : 'UnknownError',
     }))
-    return false
+    return 'uncertain'
   }
 }
 
@@ -326,17 +323,18 @@ async function cancelRow(db: AccountWork, native: CheckoutNative, row: Row, secr
   const unavailable = () => new CheckoutError(409,'CANCELLATION_UNCONFIRMED')
   if ((!method && !paypal) || row.recovery_status==='manual_resolution_required') throw unavailable()
   const before = observation ?? await observed(db,native,row)
-  if (rejected(before.state) || before.state==='completed' || before.state==='captured_order_pending') return view(row,before,secret)
+  if (before.state==='captured_order_pending') return completeRow(db,native,row,secret,before)
+  if (rejected(before.state) || before.state==='completed') return view(row,before,secret)
   if (before.approved || before.processing || before.installmentApproved || row.state === 'verifying') throw unavailable()
-  const remoteClosed = paypal ? before.unapproved : await tryCloseRemoteCheckout(db, row, secret)
+  const remote = paypal ? undefined : await tryCloseRemoteCheckout(db,row,secret)
+  const remoteClosed = paypal ? before.unapproved : remote && retiredOcean(remote)
   const result = paypal ? before : await observed(db,native,row)
+  if (result.state==='captured_order_pending') return completeRow(db,native,row,secret,result)
   if (settledOrApproved(result)) {
     await persist(db, native, row, result)
     return view(row, result, secret)
   }
-  if (!remoteClosed && !safeToRetry(result)) console.warn(JSON.stringify({
-    event:'storefront_checkout_cancel_unconfirmed_retired',provider_id:row.provider_id,prior_state:result.state,
-  }))
+  if (!paypal && !remoteClosed && !safeToRetry(result)) throw unavailable()
   if (!rejected(result.state)) result.state = 'cancelled'
   await persist(db,native,row,result,'CUSTOMER_CANCELLED')
   return view(row,result,secret)
@@ -362,7 +360,7 @@ async function completeRow(db: AccountWork, native: CheckoutNative, row: Row, se
       session[0].id !== row.payment_session_id || session[0].provider_id !== row.provider_id) {
     if (observation && result.state!=='captured_order_pending') throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
     if (result.state !== 'captured_order_pending') result = {state:'verifying'}
-    await persist(db,native,row,result,'PAYMENT_SESSION_CHANGED')
+    await persist(db,native,row,result,result.state==='captured_order_pending' ? undefined : 'PAYMENT_SESSION_CHANGED')
     return view(row,result,secret)
   }
   if (cartRevision(cart) !== row.cart_revision) {
@@ -460,7 +458,6 @@ export async function confirmStorefrontReturn(db: Connection, native: CheckoutNa
     if (canFinish && ((result.approved && result.state!=='expired') || result.state==='captured_order_pending'))
       return returnSummary(await completeRow(work,native,row,secret,result))
     if (result.approved && result.state!=='expired') result.state='verifying'
-    if (result.state==='expired' && !paypal && row.state!=='verifying') result.safeToRetry=true
     return returnSummary(view({...row,action_ciphertext:null},result,secret))
   })
 }
@@ -489,7 +486,7 @@ export async function recoverPayPalAttempt(native: CheckoutNative, cartId: strin
     }
     try {
       const view = await completeRow(db,native,row,secret,result)
-      if (!['completed','captured_order_pending','expired'].includes(view.state))
+      if (!['completed','captured_order_pending','expired','declined','cancelled'].includes(view.state))
         throw new CheckoutError(503,'PAYPAL_COMPLETION_PENDING')
     } catch (error) {
       if (!(error instanceof CheckoutError) || !['CART_CHANGED','PAYMENT_SESSION_CHANGED'].includes(error.code)) throw error

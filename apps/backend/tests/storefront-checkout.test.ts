@@ -194,7 +194,7 @@ for (const method of ['Klarna','Afterpay'] as const) test('verified '+method+' a
   }
 })
 
-test('expired installments require the original capability but retire even when remote close is unconfirmed',async t=>{
+test('expired installments require the original capability and confirmed remote close',async t=>{
   const {pg,work}=await checkoutFixture()
   t.after(()=>pg.close())
   const previous=process.env
@@ -214,10 +214,16 @@ test('expired installments require the original capability but retire even when 
     [ref,sha256(caller.capability),cartRevision(cart),provider])
   const native:any={cart:async()=>cart,order:async()=>undefined}
   let calls=0
-  t.mock.method(globalThis,'fetch',async()=>{
+  t.mock.method(globalThis,'fetch',async(url)=>{
     calls++
+    if (String(url).endsWith('/check/normal')) {
+      const row={account:'001',terminal:'002',order_number:'payses_1',order_currency:'USD',order_amount:'10.00',
+        order_sourceUrl:'',payment_id:'12345',payment_results:'-1',payment_dateTime:'',auth_status:'0'}
+      const signValue=sha256(Object.values(row).join('')+'fixture')
+      return new Response('<response><paymentInfo>'+Object.entries({...row,signValue}).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+    }
     const details='80103:Order closed successfully'
-    const signature=sha256('00100212345payses_11'+details+(calls === 1 ? 'bad' : 'fixture'))
+    const signature=sha256('00100212345payses_11'+details+(calls === 2 ? 'bad' : 'fixture'))
     return new Response('<respon><account>001</account><terminal>002</terminal><order_number>payses_1</order_number>'+
       '<payment_id>12345</payment_id><payment_status>1</payment_status><payment_details>'+details+
       '</payment_details><signValue>'+signature+'</signValue></respon>')
@@ -225,14 +231,15 @@ test('expired installments require the original capability but retire even when 
   const cancel=()=>cancelInstallmentAttempt(work,native,ref,caller,secret)
   await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal(calls,0)
+  await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
   assert.equal((await cancel()).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
   assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
-  assert.equal(calls,1)
+  assert.equal(calls,4)
   await pg.query("INSERT INTO payment VALUES ('payses_1',now(),null,'{}')")
   assert.equal((await cancel()).state,'captured_order_pending')
-  assert.equal(calls,1)
+  assert.equal(calls,4)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{
@@ -320,5 +327,6 @@ test('durable checkout idempotency, capability, read-only status, signed profile
   req.scope.resolve=()=>({graph:async({entity})=>({data:entity==='order_cart'?[{order_id:order.id}]:[order]})})
   await complete(req,res)
   assert.deepEqual(res.body.order,order)
+  await pg.exec('ALTER TABLE d4u_content_record ADD updated_at timestamptz DEFAULT now()')
   await expire({} as any)
 })

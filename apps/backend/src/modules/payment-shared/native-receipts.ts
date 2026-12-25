@@ -4,6 +4,7 @@ import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { plans } from '../oceanpayment/installments'
 import { notifyInstallmentChange } from '../../lib/klarna-notifications'
 import { businessEnvironment } from './environment'
+import { extendClearingWindow } from '../storefront-checkout/holds'
 import { applyCheckoutReceipt } from '../storefront-checkout/receipts'
 import { database } from './security'
 import { minorUnits } from './money-amount'
@@ -44,6 +45,7 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
     const approval=previous??saved
     if (plan && String(approval.payment_status)==='-1' &&
         installmentApproved(binding.session_id,plan.id,binding,approval)) {
+      if (binding.attempt_ref && saved.payment_status==='-1') await extendClearingWindow(db,binding.attempt_ref,binding.session_id)
       await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
         VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
         [plan.method.toLowerCase()+'_approval_'+binding.session_id,plan.method.toLowerCase()+'-approval:'+binding.session_id,JSON.stringify({

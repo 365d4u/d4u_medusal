@@ -2329,6 +2329,9 @@ export function CardCheckoutClient({
       if (err instanceof StoreApiError) {
         if (err.code === 'PAYMENT_PENDING') {
           await loadCard(false, currentToken)
+          if (mountedRef.current && activeTokenRef.current === currentToken && submitSeqRef.current === seq) {
+            setSubmitError('We’re checking your previous payment. Please try again shortly.')
+          }
           return
         }
         if (err.code === 'SHIPPING_BILL_NOT_PAYABLE') {

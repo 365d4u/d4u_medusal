@@ -1,4 +1,6 @@
 import { staffAudit } from '../lib/staff-audit'
+import { paypalException, paypalEventCapture } from '../modules/paypal/events'
+import { database as paymentDatabase } from '../modules/payment-shared/security'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
@@ -235,20 +237,27 @@ export default defineMiddlewares({ routes: [
   // The custom-orders matcher above authenticates the customer and checks session revocation first.
   { matcher: '/store/custom-orders/self-serve-deposit', method: 'POST', bodyParser: { sizeLimit: '8kb' },
     middlewares: [limitSelfServeDeposits] },
-  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
+  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', bodyParser:{preserveRawBody:true,sizeLimit:'256kb'}, middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
     if (event?.event_type === 'CHECKOUT.ORDER.APPROVED') {
       await approvedPayPalWebhook(req,res,event)
       return
     }
-    const no = event?.resource?.custom_id
-    if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
-    if (customIntentNumber(no)) {
-      await customPaymentWebhook(req, res, 'paypal', no, event)
-      return
-    }
-    if (typeof no!=='string' || !no.startsWith('payses_')) return next()
+    if (!paypalException(event?.event_type) && !/^PAYMENT\.CAPTURE\.(COMPLETED|PENDING|DENIED|DECLINED)$/.test(event?.event_type)) return next()
     try {
+      let no = event.resource?.custom_id
+      const related = event.resource?.supplementary_data?.related_ids
+      const capture = paypalEventCapture(event)
+      if (!no && (related?.order_id || capture)) {
+        const {rows} = await paymentDatabase(process.env.DATABASE_URL!).query(`SELECT intent_no FROM d4u_custom_payment_intent
+          WHERE (provider_session_id=$1 OR provider_payment_id=$2) AND payment_provider LIKE 'paypal_%'
+          AND deleted_at IS NULL LIMIT 2`,[related?.order_id ?? null,capture ?? null])
+        if (rows.length===1) no=rows[0].intent_no
+      }
+      if (customIntentNumber(no)) {
+        await customPaymentWebhook(req,res,'paypal',no,event)
+        return
+      }
       await consumeNativeNotice(req,'paypal_paypal',event,req.rawBody ?? '')
       res.type('text/plain').send('OK')
     } catch {

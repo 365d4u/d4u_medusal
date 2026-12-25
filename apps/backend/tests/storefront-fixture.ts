@@ -52,7 +52,7 @@ export async function checkoutFixture() {
     CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,deleted_at timestamptz,handle text);
     CREATE TABLE product_category_product(product_id text,product_category_id text);
     CREATE TABLE d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
-    CREATE TABLE payment_session(id text PRIMARY KEY,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
+    CREATE TABLE payment_session(id text PRIMARY KEY,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz,created_at timestamptz DEFAULT now());
     CREATE TABLE payment(payment_session_id text,captured_at timestamptz,deleted_at timestamptz,data jsonb);
     CREATE TABLE order_cart(cart_id text,order_id text,deleted_at timestamptz);
     CREATE TABLE cart_payment_collection(cart_id text,payment_collection_id text,deleted_at timestamptz);

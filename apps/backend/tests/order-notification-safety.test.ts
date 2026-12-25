@@ -416,6 +416,7 @@ async function cartInstallmentFixture(t:TestContext,plan:typeof plans[number]) {
   const {pg,data,id}=fixture
   const binding={...data.binding,attempt_ref:'chk_cart'}
   await pg.exec(`ALTER TABLE d4u_storefront_checkout_attempt ADD COLUMN id text, ADD COLUMN state text, ADD COLUMN created_at timestamptz DEFAULT now(),
+    ADD COLUMN expires_at timestamptz DEFAULT now(), ADD COLUMN gateway_binding jsonb,
     ADD COLUMN action_ciphertext text, ADD COLUMN failure_code text, ADD COLUMN recovery_status text,
     ADD COLUMN provider_id text, ADD COLUMN cart_revision text DEFAULT '1', ADD COLUMN customer_id text,
     ADD COLUMN deleted_at timestamptz;
@@ -436,6 +437,7 @@ async function cartInstallmentFixture(t:TestContext,plan:typeof plans[number]) {
 for (const plan of plans) test(plan.method+' cart receipt waits until checkout has posted full payment',async t=>{
   const {pg,id,scope,sent,tasks,notice,trade,binding,provider}=await cartInstallmentFixture(t,plan)
   await notice('-1')
+  assert.ok((await pg.query("SELECT 1 FROM d4u_storefront_checkout_attempt WHERE expires_at>now()+interval '5 hours 59 minutes'")).rows.length)
   assert.deepEqual(await tasks(),[])
   assert.equal((await notice('1')).action,'captured')
   assert.deepEqual(await tasks(),[])
@@ -680,6 +682,15 @@ for (const {id:provider,method} of plans) for (const numbered of [false,true]) t
   await recoverInstallmentInvoices(worker)
   assert.equal(posted,0)
   collection.payment_sessions=[session]
+  const failing={resolve(name:string){
+    if (name===Modules.PAYMENT) return {...payments,authorizePaymentSession:async()=>{
+      await ocean.authorizePayment({data})
+      throw new Error('posting interrupted')
+    }}
+    return worker.resolve(name)
+  }}
+  await assert.rejects(completeInvoicePayment(failing,await invoiceRecord('17')),/posting interrupted/)
+  assert.equal((await pg.query("SELECT 1 FROM d4u_payment_gateway_evidence WHERE allocation_status='allocated'")).rows.length,1)
   for(let i=0;i<2;i++){
     await recoverInstallmentInvoices(worker)
     await reconcilePaidNotifications(scope)
