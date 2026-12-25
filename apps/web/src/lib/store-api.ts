@@ -71,16 +71,15 @@ export interface CardEmbeddedCapabilities {
 
 export function resolveCardEmbeddedCapabilities(params: {
   policy?: PaymentCardPolicy | null
-  oceanBlocked?: boolean
   applePaySupported?: boolean
 }): CardEmbeddedCapabilities {
-  const { policy, oceanBlocked = false, applePaySupported = false } = params
+  const { policy, applePaySupported = false } = params
   const embedded = policy?.ocean_embedded
   const sandbox =
     typeof embedded?.sandbox === 'boolean'
       ? embedded.sandbox
       : policy?.ocean_sandbox !== false
-  if (!policy || !embedded || oceanBlocked) {
+  if (!policy || !embedded) {
     return { cardEnabled: false, applePayEnabled: false, sandbox }
   }
   return {
@@ -692,7 +691,7 @@ export type StatelessPaymentReturnResult = CardRecovery & (
       message?: string
     }
   | {
-      status: 'pending' | 'cancelled' | 'failed'
+      status: 'pending' | 'cancelled' | 'failed' | 'expired'
       failure_code?: string | null
     }
 
@@ -1047,39 +1046,21 @@ export function isOceanProvider(provider: CustomProvider): boolean {
   )
 }
 
-export function isPaymentCardOceanAllowed(params: {
-  amountCents: number
-  currencyCode: string
-  oceanExempt?: boolean
-  policy?: PaymentCardPolicy | null
-}): boolean {
-  const ocean = params.policy?.ocean
-  if (!ocean || !ocean.enabled || params.oceanExempt) return true
-  const thresholdCents = Math.round(ocean.threshold * 100)
-  return (
-    params.currencyCode.toLowerCase() === ocean.currency.toLowerCase() &&
-    params.amountCents < thresholdCents
-  )
-}
-
 export function resolvePaymentCardChannels(params: {
   policy?: PaymentCardPolicy | null
   currencyCode?: string
   billingCountry?: string
-  oceanBlocked?: boolean
   applePaySupported?: boolean
 }): ResolvedCardChannel[] {
   const {
     policy,
     currencyCode = 'usd',
     billingCountry = 'US',
-    oceanBlocked = false,
     applePaySupported = false,
   } = params
 
   const normalizedCurrency = currencyCode.trim().toUpperCase()
   const normalizedCountry = (billingCountry.trim() || 'US').toUpperCase()
-  const applePayHosted = policy ? policy.applepay_hosted : true
 
   const methodEnabled = (channel: PaymentCardChannel): boolean => {
     if (!policy) {
@@ -1096,7 +1077,7 @@ export function resolvePaymentCardChannels(params: {
     if (!policy) return false
     if (!methodEnabled(channel)) return false
     if (policy.ocean_sandbox) return false
-    if (oceanBlocked) return false
+    if (normalizedCurrency !== 'USD' || normalizedCountry !== 'US') return false
     const currencies = (policy.installment_currencies ?? []).map((c) =>
       c.trim().toUpperCase()
     )
@@ -1115,13 +1096,13 @@ export function resolvePaymentCardChannels(params: {
     channels.push({ id: 'paypal_ppcp', blocked: false })
   }
   if (methodEnabled('ocean_card')) {
-    channels.push({ id: 'ocean_card', blocked: oceanBlocked })
+    channels.push({ id: 'ocean_card', blocked: false })
   }
   if (
     methodEnabled('ocean_applepay') &&
-    (applePayHosted || applePaySupported)
+    applePaySupported
   ) {
-    channels.push({ id: 'ocean_applepay', blocked: oceanBlocked })
+    channels.push({ id: 'ocean_applepay', blocked: false })
   }
   if (installmentEligible('klarna')) {
     channels.push({ id: 'klarna', blocked: false })
@@ -1303,7 +1284,7 @@ export function buildCallbackRedirectLocation(
 // --- Oceanpayment Hosted Billing Address Validation & Hashing ---
 
 function cleanHostedText(value: string | undefined): string {
-  return String(value ?? '').replace(/["'<>]/g, '').trim()
+  return String(value ?? '').trim()
 }
 
 function codePointLength(value: string): number {
@@ -1403,8 +1384,8 @@ export function validateBillingAddressFields(
   if (requireEmail && !email) {
     errors.email = 'Enter the payer email address for card verification.'
   } else if (email) {
-    if (codePointLength(email) > 50) {
-      errors.email = 'Billing email must be 50 characters or fewer.'
+    if (codePointLength(email) > 100) {
+      errors.email = 'Billing email must be 100 characters or fewer.'
     } else if (!isSimpleEmailAddress(email)) {
       errors.email = 'Enter a valid billing email address.'
     }
@@ -1445,7 +1426,7 @@ export function validateBillingAddressFields(
     errors.city = 'City must be 500 characters or fewer.'
   }
 
-  if (requireCityAndPostal && !(clean.postal_code ?? '').trim()) {
+  if (['US', 'CA'].includes(clean.country_code) && !(clean.postal_code ?? '').trim()) {
     errors.postal_code = 'Enter your ZIP / postal code.'
   } else if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
     errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
@@ -1587,7 +1568,7 @@ export function validateCardPaymentAddressFields(
   const ocean = isOceanProvider(provider)
   return validateCheckoutAddress(input, {
     ocean,
-    postalRequiredMode: ocean ? 'always' : 'us_ca',
+    postalRequiredMode: 'us_ca',
     kind,
   })
 }
@@ -2382,8 +2363,6 @@ export function describeStoreError(
         return `This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'STORAGE_UNAVAILABLE':
         return 'Please allow browser storage in this tab and try again so we can verify your payment.'
-      case 'OCEAN_LIMIT_EXCEEDED':
-        return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
         return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
       case 'SHIPPING_BILL_NOT_PAYABLE':
@@ -2848,6 +2827,8 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
 
+export const SAFE_RETRY_MESSAGE = 'You haven’t been charged. You can safely return to your original payment link to try again or choose another card or payment method.'
+
 export async function runStatelessReturnCheck(
   input: {
     returnRef: string
@@ -2876,6 +2857,14 @@ export async function runStatelessReturnCheck(
       return { kind: 'settled', receipt: result.receipt, cleanupLocal: true }
     }
 
+    if (result.safe_to_retry === true) {
+      return {
+        kind: 'cancelled',
+        message: SAFE_RETRY_MESSAGE,
+        cleanupLocal: true,
+      }
+    }
+
     if (
       result.status === 'unallocated_needs_refund' ||
       (result.status === 'failed' &&
@@ -2899,14 +2888,6 @@ export async function runStatelessReturnCheck(
           ? 'Your previous payment is still being confirmed. Check its status before choosing another payment method.'
           : 'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
         cleanupLocal: false,
-      }
-    }
-
-    if (result.status === 'cancelled' && result.safe_to_retry === true) {
-      return {
-        kind: 'cancelled',
-        message: 'This payment session has ended. Use your original payment link to choose a payment method.',
-        cleanupLocal: true,
       }
     }
 

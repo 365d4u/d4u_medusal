@@ -1261,6 +1261,16 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.getByTestId('return-failed-notice').waitFor()
     assert.equal(state.captureCalls.length, 0)
 
+    // Once the backend confirms no charge, a same-tab return can safely switch methods.
+    state.returnReplies.set(RETURN_REF_FAILED_REAL, {
+      status: 200, body: { status: 'failed', safe_to_retry: true, intent_id:'pi_failed_200_1' },
+    })
+    await page.reload()
+    await page.getByText(/haven’t been charged.*safely return/).waitFor()
+    assert.equal(await page.getByTestId('return-failed-notice').count(), 0)
+    assert.doesNotMatch(await page.getByRole('main').innerText(), /do not submit another payment/i)
+    assert.equal(state.captureCalls.length, 0)
+
     // (4) R2 P2-2: 409 CAPTURE_REFUNDED clears the matching intent's captured-review lock
     // so returning to the still-open card cleanly re-enables Pay!
     state.cards.set(REFUND_UNLOCK_TOKEN, {
@@ -1812,7 +1822,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(`/pay/${token}`)
     await page.getByRole('heading', { name: 'Custom Deposit', level: 1 }).waitFor()
 
-    // 1. All 5 channels render in canonical order on desktop Chromium (no native ApplePaySession)
+    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').count(),0)
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
+    await page.reload()
+    await page.getByTestId('card-payment-method-ocean_applepay').waitFor()
+    // All five channels render in canonical order on a capable device.
     const methodIds = await page
       .locator('[data-testid^="card-payment-method-"]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
@@ -1826,7 +1840,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
 
     // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with native radio semantics (zero subtitles / Express / hosted checkout copy)
     const expectedLabels: Array<[string, string]> = [
-      ['card-payment-method-paypal_ppcp', 'PayPal'],
+      ['card-payment-method-paypal_ppcp', 'PayPal · Pay in 4'],
       ['card-payment-method-ocean_card', 'Debit or Credit Card Payment'],
       ['card-payment-method-ocean_applepay', 'Apple Pay'],
       ['card-payment-method-klarna', 'Pay with Klarna'],
@@ -1845,7 +1859,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       0
     )
 
-    // 2. Hosted Apple Pay is enabled on desktop Chromium without Safari-only lock copy
+    // 2. Hosted Apple Pay is enabled on a supported device
     const applePayRadio = page.getByTestId('card-payment-method-ocean_applepay')
     const applePayLabel = page.locator('label').filter({ has: applePayRadio })
     assert.equal(await applePayRadio.isDisabled(), false)
@@ -2004,7 +2018,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
         methods: {
           paypal_ppcp: { enabled: false },
           ocean_card: { enabled: true },
-          ocean_applepay: { enabled: true },
+          ocean_applepay: { enabled: false },
           klarna: { enabled: false },
           afterpay: { enabled: true },
         },

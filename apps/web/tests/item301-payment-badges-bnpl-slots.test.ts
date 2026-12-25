@@ -163,7 +163,7 @@ describe('Item 301 Unit: Footer artwork and production checkout compatibility', 
       ...baseInvoice,
       payment_config: { ...baseInvoice.payment_config, applepay_hosted: true },
     }, false)
-    assert.ok(hosted.some(m => m.id === 'pp_oceanpayment-applepay_oceanpayment' && m.available))
+    assert.ok(!hosted.some(m => m.id === 'pp_oceanpayment-applepay_oceanpayment' && m.available))
     assert.equal(isInvoiceOceanProvider('pp_oceanpayment_oceanpayment'), true)
 
     // Backend eligibility, billing market and currency must all agree.
@@ -186,12 +186,12 @@ describe('Item 301 Unit: Footer artwork and production checkout compatibility', 
         .filter(m => m.available && installmentMethod(m.id))
         .map(m => m.id)
     assert.deepEqual(plans(bnplInvoice), installmentIds)
-    assert.deepEqual(plans({ ...bnplInvoice, ocean_allowed: false }), [])
+    assert.deepEqual(plans({ ...bnplInvoice, ocean_allowed: false }), installmentIds)
     const legacy = { ...bnplInvoice, ocean_allowed: false, payment_config: { ...bnplInvoice.payment_config, legacy_installments: true } }
     assert.deepEqual(plans(legacy), installmentIds)
     assert.deepEqual(plans(legacy, 'CA'), [])
     assert.equal(resolveInvoicePaymentMethods(legacy, false, 'US')
-      .find(m => m.id === 'pp_oceanpayment_oceanpayment')?.available, false)
+      .find(m => m.id === 'pp_oceanpayment_oceanpayment')?.available, true)
     assert.deepEqual(plans(bnplInvoice, 'CA'), [])
     assert.deepEqual(plans({ ...bnplInvoice, currency_code: 'cad' }), [])
     for (const id of installmentIds) assert.equal(isInvoiceOceanProvider(id), true)
@@ -562,6 +562,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     const page = await context.newPage()
     await stubCdnBadges(page)
 
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     // The expanded card option displays the full set of card brands.
     await page.route('**/vendor/oceanpayment-*.js', route => route.fulfill({
       contentType: 'application/javascript',

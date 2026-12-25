@@ -47,7 +47,13 @@ test('limits apply to each Ocean address, with independent US installment billin
       assert.throws(()=>assertCardPaymentContact({...input,shipping_address:{...address,...patch}},provider))
       assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:{...address,...patch}},provider))
     }
-    assert.throws(()=>assertCardPaymentContact({...input,email:'a'.repeat(42)+'@test.org'},provider))
+    const email = "o'neil" + 'a'.repeat(52) + '@' + 'b'.repeat(36) + '.test'
+    assert.equal(email.length,100)
+    assert.equal(assertCardPaymentContact({...input,email},provider)?.email,email)
+    assert.throws(()=>assertCardPaymentContact({...input,email:'a'+email},provider))
+    for (const country_code of ['HK','AE'])
+      assert.equal(assertCardPaymentContact({...input,shipping_address:{...address,country_code,postal_code:''},
+        same_address:false,billing_address:address},provider)?.shipping_address.postal_code,'')
     assert.equal(assertCardPaymentContact({...input,shipping_address:ca,same_address:false,billing_address:address},provider)?.shipping_address.country_code,'ca')
   }
   assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:ca},'klarna'))

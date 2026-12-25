@@ -7,7 +7,7 @@ import { invoicePaymentState } from '../src/lib/invoice-payment-status'
 import { verifyNotification, RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 import { paidPayload } from '../src/lib/paid-notifications'
-import { assertOceanSessionAllowed, legacyInstallments } from '../src/lib/payment-policy'
+import { legacyInstallments } from '../src/lib/payment-policy'
 import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceView } from '../src/lib/invoices'
 
 const credentials = {account:'001',terminal:'002',code:'fixture'}
@@ -41,35 +41,16 @@ const input = {id:'payses_fixture',address,email:'test@example.invalid',ip:'192.
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/pay/inv_fixture',noticeUrl:'https://shop.example.test/webhooks/oceanpayment'}
 const cart = installmentItems({items:[{id:'line1',title:'Chain, Gold',quantity:3,total:'20.01',tax_total:1.01}],shipping_total:1},true)
 const invoice = installmentItems({items:[{id:'inv',title:'Custom ring',quantity:1,unit_price:21.01}]})
-test('only old Woo installment sessions can exceed the card threshold without a staff exemption',async t=>{
-  const url='postgres://example.invalid/woo-limit'
+test('all invoices ignore historical limits and retain Woo provenance',()=>{
   const bill={created_by:'api:woo-bill',display_id:195385,currency_code:'usd',amount:1000,token:'a'.repeat(64)}
-  const session={display_id:bill.display_id,provider_id:'',metadata:{invoice_created_by:bill.created_by,woo_bill_number:'195385'}}
   const policy={enabled:true,threshold:1000,currency:'usd'}
   const view=invoiceView(bill,{items:[],payment_collections:[],payment_settings:{ocean:policy},status:'pending'})
-  assert.equal(view.ocean_allowed,false)
+  assert.equal(view.ocean_allowed,true)
   assert.equal(view.payment_config.legacy_installments,true)
   assert.equal(legacyInstallments({...bill,created_by:'api:woocommerce-compat'}),false)
   assert.equal(legacyInstallments({...bill,currency_code:'cad'}),false)
   assert.equal(legacyInstallments({...bill,display_id:200001}),false)
-  t.mock.method(database(url),'query',async(sql:string)=>({
-    rows:sql.includes('s.provider_id FROM payment_session')?[session]:[{payload:{ocean:policy}}],
-  }))
-  const check=()=>assertOceanSessionAllowed(url,'payses_fixture',1000,'usd')
-  for(const plan of plans){
-    session.provider_id=plan.id
-    await check()
-    session.metadata.invoice_created_by='staff'
-    await assert.rejects(check)
-    session.metadata.invoice_created_by=bill.created_by
-    session.metadata.woo_bill_number='195386'
-    await assert.rejects(check)
-    session.metadata.woo_bill_number='195385'
-  }
-  for(const id of ['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']){
-    session.provider_id=id
-    await assert.rejects(check)
-  }
+
 })
 const response = (overrides={}) => {
   const fields = {account:'001',terminal:'002',order_number:input.id,order_currency:'USD',order_amount:input.amount,
@@ -153,7 +134,10 @@ for (const plan of plans) {
       }),
     })}
     for(const id of ['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']){
-      await assert.rejects(changeInvoicePaymentMethod(scope,saved,{provider_id:id,payment_version:0}),/unavailable/)
+      const initial = saved
+      const changed = await changeInvoicePaymentMethod(scope,saved,{provider_id:id,payment_version:0})
+      assert.equal(changed.invoice.payment_choice.provider_id,id)
+      saved = initial
     }
     const {invoice:view}=await changeInvoicePaymentMethod(scope,saved,{provider_id:plan.id,payment_version:0})
     assert.equal(view.payment_choice.version,1)

@@ -91,19 +91,25 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
     assert.deepEqual(await policy(), {
       methods: { paypal_ppcp: on, ocean_card: off, ocean_applepay: on, klarna: on, afterpay: on },
       ocean_embedded: { enabled: false, applepay_enabled: false, sandbox: false },
-      applepay_hosted: true, ocean_sandbox: false, ocean, installment_currencies: ['USD'], installment_countries: ['US'],
+      applepay_hosted: true, ocean_sandbox: false, ocean: {...ocean,enabled:false}, installment_currencies: ['USD'], installment_countries: ['US'],
     })
     Object.assign(process.env, { PAYPAL_WEBHOOK_ID: '', OCEAN_APPLEPAY_SECURE_CODE: ' ', WOO_KLARNA_ACCOUNT: '', OCEAN_AFTERPAY_ENABLED: 'false' })
     assert.deepEqual((await policy()).methods, { paypal_ppcp: off, ocean_card: off, ocean_applepay: off, klarna: off, afterpay: off })
     await db.query("DELETE FROM d4u_content_record WHERE id='card-policy'")
     Object.assign(process.env, { OCEAN_ENVIRONMENT: 'sandbox', OCEAN_APPLEPAY_MODE: 'embedded', WOO_KLARNA_ACCOUNT: 'plan', OCEAN_AFTERPAY_ENABLED: 'true' })
     const sandbox = await policy()
+    const depositPolicy = await request('/store/payment-policy',200)
+    assert.deepEqual(depositPolicy.ocean_embedded, sandbox.ocean_embedded)
+    assert.equal(depositPolicy.ocean.enabled,false)
+    assert.doesNotMatch(JSON.stringify(depositPolicy), /card-code|apple-code|secure_code|public-fixture|public_key|merchant/)
     assert.equal(sandbox.applepay_hosted, false)
     assert.equal(sandbox.ocean_sandbox, true)
     assert.deepEqual(sandbox.ocean_embedded, { enabled:true, applepay_enabled:false, sandbox:true })
     assert.doesNotMatch(JSON.stringify(await request(cardPath,200)),/card-code|apple-code|secure_code|public-fixture|public_key|merchant/)
     process.env.OCEAN_APPLEPAY_SECURE_CODE = 'apple-code'
     delete process.env.OCEAN_PUBLIC_KEY
+    assert.deepEqual((await request('/store/payment-policy',200)).ocean_embedded,
+      { enabled:false, applepay_enabled:true, sandbox:true })
     assert.deepEqual((await policy()).ocean_embedded, { enabled:false, applepay_enabled:true, sandbox:true })
     process.env.OCEAN_PUBLIC_KEY = 'public-fixture'
     process.env.OCEAN_SECURE_CODE = ' '

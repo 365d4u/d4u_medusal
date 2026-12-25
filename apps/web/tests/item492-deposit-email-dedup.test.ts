@@ -73,6 +73,7 @@ describe('Item 492 Wave A Unit: deposit-checkout-policy helpers', () => {
       ocean: { enabled: true, threshold: 1000, currency: 'USD' },
       ocean_sandbox: false,
       applepay_enabled: true,
+      ocean_embedded: { enabled: true, applepay_enabled: true, sandbox: false },
       applepay_hosted: false,
     })
     assert.ok(derived)
@@ -90,7 +91,7 @@ describe('Item 492 Wave A Unit: deposit-checkout-policy helpers', () => {
     })
     assert.equal(derived.ocean_sandbox, false)
     assert.equal(derived.applepay_hosted, false)
-    assert.deepEqual(derived.ocean, { enabled: true, threshold: 1000, currency: 'usd' })
+    assert.deepEqual(derived.ocean, { enabled: false, threshold: 1000, currency: 'usd' })
 
     const hostedApplePay = deriveDepositCardPolicy({
       methods: [
@@ -290,6 +291,7 @@ describe('Item 492 Wave A E2E: Guest 5-channel zero-dedup direct deposit & /pay/
             ocean: { enabled: true, threshold: 1000, currency: 'usd' },
             ocean_sandbox: false,
             applepay_enabled: true,
+            ocean_embedded: { enabled: true, applepay_enabled: true, sandbox: false },
             applepay_hosted: false,
           })
         )
@@ -904,17 +906,21 @@ describe('Item 492 Wave A E2E: Guest 5-channel zero-dedup direct deposit & /pay/
     await guestPage.waitForTimeout(200)
     assert.equal(await guestPage.locator('#card-email').inputValue(), 'partner@example.test')
 
+    // A saved correction on this token takes priority over the signed-in default.
+    await guestPage.reload({ waitUntil: 'networkidle' })
+    assert.equal(await guestPage.locator('#card-email').inputValue(), 'partner@example.test')
+
     // 3. Signed-in customer visiting a guest deposit card whose mask does NOT match leaves #card-email empty
     cardRequiresMatch = true
     cardMaskedEmail = 'o***@different.test'
-    await guestPage.goto(`/pay/${VALID_CARD_TOKEN}`, { waitUntil: 'networkidle' })
+    await guestPage.goto(`/pay/${VALID_CARD_TOKEN + 'fresh'}`, { waitUntil: 'networkidle' })
     await guestPage.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
     await guestPage.waitForTimeout(250)
     assert.equal(await guestPage.locator('#card-email').inputValue(), '')
 
     // 4. Signed-in customer visiting a guest deposit card whose mask DOES match auto-prefills email
     cardMaskedEmail = 'c***@365d4u.test'
-    await guestPage.goto(`/pay/${VALID_CARD_TOKEN}`, { waitUntil: 'networkidle' })
+    await guestPage.goto(`/pay/${VALID_CARD_TOKEN + 'fresh'}`, { waitUntil: 'networkidle' })
     await guestPage.waitForFunction(
       () => (document.querySelector('#card-email') as HTMLInputElement | null)?.value === 'collector@365d4u.test'
     )

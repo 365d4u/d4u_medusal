@@ -511,11 +511,11 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
     )
     assert.equal(
       methodsNoApple.find((m) => m.id === 'pp_oceanpayment_oceanpayment')?.available,
-      false
+      true
     )
     assert.equal(
       pickDefaultInvoiceProvider(sampleInvoice, methodsNoApple),
-      'pp_paypal_paypal'
+      'pp_oceanpayment_oceanpayment'
     )
 
     const methodsWithApple = resolveInvoicePaymentMethods(
@@ -655,21 +655,24 @@ describe('Item 186 Wave 2b: proxy trust and customer messages', () => {
     }
   })
 
-  it('returns a private controlled error before contacting Medusa without a production IP', async () => {
+  for (const provider_id of ['pp_paypal_paypal', 'pp_oceanpayment_oceanpayment']) it('forwards ' + provider_id + ' without an untrusted IP', async () => {
     let calls = 0
     const result = await proxyInvoicePayment(new Request('https://shop.example.test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.10' },
-      body: JSON.stringify({ ip_address: '192.0.2.3' }),
+      body: JSON.stringify({ provider_id, ip_address: '192.0.2.3' }),
     }), TEST_INVOICE_TOKEN, {
       env: { ...TEST_ENV, NODE_ENV: 'production' },
-      fetchImpl: async () => { calls++; return Response.json({}) },
+      fetchImpl: async (_, init) => {
+        calls++
+        assert.equal(JSON.parse(String(init?.body)).ip_address, undefined)
+        return Response.json({})
+      },
     })
-    assert.equal(result.status, 503)
-    assert.equal((await result.json()).code, 'CLIENT_IP_UNAVAILABLE')
+    assert.equal(result.status, 200)
     assert.equal(result.headers.get('cache-control'), 'private, no-store')
     assert.equal(result.headers.get('referrer-policy'), 'no-referrer')
-    assert.equal(calls, 0)
+    assert.equal(calls, 1)
   })
 
   it('distinguishes open, changed and terminal invoices without rendering arbitrary messages', () => {

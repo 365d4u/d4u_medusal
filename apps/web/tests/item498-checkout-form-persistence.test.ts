@@ -257,7 +257,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(storage.length, 12)
   })
 
-  it('enforces nonce-bound multi-read, strict cart signed cookie, deposit product check, in-flight clear revocation, upstream 500/timeout expiry, and strict proxy host checks (P1-1, P1-2, P2-3, P2-4)', async () => {
+  it('enforces nonce-bound multi-read, strict cart signed cookie, deposit product check, in-flight clear revocation, transient upstream recovery, and strict proxy host checks (P1-1, P1-2, P2-3, P2-4)', async () => {
     const longNotes = 'B'.repeat(800)
     const meta = {
       provider: 'klarna',
@@ -428,7 +428,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(inFlightResult.status, 204)
     assert.match(inFlightResult.headers.get('set-cookie')!, /Max-Age=0/)
 
-    // P1-2: Upstream 500, malformed JSON, network error/timeout, and mid-request card expiry all return 204 + Max-Age=0
+    // Transient errors preserve both reads and one-time restores.
     for (const badUpstream of [
       async () => new Response('boom', { status: 500 }),
       async () => new Response('{malformed', { status: 200, headers: { 'Content-Type': 'application/json' } }),
@@ -445,7 +445,17 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
         { env, fetchImpl: badUpstream }
       )
       assert.equal(res.status, 204)
-      assert.match(res.headers.get('set-cookie')!, /Max-Age=0/)
+      assert.equal(res.headers.get('set-cookie'), null)
+      assert.equal(res.headers.get('x-d4u-draft-preserved'), '1')
+      const restore = () => makeReq({ action:'restore',kind:'card',target:CARD_TOKEN_A,nonce:freshNonce },freshCookie)
+      const failed = await handleCheckoutDraft(restore(),{ env,fetchImpl:badUpstream })
+      assert.equal(failed.headers.get('set-cookie'),null)
+      assert.equal(failed.headers.get('x-d4u-draft-preserved'),'1')
+      const recovered = await handleCheckoutDraft(restore(),{ env,fetchImpl:async()=>Response.json({
+        status:'open',effective_status:'open',expires_at:null,receipt:null,
+      }) })
+      assert.equal(recovered.status,200)
+      assert.equal((await recovered.json()).email,contact.email)
     }
 
     // P1-2: Card expires WHILE waiting for upstream -> post-fetch now() detects expiry & expires cookie
@@ -499,7 +509,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(cartReadMissingSigned.status, 204)
     assert.match(cartReadMissingSigned.headers.get('set-cookie')!, /Max-Age=0/)
 
-    // P1-1: Deposit read rejects empty `{}` 200 response with 204 + Max-Age=0
+    // P1-1: Incomplete product responses preserve the draft until eligibility is known
     const depSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'deposit', target: DEPOSIT_HANDLE, contact }),
       { env }
@@ -511,7 +521,13 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
       { env, fetchImpl: async () => Response.json({}) }
     )
     assert.equal(depEmptyRes.status, 204)
-    assert.match(depEmptyRes.headers.get('set-cookie')!, /Max-Age=0/)
+    assert.equal(depEmptyRes.headers.get('set-cookie'),null)
+    assert.equal(depEmptyRes.headers.get('x-d4u-draft-preserved'),'1')
+    const closed = await handleCheckoutDraft(
+      makeReq({ action:'read',kind:'deposit',target:DEPOSIT_HANDLE,nonce:depNonce },depCookie),
+      { env,fetchImpl:async()=>new Response(null,{status:404}) }
+    )
+    assert.match(closed.headers.get('set-cookie')!,/Max-Age=0/)
 
     // P2-3: DELETE /account/api/cart uses dedicated CART_DRAFT_COOKIE (__Secure-d4u_cart_draft_v1)
     // and NEVER emits DRAFT_COOKIE (__Secure-d4u_checkout_draft_v1), physically isolating card/invoice drafts.
@@ -574,7 +590,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     )
   })
 
-  it('enforces R3 generation cookie binding, cross-process & same-nonce revocation, restore recheck, server-side requires_matching_email, zlib 1000-CJK/Emoji round-trip, TTL immutability, timer rescheduling, and d4u_auth_session_signal_v1 (P0-1, P1-1, P1-3, P2-1, P2-2)', async () => {
+  it('enforces R3 generation cookie binding, cross-process & same-nonce revocation, restore recheck, corrected email, zlib 1000-CJK/Emoji round-trip, TTL immutability, timer rescheduling, and d4u_auth_session_signal_v1 (P0-1, P1-1, P1-3, P2-1, P2-2)', async () => {
     const openFetch: typeof fetch = async () =>
       Response.json({ status: 'open', effective_status: 'open', expires_at: null, receipt: null })
 
@@ -848,7 +864,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
       }
     }
 
-    // 5. P1-3: Server-side requires_matching_email enforcement directly on BFF read
+    // 5. P1-3: A valid draft may include a corrected email
     const matchSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'card', target: CARD_TOKEN_MATCH, contact }),
       { env }
@@ -870,9 +886,9 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
           }),
       }
     )
-    assert.equal(mismatchServerRes.status, 204)
-    assert.equal(await mismatchServerRes.text(), '')
-    assert.match(mismatchServerRes.headers.get('set-cookie')!, /Max-Age=0/)
+    assert.equal(mismatchServerRes.status, 200)
+    assert.equal((await mismatchServerRes.json()).email, contact.email)
+    assert.equal(mismatchServerRes.headers.get('set-cookie'),null)
 
     const matchingSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'card', target: CARD_TOKEN_MATCH, contact: { ...contact, email: 'owner@owner.test' } }),
@@ -1627,6 +1643,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             ocean: { enabled: true, threshold: 1000, currency: 'usd' },
             ocean_sandbox: false,
             applepay_enabled: true,
+            ocean_embedded: { enabled: true, applepay_enabled: true, sandbox: false },
             applepay_hosted: false,
           })
         )
@@ -2229,7 +2246,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
   })
 
-  it('Path 2 (/pay/[token]): preserves form on goBack/cancel/reload, isolates Card A/B without destroying Card A cookie (P1-5), enforces requires_matching_email whole-draft isolation (P1-3), and clears on natural expiry (P1-4)', async () => {
+  it('Path 2 (/pay/[token]): preserves form on goBack/cancel/reload, isolates Card A/B without destroying Card A cookie (P1-5), preserves corrected guest contact (P1-3), and clears on natural expiry (P1-4)', async () => {
     const p = page!
     await p.goto(`/pay/${CARD_TOKEN_A}`, { waitUntil: 'networkidle' })
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
@@ -2270,6 +2287,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.goto(`/pay/return?ref=${encodeURIComponent(returnRef)}`, { waitUntil: 'networkidle' })
     await p.waitForURL((u) => u.pathname === `/pay/${CARD_TOKEN_A}`)
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
+    await p.getByText(/haven’t been charged.*safely try again/).waitFor()
     assert.equal(await p.inputValue('#card-email'), '1direct@gmail.com')
     assert.equal(await p.isChecked('[data-testid="card-payment-method-klarna"]'), true)
 
@@ -2322,7 +2340,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.inputValue('#card-shipping-first-name'), 'Jordan')
     assert.equal(await p.inputValue('#card-shipping-city'), 'Boston')
 
-    // 4. P1-3: Restricted card (requires_matching_email=true) rejects ENTIRE draft on email mask mismatch (including pageshow!)
+    // 4. Preserve edits for a valid open card even with an older mask.
     sessionCustomerEmail = null
     cardRequiresMatch[CARD_TOKEN_MATCH] = true
     cardMaskedEmail[CARD_TOKEN_MATCH] = 'o***@owner.test'
@@ -2338,17 +2356,17 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal((await mismatchSave).status(), 200)
     await p.reload({ waitUntil: 'networkidle' })
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
-    assert.equal(await p.inputValue('#card-email'), '')
-    assert.equal(await p.inputValue('#card-shipping-address-1'), '')
-    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
-    // Synthetic persisted=true pageshow must STILL refuse the mismatched draft
+    assert.equal(await p.inputValue('#card-email'), 'wrong@other.test')
+    assert.equal(await p.inputValue('#card-shipping-address-1'), '999 Mismatch St')
+    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), false)
+    // A persisted pageshow keeps the same draft
     await p.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
     })
     await p.waitForTimeout(250)
-    assert.equal(await p.inputValue('#card-email'), '')
-    assert.equal(await p.inputValue('#card-shipping-address-1'), '')
-    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
+    assert.equal(await p.inputValue('#card-email'), 'wrong@other.test')
+    assert.equal(await p.inputValue('#card-shipping-address-1'), '999 Mismatch St')
+    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), false)
 
     // 5. P1-4: Card natural expiry via countdown triggers immediate cleanup of BOTH cookie & sessionStorage nonce
     await p.clock.install({ time: Date.now() })
@@ -2750,7 +2768,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     const clear404 = p.waitForResponse(
       (r) => r.url().endsWith('/pay/api/checkout-draft') && r.request().postDataJSON()?.action === 'clear'
     )
-    await p.getByRole('button', { name: 'Refresh Status' }).click()
+    await p.evaluate(() => window.dispatchEvent(new Event('online')))
     await p.getByTestId('invoice-error-card').waitFor({ state: 'visible' })
     await clear404
     assert.equal((await context!.cookies()).some((c) => c.name.includes('checkout_draft')), false)

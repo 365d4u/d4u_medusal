@@ -73,7 +73,7 @@ function normalizeCardPolicyObject(
     applepay_hosted: applePayHosted,
     ocean_sandbox: oceanSandbox,
     ocean: {
-      enabled: oceanRec.enabled === true,
+      enabled: false,
       threshold: Number.isFinite(threshold) && threshold > 0 ? threshold : 0,
       currency:
         typeof oceanRec.currency === 'string' && oceanRec.currency.trim()
@@ -118,6 +118,7 @@ export function deriveDepositCardPolicy(raw: unknown): PaymentCardPolicy | null 
 
   const oceanSandbox = raw.ocean_sandbox !== false
   const applePayHosted = raw.applepay_hosted === true
+  const embedded = isObjectRecord(raw.ocean_embedded) ? raw.ocean_embedded : null
   const paypalEnabled = enabledMethodIds.has('pp_paypal_paypal')
   const cardEnabled = enabledMethodIds.has('pp_oceanpayment_oceanpayment')
   const applePayEnabled =
@@ -142,14 +143,14 @@ export function deriveDepositCardPolicy(raw: unknown): PaymentCardPolicy | null 
       afterpay: { enabled: afterpayEnabled },
     },
     ocean_embedded: {
-      enabled: cardEnabled,
-      applepay_enabled: applePayEnabled && !applePayHosted,
+      enabled: cardEnabled && embedded?.enabled === true,
+      applepay_enabled: applePayEnabled && !applePayHosted && embedded?.applepay_enabled === true,
       sandbox: oceanSandbox,
     },
     applepay_hosted: applePayHosted,
     ocean_sandbox: oceanSandbox,
     ocean: {
-      enabled: oceanRec.enabled === true,
+      enabled: false,
       threshold: Number.isFinite(threshold) && threshold > 0 ? threshold : 0,
       currency:
         typeof oceanRec.currency === 'string' && oceanRec.currency.trim()

@@ -303,7 +303,7 @@ export interface ResolvedInvoiceMethodOption {
 
 /**
  * Resolves the selectable payment methods for an invoice strictly honoring
- * `payment_methods[].enabled`, `ocean_allowed`, `payment_config.applepay_enabled`,
+ * `payment_methods[].enabled`, `payment_config.applepay_enabled`,
  * and browser support when the Apple Pay session runs in this page.
  */
 export function resolveInvoicePaymentMethods(
@@ -311,12 +311,11 @@ export function resolveInvoicePaymentMethods(
   applePaySupported: boolean,
   billingCountry = invoice.billing_address?.country_code || invoice.shipping_address?.country_code || 'US'
 ): ResolvedInvoiceMethodOption[] {
-  if (!Array.isArray(invoice.payment_methods) || typeof invoice.ocean_allowed !== 'boolean') {
+  if (!Array.isArray(invoice.payment_methods)) {
     return []
   }
   const rawMethods = invoice.payment_methods
   const appleEnabledByStore = invoice.payment_config?.applepay_enabled === true
-  const oceanAllowed = invoice.ocean_allowed === true
   const out: ResolvedInvoiceMethodOption[] = []
 
   for (const m of rawMethods) {
@@ -326,7 +325,6 @@ export function resolveInvoicePaymentMethods(
 
     const plan = installmentMethod(id)
     if (plan) {
-      if (!oceanAllowed && invoice.payment_config?.legacy_installments !== true) continue
       if (!installmentMarket(billingCountry, invoice.currency_code)) continue
       out.push({ id, label: m.label || plan, available: true,
         subtitle: 'Pay in installments · Subject to approval' })
@@ -335,15 +333,14 @@ export function resolveInvoicePaymentMethods(
 
     if (id === 'pp_oceanpayment-applepay_oceanpayment') {
       const hosted = invoice.payment_config?.applepay_hosted === true
-      if (!appleEnabledByStore || (!hosted && !applePaySupported)) continue
+      if (!appleEnabledByStore || !applePaySupported) continue
       out.push({
         id,
         label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
         subtitle: hosted ? 'Requires a compatible Apple device'
           : 'Express biometric checkout on Safari & Apple devices',
-        available: oceanAllowed,
-        badge: oceanAllowed ? 'Express' : undefined,
-        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        available: true,
+        badge: 'Express',
       })
       continue
     }
@@ -353,8 +350,7 @@ export function resolveInvoicePaymentMethods(
         id,
         label: m.label || 'Credit or Debit Card',
         subtitle: 'Visa, Mastercard, American Express · Secure embedded card entry',
-        available: oceanAllowed,
-        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        available: true,
       })
       continue
     }
@@ -362,9 +358,9 @@ export function resolveInvoicePaymentMethods(
     out.push({
       id: 'pp_paypal_paypal',
       label: m.label || 'PayPal',
-      subtitle: 'Express checkout · Pay in Full or Pay Later inside PayPal',
+      subtitle: 'Pay in full or Pay in 4 with PayPal',
       available: true,
-      badge: !oceanAllowed ? 'Recommended' : 'Express',
+      badge: 'Pay in 4',
     })
   }
 

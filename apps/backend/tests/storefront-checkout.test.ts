@@ -76,7 +76,10 @@ test('standard checkout prepares and initiates card and Apple Pay at and above t
       } })
       assert.equal(result.status, 'pending')
       assert.equal((result.data?.fields as Record<string, string>).order_amount, total.toFixed(2))
-      await assert.rejects(provider.initiatePayment(input), /unavailable for this order/)
+      const direct = await provider.initiatePayment({...input,currency_code:'eur'})
+      const fields = direct.data?.fields as Record<string,string>
+      assert.equal(fields.order_currency,'EUR')
+      assert.equal(fields.billing_ip,'')
     }
   }
 })

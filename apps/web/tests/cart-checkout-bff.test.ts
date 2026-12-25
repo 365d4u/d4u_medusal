@@ -427,7 +427,7 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
     assert.equal(res.headers.get('cache-control'), 'no-store')
   })
 
-  it('redacts payment_sessions[].data and computes pre-discount $300 intl shipping threshold accurately', () => {
+  it('redacts payment_sessions[].data and keeps free delivery below and above $300', () => {
     const cart299 = projectStorefrontCart(
       makeRawCart({
         original_item_subtotal: 299.99,
@@ -436,7 +436,7 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
       })
     )
     assert.equal(cart299.pre_discount_subtotal, '299.99')
-    assert.equal(cart299.free_intl_shipping_remaining, '0.01')
+    assert.equal(cart299.free_intl_shipping_remaining, '0.00')
     assert.equal(
       JSON.stringify(cart299).includes('MUST_NEVER_LEAK'),
       false

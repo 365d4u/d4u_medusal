@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { ContractErrorCode, assertNonEmptyString, type PaymentProviderCode } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
-import { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
+import { claimCapture, isOcean, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
 import { assertMutable, conflict, CustomizationError, getOrder, requireDirectPaymentAccess, requireFinance, resolveCustomOrderId,
   type Actor, type Connection, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { progressInput } from '../../modules/customization/queries'
@@ -86,13 +86,11 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     currency_code: p.currency_code, payment_provider: p.payment_provider, payment_mode: p.payment_mode, payment_method: details.method,
     receipt_reference: details.reference, provider_transaction_id: details.transactionId, installment: p.installment_metadata,
     note: p.note, paid_at: p.paid_at ? new Date(p.paid_at).toISOString() : undefined })
-  const policy = isOcean(p.payment_provider) ? await rt.oceanPolicy?.() : undefined
   let reference: string | null = null
   if (!previous) {
     assertMutable(snapshot)
     if (p.amount_cents > evaluateOrderProgress(await progressInput(rt.reader, snapshot)).remaining_balance_cents) conflict('Payment exceeds current balance')
     await currentPhysicalAnchor(rt.acl, snapshot)
-    enforceOcean(p.payment_provider, oceanOverLimit(p.amount_cents, snapshot.currency_code, policy))
     reference = await captureReference(rt, actor, snapshot.id, p.idempotency_key, p.amount_cents, snapshot.currency_code, p.payment_provider, details)
   }
   return rt.transaction(async tx => {
@@ -114,10 +112,9 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     if (o.version !== (body.expected_version ?? snapshot.version)) conflict('Order changed since payment was initiated')
     if (p.amount_cents > evaluateOrderProgress(await progressInput(tx, o)).remaining_balance_cents) conflict('Payment exceeds current balance')
     await currentPhysicalAnchor(rt.acl, o)
-    enforceOcean(p.payment_provider, oceanOverLimit(p.amount_cents, o.currency_code, policy))
     await claimCapture(tx, p.payment_provider, reference)
     return postTranche(tx, o, actor, p, details.method, reference, { fingerprint })
   })
 }
 
-export { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
+export { claimCapture, isOcean, paymentInput, postTranche, requestFingerprint } from './payment-allocation'

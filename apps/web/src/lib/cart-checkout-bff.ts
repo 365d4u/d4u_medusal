@@ -48,8 +48,6 @@ const REGION_CACHE_TTL_MS = 60 * 1000
 const SAFE_SALES_CHANNEL_PATTERN = /^sc_[A-Za-z0-9_-]{1,120}$/
 const SAFE_PRODUCT_HANDLE_PATTERN = /^[A-Za-z0-9._-]{1,160}$/
 
-export const FREE_INTL_SHIPPING_THRESHOLD_CENTS = 30_000 // USD 300.00
-
 export const ALLOWED_STOREFRONT_PROVIDERS = [
   ...installmentIds,
   'pp_paypal_paypal',
@@ -1016,6 +1014,8 @@ function buildForwardedHeaders(
   if (forwardedFor) headers['x-forwarded-for'] = forwardedFor
   const realIp = request.headers.get('x-real-ip')?.trim()
   if (realIp) headers['x-real-ip'] = realIp
+  const cf = process.env.TRUST_CF_CONNECTING_IP === 'true' && request.headers.get('cf-connecting-ip')?.trim()
+  if (cf) headers['x-forwarded-for'] = cf
   const userAgent = request.headers.get('user-agent')?.trim()
   if (userAgent) headers['user-agent'] = userAgent
   return headers
@@ -1582,7 +1582,7 @@ export function projectStorefrontCart(
     })
   }
 
-  // Authoritative pre-discount subtotal (voucher-free item subtotal) for USD $300.00 intl threshold.
+  // Authoritative pre-discount subtotal (voucher-free item subtotal).
   const originalItemSubtotalRaw = rawCart.original_item_subtotal
   let preDiscountCents = preDiscountCentsFromLines
   if (
@@ -1597,10 +1597,6 @@ export function projectStorefrontCart(
       preDiscountCents = parsedOriginal
     }
   }
-  const remainingIntlCents = Math.max(
-    0,
-    FREE_INTL_SHIPPING_THRESHOLD_CENTS - preDiscountCents
-  )
 
   const customerRec =
     rawCart.customer && typeof rawCart.customer === 'object'
@@ -1699,7 +1695,7 @@ export function projectStorefrontCart(
     tax_total: safeStorefrontAmount(rawCart.tax_total, '0.00'),
     total: safeStorefrontAmount(rawCart.total, '0.00'),
     pre_discount_subtotal: formatCentsToMajorDecimal(preDiscountCents),
-    free_intl_shipping_remaining: formatCentsToMajorDecimal(remainingIntlCents),
+    free_intl_shipping_remaining: '0.00',
     cart_revision: cartRevision,
     region_countries: regionCountries,
   }

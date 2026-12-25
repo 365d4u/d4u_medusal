@@ -181,7 +181,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.equal((await request('/store/carts/test-cart',409,'cus_a',{sales_channel_id:'sc_foreign'})).code,'CART_SALES_CHANNEL_MISMATCH')
   })
   await t.test('native payment initiation and completion reject quote, deposit and unavailable imported stock',async t=>{
-    await pg.exec(`CREATE TABLE product(id text,status text,metadata jsonb,deleted_at timestamptz);
+    await pg.exec(`CREATE TABLE product(id text,status text,metadata jsonb,deleted_at timestamptz,thumbnail text);
       CREATE TABLE product_variant(id text,title text,product_id text,metadata jsonb,deleted_at timestamptz,sku text,
         allow_backorder boolean DEFAULT false,manage_inventory boolean DEFAULT false);
       CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
@@ -318,7 +318,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.deepEqual(context, {
         actor: { staff_id: who, role, is_superadmin: superadmin, can_override_stage_1_to_3: early,
           can_override_stage_4: final, can_exempt_ocean: exempt, can_finance: finance, can_admin: adminAccess },
-        ocean_policy: { enabled: true, limit_cents: 51725, currency_code: 'usd' },
+        ocean_policy: { enabled: false, limit_cents: 51725, currency_code: 'usd' },
         policies: policies.policies, default_sku: 'CUSTOM-JEWELRY-GENERIC', storefront_origin: origin,
       })
     }

@@ -71,6 +71,12 @@ function invoicePlainTextResponse(text: string, status: number): Response {
 
 const localAddresses = new BlockList()
 localAddresses.addSubnet('127.0.0.0', 8)
+localAddresses.addSubnet('10.0.0.0', 8)
+localAddresses.addSubnet('172.16.0.0', 12)
+localAddresses.addSubnet('192.168.0.0', 16)
+localAddresses.addSubnet('169.254.0.0', 16)
+localAddresses.addSubnet('fc00::', 7, 'ipv6')
+localAddresses.addSubnet('fe80::', 10, 'ipv6')
 localAddresses.addAddress('0.0.0.0')
 localAddresses.addAddress('::', 'ipv6')
 localAddresses.addAddress('::1', 'ipv6')
@@ -107,14 +113,14 @@ export function extractClientIpAddress(
   const candidates = [
     env.TRUST_CF_CONNECTING_IP === 'true' && request.headers.get('cf-connecting-ip'),
     request.headers.get('x-real-ip'),
-    request.headers.get('x-forwarded-for')?.split(',', 1)[0],
+    ...(request.headers.get('x-forwarded-for')?.split(',').reverse() ?? []),
   ]
   for (const raw of candidates) {
     if (!raw) continue
     const ip = normalizeCandidateIp(raw)
     if (!ip) continue
     // Next may synthesize X-Forwarded-For from its own loopback connection.
-    if (production && localAddresses.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')) {
+    if (localAddresses.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')) {
       continue
     }
     return ip
@@ -498,16 +504,10 @@ export async function proxyInvoicePayment(
   const parsed = await readIncomingJsonObject(request)
   if (!parsed.ok) return parsed.response
 
-  const ip = extractClientIpAddress(request, options.env)
-  if (!ip) {
-    return invoiceJsonResponse(
-      {
-        code: 'CLIENT_IP_UNAVAILABLE',
-        message: 'We could not start payment. Please try again or contact support.',
-      },
-      { status: 503 }
-    )
-  }
+  const ocean = typeof parsed.body.provider_id === 'string' &&
+    parsed.body.provider_id.trim().startsWith('pp_oceanpayment')
+  const ip = ocean ? extractClientIpAddress(request, options.env) : null
+  if (ocean && !ip) console.warn('Oceanpayment invoice missing public client IP')
 
   const sameAddress = parsed.body.same_address !== false
   const shippingAddress = sanitizeIncomingAddress(parsed.body.shipping_address)
@@ -530,12 +530,15 @@ export async function proxyInvoicePayment(
     shipping_address: shippingAddress ?? {},
     same_address: sameAddress,
     ...(sameAddress ? {} : { billing_address: billingAddress ?? {} }),
-    ip_address: ip,
+    ...(ip && { ip_address: ip }),
   }
 
   const upstream = await fetchMedusaAnonymousInvoice(
     `/store/invoices/by-token/${encodeURIComponent(token)}/payment`,
-    { method: 'POST', body, extraHeaders: visitorHeaders(request, options.env) },
+    { method: 'POST', body, extraHeaders: {
+      ...visitorHeaders(request, options.env),
+      ...(ip && { 'x-forwarded-for': ip }),
+    } },
     options
   )
   if (!upstream.ok) return upstream.response

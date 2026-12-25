@@ -37,11 +37,6 @@ interface PaymentMethodSelectorProps {
   paymentPolicy?: PaymentCardPolicy | null
   /** Card / order currency code (e.g. 'usd'). Used with paymentPolicy for installment eligibility. */
   currencyCode?: string
-  /** True when the current selection exceeds the Oceanpayment single-transaction limit. */
-  oceanBlocked: boolean
-  /** Advisory notice (e.g. card issued over typical card limit) without disabling Card/Apple Pay. */
-  oceanAdvisory?: string | null
-  oceanLimitNotice?: string
   /** Effective billing country used for Klarna/Afterpay market eligibility when billing is collected upfront. */
   billingCountry?: string
   /** Hide inline Oceanpayment billing panel when Contact/Delivery/Billing is collected upfront above Payment. */
@@ -55,7 +50,7 @@ interface PaymentMethodSelectorProps {
   billingErrors?: BillingValidationErrors
   /** True on combined payment cards so Oceanpayment collects the actual payer's email. */
   requireBillingEmail?: boolean
-  /** True on combined payment cards so city and ZIP / postal code are required for Ocean channels. */
+  /** Require a billing city. ZIP / postal code is required only for US and Canadian addresses. */
   requireCityAndPostal?: boolean
   /** Optional custom expanded detail drawer content for checkout mode (e.g. embedded Oceanpayment iframe). */
   renderSelectedDetail?: (method: PaymentCardChannel) => ReactNode
@@ -89,9 +84,6 @@ export function PaymentMethodSelector({
   onSelectProvider,
   paymentPolicy,
   currencyCode = 'usd',
-  oceanBlocked,
-  oceanAdvisory,
-  oceanLimitNotice,
   billingCountry,
   hideBillingForm = false,
   fallbackNotice = null,
@@ -132,10 +124,9 @@ export function PaymentMethodSelector({
         policy: paymentPolicy,
         currencyCode,
         billingCountry: countryCode,
-        oceanBlocked,
         applePaySupported,
       }),
-    [paymentPolicy, currencyCode, countryCode, oceanBlocked, applePaySupported]
+    [paymentPolicy, currencyCode, countryCode, applePaySupported]
   )
 
   useEffect(() => {
@@ -151,7 +142,6 @@ export function PaymentMethodSelector({
       Boolean(paymentPolicy) &&
       paymentPolicy?.methods?.[selectedProvider]?.enabled === true &&
       !paymentPolicy.ocean_sandbox &&
-      !oceanBlocked &&
       (paymentPolicy.installment_currencies ?? [])
         .map((c) => c.trim().toUpperCase())
         .includes(normalizedCurrency) &&
@@ -177,7 +167,6 @@ export function PaymentMethodSelector({
     onSelectProvider,
     onMethodFallback,
     paymentPolicy,
-    oceanBlocked,
     currencyCode,
     countryCode,
   ])
@@ -198,11 +187,10 @@ export function PaymentMethodSelector({
     paypal_ppcp: {
       logoProvider: 'pp_paypal_paypal',
       title: 'PayPal',
-      checkoutTitle: 'PayPal',
+      checkoutTitle: 'PayPal · Pay in 4',
       subtitle: 'Pay in full or Pay in 4 with PayPal',
       detailNote: 'Continue to PayPal to complete your payment securely.',
-      checkoutDetailNote: 'Pay via PayPal.',
-      badge: oceanBlocked || oceanAdvisory ? 'Recommended' : undefined,
+      checkoutDetailNote: 'Pay in full or Pay in 4 with PayPal.',
     },
     ocean_card: {
       logoProvider: 'pp_oceanpayment_oceanpayment',
@@ -213,7 +201,6 @@ export function PaymentMethodSelector({
         'Continue to our secure card payment page to enter your card details.',
       checkoutDetailNote:
         'Continue to our secure card payment page to enter your card details.',
-      unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     ocean_applepay: {
       logoProvider: 'pp_oceanpayment-applepay_oceanpayment',
@@ -223,7 +210,6 @@ export function PaymentMethodSelector({
       detailNote:
         'Continue to complete payment with Apple Pay on a compatible Apple device.',
       checkoutDetailNote: 'Pay with Apple Pay on a compatible Apple device.',
-      unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     klarna: {
       logoProvider: 'pp_oceanpayment-klarna_oceanpayment',
@@ -257,8 +243,7 @@ export function PaymentMethodSelector({
     !hideBillingForm &&
     Boolean(billingAddress && onChangeBillingAddress) &&
     selectedMethodIsAvailable &&
-    isOceanProvider(selectedProvider) &&
-    !oceanBlocked
+    isOceanProvider(selectedProvider)
 
   const updateField = (key: keyof BillingAddressInput, value: string) => {
     if (!billingAddress || !onChangeBillingAddress) return
@@ -270,32 +255,6 @@ export function PaymentMethodSelector({
       {checkout ? <h2 className={checkoutUI.heading}>Payment</h2> : (
         <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">Select Payment Method</h3>
       )}
-
-      {checkout ? (
-        oceanBlocked ? (
-          <p className={styles.notice}>
-            {oceanLimitNotice ||
-              `Credit Card and Apple Pay are unavailable for this order total.${
-                methods.some(
-                  (m) => !m.blocked && (m.id === 'klarna' || m.id === 'afterpay')
-                )
-                  ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
-                  : ' Please complete checkout securely with PayPal.'
-              }`}
-          </p>
-        ) : oceanAdvisory ? (
-          <p className={styles.notice}>{oceanAdvisory}</p>
-        ) : null
-      ) : oceanBlocked ? (
-        <Alert variant="warning" title="Single-Transaction Card Limit Reached">
-          {oceanLimitNotice ||
-            'Your current payment total exceeds the single-transaction limit for Credit Card, Apple Pay, and installment options. Please complete checkout with PayPal (including Pay Later inside PayPal) or adjust your selection.'}
-        </Alert>
-      ) : oceanAdvisory ? (
-        <Alert variant="info" title="PayPal Recommended for Higher-Value Totals">
-          {oceanAdvisory}
-        </Alert>
-      ) : null}
 
       {fallbackNotice ? (
         <div data-testid="card-method-fallback-notice">
@@ -402,7 +361,7 @@ export function PaymentMethodSelector({
                       {method.title}
                     </span>
                     {method.badge ? (
-                      <Badge variant={oceanBlocked || oceanAdvisory ? 'dark' : 'neutral'}>
+                      <Badge variant="neutral">
                         {method.badge}
                       </Badge>
                     ) : null}
@@ -423,7 +382,7 @@ export function PaymentMethodSelector({
         })}
       </div>
 
-      {hideApplePayForIosIab && !oceanBlocked ? (
+      {hideApplePayForIosIab ? (
         <p className="text-xs text-[#737373] leading-relaxed px-1">
           Prefer Apple Pay? Open this link in Safari via the menu above.
         </p>
@@ -478,7 +437,7 @@ export function PaymentMethodSelector({
               type="email"
               inputMode="email"
               required
-              maxLength={50}
+              maxLength={100}
               autoComplete="email"
               value={billingAddress.email ?? ''}
               onChange={(e) => updateField('email', e.target.value)}
@@ -592,9 +551,9 @@ export function PaymentMethodSelector({
             />
             <Input
               id="billing-postal-code"
-              label={requireCityAndPostal ? 'ZIP / Postal Code *' : 'ZIP / Postal Code'}
+              label={stateRequired ? 'ZIP / Postal Code *' : 'ZIP / Postal Code'}
               type="text"
-              required={requireCityAndPostal}
+              required={stateRequired}
               maxLength={50}
               autoComplete="postal-code"
               value={billingAddress.postal_code ?? ''}

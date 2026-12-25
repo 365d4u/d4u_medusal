@@ -3,7 +3,7 @@ import { confirmProgressQueue } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { checkoutLines, customLine } from './order-products'
 import { randomBytes } from 'node:crypto'
-import type { Connection, Row } from '../customization/store'
+import { guestDepositCardPrefix, type Connection, type Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
 import { database } from '../payment-shared/security'
 import { allocateNextCustomerNo, ensureWebsiteCustomerProfile } from './customer-master'
@@ -28,17 +28,26 @@ async function root(db:Connection,no:string,preview=false) {
   return owner
 }
 
+// A corrected guest address has no native customer. Only the specific
+// card that issued the guest draft may supply its isolated owner ID.
+export function isIsolatedGuestOrder(order: Row) {
+  return order.source === 'storefront_self_serve' && order.spec_json?.origin === 'guest_self_serve' &&
+    typeof order.customer_id === 'string' && order.customer_id.startsWith(guestDepositCardPrefix) &&
+    order.customer_id === order.spec_json.guest_card_id
+}
+
 async function customer(db:Connection,o:Row,standard:boolean) {
   if (o.identity_conflict) return null
   const selfServe=o.source==='storefront_self_serve'
   // Guest checkout may reuse a native contact by email. That is not a sign-in.
   const anonymous=selfServe && o.spec_json?.origin==='guest_self_serve'
+  const isolatedGuest = !standard && isIsolatedGuestOrder(o)
   const {rows:[a]}=await db.query('SELECT has_account,email FROM customer WHERE id=$1 AND deleted_at IS NULL',[o.customer_id])
   if (a?.has_account && !anonymous) {
     const no=await ensureWebsiteCustomerProfile(db,{medusa_customer_id:o.customer_id,email:a.email})
     return no?root(db,no):null
   }
-  if ((!standard && !selfServe) || (o.customer_id && !a) || (await db.query(
+  if ((!standard && !selfServe) || (o.customer_id && !a && !isolatedGuest) || (await db.query(
     `SELECT 1 FROM d4u_customer_identity WHERE medusa_customer_id=$1 AND (NOT $2 OR status IN ('conflict','hold'))`,
     [o.customer_id,anonymous && a?.has_account===true])).rows.length) return null
   // No identity, email, or sign-in capability. The order source is the sole dedup key.

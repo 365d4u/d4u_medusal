@@ -238,6 +238,10 @@ test('checkout keeps all eligible payment methods selectable at and above the ol
     ctx().setCartDirect({ ...local, total }, ctx().getSessionEpoch())
     assert.equal(find(render(), n => n.props.title === 'Single-Transaction Card Limit Reached'), undefined)
     for (const id of methods) {
+      if (id.includes('applepay')) {
+        assert.equal(find(render(), n => n.props['data-testid'] === 'payment-method-' + id), undefined)
+        continue
+      }
       const paymentOption = () => find(render(), n => n.props['data-testid'] === 'payment-method-' + id)
       assert.equal(paymentOption().props.disabled, false, `${id} at $${total}`)
       paymentOption().props.onClick()

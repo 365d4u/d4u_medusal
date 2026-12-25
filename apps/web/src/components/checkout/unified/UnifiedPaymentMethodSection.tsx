@@ -64,7 +64,6 @@ export interface UnifiedPaymentMethodSectionProps {
   disabled?: boolean
   isProcessing?: boolean
   topNotice?: ReactNode
-  limitNotice?: string | null
   fallbackNotice?: string | null
   fallbackNoticeTestId?: string
   emptyNotice?: ReactNode
@@ -92,7 +91,6 @@ export function UnifiedPaymentMethodSection({
   disabled = false,
   isProcessing = false,
   topNotice,
-  limitNotice,
   fallbackNotice,
   fallbackNoticeTestId,
   emptyNotice,
@@ -181,7 +179,6 @@ export function UnifiedPaymentMethodSection({
 
       {topNotice}
 
-      {limitNotice ? <p className={styles.notice}>{limitNotice}</p> : null}
 
       {fallbackNotice ? (
         <div data-testid={fallbackNoticeTestId}>

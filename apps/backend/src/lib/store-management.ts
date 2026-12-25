@@ -1,4 +1,5 @@
 import { REVIEW_SOURCE_PLATFORMS, reviewSourcePlatform } from '../shared/contracts/content-cli'
+import { oceanPolicy } from './payment-policy'
 import {randomUUID} from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
@@ -43,10 +44,11 @@ export async function editContent(key:string,actor:string,edit:(value:any,client
 export const PAYMENT_METHODS=[{id:'pp_oceanpayment-applepay_oceanpayment',label:'ApplePay Payment'},{id:'pp_oceanpayment_oceanpayment',label:'Debit or Credit Card Payment'},{id:'pp_paypal_paypal',label:'PayPal'}]
 export async function paymentSettings(url?:string){
  const saved=await contentRecord('settings:payments',url?database(url):undefined)
- return saved||{revision:0,methods:PAYMENT_METHODS.map(p=>({...p,enabled:true})),ocean:{enabled:process.env.OCEAN_LIMIT_ENABLED!=='false',threshold:Number(process.env.OCEAN_ORDER_LIMIT||1000),currency:'usd'}}
+ if(saved)return {...saved,ocean:{...oceanPolicy(),...saved.ocean,enabled:false}}
+ return {revision:0,methods:PAYMENT_METHODS.map(p=>({...p,enabled:true})),ocean:oceanPolicy()}
 }
-export async function checkoutPaymentSettings(url?:string){
- const [settings,connections]=await Promise.all([paymentSettings(url),paymentConnections(url)])
+export async function checkoutPaymentSettings(url?:string, connectionSnapshot=paymentConnections(url)){
+ const [settings,connections]=await Promise.all([paymentSettings(url),connectionSnapshot])
  const available=connectionAvailability(connections)
  const methods=settings.methods.map((method:any)=>({...method,enabled:method.enabled&&available[method.id]===true}))
  return {...settings,methods:[...methods,...availablePlans(connections.ocean)],ocean_sandbox:connections.ocean.environment!=='production',
@@ -58,7 +60,7 @@ export function validatePaymentSettings(input:any){
  if(!methods.some((m:any)=>m.enabled))throw bad('Keep at least one payment method enabled.')
  const threshold=Number(input.ocean?.threshold)
  if(!Number.isFinite(threshold)||threshold<=0||threshold>1000000||typeof input.ocean?.enabled!=='boolean')throw bad('Enter a valid Oceanpayment limit.')
- return {methods,ocean:{enabled:input.ocean.enabled,threshold,currency:'usd'}}
+ return {methods,ocean:{enabled:false,threshold,currency:'usd'}}
 }
 export async function assertMethodEnabled(provider:string,url?:string){
  const settings=installmentProvider(provider)?await checkoutPaymentSettings(url):await paymentSettings(url)

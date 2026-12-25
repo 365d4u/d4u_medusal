@@ -2,9 +2,6 @@ import type { ExecArgs } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { createStockLocationsWorkflow, linkSalesChannelsToStockLocationWorkflow, updateRegionsWorkflow, createShippingOptionsWorkflow, createInventoryLevelsWorkflow, updateStoresWorkflow } from "@medusajs/medusa/core-flows"
 
-export const minimumShippingRule = (zoneName: string) => zoneName === 'International'
-  ? [{attribute:'d4u_minimum_met',operator:'eq' as const,value:'true'}] : []
-
 export default async function configure({ container }: ExecArgs) {
   const fulfillment=container.resolve(Modules.FULFILLMENT), locations=container.resolve(Modules.STOCK_LOCATION)
   const query=container.resolve(ContainerRegistrationKeys.QUERY),link=container.resolve(ContainerRegistrationKeys.LINK)
@@ -47,7 +44,7 @@ export default async function configure({ container }: ExecArgs) {
       if(missing.length)await fulfillment.createGeoZones(missing.map(c=>({service_zone_id:zone.id,type:"country",country_code:c.iso_2!})))
     }
     if((await fulfillment.listShippingOptions({service_zone:{id:zone.id}})).length)continue
-    await createShippingOptionsWorkflow(container).run({input:[{name:zone.name==="International"?"Free shipping (orders $300+)":"Free shipping",service_zone_id:zone.id,shipping_profile_id:profile.id,provider_id:"manual_manual",price_type:"flat",type:{label:"Standard delivery",description:"365D4U standard delivery",code:"standard"},prices:[{currency_code:"usd",amount:0}],rules:[{attribute:"enabled_in_store",operator:"eq",value:"true"},{attribute:"is_return",operator:"eq",value:"false"},...minimumShippingRule(zone.name)]}]})
+    await createShippingOptionsWorkflow(container).run({input:[{name:"Free shipping",service_zone_id:zone.id,shipping_profile_id:profile.id,provider_id:"manual_manual",price_type:"flat",type:{label:"Standard delivery",description:"365D4U standard delivery",code:"standard"},prices:[{currency_code:"usd",amount:0}],rules:[{attribute:"enabled_in_store",operator:"eq",value:"true"},{attribute:"is_return",operator:"eq",value:"false"}]}]})
   }
   const {data:variants}=await query.graph({entity:"product_variant",fields:["id","manage_inventory","metadata","inventory_items.inventory_item_id"],pagination:{take:10000}})
   let levels=0

@@ -55,7 +55,6 @@ import {
   isFlowMilestoneItem,
   isOceanInstallmentProvider,
   isOceanProvider,
-  isPaymentCardOceanAllowed,
   isSelfServeDepositReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
@@ -157,8 +156,8 @@ const CARD_CHANNEL_META: Record<
 > = {
   paypal_ppcp: {
     logoProvider: 'pp_paypal_paypal',
-    label: 'PayPal',
-    detailNote: 'Pay via PayPal.',
+    label: 'PayPal · Pay in 4',
+    detailNote: 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.',
   },
   ocean_card: {
     logoProvider: 'pp_oceanpayment_oceanpayment',
@@ -206,7 +205,6 @@ export function CardCheckoutClient({
         policy: preview.payment_policy,
         currencyCode: preview.currency_code,
         billingCountry: 'US',
-        oceanBlocked: preview.ocean_over_limit,
         applePaySupported: false,
       })
       return resolveFallbackCardProvider(initialChannels) ?? 'paypal_ppcp'
@@ -259,9 +257,7 @@ export function CardCheckoutClient({
     provider,
     ...(depositProduct ? { depositBrief } : {}),
   }
-  const [termsAccepted, setTermsAccepted] = useState(true)
   const [methodFallbackNotice, setMethodFallbackNotice] = useState<string | null>(null)
-  const [serverOceanBlocked, setServerOceanBlocked] = useState(false)
   const [applePayChecked, setApplePayChecked] = useState(false)
   const [isIosInApp, setIsIosInApp] = useState(false)
   const formRef = useRef<HTMLFormElement | null>(null)
@@ -328,13 +324,7 @@ export function CardCheckoutClient({
   }, [selectedIds])
 
   const applyRestoredCardDraft = useCallback(
-    (draft: CheckoutDraft, cardData?: PublicPaymentCard | null): boolean => {
-      if (cardData?.requires_matching_email) {
-        const draftEmail = draft.email.trim()
-        if (!draftEmail || !matchesMaskedEmail(draftEmail, cardData.masked_customer_email)) {
-          return false
-        }
-      }
+    (draft: CheckoutDraft): boolean => {
       if (draft.email.trim()) {
         draftRestoredRef.current = true
         setEmail(draft.email)
@@ -421,7 +411,7 @@ export function CardCheckoutClient({
       ),
     onRestoreDraft: (restored) => {
       formDraftHydratedRef.current = true
-      applyRestoredCardDraft(restored, cardRef.current)
+      applyRestoredCardDraft(restored)
     },
     onPageShowPersisted: () => {
       const currentToken = activeTokenRef.current
@@ -598,26 +588,17 @@ export function CardCheckoutClient({
       } else {
         setSelectedIds(validIds)
       }
-      setServerOceanBlocked(false)
       resetValidationRef.current()
-      const policyOceanBlocked = !isPaymentCardOceanAllowed({
-        amountCents: loaded.total_amount_cents,
-        currencyCode: loaded.currency_code,
-        oceanExempt: loaded.ocean_exempt,
-        policy: loaded.payment_policy,
-      })
       const initialChannels = resolvePaymentCardChannels({
         policy: loaded.payment_policy,
         currencyCode: loaded.currency_code,
         billingCountry: effectiveBillingCountryRef.current,
-        oceanBlocked: policyOceanBlocked,
         applePaySupported: detectApplePaySupport(),
       })
       const initialFallback = resolveFallbackCardProvider(initialChannels)
       setProvider((prev) => {
         const candidate = preferredProvider ?? restoredProviderRef.current ?? prev
         if (
-          (loaded.ocean_over_limit && !loaded.ocean_exempt && isOceanProvider(candidate)) ||
           !initialChannels.some((c) => c.id === candidate && !c.blocked)
         ) {
           return initialFallback ?? 'paypal_ppcp'
@@ -727,13 +708,16 @@ export function CardCheckoutClient({
             payer === submitSeqRef.current &&
             sessionCycleRef.current === startSessionCycle
           ) {
-            const applied = applyRestoredCardDraft(draft, data)
+            const applied = applyRestoredCardDraft(draft)
             if (applied && isCustomProviderValue(draft.provider)) {
               restoredProvider = draft.provider
             }
           }
         }
         setCard(data)
+        if (confirmedUnpaid && !existingLock) {
+          setMethodFallbackNotice('You haven’t been charged. You can safely try again or choose another card or payment method.')
+        }
         if (handoff && (confirmedUnpaid || returnOutcome?.status === 'settled')) {
           clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
           clearCardPaymentHandoff(currentToken, handoff.intentId)
@@ -885,10 +869,8 @@ export function CardCheckoutClient({
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
     setSameAddress(true)
     setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-    setTermsAccepted(true)
     resetValidationRef.current()
     setMethodFallbackNotice(null)
-    setServerOceanBlocked(false)
 
     if (!token && depositProduct) {
       activeTokenRef.current = ''
@@ -951,7 +933,7 @@ export function CardCheckoutClient({
             return
           }
           formDraftHydratedRef.current = true
-          if (cookieDraft) applyRestoredCardDraft(cookieDraft, cardRef.current)
+          if (cookieDraft) applyRestoredCardDraft(cookieDraft)
         })
         .catch(() => {})
     }
@@ -1014,11 +996,9 @@ export function CardCheckoutClient({
       !emailEditedRef.current &&
       !draftRestoredRef.current &&
       !emailRef.current.trim(),
-    acceptEmail: (accountEmail) => {
-      const currentCard = cardRef.current
-      if (!currentCard?.requires_matching_email) return true
-      return matchesMaskedEmail(accountEmail, currentCard.masked_customer_email)
-    },
+    // Older guest cards can suppress unrelated account autofill without restricting manual edits.
+    acceptEmail: (accountEmail) => !cardRef.current?.requires_matching_email ||
+      matchesMaskedEmail(accountEmail, cardRef.current.masked_customer_email),
     onPrefill: (accountEmail) => {
       setEmail((prev) =>
         prev.trim() || emailEditedRef.current || draftRestoredRef.current ? prev : accountEmail
@@ -1095,32 +1075,18 @@ export function CardCheckoutClient({
     }
   }, [card, selectedIds])
 
-  const policyOceanBlocked = useMemo(() => {
-    if (!card) return false
-    return !isPaymentCardOceanAllowed({
-      amountCents: computedSelection.totalCents,
-      currencyCode: card.currency_code,
-      oceanExempt: card.ocean_exempt,
-      policy: card.payment_policy,
-    })
-  }, [card, computedSelection.totalCents])
-
-  const effectiveOceanBlocked = serverOceanBlocked || policyOceanBlocked
-
   const availableChannels = useMemo(
     () =>
       resolvePaymentCardChannels({
         policy: card?.payment_policy,
         currencyCode: card?.currency_code ?? 'usd',
         billingCountry: effectiveBillingCountry,
-        oceanBlocked: effectiveOceanBlocked,
         applePaySupported,
       }),
     [
       card?.payment_policy,
       card?.currency_code,
       effectiveBillingCountry,
-      effectiveOceanBlocked,
       applePaySupported,
     ]
   )
@@ -1149,14 +1115,7 @@ export function CardCheckoutClient({
     [email, sameAddress, shipping, billing, provider]
   )
 
-  const depositEmail = email.trim().toLowerCase()
-  const depositEmailHelp =
-    'Use the same email you entered for your deposit. To change it, start again from the product page.'
-  const depositEmailMismatch =
-    card?.requires_matching_email &&
-    depositEmail[0] + '***' + depositEmail.slice(depositEmail.lastIndexOf('@')) !==
-      card.masked_customer_email
-  const nextEmailError = contactValidation.emailError || (depositEmailMismatch ? depositEmailHelp : null)
+  const nextEmailError = contactValidation.emailError
   const nextShippingErrors = contactValidation.shippingErrors
   const nextBillingErrors = contactValidation.billingErrors
   const fieldError = nextEmailError || contactValidation.firstError
@@ -1166,19 +1125,14 @@ export function CardCheckoutClient({
         ? 'Select at least one shipping fee bill to continue.'
         : 'Select at least one item to continue.'
       : null
-  const nextTermsError = !termsAccepted
-    ? 'Please accept the terms and refund policy to continue.'
-    : null
-
   const rawErrorMap = useMemo<Record<string, string | null>>(
     () => ({
       'card-email': nextEmailError,
       ...buildAddressErrorMap('card', 'shipping', nextShippingErrors),
       ...(sameAddress ? {} : buildAddressErrorMap('card', 'billing', nextBillingErrors)),
       'card-items': nextItemsError,
-      'card-terms': nextTermsError,
     }),
-    [nextEmailError, nextShippingErrors, nextBillingErrors, sameAddress, nextItemsError, nextTermsError]
+    [nextEmailError, nextShippingErrors, nextBillingErrors, sameAddress, nextItemsError]
   )
 
   const orderedFieldIds = useMemo(
@@ -1187,7 +1141,6 @@ export function CardCheckoutClient({
       ...buildOrderedAddressIds('card', 'shipping'),
       ...(sameAddress ? [] : buildOrderedAddressIds('card', 'billing')),
       'card-items',
-      'card-terms',
     ],
     [sameAddress]
   )
@@ -1208,12 +1161,10 @@ export function CardCheckoutClient({
     [sameAddress, validation.visibleErrors]
   )
   const visibleItemsError = validation.visibleErrors['card-items'] ?? null
-  const visibleTermsError = validation.visibleErrors['card-terms'] ?? null
 
   const formReady =
     !fieldError &&
     Boolean(contactValidation.normalized) &&
-    termsAccepted &&
     selectedIds.length > 0 &&
     computedSelection.totalCents > 0
 
@@ -1221,10 +1172,9 @@ export function CardCheckoutClient({
     () =>
       resolveCardEmbeddedCapabilities({
         policy: card?.payment_policy,
-        oceanBlocked: effectiveOceanBlocked,
         applePaySupported,
       }),
-    [card?.payment_policy, effectiveOceanBlocked, applePaySupported]
+    [card?.payment_policy, applePaySupported]
   )
 
   const cardChannelAvailable = useMemo(
@@ -1250,9 +1200,8 @@ export function CardCheckoutClient({
         sameAddress,
         shipping,
         billing: sameAddress ? null : billing,
-        termsAccepted,
       }),
-    [provider, email, sameAddress, shipping, billing, termsAccepted]
+    [provider, email, sameAddress, shipping, billing]
   )
   contactSnapshotRef.current = contactSnapshot
 
@@ -1266,9 +1215,8 @@ export function CardCheckoutClient({
         sameAddress,
         shipping,
         billing: sameAddress ? null : billing,
-        termsAccepted,
       }),
-    [provider, selectedIds, computedSelection.totalCents, email, sameAddress, shipping, billing, termsAccepted]
+    [provider, selectedIds, computedSelection.totalCents, email, sameAddress, shipping, billing]
   )
   checkoutSnapshotRef.current = checkoutSnapshot
 
@@ -1481,7 +1429,7 @@ export function CardCheckoutClient({
             if (!current()) return
             if (draft) {
               formDraftHydratedRef.current = true
-              applyRestoredCardDraft(draft, latest)
+              applyRestoredCardDraft(draft)
             }
           }
         }
@@ -1654,12 +1602,6 @@ export function CardCheckoutClient({
     [discardUnsubmittedEmbeddedIntent, setSubmitError, verifyActiveEmbeddedIntent]
   )
 
-  const oceanAdvisory = useMemo(() => {
-    if (!card || effectiveOceanBlocked) return null
-    if (!card.ocean_over_limit || card.ocean_exempt) return null
-    return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an optional item, card eligibility is verified live at checkout.'
-  }, [card, effectiveOceanBlocked])
-
   const handleSelectProvider = useCallback(
     (next: CustomProvider, meta?: { isFallback?: boolean }) => {
       if (!meta?.isFallback) {
@@ -1691,7 +1633,6 @@ export function CardCheckoutClient({
       Boolean(policy) &&
       policy?.methods?.[provider]?.enabled === true &&
       !policy.ocean_sandbox &&
-      !effectiveOceanBlocked &&
       (policy.installment_currencies ?? [])
         .map((c) => c.trim().toUpperCase())
         .includes(normalizedCurrency) &&
@@ -1715,7 +1656,6 @@ export function CardCheckoutClient({
     availableChannels,
     card,
     effectiveBillingCountry,
-    effectiveOceanBlocked,
     handleSelectProvider,
     provider,
   ])
@@ -1815,7 +1755,6 @@ export function CardCheckoutClient({
     const targetId = paymentTargetId(item)
     discardUnsubmittedEmbeddedIntent()
     setSubmitError(null)
-    setServerOceanBlocked(false)
     setConflicts((prev) => prev.filter((c) => c.custom_order_id !== targetId))
     setSelectedIds((prev) =>
       prev.includes(targetId) ? prev.filter((id) => id !== targetId) : [...prev, targetId]
@@ -1875,7 +1814,7 @@ export function CardCheckoutClient({
     setSubmitError(null)
 
     const check = validation.validateOnSubmit()
-    if (!check.ok || fieldError || !contactValidation.normalized || !termsAccepted) return
+    if (!check.ok || fieldError || !contactValidation.normalized) return
 
     const briefValidation =
       !currentToken && depositProduct ? validateSelfServeDepositBrief(depositBrief) : null
@@ -1908,12 +1847,6 @@ export function CardCheckoutClient({
       setSubmitError('This payment method is currently unavailable. Please choose another payment option.')
       return
     }
-    if (isOceanProvider(currentProvider) && effectiveOceanBlocked) {
-      setSubmitError(
-        'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
-      )
-      return
-    }
     if (currentProvider === 'ocean_card' && optedInOceanMode === 'embedded' && !inlineCard) {
       revealCheckoutControl(document.getElementById('card-ocean-panel'))
       return
@@ -1931,6 +1864,7 @@ export function CardCheckoutClient({
     }
     flow.draft.cancelDebounce()
 
+    setMethodFallbackNotice(null)
     // An explicit new submission owns the UI. A late verification must not
     // release its single-flight guard or reset its secure frame.
     if (verifyingEmbeddedRef.current) {
@@ -2086,24 +2020,8 @@ export function CardCheckoutClient({
           return
         }
 
-        const loadedOceanBlocked = !isPaymentCardOceanAllowed({
-          amountCents: loadedCard.total_amount_cents,
-          currencyCode: loadedCard.currency_code,
-          oceanExempt: loadedCard.ocean_exempt,
-          policy: loadedCard.payment_policy,
-        })
-        if (isOceanProvider(currentProvider) && loadedOceanBlocked) {
-          setServerOceanBlocked(true)
-          setProvider('paypal_ppcp')
-          setSubmitError(
-            'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal to continue.'
-          )
-          return
-        }
-
         const loadedEmbedded = resolveCardEmbeddedCapabilities({
           policy: loadedCard.payment_policy,
-          oceanBlocked: loadedOceanBlocked,
           applePaySupported,
         })
         optedInOceanMode =
@@ -2129,7 +2047,6 @@ export function CardCheckoutClient({
           sameAddress,
           shipping,
           billing: sameAddress ? null : billing,
-          termsAccepted,
         })
       }
 
@@ -2184,7 +2101,7 @@ export function CardCheckoutClient({
         ...(optedInOceanMode === 'embedded' && currentProvider === 'ocean_applepay'
           ? { ocean_applepay_mode: 'embedded' as const, defer_wallet: true as const }
           : {}),
-        ...(termsAccepted ? { terms_accepted: true as const } : {}),
+        terms_accepted: true as const,
         payment_mode: isOceanInstallmentProvider(currentProvider) ? 'installment' : 'partial',
         currency_code: currentCard.currency_code,
         selected_order_ids: sortedSelected,
@@ -2410,17 +2327,9 @@ export function CardCheckoutClient({
         return
       }
       if (err instanceof StoreApiError) {
-        if (err.code === 'DEPOSIT_EMAIL_MISMATCH') {
-          setSubmitError(depositEmailHelp)
-          return
-        }
         if (err.code === 'PAYMENT_PENDING') {
           await loadCard(false, currentToken)
           return
-        }
-        if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
-          setServerOceanBlocked(true)
-          setProvider('paypal_ppcp')
         }
         if (err.code === 'SHIPPING_BILL_NOT_PAYABLE') {
           const selectedShippingIds = currentCard.items
@@ -2616,7 +2525,6 @@ export function CardCheckoutClient({
     )
   }
 
-  const oceanSelected = isOceanProvider(provider)
   const formBusy =
     submitting ||
     Boolean(activeEmbeddedIntent?.submittedToSdk) ||
@@ -2651,23 +2559,9 @@ export function CardCheckoutClient({
     isCard: channel.id === 'ocean_card',
     isApplePay: channel.id === 'ocean_applepay',
     available: !channel.blocked,
-    unavailableReason:
-      effectiveOceanBlocked && (channel.id === 'ocean_card' || channel.id === 'ocean_applepay')
-        ? 'Over Card Limit'
-        : undefined,
     radioTestId: `card-payment-method-${channel.id}`,
     detailNote: CARD_CHANNEL_META[channel.id].detailNote,
   }))
-
-  const limitNotice = effectiveOceanBlocked
-    ? `Credit Card and Apple Pay are unavailable for this order total.${
-        availableChannels.some(
-          (m) => !m.blocked && (m.id === 'klarna' || m.id === 'afterpay')
-        )
-          ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
-          : ' Please complete checkout securely with PayPal.'
-      }`
-    : oceanAdvisory
 
   const pageTitle = cardComposition.isShippingOnly
     ? cardComposition.allShippingUpgrades
@@ -2803,7 +2697,7 @@ export function CardCheckoutClient({
             validation.markBlurred(addressFieldDomId('card', 'billing', key), value)
           }
           disabled={formBusy}
-          postalRequiredMode={oceanSelected ? 'always' : 'us_ca'}
+          postalRequiredMode="us_ca"
           emailMaxLength={254}
           fieldMaxLengths={CARD_ADDRESS_MAX_LENGTHS}
         />
@@ -2827,7 +2721,6 @@ export function CardCheckoutClient({
           selectedId={provider}
           onSelect={(id) => handleSelectProvider(id as CustomProvider)}
           disabled={formBusy}
-          limitNotice={limitNotice}
           fallbackNotice={methodFallbackNotice}
           fallbackNoticeTestId="card-method-fallback-notice"
           emptyNotice={
@@ -2883,7 +2776,7 @@ export function CardCheckoutClient({
               : null,
           }}
           afterMethodsSlot={
-            hideApplePayForIosIab && !effectiveOceanBlocked ? (
+            hideApplePayForIosIab ? (
               <p className="text-xs text-[#737373] leading-relaxed px-1">
                 Prefer Apple Pay? Open this link in Safari via the menu above.
               </p>
@@ -2892,22 +2785,7 @@ export function CardCheckoutClient({
         />
 
         <UnifiedCheckoutSubmitArea
-          terms={
-            <UnifiedCheckoutTermsRow
-              mode="checkbox"
-              id="card-terms"
-              testId="card-terms"
-              checked={termsAccepted}
-              disabled={formBusy}
-              error={visibleTermsError}
-              onChange={(checked) => {
-                discardUnsubmittedEmbeddedIntent()
-                setTermsAccepted(checked)
-                validation.markChanged('card-terms', !checked)
-                setSubmitError(null)
-              }}
-            />
-          }
+          terms={<UnifiedCheckoutTermsRow id="card-terms" />}
           errorAlert={
             submitError ? (
               <div id="card-error-message" tabIndex={-1} className="outline-none">

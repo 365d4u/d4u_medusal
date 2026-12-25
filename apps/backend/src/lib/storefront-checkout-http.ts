@@ -1,3 +1,4 @@
+import { paymentIp } from './client-ip'
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
 import { checkoutPurchases } from './tracking/native'
@@ -23,7 +24,7 @@ export function checkoutEndpoint(operation: 'create'|'read'|'recover'|'complete'
     try {
       const channels = req.publishable_key_context?.sales_channel_ids
       if (!channels?.length) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
-      const caller = {channels,actor:/^Bearer\s+/i.test(req.headers?.authorization ?? '') ? (req as AuthenticatedMedusaRequest).auth_context?.actor_id : undefined,ip:req.ip ?? '',
+      const caller = {channels,actor:/^Bearer\s+/i.test(req.headers?.authorization ?? '') ? (req as AuthenticatedMedusaRequest).auth_context?.actor_id : undefined,ip:paymentIp(req),
         capability:req.get('x-d4u-checkout-capability')}
       const native = checkoutNative(req.scope)
       const db = database(process.env.DATABASE_URL!)

@@ -38,11 +38,11 @@ import {
   type CustomOrderResolution,
 } from '@/lib/order-center-api'
 import {
-  assertSessionStorageAvailable,
+  type MemoryPaymentAttempt,
   buildSafeReturnPath,
-  clearPaymentAttempt,
+  clearCardPaymentAttempt,
   describeStoreError,
-  getOrCreatePaymentAttempt,
+  getOrCreateCardPaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
   isOceanProvider,
@@ -216,7 +216,7 @@ export function OrderDetailContent({
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
   const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
   const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
-  const [oceanBlocked, setOceanBlocked] = useState(false)
+  const inMemoryAttempts = useRef(new Map<string, MemoryPaymentAttempt>())
   const [submitting, setSubmitting] = useState(false)
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false)
@@ -309,7 +309,6 @@ export function OrderDetailContent({
       setLoadError(null)
       setPaymentError(null)
       setRefreshedAfterConflict(false)
-      setOceanBlocked(false)
 
       try {
         for (let attempt = 0; attempt <= MAX_VERSION_RETRIES; attempt++) {
@@ -404,7 +403,6 @@ export function OrderDetailContent({
     setSnapshot(null)
     setLoadError(null)
     setPaymentError(null)
-    setOceanBlocked(false)
     setSubmitting(false)
     void loadDetail()
   }, [customer.id, orderId, loadDetail, resetReviewUiState])
@@ -741,12 +739,6 @@ export function OrderDetailContent({
       return
     }
     if (isOceanProvider(currentProvider)) {
-      if (oceanBlocked) {
-        setPaymentError(
-          'Credit Card and Apple Pay are unavailable for this payment amount. Please select PayPal.'
-        )
-        return
-      }
       const fieldErrors = validateBillingAddressFields(currentBilling)
       if (Object.keys(fieldErrors).length > 0) {
         setBillingErrors(fieldErrors)
@@ -777,10 +769,10 @@ export function OrderDetailContent({
     let returnRef: string
     let returnPath: string
     try {
-      assertSessionStorageAvailable()
-      const attempt = getOrCreatePaymentAttempt(
+      const attempt = getOrCreateCardPaymentAttempt(
         `order:${currentOrderId}`,
-        fingerprint
+        fingerprint,
+        inMemoryAttempts.current
       )
       idempotencyKey = attempt.idempotencyKey
       returnRef = attempt.returnRef
@@ -825,7 +817,7 @@ export function OrderDetailContent({
         intent.status === 'cancelled' ||
         intent.status === 'failed'
       ) {
-        clearPaymentAttempt(`order:${currentOrderId}`, { returnRef })
+        clearCardPaymentAttempt(`order:${currentOrderId}`, inMemoryAttempts.current, { returnRef })
         setPaymentError(
           'Your previous checkout session expired before completion. Please click Pay again to start a fresh secure session.'
         )
@@ -834,19 +826,23 @@ export function OrderDetailContent({
 
       const effectiveRef = intent.return_ref?.trim() || returnRef
 
-      savePaymentContext({
-        intent_id: intent.id,
-        intent_no: intent.intent_no,
-        ref: effectiveRef,
-        attempt_ref: returnRef,
-        target: 'order',
-        order_id: currentOrderId,
-        order_no: currentDetail.order.order_no,
-        amount_cents: intent.amount_cents,
-        currency_code: intent.currency_code,
-        payment_provider: intent.payment_provider,
-        created_at: new Date().toISOString(),
-      })
+      try {
+        savePaymentContext({
+          intent_id: intent.id,
+          intent_no: intent.intent_no,
+          ref: effectiveRef,
+          attempt_ref: returnRef,
+          target: 'order',
+          order_id: currentOrderId,
+          order_no: currentDetail.order.order_no,
+          amount_cents: intent.amount_cents,
+          currency_code: intent.currency_code,
+          payment_provider: intent.payment_provider,
+          created_at: new Date().toISOString(),
+        })
+      } catch {
+        // Restricted storage still permits a server-verified return.
+      }
 
       if (
         intent.status === 'settled' ||
@@ -903,12 +899,8 @@ export function OrderDetailContent({
           redirectToLogin('expired')
           return
         }
-        if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
-          setOceanBlocked(true)
-          setProvider('paypal_ppcp')
-        }
         if (err.status === 409) {
-          clearPaymentAttempt(`order:${currentOrderId}`, { returnRef })
+          clearCardPaymentAttempt(`order:${currentOrderId}`, inMemoryAttempts.current, { returnRef })
           await loadDetail({ afterConflict: true })
           return
         }
@@ -1912,7 +1904,6 @@ export function OrderDetailContent({
                         disabled={actionsBusy}
                         onClick={() => {
                           setPreset('next_milestone')
-                          setOceanBlocked(false)
                           setPaymentError(null)
                         }}
                         className={`w-full text-left rounded-xl border p-3.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
@@ -1944,7 +1935,6 @@ export function OrderDetailContent({
                       disabled={actionsBusy}
                       onClick={() => {
                         setPreset('full_balance')
-                        setOceanBlocked(false)
                         setPaymentError(null)
                       }}
                       className={`w-full text-left rounded-xl border p-3.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
@@ -1974,7 +1964,6 @@ export function OrderDetailContent({
                       disabled={actionsBusy}
                       onClick={() => {
                         setPreset('custom')
-                        setOceanBlocked(false)
                         setPaymentError(null)
                       }}
                       className={`w-full text-left rounded-xl border p-3.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
@@ -2006,7 +1995,6 @@ export function OrderDetailContent({
                           value={customAmountInput}
                           onChange={(e) => {
                             setCustomAmountInput(e.target.value)
-                            setOceanBlocked(false)
                             setPaymentError(null)
                           }}
                           placeholder="500.00"
@@ -2026,7 +2014,6 @@ export function OrderDetailContent({
                         setPaymentError(null)
                         setBillingErrors({})
                       }}
-                      oceanBlocked={oceanBlocked}
                       billingAddress={billing}
                       onChangeBillingAddress={(next) => {
                         setBilling(next)

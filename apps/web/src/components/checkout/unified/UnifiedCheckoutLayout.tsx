@@ -7,11 +7,9 @@ import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { CheckoutTitle, checkoutUI } from '../CheckoutLayout'
 import {
-  CheckoutFieldErrorText,
   CheckoutValidationSummaryBanner,
 } from '../CheckoutValidationUI'
 import type { ValidationIssue } from '@/lib/checkout-validation'
-import styles from '@/components/invoice/OrderPay.module.css'
 
 export interface UnifiedCheckoutLayoutProps {
   title: ReactNode
@@ -151,96 +149,35 @@ export function UnifiedCheckoutStatusCard({
 }
 ;(UnifiedCheckoutStatusCard as unknown as { __expandInTestHarness?: boolean }).__expandInTestHarness = true
 
-export interface UnifiedCheckoutTermsRowProps {
-  mode: 'checkbox' | 'notice'
-  id?: string
-  testId?: string
-  checked?: boolean
-  disabled?: boolean
-  error?: string | null
-  onChange?: (checked: boolean) => void
-}
-
-export function UnifiedCheckoutTermsRow({
-  mode,
-  id,
-  testId,
-  checked = true,
-  disabled = false,
-  error,
-  onChange,
-}: UnifiedCheckoutTermsRowProps) {
-  if (mode === 'notice') {
-    return (
-      <p className="m-0 text-xs leading-relaxed text-[#595959]">
-        By proceeding with your purchase, you agree to our{' '}
-        <Link
-          target="_blank"
-          href="/terms-conditions"
-          className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
-        >
-          Terms and Conditions
-        </Link>
-        ,{' '}
-        <Link
-          target="_blank"
-          href="/privacy-policy"
-          className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
-        >
-          Privacy Policy
-        </Link>{' '}
-        and{' '}
-        <Link
-          target="_blank"
-          href="/refund_returns"
-          className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
-        >
-          Refund &amp; Warranty
-        </Link>
-        .
-      </p>
-    )
-  }
-
-  const errorId = id ? `${id}-error` : undefined
-
+export function UnifiedCheckoutTermsRow({ id }: { id?: string }) {
   return (
-    <div className="space-y-1">
-      <label className={styles.terms}>
-        <input
-          id={id}
-          data-testid={testId}
-          type="checkbox"
-          required
-          checked={checked}
-          disabled={disabled}
-          aria-required="true"
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error && errorId ? errorId : undefined}
-          className="scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0"
-          onChange={(event) => onChange?.(event.target.checked)}
-        />
-        <span>
-          By proceeding with your purchase, you agree to our{' '}
-          <Link href="/terms-conditions" target="_blank">
-            Terms and Conditions
-          </Link>
-          ,{' '}
-          <Link href="/privacy-policy" target="_blank">
-            Privacy Policy
-          </Link>{' '}
-          and{' '}
-          <Link href="/refund_returns" target="_blank">
-            Refund &amp; Warranty
-          </Link>
-        </span>
-      </label>
-      {error && errorId ? (
-        <div className="pl-7">
-          <CheckoutFieldErrorText id={errorId} message={error} />
-        </div>
-      ) : null}
-    </div>
+    <p id={id} className="m-0 text-xs leading-relaxed text-[#595959]">
+      By proceeding with your purchase, you agree to our{' '}
+      <Link
+        target="_blank"
+        href="/terms-conditions"
+        className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
+      >
+        Terms and Conditions
+      </Link>
+      ,{' '}
+      <Link
+        target="_blank"
+        href="/privacy-policy"
+        className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
+      >
+        Privacy Policy
+      </Link>{' '}
+      and{' '}
+      <Link
+        target="_blank"
+        href="/refund_returns"
+        className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]"
+      >
+        Refund &amp; Warranty
+      </Link>
+      .
+    </p>
   )
 }
 ;(UnifiedCheckoutTermsRow as unknown as { __expandInTestHarness?: boolean }).__expandInTestHarness = true

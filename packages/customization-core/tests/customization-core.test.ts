@@ -645,7 +645,7 @@ describe('@d4u/customization-core — 6. Combined Payment Card (Plan B) Conflict
     ).allocations.length, 1)
   })
 
-  it('plans combined payment for both orders, flags >= $1,000 Ocean limit, and supports customer deselecting an item', () => {
+  it('plans combined payment for both orders, ignores historical Ocean limits, and supports customer deselecting an item', () => {
     const fullPlan = planCombinedPaymentAllocations(
       sampleCard,
       ['co_new_draft', 'co_active_ring'],
@@ -653,8 +653,8 @@ describe('@d4u/customization-core — 6. Combined Payment Card (Plan B) Conflict
       { batch_idempotency_key: 'batch_idem_1' }
     )
     assert.equal(fullPlan.total_charged_cents, 105_000) // $1,050 >= $1,000
-    assert.equal(fullPlan.requires_ocean_limit_waiver, true)
-    assert.ok(fullPlan.ocean_limit_notice)
+    assert.equal(fullPlan.requires_ocean_limit_waiver, false)
+    assert.equal(fullPlan.ocean_limit_notice, undefined)
     assert.equal(fullPlan.allocations.length, 2)
     assert.equal(fullPlan.allocations[0].will_promote_draft, true)
     assert.equal(fullPlan.allocations[0].tranche_idempotency_key, 'batch_idem_1:co_new_draft')

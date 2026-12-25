@@ -12,11 +12,11 @@ import { intentProviderSql, isOceanInstallment, storedProvider } from '../../mod
 import { sha256, sameOriginReturnPath } from '../../modules/payment-shared/security'
 import { assertNonEmptyString, formatCentsToMajorString, isSimpleEmail, paymentTargetId, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
 import { isGuestDepositCard, assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
-  type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
+  type Connection, type CustomizationRuntime, type CustomOrder, type PaymentCard, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
 import { paymentEvent } from '../../modules/customization/outbox'
 import { projectPaidOrder } from '../../modules/customer-account/paid-order-projection'
-import { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
+import { claimCapture, isOcean, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
 import { cardRequest, prepareCard, postCard } from './card-allocation'
 import type { Command } from './orders'
 
@@ -107,15 +107,39 @@ function billingAddress(input: unknown, hostedOcean: boolean) {
     return [k, value.trim()]
   }))
 }
-type OceanPolicy = Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>>
 async function validateSingle(rt: CustomizationRuntime, db: Connection, order: Awaited<ReturnType<typeof getOrder>>,
-  fields: Row, policy?: OceanPolicy) {
+  fields: Row) {
   assertMutable(order)
   const p = paymentInput(order, fields)
   if (fields.expected_version !== undefined && fields.expected_version !== order.version) conflict('Order version changed')
   if (p.amount_cents > (await progress(db, order)).remaining_balance_cents) conflict('Payment exceeds current balance')
   await currentPhysicalAnchor(rt.acl, order)
-  enforceOcean(p.payment_provider, oceanOverLimit(p.amount_cents, order.currency_code, policy))
+}
+
+// Called only after locking the bearer card and its sole draft, resolving pending
+// checkouts and checking the current balance. Never edit or claim a native account.
+async function correctGuestContact(tx: Transaction, card: PaymentCard, orders: CustomOrder[], email: string) {
+  if (email === card.customer_email.trim().toLowerCase()) return
+  const [draft] = orders
+  if (card.status !== 'open' || card.source !== 'storefront_self_serve' || card.paid_at ||
+      card.provider_payment_id || card.receipt_json || card.items_json.length !== 1 ||
+      card.items_json[0].item_kind !== 'new_draft_deposit' || orders.length !== 1 ||
+      draft.status !== 'draft' || draft.medusa_order_id || Number(draft.paid_total_cents) !== 0 ||
+      draft.spec_json?.origin !== 'guest_self_serve' || draft.spec_json.guest_card_id !== card.id)
+    conflict('Deposit checkout unavailable')
+  const { rows } = await tx.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent
+    WHERE payment_card_id=$1 OR custom_order_id=$2 OR selected_order_ids_json ? $2 FOR UPDATE`, [card.id,draft.id])
+  if (rows.some(i => paid(i) || i.status === 'settled' || i.status === 'captured_pending_allocation' ||
+      i.status === 'unallocated_needs_refund' || recovery(i).authorized || i.capture_lease_until) ||
+      (await tx.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+        WHERE target_type='custom_order' AND target_ref IN ($1,$2) LIMIT 1`, [card.id,draft.id])).rows.length)
+    conflict('Deposit checkout unavailable')
+
+  // An edited guest address proves neither account ownership nor a login. Use
+  // the guest card's isolated identity so neither mailbox inherits account access.
+  const owner = { customer_id: card.id, customer_email: email }
+  Object.assign(draft, await update(tx, 'order', draft.id, owner))
+  Object.assign(card, await update(tx, 'payment_card', card.id, owner))
 }
 
 export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id, body, ip }: Command) {
@@ -136,8 +160,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   if (card && decodeURIComponent(path).includes(card.access_token)) invalid('Return path contains a private credential')
   const hostedOcean = isOcean(provider)
   const contact = card ? assertCardPaymentContact(body, provider) : undefined
-  if (card && isGuestDepositCard(card) && contact?.email.trim().toLowerCase() !== card.customer_email.trim().toLowerCase())
-    throw new CustomizationError(400, 'DEPOSIT_EMAIL_MISMATCH', 'Use the email you entered for your deposit or start again with another email.')
+  if (card && isGuestDepositCard(card) && !contact) invalid('Payment contact required')
   const billing = contact ? { ...contact.billing_address, email: contact.email } : billingAddress(body.billing_address, hostedOcean)
   if (billing.email !== undefined && !isSimpleEmail(billing.email)) invalid('Invalid billing email')
   const billingEmail = card ? billing.email : target.customer_email
@@ -196,14 +219,14 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       }
     }
     const config = await gateway.lockConfig(provider)
-    const policy = isOcean(provider) ? await rt.oceanPolicy?.() : undefined
     intent = await rt.transaction(async tx => {
       const locked = card ? await getCard(tx, card.id, false, true) : await getOrder(tx, target.id, true)
+      if (card && locked.access_token !== card.access_token) notFound()
       const previous = await prior(tx)
       if (previous) return previous
       let total: number, versions: Record<string, number>
       if (card && cardInput) {
-        const prepared = await prepareCard(rt, tx, locked as typeof card, cardInput, policy, true)
+        const prepared = await prepareCard(rt, tx, locked as typeof card, cardInput, true)
         // The card and all selected targets (including drafts and shipping bills) are locked.
         // An unsigned wallet preview can be superseded. The dispatch CAS must lose to this update.
         await tx.query(`UPDATE d4u_custom_payment_intent SET status='cancelled',version=version+1,updated_at=now(),
@@ -216,6 +239,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
           AND capture_lease_until IS NULL AND deleted_at IS NULL`,[card.id])
         await assertNoPending(tx,card.id,selected)
         for (const o of prepared.orders) if (selected.includes(o.id)) await tx.checkOrder?.(o,'pay')
+        if (contact && isGuestDepositCard(locked as PaymentCard))
+          await correctGuestContact(tx, locked as PaymentCard, prepared.orders, contact.email)
         total = prepared.plan.total_charged_cents
         versions = Object.fromEntries(prepared.orders.filter(o => selected.includes(o.id)).map(o => [o.id, o.version]))
       } else {
@@ -224,7 +249,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
         await tx.checkOrder?.(current,'pay',amount)
         if ((await tx.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1 AND idempotency_key=$2',[current.id,key])).rows.length)
           conflict('Idempotency key already used by a recorded payment')
-        await validateSingle(rt, tx, current, { ...body, payment_mode: mode }, policy)
+        await validateSingle(rt, tx, current, { ...body, payment_mode: mode })
         total = amount
         versions = { [current.id]: current.version }
       }
@@ -301,10 +326,9 @@ async function checkoutIntent(rt: CustomizationRuntime, intent: PaymentIntent) {
   if (!open(intent)) return intent
   // Natural expiry blocks dispatch immediately. The recovery job still checks unpublished sessions for a lost PSP acknowledgement.
   if (new Date(intent.expires_at).getTime() <= Date.now()) conflict('Payment intent has expired')
-  const policy = isOcean(intent.payment_provider) ? await rt.oceanPolicy?.() : undefined
   try {
     return await rt.transaction(async tx => {
-      await prepareAllocation(rt, tx, intent, undefined, policy)
+      await prepareAllocation(rt, tx, intent)
       const current = await getIntent(tx, intent.id)
       if (current.status === 'expired' || current.status === 'cancelled' || current.failure_code === 'TARGET_NOT_PAYABLE' ||
           (open(current) && new Date(current.expires_at).getTime() <= Date.now())) conflict('Payment intent is closed')
@@ -351,7 +375,7 @@ function financialException(): never {
   throw new CustomizationError(409, 'UNALLOCATED_NEEDS_REFUND', 'Payment was captured and requires refund review')
 }
 
-async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent, capturedAt?: string, policy?: OceanPolicy) {
+async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent, capturedAt?: string) {
   const at = capturedAt ?? new Date().toISOString()
   const fields = { amount_cents: i.amount_cents, currency_code: i.currency_code, payment_provider: i.payment_provider, payment_mode: i.payment_mode,
     idempotency_key: i.idempotency_key, installment_metadata: i.verified_capture_json?.installment_metadata }
@@ -361,7 +385,7 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
     const card = await getCard(tx, i.payment_card_id, false, true)
     if (card.customer_id !== i.customer_id || card.currency_code !== i.currency_code) conflict('Payment card ownership or currency changed')
     const req = cardRequest(card, { ...fields, selected_order_ids: i.selected_order_ids_json })
-    const prepared = await prepareCard(rt, tx, card, req, policy, true, capturedAt, i)
+    const prepared = await prepareCard(rt, tx, card, req, true, capturedAt, i)
     for (const o of prepared.orders)
       if (i.selected_order_ids_json.includes(o.id)) await tx.checkOrder?.(o,capturedAt?'post_capture':'capture',undefined,i.id)
     if (prepared.plan.total_charged_cents !== i.amount_cents) conflict('Payment card allocations changed')
@@ -370,14 +394,14 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
   const order = await getOrder(tx, i.custom_order_id!, true)
   requireDirectPaymentAccess(order, actor)
   await tx.checkOrder?.(order,capturedAt?'post_capture':'capture',i.amount_cents,i.id)
-  await validateSingle(rt, tx, order, fields, policy)
+  await validateSingle(rt, tx, order, fields)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
 }
 
-async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent, policy?: OceanPolicy) {
+async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent) {
   const capture = i.verified_capture_json!
   if (!i.captured_at) throw new Error('Capture time unavailable')
-  const target = await prepareAllocation(rt, tx, i, new Date(i.captured_at).toISOString(), policy)
+  const target = await prepareAllocation(rt, tx, i, new Date(i.captured_at).toISOString())
   await claimCapture(tx, i.payment_provider, capture.provider_payment_id, i.id)
   if (target.kind === 'card') {
     return postCard(tx, target.card, { type: 'card', id: target.card.id }, target.req, target.prepared,
@@ -460,13 +484,12 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
     await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET captured_at=$2 WHERE id=$1
       AND status='captured_pending_allocation' AND captured_at IS NULL`, [i.id,proof.captured_at]))
   }
-  const policy = isOcean(i.payment_provider) ? await rt.oceanPolicy?.() : undefined
   try {
     return await rt.transaction(async tx => {
       const current = await getIntent(tx, i.id, true)
       if (current.status === 'settled') return current.settlement_receipt_json
       if (current.status !== 'captured_pending_allocation') financialException()
-      const receipt = await allocate(rt, tx, current, policy)
+      const receipt = await allocate(rt, tx, current)
       await update(tx, 'payment_intent', i.id, { status: 'settled', settled_at: new Date().toISOString(),
         settlement_receipt_json: receipt, failure_code: null, failure_reason: null })
       if (process.env.PAID_ORDER_PROJECTION_ENABLED==='true') tx.afterCommit?.(async () => {

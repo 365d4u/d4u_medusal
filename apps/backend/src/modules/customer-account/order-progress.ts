@@ -172,7 +172,6 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
   const {token,mode,item_ids} = parsed.data
   // Policy reads use the raw pool too. Do not wait for a second connection
   // with a link lock held when many customers confirm at the same time.
-  const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx=>{
     const link = await readLink(tx,token,true)
     if (!link) fail(404,'NOT_FOUND','Link not found')
@@ -231,7 +230,7 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
       return {item_type:'flow_order_milestone',progress_link_item_id:i.id,order_id:i.order_id,
         order_no:i.order_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label,
         amount_cents:i.next_amount_cents,label:product_title+' · '+milestone,thumbnail_url}
-    }),policy)
+    }))
     if (link.expires_at.getTime()<=Date.now()) fail(410,'EXPIRED','Link expired')
     await tx.query(`INSERT INTO public.d4u_order_progress_confirm_batch
       (id,link_id,item_ids_key,payment_card_id,payment_card_token,total_amount_cents) VALUES ($1,$2,$3,$4,$5,$6)

@@ -186,7 +186,6 @@ export function InvoiceCheckoutClient({
   const [shipping, setShipping] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
   const [billing, setBilling] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
-  const [termsAccepted, setTermsAccepted] = useState(true)
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
   const [pendingMethod, setPendingMethod] = useState<InvoiceProviderId | null>(null)
@@ -368,7 +367,6 @@ export function InvoiceCheckoutClient({
           'billing',
           validateInvoiceAddressFields(billing, { ocean, kind: 'billing' })
         )),
-    'invoice-terms': termsAccepted ? null : 'Please accept the terms and refund policy to continue.',
   })
   const rawErrorMap = validateDetails(oceanSelected)
   const orderedFieldIds = useMemo(
@@ -376,7 +374,6 @@ export function InvoiceCheckoutClient({
       'invoice-email',
       ...buildOrderedAddressIds('invoice', 'shipping'),
       ...(sameAddress ? [] : buildOrderedAddressIds('invoice', 'billing')),
-      'invoice-terms',
     ],
     [sameAddress]
   )
@@ -397,7 +394,6 @@ export function InvoiceCheckoutClient({
         : pickAddressVisibleErrors('invoice', 'billing', validation.visibleErrors),
     [sameAddress, validation.visibleErrors]
   )
-  const visibleTermsError = validation.visibleErrors['invoice-terms'] ?? null
   const formSnapshot = JSON.stringify([email, shipping, sameAddress, billing])
   formDraftRef.current = {
     email,
@@ -956,7 +952,7 @@ export function InvoiceCheckoutClient({
         provider_id: selectedProvider,
         payment_version: current.payment_choice.version,
         email,
-        terms_accepted: termsAccepted,
+        terms_accepted: true,
         shipping_address: shipping,
         same_address: sameAddress,
         ...(sameAddress ? {} : { billing_address: billing }),
@@ -1290,11 +1286,11 @@ export function InvoiceCheckoutClient({
       ? 'Debit or Credit Card Payment'
       : plan === 'Klarna'
         ? 'Pay with Klarna'
-        : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
+        : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal · Pay in 4' : 'Apple Pay')
     const detailNote = plan
       ? 'Continue with ' + plan + ' to view your payment options.'
       : method.id === 'pp_paypal_paypal'
-        ? 'Pay via PayPal.'
+        ? 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.'
         : 'Pay with Apple Pay on a compatible Apple device.'
     return {
       id: method.id,
@@ -1308,14 +1304,6 @@ export function InvoiceCheckoutClient({
       detailNote,
     }
   })
-
-  const limitNotice =
-    invoice.ocean_allowed === false && selectedProvider
-      ? 'Credit Card and Apple Pay are unavailable for this order total.' +
-        (availableMethods.some((m) => m.available && installmentMethod(m.id))
-          ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
-          : ' Please complete checkout securely with PayPal.')
-      : null
 
   return (
     <UnifiedCheckoutLayout
@@ -1409,7 +1397,6 @@ export function InvoiceCheckoutClient({
           selectedId={selectedProvider}
           onSelect={(id) => handleSelectMethod(id as InvoiceProviderId)}
           disabled={actionBusy}
-          limitNotice={limitNotice}
           emptyNotice={
             <Alert variant="warning" title="Payment Methods Unavailable">
               Please contact {SITE_CONTACT_CONFIG.email.displayValue} for assistance.
@@ -1443,21 +1430,7 @@ export function InvoiceCheckoutClient({
         />
 
         <UnifiedCheckoutSubmitArea
-          terms={
-            <UnifiedCheckoutTermsRow
-              mode="checkbox"
-              id="invoice-terms"
-              checked={termsAccepted}
-              disabled={actionBusy}
-              error={visibleTermsError}
-              onChange={(checked) => {
-                setTermsAccepted(checked)
-                if (!checked) setActiveOceanSession(null)
-                validation.markChanged('invoice-terms', !checked)
-                setSubmitError(null)
-              }}
-            />
-          }
+          terms={<UnifiedCheckoutTermsRow id="invoice-terms" />}
           errorAlert={submitAlert}
           showValidationSummary={validation.showSummary}
           validationIssues={validation.visibleIssues}
@@ -1478,7 +1451,7 @@ export function InvoiceCheckoutClient({
             </button>
           }
           secondaryAction={
-            !submitError ? (
+            awaitingReturn && !submitError ? (
               <button
                 className={styles.refresh}
                 type="button"

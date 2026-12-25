@@ -1,3 +1,4 @@
+import { paymentIp } from './client-ip'
 import { denyTransition, FlowTransitionError, requireCustomOrderAdminMutations } from './flow-transition-guards'
 import { cardSubmissionClient } from '../modules/payment-shared/payment-contact'
 import { trackingClient } from './tracking/client'
@@ -47,7 +48,7 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
       if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
         throw new CustomizationError(400, req.params.artifactId ? 'INVALID_ARTIFACT_FIELD' : 'INVALID_PAYMENT_FIELD', 'Unsupported request field')
-      const run = () => execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token,
+      const run = () => execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: paymentIp(req), cardToken: req.params.token,
         idempotencyKey: req.headers?.['idempotency-key'],
         salesChannelIds: (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids ?? [] })
       const result = access==='card' && acceptedFields===cardSessionFields
@@ -88,11 +89,11 @@ export const workbenchContext: Execute = async (rt, c) => {
   const employee = staff(c.actor)
   const [templates, configuredPolicy] = await Promise.all([policies(rt), rt.oceanPolicy?.()])
   const policy = configuredPolicy ?? oceanPolicy()
-  // A fractional-cent threshold blocks the first whole-cent charge at or above it.
+  // Keep the historical cent value available for older staff clients.
   const cents = Math.round(policy.threshold * 100)
   return {
     actor: { staff_id: employee.id, role: employee.role, is_superadmin: employee.is_superadmin, ...staffCapabilities(employee) },
-    ocean_policy: { enabled: policy.enabled, limit_cents: cents / 100 < policy.threshold ? cents + 1 : cents, currency_code: policy.currency },
+    ocean_policy: { enabled: false, limit_cents: cents / 100 < policy.threshold ? cents + 1 : cents, currency_code: policy.currency },
     ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: resolveCustomStorefrontUrl(),
   }
 }

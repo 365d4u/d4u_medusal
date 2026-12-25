@@ -9,7 +9,7 @@ import { planCombinedPaymentAllocations, type LiveCustomOrderSnapshot } from '..
 import { CardConflict, ordersById, update, type Actor, type Connection, type CustomOrder, type CustomizationRuntime, type PaymentCard, type Row, type Transaction } from '../../modules/customization/store'
 import { enqueueReceipt, paymentEvent } from '../../modules/customization/outbox'
 import { domainStatus, progress, publicCard } from '../../modules/customization/queries'
-import { enforceOcean, oceanOverLimit, paymentInput, postTranche, receiptItem } from './payment-allocation'
+import { paymentInput, postTranche, receiptItem } from './payment-allocation'
 
 export async function snapshots(rt: CustomizationRuntime, db: Connection, orders: CustomOrder[], customerId: string) {
   const live = new Map<string, LiveCustomOrderSnapshot>()
@@ -31,7 +31,7 @@ export function cardRequest(card: PaymentCard, fields: Row) {
 }
 
 export async function prepareCard(rt: CustomizationRuntime, db: Connection, card: PaymentCard, req: CardRequest,
-  policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string, boundIntent?: PaymentIntent) {
+  lock: boolean, at?: string, boundIntent?: PaymentIntent) {
   const ids = card.items_json.map(paymentTargetId)
   // Never start a debit on an old edited checkout. A verified historical capture
   // must still post its exact saved allocations, including during recovery.
@@ -78,16 +78,13 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
     allocations.reduce((sum,a) => sum + a.allocated_amount_cents,0))
   if (!Number.isSafeInteger(total)) throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }])
   const plan = { allocations, selectedBills, flow, total_charged_cents: total, deselected_order_ids: ids.filter(id => !selected.has(id)) }
-  const overLimit = oceanOverLimit(plan.total_charged_cents, card.currency_code, policy)
-  const exempt = !!card.ocean_exempt_by_staff_id && plan.total_charged_cents <= card.total_amount_cents
-  enforceOcean(req.payment_provider, overLimit, exempt)
-  return { orders, plan, overLimit }
+  return { orders, plan }
 }
 
 export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor, req: CardRequest,
   prepared: Awaited<ReturnType<typeof prepareCard>>, method: string, reference: string | null, fingerprint: string, note?: string,
   intent?: PaymentIntent, paidAt = new Date().toISOString()) {
-  const { orders, plan, overLimit } = prepared
+  const { orders, plan } = prepared
   const key = req.idempotency_key
   const byId = new Map(orders.map(o => [o.id, o]))
   const receipts: Awaited<ReturnType<typeof postTranche>>[] = []
@@ -121,7 +118,7 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
         ({ custom_order_id, custom_order_no, allocated_amount_cents })),
       ...plan.selectedBills.map(b => ({ ...shippingMetadata(b), allocated_amount_cents: b.amount_cents })),
     ],
-    deselected_order_ids: plan.deselected_order_ids, executed_at: executedAt, settled_ocean_over_limit: overLimit }
+    deselected_order_ids: plan.deselected_order_ids, executed_at: executedAt, settled_ocean_over_limit: false }
   const paid = { ...card, status: 'paid' as const, paid_at: paidAt, provider: req.payment_provider,
     receipt_json: { card: settlement, receipts, payment_method: method } }
   const receipt = { card: publicCard(paid), total_charged_cents: plan.total_charged_cents, receipts }

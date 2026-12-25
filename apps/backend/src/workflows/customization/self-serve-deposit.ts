@@ -46,7 +46,6 @@ export async function issueSelfServeDeposit(rt: CustomizationRuntime,
   const cardId = 'customer_id' in owner
     ? 'cc_ss_' + requestFingerprint({ customer_id: owner.customer_id, product_id, idempotency_key })
     : guestDepositCardPrefix + requestFingerprint({ session: owner.session, idempotency_key })
-  const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [cardId])
     // Match the account module's email lock through resolution and commit.
@@ -125,6 +124,6 @@ export async function issueSelfServeDeposit(rt: CustomizationRuntime,
       source: selfServeIssuer.audit.source, product_handle: product.handle, product_title: product.title,
       thumbnail: product.thumbnail, product_sku: product.sku, ...brief,
     } })
-    return checkout(await issueDepositCard(tx, rt, policy, cardId, order, deposit), product_id, false)
+    return checkout(await issueDepositCard(tx, rt, cardId, order, deposit), product_id, false)
   })
 }

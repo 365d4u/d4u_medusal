@@ -98,13 +98,10 @@ export function codePointLength(value: string): number {
   return Array.from(value).length
 }
 
-/**
- * Matches backend Oceanpayment text hygiene (strips unsafe HTML/control chars
- * before checking whether meaningful text remains).
- */
+/** Used only to check for nonempty input. Keep punctuation in payer names. */
 export function cleanOceanHostedText(value: string): string {
   return value
-    .replace(/[\u0000-\u001f\u007f"'<>`]/g, '')
+    .replace(/[\u0000-\u001f\u007f"<>`]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -123,10 +120,10 @@ export function validateCheckoutEmail(
       ? "Enter the payer's email address."
       : 'Enter your email address.'
   }
-  const maxLen = ocean ? 50 : 254
+  const maxLen = ocean ? 100 : 254
   if (codePointLength(clean) > maxLen) {
     return ocean
-      ? 'Please use an email under 50 characters for this payment method.'
+      ? 'Please use an email of 100 characters or fewer for this payment method.'
       : 'Email address must be 254 characters or fewer.'
   }
   const [local, domain, extra] = clean.split('@')
@@ -142,9 +139,6 @@ export function validateCheckoutEmail(
     domain.split('.').some((part) => !EMAIL_DOMAIN_LABEL_RE.test(part))
   ) {
     return 'Enter a valid email address (e.g. name@example.com).'
-  }
-  if (ocean && local.includes("'")) {
-    return "Please use an email without apostrophes (') for this payment method."
   }
   return null
 }

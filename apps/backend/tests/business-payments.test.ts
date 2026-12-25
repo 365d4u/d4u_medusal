@@ -1,14 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { oceanAllowed, oceanPolicy } from '../src/lib/payment-policy'
+import { oceanPolicy } from '../src/lib/payment-policy'
 import { paidPayload, paidEmail, notificationTargets, notificationKey, deliverNotification } from '../src/lib/paid-notifications'
-test('Ocean limit includes equality, rejects other currencies, and only explicit staff exemption bypasses it',()=>{
-  const policy=oceanPolicy({OCEAN_ORDER_LIMIT:'1000',OCEAN_LIMIT_ENABLED:'true'})
-  assert.equal(oceanAllowed('999.99','usd',false,policy),true)
-  for(const amount of ['1000','1000.01','2000'])assert.equal(oceanAllowed(amount,'usd',false,policy),false)
-  assert.equal(oceanAllowed('1000','usd',true,policy),true)
-  assert.equal(oceanAllowed('1','eur',false,policy),false)
-  assert.throws(()=>oceanPolicy({OCEAN_ORDER_LIMIT:'NaN'}))
+test('Ocean checkout has no site amount or currency threshold',()=>{
+  assert.equal(oceanPolicy().enabled,false)
 })
 test('Business environment, not NODE_ENV, isolates test email and queue',()=>{
   assert.deepEqual(notificationTargets({NODE_ENV:'production',BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}),{environment:'test',email:'zsc@365d4u.com',queue:'order_paid_test'})

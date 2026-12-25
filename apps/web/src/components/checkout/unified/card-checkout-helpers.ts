@@ -1,6 +1,5 @@
 import { isCardExpired } from '@/lib/format'
 import {
-  isPaymentCardOceanAllowed,
   type CardRecovery,
   type CustomProvider,
   type PaymentCardPolicy,
@@ -124,12 +123,6 @@ export function buildDepositPreviewCard(
   policyOverride?: PaymentCardPolicy | null
 ): PublicPaymentCard {
   const policy = policyOverride ?? product.paymentPolicy
-  const oceanOverLimit = !isPaymentCardOceanAllowed({
-    amountCents: product.depositCents,
-    currencyCode: product.currencyCode,
-    oceanExempt: false,
-    policy,
-  })
   return {
     card_no: '',
     status: 'open',
@@ -138,7 +131,7 @@ export function buildDepositPreviewCard(
     total_amount_cents: product.depositCents,
     suggested_total_cents: product.depositCents,
     expires_at: null,
-    ocean_over_limit: oceanOverLimit,
+    ocean_over_limit: false,
     ocean_exempt: false,
     payment_policy: policy,
     receipt: null,

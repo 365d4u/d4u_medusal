@@ -139,7 +139,8 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     const selected = await request(path + '/method',200,{provider_id:ocean,payment_version:0})
     assert.deepEqual(selected.invoice.payment_choice,{provider_id:ocean,version:1})
     await request(path + '/payment',400,payment)
-    const oceanSession = await request(old + '/payment',200,{...payment,provider_id:ocean,payment_version:1},key(keys[0]))
+    const oceanSession = await request(old + '/payment',200,{...payment,provider_id:ocean,payment_version:1},
+      {...key(keys[0]),'x-forwarded-for':'203.0.113.9'})
     assert.equal(oceanSession.session.provider_id,ocean)
     const switched = await request(old + '/method',200,{provider_id:paypal,payment_version:1},key(keys[1]))
     assert.equal(switched.invoice.payment_choice.version,2)
@@ -150,9 +151,10 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.doesNotMatch(JSON.stringify([sessions,paypalSession]),/192\.0\.2\.67|Invoice browser|payer_client/)
     assert.equal(paypalSession.session.provider_id,paypal)
     assert.equal(sessions.length,2)
+    assert.equal(sessions[0].data.ip_address,'203.0.113.9')
+    assert.equal(sessions[1].data.ip_address,'')
     for (const {amount,data} of sessions) {
       assert.equal(amount,record.amount)
-      assert.equal(data.ip_address,payment.ip_address)
       assert.equal(data.return_path,'/pay/' + token + '?payment_return=1')
       assert.equal(data.cancel_path,'/pay/' + token)
       assert.equal(data.back_path,data.return_path)

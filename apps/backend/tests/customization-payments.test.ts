@@ -136,7 +136,7 @@ test('Canonical provider references are reserved across cards and single capture
   assert.equal((await getOrder(pg, b.id)).paid_total_cents, 50)
 })
 
-test('Issued and settled Ocean decisions use the current policy and an approval covers only the issued total', async t => {
+test('Card amounts remain fixed and old Ocean thresholds do not block issuance or settlement', async t => {
   const { pg, rt, draft, card, settle } = await fixture()
   t.after(() => pg.close())
   const { id } = await draft()
@@ -144,20 +144,18 @@ test('Issued and settled Ocean decisions use the current policy and an approval 
   rt.oceanPolicy = async () => ({ enabled, threshold, currency: 'usd' })
   const items = [{ custom_order_id: id, amount_cents: 60000 }]
   const open = await card(items)
-  assert.equal(open.ocean_over_limit, true)
+  assert.equal(open.ocean_over_limit, false)
   const ocean = { payment_provider: 'ocean_card' }
-  await assert.rejects(settle(open.access_token, 'denied', ocean), { code: 'OCEAN_LIMIT_EXCEEDED' })
-  const waived = await createCombinedPaymentCard(rt, { actor: admin, body: { items, request_ocean_limit_exemption: true } })
+  assert.equal((await settle(open.access_token,'large',ocean)).card.settled_ocean_over_limit,false)
+  const waived = await createCombinedPaymentCard(rt, { actor: admin, body: { items: [{...items[0],custom_order_id:(await draft()).id}], request_ocean_limit_exemption: true } })
   await assert.rejects(settle(waived.access_token, 'increased', { ...ocean, amount_overrides_cents: { [id]: 60001 } }),
     { httpStatus: 400, code: 'COMBINED_CARD_ITEM_INVALID' })
-  assert.equal((await settle(waived.access_token, 'approved', ocean)).card.settled_ocean_over_limit, true)
+  assert.equal((await settle(waived.access_token, 'approved', ocean)).card.settled_ocean_over_limit, false)
   enabled = false
-  const disabled = await card(items)
+  const disabled = await card([{...items[0],custom_order_id:(await draft()).id}])
   assert.equal(disabled.ocean_over_limit, false)
   enabled = true
   threshold = 600
-  await assert.rejects(settle(disabled.access_token, 'changed', ocean), { code: 'OCEAN_LIMIT_EXCEEDED' })
-  enabled = false
   const final = await settle(disabled.access_token, 'no-limit', ocean)
   assert.equal(final.card.settled_ocean_over_limit, false)
 })

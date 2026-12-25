@@ -30,7 +30,6 @@ import {
   isInternalCustomOrderNo,
   isOceanInstallmentProvider,
   isOceanProvider,
-  isPaymentCardOceanAllowed,
   parseRetryAfterSeconds,
   resolveFallbackCardProvider,
   resolveOceanCheckoutUrl,
@@ -575,6 +574,7 @@ describe('Oceanpayment Hosted billing validation, billing hash, and inFlightCapt
       phone: ' +12125550194 ',
       country_code: 'us',
       province: 'NY',
+      postal_code: '10022',
       ip: '1.2.3.4',
     } as Record<string, string>
 
@@ -607,7 +607,7 @@ describe('Oceanpayment Hosted billing validation, billing hash, and inFlightCapt
     )
     assert.ok(
       validateBillingAddressFields(
-        { ...sanitizedCard, email: `${'a'.repeat(42)}@example.com` },
+        { ...sanitizedCard, email: `${'a'.repeat(89)}@example.com` },
         { requireEmail: true }
       ).email
     )
@@ -1853,6 +1853,17 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     assert.equal(cancelledPending.cleanupLocal, false)
     assert.deepEqual(cancelledPendingHistory, [true, false])
 
+    for (const status of ['cancelled', 'expired', 'failed'] as const) {
+      const retry = await runStatelessReturnCheck(
+        { returnRef: 'rt_retry_' + status },
+        { confirmFn: async () => ({ status, safe_to_retry: true }) }
+      )
+      assert.equal(retry.kind, 'cancelled')
+      if (retry.kind === 'cancelled') {
+        assert.match(retry.message, /haven’t been charged.*safely return/)
+        assert.doesNotMatch(retry.message, /do not submit/i)
+      }
+    }
     const cancelled = await runStatelessReturnCheck(
       { returnRef: 'rt_cancel_1', isExplicitlyCancelled: true },
       { confirmFn: async () => ({ status: 'cancelled',safe_to_retry:true }) }
@@ -2029,51 +2040,12 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
       installment_countries: ['US'],
     }
 
-    // Ocean threshold boundary: strictly < threshold * 100 when enabled & not exempt
-    assert.equal(
-      isPaymentCardOceanAllowed({
-        amountCents: 99999,
-        currencyCode: 'usd',
-        oceanExempt: false,
-        policy: fullPolicy,
-      }),
-      true
-    )
-    assert.equal(
-      isPaymentCardOceanAllowed({
-        amountCents: 100000,
-        currencyCode: 'usd',
-        oceanExempt: false,
-        policy: fullPolicy,
-      }),
-      false
-    )
-    assert.equal(
-      isPaymentCardOceanAllowed({
-        amountCents: 150000,
-        currencyCode: 'usd',
-        oceanExempt: true,
-        policy: fullPolicy,
-      }),
-      true
-    )
-    assert.equal(
-      isPaymentCardOceanAllowed({
-        amountCents: 50000,
-        currencyCode: 'eur',
-        oceanExempt: false,
-        policy: fullPolicy,
-      }),
-      false
-    )
-
-    // All 5 channels visible in canonical order on desktop Chrome (applePaySupported=false) when applepay_hosted=true
+    // Hosted and embedded Apple Pay both require a compatible device.
     const allFive = resolvePaymentCardChannels({
       policy: fullPolicy,
       currencyCode: 'usd',
       billingCountry: 'US',
-      oceanBlocked: false,
-      applePaySupported: false,
+      applePaySupported: true,
     })
     assert.deepEqual(
       allFive.map((c) => c.id),
@@ -2090,7 +2062,6 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         policy: { ...fullPolicy, applepay_hosted: false },
         currencyCode: 'usd',
         billingCountry: 'US',
-        oceanBlocked: false,
         applePaySupported: false,
       }).some((c) => c.id === 'ocean_applepay'),
       false
@@ -2100,23 +2071,20 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         policy: { ...fullPolicy, applepay_hosted: false },
         currencyCode: 'usd',
         billingCountry: 'US',
-        oceanBlocked: false,
         applePaySupported: true,
       }).some((c) => c.id === 'ocean_applepay'),
       true
     )
 
-    // Non-US country, non-USD currency, sandbox, or oceanBlocked hide Klarna & Afterpay
+    // Non-US country, non-USD currency or sandbox hide Klarna & Afterpay
     for (const restricted of [
-      { billingCountry: 'CA', currencyCode: 'usd', oceanBlocked: false, policy: fullPolicy },
-      { billingCountry: 'US', currencyCode: 'eur', oceanBlocked: false, policy: fullPolicy },
+      { billingCountry: 'CA', currencyCode: 'usd', policy: fullPolicy },
+      { billingCountry: 'US', currencyCode: 'eur', policy: fullPolicy },
       {
         billingCountry: 'US',
         currencyCode: 'usd',
-        oceanBlocked: false,
         policy: { ...fullPolicy, ocean_sandbox: true },
       },
-      { billingCountry: 'US', currencyCode: 'usd', oceanBlocked: true, policy: fullPolicy },
     ]) {
       const ids = resolvePaymentCardChannels(restricted).map((c) => c.id)
       assert.equal(ids.includes('klarna'), false)
@@ -2146,7 +2114,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         billingCountry: 'US',
         applePaySupported: false,
       }).map((c) => c.id),
-      ['paypal_ppcp', 'ocean_card', 'ocean_applepay']
+      ['paypal_ppcp', 'ocean_card']
     )
 
     // requireCityAndPostal enforces city and postal_code for card checkout

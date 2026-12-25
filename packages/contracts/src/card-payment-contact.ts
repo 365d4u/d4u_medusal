@@ -78,7 +78,7 @@ export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix 
   const address_1 = field('address_1'), address_2 = field('address_2',true)
   if (ocean && Array.from([address_1,address_2].filter(Boolean).join(' ')).length > 500) invalid(prefix + '.address_1')
   const usOrCanada = country_code === 'us' || country_code === 'ca'
-  const postal_code = field('postal_code', !ocean && !usOrCanada)
+  const postal_code = field('postal_code', !usOrCanada)
   if (postal_code && (!/^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(postal_code) ||
       (country_code === 'us' && !/^\d{5}(?:-?\d{4})?$/.test(postal_code)) ||
       (country_code === 'ca' && !/^[a-z]\d[a-z][ -]?\d[a-z]\d$/i.test(postal_code)))) invalid(prefix + '.postal_code')
@@ -89,7 +89,7 @@ export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix 
   }
 }
 
-/** One mailbox, max 254 characters for PayPal or 50 for Ocean. Stable output order for retries.
+/** One mailbox, max 254 characters for PayPal or 100 for Ocean. Stable output order for retries.
  * Undefined is reserved for legacy clients. Their existing billing parser remains authoritative.
  */
 export function assertCardPaymentContact(input: Record<string, unknown>, provider: CardPaymentChannel): CardPaymentContactV1 | undefined {
@@ -101,12 +101,11 @@ export function assertCardPaymentContact(input: Record<string, unknown>, provide
   if (input.same_address !== undefined && typeof input.same_address !== 'boolean') invalid('same_address')
   const same_address = input.same_address !== false
   const ocean = provider !== 'paypal_ppcp' && provider !== 'paypal_pay_in_4'
-  const email = text(input.email, 'email', ocean ? 50 : 254).toLowerCase()
+  const email = text(input.email, 'email', ocean ? 100 : 254).toLowerCase()
   const [local, domain, extra] = email.split('@')
   if (!domain || extra !== undefined || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) ||
       local.startsWith('.') || local.endsWith('.') || local.includes('..') ||
-      !domain.includes('.') || domain.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)) ||
-      (ocean && local.includes("'"))) invalid('email')
+      !domain.includes('.') || domain.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) invalid('email')
   const shipping_address = assertCardPaymentAddress(input.shipping_address, ocean)
   const separate = !same_address || input.billing_address !== undefined
     ? assertCardPaymentAddress(input.billing_address, ocean, 'billing_address') : undefined

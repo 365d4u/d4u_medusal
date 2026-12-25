@@ -56,7 +56,7 @@ test('card embedded fields are identical to invoice fields, with distinct billin
   for (const patch of [{ocean_card_mode:'hosted'},{shipping_address:{...shipping,city:'Renton'}},{selected_order_ids:['different']}])
     await assert.rejects(start('first',patch),{httpStatus:409})
   await assert.rejects(start('changed',{shipping_address:{...shipping,city:'Renton'}}),{code:'PAYMENT_PENDING'})
-  await assert.rejects(start('limit',{},(await issue(100000)).access_token),{code:'OCEAN_LIMIT_EXCEEDED'})
+  await assert.rejects(start('same-order',{},(await issue(100000)).access_token),{code:'PAYMENT_PENDING'})
 })
 
 test('omitted, explicit hosted and missing-key modes preserve the signed hosted checkout. Apple Pay follows the invoice switch',async t=>{

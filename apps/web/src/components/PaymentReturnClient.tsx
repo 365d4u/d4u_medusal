@@ -37,8 +37,10 @@ import {
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
+  readCardPaymentHandoff,
   resolvePaymentContext,
   runStatelessReturnCheck,
+  SAFE_RETRY_MESSAGE,
   saveCapturedReviewLock,
   StoreApiError,
   type CaptureIntentResponse,
@@ -246,9 +248,11 @@ export function PaymentReturnClient() {
           return
         }
 
-        if ((outcome.kind === 'cancelled' || (outcome.kind === 'pending' && isExplicitlyCancelled)) &&
-            localCtx?.target === 'card' && localCtx.card_token) {
-          // Let the token page re-read the card before clearing this handoff.
+        // A matching same-tab handoff can reopen the form directly. The card
+        // page rechecks its status before showing the no-charge notice.
+        if (localCtx?.target === 'card' && localCtx.card_token &&
+            ((outcome.kind === 'pending' && isExplicitlyCancelled) ||
+             (outcome.kind === 'cancelled' && readCardPaymentHandoff(localCtx.card_token)?.ref === queryRef))) {
           router.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
           return
         }
@@ -381,12 +385,13 @@ export function PaymentReturnClient() {
           const check = await checkCardPayment(cardToken!,effectiveIntentId)
           if (!mountedRef.current || requestSeqRef.current !== seq) return
           if (check.status !== 'settled') {
-            if (check.status === 'unallocated_needs_refund')
-              throw new StoreApiError(409,'UNALLOCATED_NEEDS_REFUND','Payment requires review')
             if (check.safe_to_retry === true && check.intent_id === effectiveIntentId) {
-              window.location.replace(`/pay/${encodeURIComponent(cardToken!)}`)
+              setPhase('cancelled')
+              setMessage(SAFE_RETRY_MESSAGE)
               return
             }
+            if (check.status === 'unallocated_needs_refund')
+              throw new StoreApiError(409,'UNALLOCATED_NEEDS_REFUND','Payment requires review')
             setPhase('pending')
             setMessage('Please wait for confirmation before making another payment.')
             return
@@ -955,7 +960,7 @@ export function PaymentReturnClient() {
       ) : phase === 'cancelled' ? (
         <Card padding="lg" className="text-center space-y-5">
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-            Payment Was Cancelled
+            Payment Not Completed
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||

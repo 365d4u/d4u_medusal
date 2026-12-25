@@ -48,7 +48,6 @@ import {
   type CheckoutDraftMeta,
   type DepositBriefDraft,
 } from './checkout-draft.ts'
-import { matchesMaskedEmail } from './deposit-checkout-policy.ts'
 
 const TTL = DRAFT_TTL_SECONDS * 1000
 const BUCKET_MS = TTL
@@ -135,6 +134,7 @@ function validGenTag(value: unknown): value is string {
 // + optional REDIS_URL sync. Contains ZERO PII: only keyed HMAC hashes, rev numbers,
 // and expiration timestamps.
 const grants = new Map<string, number>()
+const restoring = new Set<string>()
 const clearedCiphertexts = new Map<string, number>()
 const replacedCiphertexts = new Map<string, number>()
 const revokedNonces = new Map<string, number>()
@@ -850,7 +850,6 @@ function validRev(rev: unknown): rev is number {
 async function checkPayable(
   kind: CheckoutDraftKind,
   target: string,
-  draftEmail: string,
   options: BffRuntimeOptions,
   request: Request,
   secret: string,
@@ -912,15 +911,6 @@ async function checkPayable(
     }
     if (typeof data.effective_status !== 'string' || typeof data.status !== 'string') {
       return 'error'
-    }
-    // P1-3: Enforce requires_matching_email at the network boundary so mismatched
-    // drafts return 204 + Max-Age=0 with zero fields crossing the wire.
-    if (data.requires_matching_email === true) {
-      const maskedEmail =
-        typeof data.masked_customer_email === 'string' ? data.masked_customer_email : null
-      if (!draftEmail.trim() || !matchesMaskedEmail(draftEmail, maskedEmail)) {
-        return 'terminal'
-      }
     }
     // Use live post-fetch clock so cards expiring mid-request are rejected immediately (P1-2).
     const checkedAt = now()
@@ -1450,7 +1440,6 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
     const payableState = await checkPayable(
       kind,
       target,
-      saved.contact.email,
       options,
       request,
       secret,
@@ -1476,10 +1465,12 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
         : reply()
     }
 
-    // Fail-closed unified rejection & expiry on terminal states, requires_matching_email mismatch,
-    // upstream 500/timeout/malformed JSON, mid-flight expiration, or concurrent clear/revocation (P1-1, P1-2, P1-3).
+    // A transient lookup failure must not consume the cookie or its one-time grant.
+    if (payableState === 'error') {
+      return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+    }
     if (
-      payableState !== 'payable' ||
+      payableState === 'terminal' ||
       saved.exp <= afterNow ||
       isClearedCiphertext(previous, secret, afterNow) ||
       isRevokedNonce(saved.nonce, secret, afterNow)
@@ -1627,7 +1618,6 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
   // A different tab must not be able to consume the latest tab's cookie.
   if (!equal(saved.nonce, nonce)) return reply()
   if (
-    !grants.delete(id) ||
     !validKind(kind) ||
     !validTarget(kind, target) ||
     !equal([kind, target, nonce, deadline], [saved.kind, saved.target, saved.nonce, saved.exp]) ||
@@ -1643,54 +1633,64 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
     return reply(null, { cookies: [clearCookieHeader] })
   }
 
-  const payableState = await checkPayable(
-    kind,
-    target,
-    saved.contact.email,
-    options,
-    request,
-    secret,
-    now
-  )
-  const afterNow = now()
-  await syncJournalFromDisk(secret, afterNow, options.env)
-  await syncRedisRevocationState(
-    keyedHash(secret, 'ct:', previous),
-    keyedHash(secret, 'nc:', saved.nonce),
-    null,
-    afterNow,
-    options.env
-  )
+  // Reserve the single-use grant during verification. A transient failure releases it.
+  if (restoring.has(id)) return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+  restoring.add(id)
+  try {
+    const payableState = await checkPayable(
+      kind,
+      target,
+      options,
+      request,
+      secret,
+      now
+    )
+    const afterNow = now()
+    await syncJournalFromDisk(secret, afterNow, options.env)
+    await syncRedisRevocationState(
+      keyedHash(secret, 'ct:', previous),
+      keyedHash(secret, 'nc:', saved.nonce),
+      null,
+      afterNow,
+      options.env
+    )
 
-  if (isReplacedCiphertext(previous, secret, afterNow)) {
-    const sameNonceStillLive = !isRevokedNonce(saved.nonce, secret, afterNow)
-    return sameNonceStillLive
-      ? reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
-      : reply()
-  }
-  if (
-    payableState !== 'payable' ||
-    deadline <= afterNow ||
-    isClearedCiphertext(previous, secret, afterNow) ||
-    isRevokedNonce(saved.nonce, secret, afterNow)
-  ) {
+    if (isReplacedCiphertext(previous, secret, afterNow)) {
+      const sameNonceStillLive = !isRevokedNonce(saved.nonce, secret, afterNow)
+      return sameNonceStillLive
+        ? reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+        : reply()
+    }
+    if (payableState === 'error') {
+      return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+    }
+    if (
+      !grants.delete(id) ||
+      payableState === 'terminal' ||
+      deadline <= afterNow ||
+      isClearedCiphertext(previous, secret, afterNow) ||
+      isRevokedNonce(saved.nonce, secret, afterNow)
+    ) {
+      const revEntries = [
+        markClearedCiphertext(previous, secret, deadline, afterNow),
+        markRevokedNonce(saved.nonce, secret, deadline, afterNow),
+      ]
+      await persistRevocations(secret, revEntries, afterNow, options.env)
+      return reply(null, { cookies: [clearCookieHeader] })
+    }
     const revEntries = [
       markClearedCiphertext(previous, secret, deadline, afterNow),
       markRevokedNonce(saved.nonce, secret, deadline, afterNow),
     ]
     await persistRevocations(secret, revEntries, afterNow, options.env)
-    return reply(null, { cookies: [clearCookieHeader] })
+    return reply(
+      saved.meta ? { ...saved.contact, meta: saved.meta } : saved.contact,
+      {
+        cookies: [clearCookieHeader],
+        extraHeaders: { 'X-D4U-Draft-Gen-Tag': currentGenTag },
+      }
+    )
+  } finally {
+    restoring.delete(id)
   }
-  const revEntries = [
-    markClearedCiphertext(previous, secret, deadline, afterNow),
-    markRevokedNonce(saved.nonce, secret, deadline, afterNow),
-  ]
-  await persistRevocations(secret, revEntries, afterNow, options.env)
-  return reply(
-    saved.meta ? { ...saved.contact, meta: saved.meta } : saved.contact,
-    {
-      cookies: [clearCookieHeader],
-      extraHeaders: { 'X-D4U-Draft-Gen-Tag': currentGenTag },
-    }
-  )
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { realpath } from 'node:fs/promises'
 import { test } from 'node:test'
 import { database } from '../src/modules/payment-shared/security'
-import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
+import { isIsolatedGuestOrder, projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { readUnifiedOrder } from '../src/modules/customer-account/order-master'
 import { readStoreOrders } from '../src/modules/customer-account/store-orders'
 import { assertPaymentCurrent, paymentLinks } from '../src/modules/customer-account/order-payment-links'
@@ -20,6 +20,17 @@ import { recordManualRefund } from '../src/modules/customer-account/manual-refun
 import { Migration20261224052304 } from '../src/modules/customer-account/migrations/Migration20261224052304'
 import { Migration20261223052303 } from '../src/modules/customer-account/migrations/Migration20261223052303'
 import { masterRouter } from './master-iam-fixture'
+
+test('only a corrected guest deposit bound to its own card can project without a native customer',()=>{
+  const guest = {source:'storefront_self_serve',customer_id:'cc_gd_a',
+    spec_json:{origin:'guest_self_serve',guest_card_id:'cc_gd_a'}}
+  assert.equal(isIsolatedGuestOrder(guest),true)
+  assert.equal(isIsolatedGuestOrder({...guest,customer_id:'cc_gd_b'}),false)
+  assert.equal(isIsolatedGuestOrder({...guest,source:'staff'}),false)
+  assert.equal(isIsolatedGuestOrder({...guest,spec_json:{guest_card_id:'cc_gd_a'}}),false)
+  assert.equal(isIsolatedGuestOrder({...guest,customer_id:'cus_member',
+    spec_json:{...guest.spec_json,guest_card_id:'cus_member'}}),false)
+})
 
 test('channel is independent of mode and ambiguous types require review',()=>{
   for (const custom_type of ['库存品','模板标品','模版标品','定制品','半定品','高定品']) {

@@ -270,7 +270,7 @@ export function evaluateCombinedCardConflicts(
  * - Supports customer deselecting optional items before paying.
  * - Rejects concurrent double-payment conflicts with HTTP 409 `COMBINED_PAYMENT_CONFLICT`.
  * - Enforces iOS Guideline 3.1.3(e) physical jewelry anchor on every allocated order.
- * - Computes exact merged total and Oceanpayment >= $1,000 limit notice.
+ * - Computes the exact merged total.
  */
 export function planCombinedPaymentAllocations(
   card: Pick<
@@ -413,11 +413,6 @@ export function planCombinedPaymentAllocations(
     total_charged_cents: totalCharged,
     requires_ocean_limit_waiver: requiresWaiver,
     ocean_limit_cents: oceanLimit,
-    ...(requiresWaiver
-      ? {
-          ocean_limit_notice: `合并实付总额 ${formatCentsUsd(totalCharged)} 达到或超过 ${formatCentsUsd(oceanLimit)}，信用卡/Apple Pay 通道将触发 Oceanpayment 限额拦截，请使用 PayPal、拆分支付或申请豁免`,
-        }
-      : {}),
     allocations,
     deselected_order_ids: deselectedOrderIds,
   }

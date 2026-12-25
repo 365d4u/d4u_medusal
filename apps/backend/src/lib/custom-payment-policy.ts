@@ -22,10 +22,19 @@ export function canEmbedOcean(provider: string, c: Connections) {
     : provider === 'ocean_applepay' && process.env.OCEAN_APPLEPAY_MODE !== 'hosted'
 }
 
+export async function paymentPolicySnapshot() {
+  const snapshot = paymentConnections()
+  const [settings, connections] = await Promise.all([checkoutPaymentSettings(undefined, snapshot), snapshot])
+  return { settings, card: cardPolicy(settings, connections) }
+}
+
 export async function paymentCardPolicy(): Promise<PaymentCardPolicy> {
+  return (await paymentPolicySnapshot()).card
+}
+
+function cardPolicy(settings: Awaited<ReturnType<typeof checkoutPaymentSettings>>, connections: Connections): PaymentCardPolicy {
   // checkoutPaymentSettings already gates plans on live mode, flags and their
   // own credentials. Environment defaults for the other methods can be partial.
-  const [settings, connections] = await Promise.all([checkoutPaymentSettings(), paymentConnections()])
   const { paypal, ocean, applepay } = connections
   const method = (channel: PaymentCardChannel, ready: boolean) => ({
     enabled: ready && settings.methods.some(m => m.id === checkoutProviderId(channel) && m.enabled === true),

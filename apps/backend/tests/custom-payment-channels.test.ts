@@ -98,9 +98,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(start('sandbox'), { code: 'PROVIDER_DISABLED' })
   config.ocean.environment = 'production'
   rt.oceanPolicy = async () => ({ enabled: true, threshold: 5.01, currency: 'usd' })
-  await assert.rejects(start('limited'), { code: 'OCEAN_LIMIT_EXCEEDED' })
   assert.equal(routes.length, 0)
-  rt.oceanPolicy = async () => ({ enabled: true, threshold: 6, currency: 'usd' })
   const {email,...payer} = billing
   const address = {...payer,city:'New York',postal_code:'10001'}
   const recipient = {...address,first_name:'Recipient',address_1:'2 Real Road',city:'Toronto',province:'ON',

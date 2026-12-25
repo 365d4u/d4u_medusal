@@ -24,22 +24,15 @@ for (const provider_id of installmentIds) {
     }
   })
 }
-test('US invoices expose both plans under the Ocean limit and hosted Apple Pay independently of local browser support',()=>{
-  const invoice={currency_code:'usd',ocean_allowed:true,payment_config:{applepay_enabled:true,applepay_hosted:true},
-    payment_methods:['pp_paypal_paypal','pp_oceanpayment-applepay_oceanpayment',...installmentIds].map(id=>({id,enabled:true,label:id}))} as PublicInvoiceView
-  const choices=(country:string)=>resolveInvoicePaymentMethods(invoice,false,country).filter(m=>m.available).map(m=>m.id)
-  assert.deepEqual(choices('us'),invoice.payment_methods!.map(m=>m.id))
-  assert.deepEqual(choices('CA'),['pp_paypal_paypal','pp_oceanpayment-applepay_oceanpayment'])
-  invoice.ocean_allowed=false
-  assert.deepEqual(choices('US'),['pp_paypal_paypal'])
-  invoice.payment_config!.legacy_installments=true
-  invoice.payment_methods!.push({id:'pp_oceanpayment_oceanpayment',label:'Card',enabled:true})
-  assert.deepEqual(choices('US'),['pp_paypal_paypal',...installmentIds])
-  assert.deepEqual(choices('CA'),['pp_paypal_paypal'])
-  invoice.payment_methods!.pop()
-  invoice.payment_config!.legacy_installments=false
-  invoice.ocean_allowed=true
-  invoice.payment_config!.applepay_hosted=false
+test('invoice plans depend only on market and Apple Pay requires device support even when hosted',()=>{
+  const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment']
+  const apple='pp_oceanpayment-applepay_oceanpayment'
+  const invoice={currency_code:'usd',ocean_allowed:false,payment_config:{applepay_enabled:true,applepay_hosted:true},
+    payment_methods:[...methods,apple,...installmentIds].map(id=>({id,enabled:true,label:id}))} as PublicInvoiceView
+  const choices=(country:string,supported=false)=>resolveInvoicePaymentMethods(invoice,supported,country).filter(m=>m.available).map(m=>m.id)
+  assert.deepEqual(choices('US'),[...methods,...installmentIds])
+  assert.deepEqual(choices('US',true),[...methods,apple,...installmentIds])
+  assert.deepEqual(choices('CA'),methods)
   invoice.currency_code='cad'
-  assert.deepEqual(choices('US'),['pp_paypal_paypal'])
+  assert.deepEqual(choices('US'),methods)
 })

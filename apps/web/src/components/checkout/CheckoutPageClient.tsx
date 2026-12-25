@@ -1069,7 +1069,7 @@ export function CheckoutPageClient() {
           return installmentMarket(billingCountry, cart?.currency_code)
         }
         if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
-          return paymentPolicy.applepay_enabled && (paymentPolicy.applepay_hosted || applePaySupported)
+          return paymentPolicy.applepay_enabled && applePaySupported
         }
         return true
       })
@@ -1705,26 +1705,21 @@ export function CheckoutPageClient() {
     }
   }
 
-  const handleCheckoutSubmit = async (express = false) => {
+  const handleCheckoutSubmit = async () => {
     if (
       !cart ||
       processing ||
       submitInFlight.current ||
       paymentMethodsLoading ||
       hardLockedPending ||
-      ownershipConflictError ||
-      (express && activeAttempt)
+      ownershipConflictError
     ) {
       return
     }
-    const provider = express ? 'pp_paypal_paypal' : selectedProvider
+    const provider = selectedProvider
     if (!provider || !enabledPaymentMethods.some((m) => m.id === provider)) return
-    const check = validation.validateOnSubmit(express ? validateDetails(false).rawErrorMap : undefined)
+    const check = validation.validateOnSubmit()
     if (!check.ok || initializedFormCartIdRef.current !== cart.id) return
-    if (express) {
-      providerManuallySelectedRef.current = true
-      setSelectedProvider(provider)
-    }
     flow.draft.cancelDebounce()
     if (activeAttempt) {
       if (
@@ -2148,7 +2143,6 @@ export function CheckoutPageClient() {
     activeAttempt.action.method === 'ApplePay'
       ? activeAttempt
       : null
-  const canPayPal = enabledPaymentMethods.some((method) => method.id === 'pp_paypal_paypal')
   const canCard = enabledPaymentMethods.some((method) => method.id === 'pp_oceanpayment_oceanpayment')
   const savedShipping =
     !shippingHasRawError &&
@@ -2184,7 +2178,7 @@ export function CheckoutPageClient() {
     const apple = method.id === 'pp_oceanpayment-applepay_oceanpayment'
     return {
       id: method.id,
-      label: apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label,
+      label: paypal ? 'PayPal · Pay in 4' : apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label,
       logoProvider: method.id,
       isCard,
       isApplePay: apple,
@@ -2192,7 +2186,7 @@ export function CheckoutPageClient() {
       optionTestId: 'payment-option-' + method.id,
       radioTestId: 'payment-method-' + method.id,
       detailNote: paypal
-        ? 'Continue to PayPal to complete your purchase.'
+        ? 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.'
         : plan
           ? 'Continue to ' + plan + ' to view your payment options.'
           : 'Pay with Apple Pay on a compatible Apple device.',
@@ -2273,30 +2267,6 @@ export function CheckoutPageClient() {
       }
     >
       <div className="min-w-0 space-y-7">
-        {canPayPal && (
-          <div>
-            <fieldset className="border border-[#ccc] px-5 pb-5 min-w-0">
-              <legend className="text-center px-3 text-xs font-medium">Express Checkout</legend>
-              <button
-                type="button"
-                id="express-paypal"
-                data-checkout-submit="true"
-                onClick={() => void handleCheckoutSubmit(true)}
-                disabled={busy || paymentMethodsLoading || !!ownershipConflictError}
-                className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                Pay with{' '}
-                <strong className="text-base font-bold italic text-[#003087]">
-                  Pay<span className="text-[#0070ba]">Pal</span>
-                </strong>
-              </button>
-            </fieldset>
-            <div className="flex items-center gap-3 mt-5 text-xs text-[#525252] before:flex-1 before:border-t before:border-[#ddd] after:flex-1 after:border-t after:border-[#ddd]">
-              Or continue below
-            </div>
-          </div>
-        )}
-
         {signedIn && savedAddresses.length > 0 && (
           <div className="rounded-xl border border-[#e5e5e5] bg-[#f8f9fa] p-3.5 space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[#15803d]">
@@ -2700,7 +2670,7 @@ export function CheckoutPageClient() {
 
           <UnifiedCheckoutSubmitArea
             className="flex flex-col gap-4"
-            terms={<UnifiedCheckoutTermsRow mode="notice" />}
+            terms={<UnifiedCheckoutTermsRow />}
             showValidationSummary={validation.showSummary && !openAttempt}
             validationIssues={validation.visibleIssues}
             onJumpToFirstError={validation.jumpToFirst}

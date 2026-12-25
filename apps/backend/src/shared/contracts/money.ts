@@ -11,7 +11,7 @@ export type CurrencyCode = 'usd' | (string & {})
 
 export const DEFAULT_CURRENCY_CODE: CurrencyCode = 'usd'
 
-/** Oceanpayment card/Apple Pay limit: amounts >= $1,000.00 (100,000 cents) require waiver or PayPal. */
+/** Historical response value retained for older clients. It does not restrict payment. */
 export const OCEAN_LIMIT_THRESHOLD_CENTS: Cents = 100_000
 
 /** Maximum order value in minor currency units (USD 1,000,000). */
@@ -60,10 +60,7 @@ export function assertCurrencyCode(value: unknown, fieldName = 'currency_code'):
   return value.trim().toLowerCase()
 }
 
-/**
- * Checks whether a single payment amount triggers the Oceanpayment $1,000 limit (>= 100,000 cents).
- * Matches existing 365D4U rule: >= $1,000 blocks Ocean credit card & Apple Pay unless explicit waiver.
- */
+/** @deprecated No local Oceanpayment amount requires a waiver. */
 export function requiresOceanLimitWaiver(
   amountCents: Cents,
   limitCents: Cents = OCEAN_LIMIT_THRESHOLD_CENTS
@@ -73,7 +70,7 @@ export function requiresOceanLimitWaiver(
     throw new ContractValidationError(ContractErrorCode.INVALID_AMOUNT_CENTS, 'amountCents must be non-negative safe integer cents')
   }
   assertPositiveCents(limitCents, 'limitCents')
-  return amountCents >= limitCents
+  return false
 }
 
 /**

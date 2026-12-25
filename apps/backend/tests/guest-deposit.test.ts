@@ -41,6 +41,13 @@ test('each guest limit rejects before customer resolution, and ambiguity never r
     } else assert.deepEqual(data, { code: 'DEPOSIT_UNAVAILABLE' })
     return status
   }
+  const retry = credential()
+  for (let i = 0; i < 35; i++)
+    assert.equal(await submit('192.0.2.4', 'retry@example.test', retry), 503)
+  for (let i = 0; i < 9; i++)
+    assert.equal(await submit('192.0.2.4', 'retry@example.test', credential()), 503)
+  assert.equal(await submit('192.0.2.4', 'retry@example.test', credential()), 429)
+  assert.equal(await submit('192.0.2.4', 'retry@example.test', retry), 503)
   const browser = credential()
   for (const [max, run] of [
     [10, (i: number) => submit('192.0.2.1', i % 2 ? 'SAME@example.test' : 'same@example.test', credential())],

@@ -112,7 +112,6 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
         policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: false,
         applePaySupported: false,
       }),
       { cardEnabled: true, applePayEnabled: false, sandbox: true }
@@ -120,18 +119,16 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
         policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: false,
         applePaySupported: true,
       }),
       { cardEnabled: true, applePayEnabled: true, sandbox: true }
     )
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
-        policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: true,
+        policy: { ...EMBEDDED_FIVE_CHANNEL_POLICY, ocean_embedded: undefined },
         applePaySupported: true,
       }),
-      { cardEnabled: false, applePayEnabled: false, sandbox: true }
+      { cardEnabled: false, applePayEnabled: false, sandbox: false }
     )
   })
 
@@ -751,7 +748,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.deepEqual(consoleErrors, [], 'Zero console errors allowed')
   })
 
-  it('Part A: matches /payit Payment block 1:1 (native radiogroup, exact labels, zero subtitles, 9-brand strip swap, over-limit styling)', async () => {
+  it('Part A: matches /payit Payment block 1:1 (native radiogroup, exact labels, zero subtitles, 9-brand strip swap, unrestricted amounts)', async () => {
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     const token = 'tok_385_parta_01'
     state.cards.set(token, makeCard('CC-385-PARTA'))
 
@@ -776,18 +774,17 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       els.map((el) => el.textContent?.trim() ?? '')
     )
     assert.deepEqual(labelTexts, [
-      'PayPal',
+      'PayPal · Pay in 4',
       'Debit or Credit Card Payment',
       'Apple Pay',
       'Pay with Klarna',
       'Afterpay',
     ])
     const bodyText = await radioGroup.innerText()
-    assert.doesNotMatch(bodyText, /Pay in full or Pay in 4/i)
+    assert.match(bodyText, /Pay in full or Pay in 4/i)
     assert.doesNotMatch(bodyText, /Visa, Mastercard, and American Express/i)
     assert.doesNotMatch(bodyText, /Pay securely with Apple Pay/i)
     assert.doesNotMatch(bodyText, /4 interest-free payments/i)
-    assert.match(bodyText, /Pay via PayPal\./)
 
     // 3. Unselected Card row shows 3 compact logos on right
     const cardLabel = radioGroup.locator('label').filter({ has: page.getByTestId('card-payment-method-ocean_card') })
@@ -824,7 +821,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await cardLabel.locator('img').count(), 3)
     assert.equal(await page.locator('#card-ocean-panel').count(), 0)
 
-    // 6. Over-limit card uses /payit styles.notice (no boxed Alert, no Recommended pill) & <small>Over Card Limit</small>
+    // Historical limits cannot block checkout.
     const overLimitToken = 'tok_385_overlimit_01'
     state.cards.set(
       overLimitToken,
@@ -837,18 +834,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     )
     await page.goto(`/pay/${overLimitToken}`)
     await page.getByTestId('card-payment-method-ocean_card').waitFor()
-    assert.equal(await page.getByTestId('card-payment-method-ocean_card').isDisabled(), true)
-    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').isDisabled(), true)
-    assert.equal(await page.getByText('Single-Transaction Card Limit Reached').count(), 0)
-    assert.equal(await page.getByText('Recommended', { exact: true }).count(), 0)
-    assert.match(
-      await page.locator('#card-payment-methods').innerText(),
-      /Credit Card and Apple Pay are unavailable for this order total/
-    )
-    assert.equal(
-      await page.locator('#card-payment-methods label small', { hasText: 'Over Card Limit' }).count(),
-      2
-    )
+    for (const method of ['ocean_card','klarna','afterpay'])
+      assert.equal(await page.getByTestId('card-payment-method-' + method).isEnabled(), true)
+    assert.ok(await page.getByTestId('card-payment-method-ocean_applepay').isEnabled())
+    assert.doesNotMatch(await page.locator('#card-payment-methods').innerText(), /Over Card Limit|unavailable for this order total/)
   })
 
   it('Part B1: missing ocean_embedded capability stays Hosted with zero iframe/CardResources, and Hosted fallback works when server downgrades', async () => {

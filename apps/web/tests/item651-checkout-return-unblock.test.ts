@@ -511,7 +511,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       assert.ok(payBtn)
       assert.equal(payBtn.props.disabled, false, 'Pay button must stay enabled')
       const expressBtn = find(tree, (n) => n.props?.id === 'express-paypal')
-      assert.equal(expressBtn.props.disabled, false, 'Express PayPal must stay enabled')
+      assert.equal(expressBtn, undefined)
       const radios = findAll(tree, (n) => n.props?.role === 'radio')
       assert.equal(radios.length, 5)
       for (const radio of radios) {

@@ -299,6 +299,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
   })
 
   it('/pay/[token] payment card (Afterpay $100.00): strictly 1 visible Pay CTA across 390/768/1023 vs 1024/1280 and scroll positions, with zero backdrop-filter', async () => {
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     currentCard = {
       card_no: 'CC-461-AFTERPAY',
       status: 'open',
@@ -523,7 +524,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), true)
   })
 
-  it('/checkout: strictly 1 visible Pay CTA across 390/640/768/1023 vs 1024/1280, preserves Return to Cart & Express PayPal, and keeps 10rem bottom padding on 640-1023px', async () => {
+  it('/checkout: strictly 1 visible Pay CTA across 390/640/768/1023 vs 1024/1280, preserves Return to Cart without Express PayPal, and keeps 10rem bottom padding on 640-1023px', async () => {
     const cart = {
       id: 'cart_461',
       cart_revision: 'rev1',
@@ -597,7 +598,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       const returnToCart = page.getByRole('link', { name: /Return to Cart/ })
       await returnToCart.scrollIntoViewIfNeeded()
       assert.equal(await returnToCart.isVisible(), true)
-      assert.equal(await page.locator('#express-paypal').count(), 1)
+      assert.equal(await page.locator('#express-paypal').count(), 0)
 
       await assertSingleVisiblePayCta(page, {
         prefix: 'checkout',
@@ -681,6 +682,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       return route.fulfill({ json: { cart, shipping_options: [] } })
     })
 
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/checkout')
     await page.getByTestId('checkout-pay-button').waitFor()

@@ -5,7 +5,6 @@ import { assertPhysicalJewelryAnchor, assertPaymentCardItem, DEFAULT_GENERIC_CUS
   type FlowMilestoneCardItem, type FlowMilestoneDisplay, type FlowMilestoneMetadata } from '../../shared/contracts'
 import { CardConflict, insert, newId, type CustomizationRuntime, type Connection, type PaymentCard, type Transaction } from '../../modules/customization/store'
 import { currentOrders, readItems, type Link } from '../../modules/customer-account/progress-read'
-import { oceanOverLimit } from './payment-allocation'
 
 function invalid(): never { throw new CardConflict([{reason:'CARD_NOT_PAYABLE'}]) }
 
@@ -14,8 +13,7 @@ type Charge = FlowMilestoneMetadata & Pick<FlowMilestoneDisplay,'label'|'thumbna
 
 // Only called with locked, server-priced progress items. No draft, promotion,
 // native order or custom-order tranche is created for an existing Flow piece.
-export async function issueFlowCard(tx:Transaction, rt:CustomizationRuntime, issuer:Issuer, charges:Charge[],
-  policy:Parameters<typeof oceanOverLimit>[2]) {
+export async function issueFlowCard(tx:Transaction, rt:CustomizationRuntime, issuer:Issuer, charges:Charge[]) {
   const anchor = assertPhysicalJewelryAnchor(await rt.acl.resolvePhysicalAnchorSku({}))
   if (anchor.product_classification!=='physical_custom_jewelry' || anchor.physical_sku!==DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU) invalid()
   const items:FlowMilestoneCardItem[] = charges.map(charge => ({
@@ -31,7 +29,7 @@ export async function issueFlowCard(tx:Transaction, rt:CustomizationRuntime, iss
     source:'admin_workbench',created_by_staff_id:issuer.created_by,
     customer_id:issuer.customer_id,customer_email:issuer.customer_email,currency_code:issuer.currency_code,
     items_json:items,total_amount_cents:total,raw_total_amount_cents:JSON.stringify({value:String(total),precision:20}),
-    ocean_over_limit:oceanOverLimit(total,issuer.currency_code,policy),expires_at:issuer.expires_at,
+    ocean_over_limit: false,expires_at:issuer.expires_at,
   })
   return {...card,total_amount_cents:total}
 }

@@ -48,15 +48,9 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     }
     const fiftyOne = 'a'.repeat(40) + '@example.co' // 51 chars
     assert.equal(validateCheckoutEmail(fiftyOne, { ocean: false }), null)
-    assert.match(
-      validateCheckoutEmail(fiftyOne, { ocean: true }) ?? '',
-      /under 50 characters/
-    )
-    assert.equal(validateCheckoutEmail("o'neil@example.com", { ocean: false }), null)
-    assert.match(
-      validateCheckoutEmail("o'neil@example.com", { ocean: true }) ?? '',
-      /apostrophes/
-    )
+    assert.equal(validateCheckoutEmail(fiftyOne, { ocean: true }), null)
+    assert.equal(validateCheckoutEmail("o'neil@example.com", { ocean: true }), null)
+    assert.match(validateCheckoutEmail('a'.repeat(90) + '@example.co', { ocean: true }) ?? '', /100 characters/)
   })
 
   it('validates phone numbers strictly between 7 and 15 digits with international punctuation', () => {
@@ -494,7 +488,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await street.press('Enter')
     await page.getByTestId('checkout-validation-summary').waitFor()
     assert.equal(await card.getAttribute('aria-checked'), 'true')
-    await page.locator('#express-paypal strong').click()
+    assert.equal(await page.locator('#express-paypal').count(), 0)
     assert.equal(await card.getAttribute('aria-checked'), 'true')
     await page.setViewportSize({ width: 375, height: 568 })
     await page.getByTestId('checkout-pay-button').tap()
@@ -700,7 +694,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await input.fill('mock digits')
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
 
-    // Fill delivery record as UK, uncheck same billing, leave UK billing postal code blank (required on Card!)
+    // Fill delivery record as UK, uncheck same billing, leave UK billing postal code blank (optional on Card)
     await page.fill('#card-email', 'sam.carter@icloud')
     await page.selectOption('#card-shipping-country', 'GB')
     await page.fill('#card-shipping-first-name', 'Alex')
@@ -721,7 +715,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     assert.ok(await page.getByTestId('card-validation-summary').isVisible())
     assert.ok(await page.locator('#card-email-error').isVisible())
-    assert.ok(await page.locator('#card-billing-postal-code-error').isVisible())
+    assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
     assert.equal(await cardFrame.evaluate((el) => el.isConnected), true)
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
 
@@ -735,30 +729,27 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.getByTestId('card-same-billing-address').check()
     assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
     await page.getByTestId('card-same-billing-address').uncheck()
-    await page.locator('#card-billing-postal-code-error').waitFor()
-    // Channel switch from Card -> PayPal preserves existing email error while relaxing optional UK postal code
+    assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
+    // Channel switch from Card -> PayPal preserves existing email error with optional UK postal code
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
     assert.ok(await page.locator('#card-email-error').isVisible())
     assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
   })
 
-  it('includes item selection and terms in mobile navigation, clears them and restores them on edits', async () => {
+  it('includes item selection in mobile navigation, clears them and restores them on edits', async () => {
     await openCard()
     await page.setViewportSize({ width: 375, height: 520 })
     const item = page.locator('#card-items input[type=checkbox]')
-    const terms = page.locator('#card-terms')
+    assert.equal(await page.locator('input#card-terms').count(), 0)
     await item.uncheck()
-    await terms.uncheck()
     assert.equal(await page.getByTestId('card-mobile-sticky-bar').count(), 0)
     await page.getByTestId('card-pay-button').tap()
     await assertFocusedInViewport('card-email')
-    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
-    await terms.check()
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 1)
     await item.check()
     assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 0)
-    await terms.uncheck()
     await item.uncheck()
-    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 1)
     assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
   })
 

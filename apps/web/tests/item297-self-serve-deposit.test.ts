@@ -2117,6 +2117,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       { width: 320, height: 568 },
     ]) {
       const mp = await openPage(vp, 2)
+      await mp.emulateMedia({ reducedMotion:'reduce' })
       await setLoggedInCookies(mp)
       await mp.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
 
@@ -2160,7 +2161,10 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
           footer.parentElement?.insertBefore(spacer, footer)
         }
       })
-      await mp.locator('[data-custom-pdp-pill="how-to-start"]').click()
+      // Center the tab away from the sticky header before switching panels.
+      const howToStart = mp.locator('[data-custom-pdp-pill="how-to-start"]')
+      await howToStart.evaluate(el => el.scrollIntoView({ block:'center', behavior:'instant' }))
+      await howToStart.click()
       const htsQuoteBtn = mp.getByTestId('how-to-start-quote-cta')
       await htsQuoteBtn.scrollIntoViewIfNeeded()
       await htsQuoteBtn.evaluate((el) => {
@@ -2193,8 +2197,16 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       )
       for (const ch of ['sms', 'whatsapp', 'phone'] as const) {
         const chLoc = mp.getByTestId(`how-to-start-quote-channel-${ch}`)
-        await chLoc.scrollIntoViewIfNeeded()
-        await chLoc.click({ trial: true })
+        // Scroll only the menu body. Scrolling the document can move its trigger
+        // out of view and dismiss the menu before Playwright performs a hit test.
+        const reachable = await chLoc.evaluate((link) => {
+          const body = link.closest<HTMLElement>('[data-testid="how-to-start-quote-body"]')!
+          body.scrollTop += link.getBoundingClientRect().top - body.getBoundingClientRect().top
+          const rect = link.getBoundingClientRect()
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+          return link.matches('a[href]') && link.contains(hit)
+        })
+        assert.ok(reachable, vp.width + 'px unobstructed ' + ch + ' menu link')
       }
       await assertLayoutHygiene(mp, `Compact mobile ${vp.width}x${vp.height} How to Start quote menu`)
       await mp.keyboard.press('Escape')
