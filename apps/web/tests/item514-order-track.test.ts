@@ -1186,9 +1186,16 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.doesNotMatch(text, /Sketch|2D Design|3D Design|Wax Mold|Casting|Deposit|Crafting Milestones/)
     assert.equal(await page!.getByTestId('track-progress-stepper').count(), 0)
     const gallery = page!.getByTestId('track-gallery-body-finished')
-    assert.equal(await gallery.locator('img').evaluate(img => getComputedStyle(img).objectFit), 'contain')
-    await gallery.getByRole('button').last().click()
+    const heroImg = gallery.getByTestId('studio-stage-hero-image')
+    assert.equal(await heroImg.evaluate(img => getComputedStyle(img).objectFit), 'contain')
+    assert.equal(await heroImg.getAttribute('src'), 'https://img.3654u.top/track/band.jpg')
+    // Switch to 2nd item (video) via thumbnail strip and open fullscreen video lightbox
+    await gallery.getByTestId('studio-stage-thumb-1').click()
+    assert.equal(await gallery.getByTestId('studio-stage-counter').innerText(), '2 / 2')
+    await gallery.getByTestId('studio-stage-hero-trigger').click()
     assert.equal(await page!.getByRole('dialog').locator('video[controls]').count(), 1)
+    await page!.getByRole('dialog').getByRole('button', { name: 'Close preview' }).click()
+    await page!.getByRole('dialog').waitFor({ state: 'hidden' })
   })
 
   it('renders multi-order tab-paginated track page with collapsed history galleries, vertical stacked actions, site-wide FloatingContactWidget (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {
@@ -1287,13 +1294,57 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     )
     assert.equal(await cadCard.getByTestId('track-gallery-body-sketch').count(), 0)
 
-    // Image zoom dialog on default-expanded Latest Update ('cad')
+    // Image zoom dialog on default-expanded Latest Update ('cad'): verify high-res hero, thumbnail switch, 200% zoom, and Original link
+    const cadGalleryBody = cadCard.getByTestId('track-gallery-body-cad')
+    assert.equal(
+      await cadGalleryBody.getByTestId('studio-stage-hero-image').getAttribute('src'),
+      'https://img.3654u.top/track/cad-full.webp'
+    )
+    assert.equal(await cadGalleryBody.getByTestId('studio-stage-counter').innerText(), '1 / 2')
+    const heroBox = await cadGalleryBody.getByTestId('studio-stage-hero-trigger').boundingBox()
+    assert.ok(heroBox && heroBox.width >= 260 && heroBox.height >= 320, 'hero stage must be large and legible on mobile')
+    await cadGalleryBody.getByTestId('studio-stage-thumb-1').click()
+    assert.equal(
+      await cadGalleryBody.getByTestId('studio-stage-hero-image').getAttribute('src'),
+      'https://img.3654u.top/track/cad-crop.webp'
+    )
+    assert.equal(await cadGalleryBody.getByTestId('studio-stage-counter').innerText(), '2 / 2')
+    await cadGalleryBody.getByTestId('studio-stage-prev').click()
+    assert.equal(await cadGalleryBody.getByTestId('studio-stage-counter').innerText(), '1 / 2')
+
     await cadCard.getByRole('button', { name: 'Open 3D Design · 1' }).click()
     const imgDialog = page!.getByRole('dialog')
     await imgDialog.waitFor({ state: 'visible' })
     assert.equal(
       await imgDialog.locator('img').getAttribute('src'),
       'https://img.3654u.top/track/cad-full.webp'
+    )
+    assert.equal(await imgDialog.getAttribute('data-zoom'), '1')
+    assert.equal(
+      await imgDialog.getByTestId('studio-lightbox-original-link').getAttribute('href'),
+      'https://img.3654u.top/track/cad-full.webp'
+    )
+    assert.equal(
+      await imgDialog.getByTestId('studio-lightbox-original-link').getAttribute('target'),
+      '_blank'
+    )
+    // Zoom toggle 100% -> 200% -> 300% -> 100%
+    await imgDialog.getByTestId('studio-lightbox-zoom-toggle').click()
+    assert.equal(await imgDialog.getAttribute('data-zoom'), '2')
+    assert.equal(await imgDialog.getByTestId('studio-lightbox-zoom-toggle').innerText(), '200%')
+    await imgDialog.getByTestId('studio-lightbox-zoom-in').click()
+    assert.equal(await imgDialog.getAttribute('data-zoom'), '3')
+    await imgDialog.getByTestId('studio-lightbox-zoom-toggle').click()
+    assert.equal(await imgDialog.getAttribute('data-zoom'), '1')
+    // Lightbox Next switches to item 2 and updates Original link
+    await imgDialog.getByTestId('studio-lightbox-next').click()
+    assert.equal(
+      await imgDialog.locator('img').getAttribute('src'),
+      'https://img.3654u.top/track/cad-crop.webp'
+    )
+    assert.equal(
+      await imgDialog.getByTestId('studio-lightbox-original-link').getAttribute('href'),
+      'https://img.3654u.top/track/cad-crop.webp'
     )
     await imgDialog.getByRole('button', { name: 'Close preview' }).click()
     await imgDialog.waitFor({ state: 'hidden' })
