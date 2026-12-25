@@ -1,5 +1,6 @@
 'use client'
 
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, RefreshCw, Truck, Wallet } from 'lucide-react'
@@ -99,19 +100,20 @@ function Payments({ order }: { order: StudioOrderDetail }) {
 }
 
 function Shipping({ shipment }: Pick<StudioOrderDetail, 'shipment'>) {
+  const carrier = formatStorefrontCarrier(shipment?.carrier)
+  if (!shipment || !(carrier || shipment.tracking_number || shipment.shipped_at || shipment.estimated_delivery)) {
+    return null
+  }
+
   return (
     <section className="space-y-4 rounded-2xl border border-[#E5E5E5] p-5 sm:p-6">
       <h2 className="flex items-center gap-2 text-lg font-semibold"><Truck size={19} aria-hidden />Shipping</h2>
-      {shipment ? (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 text-sm [&_dt]:text-[#595959] [&_dd]:text-right [&_dd]:break-words">
-          {shipment.carrier && <><dt>Carrier</dt><dd>{shipment.carrier}</dd></>}
-          {shipment.tracking_number && <><dt>Tracking number</dt><dd className="select-all font-medium">{shipment.tracking_number}</dd></>}
-          {shipment.shipped_at && <><dt>Shipped</dt><dd><OrderDate value={shipment.shipped_at} /></dd></>}
-          {shipment.estimated_delivery && <><dt>Estimated delivery</dt><dd><OrderDate value={shipment.estimated_delivery} /></dd></>}
-        </dl>
-      ) : (
-        <p className="text-sm text-[#595959]">Tracking details are unavailable here. Contact us for shipping updates.</p>
-      )}
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 text-sm [&_dt]:text-[#595959] [&_dd]:text-right [&_dd]:break-words">
+        {carrier && <><dt>Carrier</dt><dd>{carrier}</dd></>}
+        {shipment.tracking_number && <><dt>Tracking number</dt><dd className="select-all font-medium">{shipment.tracking_number}</dd></>}
+        {shipment.shipped_at && <><dt>Shipped</dt><dd><OrderDate value={shipment.shipped_at} /></dd></>}
+        {shipment.estimated_delivery && <><dt>Estimated delivery</dt><dd><OrderDate value={shipment.estimated_delivery} /></dd></>}
+      </dl>
     </section>
   )
 }
@@ -133,7 +135,7 @@ function Details({ order }: { order: StudioOrderDetail }) {
         <Progress order={order} />
       </div>
       <StudioGalleries galleries={order.galleries} />
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid gap-5 md:grid-cols-2 md:[&>:only-child]:col-span-full">
         <Payments order={order} />
         <Shipping shipment={order.shipment} />
       </div>

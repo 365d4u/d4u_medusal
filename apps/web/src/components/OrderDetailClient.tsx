@@ -1,5 +1,6 @@
 'use client'
 
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
@@ -955,16 +956,13 @@ export function OrderDetailContent({
       pendingQuote &&
       orderCenterDetail.allowed_actions.includes('confirm_quote')
   )
-  const showShippingCard = Boolean(
-    order &&
-      (order.status === 'shipped' ||
-        order.status === 'completed' ||
-        order.shipping_carrier ||
-        order.tracking_number)
-  )
+  const carrier = formatStorefrontCarrier(order?.shipping_carrier)
   const safeTrackingUrl = order?.tracking_url
     ? toSafeHttpUrl(order.tracking_url)
     : null
+  const showShippingCard = Boolean(
+    carrier || order?.tracking_number || order?.shipped_at || safeTrackingUrl
+  )
   const heroStatus = order ? orderStatusBadge(order) : null
   const currencySymbol = getCurrencySymbol(order?.currency_code)
   const ocPaymentBadge = orderCenterDetail
@@ -1337,14 +1335,16 @@ export function OrderDetailContent({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
-                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5">
-                  <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
-                    Carrier
-                  </p>
-                  <p className="mt-1 font-semibold text-[#0B0B0B]">
-                    {order.shipping_carrier || 'Insured Fine Jewelry Courier'}
-                  </p>
-                </div>
+                {carrier ? (
+                  <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5">
+                    <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">
+                      Carrier
+                    </p>
+                    <p className="mt-1 font-semibold text-[#0B0B0B]">
+                      {carrier}
+                    </p>
+                  </div>
+                ) : null}
 
                 <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-3.5 sm:col-span-2 lg:col-span-1">
                   <p className="text-[10px] uppercase tracking-[0.1em] text-[#737373]">

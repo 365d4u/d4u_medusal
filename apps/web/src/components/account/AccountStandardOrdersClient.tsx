@@ -1,5 +1,6 @@
 'use client'
 
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Truck } from 'lucide-react'
@@ -659,6 +660,7 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
         ) : (
           <div className="space-y-4">
             {unifiedOrders.map((order) => {
+              const carrier = formatStorefrontCarrier(order.shipping_carrier)
               const payment = summarizeUnifiedOrderPayments(order)
               const statusBadge = formatUnifiedOrderStatusBadge(order.status)
               const isBespoke = order.fulfillment_mode === 'bespoke'
@@ -768,15 +770,15 @@ export function UnifiedOrdersContent({ ctx, fixedKind }: {
 
                     {/* Standard Ready-to-Ship: concise shipping/tracking strip (no ledger card, no progress bar) */}
                     {!isBespoke ? (
-                      order.shipping_carrier || order.tracking_number ? (
+                      carrier || order.tracking_number ? (
                         <div
                           data-testid={`standard-order-shipping-${order.id}`}
                           className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[#EFECE6] bg-[#F7F6F3] px-3.5 py-2.5 text-xs text-[#595959]"
                         >
                           <Truck size={14} className="shrink-0 text-[#0B0B0B]" aria-hidden />
-                          {order.shipping_carrier ? (
+                          {carrier ? (
                             <span className="font-medium text-[#0B0B0B]">
-                              {order.shipping_carrier}
+                              {carrier}
                             </span>
                           ) : null}
                           {order.tracking_number ? (
