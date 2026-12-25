@@ -1,4 +1,5 @@
 import type { Command } from '../../workflows/customization/orders'
+import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { publicCard } from './queries'
 import { cardSharePath, resolveCustomStorefrontUrl } from './payment-urls'
 import { readRecordPage } from './pagination'
@@ -6,6 +7,7 @@ import { CustomizationError, requireFinance, staff, type CustomizationRuntime, t
 
 export function adminCard(card: PaymentCard, origin: string | null, snapshotStatus?: PaymentCard['status']) {
   const view = publicCard(card, snapshotStatus)
+  if (snapshotStatus==='processing') view.status=view.effective_status='processing'
   const sharePath = view.effective_status === 'open' ? cardSharePath(card.access_token) : null
   return {
     ...view, id: card.id, customer_id: card.customer_id, customer_email: card.customer_email,
@@ -29,7 +31,7 @@ function pageInteger(value: unknown, fallback: number) {
 
 // The SQL source, columns and filter names are constants supplied by the two handlers.
 async function readPage<T extends Row>(rt: CustomizationRuntime, query: Row, source: string, columns: string,
-  filters: string[], statuses: string[], statusColumn = 'status') {
+  filters: string[], statuses: string[], statusColumn = 'status',bindings:string[]=[]) {
   const limit = pageInteger(query.limit, 20), offset = pageInteger(query.offset, 0)
   if (limit < 1 || limit > 100) throw new CustomizationError(400, 'INVALID_PAGE', 'Expected limit between 1 and 100')
   const values: Record<string, string> = {}
@@ -41,19 +43,21 @@ async function readPage<T extends Row>(rt: CustomizationRuntime, query: Row, sou
     }
     values[key === 'status' ? statusColumn : key] = key === 'customer_email' ? value.trim().toLowerCase() : value
   }
-  return readRecordPage<T>(rt, source, columns, values, limit, offset)
+  return readRecordPage<T>(rt, source, columns, values, limit, offset,bindings)
 }
 
 export async function listPaymentCards(rt: CustomizationRuntime, { actor, body }: Command) {
   staff(actor)
   // Filter and count at the transaction timestamp. The projection checks expiry again before sharing.
-  const cards = `(SELECT *, CASE WHEN status IN ('open','processing') AND expires_at <= now()
-    THEN 'expired' ELSE status END AS effective_status FROM d4u_custom_payment_card) AS cards`
+  const {sql,params}=await protectedCardSQL(rt.reader)
+  const cards = `(SELECT c.*, CASE WHEN status<>'paid' AND ${sql} THEN 'processing'
+    WHEN status IN ('open','processing') AND expires_at <= now()
+    THEN 'expired' ELSE status END AS effective_status FROM d4u_custom_payment_card c) AS cards`
   const { rows, ...page } = await readPage<PaymentCard & { effective_status: PaymentCard['status'] }>(rt, body, cards,
     `id,card_no,customer_id,customer_email,status,effective_status,currency_code,total_amount_cents,ocean_over_limit,
     provider,crm_contact_id,crm_conversation_id,crm_channel,crm_agent_id,source,ocean_exempt_by_staff_id,items_json,receipt_json,expires_at,paid_at,created_at,
     CASE WHEN effective_status='open' THEN access_token END AS access_token`,
-    ['customer_id', 'crm_contact_id', 'customer_email', 'status'], ['open', 'paid', 'cancelled', 'expired'], 'effective_status')
+    ['customer_id', 'crm_contact_id', 'customer_email', 'status'], ['open', 'paid', 'cancelled', 'expired', 'processing'], 'effective_status',params)
   const origin = resolveCustomStorefrontUrl()
   return { payment_cards: rows.map(card => adminCard(card, origin, card.effective_status)), ...page }
 }

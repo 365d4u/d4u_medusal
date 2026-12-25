@@ -13,12 +13,13 @@ export const retiredOcean = (result:OceanResult) => result==='closed' || result=
 
 export async function cancelOceanOrder(credentials: Credentials, order: string, currency: string, amount: string,
   production: boolean, options: { send?: typeof fetch; timeout?: number; closePending?: boolean; trade?:string; pendingTrade?:string
-    onPaid?:(row:Fields)=>Promise<void> } = {}):Promise<OceanResult> {
+    retirement?:boolean; onPaid?:(row:Fields)=>Promise<void> } = {}):Promise<OceanResult> {
   const send = options.send ?? fetch
   let rows:Fields[]
   try {
     rows = await oceanOrderRequest('check/normal',{order_number:order},credentials,production,send,options.timeout ?? 6500,'cancellation')
     if (!rows.length) return 'uncertain'
+    if (options.retirement && rows.some(row=>/^80000/.test(row.payment_details??''))) return 'uncertain'
     if (signedOceanAbsence(rows,currency,amount)) {
       if (rows[0].payment_results==='14' && (options.trade || options.pendingTrade)) return 'uncertain'
       return 'not_found'
@@ -26,6 +27,10 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
     if (rows.some(row=>!row.payment_id || row.order_currency!==currency || decimal(row.order_amount)!==amount ||
       (options.trade && options.trade!==row.payment_id))) return 'uncertain'
   } catch { return 'uncertain' }
+  // Cutover cannot discard a pending payment or a preauthorization. Only
+  // a signed, unapproved 14 with a trade ID can be closed in this path.
+  if (options.retirement && rows.some(row=>row.auth_status!=='0' ||
+      !['0','15','14'].includes(row.payment_results))) return 'uncertain'
   const sales=rows.filter(row=>oceanFinality('query',row)==='captured')
   if (sales.length) {
     for (const row of sales) await options.onPaid?.(row)
@@ -48,7 +53,7 @@ export function queryReceipt(row:Fields, binding:Fields) {
 }
 
 export async function cancelOceanCheckout(data:Record<string,unknown>, secret:string, receipt?:Fields,
-  closePending=true):Promise<OceanResult> {
+  closePending=true, retirement=false):Promise<OceanResult> {
   const binding=data.binding as Fields
   if (!binding?.session_id || !equal(String(data.seal || ''),seal(binding,secret))) return 'uncertain'
   const plan=plans.find(p=>p.method===binding.method)
@@ -73,7 +78,7 @@ export async function cancelOceanCheckout(data:Record<string,unknown>, secret:st
   const result=await cancelOceanOrder(credentials,order,binding.currency,binding.amount,!!plan || options?.environment==='production',{
     trade:binding.trade_id,pendingTrade:receipt?.payment_status==='-1' ? receipt.payment_id : undefined,
     closePending:closePending && !authorized,
-    onPaid:async row=>{await recordOceanNotice(process.env.DATABASE_URL!,binding,queryReceipt(row,binding))},
+    retirement,onPaid:retirement?undefined:async row=>{await recordOceanNotice(process.env.DATABASE_URL!,binding,queryReceipt(row,binding))},
   })
   if (result==='not_found' && authorized) return 'uncertain'
   return result

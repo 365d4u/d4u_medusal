@@ -729,7 +729,7 @@ function validRev(rev: unknown): rev is number {
 
 // An anonymous status read only. Do not forward browser credentials, call
 // payment/complete, or allow a client-supplied status to unlock a draft.
-type DraftOptions = BffRuntimeOptions & { unifiedInvoiceEnabled?: () => Promise<boolean> }
+type DraftOptions = BffRuntimeOptions & { unifiedInvoiceEnabled?: () => Promise<boolean>; unifiedCardEnabled?: () => Promise<boolean> }
 async function checkPayable(
   kind: CheckoutDraftKind,
   target: string,
@@ -750,7 +750,10 @@ async function checkPayable(
   const upstream = resolveBffUpstreamConfig(options.env)
   if (!upstream.ok) return 'error'
   const { backendUrl, publishableKey } = upstream.config
-  const unified = kind === 'invoice' && await options.unifiedInvoiceEnabled?.()
+  const unified = kind === 'invoice' ? await options.unifiedInvoiceEnabled?.() : await options.unifiedCardEnabled?.()
+  const locator = kind === 'deposit' ? { kind: 'self_serve_deposit', handle: target.slice(37), deposit_ref: target.slice(0, 36) }
+    : { kind: kind === 'card' ? 'payment_card' : 'invoice', token: target }
+  if (unified && kind === 'deposit' && !/^[a-f0-9-]{36}_.+$/.test(target)) return 'terminal'
   const signal = AbortSignal.timeout(2500)
   const path =
     kind === 'invoice'
@@ -763,7 +766,7 @@ async function checkPayable(
       backendUrl + (unified ? '/store/payments/resolve' : path + encodeURIComponent(target)),
       {
         method: unified ? 'POST' : 'GET',
-        ...(unified && { body: JSON.stringify({ version: 1, target: { kind: 'invoice', token: target } }) }),
+        ...(unified && { body: JSON.stringify({ version: 1, target: locator }) }),
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
@@ -776,6 +779,14 @@ async function checkPayable(
     if (!response.ok) return 'error'
     const data = await readBoundedJson(response, MAX_UPSTREAM_PROXY_RESPONSE_BYTES, { signal })
     if (!record(data)) return 'error'
+    if (unified && kind !== 'invoice') {
+      if (!record(data.card) || data.target_type !== 'payment_card') return 'error'
+      if (data.current !== null && (!record(data.current) || data.current.safe_to_retry !== true)) return 'terminal'
+      const card = data.card
+      return card.status === 'open' && card.effective_status === 'open' && !card.receipt &&
+        (card.expires_at === null || (typeof card.expires_at === 'string' && Date.parse(card.expires_at) > now()))
+        ? 'payable' : 'terminal'
+    }
     if (kind === 'deposit') {
       if (!record(data.product) || typeof data.product.id !== 'string' || !data.product.id.trim()) {
         return 'error'

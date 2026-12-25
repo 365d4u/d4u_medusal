@@ -1,4 +1,4 @@
-import { actualCardProvider, postingFact } from '../unified-payment/payment-fact'
+import { actualCardProvider, customCaptureChannel, postingFact } from '../unified-payment/payment-fact'
 import { nativeLineColumns, nativeLineTables } from './order-products'
 import { shipping, total } from './native-order-backfill'
 import { nativeProductLedger } from '../../adapters/order-center-ledgers'
@@ -187,6 +187,7 @@ export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<str
 
 export async function paymentLinks(db:Connection,scope:{order?:string,invoice?:string,custom?:string}) {
   const {rows}=await db.query<OrderPaymentLink>(`SELECT l.id,l.gateway_family,l.entry_kind,l.target_kind,
+    ${customCaptureChannel} AS channel,
     l.order_id,o.order_no,l.delta_cents::text,l.currency_code,l.occurred_at,
     l.manual_refund,
     CASE WHEN l.source_kind='invoice' THEN n.display_id::text END invoice_ref

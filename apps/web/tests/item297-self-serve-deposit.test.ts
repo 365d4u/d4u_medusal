@@ -910,6 +910,8 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
   let lastDepositEmail: string | null = null
   let lastDepositWasGuest = false
   let authSessionValid = true
+  let unifiedDeposit = false
+  const previewAuth: Array<string | undefined> = []
   let releaseSlowDeposit: (() => void) | null = null
 
   const CATALOG_FIXTURES = [
@@ -1050,6 +1052,30 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         return
       }
 
+      if (url.pathname === '/store/payments/capabilities' && unifiedDeposit) {
+        res.end(JSON.stringify({ version: 1, card: true }))
+        return
+      }
+      if (url.pathname === '/store/payments/resolve' && unifiedDeposit) {
+        previewAuth.push(req.headers.authorization)
+        const body = await readJsonBody(req)
+        assert.equal((body.target as {kind: string}).kind, 'self_serve_deposit')
+        res.end(JSON.stringify({
+          version: 1, target_type: 'payment_card', display_ref: 'bespoke-diamond-lion-medallion',
+          target_revision: 'a'.repeat(64), amount_cents: 10000, currency_code: 'usd', channels: ['paypal'], current: null,
+          card: {
+            unissued: true, card_no: '', status: 'open', effective_status: 'open', expires_at: null,
+            currency_code: 'usd', total_amount_cents: 10000, suggested_total_cents: 10000,
+            ocean_over_limit: false, ocean_exempt: false, ocean_sandbox: false,
+            items: [{
+              custom_order_id: 'pending', custom_order_no: '', item_kind: 'new_draft_deposit',
+              target_type: 'custom_draft', label: 'Bespoke Diamond Lion Medallion', amount_cents: 10000,
+              suggested_amount_cents: 10000, allow_amount_edit: false, allow_customer_deselect: false,
+            }],
+          },
+        }))
+        return
+      }
       if (url.pathname === '/store/payment-policy' && req.method === 'GET') {
         res.end(
           JSON.stringify({
@@ -1671,6 +1697,8 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     lastDepositEmail = null
     lastDepositWasGuest = false
     authSessionValid = true
+    unifiedDeposit = false
+    previewAuth.length = 0
     releaseSlowDeposit = null
     consoleErrors.length = 0
     pageErrors.length = 0
@@ -1876,6 +1904,19 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     assert.equal(depositRequests.at(-1)?.auth, null)
     assert.equal(depositRequests.at(-1)?.body.notes, 'A brushed finish')
     assert.notEqual(depositRequests.at(-1)?.idempotencyHeader, depositRequests[0].idempotencyHeader)
+  })
+
+  it('Item 709 opens a read-only member deposit preview from the PDP before issuing any card', async () => {
+    unifiedDeposit = true
+    const p = page!
+    await setLoggedInCookies(p)
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL('**/pay/deposit/bespoke-diamond-lion-medallion')
+    await p.getByTestId('card-pay-button').waitFor()
+    assert.ok(previewAuth.includes('Bearer at_item297_valid'))
+    assert.equal(depositRequests.length, 0)
+    assert.equal(intentRequests.length, 0)
   })
 
   it('sends signed-in buyer directly from PDP to /pay/<token> with zero modal, preserves Idempotency-Key across 500 retry, prevents double-click duplicates, and auto-prefills billing email', async () => {

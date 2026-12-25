@@ -14,6 +14,18 @@ export interface PaymentFact {
 export const actualCardProvider=`CASE WHEN i.payment_provider='ocean_card' AND i.payment_method IN ('klarna','afterpay')
   THEN i.payment_method ELSE i.payment_provider END`
 
+// Read the winning method from the settled compatibility record. A family
+// alone cannot distinguish Apple Pay and installments from a card payment.
+export const customCaptureChannel=`(SELECT CASE ${actualCardProvider}
+    WHEN 'paypal_ppcp' THEN 'paypal' WHEN 'ocean_applepay' THEN 'apple_pay'
+    WHEN 'ocean_card' THEN 'ocean_card' WHEN 'klarna' THEN 'klarna' WHEN 'afterpay' THEN 'afterpay' END
+  FROM d4u_custom_payment_intent i WHERE i.provider_payment_id=l.external_tx_id
+    AND split_part(i.payment_provider,'_',1)=l.gateway_family AND i.deleted_at IS NULL AND i.status='settled'
+    AND ((l.source_kind='card' AND i.payment_card_id=l.source_ref) OR
+      (l.source_kind='tranche' AND i.payment_card_id IS NULL AND EXISTS (
+        SELECT 1 FROM d4u_custom_payment_tranche source WHERE source.id=l.source_ref
+          AND source.custom_order_id=i.custom_order_id AND source.provider_payment_id=l.external_tx_id))))`
+
 export async function postingFact(db:Connection,session:string,orderId:string) {
   const {rows}=await db.query<PaymentFact>(`SELECT u.intent_no source_session,u.posting_session_id posting_session,
       u.provider_id,u.channel,u.target_id,u.provider_payment_id transaction_id,u.amount_cents::text,u.currency_code,

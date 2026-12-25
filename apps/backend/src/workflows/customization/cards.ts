@@ -4,10 +4,10 @@ import { confirmReferencedIntent } from './intents'
 import { randomBytes } from 'node:crypto'
 import { cardRequest, prepareCard, postCard, snapshots } from './card-allocation'
 import { billsById, changeBill, requirePayable, shippingMetadata } from '../../modules/customization/shipping-bills'
-import { assertCreateCombinedPaymentCardRequest, assertIssuePaymentCardInput, isNonEmptyString, type CombinedPaymentCardItemDTO, type StoredPaymentCardItem } from '../../shared/contracts'
+import { paymentTargetId, assertCreateCombinedPaymentCardRequest, assertIssuePaymentCardInput, isNonEmptyString, type CombinedPaymentCardItemDTO, type StoredPaymentCardItem } from '../../shared/contracts'
 import { planCombinedPaymentAllocations } from '../../shared/customization-core'
 import { hasCardExpired } from '../../modules/customization/queries'
-import { CardConflict, conflict, CustomizationError, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
+import { assertCustomWritable, CardConflict, conflict, CustomizationError, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
   type CustomizationRuntime, type PaymentCard, type Transaction, type Row, type CustomOrder } from '../../modules/customization/store'
 import { claimCapture, requestFingerprint } from './payment-allocation'
 import type { Command } from './orders'
@@ -43,6 +43,7 @@ async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
   const shipping = new Map(input.items.filter(i => i.shipping_fee_bill_id !== undefined).map(i => [i.shipping_fee_bill_id,i]))
   const billIds = [...shipping.keys()]
   if (audit.source === 'crm_inbox' && billIds.length) forbidden()
+  await assertCustomWritable(tx,null,[...ids,...billIds])
   const orders = await ordersById(tx, ids, true)
   const bills = await billsById(tx,billIds,true)
   if (ids.length !== orders.length || bills.length !== billIds.length) notFound()
@@ -107,6 +108,8 @@ async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
 export async function cancelPaymentCard(rt: CustomizationRuntime, { actor, id }: Command) {
   staff(actor)
   return rt.transaction(async tx => {
+    const snapshot=await getCard(tx,id!)
+    await assertCustomWritable(tx,snapshot.id,snapshot.items_json.map(paymentTargetId))
     const card = await getCard(tx, id!, false, true)
     if (card.status !== 'open') conflict('Only open cards can be cancelled')
     if (hasCardExpired(card.expires_at)) throw new CustomizationError(409, 'CARD_EXPIRED', 'Payment card has expired')
@@ -138,12 +141,15 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
   let reference: string | null = null
   let verifiedAmount: number | undefined
   if (card.status !== 'paid') {
-    const { plan } = await rt.transaction(async tx =>
-      prepareCard(rt, tx, await getCard(tx,card.id,false,true), req, true))
+    const { plan } = await rt.transaction(async tx => {
+      await assertCustomWritable(tx,card.id,req.selected_order_ids)
+      return prepareCard(rt, tx, await getCard(tx,card.id,false,true), req, true)
+    })
     verifiedAmount = plan.total_charged_cents
     reference = await captureReference(rt, actor, card.id, key, verifiedAmount, card.currency_code, req.payment_provider, details)
   }
   return rt.transaction(async tx => {
+    if (card.status!=='paid') await assertCustomWritable(tx,card.id,req.selected_order_ids)
     const current = await getCard(tx, id!, byToken, true)
     if (current.status === 'paid' && key === current.idempotency_key && current.receipt_json) {
       if (current.receipt_json.request_fingerprint !== fingerprint)

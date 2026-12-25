@@ -20,7 +20,19 @@ const listen = async server => {
   return server.address().port
 }
 
-test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and rollback return', { timeout: 90000 }, async t => {
+const cardToken = 'C'.repeat(43)
+const cardPath = '/pay/' + cardToken
+const depositPath = '/pay/deposit/custom-ring'
+const card = {
+  card_no: 'CC-709', status: 'open', effective_status: 'open', expires_at: null,
+  currency_code: 'usd', total_amount_cents: 135000, suggested_total_cents: 135000,
+  ocean_over_limit: false, ocean_exempt: false, ocean_sandbox: false,
+  items: [{ custom_order_id: 'co_709', custom_order_no: 'CD26DEC0709', item_kind: 'new_draft_deposit',
+    target_type: 'custom_draft', label: 'Custom Ring', amount_cents: 135000, suggested_amount_cents: 135000,
+    allow_amount_edit: false, allow_customer_deselect: false }],
+}
+
+test('invoice, payit, payment card and deposit SSR, five methods, safe retries, sticky errors and rollback', { timeout: 180000 }, async t => {
   const calls = [], errors = []
   let enabled = true, current = null, fail = false, clear = false, seq = 0, settled = false
   const api = createServer(async (req, res) => {
@@ -32,7 +44,11 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(data))
     }
-    if (url === '/store/payments/capabilities') return reply({ version: 1, invoice: enabled })
+    if (url === '/store/payments/capabilities') return reply({ version: 1, invoice: enabled, card: enabled })
+    if (url.startsWith('/store/payment-cards/')) {
+      calls.push('legacy-card')
+      return reply({ ...card, status: 'processing', effective_status: 'processing' })
+    }
     if (url.startsWith('/store/invoices/')) {
       calls.push('legacy')
       return reply({ invoice: { payment_path: path } }, 404)
@@ -40,6 +56,11 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
     if (!url.startsWith('/store/payments/')) return reply({}, 404)
     calls.push({ url, body })
     if (url.endsWith('/resolve')) {
+      if (['payment_card', 'self_serve_deposit'].includes(body.target.kind)) {
+        return reply({ version: 1, target_type: 'payment_card', display_ref: 'CC-709', target_revision: 'a'.repeat(64),
+          ...amount, channels: current && !current.safe_to_retry ? [] : channels, current,
+          card: { ...card, unissued: body.target.kind === 'self_serve_deposit' } })
+      }
       if (body.target.kind === 'legacy_invoice' && (body.target.number !== '200005' || body.target.key !== key))
         return reply({ code: 'PAYMENT_NOT_FOUND' }, 404)
       return reply({ version: 1, target_type: 'invoice', display_ref: '200005', target_revision: 'a'.repeat(64),
@@ -52,7 +73,7 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
       if (fail) return reply({ code: 'PAYMENT_FAILED', message: 'sensitive internal diagnostic' }, 409)
       const ref = 'upi_browser_' + ++seq
       current = { version: 1, ...amount, status: 'awaiting_customer', channel: body.channel, ref,
-        target_type: 'invoice', safe_to_retry: true, platform: 'web', receipt: null, error: null,
+        target_type: body.target.kind === 'invoice' ? 'invoice' : 'payment_card', safe_to_retry: true, platform: 'web', receipt: null, error: null,
         clearing_kind: null, expires_at: new Date(Date.now() + 3600000).toISOString(), next_action: { type: 'none' } }
       const fields = { methods: 'ApplePay', backUrl: '/pay/callback', order_number: 'd4u_pi_test', signValue: 'fake' }
       const next_action = body.channel === 'ocean_card'
@@ -61,7 +82,7 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
           url: 'https://secure.oceanpayment.com/gateway/service/pay' }
         : { type: 'redirect_url', provider_order_id: 'ORDER',
           url: body.channel === 'paypal' ? 'https://www.paypal.com/checkoutnow' : 'https://secure.oceanpayment.com/' + body.channel }
-      return reply({ ...current, next_action, return_token: 'urt_' + 'r'.repeat(43), capability_token: 'upc_' + 'c'.repeat(43) })
+      return reply({ ...current, next_action, ...(body.target.kind === 'self_serve_deposit' && {deposit_card_token: cardToken}), return_token: 'urt_' + 'r'.repeat(43), capability_token: 'upc_' + 'c'.repeat(43) })
     }
     if (url.endsWith('/returns/confirm') || url.endsWith('/cancel')) {
       const result = { ...current, status: settled ? 'settled' : clear ? 'awaiting_clearing' : 'cancelled',
@@ -92,7 +113,7 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  page.setDefaultTimeout(6500)
+  page.setDefaultTimeout(12000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => { window.ApplePaySession = { canMakePayments: () => true } })
   const outside = []
@@ -116,6 +137,7 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
   const back = async () => {
     await page.goto(origin + '/pay/callback?target=unified&intent_id=' + current.ref)
     await pay.waitFor()
+    await page.locator('[data-testid="invoice-pay-button"]:enabled').waitFor()
   }
   try {
     assert.equal((await page.goto(origin + '/payit/200005/wc_order_invalid000000')).status(), 404)
@@ -179,6 +201,77 @@ test('invoice SSR, payit rewrite, five methods, safe retries, sticky errors and 
     settled = true
     await page.goto(origin + '/pay/return?intent_id=' + current.ref)
     await page.getByTestId('invoice-paid-receipt').waitFor()
+    const submit = page.getByTestId('card-pay-button')
+    for (const original of [cardPath, depositPath]) {
+      current = null
+      clear = settled = false
+      enabled = true
+      const start = calls.length
+      await page.goto(origin + original)
+      await submit.waitFor()
+      assert.equal(calls.slice(start).some(c => c.url?.endsWith('/intents')), false)
+      assert.equal(await page.getByRole('radio').count(), 5)
+      assert.equal(await submit.evaluate(el => getComputedStyle(el).height), '56px')
+      assert.doesNotMatch(await page.locator('main').innerText(), /pay in 4|\b(?:BFF|intent|provider|session)\b/i)
+      assert.equal(await page.locator('main [class*="backdrop-blur"], main .fixed.bottom-0').count(), 0)
+      const email = page.locator('#invoice-email')
+      await email.fill('buyer@example.test')
+      for (const [key, value] of Object.entries(address)) {
+        if (key === 'country_code') continue
+        const field = page.locator('#invoice-shipping-' + key.replaceAll('_', '-'))
+        if (key === 'province') await field.selectOption(value)
+        else await field.fill(value)
+      }
+      if (original === depositPath) {
+        await page.getByText('Add custom design notes (optional)').click()
+        await page.locator('textarea').last().fill('Blue stone')
+      }
+      const latest = () => calls.findLast(c => c.url?.endsWith('/intents')).body
+      const navigate = async (methodId, label, destination) => {
+        await method(methodId).click()
+        assert.equal(await submit.innerText(), label)
+        await Promise.all([page.waitForResponse(destination), submit.click()])
+      }
+      await navigate('paypal_paypal', 'Proceed to PayPal', 'https://www.paypal.com/checkoutnow')
+      assert.equal(latest().target.kind, original === cardPath ? 'payment_card' : 'self_serve_deposit')
+      if (original === depositPath) assert.ok(Object.values(latest().target.brief).includes('Blue stone'))
+      assert.equal(await page.evaluate(() => document.cookie.includes('upc_')), false)
+      await Promise.all([page.waitForResponse(r => r.url().endsWith('/returns/confirm')), page.reload()])
+      await submit.waitFor()
+      await email.fill('edited@example.test')
+      await page.locator('#invoice-shipping-address-1').fill('New home')
+      await navigate('oceanpayment-klarna_oceanpayment', 'Continue to Klarna', 'https://secure.oceanpayment.com/klarna')
+      assert.equal(latest().contact.email, 'edited@example.test')
+      assert.equal(latest().contact.shipping_address.address_1, 'New home')
+      await Promise.all([page.waitForResponse(r => r.url().endsWith('/returns/confirm')), page.reload()])
+      await submit.waitFor()
+      assert.equal(current, null)
+      await navigate('oceanpayment-afterpay_oceanpayment', 'Continue to Afterpay', 'https://secure.oceanpayment.com/afterpay')
+      await Promise.all([page.waitForResponse(r => r.url().endsWith('/cancel')), method('oceanpayment-applepay_oceanpayment').click()])
+      assert.equal(current, null)
+      await navigate('oceanpayment-applepay_oceanpayment', 'Continue with Apple Pay', 'https://secure.oceanpayment.com/gateway/service/pay')
+      await method('oceanpayment_oceanpayment').click()
+      await page.locator('#oceanpayment-iframe-card').waitFor()
+      await page.getByText('Loading secure card form…').waitFor({ state: 'hidden' })
+      assert.equal(await submit.innerText(), 'Pay Securely')
+      await submit.click()
+      await failed.waitFor()
+      await method('paypal_paypal').click()
+      assert.equal(await failed.isVisible(), true)
+      await navigate('oceanpayment-klarna_oceanpayment', 'Continue to Klarna', 'https://secure.oceanpayment.com/klarna')
+      clear = true
+      enabled = false
+      await page.goto(origin + '/pay/return?intent_id=' + current.ref)
+      await page.getByTestId('payment-progress').waitFor()
+      assert.match(await page.locator('main').innerText(), /Payment Approved/)
+      assert.equal(await submit.count(), 0)
+      const index = calls.length
+      await page.goto(origin + original)
+      await page.waitForLoadState('networkidle')
+      if (original === cardPath) assert.ok(calls.slice(index).includes('legacy-card'))
+      assert.equal(calls.slice(index).some(c => c.url?.endsWith('/resolve')), false)
+      assert.equal(await submit.count(), 0)
+    }
     assert.equal(errors.length, 0, errors.join('\n'))
   } catch (error) {
     console.error(page.url().split('?')[0], (await page.locator('body').innerText()).slice(0, 650),

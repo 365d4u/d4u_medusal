@@ -27,7 +27,20 @@ export async function retireCartSessions(scope:MedusaContainer,sessions:Row[]) {
     'pp_oceanpayment-klarna_oceanpayment','pp_oceanpayment-afterpay_oceanpayment','pp_system_default']
   if (sessions.some(s=>!supported.includes(s.provider_id))) throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')
   const service=scope.resolve(Modules.PAYMENT)
-  for (const s of sessions) await retiring.run(s,()=>service.deletePaymentSession(s.id))
+  if (!sessions.some(s=>s.probe)) {
+    for (const s of sessions) await retiring.run(s,()=>service.deletePaymentSession(s.id))
+    return
+  }
+  // In this Medusa release deletePaymentSession calls the provider and then
+  // physically deletes the row. Keep the binding for late notifications.
+  // Check the whole batch before the module's single provider-free soft delete.
+  for (const s of sessions) await retiring.run(s,async()=>{
+    const live=await service.retrievePaymentSession(s.id)
+    if (live.authorized_at || live.status!==s.status || !localRetirement(live.provider_id,live.data))
+      throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')
+  })
+  await (service as unknown as {softDeletePaymentSessions(ids:string[]):Promise<unknown>})
+    .softDeletePaymentSessions(sessions.map(s=>s.id))
 }
 
 // A PSP-free path through the region's existing provider IDs. No proof goes in

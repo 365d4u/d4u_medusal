@@ -9,7 +9,7 @@ import { assertNoPending } from '../customization/card-recovery'
 import { sha256 } from '../payment-shared/security'
 import { issueFlowCard } from '../../workflows/customization/flow-card'
 import { assertSameOwner, checkCharge, matchNumbers, orderNumbers, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { confirmProgressQueue, revokeProgressNotice } from './progress-queue'
+import { assertProgressWritable, confirmProgressQueue, revokeProgressNotice } from './progress-queue'
 import { currentOrders, display, mediaGroups, readItems, readLink, repriceProgressItems } from './progress-read'
 export { resolveProgressLink, listProgressLinks, searchProgressCustomers } from './progress-read'
 
@@ -154,8 +154,8 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   return transaction?transaction(activate):activate(db)
 }
 
-export async function revokeProgressLink(db:Connection,id:string):Promise<AdminOrderProgressRevokeResponse> {
-  const link=await revokeProgressNotice(db,'id',id)
+export async function revokeProgressLink(rt:CustomizationRuntime,id:string):Promise<AdminOrderProgressRevokeResponse> {
+  const link=await rt.transaction(tx=>revokeProgressNotice(tx,'id',id))
   if (!link) fail(404,'NOT_FOUND','Link not found')
   let short_link_revoked=false
   if (link.short_code) {
@@ -178,6 +178,7 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
     const link = await readLink(tx,token,true)
     if (!link) fail(404,'NOT_FOUND','Link not found')
     if (link.expired) fail(410,'EXPIRED','Link expired')
+    await assertProgressWritable(tx,link.id)
     // All writers lock card -> allocation. The parent serializes confirmations
     // while gateway checkout and settlement take the card lock independently.
     const {rows:cards} = await tx.query(`SELECT id,status,paid_at,provider_payment_id FROM d4u_custom_payment_card

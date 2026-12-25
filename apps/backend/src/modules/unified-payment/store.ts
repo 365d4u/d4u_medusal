@@ -1,3 +1,5 @@
+import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
+import { blocked, eligibleLegacyIntent, needsProbe, retireAttempts, retireCustom, type Cutover, type LegacyBatch } from './legacy-retirement'
 import type { Pool } from 'pg'
 import type { TrackingClient } from '../tracking/service'
 import { accountDatabase } from '../customer-account/database'
@@ -6,7 +8,7 @@ import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
 import { freezePaymentContact } from '../payment-shared/payment-contact'
 import { formatCentsToMajorString } from '../../shared/contracts'
-import { absent, isCustom, provider, PaymentError, type Intent, type Quote } from './types'
+import { absent, isCustom, provider, type Intent, type Quote } from './types'
 
 export function transaction<T>(pool:Pool,work:(db:Connection)=>Promise<T>) {
   return accountDatabase(pool).run(session=>session.transaction(work))
@@ -30,41 +32,71 @@ export async function current(db:Connection,q:Quote,key?:string) {
 // The selected card items and direct tranches share the same resource namespace.
 // Settled direct tranches have already reduced the outstanding balance.
 export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>,
-  retireSessions?:(sessions:Row[])=>Promise<void>) {
-  const blocked=()=>{throw new PaymentError('LEGACY_PAYMENT_IN_PROGRESS')}
+  cutover?:Cutover):Promise<LegacyBatch|undefined> {
+  // A v1 action published during this request (or still being delivered
+  // in the preceding second) is not a leftover. Compare elapsed time on
+  // the database clock so a slow resolve cannot reopen a creation race.
+  const minimumAge=cutover ? 1000+performance.now()-cutover.started : 0
   if (isCustom(q.type)) {
-    const {rows}=await db.query(`SELECT 1 FROM d4u_custom_payment_intent i
+    const card=q.type==='payment_card'?q.id:null
+    const {rows}=await db.query<PaymentIntent>(`SELECT i.*,i.xmin::text AS intent_version,
+      i.updated_at<now()-interval '2 minutes' AS stale,
+      i.updated_at>statement_timestamp()-$4*interval '1 millisecond' AS publishing,
+      (EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE session_id=i.intent_no)
+       OR EXISTS (SELECT 1 FROM d4u_custom_payment_card c WHERE c.id=i.payment_card_id
+         AND (c.status='paid' OR c.paid_at IS NOT NULL OR c.receipt_json IS NOT NULL OR c.provider_payment_id IS NOT NULL))
+       OR EXISTS (SELECT 1 FROM d4u_custom_payment_tranche t WHERE t.payment_card_id=i.payment_card_id)
+       OR EXISTS (SELECT 1 FROM d4u_custom_refund r WHERE r.payment_intent_id=i.id)) AS protected
+      FROM d4u_custom_payment_intent i
       WHERE i.deleted_at IS NULL AND (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR
         selected_order_ids_json ?| $2::text[]) AND
-        (status IN ('created','pending_gateway','captured_pending_allocation','unallocated_needs_refund') OR
+        (status IN ('created','pending_gateway','pending','awaiting_customer','captured_pending_allocation','unallocated_needs_refund') OR
          (status='failed' AND COALESCE(failure_code,'') NOT IN ('SESSION_LOCAL_FAILED','PAYMENT_FAILED')) OR
          (status='settled' AND (payment_card_id=$1 OR EXISTS (
            SELECT 1 FROM unnest($2::text[]) AS t(id) WHERE i.selected_order_ids_json ? t.id
-             AND COALESCE((i.order_versions_json->>t.id)::bigint>=($4::jsonb->>t.id)::bigint,true)))) OR (status<>'settled' AND
-         (provider_payment_id IS NOT NULL OR capture_lease_until IS NOT NULL OR
+             AND COALESCE((i.order_versions_json->>t.id)::bigint>=($3::jsonb->>t.id)::bigint,true)))) OR (status<>'settled' AND
+         (provider_payment_id IS NOT NULL OR capture_lease_until IS NOT NULL OR captured_at IS NOT NULL
+          OR verified_capture_json IS NOT NULL OR settlement_receipt_json IS NOT NULL OR
           gateway_session_json#>>'{recovery,authorized}'='true' OR
+          gateway_session_json#>>'{recovery,manual_review}'='true' OR
           (status='expired' AND provider_session_id IS NOT NULL AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))))
-      UNION ALL SELECT 1 FROM d4u_payment_gateway_evidence e WHERE business_env=$3 AND target_type='custom_order'
+      ORDER BY i.id FOR UPDATE OF i`,[card,q.plan.selected,q.plan.versions,minimumAge])
+    if (rows.some(i=>!eligibleLegacyIntent(i))) blocked()
+    const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence e WHERE business_env=$3 AND target_type='custom_order'
         AND ((target_ref=$1 AND allocation_status<>'resolved') OR
           (target_ref=ANY($2::text[]) AND (allocation_status='manual_resolution_required' OR
             (allocation_status='allocated' AND NOT EXISTS (
               SELECT 1 FROM d4u_custom_payment_intent p WHERE p.intent_no=e.session_id AND p.deleted_at IS NULL
                 AND p.status='settled' AND p.provider_payment_id=e.psp_transaction_id AND p.custom_order_id=e.target_ref
                 AND (p.order_versions_json->>e.target_ref)::bigint<($4::jsonb->>e.target_ref)::bigint))))) LIMIT 1`,
-      [q.type==='payment_card'?q.id:null,q.plan.selected,businessEnvironment(),q.plan.versions])
-    if (rows.length) blocked()
+      [card,q.plan.selected,businessEnvironment(),q.plan.versions])
+    if (evidence.rows.length) blocked()
+    const batch={custom:rows,native:[]}
+    if (needsProbe(batch,cutover)) return batch
+    if (rows.length) await retireCustom(db,batch)
     return
   }
   const cart=q.type==='cart'
-  const sessions=cart && retireSessions?(await db.query(`SELECT s.id,s.provider_id,s.data FROM cart_payment_collection c
+  const sessions:Row[]=cutover?.retireSessions?(await db.query(`SELECT s.id,s.provider_id,s.data,s.status,s.amount,s.currency_code,
+      s.payment_collection_id,NOT $2 AS invoice,s.xmin::text AS session_version,s.updated_at<now()-interval '2 minutes' AS stale,
+      a.id AS attempt_id,a.state,a.xmin::text AS attempt_version,
+      greatest(s.updated_at,a.updated_at)>statement_timestamp()-$3*interval '1 millisecond' AS publishing,
+      s.status='pending' AND NOT coalesce(a.state IN ('cancelled','expired','declined'),false) AS probe
+    FROM ${cart?'cart':'order'}_payment_collection c
     JOIN payment_session s ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
-    WHERE c.cart_id=$1 AND c.deleted_at IS NULL ORDER BY s.id`,[q.id])).rows:[]
+    LEFT JOIN d4u_storefront_checkout_attempt a ON $2 AND a.payment_session_id=s.id AND a.deleted_at IS NULL
+      AND a.cart_id=$1 AND a.payment_collection_id=c.payment_collection_id AND a.provider_id=s.provider_id
+    WHERE c.${cart?'cart':'order'}_id=$1 AND c.deleted_at IS NULL AND ($2 OR s.status='pending') ORDER BY s.id`,
+    [q.id,cart,minimumAge])).rows:[]
+  if (sessions.some(s=>s.probe && s.publishing)) blocked()
   const {rows}=await db.query(`WITH linked AS (
       SELECT payment_collection_id AS id FROM cart_payment_collection WHERE $1 AND cart_id=$2 AND deleted_at IS NULL
       UNION SELECT payment_collection_id FROM order_payment_collection WHERE NOT $1 AND order_id=$2 AND deleted_at IS NULL
     )
     SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE $1 AND a.cart_id=$2 AND a.deleted_at IS NULL
-      AND (a.state IN ('initiating','awaiting_provider','captured_order_pending','completed','verifying')
+      AND (a.state IN ('initiating','captured_order_pending','completed','verifying')
+        OR (a.state='awaiting_provider' AND (NOT (a.id=ANY($7::text[])) OR a.order_id IS NOT NULL
+          OR a.recovery_status<>'pending' OR a.recovery_lease_until IS NOT NULL))
         OR a.gateway_binding->>'clearing'='true' OR a.recovery_status='manual_resolution_required'
         OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
           r.key IN ('klarna-approval:'||a.payment_session_id,'afterpay-approval:'||a.payment_session_id)))
@@ -79,18 +111,25 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
         OR EXISTS (SELECT 1 FROM payment p WHERE p.payment_collection_id=c.id AND p.deleted_at IS NULL)
         OR (s.id IS NOT NULL AND (
           ($1 AND NOT (s.id=ANY($6::text[]))) OR s.authorized_at IS NOT NULL
-          OR s.data ?| ARRAY['authorization_id','capture_id','ocean_payment_id','unified_posting','posting']
+          OR s.data ?| ARRAY['authorization_id','capture_id','ocean_payment_id','unified_posting','posting',
+            'receipt','authorized_at','captured_at','provider_payment_id','pending_authorization']
+          OR s.data->>'authorized'='true' OR s.data->>'captured'='true'
+          OR s.data->>'installment_approved'='true' OR s.data->>'klarna_80000'='true'
+          OR s.data->>'payment_details' LIKE '80000%' OR s.data->>'status' IN ('authorized','captured','pending_authorization')
           OR (s.data#>>'{binding,attempt_ref}' IS NOT NULL AND s.data#>>'{binding,attempt_ref}' IS DISTINCT FROM a.attempt_ref)
-          OR NOT (s.status IN ('canceled','error') OR ($1 AND s.status='pending' AND
-            coalesce(a.state IN ('cancelled','expired','declined'),false)))
+          OR NOT (s.status IN ('canceled','error') OR (s.status='pending' AND s.id=ANY($6::text[])))
           OR EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=s.id AND e.business_env=$3)
           OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
-            r.key IN ('ocean-receipt:'||s.id,'paypal-receipt:'||s.id,'klarna-approval:'||s.id,'afterpay-approval:'||s.id))))
-    LIMIT 1`,[cart,q.id,businessEnvironment(),cart?'storefront_checkout':'invoice',legacyClaimKey(cart?cartKey(q.id):invoiceKey(q.id)),sessions.map(s=>s.id)])
+            r.key IN ('ocean-receipt:'||s.id,'paypal-receipt:'||s.id,'paypal-capture-started:'||s.id,'klarna-approval:'||s.id,'afterpay-approval:'||s.id))))
+    LIMIT 1`,[cart,q.id,businessEnvironment(),cart?'storefront_checkout':'invoice',legacyClaimKey(cart?cartKey(q.id):invoiceKey(q.id)),sessions.map(s=>s.id),
+      sessions.filter(s=>s.probe && s.attempt_id).map(s=>s.attempt_id)])
   if (rows.length) blocked()
+  const batch={native:sessions,custom:[]}
+  if (needsProbe(batch,cutover)) return batch
   if (sessions.length) {
-    if (!retireSessions) return blocked()
-    await retireSessions(sessions)
+    if (!cutover?.retireSessions) return blocked()
+    await retireAttempts(db,sessions)
+    await cutover.retireSessions(sessions)
     // A module deletion uses its own connection. Re-read the entire fence
     // under the same target lock before publishing any PSP action.
     await guardLegacy(db,q)

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { unifiedInvoiceSummarySchema,unifiedResolveSchema,unifiedConfirmSchema,
+import { unifiedCardSummarySchema,unifiedInvoiceSummarySchema,unifiedResolveSchema,unifiedConfirmSchema,
   paymentCancelPathSchema, paymentCentsSchema, paymentCurrencySchema, unifiedCreateSchema,
   unifiedPaymentChannelSchema, unifiedPaymentNextActionSchema, unifiedTargetLocatorSchema } from '../src/unified-payment'
 
@@ -42,4 +42,21 @@ test('invoice preview omits private fields, and country hints are not payment au
   const confirm={version:1,return_token:'urt_'+'a'.repeat(43)}
   assert.equal(unifiedConfirmSchema.safeParse({...confirm,intent_id:'upi_test'}).success,true)
   assert.equal(unifiedConfirmSchema.safeParse({...confirm,intent_id:'other'}).success,false)
+})
+
+test('card preview strips staff, capability and allocation data and accepts only the supported design brief',()=>{
+  const target={kind:'self_serve_deposit',handle:'ring',deposit_ref:'b'.repeat(36),brief:{notes:'blue',size_note:'7'}}
+  assert.deepEqual(unifiedTargetLocatorSchema.parse(target),target)
+  for(const brief of [{notes:'x'.repeat(1001)},{customer_id:'other'},{product_id:'unsafe'}])
+    assert.equal(unifiedTargetLocatorSchema.safeParse({...target,brief}).success,false)
+  const card=unifiedCardSummarySchema.parse({
+    status:'open',effective_status:'open',card_no:'CC1',total_amount_cents:5000,suggested_total_cents:5000,
+    currency_code:'USD',expires_at:null,ocean_over_limit:false,ocean_exempt:false,ocean_sandbox:false,
+    customer_email:'private@example.test',access_token:'hidden',receipt_json:{private:true},plan_json:{},
+    items:[{label:'Custom piece',item_kind:'new_draft_deposit',target_type:'custom_draft',
+      custom_order_id:'co_1',custom_order_no:'CD1',allow_amount_edit:false,allow_customer_deselect:false,
+      amount_cents:5000,suggested_amount_cents:5000,staff_id:'hidden',spec_json:{notes:'hidden'}}],
+  })
+  assert.doesNotMatch(JSON.stringify(card),/hidden|private|plan_json|receipt_json|access_token/)
+  assert.equal(card.currency_code,'usd')
 })

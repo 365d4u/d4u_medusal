@@ -45,6 +45,8 @@ export async function beginStorefrontCapture(url: string, ref: string, sessionId
       throw new Error('Checkout is no longer eligible for capture')
     const {rows} = await db.query(`UPDATE d4u_storefront_checkout_attempt SET state='verifying',updated_at=now()
     WHERE attempt_ref=$1 AND payment_session_id=$2 AND deleted_at IS NULL AND recovery_status='pending'
+    AND EXISTS (SELECT 1 FROM payment_session s WHERE s.id=$2 AND s.deleted_at IS NULL
+      AND s.status NOT IN ('canceled','error'))
     AND (expires_at>now() OR (provider_id='pp_paypal_paypal' AND state='verifying'
       AND expires_at + ${verificationGraceMs} * interval '1 millisecond' > now()))
     AND state IN ('awaiting_provider','verifying') RETURNING id`,[ref,sessionId])

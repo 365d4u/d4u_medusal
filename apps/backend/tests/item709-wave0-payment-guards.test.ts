@@ -247,7 +247,9 @@ test('manual-refunds posts the finance record once without a PSP call',async t=>
     CREATE TABLE payment(id text,payment_collection_id text);
     CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TABLE "order"(id text,display_id int);
-    CREATE TABLE d4u_custom_payment_tranche(id text,custom_order_id text,payment_card_id text)`)
+    CREATE TABLE d4u_custom_payment_intent(provider_payment_id text,payment_provider text,payment_method text,
+      payment_card_id text,custom_order_id text,deleted_at timestamptz,status text);
+    CREATE TABLE d4u_custom_payment_tranche(id text,custom_order_id text,payment_card_id text,provider_payment_id text)`)
   for (const Migration of [Migration20261223052301,Migration20261223052303,Migration20261224052304]) {
     const m=new Migration(null!,null!)
     await m.up()

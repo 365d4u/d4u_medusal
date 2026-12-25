@@ -14,7 +14,7 @@ import { invoiceKey } from '../../payment-shared/target'
 import { minorUnits } from '../../payment-shared/money-amount'
 import { sha256 } from '../../payment-shared/security'
 import { postingFact } from '../payment-fact'
-import { postLocally } from '../posting'
+import { postLocally, retireCartSessions } from '../posting'
 import { absent, changed, provider, type FulfillmentAdapter, type Intent, type Quote } from '../types'
 
 function summary(view:any,sharePath:boolean) {
@@ -101,6 +101,7 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     if (q.paid && !(stage==='posting' && q.status==='paid' && i.posting_session_id &&
         (await postingFact(this.pool,i.posting_session_id,i.target_id))?.source_session===i.intent_no)) changed()
   }
+  retireSessions(sessions:import('../../customization/store').Row[]) {return retireCartSessions(this.scope,sessions)}
   validate(i:Intent) {
     return this.check(i,'before_capture')
   }

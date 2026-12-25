@@ -5,7 +5,8 @@ import { assertMethodEnabled } from '../lib/store-management'
 import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
 import { paypalShipping } from '../modules/paypal/shipping'
-import { PayPalCaptureDeclined, PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
+import { cancelOceanOrder, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
+import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
@@ -90,7 +91,9 @@ function paypalOrderUnit(i: PaymentIntent, order: Row) {
   return unit
 }
 
-export function createCustomPaymentGateway(options: Options = {}): CustomPaymentGatewayAdapter {
+export function createCustomPaymentGateway(options: Options = {}): CustomPaymentGatewayAdapter & {
+  unpaidForRetirement(i: PaymentIntent): Promise<boolean>
+} {
   const transport = options.transport ?? fetch
   const timeout = options.timeout ?? 8000
   const client = new PayPalClient(transport, timeout, timeout)
@@ -275,6 +278,26 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (kind === 'applepay') pinned.applepay = c.applepay
       }
       return { version: 0, environmentSnapshot: encryptConnections(pinned) }
+    },
+    async unpaidForRetirement(i) {
+      const session = i.gateway_session_json
+      const id = i.provider_session_id
+      if (!id || session?.id !== id || !customProviders.includes(i.payment_provider)) return false
+      const c = await pinnedConnections(i)
+      if (c.revision !== i.payment_config_version) return false
+      if (isPaypal(i.payment_provider)) {
+        if (!completePaypal(c.paypal) || !session.merchant_id || session.checkout?.order_id !== id ||
+            (session.paypal_environment && session.paypal_environment !== c.paypal.environment)) return false
+        return unpaidPayPalOrder(client, { ...c.paypal, config_revision: String(c.revision) }, id, unit =>
+          unit.custom_id === i.intent_no && unit.payee?.merchant_id === session.merchant_id &&
+          amountMatches(unit.amount?.value,unit.amount?.currency_code,i.amount_cents,i.currency_code))
+      }
+      const plan = customPlan(i.payment_provider)
+      if (plan ? session.checkout?.method !== plan.method || session.checkout.mode !== 'installment' ||
+          c.ocean.environment !== 'production' : id !== i.intent_no || session.checkout?.mode === 'installment') return false
+      return retiredOcean(await cancelOceanOrder(oceanCredentials(c,i.payment_provider),i.intent_no,
+        i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents),c.ocean.environment === 'production',
+        { retirement:true, trade:plan ? id : undefined, send:transport, timeout }))
     },
     async validateConfig(i) { await pinnedConnections(i) },
     async createSession(i, billing, ip, items, shipping, ocean) {

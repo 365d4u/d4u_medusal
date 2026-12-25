@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { unifiedIntentStatusSchema } from '../src/shared/contracts'
 import { enabled, retryable, type Quote } from '../src/modules/unified-payment/types'
 import { eligible, UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
+import { protectedCard, customPaymentBlocked } from '../src/modules/payment-shared/custom-protection'
+import { GET as capabilities } from '../src/api/store/payments/capabilities/route'
 import { blockedByUnified, customKeys, lockTarget } from '../src/modules/payment-shared/target'
 import type { Connection } from '../src/modules/customization/store'
 import { localPosting, localRetirement, postLocally, retireCartSessions } from '../src/modules/unified-payment/posting'
@@ -83,4 +85,49 @@ test('invoice capability and market preview cannot bypass the disabled flag or v
   const contact={email:'test@example.test',same_address:false,shipping_address:{country_code:'us'},billing_address:{country_code:'gb'}}
   assert.equal(eligible({...preview,contact} as Quote,'klarna'),false)
   assert.equal(eligible({...preview,contact} as Quote,'afterpay'),false)
+})
+
+test('card and guest deposit rollout has one backend authority, never enables cart',()=>{
+  const before=process.env.UNIFIED_PAYMENT_CARD_ENABLED
+  try {
+    for (const flag of ['false','1','TRUE','true']) {
+      process.env.UNIFIED_PAYMENT_CARD_ENABLED=flag
+      let body:Record<string,unknown>={}
+      capabilities({} as never,{setHeader(){},json(data:Record<string,unknown>){body=data}} as never)
+      assert.equal(body.card,flag==='true')
+      assert.equal(enabled('self_serve_deposit'),body.card)
+      assert.equal(enabled('custom_order'),body.card)
+      assert.ok(!('cart' in body))
+    }
+  } finally {
+    if (before===undefined) delete process.env.UNIFIED_PAYMENT_CARD_ENABLED
+    else process.env.UNIFIED_PAYMENT_CARD_ENABLED=before
+  }
+})
+
+test('no unified table or 42P01 still protects manual evidence, no other errors suppressed',async()=>{
+  for (const mode of ['uninstalled','42P01','server']) {
+    const calls:string[]=[]
+    const db={query:async(sql:string)=>{
+      calls.push(sql)
+      if (sql.includes('pg_advisory_xact_lock')) return {rows:[]}
+      if (sql.includes("to_regclass('d4u_payment_intent')")) {
+        if (mode==='uninstalled') return {rows:[{installed:false}]}
+        throw Object.assign(new Error('lookup failed'),{code:mode})
+      }
+      if (sql.includes('to_regclass')) return {rows:[{installed:true}]}
+      assert.match(sql,/manual_resolution_required/)
+      assert.doesNotMatch(sql,/FROM d4u_payment_intent/)
+      return {rows:[{held:true}]}
+    }} as Connection
+    const writes=()=>customPaymentBlocked(db,'card1',['co_1'])
+    if (mode==='server') {
+      await assert.rejects(writes(),/lookup failed/)
+      await assert.rejects(protectedCard(db,'card1'),/lookup failed/)
+    } else {
+      assert.equal(await writes(),true)
+      assert.match(calls[0],/pg_advisory_xact_lock/)
+      assert.equal(await protectedCard(db,'card1'),true)
+    }
+  }
 })

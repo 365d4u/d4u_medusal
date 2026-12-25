@@ -1,3 +1,4 @@
+import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { publicProductSql } from '../../lib/generic-custom-product'
 import { paymentStatusSql, productFields } from './order-products'
 import {
@@ -95,6 +96,7 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
   // A pay URL grants access to the entire card. Resolve every item against
   // the same visible family before returning even a single item's link.
   const args=[r.id,root.active_medusa_customer_ids,r.balance_cents]
+  const protection=await protectedCardSQL(db,5,false)
   const {rows:cards}=r.fulfillment_mode!=='bespoke'?{rows:[]}:await db.query(`WITH owned AS (
     SELECT o.id,o.grand_total_cents-o.total_paid_cents AS due ${visible}
       AND o.currency_code='usd' AND o.minor_digits=2 AND o.status IN ('active','pending','ready','processing')
@@ -110,7 +112,7 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
     JOIN d4u_custom_order x ON x.id=part->>'custom_order_id' AND x.customer_id=c.customer_id
     JOIN d4u_order_source s ON s.source_system='legacy_custom_order' AND s.source_key=x.id
     JOIN owned o ON o.id=s.order_id
-    WHERE c.customer_id=ANY($3::text[]) AND c.deleted_at IS NULL AND c.status='open'
+    WHERE c.customer_id=ANY($3::text[]) AND c.deleted_at IS NULL AND c.status='open' AND NOT ${protection.sql}
       AND (c.expires_at IS NULL OR c.expires_at>now()) AND c.currency_code='usd'
       AND part->>'shipping_fee_bill_id' IS NULL AND x.status='active' AND x.currency_code='usd'
       AND x.deleted_at IS NULL AND o.due>0
@@ -123,7 +125,7 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
   FROM eligible GROUP BY id,access_token,total_amount_cents,created_at,item_count
   HAVING bool_or(order_id=$4) AND count(*)=item_count AND count(DISTINCT order_id)=item_count
     AND count(amount)=item_count AND sum(amount)=total_amount_cents AND bool_and(amount<=remaining)
-  ORDER BY created_at DESC,id`,[root.all_customer_nos,['bespoke'],root.active_medusa_customer_ids,r.id])
+  ORDER BY created_at DESC,id`,[root.all_customer_nos,['bespoke'],root.active_medusa_customer_ids,r.id,...protection.params])
   // A targeted invoice can have no customer, or a guest contact created by Medusa from the billing email.
   // Older invoices still require the native source and a matching member.
   const {rows:invoices}=await db.query(`SELECT n.display_id,i.payload->>'token' token,(pc.amount*100)::bigint::text amount
