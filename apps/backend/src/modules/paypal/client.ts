@@ -1,3 +1,4 @@
+import { checkoutInitialization } from './initialization'
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -50,11 +51,15 @@ export class PayPalClient {
   async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string, signal?: AbortSignal) {
     const base = options.environment === 'production' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
     const key = [base, options.client_id, options.config_revision ?? 'environment'].join(':')
+    const current=checkoutInitialization.getStore()
+    const trace=current && requestId && current.session===requestId && method==='POST' && route==='/v2/checkout/orders' ? current : undefined
     let token = this.tokens.get(key)
     if (!token || token.expires <= Date.now()) {
+      if (trace) trace.stage='oauth'
       const response = await gatewayFetch('paypal',this.transport,base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: signal ?? AbortSignal.timeout(this.oauthTimeoutMs) })
+      if (trace) trace.status=response.status
       if (!response.ok) throw new PayPalAuthenticationError(response.status)
       const result = await gatewayRead('paypal',response.json())
       if (typeof result.access_token !== 'string' || !result.access_token) throw new PayPalAuthenticationError(response.status)
@@ -62,11 +67,20 @@ export class PayPalClient {
       for (const [id, saved] of this.tokens) if (saved.expires <= Date.now()) this.tokens.delete(id)
       this.tokens.set(key, token)
     }
-    const response = await gatewayFetch('paypal',this.transport,base + route, { method, redirect: 'error', headers: {
+    // The shared request deadline may expire before the transport runs.
+    if (trace) { trace.stage='prepare_order'; trace.status=undefined }
+    const transport: typeof fetch = trace ? (url,init)=>{
+      trace.stage='create_order'
+      return this.transport(url,init)
+    } : this.transport
+    const response = await gatewayFetch('paypal',transport,base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
       body: body === undefined ? undefined : body instanceof RawVerification ? body.json : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
+    if (trace) trace.status=response.status
     if (!response.ok) {
+      if (trace && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json')
+        trace.recordError(await gatewayRead('paypal',response.json()).catch(()=>null))
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {

@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnToken, storefrontReturnUrls, storefrontTokenPattern } from '../payment-shared/security'
 import { checkoutOceanData, oceanCheckoutMethod } from '../oceanpayment/checkout-binding'
 import { recoverCapturedAttempt } from './recovery'
+import { CheckoutInitialization, checkoutInitialization } from '../paypal/initialization'
 import { PayPalOrderRequestError } from '../paypal/client'
 import { cancelOceanCheckout, retiredOcean, type OceanResult } from '../oceanpayment/cancel-checkout'
 import { open } from '../customer-account/cipher'
@@ -126,7 +127,7 @@ async function observed(db: Connection, native: CheckoutNative, row: Row, lookup
         // A session id is reserved before the provider issues an order.
         // Never infer absence from a lost binding after dispatch or capture.
         if (saved?.clearing || row.action_ciphertext || session?.data?.approval_url || session?.data?.order_id ||
-            saved?.order_id || row.state==='verifying') throw unavailable()
+            saved?.order_id || row.state==='verifying' || row.failure_code==='SESSION_INITIALIZATION_FAILED') throw unavailable()
         return {state:'expired',safeToRetry:true,unapproved:true}
       }
       // paypalEvidence validates the seal and config revision before GET.
@@ -224,14 +225,25 @@ function replayView(row: Row, result: Observation, secret: string) {
   return view(singleUse ? {...row,action_ciphertext:null} : row,result,secret)
 }
 
-async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string) {
+async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string, unissuedSession?: string) {
   await work.transaction(async db=>{
     if (result.state === 'completed' || result.state === 'captured_order_pending') await lockHeldSaleProducts(db,row.attempt_ref)
-    const {rows:[current]} = await db.query(`SELECT state,recovery_status FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
+    const {rows:[current]} = await db.query(`SELECT state,recovery_status,failure_code FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
     if (current.recovery_status==='manual_resolution_required') {
       result.state='captured_order_pending'
       delete result.order
       return
+    }
+    // A missing session alone is not proof: Medusa also deletes it on an
+    // ambiguous POST timeout. Require positive evidence from this invocation.
+    if (unissuedSession && row.provider_id==='pp_paypal_paypal' && result.state==='verifying' &&
+        current.state==='initiating' && current.recovery_status==='pending') {
+      const orphan = await db.query(`SELECT 1 FROM ${table} WHERE id=$1 AND (payment_session_id=$2 OR payment_session_id IS NULL)
+        AND gateway_binding IS NULL AND action_ciphertext IS NULL AND order_id IS NULL AND deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM payment_session WHERE id=$2)
+        AND NOT EXISTS (SELECT 1 FROM payment WHERE payment_session_id=$2)
+        AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE session_id=$2)`,[row.id,unissuedSession])
+      if (orphan.rows.length) result.state='declined'
     }
     if (row.provider_id==='pp_paypal_paypal' && !rejected(row.state) && safeToRetry(result) &&
         (row.state==='expired' || new Date(row.expires_at).getTime()<=Date.now())) {
@@ -259,6 +271,12 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
     else if (current.state === 'expired' && !result.installmentApproved &&
              !['captured_order_pending','completed','declined','cancelled'].includes(result.state)) result.state=current.state
     const {state,order} = result
+    if (state!=='completed' && state!=='captured_order_pending') {
+      // A replay has no new failure of its own. Keep an uncertain initial
+      // dispatch marked even if a later complete sees a missing session.
+      if (current.failure_code==='SESSION_INITIALIZATION_FAILED') failure=current.failure_code
+      else failure ??= current.failure_code ?? undefined
+    }
     if (state==='completed' || state==='captured_order_pending') {
       const allocated = await settleCapturedHolds(db,row.id)
       if (!allocated && state==='captured_order_pending') failure = lostSaleHold
@@ -286,15 +304,22 @@ function alertPending(row:Row) {
 
 async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, row: Row, caller: CheckoutCaller, secret: string) {
   let failed = false
-  try { await native.initiate(cart,row,caller.ip,secret) } catch { failed = true }
+  const trace = new CheckoutInitialization(row.attempt_ref)
+  try {
+    await checkoutInitialization.run(trace,()=>native.initiate(cart,row,caller.ip,secret))
+  } catch (error) {
+    failed = true
+    trace.log(row.provider_id,error)
+  }
   const saved = (await db.query(`SELECT * FROM ${table} WHERE id=$1`,[row.id])).rows[0]
   const result = await observed(db,native,saved)
   // No capture has started during initiation. A missed initial lookup must not
   // turn a valid unpaid redirect into an un-cancellable verifying attempt.
-  if (saved.provider_id==='pp_paypal_paypal' && saved.action_ciphertext && result.state==='verifying' && !result.processing)
+  if (!failed && saved.provider_id==='pp_paypal_paypal' && saved.action_ciphertext && result.state==='verifying' && !result.processing)
     result.state='awaiting_provider'
-  if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating') result.state = 'declined'
-  await persist(db,native,saved,result,failed ? 'SESSION_INITIALIZATION_FAILED' : undefined)
+  if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating')
+    result.state = saved.gateway_binding || saved.order_id || trace.session ? 'verifying' : 'declined'
+  await persist(db,native,saved,result,failed ? 'SESSION_INITIALIZATION_FAILED' : undefined, failed ? trace.unissuedSession : undefined)
   return view(saved,result,secret)
 }
 
