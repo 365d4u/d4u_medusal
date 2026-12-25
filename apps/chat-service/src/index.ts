@@ -12,7 +12,7 @@ async function start() {
   const {app,streams,media} = await createApp(pool,c)
   const worker = await run({pgPool:pool,concurrency:2,noHandleSignals:true,taskList:tasks(pool,c,media,streams)})
   let closing = false
-  let stopQueue:()=>Promise<void> = async()=>{}
+  const stopQueue = await consume(c,pool,streams)
   const shutdown = async (code:number)=>{
     if (closing) return
     closing = true
@@ -22,8 +22,6 @@ async function start() {
     await app.close()
     await pool.end()
   }
-  stopQueue = await consume(c,pool,streams,()=>void shutdown(1))
-  if (closing) return
   worker.promise.catch(()=>void shutdown(1))
   process.once('SIGINT',()=>void shutdown(0))
   process.once('SIGTERM',()=>void shutdown(0))
