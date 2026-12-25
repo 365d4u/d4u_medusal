@@ -1,0 +1,390 @@
+import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { appendFile, copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { classify, orderNumber, protectedStages, safeName } from '../classifier.mjs'
+import { parse } from '../cli.mjs'
+import { paths } from '../compressor.mjs'
+import { createClient } from '../pds-client.mjs'
+import { delta, scan, sync } from '../pipeline.mjs'
+import { checkpoints, defaultRoot, digest, initialize, load, save } from '../state.mjs'
+
+const order = 'CD26DEC0035'
+async function workspace(t) {
+  const root = await mkdtemp(join(process.env.PDS_TEST_WORKDIR || defaultRoot, '.pipeline-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await initialize(root)
+  return root
+}
+
+test('order prefixes are anchored and case insensitive', () => {
+  for (const id of [order, 'TE10', 'YP123', 'GF9']) assert.equal(orderNumber(id.toLowerCase() + ' sample'), id)
+  for (const value of [' ' + order, 'ABC', 'CD26DE12']) assert.equal(orderNumber(value), null)
+})
+
+for (const [stage, names] of Object.entries({
+  sketch: ['首稿.png', order.toLowerCase() + ' 圆盘吊坠.jpg', '12mm-22蛇头古巴_02.jpg', '6mm-古巴-W_01.jpg'],
+  cad: ['大型排石.jpg', '排石确认.webp', '大型完成-改.png', '3d确认改1.jpg', order + '3D图.jpg'],
+  wax: ['蜡模12.12.jpg', '蜡模12.25.mp4', '蜡模12.10/20261209_172437.jpg', '出蜡/IMG.mov'],
+  casting: ['倒模12.15.mp4', '银模/IMG.png', '执模/sub/file.jpg'],
+  finished: ['成品/IMG.jpg', '出货.mp4', '发货/IMG.avi'],
+})) {
+  test('include ' + stage, () => {
+    for (const name of names) {
+      const row = classify(order, name)
+      assert.equal(row.stage, stage, name)
+      assert.equal(row.decision, 'include')
+    }
+  })
+}
+test('versions and conservative fallback', () => {
+  assert.equal(classify(order, '大型完成-改.jpg').version_hint, '-改')
+  assert.equal(classify(order, '3D图改1.png').version_hint, '改1')
+  for (const name of ['20261212_150318.mp4', 'IMG_xxxx.jpg', '蜡模/sub/a.jpg', '3D图.mp4',
+    '首稿.mov', order + '3D.png', 'GF10.jpg']) {
+    assert.equal(classify(order, name).decision, 'needs_review')
+  }
+})
+test('global exclusions override all include and archive rules', () => {
+  for (const ext of 'dxf stl 3dm obj xlsx pdf psd ai zip rar txt exe'.split(' ')) {
+    assert.equal(classify(order, '成品/首稿.' + ext).reason, 'non_media_extension')
+  }
+  for (const token of '分色图 石资料 3d打印文件 打印文件 石重表 内部 工艺单 报价'.split(' ')) {
+    assert.equal(classify(order, '蜡模12.12/' + token + '.jpg').reason, 'internal_factory_file')
+    assert.equal(classify(order, '1/' + token + '.mp4').decision, 'blocked')
+  }
+  for (const dir of ['1', '123', '旧', 'BACKUP', '备份']) {
+    assert.equal(classify(order, dir + '/蜡模/首稿.jpg').decision, 'archived_subdir')
+  }
+})
+test('protected stages normalize both input shapes and fail closed for malformed rules', () => {
+  const rows = [{ order_no: order.toLowerCase(), stage: 'sKetch' }]
+  for (const input of [rows, { protected: rows }]) {
+    const set = protectedStages(input)
+    assert.equal(classify(order, '首稿.png', set).decision, 'protected_admin_stage')
+    assert.equal(classify(order, '成品.png', set).decision, 'include')
+    assert.equal(classify('GF10', '首稿.png', set).decision, 'include')
+    assert.equal(classify(order, '内部首稿.png', set).decision, 'blocked')
+  }
+  for (const input of [null, {}, [{}], [{ order_no: order, stage: 'other' }]]) {
+    assert.throws(() => protectedStages(input))
+  }
+})
+
+test('scan masks free text, summarizes all decisions and sync protects old and merged manifests', async t => {
+  const root = await workspace(t)
+  const folder = (file_id, name) => ({ file_id, name, type: 'folder' })
+  const file = (file_id, name) => ({ file_id, name, type: 'file', revision_id: '1' })
+  const tree = {
+    root: [folder('y', '2026年')], y: [folder('m', '12月DEC')],
+    m: [folder('o', order + ' PRIVATE'), folder('n', 'PRIVATE')],
+    o: [folder('w', '蜡模'), folder('b', '1'), file('a', 'IMG_PRIVATE.png'), file('c', '出蜡.jpg')],
+    w: [file('d', '分色图.jpg'), file('e', 'PRIVATE.jpg')], b: [file('f', '首稿.jpg')],
+  }
+  let calls = 0
+  const client = { listAllFiles: id => tree[id], downloadToFile() { calls++ } }
+  const protectedSet = protectedStages([{ order_no: order.toLowerCase(), stage: 'WAX' }])
+  const options = { root, year: '2026年', month: '12月DEC', concurrency: 4, tag: 'test', protectedSet }
+  const stats = await scan(client, options)
+  assert.deepEqual(stats.counts, { include: 0, blocked: 1, archived_subdir: 1, needs_review: 1, protected_admin_stage: 2 })
+  assert.equal(stats.samples['IMG_xxxx.png'], 1)
+  const manifest = join(root, 'reports/test-manifest.json')
+  for (const path of [manifest, join(root, 'reports/test-summary.md')]) assert.doesNotMatch(await readFile(path, 'utf8'), /PRIVATE/)
+  const { items } = await load(manifest)
+  const old = items.filter(i => i.stage === 'wax').map(i => ({ ...i, decision: 'include' }))
+  await save(manifest, { items: old })
+  assert.equal((await sync(client, { ...options, manifest })).processed, 0)
+  await save(manifest, { items: [items.find(i => i.stage === 'wax'), ...old] })
+  assert.equal((await sync(client, { root, concurrency: 4, manifest })).processed, 0)
+  assert.equal(calls, 0)
+  assert.deepEqual(await readdir(join(root, 'raw')), [])
+})
+
+test('client pagination, retry delays, concurrency, credential isolation and sanitized errors', async t => {
+  const key = randomUUID()
+  const previous = process.env.PDS_API_KEY
+  process.env.PDS_API_KEY = key
+  t.after(() => {
+    if (previous === undefined) delete process.env.PDS_API_KEY
+    else process.env.PDS_API_KEY = previous
+  })
+  let active = 0, peak = 0
+  const delays = [], statuses = [429, 502], requests = []
+  const client = createClient({ concurrency: 2, wait: ms => delays.push(ms), request: async (url, options) => {
+    requests.push(options)
+    if (statuses.length) return new Response(null, { status: statuses.shift() })
+    if (url.pathname.endsWith('get_download_url')) return Response.json({ url: 'https://example.invalid/signed' })
+    if (url.pathname.endsWith('search')) throw new Error(key)
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    const { marker } = JSON.parse(options.body)
+    return Response.json({ items: [marker], next_marker: marker ? '' : 'more' })
+  } })
+  assert.deepEqual(await client.listAllFiles('root'), ['', 'more'])
+  assert.deepEqual(delays, [500, 1000])
+  await Promise.all(Array.from({ length: 6 }, () => client.listFiles('root')))
+  assert.equal(peak, 2)
+  assert.ok(requests[0].headers.Authorization === 'Bearer ' + key)
+  await assert.rejects(client.searchFiles('query'), /^Error: PDS retries exhausted$/)
+})
+
+test('delta advances only on complete pagination and distinguishes change kinds', async t => {
+  const root = await workspace(t)
+  const options = { root, drive: '1070' }
+  await delta({ getLastCursor: () => ({ cursor: 'a' }) }, { ...options, init: true })
+  const path = join(root, 'state/delta-cursor.json')
+  const first = { items: [{ action: 'create' }], next_cursor: 'b', has_more: true }
+  await assert.rejects(delta({ listDelta: () => first }, options))
+  assert.equal((await load(path)).cursor, 'a')
+  const last = { items: [{ action: 'update' }, { deleted: true }, {}], next_cursor: 'c' }
+  assert.deepEqual(await delta({ listDelta: cursor => cursor === 'a' ? first : last }, options),
+    { added: 1, overwritten: 1, deleted: 1, unknown: 1 })
+  assert.equal((await load(path)).cursor, 'c')
+})
+
+test('CLI validates flags before IO', () => {
+  const scanArgs = ['scan', '--year', '2026年', '--month', '12月DEC']
+  assert.equal(parse(scanArgs).tag, '2026-12')
+  assert.equal(parse(['sync', '--manifest', 'file', '--protected-stages', 'guard']).protection, 'guard')
+  assert.equal(parse(['delta', '--init-cursor']).drive, '1070')
+  for (const args of [[], ['scan'], [...scanArgs, '--tag', '../x'], ['sync'], ['sync', '--manifest', 'x', '--orders', 'bad'],
+    ['sync', '--manifest', 'x', '--keep-raw', '--clean-raw'], ['delta', '--concurrency', '0'],
+    ['delta', '--drive-id', 'invalid'], ['delta', '--base-url', 'http://example.invalid']]) {
+    assert.throws(() => parse(args))
+  }
+})
+
+test('real WebP and H.264/AAC, SHA paths, resume, corrupt output repair and cleanup', async t => {
+  const root = await workspace(t)
+  const manifest = join(root, 'reports/input.json')
+  const sources = {}
+  const items = []
+  for (const [id, size] of [['png', '2500x100'], ['bmp', '32x48'], ['mp4', '64x48']]) {
+    const path = join(root, 'fixture.' + id)
+    sources[id] = path
+    execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=' + size,
+      ...(id === 'mp4' ? ['-f', 'lavfi', '-i', 'anullsrc', '-t', '0.2'] : ['-frames:v', '1']), path])
+    items.push({ order_no: order, stage: 'wax', decision: 'include', file_id: id, revision_id: 'v1',
+      original_name: safeName('20261209_172437.' + id), pds_sha1: await digest(path, 'sha1'), size_raw: (await stat(path)).size })
+  }
+  await save(manifest, { items })
+  const options = { root, manifest, concurrency: 3 }
+  let calls = 0
+  const client = { downloadToFile(id, tmp) { calls++; return copyFile(sources[id], tmp) } }
+  assert.deepEqual(await sync(client, options), { processed: 3, skipped: 0, failed: 0 })
+  const log = join(root, 'state/checkpoint.jsonl')
+  await appendFile(log, '{"partial"')
+  const state = await checkpoints(root)
+  for (const item of items) {
+    const row = state.get(item)
+    const ext = item.file_id === 'mp4' ? 'mp4' : 'webp'
+    const { local, r2_key } = paths('wax', row.r2_sha256, ext)
+    assert.match(local, /^processed\/wax\/([0-9a-f]{2})\/\1[0-9a-f]{62}\.(mp4|webp)$/)
+    assert.equal(row.r2_key, r2_key)
+    assert.equal(row.r2_key, local.replace('processed', 'c365/order-media'))
+    assert.ok(row.size_processed > 0)
+    assert.equal(await digest(join(root, local)), row.r2_sha256)
+    assert.deepEqual([row.width, row.height], { png: [2400, 96], bmp: [32, 48], mp4: [64, 48] }[item.file_id])
+    if (ext === 'mp4') {
+      const streams = execFileSync('/opt/homebrew/bin/ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,pix_fmt',
+        '-of', 'json', join(root, local)])
+      assert.deepEqual(JSON.parse(streams).streams, [{ codec_name: 'h264', pix_fmt: 'yuv420p' }, { codec_name: 'aac' }])
+    }
+  }
+  assert.equal((await sync(client, options)).skipped, 3)
+  assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 3)
+  await writeFile(join(root, paths('wax', state.get(items[0]).r2_sha256, 'webp').local), 'broken')
+  assert.deepEqual(await sync(client, { ...options, clean: true }), { processed: 1, skipped: 2, failed: 0 })
+  assert.equal(calls, 3)
+  assert.deepEqual(await readdir(join(root, 'raw', order)), [])
+  await save(manifest, { items: [{ ...items[0], pds_sha1: '0'.repeat(40) }] })
+  assert.equal((await sync(client, options)).failed, 1)
+  assert.equal(JSON.parse(await readFile(join(root, 'state/failed.jsonl'))).error_code, 'sha1_mismatch')
+  assert.deepEqual(await readdir(join(root, 'raw', order)), [])
+})
+
+test('redacted names are stable and internal media cannot be re-enabled by changing decision alone', async t => {
+  for (const name of ['IMG_9876.jpg', '20261212_150318.mp4', '3D图改1.jpg', '首稿.png', 'private.webp']) {
+    assert.equal(safeName(safeName(name)), safeName(name))
+  }
+  const root = await workspace(t)
+  const manifest = join(root, 'reports/invalid.json')
+  const item = { decision: 'include', stage: 'wax', file_id: 'id', order_no: order, revision_id: '1' }
+  for (const original_name of ['分色图.jpg', '../other.jpg', 'original-private-name.jpg']) {
+    await save(manifest, { items: [{ ...item, original_name }] })
+    await assert.rejects(sync({}, { root, manifest, concurrency: 1 }), /Invalid manifest item/)
+  }
+  assert.deepEqual(await readdir(join(root, 'raw')), [])
+})
+
+test('numbered sketch drafts preserve revision labels', () => {
+  for (const draft of ['初稿', '改稿', '二稿', '三稿', '终稿', '修改稿']) {
+    for (const index of ['01', '02', '03', '04']) {
+      const row = classify(order, draft + '_' + index + '.jpg')
+      assert.equal(row.decision, 'include')
+      assert.equal(row.stage, 'sketch')
+      assert.equal(row.version_hint, ['初稿', '终稿'].includes(draft) ? null : draft)
+    }
+  }
+  assert.equal(classify(order, '设计-改稿_01.jpg').version_hint, '改稿')
+})
+
+test('root product views require an allowed keyword, index and image extension', () => {
+  for (const product of '戒指 耳钉 耳环 链子模板 手链 项链 吊坠 牙套 手镯 手表'.split(' ')) {
+    for (const suffix of ['_01.jpg', '_05.JPEG', '_09.webp']) {
+      const row = classify(order, '金色' + product + '设计' + suffix)
+      assert.equal(row.decision, 'include')
+      assert.equal(row.stage, 'sketch')
+    }
+  }
+  for (const name of ['image.png', '20261212_150318.mp4', '20261212_150318.jpg', '其他/戒指_01.jpg',
+    '戒指_00.jpg', '戒指_10.jpg', '戒指_1.jpg', '戒指.jpg', '吊坠_02.png', '手链_03.mp4',
+    '未知_01.jpg', '3D戒指_01.jpg', '初稿_01.mov', '改稿_05.jpg']) {
+    assert.equal(classify(order, name).decision, 'needs_review', name)
+  }
+})
+
+test('new sketch rules respect exclusions, explicit stages and admin protection', () => {
+  const set = protectedStages([{ order_no: order, stage: 'sketch' }])
+  for (const name of ['改稿_01.jpg', '戒指_09.webp']) {
+    assert.equal(classify(order, name, set).decision, 'protected_admin_stage')
+    assert.equal(classify(order, '分色图' + name).decision, 'blocked')
+    assert.equal(classify(order, '旧/' + name).decision, 'archived_subdir')
+    assert.equal(classify(order, '蜡模/' + name).stage, 'wax')
+    assert.equal(classify(order, '3D确认' + name).stage, 'cad')
+  }
+})
+
+test('historical CD years and mixed legacy admin IDs load together', () => {
+  const historical = 'CD2022OCT168'
+  assert.equal(orderNumber('cd2022oct168 备注'), historical)
+  assert.equal(orderNumber('CD20222OCT168'), null)
+  assert.deepEqual(parse(['sync', '--manifest', 'input', '--orders', 'cd2022oct168']).orders, [historical])
+  const ids = [order, 'cd2022oct168', '#old_12-a', 'x1', 'z'.repeat(64)]
+  const set = protectedStages({ protected: ids.map(order_no => ({ order_no, stage: 'Sketch' })) })
+  for (const id of ids) {
+    assert.equal(classify(id, '首稿.jpg', set).decision, 'protected_admin_stage')
+  }
+  assert.equal(classify(historical, historical + ' 设计.jpg', set).decision, 'protected_admin_stage')
+  for (const order_no of ['', ' ', 'a', 'x'.repeat(65), '../x', 'a b', 'aß']) {
+    assert.throws(() => protectedStages([{ order_no, stage: 'sketch' }]), /Invalid protected stage/)
+  }
+})
+
+test('native HTTPS isolates redirects, retries interrupted streams and publishes only complete files', async t => {
+  const root = await workspace(t)
+  const previous = process.env.PDS_API_KEY
+  process.env.PDS_API_KEY = randomUUID()
+  t.after(() => {
+    if (previous === undefined) delete process.env.PDS_API_KEY
+    else process.env.PDS_API_KEY = previous
+  })
+  const path = join(root, 'download')
+  await writeFile(path, 'old')
+  const calls = [], delays = []
+  const steps = [429, 503, 'disconnect', 301, 302, 200]
+  const client = createClient({
+    request: async () => Response.json({ url: 'https://example.invalid/start' }),
+    wait: async ms => {
+      delays.push(ms)
+      assert.equal(await readFile(path, 'utf8'), 'old')
+    },
+    get(url, options, receive) {
+      calls.push({ url, options })
+      const req = new EventEmitter()
+      req.destroy = error => req.emit('error', error)
+      const step = steps.shift()
+      queueMicrotask(() => {
+        if (step === 'timeout') return req.emit('timeout')
+        const response = Readable.from(step === 'disconnect' ? (async function* () {
+          yield 'incomplete'
+          throw new Error('private network detail')
+        })() : ['ok'])
+        response.statusCode = step === 'disconnect' ? 200 : step
+        response.complete = true
+        response.headers = { location: step === 301 ? '/relative' : 'https://cdn.invalid/final' }
+        receive(response)
+      })
+      return req
+    },
+  })
+  await client.downloadToFile('id', path)
+  assert.deepEqual(delays, [500, 1000, 2000])
+  assert.equal(await readFile(path, 'utf8'), 'ok')
+  assert.equal(calls[4].url.pathname, '/relative')
+  assert.equal(calls[5].url.hostname, 'cdn.invalid')
+  for (const { options } of calls) {
+    assert.equal(options.agent, false)
+    assert.equal(options.headers, undefined)
+    assert.equal(options.timeout, 60_000)
+    assert.ok(options.signal instanceof AbortSignal)
+  }
+  await writeFile(path, 'old')
+  steps.push('timeout', 'timeout', 'timeout', 'disconnect', 403)
+  await assert.rejects(client.downloadToFile('id', path), /^Error: PDS retries exhausted$/)
+  await assert.rejects(client.downloadToFile('id', path), /PDS HTTP 403/)
+  assert.deepEqual(delays.slice(3), [500, 1000, 2000])
+  assert.equal(await readFile(path, 'utf8'), 'old')
+  assert.ok(!(await readdir(root)).some(name => name.endsWith('.tmp')))
+})
+
+test('sync isolates bad files, retries special image headers via PNG and keeps failures private', async t => {
+  const root = await workspace(t)
+  const manifest = join(root, 'reports/input.json')
+  const bmp = join(root, 'fixture.bmp')
+  execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=32x32',
+    '-frames:v', '1', bmp])
+  const items = ['empty', 'broken', 'offline', 'video', 'valid'].map(file_id => ({
+    file_id, stage: 'wax', order_no: order, decision: 'include', revision_id: 'v1',
+    original_name: file_id === 'video' ? 'other.mp4' : 'other.jpg',
+  }))
+  await save(manifest, { items })
+  const client = {
+    async downloadToFile(id, tmp) {
+      if (id === 'valid') return copyFile(bmp, tmp)
+      await writeFile(tmp, id === 'empty' ? '' : 'PRIVATE')
+      if (id === 'offline') throw new Error('PRIVATE signed URL')
+    },
+  }
+  const counts = await sync(client, { root, manifest, concurrency: 2 })
+  assert.deepEqual(counts, { processed: 1, skipped: 0, failed: 4 })
+  const log = await readFile(join(root, 'state/failed.jsonl'), 'utf8')
+  assert.doesNotMatch(log, /PRIVATE|signed URL|original_name/)
+  const rows = log.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(rows.length, 4)
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.file_id, row.error_code])), {
+    empty: 'zero_bytes', offline: 'download_failed', video: 'ffmpeg_failed', broken: 'corrupt_media',
+  })
+  for (const row of rows) {
+    assert.equal(row.r2_key, null)
+    assert.equal(row.stage, 'wax')
+    assert.equal(row.order_no, order)
+    assert.ok(row.message && Date.parse(row.failed_at))
+  }
+  assert.equal(JSON.parse(await readFile(join(root, 'state/checkpoint.jsonl'))).file_id, 'valid')
+  assert.deepEqual(await readdir(join(root, 'processed')), ['wax'])
+  assert.ok(!(await readdir(join(root, 'raw', order))).some(name => name.endsWith('.tmp')))
+})
+
+test('CLI retries failed cached files, prints counts and optionally exits nonzero after sync', async t => {
+  const root = await workspace(t)
+  const manifest = join(root, 'reports/input.json')
+  const raw = join(root, 'raw', order, 'bad_other.jpg')
+  await save(raw, 'invalid')
+  await save(manifest, { items: [{ file_id: 'bad', order_no: order, stage: 'wax', decision: 'include',
+    original_name: 'other.jpg', pds_sha1: await digest(raw, 'sha1') }] })
+  for (const strict of [false, true]) {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, '../cli.mjs'), 'sync',
+      '--workdir', root, '--manifest', manifest, ...(strict ? ['--fail-on-error'] : [])],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, PDS_API_KEY: randomUUID() } })
+    assert.equal(result.status, strict ? 1 : 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { processed: 0, skipped: 0, failed: 1 })
+    assert.match(result.stderr, /Failed files: 1/)
+  }
+  assert.equal((await readFile(join(root, 'state/failed.jsonl'), 'utf8')).trim().split('\n').length, 2)
+})
