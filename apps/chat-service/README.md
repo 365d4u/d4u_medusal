@@ -28,9 +28,22 @@ npm start
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
 | CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、live_chat_testing、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、live_chat_official、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
-| MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭。真实回流需要开启并提供 AMQPS 凭据，vhost 为 crm_customer_events。持久化 topic 交换机 365d.customer_events.v1，按 workspace.&lt;id&gt;.customer.# 绑定。默认队列 d4u.live-chat.&lt;id&gt;。由 broker 配置死信策略。断连退出供进程管理器重启。 |
-| 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_BEARER_TOKEN`, `CRM_MEDIA_ORIGINS` | 以当前工作区只读 Bearer 访问 /open-api/v1/customers/:id/visible-messages，limit=50，响应按 messages 和 next_cursor 解析。省略任一 API 凭据则跳过。失败回滚，后续请求重试。CRM 媒体仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
+| MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
+| 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
+| CRM 媒体 | `CRM_MEDIA_ORIGINS` | 仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
 | 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶及最小读写权限，关闭公开域名。桶 CORS 允许官网 PUT、GET、Content-Type 和 If-None-Match。禁止缓存鉴权响应和记录签名 URL。 |
+
+### CRM 历史鉴权
+
+配置 `CRM_OPEN_API_BASE_URL=https://crm.365d4u.com`，由密钥管理系统注入成对的 `CRM_OPEN_API_CLIENT_ID` 与 `CRM_OPEN_API_CLIENT_SECRET`。默认向同源 `/api/auth/oauth2/token` 提交 URL 编码表单，使用 `grant_type=client_credentials` 和默认 `CRM_OPEN_API_SCOPE=message:read`。自定义签发地址时指定完整的 `CRM_OPEN_API_TOKEN_URL`。服务只在内存中缓存令牌，按 `expires_in` 在到期前 60 秒内的首次请求换签，并发请求共享换签。只有未配置客户端凭据时才使用静态 `CRM_OPEN_API_BEARER_TOKEN`。
+
+历史分页请求 `GET /open-api/v1/customers/:customerId/visible-messages` 每页携带 Bearer、`X-Workspace-Id` 和 `limit=50`，用 `next_cursor` 续取。OAuth 请求遇 401 时清除对应令牌并重试当前页一次。静态令牌、403 及其他失败不换签。失败时回滚该客户的本次回填，后续请求可重新尝试。
+
+### RabbitMQ 预建队列
+
+Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSIVE_QUEUE=true` 和 `CRM_MQ_QUEUE=live_chat.crm_events.test.v1`。升级时请替换环境中已显式设置的旧队列名。使用消费账号 `medusa_testing_sub` 连接 `zerniomq.custom365d.com:5671` 的 `crm_customer_events` vhost。运维负责 topic 交换机 `365d.customer_events.v1`、绑定 `workspace.2.customer.#` 和队列的死信交换机 `365d.customer_events.dlx.v1`。生产请显式指定工作区 1 的预建队列。
+
+默认先用 `checkQueue` 被动检查，再消费，不声明交换机、队列或绑定。仅本地开发需要主动创建时设置 `CRM_MQ_PASSIVE_QUEUE=false`，生产模式禁用主动声明。连接或订阅中断后，服务继续响应 HTTP，MQ 从 1 秒起指数退避并加入随机抖动，最长 30 秒，恢复时重新订阅。错误格式、工作区不匹配等永久错误直接拒收，临时错误延迟 1 秒重投一次，再失败由预建死信策略处理。
 
 ## 客户端
 

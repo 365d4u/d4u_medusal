@@ -10,9 +10,14 @@ const settings = z.object({
   CRM_LIVE_CHAT_ACCOUNT_ID:z.enum(['live_chat_testing','live_chat_official']),
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_OPEN_API_BEARER_TOKEN:z.string().min(1).optional(),
+  CRM_OPEN_API_TOKEN_URL:z.url({protocol:/^https?$/}).optional(),
+  CRM_OPEN_API_CLIENT_ID:z.string().min(1).optional(),
+  CRM_OPEN_API_CLIENT_SECRET:z.string().min(1).optional(),
+  CRM_OPEN_API_SCOPE:z.string().trim().min(1).default('message:read'),
   CRM_MEDIA_ORIGINS:z.string().default('').transform(s=>s.split(',').filter(Boolean).map(v=>new URL(v).origin)),
   CRM_WORKSPACE_ID:z.enum(['1','2']),
   CRM_MQ_SYNC_ENABLED:enabled,
+  CRM_MQ_PASSIVE_QUEUE:z.enum(['true','false']).default('true').transform(v=>v==='true'),
   CRM_MQ_URL:z.url().optional(),
   CRM_MQ_QUEUE:z.string().min(1).default('d4u.live-chat'),
   CRM_MQ_EXCHANGE:z.string().min(1).default('365d.customer_events.v1'),
@@ -29,10 +34,19 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
   const c = settings.parse(env)
   if (c.CRM_LIVE_CHAT_WEBHOOK_SECRET===c.LIVE_CHAT_JWT_SECRET) throw Error('Provide independent secrets')
   if ((c.CRM_WORKSPACE_ID==='1')!==(c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official')) throw Error('Workspace/account mismatch')
-  if (env.NODE_ENV==='production' && c.CRM_OPEN_API_BASE_URL && !c.CRM_OPEN_API_BASE_URL.startsWith('https://'))
-    throw Error('Open API requires HTTPS')
+  if (!!c.CRM_OPEN_API_CLIENT_ID!==!!c.CRM_OPEN_API_CLIENT_SECRET)
+    throw Error('Open API requires both client ID and client secret')
+  for (const endpoint of [c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL]) {
+    if (!endpoint) continue
+    const url = new URL(endpoint)
+    const local = env.NODE_ENV!=='production' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)
+    if (url.username || url.password || (!local && url.protocol!=='https:')) throw Error('Open API requires HTTPS')
+  }
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_URL) throw Error('Missing RabbitMQ URL')
-  if (!env.CRM_MQ_QUEUE) c.CRM_MQ_QUEUE+='.'+c.CRM_WORKSPACE_ID
+  if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_PASSIVE_QUEUE && env.NODE_ENV==='production')
+    throw Error('Production requires a preconfigured RabbitMQ queue')
+  if (!env.CRM_MQ_QUEUE) c.CRM_MQ_QUEUE = c.CRM_MQ_PASSIVE_QUEUE && c.CRM_WORKSPACE_ID==='2'
+    ? 'live_chat.crm_events.test.v1' : 'd4u.live-chat.'+c.CRM_WORKSPACE_ID
   if (env.NODE_ENV==='production' && (c.CRM_LIVE_CHAT_DRY_RUN ||
     !c.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL?.startsWith('https://') || !c.LIVE_CHAT_R2_ENDPOINT?.startsWith('https://') ||
     !c.LIVE_CHAT_R2_PRIVATE_BUCKET || !c.LIVE_CHAT_R2_ACCESS_KEY_ID || !c.LIVE_CHAT_R2_SECRET_ACCESS_KEY))

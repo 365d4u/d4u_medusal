@@ -6,6 +6,7 @@ import { ChatError, type Config } from '../config'
 import { chatPageQuery, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
   liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
 import { bind,enqueue,publicMessage,scope,unread,visible } from '../db/messages'
+import { historyClient } from '../crm-bridge/history-client'
 import { backfill } from '../crm-bridge/history'
 import type { Streams } from '../stream'
 import type { Media } from '../media'
@@ -26,6 +27,7 @@ function authenticate(req:FastifyRequest,config:Config) {
 }
 
 export async function client(app:FastifyInstance,{pool,config,streams,media}:Dependencies) {
+  const readHistory = historyClient(config)
   app.decorateRequest('customer')
   app.addHook('onRequest',async (req,reply)=>{
     reply.header('Cache-Control','private, no-store')
@@ -39,7 +41,7 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
   app.get('/messages',async req=>{
     const q = chatPageQuery.parse(req.query)
     const a = req.customer
-    if (a.allow_crm_history) await backfill(pool,config,a)
+    if (a.allow_crm_history) await backfill(pool,config,a,readHistory)
     // Timeline pagination follows event time, including older messages imported after live sends.
     // after_seq is the monotonic catch-up feed, like SSE.
     const {rows} = await pool.query(`SELECT m.* ${visible} AND ($4='all' OR m.channel=$4)

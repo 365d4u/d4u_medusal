@@ -25,6 +25,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     if (req.method==='GET') {
       const url = new URL(req.url,'http://localhost')
       assert.equal(req.headers.authorization,'Bearer test-open-api')
+      assert.equal(req.headers['x-workspace-id'],'2')
       assert.equal(url.searchParams.get('limit'),'50')
       const crm = url.pathname.split('/')[4]
       if (crm!=='84001') return res.end(JSON.stringify({messages:[]}))
@@ -321,6 +322,30 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal((await sql("SELECT count(*)::int AS n FROM chat_messages WHERE medusa_customer_id='old'"))[0].n,2)
     assert.equal(historyReads,2)
   })
+  await t.test('OAuth history retries only the denied cursor and commits both pages once',async test=>{
+    const requests = []
+    let grants = 0
+    const api = await server((req,res)=>{
+      if (req.method==='POST') return res.end(JSON.stringify({access_token:'access'+(++grants),expires_in:600}))
+      const cursor = new URL(req.url,'http://localhost').searchParams.get('cursor')
+      requests.push([cursor,req.headers.authorization,req.headers['x-workspace-id']])
+      if (cursor && grants===1) { res.statusCode=401; return res.end() }
+      const record = {...event,canonical_crm_id:'84002',crm_message_id:cursor?'8022':'8021'}
+      res.end(JSON.stringify({messages:[record],next_cursor:cursor?null:'next+page'}))
+    })
+    test.after(()=>api.http.close())
+    const oauth = await createApp(pool,{...c,CRM_OPEN_API_BASE_URL:api.url,CRM_OPEN_API_CLIENT_ID:'local-id',
+      CRM_OPEN_API_CLIENT_SECRET:'local-secret',CRM_OPEN_API_BEARER_TOKEN:undefined})
+    test.after(()=>oauth.app.close())
+    const auth = token('oauth','84002')
+    for (let i=0;i<2;i++) {
+      const result = await oauth.app.inject({url:'/v1/chat/messages',headers:{authorization:auth}})
+      assert.equal(result.statusCode,200)
+      assert.equal(result.json().messages.length,2)
+    }
+    assert.equal(grants,2)
+    assert.deepEqual(requests,[[null,'Bearer access1','2'],['next+page','Bearer access1','2'],['next+page','Bearer access2','2']])
+  })
   await t.test('customer merge updates local binding, never transfers messages to another Medusa account',async()=>{
     await sync('customer.merged',{from_crm_id:'701',to_crm_id:'703'})
     assert.equal((await sql("SELECT live_chat_crm_id FROM chat_customer_bindings WHERE medusa_customer_id='alice'"))[0].live_chat_crm_id,'703')
@@ -339,22 +364,27 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     await sync('customer.identity_reassigned',{medusa_customer_id:'reassigned',from_crm_id:'882',crm_id:'883'})
     assert.equal((await req(guest,'messages')).messages.length,0)
   })
-  await t.test('consumer binds only its workspace and rejects mixed or invalid payloads before ack',async test=>{
+  await t.test('passive consumer checks the existing queue, never declaring its DLX or bindings',async test=>{
     const calls = []
     let deliver
+    let setup
+    const queue = 'live_chat.crm_events.test.v1'
     const channel = {
-      on(){},async assertExchange(...args){calls.push(args)},async assertQueue(...args){calls.push(args)},
-      async bindQueue(...args){calls.push(args)},async prefetch(n){assert.equal(n,1)},
-      async consume(queue,handler){deliver=handler},
+      on(){},async checkQueue(name){calls.push(['check',name])},async prefetch(n){assert.equal(n,1)},
+      async consume(name,handler){calls.push(['consume',name]);deliver=handler},
       ack(){calls.push('ack')},nack(msg,multiple,requeue){calls.push(['nack',multiple,requeue])},
     }
-    test.mock.method(require('amqplib'),'connect',async()=>({
-      on(){},createChannel:async()=>channel,close:async()=>{},
-    }))
-    const close = await consume({...c,CRM_MQ_SYNC_ENABLED:true,CRM_MQ_URL:'amqps://test.invalid'},pool,streams,
-      ()=>assert.fail('unexpected disconnect'))
-    assert.deepEqual(calls[0],['365d.customer_events.v1','topic',{durable:true}])
-    assert.deepEqual(calls[2],['d4u.live-chat.2','365d.customer_events.v1','workspace.2.customer.#'])
+    const model = {createChannel:async()=>channel,close:async()=>{calls.push('restart')}}
+    test.mock.method(require('amqplib'),'connect',async(url,{recovery})=>{
+      assert.equal(recovery.waitForConnect,false)
+      assert.equal(recovery.factor,2)
+      assert.ok(recovery.maxDelay>recovery.initialDelay)
+      setup = recovery.setup
+      await setup(model)
+      return {on(){},close:async()=>{calls.push('shutdown')}}
+    })
+    const close = await consume({...c,CRM_MQ_SYNC_ENABLED:true,CRM_MQ_URL:'amqps://test.invalid'},pool,streams)
+    assert.deepEqual(calls,[['check',queue],['consume',queue]])
     const type = 'customer.visible_message.upserted'
     const fields = {routingKey:'workspace.2.'+type}
     for (const id of [1,2]) {
@@ -365,7 +395,15 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.deepEqual(calls.slice(-2),[['nack',false,false],'ack'])
     const [stored] = await sql("SELECT crm_revision FROM chat_messages WHERE crm_message_id='160'")
     assert.equal(stored.crm_revision,'5')
+    await deliver({fields,content:Buffer.from('not-json')})
+    assert.deepEqual(calls.at(-1),['nack',false,false])
+    await deliver(null)
+    assert.equal(calls.at(-1),'restart')
+    await setup(model)
+    assert.deepEqual(calls.slice(-2),[['check',queue],['consume',queue]])
     await close()
+    await deliver(null)
+    assert.equal(calls.at(-1),'shutdown')
   })
   await t.test('web-only scope isolates stale CRM links, replay, reads, uploads, pushes and queued delivery',async()=>{
     const sub = 'limited'
