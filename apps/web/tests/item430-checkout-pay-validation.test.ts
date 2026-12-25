@@ -817,7 +817,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       await body.filter({ hasText: 'methodType' }).waitFor()
       assert.deepEqual(JSON.parse(await body.innerText()), {
         methodType: 'init', cssUrl: origin + '/vendor/card-expiry-v1.css',
-        language: 'en_US', backUrl: origin + '/', showCardName: false,
+        language: 'en_US', backUrl: origin, showCardName: false,
       })
     }
     await openCard()

@@ -1,3 +1,4 @@
+import { paymentFetch } from './payment-fetch.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   ADDRESS_FIELD_ORDER,
@@ -243,7 +244,7 @@ async function cartBffRequest<T>(
     ...(hasJsonBody ? { 'Content-Type': 'application/json' } : {}),
   }
 
-  const response = await fetchImpl(path, {
+  const {response,rawText} = await paymentFetch(fetchImpl,path, {
     method,
     headers,
     credentials: options.credentials ?? 'same-origin',
@@ -251,7 +252,6 @@ async function cartBffRequest<T>(
     ...(hasJsonBody ? { body: JSON.stringify(body) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {

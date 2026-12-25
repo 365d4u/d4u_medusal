@@ -49,7 +49,7 @@ export function installmentReturnSession(record: InvoiceSelection, sessions: Att
 }
 
 export function invoicePaymentState(record: InvoiceSelection, order: {
-  status: string; payment_collections?: Collection[]; invoice_receipts?: Record<string, Receipt>
+  status: string; legacy_status?:InvoicePaymentState['status']; payment_collections?: Collection[]; invoice_receipts?: Record<string, Receipt>
 }): InvoicePaymentState {
   const collections = order.payment_collections ?? []
   const captured = collections.reduce((sum, collection) => sum + Math.round(Number(collection.captured_amount ?? 0) * 100), 0)
@@ -58,6 +58,7 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (['canceled', 'cancelled'].includes(order.status)) return { status: 'canceled' }
   if (captured >= Math.round(Number(record.amount) * 100)) return { status: 'paid' }
 
+  if (order.legacy_status && order.legacy_status!=='unpaid') return {status:order.legacy_status}
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
   if (sessions.some(session => {

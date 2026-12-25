@@ -19,15 +19,23 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
   return async (req: MedusaRequest, res: MedusaResponse) => {
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
+    const key=link==='token' ? req.params.token : String(req.headers['x-invoice-key'] || '')
+    const short=key.startsWith('irt_')
+    const reply=(data:any)=>{
+      if (short && data?.invoice) data.invoice.payment_path='/pay/'+key
+      return res.json(data)
+    }
     const legacy = await resolveWooInvoice(req.scope, link === 'number' ? req.params.number : undefined,
       link === 'number' ? String(req.headers['x-invoice-key'] || '') : req.params.token, action)
     if (legacy?.view) {
-      res.json({invoice:legacy.view})
+      reply({invoice:legacy.view})
       return
     }
     const record = legacy?.record ?? (link === 'token'
       ? await invoiceRecordByToken(req.params.token)
       : await invoiceRecord(req.params.number, String(req.headers['x-invoice-key'] || '')))
+    if (record.created_by==='api:woo-bill' && process.env.WOO_INVOICE_LINKS_ENABLED!=='true' &&
+        !short && action!=='complete') throw new MedusaError(MedusaError.Types.NOT_FOUND,'Invoice unavailable.')
     const { scope } = req
     if (action === 'view') {
       const order = await invoiceOrder(scope, record)
@@ -39,7 +47,7 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
         const purchases = capturedPurchases(order,'invoice')
         if (purchases.length) invoice.tracking_purchases = purchases
       }
-      res.json({ invoice })
+      reply({ invoice })
       return
     }
     const body = (action === 'complete' ? {} : req.body ?? {}) as Record<string, unknown>
@@ -50,10 +58,10 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
         if (link === 'token' && body.terms_accepted !== true)
           throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Please accept the terms before paying.')
         const ip = String(body.provider_id).startsWith('pp_oceanpayment') ? paymentIp(req) : ''
-        return beginInvoicePayment(scope, record, body, ip, trackingClient(req))
+        return beginInvoicePayment(scope, record, body, ip, trackingClient(req),key)
       }
       return completeInvoicePayment(scope, record, 'payment_return')
     })
-    res.json(result)
+    reply(result)
   }
 }

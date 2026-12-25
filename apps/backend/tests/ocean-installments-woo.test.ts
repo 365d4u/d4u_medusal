@@ -141,6 +141,8 @@ for (const plan of plans) {
     assert.deepEqual(await bill(), saved)
     assert.equal((await pg.query('SELECT * FROM d4u_woo_receipt')).rows.length, 1)
     process.env.WOO_INVOICE_LINKS_ENABLED = 'false'
+    assert.equal((await invoke('POST', gateway)).code, 200)
+    process.env.WOO_LEGACY_WEBHOOKS_ENABLED = 'false'
     assert.equal((await invoke('POST', gateway)).code, 404)
   })
 }

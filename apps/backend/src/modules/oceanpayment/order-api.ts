@@ -1,3 +1,4 @@
+import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { oceanFinality } from '../payment-shared/ocean-finality'
 import { CustomizationError } from '../customization/store'
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
@@ -45,7 +46,7 @@ async function boundedXml(response:Response) {
   const chunks:Buffer[]=[]
   let size=0
   for (;;) {
-    const {done,value}=await reader.read()
+    const {done,value}=await gatewayRead('ocean',reader.read())
     if (done) return Buffer.concat(chunks).toString('utf8')
     if ((size+=value.byteLength)>65536) {
       await reader.cancel()
@@ -70,7 +71,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
     sha256(['account','terminal', ...keys].map(key => data[key] ?? '').join('') + credentials.code)
   const request = { ...fields, account: credentials.account, terminal: credentials.terminal }
   const host = production ? 'https://query.oceanpayment.com' : 'https://test-query.oceanpayment.com'
-  const response = await transport(host + '/service/' + operation, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+  const response = await gatewayFetch('ocean',transport,host + '/service/' + operation, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/xml' },
     body: new URLSearchParams({ ...request, signValue: signature(request, operations[operation].request) }) })
   if (!response.ok) throw new Error('Oceanpayment request failed')

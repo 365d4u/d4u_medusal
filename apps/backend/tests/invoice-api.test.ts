@@ -31,6 +31,10 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     CREATE TABLE d4u_content_record(key text PRIMARY KEY, payload jsonb, deleted_at timestamptz, updated_at timestamptz);
     CREATE TABLE d4u_invoice_audit(invoice_number text, source text, operation text, actor text, after_value jsonb);
     CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE payment_collection(id text,deleted_at timestamptz);
+    CREATE TABLE payment_session(id text,provider_id text,payment_collection_id text,deleted_at timestamptz);
+    INSERT INTO payment_collection VALUES ('pc_a');
+    INSERT INTO payment_session VALUES ('payses_2','pp_paypal_paypal','pc_a');
     CREATE TABLE d4u_custom_order(medusa_order_id text);
     CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb);
     CREATE TABLE d4u_payment_gateway_evidence(business_env text,target_type text,target_ref text,allocation_status text,session_id text);
@@ -44,13 +48,14 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   }
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: { jwtSecret:'fixture', cookieSecret:'fixture',
     adminCors:'http://localhost',storeCors:'http://localhost',authCors:'http://localhost' } } }, baseDir:process.cwd() })
-  let captured = 0, identityReads = 0
+  let graphReads=0, captured = 0, identityReads = 0
   const sessions: any[] = [], updates: any[] = [], attempts: any[] = []
   const scope = createMedusaContainer()
   scope.register('configModule',asValue(config))
   scope.register('logger',asValue({ debug() {},info() {},warn() {},error() {} }))
   scope.register('query',asValue({ async graph({entity,filters}) {
     if (entity === 'api_key') return { data: filters.token === 'pk_test' ? [{token:'pk_test',sales_channels_link:[]}] : [] }
+    graphReads++
     assert.equal(entity,'order')
     assert.deepEqual(filters,{id:record.order_id})
     return { data:[{ id:record.order_id, display_id:record.display_id, status:'pending', total:record.amount, currency_code:'usd',
@@ -155,9 +160,13 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.equal(sessions[1].data.ip_address,'')
     for (const {amount,data} of sessions) {
       assert.equal(amount,record.amount)
-      assert.equal(data.return_path,'/pay/' + token + '?payment_return=1')
-      assert.equal(data.cancel_path,'/pay/' + token)
+      assert.match(data.cancel_path,/^\/pay\/irt_/)
+      assert.equal(data.return_path,data.cancel_path+'?payment_return=1')
+      assert.ok(!data.return_path.includes(token))
       assert.equal(data.back_path,data.return_path)
+      const returned=await request('by-token/'+data.cancel_path.slice('/pay/'.length),200)
+      assert.equal(returned.invoice.payment_path,data.cancel_path)
+      assert.ok(!JSON.stringify(returned).includes(token))
     }
     assert.deepEqual(updates,[])
     assert.deepEqual((await db.query('SELECT payment_version FROM d4u_payment_contact ORDER BY session_id')).rows,
@@ -196,6 +205,11 @@ test('Medusa invoice routes resolve both link formats without consulting custome
       return text
     }
     assert.match(await readUntil('"echeck"'), /event: payment-status\ndata: {"status":"on_hold","payment_reason":"echeck"}/)
+    const reads=graphReads
+    context.mock.timers.tick(15000)
+    await readUntil('keep-alive')
+    await db.query('SELECT 1')
+    assert.equal(graphReads,reads)
     await db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1', [receipt,{status:'failed'}])
     context.mock.timers.tick(15000)
     assert.match(await readUntil('"failed"'), /event: payment-status\ndata: {"status":"failed"}/)

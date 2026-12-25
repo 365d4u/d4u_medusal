@@ -1,3 +1,4 @@
+import { paymentAlert } from '../../lib/payment-alerts'
 import { checkoutOceanData } from '../oceanpayment/checkout-binding'
 import { randomUUID } from 'node:crypto'
 import type { Connection, Row } from '../customization/store'
@@ -23,8 +24,7 @@ export async function claimRecoveries(db: Connection, attemptId?:string) {
       AND (next_recovery_at IS NULL OR next_recovery_at<=now())
       AND (recovery_lease_until IS NULL OR recovery_lease_until<=now())
     ORDER BY next_recovery_at NULLS FIRST,id LIMIT 10 FOR UPDATE SKIP LOCKED
-  ) UPDATE ${attempts} a SET recovery_lease_token=$1,recovery_lease_until=now()+interval '2 minutes',
-      recovery_attempts=a.recovery_attempts+1 FROM due WHERE a.id=due.id RETURNING a.*`,[randomUUID(),attemptId ?? null])
+  ) UPDATE ${attempts} a SET recovery_lease_token=$1,recovery_lease_until=now()+interval '2 minutes' FROM due WHERE a.id=due.id RETURNING a.*`,[randomUUID(),attemptId ?? null])
   return rows
 }
 
@@ -79,6 +79,9 @@ async function closeAttempt(db: AccountWork, row: Row, orderId?: string, reason?
       [row.id,row.recovery_lease_token,orderId?'completed':manual?'manual_resolution_required':'pending',
         orderId ?? null,code,2**Math.min(row.recovery_attempts-1,5)])
     if (!result.rows.length) return
+    if (!orderId) paymentAlert(manual?'manual_resolution_required':'captured_order_pending',row.payment_session_id ?? row.id,{
+      session:row.payment_session_id,ref:row.cart_id,channel:row.provider_id,amount:row.amount_major,currency:row.currency_code,
+    })
     if (orderId) await settleCapturedHolds(tx,row.id)
     if (!manual) return
     await tx.query(`UPDATE d4u_payment_gateway_evidence SET allocation_status='manual_resolution_required',note=$4,updated_at=now()
@@ -90,8 +93,8 @@ async function closeAttempt(db: AccountWork, row: Row, orderId?: string, reason?
 }
 
 async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
-  const {rows:[row]} = await db.query(`SELECT * FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2
-    AND recovery_lease_until>now() AND ${open}`,[claim.id,claim.recovery_lease_token])
+  const {rows:[row]} = await db.query(`UPDATE ${attempts} SET recovery_attempts=recovery_attempts+1
+    WHERE id=$1 AND recovery_lease_token=$2 AND recovery_lease_until>now() AND ${open} RETURNING *`,[claim.id,claim.recovery_lease_token])
   if (!row) return
   // Check the native link even if the graph projection is temporarily unavailable.
   const linked = async () => (await db.query(`SELECT order_id FROM order_cart

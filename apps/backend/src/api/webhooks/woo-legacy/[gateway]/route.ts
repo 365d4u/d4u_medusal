@@ -5,7 +5,7 @@ export const AUTHENTICATE=false
 export async function POST(req:MedusaRequest,res:MedusaResponse){
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Referrer-Policy','no-referrer')
-  if(process.env.WOO_INVOICE_LINKS_ENABLED!=='true')return res.sendStatus(404)
+  if(process.env.WOO_LEGACY_WEBHOOKS_ENABLED==='false')return res.sendStatus(404)
   try{
     const path=await legacyGatewayResult(req)
     if(path)return res.redirect(303,path)

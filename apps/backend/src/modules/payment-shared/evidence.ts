@@ -1,3 +1,4 @@
+import { paymentAlert } from '../../lib/payment-alerts'
 import type { Connection } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { sha256 } from './security'
@@ -12,6 +13,7 @@ type Capture = {
   amount: bigint
   currency: string
   extra?: boolean
+  invoiceContact?: {number:string; email?:string}
 }
 
 // Caller holds a transaction. The PSP identity is global across all three
@@ -38,6 +40,11 @@ export async function recordEvidence(db: Connection, c: Capture) {
   if (saved.target_type!==c.targetType || saved.target_ref!==c.targetRef || saved.session_id!==c.session ||
       BigInt(saved.amount_minor)!==c.amount || saved.currency_code!==c.currency.toLowerCase())
     throw new Error('Gateway transaction already assigned')
+  if (inserted && extra) paymentAlert('extra_capture',c.family+':'+c.id,{
+    ref:c.invoiceContact?.number ?? c.targetRef,email:c.invoiceContact?.email,
+    session:c.session,transaction:c.id,channel:c.family,
+    amount:(Number(c.amount)/100).toFixed(2),currency:c.currency,
+  })
   if (inserted && extra) console.warn('Finance: unallocated_extra_capture',c.targetType,c.family,sha256(c.id).slice(0,12))
   return saved.allocation_status as string
 }

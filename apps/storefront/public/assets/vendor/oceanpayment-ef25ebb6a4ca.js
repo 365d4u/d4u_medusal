@@ -1,9 +1,8 @@
+(function () {
 var ipAddressOnePage = "https://secure.oceanpayment.com";
-var Oceanpayment = {
+window.Oceanpayment = {
 	init : function($isSandBox,$cssUrl,$language,$configuration) {
-		if($isSandBox){
-			ipAddressOnePage = "https://test-secure.oceanpayment.com";
-		}
+		ipAddressOnePage = $isSandBox === true ? "https://test-secure.oceanpayment.com" : "https://secure.oceanpayment.com";
 		document.getElementById("oceanpayment-element").innerHTML = '<iframe id="oceanpayment-iframe-card" name="oceanpayment-iframe-card" width="100%" style="overflow-x : hidden;overflow-y : hidden;" src="' + ipAddressOnePage + '/gateway/direct/checkpage?language=' +$language+ '" frameborder="0" height="131" seamless></iframe>';
         //获取iframe元素
         var iframe = document.getElementById("oceanpayment-iframe-card");
@@ -15,7 +14,7 @@ var Oceanpayment = {
 		}
 		iframe.onload = function(){
 			//发送消息到iframe网页
-			iframe.contentWindow.postMessage({'methodType':'init','cssUrl':$cssUrl,'language':$language,'backUrl':window.parent.location.href,'showCardName':showCardName}, childDomain);
+			iframe.contentWindow.postMessage({'methodType':'init','cssUrl':$cssUrl,'language':$language,'backUrl':window.parent.location.origin,'showCardName':showCardName}, childDomain);
 		};
 	},
 	checkout : function($data){
@@ -28,7 +27,7 @@ var Oceanpayment = {
 	}
 }
 window.addEventListener('message',function(e) {
-	if (e.origin == "https://secure.oceanpayment.com" || e.origin == "https://test-secure.oceanpayment.com") {
+	if (e.origin === ipAddressOnePage && e.source === document.getElementById("oceanpayment-iframe-card")?.contentWindow && e.data) {
 		let code = e.data.code;
 		let method = e.data.method;
 		try {
@@ -71,3 +70,4 @@ function reinitIframeCard(heightData) {
 		iframe.height = 200;
 	}
 }
+})();

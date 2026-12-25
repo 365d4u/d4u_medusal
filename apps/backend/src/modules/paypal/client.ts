@@ -1,3 +1,4 @@
+import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { isDeepStrictEqual } from 'node:util'
 
 type Credentials = { client_id: string; client_secret: string; environment: string; config_revision?: string }
@@ -23,7 +24,7 @@ export class PayPalOrderRequestError extends PayPalRequestError {
 
 async function orderErrorName(response: Response) {
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return null
-  const body = await response.json().catch(() => null)
+  const body = await gatewayRead('paypal',response.json()).catch(() => null)
   if (!body || typeof body !== 'object' || Array.isArray(body) || 'status' in body || 'purchase_units' in body || 'error' in body) return null
   if ('name' in body && 'code' in body && body.name !== body.code) return null
   const name = body.name ?? body.code
@@ -51,17 +52,17 @@ export class PayPalClient {
     const key = [base, options.client_id, options.config_revision ?? 'environment'].join(':')
     let token = this.tokens.get(key)
     if (!token || token.expires <= Date.now()) {
-      const response = await this.transport(base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
+      const response = await gatewayFetch('paypal',this.transport,base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: signal ?? AbortSignal.timeout(this.oauthTimeoutMs) })
       if (!response.ok) throw new PayPalAuthenticationError(response.status)
-      const result = await response.json()
+      const result = await gatewayRead('paypal',response.json())
       if (typeof result.access_token !== 'string' || !result.access_token) throw new PayPalAuthenticationError(response.status)
       token = { value: result.access_token, expires: Date.now() + (Number(result.expires_in) - 60) * 1000 }
       for (const [id, saved] of this.tokens) if (saved.expires <= Date.now()) this.tokens.delete(id)
       this.tokens.set(key, token)
     }
-    const response = await this.transport(base + route, { method, redirect: 'error', headers: {
+    const response = await gatewayFetch('paypal',this.transport,base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
       body: body === undefined ? undefined : body instanceof RawVerification ? body.json : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
@@ -69,19 +70,19 @@ export class PayPalClient {
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
-        const error = await response.json().catch(() => null)
+        const error = await gatewayRead('paypal',response.json()).catch(() => null)
         const decline=Array.isArray(error?.details) && error.details.find(detail=>captureDeclines.has(detail?.issue))
         if (decline) throw new PayPalCaptureDeclined(decline.issue)
       }
       if (response.status >= 400 && response.status < 500 && method === 'POST' && route.endsWith('/refund')) {
-        const error = await response.json().catch(() => null)
+        const error = await gatewayRead('paypal',response.json()).catch(() => null)
         const issues = Array.isArray(error?.details) ? error.details.map(d => d?.issue) : []
         const decline = [error?.name, ...issues].find(issue => refundDeclines.has(issue))
         if (decline) throw new PayPalRefundDeclined(decline)
       }
       throw new PayPalRequestError(response.status)
     }
-    return response.status === 204 ? {} : response.json()
+    return response.status === 204 ? {} : gatewayRead('paypal',response.json())
   }
 }
 

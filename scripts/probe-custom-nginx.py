@@ -87,7 +87,7 @@ def probe(binary, root, upstream_port):
                      '/admin/orders', '/wp-admin/admin-ajax.php?action=rest-nonce'),
             '8100': ('/wp-admin/admin-ajax.php', '/api/collection', '/payit/x', '/checkout/order-pay/x',
                      '/api/invoices/x', '/assets/invoice-payment.js', '/assets/fonts/example.woff2',
-                     '/assets/vendor/oceanpayment-applepay-b57c3ce46ca9.js'),
+                     '/assets/vendor/oceanpayment-applepay-3f8ed3de8b22.js'),
         }
         for port, paths in routes.items():
             for path in paths:

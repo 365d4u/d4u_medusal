@@ -1,3 +1,4 @@
+import { paymentFetch } from './payment-fetch.ts'
 import {
   assertCardPaymentAddress,
   hasOceanAddressText,
@@ -1023,16 +1024,6 @@ export function notifyCartSynced() {
 
 export function subscribeCartSync(onChange: (local: boolean) => void) {
   return subscribeChange(cartTopic, onChange)
-}
-
-function getBackendBaseUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL?.trim() || 'http://localhost:9000'
-  return raw.replace(/\/+$/, '')
-}
-
-function getPublishableApiKey(): string {
-  return process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim() || ''
 }
 
 export function isOceanInstallmentProvider(provider: CustomProvider): boolean {
@@ -2426,7 +2417,6 @@ export function describeStoreError(
 interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: Record<string, unknown>
-  includePublishableKey?: boolean
   fetchImpl?: typeof fetch
 }
 
@@ -2453,7 +2443,6 @@ async function storeRequest<T>(
   const {
     method = 'GET',
     body,
-    includePublishableKey = true,
     fetchImpl = fetch,
   } = options
 
@@ -2461,18 +2450,12 @@ async function storeRequest<T>(
     Accept: 'application/json',
   }
 
-  if (includePublishableKey) {
-    const publishableKey = getPublishableApiKey()
-    if (publishableKey) {
-      headers['x-publishable-api-key'] = publishableKey
-    }
-  }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
   }
 
-  const url = `${getBackendBaseUrl()}${path}`
-  const response = await fetchImpl(url, {
+  const url = '/pay/api' + path
+  const {response,rawText} = await paymentFetch(fetchImpl,url, {
     method,
     headers,
     credentials: 'omit',
@@ -2480,7 +2463,6 @@ async function storeRequest<T>(
     ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {
@@ -2527,7 +2509,7 @@ async function storeRequest<T>(
 // --- Public Anonymous Payment Card Endpoints (Zero Cookies, Zero Customer Session) ---
 
 /**
- * Fetches a public payment card strictly by its path token + publishable key.
+ * The server BFF adds the publishable key for anonymous payment requests.
  * NEVER attaches any customer Bearer JWT so partner/gift payers stay isolated
  * from any signed-in browser session on the device.
  */
@@ -2708,7 +2690,7 @@ export async function createCardPaymentIntent(
 
 /**
  * Captures a card payment intent directly when still holding the card token (e.g. PayPal JS SDK).
- * Strictly sends `{}` and only `x-publishable-api-key` (never Bearer JWT), with StrictMode deduplication.
+ * Sends only `{}` to the anonymous BFF, with StrictMode deduplication.
  */
 export async function captureCardPaymentIntent(
   cardToken: string,
@@ -2740,7 +2722,7 @@ export async function captureCardPaymentIntent(
 
 /**
  * Stateless cross-WebView payment return confirmation (`POST /store/payment-cards/returns/confirm`).
- * Requires ONLY `x-publishable-api-key` and the server-issued `return_ref` (`rt_...`) —
+ * Requires the server-issued `return_ref` (`rt_...`) —
  * zero `card_token`, zero customer Bearer JWT, zero `sessionStorage` dependency!
  * Allowlists the return fields and deduplicates concurrent StrictMode calls.
  */

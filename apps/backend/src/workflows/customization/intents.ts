@@ -1,3 +1,4 @@
+import { paymentAlert } from '../../lib/payment-alerts'
 import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
@@ -434,6 +435,12 @@ async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentInt
     { fingerprint: i.request_fingerprint, intentId: i.id })
 }
 
+function alertCard(kind:'manual_review'|'unallocated_needs_refund', i:PaymentIntent) {
+  paymentAlert(kind,i.intent_no,{ref:i.payment_card_id ?? i.custom_order_id ?? i.intent_no,
+    session:i.intent_no,email:i.customer_email,transaction:i.provider_payment_id ?? i.provider_session_id ?? undefined,
+    channel:i.payment_provider,amount:(Number(i.amount_cents)/100).toFixed(2),currency:i.currency_code})
+}
+
 async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) {
   await updateCustomEvidence(tx,{ ...i, payment_provider: storedProvider(i.payment_provider) },'manual_resolution_required',code)
   const failed = await update<PaymentIntent>(tx, 'payment_intent', i.id, { status: 'unallocated_needs_refund',
@@ -441,6 +448,7 @@ async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) 
   await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', i.id, 'custom_payment_intent.unallocated_needs_refund',
     'unallocated:' + i.id, { intent_no: i.intent_no, ...(i.source_intent_no && { source_intent_no: i.source_intent_no }),
       failure_code: code, amount_cents: Number(i.amount_cents), currency_code: i.currency_code })])
+  alertCard('unallocated_needs_refund',i)
   return normalized(failed)
 }
 
@@ -937,6 +945,7 @@ async function scheduleRecovery(rt: CustomizationRuntime, previous: PaymentInten
     await saveRecovery(tx,i,{rounds,classification,next_recovery_at,manual_review})
     return {round:rounds,classification,manual_review}
   })
+  if (manual?.manual_review) alertCard('manual_review',previous)
   if (manual) logRecovery(previous,manual.manual_review ? 'card_payment_manual_review' : 'card_payment_retry',
     {round:manual.round,classification:manual.classification})
 }

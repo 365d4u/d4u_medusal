@@ -152,12 +152,12 @@
     window.oceanpaymentApplePayCallBack=result=>{if(result?.code===2)window.opApplepay?.();else if(result?.code===3){sessionStorage.removeItem('d4u_ocean_return');message('#checkout-message','Apple Pay was closed. Choose a payment method to try again.');}else callback(result);};
     if(data.method==='ApplePay'){
       if(!window.ApplePaySession||!ApplePaySession.canMakePayments())throw new Error('Apple Pay is unavailable on this device. Please choose another payment method.');
-      await loadScript('/assets/vendor/oceanpayment-applepay-b57c3ce46ca9.js');
+      await loadScript('/assets/vendor/oceanpayment-applepay-3f8ed3de8b22.js');
       if(version!==checkoutVersion||!checkoutReady)return;
       window.onePageApplePay.init(data.sandbox,{language:'en_US',terminal:data.fields.terminal,transactionInfo:{orderCurrency:data.fields.order_currency,orderAmount:data.fields.order_amount,billCountry:data.fields.billing_country,orderNumber:data.fields.order_number,billAddress:data.fields.billing_address}});
       window.opApplepay=()=>window.onePageApplePay.checkout(data.fields);
     }else{
-      await loadScript('/assets/vendor/oceanpayment-0e7a4e5cebd8.js');if(version!==checkoutVersion||!checkoutReady)return;window.Oceanpayment.init(data.sandbox,'','en_US',{showCardName:false});
+      await loadScript('/assets/vendor/oceanpayment-ef25ebb6a4ca.js');if(version!==checkoutVersion||!checkoutReady)return;window.Oceanpayment.init(data.sandbox,'','en_US',{showCardName:false});
       $('#ocean-submit')?.remove();const button=document.createElement('button');button.id='ocean-submit';button.textContent='Pay securely';button.onclick=()=>{if(version!==checkoutVersion||!checkoutReady)return;sessionStorage.setItem('d4u_ocean_return','1');window.Oceanpayment.checkout(data.fields);};$('#oceanpayment-element').after(button);
     }
   }

@@ -1,3 +1,4 @@
+import { paymentAlert } from '../../lib/payment-alerts'
 import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnToken, storefrontReturnUrls, storefrontTokenPattern } from '../payment-shared/security'
@@ -216,8 +217,14 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
       action_ciphertext=CASE WHEN $2 IN ('awaiting_provider','initiating','verifying') THEN action_ciphertext END WHERE id=$1`,
       [row.id,state,order?.id ?? null,failure ?? null])
   })
+  if (result.state==='captured_order_pending' && failure) alertPending(row)
   row.state = result.state
   row.failure_code = failure
+}
+
+function alertPending(row:Row) {
+  paymentAlert('captured_order_pending',row.payment_session_id ?? row.id,{session:row.payment_session_id,ref:row.cart_id,
+    channel:row.provider_id,amount:row.amount_major,currency:row.currency_code})
 }
 
 async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, row: Row, caller: CheckoutCaller, secret: string) {
@@ -380,6 +387,7 @@ async function completeRow(db: AccountWork, native: CheckoutNative, row: Row, se
     if (observation && result.state!=='captured_order_pending') throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
     if (result.state !== 'captured_order_pending') result = {state:'verifying'}
     await persist(db,native,row,result,result.state==='captured_order_pending' ? undefined : 'PAYMENT_SESSION_CHANGED')
+    if (result.state==='captured_order_pending') alertPending(row)
     return view(row,result,secret)
   }
   if (cartRevision(cart) !== row.cart_revision) {
@@ -425,6 +433,7 @@ async function completeRow(db: AccountWork, native: CheckoutNative, row: Row, se
   row = (await db.query(`SELECT * FROM ${table} WHERE id=$1 AND deleted_at IS NULL`,[row.id])).rows[0]
   result = await observed(db,native,row)
   await persist(db,native,row,result)
+  if (result.state==='captured_order_pending') alertPending(row)
   return view(row,result,secret)
 }
 

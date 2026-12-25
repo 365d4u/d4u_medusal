@@ -1,3 +1,4 @@
+import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { oceanXml } from './protocol'
 import { decimal, equal, sha256 } from '../payment-shared/security'
 import { oceanHostedSessionFields } from './session'
@@ -125,13 +126,13 @@ export function verifyRedirect(xml:string, request:Record<string,string>, code:s
 }
 
 async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch) {
-  const response = await send(origin+'/gateway/service/'+operation, {method:'POST',redirect:'error',
+  const response = await gatewayFetch('ocean',send,origin+'/gateway/service/'+operation, {method:'POST',redirect:'error',
     body:new URLSearchParams(fields),signal:AbortSignal.timeout(operation==='auth'?8000:20000)})
   if (response.status!==200 || !response.body) throw new Error('Installment gateway unavailable')
   const reader = response.body.getReader(), chunks:Buffer[] = []
   let size = 0
   for (;;) {
-    const {done,value} = await reader.read()
+    const {done,value} = await gatewayRead('ocean',reader.read())
     if (done) break
     size += value.byteLength
     if (size>65536) { await reader.cancel(); throw new Error('Oversized installment response') }

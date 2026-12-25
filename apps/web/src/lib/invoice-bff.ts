@@ -3,6 +3,8 @@ import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId } from '../../../..
 import {
   isExactJsonContentType,
   visitorHeaders,
+  validateMutationRequest,
+  readJsonObjectBody,
   MAX_BFF_JSON_BODY_BYTES,
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
   readBoundedText,
@@ -250,7 +252,7 @@ function sanitizeIncomingAddress(raw: unknown): Record<string, string> | undefin
   return out
 }
 
-async function fetchMedusaAnonymousInvoice(
+async function fetchAnonymousPayment(
   upstreamPath: string,
   init: {
     method: 'GET' | 'POST'
@@ -309,6 +311,7 @@ async function fetchMedusaAnonymousInvoice(
       headers,
       credentials: 'omit',
       cache: 'no-store',
+      redirect: 'error',
       signal: controller.signal,
       ...(init.method === 'POST' ? { body: JSON.stringify(init.body ?? {}) } : {}),
     })
@@ -399,7 +402,7 @@ export async function proxyInvoiceGet(
     return invalidTokenNotFoundResponse()
   }
 
-  const upstream = await fetchMedusaAnonymousInvoice(
+  const upstream = await fetchAnonymousPayment(
     `/store/invoices/by-token/${encodeURIComponent(token)}`,
     { method: 'GET' },
     options
@@ -475,7 +478,7 @@ export async function proxyInvoiceMethod(
     payment_version: parsed.body.payment_version,
   }
 
-  const upstream = await fetchMedusaAnonymousInvoice(
+  const upstream = await fetchAnonymousPayment(
     `/store/invoices/by-token/${encodeURIComponent(token)}/method`,
     { method: 'POST', body },
     options
@@ -533,7 +536,7 @@ export async function proxyInvoicePayment(
     ...(ip && { ip_address: ip }),
   }
 
-  const upstream = await fetchMedusaAnonymousInvoice(
+  const upstream = await fetchAnonymousPayment(
     `/store/invoices/by-token/${encodeURIComponent(token)}/payment`,
     { method: 'POST', body, extraHeaders: {
       ...visitorHeaders(request, options.env),
@@ -565,7 +568,7 @@ export async function proxyInvoiceComplete(
   const parsed = await readIncomingJsonObject(request, { allowEmpty: true })
   if (!parsed.ok) return parsed.response
 
-  const upstream = await fetchMedusaAnonymousInvoice(
+  const upstream = await fetchAnonymousPayment(
     `/store/invoices/by-token/${encodeURIComponent(token)}/complete`,
     { method: 'POST', body: {} },
     options
@@ -591,7 +594,7 @@ export async function resolveLegacyInvoicePath(
     )
   }
 
-  const upstream = await fetchMedusaAnonymousInvoice(
+  const upstream = await fetchAnonymousPayment(
     `/store/invoices/${encodeURIComponent(number)}`,
     {
       method: 'GET',
@@ -660,4 +663,37 @@ export async function handleLegacyInvoiceRedirect(
       ...INVOICE_PRIVACY_HEADERS,
     },
   })
+}
+
+// This route is capability-only even in a signed-in browser. Never forward
+// cookies, customer auth, client-supplied proxy headers or arbitrary paths.
+export async function proxyPaymentCard(request:Request, parts:string[], options:InvoiceBffOptions={}) {
+  const path=parts.join('/')
+  const read=request.method==='GET'
+  const allowed=read ? /^(?:payment-policy|payment-cards\/[\w-]{1,160})$/ :
+    /^payment-cards\/(?:returns\/confirm|[\w-]{1,160}\/payment-intents(?:\/[\w-]{1,160}\/(?:status|dispatch|capture))?)$/
+  if ((!read && request.method!=='POST') || !allowed.test(path) || parts.some(p=>p.includes('/')))
+    return invalidTokenNotFoundResponse()
+  let body:Record<string,unknown>|undefined
+  if (!read) {
+    const csrf=validateMutationRequest(request,{env:options.env})
+    if (csrf) return csrf
+    const parsed=await readJsonObjectBody(request,path.endsWith('/payment-intents')?MAX_BFF_JSON_BODY_BYTES:2048)
+    if (!parsed.ok) return parsed.response
+    body=parsed.body
+  }
+  // Only the outer proxy's final hop is authoritative. Never walk back
+  // into caller-supplied entries if the proxy peer is private or malformed.
+  const trusted=new Headers()
+  for (const name of ['cf-connecting-ip','x-real-ip','x-forwarded-for']) {
+    const value=request.headers.get(name)
+    if (value) trusted.set(name,name==='x-forwarded-for'?value.split(',').at(-1)!:value)
+  }
+  const ip=extractClientIpAddress(new Request(request.url,{headers:trusted}),options.env)
+  const ua=visitorHeaders(request,options.env)['user-agent']
+  const upstream=await fetchAnonymousPayment('/store/'+path,{method:read?'GET':'POST',body,
+    extraHeaders:{...(ip && {'x-real-ip':ip,'x-forwarded-for':ip}),...(ua && {'user-agent':ua})}},
+    {timeoutMs:45_000,...options})
+  if (!upstream.ok) return upstream.response
+  return invoiceJsonResponse(upstream.data,{status:upstream.status,retryAfter:upstream.headers.get('retry-after')})
 }

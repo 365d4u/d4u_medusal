@@ -1,3 +1,4 @@
+import { paymentAlert } from '../../lib/payment-alerts'
 import { businessEnvironment } from '../payment-shared/environment'
 import { database, sha256 } from '../payment-shared/security'
 
@@ -21,7 +22,12 @@ export async function recordPaypalException(event: any, url: string, session?: s
   const env = businessEnvironment()
   const key = 'paypal-exception:'+sha256(env+':'+event.id)
   const capture = paypalEventCapture(event)
-  await database(url).query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+  const saved=await database(url).query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
     VALUES($1,$1,$2,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
     [key,JSON.stringify({env,event:event.event_type,id:event.id,capture,session,resource:r?.dispute_id ?? r?.id})])
+  if (saved.rowCount) paymentAlert(event.event_type==='PAYMENT.CAPTURE.REFUNDED'?'refunded':
+    event.event_type==='PAYMENT.CAPTURE.REVERSED'?'reversed':'dispute',key,{
+      session,channel:'paypal',transaction:capture,ref:r?.dispute_id ?? r?.id,event:event.event_type,
+      amount:r?.amount?.value ?? r?.dispute_amount?.value,currency:r?.amount?.currency_code ?? r?.dispute_amount?.currency_code,
+    })
 }

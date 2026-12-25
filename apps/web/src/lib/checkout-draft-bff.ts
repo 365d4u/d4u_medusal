@@ -1,9 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFile, open, readdir, stat, unlink } from 'node:fs/promises'
-import { createConnection } from 'node:net'
+import { Redis } from 'ioredis'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { connect as createTlsConnection } from 'node:tls'
 import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
@@ -432,150 +431,33 @@ async function appendJournalEntries(
   }
 }
 
-function encodeRespCommand(args: string[]): string {
-  let out = `*${args.length}\r\n`
-  for (const arg of args) {
-    out += `$${Buffer.byteLength(arg, 'utf8')}\r\n${arg}\r\n`
-  }
-  return out
-}
-
-function parseRespReply(buf: string): { done: boolean; error?: boolean; values?: Array<string | null> } {
-  if (!buf) return { done: false }
-  const first = buf[0]
-  if (first === '-') {
-    const end = buf.indexOf('\r\n')
-    return end >= 0 ? { done: true, error: true } : { done: false }
-  }
-  if (first === '+' || first === ':') {
-    const end = buf.indexOf('\r\n')
-    return end >= 0 ? { done: true } : { done: false }
-  }
-  if (first === '*') {
-    const headerEnd = buf.indexOf('\r\n')
-    if (headerEnd < 0) return { done: false }
-    const count = Number(buf.slice(1, headerEnd))
-    if (!Number.isInteger(count) || count < 0) return { done: true, values: [] }
-    let pos = headerEnd + 2
-    const values: Array<string | null> = []
-    for (let i = 0; i < count; i++) {
-      if (pos >= buf.length || buf[pos] !== '$') return { done: false }
-      const lenEnd = buf.indexOf('\r\n', pos)
-      if (lenEnd < 0) return { done: false }
-      const len = Number(buf.slice(pos + 1, lenEnd))
-      pos = lenEnd + 2
-      if (len === -1) {
-        values.push(null)
-        continue
-      }
-      if (pos + len + 2 > buf.length) return { done: false }
-      values.push(buf.slice(pos, pos + len))
-      pos += len + 2
-    }
-    return { done: true, values }
-  }
-  return { done: true }
-}
-
-async function runRedisCommand(
-  redisUrl: string,
-  commands: string[][]
-): Promise<Array<string | null> | null> {
-  let parsed: URL
-  let host: string
-  let port: number
-  let password: string
-  let username: string
-  let dbIndex: number
+// One multiplexed connection. Bound connection, queue and command lifetime
+// so a Redis outage cannot hold up draft reads or trigger background retries.
+let sharedRedis: {url:string;client:Redis} | undefined
+export async function runRedisCommand(redisUrl:string,commands:string[][]):Promise<Array<string|null>|null> {
   try {
-    parsed = new URL(redisUrl)
-    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') return null
-    host = parsed.hostname || '127.0.0.1'
-    port = parsed.port ? Number(parsed.port) : 6379
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
-    password = parsed.password ? decodeURIComponent(parsed.password) : ''
-    username = parsed.username ? decodeURIComponent(parsed.username) : ''
-    const dbMatch = parsed.pathname.match(/^\/(\d+)$/)
-    dbIndex = dbMatch ? Number(dbMatch[1]) : 0
+    if (sharedRedis?.url!==redisUrl || sharedRedis.client.status==='end') {
+      const parsed=new URL(redisUrl)
+      if (!['redis:','rediss:'].includes(parsed.protocol)) return null
+      const client=new Redis({
+        host:parsed.hostname.replace(/^\[|\]$/g,''),port:Number(parsed.port || 6379),
+        username:decodeURIComponent(parsed.username) || undefined,
+        password:decodeURIComponent(parsed.password) || undefined,db:Number(parsed.pathname.slice(1) || 0),
+        ...(parsed.protocol==='rediss:' && {tls:{servername:parsed.hostname}}),
+        retryStrategy:()=>null,maxRetriesPerRequest:0,connectTimeout:REDIS_SYNC_TIMEOUT_MS,
+        commandTimeout:REDIS_SYNC_TIMEOUT_MS,enableReadyCheck:false,
+      })
+      client.on('error',()=>warnRevocationDegraded('redis_unavailable'))
+      sharedRedis?.client.disconnect()
+      sharedRedis={url:redisUrl,client}
+    }
+    const client=sharedRedis.client
+    const reply=await Promise.all(commands.map(([name,...args])=>client.call(name,...args)))
+    return Array.isArray(reply[0]) ? reply[0] : null
   } catch {
-    warnRevocationDegraded('redis_url_invalid')
+    warnRevocationDegraded('redis_unavailable')
     return null
   }
-
-  const allCommands: string[][] = []
-  if (password) {
-    allCommands.push(username ? ['AUTH', username, password] : ['AUTH', password])
-  }
-  if (dbIndex > 0) {
-    allCommands.push(['SELECT', String(dbIndex)])
-  }
-  allCommands.push(...commands)
-
-  return new Promise((resolvePromise) => {
-    let settled = false
-    const finish = (val: Array<string | null> | null, degradedReason?: string) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      if (degradedReason) warnRevocationDegraded(degradedReason)
-      try {
-        socket.destroy()
-      } catch {
-        // Ignore destroy errors.
-      }
-      resolvePromise(val)
-    }
-
-    const socket =
-      parsed.protocol === 'rediss:'
-        ? createTlsConnection({ host, port, servername: host })
-        : createConnection({ host, port })
-
-    const timer = setTimeout(() => finish(null, 'redis_timeout'), REDIS_SYNC_TIMEOUT_MS)
-    if (typeof timer.unref === 'function') timer.unref()
-
-    let received = ''
-    let expectedResponses = allCommands.length
-    let lastValues: Array<string | null> | null = null
-
-    socket.on('error', () => finish(null, 'redis_unavailable'))
-    socket.on('connect', () => {
-      try {
-        socket.write(allCommands.map(encodeRespCommand).join(''))
-      } catch {
-        finish(null, 'redis_write_failed')
-      }
-    })
-    socket.on('data', (chunk: Buffer) => {
-      received += chunk.toString('utf8')
-      while (expectedResponses > 0 && received.length > 0) {
-        const res = parseRespReply(received)
-        if (!res.done) break
-        if (res.error) {
-          finish(null, 'redis_error_reply')
-          return
-        }
-        if (res.values) lastValues = res.values
-        if (received[0] === '+' || received[0] === '-' || received[0] === ':') {
-          received = received.slice(received.indexOf('\r\n') + 2)
-        } else if (received[0] === '*') {
-          const headerEnd = received.indexOf('\r\n')
-          const count = Number(received.slice(1, headerEnd))
-          let pos = headerEnd + 2
-          for (let i = 0; i < count; i++) {
-            const lenEnd = received.indexOf('\r\n', pos)
-            const len = Number(received.slice(pos + 1, lenEnd))
-            pos = lenEnd + 2 + (len === -1 ? 0 : len + 2)
-          }
-          received = received.slice(pos)
-        } else {
-          received = ''
-        }
-        expectedResponses -= 1
-      }
-      if (expectedResponses === 0) finish(lastValues)
-    })
-  })
 }
 
 async function syncRedisRevocationState(

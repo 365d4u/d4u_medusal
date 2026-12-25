@@ -1,3 +1,4 @@
+import { minimalOceanReceipt } from '../oceanpayment/protocol'
 import type { Connection, Row } from '../customization/store'
 import { accountDatabase } from '../customer-account/database'
 import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
@@ -15,7 +16,7 @@ type Binding = Record<string,string>
 
 // Retain the first terminal receipt for the provider's status API. Independent
 // successful transaction IDs are recorded separately, even on a reused session.
-async function saveOcean(db: Connection, fields: Row, session: string) {
+async function saveOcean(db: Connection, fields: Row, session: string, verifiedCode?:string) {
   const {rows:[saved]} = await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at)
     VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET
     payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload','$4')}
@@ -25,13 +26,13 @@ async function saveOcean(db: Connection, fields: Row, session: string) {
           AND ${installmentApprovedSql('d4u_content_record.payload','prior')}))
       THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
-    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields),session])
+    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(minimalOceanReceipt(fields,verifiedCode)),session])
   return saved.payload
 }
 
-export async function recordOceanNotice(url: string, binding: Binding, fields: Row) {
+export async function recordOceanNotice(url: string, binding: Binding, fields: Row, verifiedCode?:string) {
   if (oceanFinality('notification',fields,binding)==='captured')
-    return recordNativeCapture(url,binding,'ocean',fields.payment_id,fields)
+    return recordNativeCapture(url,binding,'ocean',fields.payment_id,fields,verifiedCode)
   await accountDatabase(database(url)).run(work=>work.transaction(async db=>{
     // An approval can predate this release. Only look at the same session
     // when a new, verified decline is about to replace its current receipt.
@@ -39,7 +40,7 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
     const previous = plan && oceanFinality('notification',fields,binding)==='declined'
       ? (await db.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL FOR UPDATE',
         ['ocean-receipt:'+binding.session_id])).rows[0]?.payload : undefined
-    const saved = await saveOcean(db,fields,binding.session_id)
+    const saved = await saveOcean(db,fields,binding.session_id,verifiedCode)
     // Persist the fact that this specific trade was approved before a later
     // failure replaces its receipt. Never create capture evidence here.
     const approval=previous??saved
@@ -62,7 +63,7 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
   return false
 }
 
-export async function recordNativeCapture(url: string, binding: Binding, family: GatewayFamily, id: string, fields?: Row) {
+export async function recordNativeCapture(url: string, binding: Binding, family: GatewayFamily, id: string, fields?: Row, verifiedCode?:string) {
   return accountDatabase(database(url)).run(work=>work.transaction(async db=>{
     const session = binding.session_id
     // Resolve the target from server-owned links. Retired sessions still
@@ -93,7 +94,7 @@ export async function recordNativeCapture(url: string, binding: Binding, family:
     const status = await recordEvidence(db,{family,id,session,targetType:target.invoice_id?'invoice':'storefront_checkout',
       targetRef,amount:minorUnits(binding.amount),currency:binding.currency,extra})
     if (status!=='allocated') return false
-    if (fields) await saveOcean(db,fields,session)
+    if (fields) await saveOcean(db,fields,session,verifiedCode)
     if (binding.attempt_ref && !await applyCheckoutReceipt(db,binding.attempt_ref,session,true)) return false
     return !target.deleted_at
   }))

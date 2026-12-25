@@ -3,9 +3,13 @@ import { Modules } from '@medusajs/framework/utils'
 import { database, decimal } from '../modules/payment-shared/security'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { verifyNotification } from '../modules/oceanpayment/protocol'
+import { paypalException, recordPaypalException } from '../modules/paypal/events'
 import { PayPalClient, webhookVerification } from '../modules/paypal/client'
-import { invoicePayPath } from './invoices'
-import { legacyPaymentStatus } from './woo-invoice-links'
+import { recordEvidence } from '../modules/payment-shared/evidence'
+import { minorUnits } from '../modules/payment-shared/money-amount'
+import { paymentAlert } from './payment-alerts'
+import { invoicePaymentLock, invoicePayPath } from './invoices'
+import { legacyPaymentStatus } from './woo-payment-status'
 
 const db=()=>database(process.env.DATABASE_URL!)
 const paypal=new PayPalClient()
@@ -18,17 +22,27 @@ async function oldPayPal(event:any,headers:Record<string,string>,raw:Buffer):Pro
   const resource=event?.resource
   const ref=resource?.supplementary_data?.related_ids?.order_id
   const capture=resource?.supplementary_data?.related_ids?.capture_id||resource?.id
-  if(!/^PAYMENT\.CAPTURE\./.test(event?.event_type||'')||!ref)return null
+  const exception=paypalException(event?.event_type)
+  if(!exception && (!/^PAYMENT\.CAPTURE\./.test(event?.event_type||'')||!ref))return null
+  const env=process.env
+  const opts={client_id:env.PAYPAL_CLIENT_ID!,client_secret:env.PAYPAL_CLIENT_SECRET!,environment:env.PAYPAL_ENVIRONMENT!}
+  const webhookId=env.WOO_PAYPAL_WEBHOOK_ID
+  if(!webhookId||!headers['paypal-transmission-sig'])return invalid()
+  const verify=async()=>{
+    const verified=await paypal.request(opts,'/v1/notifications/verify-webhook-signature','POST',
+      webhookVerification(webhookId,headers,event,raw))
+    if(verified.verification_status!=='SUCCESS')return invalid()
+  }
+  if(exception) {
+    await verify()
+    await recordPaypalException(event,env.DATABASE_URL!)
+    if(event.event_type!=='PAYMENT.CAPTURE.REFUNDED'||!ref)return null
+  }
   if(!/^[A-Z0-9]{1,24}$/.test(ref)||!/^[A-Z0-9]{1,24}$/.test(capture))return invalid()
   const found=await db().query('SELECT order_number FROM d4u_woo_payment_link WHERE paypal_order=$1',[ref])
   if(!found.rows.length)return null
   if(found.rows.length!==1)return invalid()
-  const env=process.env
-  const opts={client_id:env.PAYPAL_CLIENT_ID!,client_secret:env.PAYPAL_CLIENT_SECRET!,environment:env.PAYPAL_ENVIRONMENT!}
-  if(!env.WOO_PAYPAL_WEBHOOK_ID||!headers['paypal-transmission-sig'])return invalid()
-  const checked=await paypal.request(opts,'/v1/notifications/verify-webhook-signature','POST',
-    webhookVerification(env.WOO_PAYPAL_WEBHOOK_ID,headers,event,raw))
-  if(checked.verification_status!=='SUCCESS')return invalid()
+  if(!exception)await verify()
   const paid=await paypal.request(opts,'/v2/payments/captures/'+capture)
   if(paid.id!==capture||paid.supplementary_data?.related_ids?.order_id!==ref)return invalid()
   const state=paid.status==='COMPLETED'?'captured':paid.status==='REFUNDED'?'refunded':
@@ -61,8 +75,9 @@ async function persist(r:Result,returning:boolean){
   const c=await db().connect()
   try{
     await c.query('BEGIN')
-    const {rows:[row]}=await c.query(`SELECT l.token,l.amount,l.deferred_ref,l.deferred_id,o.payload AS bill
+    const {rows:[row]}=await c.query(`SELECT l.token,l.amount,l.deferred_ref,l.deferred_id,o.payload AS bill,i.payload AS invoice
       FROM d4u_woo_payment_link l JOIN d4u_content_record o ON o.key='order:'||l.order_number AND o.deleted_at IS NULL
+      LEFT JOIN d4u_content_record i ON i.key='invoice:'||l.order_number AND i.deleted_at IS NULL
       WHERE l.order_number=$1 FOR UPDATE OF o`,[r.number])
     if(!row||r.currency!=='USD'||row.bill.currency!==r.currency||decimal(r.amount)!==decimal(row.amount)||
         Number(row.bill.total_amount)!==Number(row.amount)||!r.transaction||
@@ -78,12 +93,32 @@ async function persist(r:Result,returning:boolean){
         seen_at=now() WHERE d4u_woo_receipt.order_number=EXCLUDED.order_number AND d4u_woo_receipt.amount=EXCLUDED.amount
         RETURNING order_number`,[r.number,r.method,r.transaction,r.state,r.amount])
       if(!audit.rowCount)return invalid()
-      if(r.state==='refunded'&&row.bill.transaction_id===r.transaction){
+      const invoice=row.invoice
+      if (row.bill.medusa_invoice_id && row.bill.medusa_invoice_id!==invoice?.order_id) return invalid()
+      if (invoice && (invoice.created_by!=='api:woo-bill'||invoice.token!==row.token||
+          String(invoice.display_id)!==r.number||!invoice.order_id||!invoice.payment_collection_id||
+          decimal(invoice.amount)!==decimal(r.amount)||invoice.currency_code!=='usd')) return invalid()
+      let extra=false
+      if (invoice && r.state==='captured') {
+        const family=r.method==='ppcp-gateway'?'paypal':'ocean'
+        const prior=await c.query(`SELECT 1 FROM payment WHERE payment_collection_id=$1
+          AND captured_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,[invoice.payment_collection_id])
+        const status=await recordEvidence(c,{family,id:r.transaction,targetType:'invoice',targetRef:invoice.order_id,
+          session:'woo:'+r.number,amount:minorUnits(r.amount),currency:r.currency,
+          invoiceContact:{number:r.number,email:invoice.email || row.bill.billing?.email},
+          extra:!!prior.rows.length || (wasPaid && row.bill.transaction_id!==r.transaction)})
+        extra=status!=='allocated'
+        if (!extra && !wasPaid) paymentAlert('manual_resolution_required','woo:'+r.number,{
+          ref:r.number,email:invoice.email || row.bill.billing?.email,amount:r.amount,currency:r.currency,
+          channel:family,transaction:r.transaction})
+      }
+      if (extra) update.legacy_receipt_review=true
+      else if(r.state==='refunded'&&row.bill.transaction_id===r.transaction){
         update.status='wc-refunded'
       }else if(r.state==='captured'&&!wasPaid){
         Object.assign(update,{status:'wc-processing',legacy_capture_id:r.transaction,transaction_id:r.transaction,
           payment_date:new Date().toISOString(),payment_method:r.method,legacy_payment_hold:false})
-        if(row.bill.medusa_invoice_id)update.legacy_receipt_review=true
+        if(invoice)update.legacy_receipt_review=true
       }else if(r.state==='captured'&&row.bill.transaction_id!==r.transaction){
         update.legacy_receipt_review=true
       }else if(!wasPaid&&r.state==='pending'){
@@ -109,5 +144,5 @@ export async function legacyGatewayResult(req:any){
     raw.startsWith('{')?JSON.parse(raw):Object.fromEntries(new URLSearchParams(raw))
   const r=gateway==='paypal'?await oldPayPal(data,req.headers,req.body):oldOcean(gateway.replace(/-return$/,''),data)
   if(!r)return null
-  return req.scope.resolve(Modules.LOCKING).execute('woo-bill:'+r.number,()=>persist(r,returning),{timeout:30})
+  return req.scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:r.number}),()=>persist(r,returning),{timeout:8})
 }

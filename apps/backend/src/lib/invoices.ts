@@ -1,3 +1,5 @@
+import { legacyPaymentStatus } from './woo-payment-status'
+import { paymentAlert } from './payment-alerts'
 import type { TrackingClient } from '../modules/tracking/service'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { accountDatabase } from '../modules/customer-account/database'
@@ -10,7 +12,7 @@ import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import {checkoutPaymentSettings,assertMethodEnabled} from './store-management'
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { createHmac, createHash, randomBytes, randomUUID } from "node:crypto"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import { createOrderWorkflow, createOrderPaymentCollectionWorkflow, capturePaymentWorkflow } from "@medusajs/medusa/core-flows"
 import { database, decimal, equal, sha256, seal } from "../modules/payment-shared/security"
@@ -65,6 +67,16 @@ export function invoiceUnifiedToken(record: InvoiceLink) {
   const digest = createHash('sha256').update('unified-pay-v1:' + record.token).digest().subarray(0, 18)
   return UNIFIED_INVOICE_TOKEN_PREFIX + BigInt(record.display_id).toString(36) + '.' + digest.toString('base64url')
 }
+// The return capability expires in two hours. Never exchange it for the
+// permanent share URL, including on subsequent payment attempts.
+export function invoiceReturnToken(record:InvoiceLink,expires=Math.floor(Date.now()/1000)+7200) {
+  const body=BigInt(record.display_id).toString(36)+'.'+expires
+  const signature=createHmac('sha256',record.token).update('invoice-return:v1:'+body).digest('base64url').slice(0,24)
+  return 'irt_'+body+'.'+signature
+}
+export function invoicePaymentLock(record:any) {
+  return record.created_by==='api:woo-bill' ? 'woo-bill:'+record.display_id : 'invoice-payment:'+record.payment_collection_id
+}
 export function invoicePayPath(record: InvoiceLink) { return '/pay/' + invoiceUnifiedToken(record) }
 // Stable Woo-style share alias. Use a separate namespace from all previously issued keys.
 const wooAlphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -83,6 +95,10 @@ export function invoiceSharePath(record: InvoiceLink) {
   return '/payit/' + record.display_id + '/' + invoiceCompatKey(record.token)
 }
 export function validInvoiceKey(record:any,key:string){
+  if(isUnifiedInvoiceToken(key) && key.startsWith('irt_')){
+    const expires=Number(key.split('.')[1])
+    return expires>Date.now()/1000 && equal(invoiceReturnToken(record,expires),key)
+  }
   if(isUnifiedInvoiceToken(key))return equal(invoiceUnifiedToken(record),key)
   if(/^wc_order_[A-Za-z0-9]{13}$/.test(key))return equal(invoiceCompatKey(record.token),key)
   if(/^wc_order_[a-f0-9]{32}$/.test(key))return equal('wc_order_'+createHash('sha256').update('woocommerce:'+record.token).digest('hex').slice(0,32),key)
@@ -106,6 +122,13 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
     throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
   // Other read models use this graph helper with only an order_id.
   if(record.payment_collection_id || record.display_id)await requireOrdinary(connection,[record.order_id])
+  // Re-read legacy state inside the payment lock. A link lookup may have
+  // raced an old settlement or authorization while waiting for that lock.
+  if (record.created_by==='api:woo-bill') {
+    const {rows:[legacy]}=await connection.query(`SELECT payload FROM d4u_content_record
+      WHERE key=$1 AND deleted_at IS NULL`,['order:'+record.display_id])
+    order.legacy_status=legacy ? legacyPaymentStatus(legacy.payload) : 'on_hold'
+  }
   const keys=(collection?.payment_sessions??[]).map(invoiceAttemptKey).filter(Boolean)
   if(collection){
     order.invoice_receipts={}
@@ -176,7 +199,7 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
 }
 export async function updateInvoiceContact(scope:any,record:any,input:any,actor:string){
  const {email,note}=validateInvoiceContact(input)
- return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
+ return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
   record=await invoiceRecord(String(record.display_id))
   const order=await invoiceOrder(scope,record)
   requireMutableInvoice(invoiceStatus(record,order))
@@ -338,7 +361,7 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any) {
   await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
-  return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
     record=await invoiceRecord(String(record.display_id))
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
@@ -357,7 +380,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     const settled=await retireInvoiceSelection(scope,record,order,next)
     if (settled) return settled
     return {invoice:invoiceView(next,await invoiceOrder(scope,next))}
-  },{timeout:60})
+  },{timeout:8})
 }
 async function canSupersedeUnpaidInvoiceSession(scope:any,record:any,order:any,session:any): Promise<boolean> {
   const paypal = session.provider_id==='pp_paypal_paypal'
@@ -400,8 +423,19 @@ async function canSupersedeUnpaidInvoiceSession(scope:any,record:any,order:any,s
   }
   return !OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)
 }
-export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient){
-  return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
+// A retry can find a pre-upgrade signed form or a session older than its
+// return capability. Retire it through normal provider checks before reuse.
+function reusableInvoiceReturn(record:InvoiceLink,data:any) {
+  const paths=[data.return_path,data.cancel_path,data.back_path,data.fields?.backUrl]
+  return paths.every(path=>{
+    if (path==null) return true
+    if (typeof path!=='string') return false
+    const key=/^(?:https?:\/\/[^/]+)?\/pay\/(irt_[^?]+)(?:\?payment_return=1)?$/.exec(path)?.[1]
+    return !!key && validInvoiceKey(record,key)
+  })
+}
+export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient,returnKey?:string){
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
     record=await invoiceRecord(String(record.display_id))
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
@@ -436,7 +470,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
         seal(session.data.billing_address,'address-comparison')===seal(billing,'address-comparison') &&
         session.data.email===email &&
         (!session.data.shipping_address || seal(session.data.shipping_address,'address-comparison')===seal(shipping,'address-comparison'))
-      if(sameContact && !needsVersionBump){
+      if(sameContact && !needsVersionBump && reusableInvoiceReturn(record,session.data)){
         // Repair a lost acknowledgement only from a session containing both original addresses.
         if (session.data.shipping_address) await freeze(session.id)
         return {session:{id:session.id,provider_id:session.provider_id,data:session.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
@@ -458,7 +492,8 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
       record = next
     }
     // Never publish the next payer on the invoice while another provider may still win.
-    const path=invoicePayPath(record)
+    if (returnKey?.startsWith('irt_') && !validInvoiceKey(record,returnKey)) throw invalidLink()
+    const path='/pay/'+(returnKey?.startsWith('irt_') ? returnKey : invoiceReturnToken(record))
     const returnPath=path+'?payment_return=1'
     const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,
       data:{shipping_address:shipping,billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,
@@ -467,17 +502,32 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     // A repaired older session above must never inherit the retrying device.
     await freeze(result.id,client)
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
-  },{timeout:30})
+  },{timeout:8})
 }
 // A recovery may only finish the specific installment that supplied the
 // stored success. Never fall back to another session (especially PayPal).
 export type InstallmentRecovery = {sessionId:string; transactionId:string}
 type InvoiceSource=InstallmentRecovery|{paypalSession:string;orderId:string}|'payment_return'|'webhook'
 export async function completeInvoicePayment(scope:any,record:any,source:InvoiceSource='webhook'){
-  return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,
-    ()=>completeInvoiceLocked(scope,record,source),{timeout:30})
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),
+    ()=>completeInvoiceLocked(scope,record,source),{timeout:8})
 }
 async function completeInvoiceLocked(scope:any,record:any,source:InvoiceSource){
+  try { return await postInvoice(scope,record,source) }
+  catch (error) {
+    if (process.env.PAYMENT_ALERT_FEISHU_ENABLED==='true' && process.env.PAYMENT_ALERT_FEISHU_CHAT_ID) {
+      void db().query(`SELECT session_id,psp_transaction_id,gateway_family FROM d4u_payment_gateway_evidence
+        WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'`,
+        [businessEnvironment(),record.order_id]).then(({rows:[winner]})=>{
+          if (winner) paymentAlert('invoice_posting_failed',record.order_id,{session:winner.session_id,
+            ref:record.display_id,email:record.email,amount:record.amount,currency:record.currency_code,
+            transaction:winner.psp_transaction_id,channel:winner.gateway_family})
+        }).catch(()=>{})
+    }
+    throw error
+  }
+}
+async function postInvoice(scope:any,record:any,source:InvoiceSource){
     const recovery=typeof source==='object' && 'transactionId' in source?source:undefined
     const approval=typeof source==='object' && 'paypalSession' in source?source:undefined
     const original=record
@@ -487,7 +537,7 @@ async function completeInvoiceLocked(scope:any,record:any,source:InvoiceSource){
     let order=await invoiceOrder(scope,record)
     if(['canceled','cancelled'].includes(order.status))throw invalid('This invoice is canceled.')
     const view=invoiceView(record,order)
-    if(view.status==='paid'||view.status==='refunded')return {invoice:view}
+    if(view.status==='paid'||view.status==='refunded'||order.legacy_status==='canceled')return {invoice:view}
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     // A signed successful card receipt, including an earlier selection, wins before any new PayPal capture.
     const confirmed:any[]=[]
@@ -498,6 +548,7 @@ async function completeInvoiceLocked(scope:any,record:any,source:InvoiceSource){
     }
     const {rows:[winner]}=await db().query("SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'",
       [businessEnvironment(),record.order_id])
+    if (order.legacy_status==='on_hold' && !winner && !confirmed.length) return {invoice:view}
     const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
       :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
     if(approval){

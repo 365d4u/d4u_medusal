@@ -9,7 +9,7 @@ import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput
 import { oceanHostedSessionFields, oceanSessionFields } from './session'
 import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
 import { verifyOceanQuery } from './order-api'
-import { oceanXml, verifyNotification, verifyNotificationSignature } from "./protocol"
+import { oceanXml, verifyNotification, verifyStoredNotification, verifyNotificationSignature } from "./protocol"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 import { installmentRequest, planCredentials, plans, sendTrade, verifyPlanIdentity } from './installments'
 
@@ -94,7 +94,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
         throw new Error('Oceanpayment query mismatch')
     } else if (receipt.query_closed===true && receipt.payment_status==='0') {
       return {receipt,binding,state:'declined' as const}
-    } else verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
+    } else verifyStoredNotification(receipt, credentials.account, credentials.terminal, credentials.code)
     verifyPlanIdentity(this.method,binding,receipt)
     if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number || binding.ocean_order_number || binding.session_id)) throw new Error("Receipt does not match the signed session")
     return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
@@ -164,7 +164,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (binding.session_id !== sessionId || (binding.order_number || binding.ocean_order_number || binding.session_id) !== fields.order_number) throw new Error("Session mismatch")
     if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
       throw new Error('Receipt does not match the signed session')
-    if (!await recordOceanNotice(this.options.database_url,binding,fields)) return {action:'not_supported'}
+    if (!await recordOceanNotice(this.options.database_url,binding,fields,credentials.code)) return {action:'not_supported'}
     return { action: "captured", data: { session_id: sessionId, amount: new BigNumber(fields.order_amount) } }
   }
 }

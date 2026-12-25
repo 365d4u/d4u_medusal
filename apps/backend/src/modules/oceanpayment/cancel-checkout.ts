@@ -3,7 +3,7 @@ import { decimal, equal, seal } from '../payment-shared/security'
 import { oceanFinality } from '../payment-shared/ocean-finality'
 import { recordOceanNotice } from '../payment-shared/native-receipts'
 import { closePendingTrade, planCredentials, plans } from './installments'
-import { verifyNotification } from './protocol'
+import { verifyStoredNotification } from './protocol'
 import { oceanOrderRequest, signedOceanAbsence } from './order-api'
 
 type Fields = Record<string,string>
@@ -64,7 +64,7 @@ export async function cancelOceanCheckout(data:Record<string,unknown>, secret:st
   const order=binding.order_number || binding.ocean_order_number || binding.session_id
   if (receipt && receipt.payment_status==='-1') {
     try {
-      verifyNotification(receipt,credentials.account,credentials.terminal,credentials.code)
+      verifyStoredNotification(receipt,credentials.account,credentials.terminal,credentials.code)
       if (receipt.order_number!==order || receipt.order_currency!==binding.currency ||
           decimal(receipt.order_amount)!==binding.amount || (plan && receipt.payment_id!==binding.trade_id)) return 'uncertain'
     } catch { return 'uncertain' }

@@ -8,8 +8,8 @@ import { fitSecureCardFrame } from './secure-card-frame'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
 import { getOceanMessageGuardForWindow, OCEAN_PROD_ORIGIN, OCEAN_SANDBOX_ORIGIN } from '@/lib/ocean-message-guard'
 
-const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-0e7a4e5cebd8.js'
-const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-b57c3ce46ca9.js'
+const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-ef25ebb6a4ca.js'
+const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-3f8ed3de8b22.js'
 let oceanMountSequence = 0
 
 export { isAllowedOceanRedirectUrl }
@@ -62,14 +62,22 @@ function loadPinnedScript(src: string): Promise<void> {
       script.src = src
       script.async = true
     }
+    const cleanup = () => {
+      clearTimeout(timer)
+      script.removeEventListener('load', onLoad)
+      script.removeEventListener('error', onError)
+    }
     const onLoad = () => {
+      cleanup()
       script.dataset.loaded = '1'
       resolve()
     }
     const onError = () => {
+      cleanup()
       script.remove()
       reject(new Error('Unable to load secure payment frame. Please retry.'))
     }
+    const timer = setTimeout(onError, 15_000)
     script.addEventListener('load', onLoad, { once: true })
     script.addEventListener('error', onError, { once: true })
     if (!existing) {
@@ -204,20 +212,36 @@ export function OceanEmbeddedPanel({
       activeAttemptRef.current !== mountedAttemptRef ||
       !guard.isActive(mountToken)
 
-    // Both pinned SDKs install an onload handler that copies the entire
-    // document URL (including private payment tokens) into the init message.
-    // Replace just that handler before the first load. The signed backUrl
-    // delivered to sdk.checkout is separate and must stay byte-for-byte intact.
-    const protectFrameInit = (frame: HTMLIFrameElement, options: Record<string, unknown>) => {
-      const targetOrigin = sandbox ? OCEAN_SANDBOX_ORIGIN : OCEAN_PROD_ORIGIN
-      frame.onload = () => {
-        if (isStale() || !containerRef.current?.contains(frame)) return
-        frame.contentWindow?.postMessage({
-          methodType: 'init',
-          backUrl: window.location.origin + '/',
-          ...options,
-        }, targetOrigin)
+    // The pinned SDK posts init on load. Only an answer from this exact
+    // provider frame completes its handshake. Ignore obsolete mounts.
+    const watchFrame = (frame: HTMLIFrameElement, ready: () => void) => {
+      const target = sandbox ? OCEAN_SANDBOX_ORIGIN : OCEAN_PROD_ORIGIN
+      const onMessage = (event: MessageEvent) => {
+        if (event.origin === target && event.source === frame.contentWindow && event.data) finish()
       }
+      const cleanup = () => {
+        clearTimeout(timeout)
+        window.removeEventListener('message', onMessage)
+        frame.removeEventListener('load', onLoad)
+      }
+      const finish = () => {
+        cleanup()
+        if (!isStale()) ready()
+      }
+      const onLoad = () => {
+        if (!frame.src.startsWith(target + '/')) finish()
+      }
+      window.addEventListener('message', onMessage)
+      frame.addEventListener('load', onLoad)
+      const release = releaseFrame
+      releaseFrame = () => { cleanup(); release?.() }
+      timeout = setTimeout(() => {
+        cleanup()
+        if (isStale() || processingRef.current) return
+        cancelled = true
+        frame.remove()
+        setSdkError('The secure form is taking longer than usual. Reload it or choose another payment method.')
+      }, 18_000)
     }
 
     const handleGatewayCallback = (result: unknown) => {
@@ -313,12 +337,9 @@ export function OceanEmbeddedPanel({
           }
           win.onePageApplePay?.init(sandbox, options)
           const walletFrame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-applepay')
-          if (walletFrame) {
-            protectFrameInit(walletFrame, {
-              transactionInfo: options.transactionInfo,
-              terminal: options.terminal,
-            })
-          }
+          if (walletFrame) watchFrame(walletFrame, () => setReady(true))
+          else if (!containerRef.current?.querySelector('#oceanpayment-applepayelement')?.childElementCount)
+            throw new Error('Wallet form unavailable')
           registeredOpApplepay = () => {
             if (isStale() || canSubmitApplePay?.(mountedAttemptRef) === false) return
             const sdk = win.onePageApplePay
@@ -335,7 +356,6 @@ export function OceanEmbeddedPanel({
             })
           }
           win.opApplepay = registeredOpApplepay
-          setReady(true)
         } else {
           await loadPinnedScript(OCEAN_CARD_SCRIPT_SRC)
           if (isStale()) return
@@ -344,10 +364,9 @@ export function OceanEmbeddedPanel({
           win.Oceanpayment.init(sandbox, cardStyles, 'en_US', { showCardName: false })
           const frame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-card')
           if (!frame) throw new Error('Card form unavailable')
-          protectFrameInit(frame, { cssUrl: cardStyles, language: 'en_US', showCardName: false })
           frame.title = 'Secure card details'
           releaseFrame = fitSecureCardFrame(frame)
-          frame.addEventListener('load', () => {
+          watchFrame(frame, () => {
             if (isStale()) return
             clearTimeout(timeout)
             setSdkError(null)
@@ -370,10 +389,7 @@ export function OceanEmbeddedPanel({
                 return true
               },
             })
-          }, { once: true })
-          timeout = setTimeout(() => {
-            if (!isStale()) setSdkError('The secure card form is taking longer than usual. Check your connection or reload the form.')
-          }, 20000)
+          })
         }
       } catch {
         if (isStale()) return

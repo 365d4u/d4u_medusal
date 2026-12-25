@@ -20,6 +20,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   res.write('retry: 3000\n\n')
 
   let unsubscribe: (() => void) | undefined
+  let version: string | undefined
   let lastStatus: string | undefined
   let pending = Promise.resolve()
   const closed = () => res.destroyed || res.writableEnded
@@ -39,7 +40,23 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     pending = pending.then(async () => {
       if (closed()) return
       const current = await invoiceRecord(req.params.number, key)
-      const order = await invoiceOrderSnapshot(req.scope, current, database(process.env.DATABASE_URL!))
+      const db = database(process.env.DATABASE_URL!)
+      // xmin changes even if another writer leaves updated_at untouched.
+      // Read only indexed rows and version stamps on idle heartbeats.
+      const {rows} = await db.query(`SELECT o.xmin::text AS ord, p.xmin::text AS collection,
+        s.id, s.xmin::text AS session, r.xmin::text AS receipt, legacy.xmin::text AS woo
+        FROM "order" o JOIN payment_collection p ON p.id=$2 AND p.deleted_at IS NULL
+        LEFT JOIN payment_session s ON s.payment_collection_id=p.id AND s.deleted_at IS NULL
+        LEFT JOIN d4u_content_record r ON r.key=(CASE WHEN s.provider_id='pp_paypal_paypal'
+          THEN 'paypal-receipt:' ELSE 'ocean-receipt:' END)||s.id AND r.deleted_at IS NULL
+        LEFT JOIN d4u_content_record legacy ON legacy.key=$3 AND legacy.deleted_at IS NULL
+        WHERE o.id=$1 AND o.deleted_at IS NULL ORDER BY s.id`,[current.order_id,current.payment_collection_id,
+          current.created_by==='api:woo-bill'?'order:'+current.display_id:null])
+      const next = JSON.stringify([current.payment_version,current.payment_provider,current.amount,
+        current.installment_return_session_id,current.klarna_return_session_id,rows])
+      if (version===next) return
+      const order = await invoiceOrderSnapshot(req.scope, current, db)
+      version=next
       const { status, payment_reason } = invoicePaymentState(current, order)
       const data = JSON.stringify({ status, payment_reason })
       if (closed() || data === lastStatus) return

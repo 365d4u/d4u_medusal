@@ -7,7 +7,7 @@ import type { Row } from '../modules/customization/store'
 import { accountDatabase } from '../modules/customer-account/database'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database, sha256 } from '../modules/payment-shared/security'
-import { invoiceOrder, invoiceOrderSnapshot, invoiceRecord, invoiceStatus, invoiceView } from './invoices'
+import { invoicePaymentLock, invoiceOrder, invoiceOrderSnapshot, invoiceRecord, invoiceStatus, invoiceView } from './invoices'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { requireMutableInvoice } from './invoice-mutations'
 import { invoiceAttemptFailed } from './invoice-payment-status'
@@ -66,7 +66,7 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
   action: 'resend' | 'void', requestId?: string) {
   const db = database(process.env.DATABASE_URL!)
   const initial = await invoiceRecord(number)
-  return scope.resolve(Modules.LOCKING).execute('invoice-payment:' + initial.payment_collection_id,async () => {
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(initial),async () => {
     const record = await invoiceRecord(number)
     if (action === 'void') await voidInvoice(scope,record,actor)
     const order = await invoiceOrder(scope,record)

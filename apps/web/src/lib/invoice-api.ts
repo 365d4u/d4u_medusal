@@ -1,3 +1,4 @@
+import { paymentFetch } from './payment-fetch.ts'
 import type { CheckoutDraft } from './checkout-draft.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
@@ -447,7 +448,7 @@ async function invoiceBffRequest<T>(
     ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
   }
 
-  const response = await fetchImpl(path, {
+  const {response,rawText} = await paymentFetch(fetchImpl,path, {
     method,
     headers,
     credentials: 'omit',
@@ -455,7 +456,6 @@ async function invoiceBffRequest<T>(
     ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {

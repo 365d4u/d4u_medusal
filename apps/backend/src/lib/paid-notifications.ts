@@ -14,7 +14,7 @@ import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
-import { verifyNotification } from "../modules/oceanpayment/protocol"
+import { verifyStoredNotification } from "../modules/oceanpayment/protocol"
 import { installmentProvider, planCredentials, plans, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
@@ -35,8 +35,7 @@ export function paidPayload(order: any, payment: any, paidAt = payment.captured_
   const details = paymentEmailDetails(order, method)
   return {
     ...details,
-    // The legacy queue uses the billing phone for both addresses. Mail keeps each contact's own phone.
-    shipping: { ...details.shipping, phone: details.billing.phone },
+    shipping: { ...details.shipping, phone: details.shipping.phone?.trim() ? details.shipping.phone : details.billing.phone },
     transaction_id: transaction,
     paypal_transaction_id: paypal ? transaction : '',
     ocean_transaction_id: paypal ? '' : transaction,
@@ -116,9 +115,9 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     const plan=installmentProvider(payment.provider_id)
     if (plan) {
       const creds=planCredentials(plan)
-      verifyNotification(receipt,creds.account,creds.terminal,creds.code)
+      verifyStoredNotification(receipt,creds.account,creds.terminal,creds.code)
       verifyPlanIdentity(plan.method,payment.data.binding,receipt)
-    } else verifyNotification(receipt,account,terminal,secureCode)
+    } else verifyStoredNotification(receipt,account,terminal,secureCode)
     if(oceanFinality('notification',receipt,payment.data?.binding)!=='captured'||receipt.order_number!==(payment.data.binding.order_number || payment.data.binding.ocean_order_number || sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }

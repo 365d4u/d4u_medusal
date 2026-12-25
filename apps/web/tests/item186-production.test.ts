@@ -197,7 +197,7 @@ describe('Production Next behind the shop reverse proxy', () => {
   })
 
   for (const path of [
-    '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-0e7a4e5cebd8.js/',
+    '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-ef25ebb6a4ca.js/',
     '/cart/items/', '/account/api/cart/', '/checkout/',
     '/account/profile/', '/account/login/', '/_next/static/test.js/', '/_next/image/', '/favicon.ico/',
   ]) {
@@ -338,6 +338,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (url.pathname.startsWith('/vendor/oceanpayment-')) {
         return route.fulfill({ contentType: 'application/javascript', body:
           `window.onePageApplePay = window.Oceanpayment = { init(sandbox, cssUrl) {
+             const wallet=document.getElementById('oceanpayment-applepayelement')
+             if (wallet) wallet.innerHTML='<iframe id="oceanpayment-iframe-applepay" srcdoc="wallet"></iframe>'
              const node=document.getElementById('oceanpayment-element')
              if (node) node.dataset.cardStyle = cssUrl || ''
              if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" width="100%" height="125" ${scale > 1 ? 'src="https://frame.example.test/"' : 'srcdoc="test"'}></iframe>'
@@ -579,6 +581,36 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.getByText('Payment not confirmed').waitFor()
     assert.equal(await receipt.count(), 0)
     assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('allows retry after a stalled local SDK load without opening a payment',async()=>{
+    await page.clock.install()
+    await page.route('**/vendor/oceanpayment-*.js',()=>{})
+    replies.push(unpaid)
+    await page.goto(link,{waitUntil:'domcontentloaded'})
+    await page.getByTestId('ocean-embedded-panel').waitFor()
+    await page.clock.fastForward(16_000)
+    await page.getByRole('button',{name:'Reload form'}).waitFor()
+    assert.ok(await choosePaypal.isEnabled())
+    assert.deepEqual(apiPaths(),['GET'])
+  })
+
+  it('offers a reload when the provider frame loads without an init answer', async () => {
+    await page.clock.install()
+    await page.route('**/vendor/oceanpayment-*.js',route=>route.continue())
+    await page.route('https://test-secure.oceanpayment.com/**',route=>route.fulfill({
+      contentType:'text/html',body:'<body>Waiting</body>',
+    }))
+    replies.push({body:{invoice:{...invoice,payment_config:{ocean_sandbox:true}}}})
+    await page.goto(link)
+    await secure.waitFor()
+    await page.clock.fastForward(19_000)
+    const reload=page.getByRole('button',{name:'Reload form'})
+    await reload.waitFor()
+    assert.ok(await choosePaypal.isEnabled())
+    await reload.click()
+    await secure.waitFor()
+    assert.deepEqual(apiPaths(),['GET'])
   })
 
   it('shows only MM/YY when the hosted expiry field is empty', async () => {
@@ -1168,7 +1200,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const messages = page.frameLocator('#oceanpayment-iframe-applepay').locator('p')
     const setup = JSON.parse(await messages.first().innerText())
     assert.equal(setup.methodType, 'init')
-    assert.equal(setup.backUrl, origin + '/')
+    assert.equal(setup.backUrl, origin)
     assert.equal(setup.transactionInfo.orderNumber, fields.order_number)
     assert.equal(setup.terminal, fields.terminal)
     await page.evaluate('window.oceanpaymentApplePayCallBack({code:2})')

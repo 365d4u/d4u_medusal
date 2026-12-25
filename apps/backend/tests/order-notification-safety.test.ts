@@ -237,7 +237,7 @@ for (const plan of plans) for (const numbered of [false,true]) for (const approv
   const body=JSON.parse(requests[0].payload)
   assert.equal(body.method,plan.woo)
   assert.equal(body.email,'buyer@example.test')
-  assert.equal(body.shipping.phone,'5550102')
+  assert.equal(body.shipping.phone,'5550101')
   assert.equal(body.source_type,'CRM')
   assert.equal(body.order_kind,'invoice')
   assert.equal(body.website_order,undefined)

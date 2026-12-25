@@ -79,7 +79,7 @@ const AD_GL_TOKEN_PATTERN = /^[A-Za-z0-9_.*~-]{1,1024}$/
 // Keep digit runs in opaque campaign IDs, but never a standalone phone,
 // formatted number, bearer link, or explicitly labelled credential.
 const AD_PHONE = /^(?:\+|00)?\d{10,15}$|(?:^|[^a-z0-9])(?:\d{1,3}[-.])?\d{2,4}[-.]\d{3,4}[-.]\d{3,4}(?:$|[^a-z0-9])|(?:^|[_.*-])(?:phone|tel|call|mobile)[_.*-]\d{7,15}(?:$|[_.*-])/i
-const AD_SECRET = /^(?:(?:rt_)?[\w-]{43}|inv_[a-z0-9]{1,11}\.[\w-]{24}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$|(?:^|[.*_-])(?:token|secret|password|bearer|api[_-]?key)[.*_-]/i
+const AD_SECRET = /^(?:(?:rt_)?[\w-]{43}|(?:inv_[a-z0-9]{1,11}|irt_[a-z0-9]{1,11}\.\d{10})\.[\w-]{24}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$|(?:^|[.*_-])(?:token|secret|password|bearer|api[_-]?key)[.*_-]/i
 
 export function sensitiveAdValue(key: string, value: string): boolean {
   const decoded = decodeTrackingValueSafely(value)

@@ -1,3 +1,6 @@
+import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
+import { paymentFailure } from '../lib/payment-alerts'
+
 import { staffAudit } from '../lib/staff-audit'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
 import { database as paymentDatabase } from '../modules/payment-shared/security'
@@ -80,6 +83,14 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 }
 
 export default defineMiddlewares({ routes: [
+  { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
+    middlewares: [(req:MedusaRequest,res:MedusaResponse,next)=>{
+      if (/^\/(?:hooks\/payment|webhooks\/(?:oceanpayment|woo-legacy))/.test(req.originalUrl)) {
+        const channel=req.originalUrl.split('?')[0].includes('paypal')?'paypal':'ocean'
+        res.once('finish',()=>{ if (res.statusCode>=500) paymentFailure('webhook_5xx',channel) })
+      }
+      return withGatewayBudget(()=>next())
+    }] },
   { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
   { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },

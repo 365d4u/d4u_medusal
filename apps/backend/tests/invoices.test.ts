@@ -5,7 +5,7 @@ import { Modules } from "@medusajs/framework/utils"
 import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
   invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
-  invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
+  invoiceReturnToken, invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
 import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { legacyInstallments } from '../src/lib/payment-policy'
@@ -195,6 +195,14 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     assert.deepEqual(deletedSessions, [])
     assert.equal(createdSessions.length, 0)
 
+    // Never reissue a stale signed form. This fixture has no verifiable
+    // provider binding, so retirement must fail closed without a second debit.
+    const stale=invoiceReturnToken(record,Math.floor(Date.now()/1000)-1)
+    for (const path of [invoicePayPath(record),'/pay/'+stale]) {
+      Object.assign(existingSession.data,{fields:{backUrl:'https://shop.invalid'+path+'?payment_return=1'}})
+      await assert.rejects(beginInvoicePayment(scope,record,input,'192.0.2.10'),/Cancellation has not been confirmed/)
+      assert.equal(createdSessions.length,0)
+    }
     // Non-deleted failed receipt IS honored -> failed session is deleted and a new session is created
     await pg.query(
       `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
@@ -203,8 +211,8 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
     assert.deepEqual(deletedSessions, ['payses_sd_1'])
     assert.equal(recreated.session.id, 'payses_sd_2')
-    assert.equal(recreated.session.data.cancel_path, invoicePayPath(record))
-    assert.equal(recreated.session.data.return_path, invoicePayPath(record) + '?payment_return=1')
+    assert.notEqual(recreated.session.data.cancel_path, invoicePayPath(record))
+    assert.match(recreated.session.data.return_path, /^\/pay\/irt_.*\?payment_return=1$/)
     assert.equal(recreated.session.data.back_path, recreated.session.data.return_path)
   } finally {
     for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v

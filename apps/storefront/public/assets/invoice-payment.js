@@ -117,7 +117,7 @@ function prepareOcean(){
  if(oceanPromise)return oceanPromise;
  cardLoading();
  oceanPromise=(async()=>{
-  if(!window.Oceanpayment)await loadScript('/assets/vendor/oceanpayment-0e7a4e5cebd8.js');
+  if(!window.Oceanpayment)await loadScript('/assets/vendor/oceanpayment-ef25ebb6a4ca.js');
   await new Promise((resolve,reject)=>{
    const origin=config.ocean_sandbox?'https://test-secure.oceanpayment.com':'https://secure.oceanpayment.com';
    const timer=setTimeout(()=>{cleanup();reject(new Error('The secure card form is taking too long. Select credit card again to retry.'));},20000);
@@ -133,7 +133,7 @@ function prepareOcean(){
 }
 async function prepareApple(data){
  if(!appleSupported)throw new Error('Apple Pay is unavailable on this device. Please choose another payment method.');
- if(!window.onePageApplePay)await loadScript('/assets/vendor/oceanpayment-applepay-b57c3ce46ca9.js');
+ if(!window.onePageApplePay)await loadScript('/assets/vendor/oceanpayment-applepay-3f8ed3de8b22.js');
  appleData=data;appleSubmitting=false;
  await new Promise((resolve,reject)=>{
   const origin=data.sandbox?'https://test-secure.oceanpayment.com':'https://secure.oceanpayment.com';

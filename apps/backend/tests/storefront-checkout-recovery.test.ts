@@ -555,11 +555,13 @@ test('two recovery workers can claim an interrupted browser payment only once an
   assert.equal((await f.request(postComplete,attempt)).state,'captured_order_pending')
   const claims=await Promise.all([claimRecoveries(f.work),claimRecoveries(f.work)])
   assert.equal(claims.flat().length,1)
+  assert.equal(claims.flat()[0].recovery_attempts,0)
   await f.pg.query("UPDATE d4u_storefront_checkout_attempt SET recovery_lease_until=now()-interval '1 second'")
   await recoverJob(f.scope)
   await recoverJob(f.scope)
   assert.equal(f.gateway.captures,1)
   assert.equal(f.workflow.calls,2)
+  assert.equal((await f.pg.query<{recovery_attempts:number}>('SELECT recovery_attempts FROM d4u_storefront_checkout_attempt')).rows[0].recovery_attempts,1)
   assert.equal((await f.hold(attempt.attempt_ref)).status,'converted')
   assert.deepEqual((await f.pg.query('SELECT state,recovery_status,order_id FROM d4u_storefront_checkout_attempt')).rows,
     [{state:'completed',recovery_status:'completed',order_id:'ord_cart'}])
