@@ -1,0 +1,76 @@
+import { extname } from 'node:path'
+
+export const stages = ['sketch', 'cad', 'wax', 'casting', 'finished']
+const internal = /分色图|石资料|3D打印文件|打印文件|石重表|内部|工艺单|报价/i
+const archive = /^(?:\d+|旧|backup|备份)$/i
+const wax = /蜡模|出蜡/
+const casting = /倒模|银模|执模/
+const finished = /成品|出货|发货/
+const cad = /大型排石|排石确认|大型完成|3D确认|3D图/i
+
+const numberedDraft = /(?:初稿|修改稿|改稿|二稿|三稿|终稿)_0[1-4]\.jpg$/i
+const productView = /(?:戒指|耳钉|耳环|链子模板|手链|项链|吊坠|牙套|手镯|手表).*_0[1-9]\.(?:jpe?g|webp)$/i
+
+export function orderNumber(name) {
+  return name.match(/^((?:CD\d{2,4}[A-Z]{3}\d+)|(?:(?:TE|YP|GF)\d+))/i)?.[1].toUpperCase() ?? null
+}
+
+export function mediaType(name) {
+  const ext = extname(name).toLowerCase()
+  if (/^\.(?:jpe?g|png|webp|bmp|tiff?|gif|heic|heif|avif)$/.test(ext)) return 'image'
+  if (/^\.(?:mp4|mov|m4v|avi|mkv|webm|wmv|3gp|mts|m2ts|flv)$/.test(ext)) return 'video'
+  return null
+}
+
+export function classify(order, relativePath, protectedSet) {
+  const dirs = relativePath.normalize('NFKC').split(/[\\/]/)
+  const name = dirs.pop()
+  const type = mediaType(name)
+  const result = (decision, reason, stage = null) => ({
+    decision, reason, stage, version_hint: name.match(/修改稿|改稿|二稿|三稿|-改(?!稿)\d*|改\d+/)?.[0] ?? null,
+  })
+  if (!type) return result('blocked', 'non_media_extension')
+  if (internal.test(name) || dirs.some(d => internal.test(d))) return result('blocked', 'internal_factory_file')
+  if (dirs.some(d => archive.test(d.trim()))) return result('archived_subdir', 'archive')
+
+  const include = stage => isProtected(protectedSet, order, stage)
+    ? result('protected_admin_stage', 'website_admin', stage) : result('include', stage, stage)
+  const context = [...dirs, name]
+  if (context.some(part => finished.test(part))) return include('finished')
+  if (context.some(part => casting.test(part))) return include('casting')
+  if (wax.test(name) || wax.test(dirs.at(-1))) return include('wax')
+  if (type === 'image') {
+    if (cad.test(name)) return include('cad')
+    if (!/3d/i.test(name) && (numberedDraft.test(name) || (dirs.length === 0 && productView.test(name)))) {
+      return include('sketch')
+    }
+    if (/首稿/.test(name) || (order && orderNumber(name) === order.toUpperCase() && !/3d/i.test(name))
+      || /^\d+(?:\.\d+)?mm[-_ ].+_\d+\./i.test(name)) return include('sketch')
+  }
+  return result('needs_review', 'unrecognized')
+}
+
+// Keep only allowlisted diagnostic tokens. Order remarks and free text may contain PII.
+export function safeName(input) {
+  const name = input.normalize('NFKC')
+  const ext = extname(name).toLowerCase()
+  const suffix = mediaType(name) || /^\.(dxf|stl|3dm|obj|xlsx?|pdf|psd|ai|zip|rar|txt|docx?)$/.test(ext) ? ext : '.other'
+  const token = [internal, wax, casting, finished, cad, /首稿/].map(re => name.match(re)?.[0]).find(Boolean)
+  const pattern = /^IMG_/i.test(name) ? 'IMG_xxxx' : /^(?:\d{8}_\d{6}|YYYYMMDD_hhmmss)/.test(name) ? 'YYYYMMDD_hhmmss' : 'other'
+  return (token ?? pattern) + suffix
+}
+
+export function protectedStages(input) {
+  const rows = Array.isArray(input) ? input : input?.protected
+  if (!Array.isArray(rows)) throw new Error('Invalid protected stages')
+  return new Set(rows.map(row => {
+    const order = row.order_no.trim()
+    const stage = row.stage.trim().toLowerCase()
+    if (!/^[A-Za-z0-9#_-]{2,64}$/.test(order) || !stages.includes(stage)) throw new Error('Invalid protected stage')
+    return order.toUpperCase() + ':' + stage
+  }))
+}
+
+export function isProtected(set, order, stage) {
+  return !!stage && !!set?.has(order.trim().toUpperCase() + ':' + stage.trim().toLowerCase())
+}
