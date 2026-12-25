@@ -4,6 +4,7 @@ import type { Connection } from '../customization/store'
 import { AccountError } from './errors'
 import { genericLine } from './order-products'
 import { closePendingProgress } from './progress-queue'
+import { blockedFlowProfiles } from './flow-profile-guard'
 import { syncFlowCustomers } from './flow-sync-customers'
 import { acceptShippingMedia,pendingTransfers } from './flow-sync-media'
 
@@ -29,17 +30,27 @@ export async function syncState(db:Connection,limit:number,claim:boolean,reconci
 
 const terminal=new Set(['ready','shipping','shipped','delivered','completed','cancelled','canceled'])
 async function findOrder(db:Connection,no:string) {
-  const {rows}=await db.query<{id:string,fulfillment_mode:string}>(`SELECT id,fulfillment_mode FROM public.d4u_order
+  const {rows}=await db.query<{id:string,fulfillment_mode:string,origin:string}>(`SELECT id,fulfillment_mode,origin FROM public.d4u_order
     WHERE upper(btrim(order_no))=$1 AND deleted_at IS NULL FOR UPDATE`,[no])
   if (rows.length>1) throw new AccountError(409,'FLOW_ORDER_AMBIGUOUS')
   return rows[0]
 }
 
 async function syncOrders(db:Connection,batch:FlowBatch) {
+  const numbers=batch.orders.flatMap(o=>o.customer_no?[o.customer_no]:[])
+  const blocked=numbers.length ? (await blockedFlowProfiles(db,numbers)).numbers : new Set<string>()
+  const skipped=new Set<string>()
   let line:string|undefined
   for (const order of batch.orders) {
     if (order.fulfillment_mode!=='bespoke') continue
     const existing=await findOrder(db,order.order_no)
+    // Quarantine both new and previously misassigned Flow rows. Never attach
+    // incoming data to a local bespoke order just because its number matches.
+    const collision=order.customer_no!==null && blocked.has(order.customer_no)
+    if (collision && existing && existing.origin!=='legacy_flow') {
+      skipped.add(order.order_no)
+      continue
+    }
     if (existing?.fulfillment_mode==='standard') continue
     line??=JSON.stringify([await genericLine(db)])
     const id=existing?.id??'ORD_'+randomBytes(16).toString('hex').toUpperCase()
@@ -57,11 +68,12 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
       WHERE o.fulfillment_mode='bespoke' AND (o.line_items IS NULL OR
         (o.customer_no,o.title,o.current_stage,o.status,o.product_total_cents,o.shipping_fee_cents,o.grand_total_cents,o.total_paid_cents)
         IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9,$10))`,
-      [id,order.order_no,order.customer_no,order.title,stage,cancelled?'cancelled':order.status,order.product_total_cents,
+      [id,order.order_no,collision?null:order.customer_no,order.title,stage,cancelled?'cancelled':order.status,order.product_total_cents,
         order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,line])
     if (terminal.has(order.status) || terminal.has(stage??'')) await closePendingProgress(db,id,cancelled)
   }
   for (const no of batch.deleted_order_nos) {
+    if (skipped.has(no)) continue
     const order=await findOrder(db,no)
     if (order?.fulfillment_mode!=='bespoke') continue
     await db.query(`UPDATE public.d4u_order SET status='cancelled',updated_at=now(),version=version+1
@@ -69,6 +81,7 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
     await closePendingProgress(db,order.id,true)
   }
   for (const media of batch.shipping_media) {
+    if (skipped.has(media.order_no)) continue
     const order=await findOrder(db,media.order_no)
     if (!order) throw new AccountError(409,'FLOW_MEDIA_ORDER_MISSING')
     await acceptShippingMedia(db,order.id,media)

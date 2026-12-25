@@ -1,3 +1,4 @@
+import { nativeProgressJoin } from './native-order-owner'
 import type { Connection } from '../customization/store'
 import { ownedMediaCtes } from './order-stage-media'
 import { inProgress, queueRoots } from './progress-queue'
@@ -6,7 +7,7 @@ import { inProgress, queueRoots } from './progress-queue'
 // still requires customer approval before production.
 export async function backfillOrderProgressQueue(db:Connection,apply=false) {
   const {rows}=await db.query<{notify_bucket:string;count:number}>(`WITH RECURSIVE candidates AS (
-      SELECT o.id,o.customer_no,o.current_stage,o.fulfillment_mode FROM public.d4u_order o
+      SELECT o.id,o.customer_no,native.owner_key native_key,o.current_stage,o.fulfillment_mode FROM public.d4u_order o ${nativeProgressJoin}
       WHERE ${inProgress} AND (o.fulfillment_mode='standard' OR o.current_stage IN ('sketch','cad','production'))
         AND NOT EXISTS (SELECT 1 FROM public.d4u_order_progress_queue q WHERE q.order_id=o.id)
         AND EXISTS (SELECT 1 FROM public.d4u_order_stage_media m WHERE m.order_id=o.id AND m.is_visible)
@@ -19,7 +20,7 @@ export async function backfillOrderProgressQueue(db:Connection,apply=false) {
     ), ${ownedMediaCtes}, selected AS (
       SELECT DISTINCT ON (m.order_id) m.order_id,r.customer_no,m.gallery_kind AS notify_bucket,
         m.stage_version_id,m.version_no,coalesce(m.captured_at,m.snapshot_at) AS latest_media_at
-      FROM owned m JOIN candidates c ON c.id=m.order_id JOIN roots r ON r.member=c.customer_no
+      FROM owned m JOIN candidates c ON c.id=m.order_id JOIN roots r ON r.member=coalesce(c.customer_no,c.native_key)
       ORDER BY m.order_id,CASE m.gallery_kind WHEN 'finished' THEN 2 WHEN 'casting' THEN 1 ELSE 0 END DESC,
         m.version_no DESC,coalesce(m.captured_at,m.snapshot_at) DESC,m.id DESC
     ), result AS (${apply?`

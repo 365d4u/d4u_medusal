@@ -15,6 +15,8 @@ import { revokeCustomer } from './sessions'
 
 export { resolveRootCustomer } from './customer-root'
 
+export const websiteCusIssuanceEnabled = () => process.env.WEBSITE_CUS_ISSUANCE_ENABLED==='true'
+
 const sequence = 'public.d4u_customer_no_seq'
 const sequenceLock = "hashtextextended('d4u:customer-no',0)"
 const cid = () => 'CID_' + randomBytes(16).toString('hex').toUpperCase()
@@ -38,6 +40,7 @@ export async function syncCustomerNoSequence(db: Connection) {
 }
 
 export async function allocateNextCustomerNo(db: Connection) {
+  if (!websiteCusIssuanceEnabled()) conflict('CUS_ISSUANCE_MANAGED_BY_FLOW')
   // A login can precede the CLI after deployment. Bootstrap from both tables.
   if (!(await db.query(`SELECT is_called FROM ${sequence}`)).rows[0].is_called)
     await syncCustomerNoSequence(db)
@@ -79,19 +82,28 @@ export async function ensureWebsiteCustomerProfile(db: Connection, input: Websit
     if (!identity || rows.some(i => i.medusa_customer_id===id && i.id!==identity.id &&
         (i.status!=='revoked' || i.email_normalized!==email))) return null
     const root = await resolveRootCustomer(db,{email,medusa_customer_id:id})
-    if (!root) return null
-    if (!identity.medusa_customer_id || (input.verified && !identity.verified_at)) {
-      await db.query(`UPDATE public.d4u_customer_identity SET medusa_customer_id=$2,
+    if (!root || (await db.query(`SELECT 1 FROM public.d4u_customer_profile
+      WHERE primary_medusa_customer_id=$1 AND NOT customer_no=ANY($2) LIMIT 1`,[id,root.all_customer_nos])).rows.length)
+      return null
+    const missingPrimary=!identity.is_primary && !(await db.query(`SELECT 1 FROM public.d4u_customer_identity
+      WHERE customer_no=$1 AND status='active' AND is_primary`,[identity.customer_no])).rows.length
+    if (!identity.medusa_customer_id || (input.verified && !identity.verified_at) || missingPrimary) {
+      const {rows:[linked]}=await db.query(`UPDATE public.d4u_customer_identity i SET medusa_customer_id=$2,
+        is_primary=is_primary OR NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity other
+          WHERE other.customer_no=i.customer_no AND other.is_primary AND other.status='active'),
         verified_at=CASE WHEN $3 THEN coalesce(verified_at,now()) ELSE verified_at END,updated_at=now()
-        WHERE id=$1 AND status='active' AND (medusa_customer_id IS NULL OR medusa_customer_id=$2)`,
+        WHERE id=$1 AND status='active' AND (medusa_customer_id IS NULL OR medusa_customer_id=$2)
+        RETURNING is_primary`,
         [identity.id,id,!!input.verified])
-      if (identity.is_primary && identity.customer_no===root.root_customer_no)
+      if (!linked) return null
+      if (linked.is_primary && identity.customer_no===root.root_customer_no)
         await db.query(`UPDATE public.d4u_customer_profile SET primary_medusa_customer_id=$2,
           updated_at=now(),version=version+1 WHERE customer_no=$1 AND primary_medusa_customer_id IS DISTINCT FROM $2`,
           [root.root_customer_no,id])
     }
     return root.root_customer_no
   }
+  if (!websiteCusIssuanceEnabled()) return null
   // Never split out an owner or override a denial while the legacy batch is pending.
   if ((await db.query(`SELECT 1 FROM public.d4u_flow_customer_email
     WHERE email_normalized=$1 OR linked_customer_id=$2
@@ -172,6 +184,7 @@ async function write<T>(work:AccountWork,fn:(db:Connection)=>Promise<T>) {
 }
 
 export async function createCustomerProfile(work:AccountWork,input:AdminCustomerProfileCreateRequest,actor_id:string):Promise<AdminCustomerProfileMutationResponse> {
+  if (!websiteCusIssuanceEnabled()) conflict('CUS_ISSUANCE_MANAGED_BY_FLOW')
   return write(work,async db=>{
     const customer_no = await allocateNextCustomerNo(db)
     await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,display_name,phone,contact_channel,source)
