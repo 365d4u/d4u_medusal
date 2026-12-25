@@ -42,14 +42,16 @@ const content = {
     description:z.string().max(2000).optional()})).max(20).default([]),
   reply_to_external_message_id:crmReference.nullish(),reply_to_crm_message_id:reference.nullish(),
 }
-export const crmVisibleMessage = z.strictObject({
+const visibleFields = z.strictObject({
   ...target,...content,account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
   status:z.enum(['received','sent','delivered','read']).optional(),
   is_edited:z.boolean().default(false),edited_at:instant.nullish(),
   sender_role:z.enum(['customer','support']).optional(),
 }).refine(m=>!m.status || (m.direction==='inbound')===(m.status==='received'))
   .refine(m=>!m.sender_role || (m.direction==='inbound')===(m.sender_role==='customer'))
-  .refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0 || !!m.media_state)
+const hasContent = (m:z.infer<typeof visibleFields>)=>
+  !!m.text?.trim() || m.attachments.length>0 || m.cards.length>0 || !!m.media_state
+export const crmVisibleMessage = visibleFields.refine(hasContent)
 export const crmOutbound = z.strictObject({
   ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
   external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
@@ -76,7 +78,16 @@ export const crmSyncEvent = z.discriminatedUnion('type',[
     medusa_customer_id:liveChatKey,crm_id:crmId,from_crm_id:crmId.nullish(),
   })}),
 ])
-export const crmHistoryPage = z.object({messages:z.array(crmVisibleMessage).max(50),next_cursor:z.string().max(2048).nullish()})
+// Open API adds routing metadata. Discard sender details and keep MQ validation strict.
+const historyMessages = z.array(visibleFields.safeExtend({
+  workspace_id:reference.optional(),cus_code:z.string().nullish(),sender:z.object({}).optional(),
+}).refine(m=>m.text===null || hasContent(m))).max(50)
+const historyCursor = z.string().max(2048).nullish()
+export const crmHistoryPage = z.union([
+  z.object({canonical_crm_id:crmId.optional(),data:historyMessages,nextCursor:historyCursor})
+    .transform(({canonical_crm_id,data,nextCursor})=>({canonical_crm_id,messages:data,next_cursor:nextCursor})),
+  z.object({canonical_crm_id:crmId.optional(),messages:historyMessages,next_cursor:historyCursor}),
+])
 export type CrmVisibleMessage = z.infer<typeof crmVisibleMessage>
 export type CrmSyncEvent = z.infer<typeof crmSyncEvent>
 export type CrmInbound = z.infer<typeof crmInbound>

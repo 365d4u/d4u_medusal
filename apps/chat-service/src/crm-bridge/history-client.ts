@@ -53,7 +53,13 @@ export function historyClient(c:Config) {
       const response = await fetch(url,{redirect:'error',signal,headers:{
         Authorization:'Bearer '+grant.bearer,'X-Workspace-Id':c.CRM_WORKSPACE_ID,
       }})
-      if (response.ok) return crmHistoryPage.parse(await response.json())
+      if (response.ok) {
+        const page = crmHistoryPage.parse(await response.json())
+        if ((page.canonical_crm_id && page.canonical_crm_id!==customer) ||
+          page.messages.some(m=>m.workspace_id!==undefined && m.workspace_id!==c.CRM_WORKSPACE_ID))
+          throw Error('CRM history scope mismatch')
+        return {messages:page.messages,next_cursor:page.next_cursor}
+      }
       await response.body?.cancel()
       if (response.status!==401 || !id) break
       // A late 401 must not evict another request's newly refreshed grant.
