@@ -7,6 +7,7 @@ import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
 import { storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
+import type { HighCustomSelection } from './storefront-catalog-reads'
 import { catalogMediaFields } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, comparePrice, priceAmount, pricedVariants, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
@@ -126,6 +127,7 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
 
 export function catalogPage(products: any[], reviews: any[], currency: string, input: CatalogProductsQuery, now = Date.now()): CatalogProductsResponse {
   const entries = products.filter(p=>{
+    if (input.exclude_product_ids?.includes(p.id)) return false
     const legacy = p.metadata?.legacy ?? {}
     if (input.legacy_collection && ![...(legacy.brand_slugs ?? []),...(legacy.brand_ids ?? [])].map(String).includes(input.legacy_collection)) return false
     if (input.tag && ![...(legacy.tag_slugs ?? []),...(p.tags ?? []).flatMap(t=>[t.id,t.value])].includes(input.tag)) return false
@@ -238,11 +240,19 @@ async function attachProductSpecs(db: Pool, entries: Candidate[]) {
   for (const entry of entries) entry.product.product_spec = specs.get(entry.id)
 }
 
-async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery): Promise<CatalogProductsResponse | null> {
+export async function highCustomProductCards(scope: MedusaContainer, channels: string[], pins: HighCustomSelection) {
+  const limit = pins.ids.length + pins.handles.length
+  if (!limit) return []
+  const result = await readCatalog(scope,channels,{limit,offset:0},pins)
+  if (!result) throw new Error('REGION_NOT_FOUND')
+  return result.products
+}
+
+async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogProductsResponse | null> {
   const db = managementDb()
   const [region,headers] = await Promise.all([
     catalogRegion(db,input.region_id),
-    productHeaders(db,channels,input),
+    productHeaders(db,channels,input,pins),
   ])
   if (!region) return null
   const now = Date.now()

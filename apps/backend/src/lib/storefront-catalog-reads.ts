@@ -36,12 +36,27 @@ const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
       is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true`
 
-export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery) {
-  const { rows } = await db.query(`WITH RECURSIVE ${highCustomTree}, subtree(id) AS (
+// Internal selectors only. Walk public descendants from high-custom, including
+// products assigned to leaves below the requested capsule.
+export type HighCustomSelection = { category:string | null; ids:string[]; handles:string[] }
+
+export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection) {
+  const args = [channels,pins ? pins.category ?? 'high-custom' : input.category_id ?? null,
+    input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null,pins?.ids ?? input.ids ?? null]
+  const selection = pins ? `p.handle=ANY($${args.push(pins.handles)}::text[])` : '$7::text[] IS NULL'
+  const exclude = input.exclude_product_ids?.length
+    ? `AND p.id <> ALL($${args.push(input.exclude_product_ids)}::text[])` : ''
+  const subtree = pins ? `public_custom(id,matched) AS (
+    SELECT id,handle=$2 FROM product_category
+      WHERE handle='high-custom' AND deleted_at IS NULL AND is_active AND NOT is_internal
+    UNION SELECT c.id,s.matched OR c.handle=$2 FROM product_category c JOIN public_custom s ON c.parent_category_id=s.id
+      WHERE c.deleted_at IS NULL AND c.is_active AND NOT c.is_internal
+  ), subtree AS (SELECT id FROM public_custom WHERE matched)` : `subtree(id) AS (
     SELECT id FROM product_category WHERE id=$2 AND deleted_at IS NULL AND is_active AND NOT is_internal
     UNION SELECT c.id FROM product_category c JOIN subtree s ON c.parent_category_id=s.id
       WHERE c.deleted_at IS NULL AND c.is_active AND NOT c.is_internal
-  ), visible AS (
+  )`
+  const { rows } = await db.query(`WITH RECURSIVE ${highCustomTree}, ${subtree}, visible AS (
     SELECT sc.product_id,array_agg(c.id ORDER BY c.created_at,c.id) AS channel_ids FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
     WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
     GROUP BY sc.product_id
@@ -54,7 +69,8 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
     ${cardMetadata}
   WHERE ${publicProductSql}
-    AND ($7::text[] IS NULL OR p.id=ANY($7::text[]))
+    AND (${selection} OR p.id=ANY($7::text[]))
+    ${exclude}
     AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM product_category_product pc JOIN subtree s
       ON s.id=pc.product_category_id WHERE pc.product_id=p.id))
     AND ($3::text IS NULL OR p.collection_id=$3)
@@ -66,8 +82,7 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     AND ($6::text IS NULL OR strpos(lower(p.title),lower($6))>0 OR strpos(lower(p.description),lower($6))>0
       OR p.id IN (SELECT v.product_id FROM product_variant v
         WHERE v.deleted_at IS NULL AND strpos(lower(v.sku),lower($6))>0))`,
-    [channels,input.category_id ?? null,input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null,
-      input.ids ?? null])
+    args)
   return rows
 }
 
