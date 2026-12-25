@@ -97,6 +97,8 @@ test('profile counts and the unified order filter agree for nested merges and de
 
 // Run only on a freshly migrated local PG17 copy.
 if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t=>{
+  // Exercise the explicit rollback mode, including legacy sequence allocation.
+  process.env.WEBSITE_CUS_ISSUANCE_ENABLED='true'
   const url = new URL(process.env.DATABASE_URL!)
   assert.equal(url.hostname,'127.0.0.1')
   assert.ok(+url.port>10000 && !url.search && !url.password && url.pathname==='/master_599')

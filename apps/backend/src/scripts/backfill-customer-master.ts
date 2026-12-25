@@ -4,7 +4,8 @@ import { syncCustomerAccounts } from '../modules/customer-account/customer-sync'
 import { parseArgs } from 'node:util'
 import { Client } from 'pg'
 import type { Connection } from '../modules/customization/store'
-import { ensureWebsiteCustomerProfile, syncCustomerNoSequence } from '../modules/customer-account/customer-master'
+import { blockedFlowProfiles } from '../modules/customer-account/flow-profile-guard'
+import { ensureWebsiteCustomerProfile, syncCustomerNoSequence, websiteCusIssuanceEnabled } from '../modules/customer-account/customer-master'
 import { mailboxWhitespace } from '../modules/customer-account/flow-customer-candidates'
 import { accountEmail } from '../shared/contracts/account'
 
@@ -71,7 +72,9 @@ const identities = `INSERT INTO public.d4u_customer_identity
       ELSE b.email_status END, 'legacy_flow_migration',e.id,e.snapshot_at
   FROM jsonb_to_recordset($1::jsonb) b(id text,customer_no text,is_primary boolean,email_status text)
     JOIN public.d4u_flow_customer_email e USING(id)
-  WHERE NOT EXISTS (SELECT 1 FROM public.d4u_customer_merge_log l WHERE l.from_customer_no=b.customer_no)
+  WHERE EXISTS (SELECT 1 FROM public.d4u_customer_profile p
+      WHERE p.customer_no=b.customer_no AND p.source='legacy_flow_migration')
+    AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_merge_log l WHERE l.from_customer_no=b.customer_no)
   ON CONFLICT DO NOTHING RETURNING customer_no`
 
 type MirrorRow = {id:string,flow_cus_id:string,email_normalized:string,email_status:string,is_primary:boolean}
@@ -196,15 +199,17 @@ async function refreshProfiles(db:Connection,changes:Change[]) {
 }
 
 async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
-  const {rows:nodes} = await db.query<Node>(`SELECT flow_cus_id,merged_into_cus_id
+  const {rows:staged} = await db.query<Node>(`SELECT flow_cus_id,merged_into_cus_id
     FROM public.d4u_flow_customer_staging ORDER BY flow_cus_id`)
-  const roots = legacyRoots(nodes)
+  const roots = legacyRoots(staged)
+  const {numbers:blocked}=await blockedFlowProfiles(db,[...roots.keys()])
+  const nodes=staged.filter(n=>!blocked.has(n.flow_cus_id) && !blocked.has(roots.get(n.flow_cus_id)!))
   const summary = {mode:apply?'apply':'dry-run',legacy_profiles:nodes.length,legacy_identities:0,
     standalone_candidates:0,profiles_inserted:0,identities_inserted:0,merged_links_updated:0,
     promoted_from_conflict:0,revoked_synced:0,skipped_manual_overlap:0,blocked_promotions:0,
     profiles_reconciled:0,accounts_invalidated:0,primary_links_updated:0,standalone_inserted:0,accounts_inserted:0,identities_updated:0,profile_names_updated:0}
   if (apply) {
-    await syncCustomerNoSequence(db)
+    if (websiteCusIssuanceEnabled()) await syncCustomerNoSequence(db)
     for (const batch of batches(nodes)) {
       const {rows} = await db.query(`INSERT INTO public.d4u_customer_profile
         (customer_no,crm_id,display_name,phone,contact_channel,audit_status,source)
@@ -230,8 +235,8 @@ async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
           count(*) FILTER (WHERE e.email_status='active') OVER (PARTITION BY e.linked_customer_id)>1)
       ) THEN 'conflict_multi_cus' ELSE e.email_status END AS email_status
     FROM public.d4u_flow_customer_email e
-    JOIN public.d4u_flow_customer_staging s USING(flow_cus_id)
-    ORDER BY e.is_primary DESC,(s.merged_into_cus_id IS NULL) DESC,e.flow_cus_id,e.id`)
+    JOIN public.d4u_flow_customer_staging s USING(flow_cus_id) WHERE e.flow_cus_id=ANY($1)
+    ORDER BY e.is_primary DESC,(s.merged_into_cus_id IS NULL) DESC,e.flow_cus_id,e.id`,[nodes.map(n=>n.flow_cus_id)])
   summary.legacy_identities = emails.length
   const {inserts,changes,counts} = await planDirectory(db,emails,roots)
   Object.assign(summary,counts)
@@ -259,7 +264,7 @@ async function run(db:Connection,apply:boolean,includeStandalone:boolean) {
   }
   const candidates = includeStandalone ? await standalone(db) : []
   summary.standalone_candidates = candidates.length
-  if (apply) for (const c of candidates) {
+  if (apply && websiteCusIssuanceEnabled()) for (const c of candidates) {
     // Short transactions let sign-in proceed between customers. Recheck
     // under the login lock before allocating a number.
     const created = await transaction(db,async ()=>{

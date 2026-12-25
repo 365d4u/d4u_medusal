@@ -6,7 +6,7 @@ import { issueProgressLink, listProgressLinks, progressInput } from '../../../mo
 
 export const AUTHENTICATE = false
 const filters=z.object({
-  customer_no:z.string().trim().toUpperCase().regex(/^CUS[A-Z0-9_-]+$/).max(128).optional(),
+  customer_no:z.string().trim().toUpperCase().regex(/^(?:CUS[A-Z0-9_-]+|WEB_[A-F0-9]+)$/).max(128).optional(),
   status:z.enum(['active','revoked','expired','all']).optional(),
   q:z.string().trim().max(256).optional(),
 })

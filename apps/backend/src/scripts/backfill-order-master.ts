@@ -40,11 +40,11 @@ const flow = `WITH RECURSIVE batch AS MATERIALIZED (
     SELECT f.id,p.customer_no,p.status,p.merged_into_customer_no,p.crm_id,1 AS depth FROM batch f
     JOIN public.d4u_customer_profile p ON p.customer_no=upper(btrim(f.flow_cus_id))
       OR (f.flow_cus_id IS NULL AND f.crm_id=p.crm_id AND p.status='active')
-    WHERE f.link_source<>'hold'
+    WHERE f.link_source<>'hold' AND p.source='legacy_flow_migration'
     UNION ALL
     SELECT l.id,p.customer_no,p.status,p.merged_into_customer_no,p.crm_id,l.depth+1
     FROM lineage l JOIN public.d4u_customer_profile p ON p.customer_no=l.merged_into_customer_no
-    WHERE l.depth<64
+    WHERE l.depth<64 AND p.source='legacy_flow_migration'
   ), inserted AS (
     INSERT INTO public.d4u_order(id,order_no,legacy_order_no,customer_no,origin,fulfillment_mode,
       title,status,preview_url,product_total_cents,grand_total_cents,total_paid_cents,current_stage,

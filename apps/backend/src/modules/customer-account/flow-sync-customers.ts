@@ -2,6 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { generateEntityId } from '@medusajs/framework/utils'
 import type { FlowBatch } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
+import { blockedFlowProfiles } from './flow-profile-guard'
+import { resolveOrderRoot } from './customer-root'
+import { nativeWebsiteOrder } from './native-order-owner'
 import { emailLocalPart } from './customer-name'
 import { inspectFlowEmail } from './flow-customer-candidates'
 import { reconcileFlowConflicts } from './flow-sync-conflicts'
@@ -9,10 +12,23 @@ import { blockedImportEmails } from './flow-customer-import'
 import { insertSilentCustomers, lockAccountOwners, silentOwner, type SilentCustomer } from './silent-accounts'
 
 export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot']) {
+  if (!snapshot && !customers.length) return
+  const blocked=await blockedFlowProfiles(db,[
+    ...customers.map(c=>c.customer_no),
+    ...customers.flatMap(c=>c.merged_into_customer_no?[c.merged_into_customer_no]:[]),
+    ...(snapshot?.owners.flatMap(o=>o.customer_nos)??[]),
+  ],customers.flatMap(c=>c.crm_id?[c.crm_id]:[]))
   if (snapshot) {
+    // Never turn an ambiguous snapshot into a single-owner grant by dropping a peer.
+    snapshot={...snapshot,owners:snapshot.owners.filter(o=>!o.customer_nos.some(n=>blocked.numbers.has(n)))}
     const {affected,preferred}=await reconcileFlowConflicts(db,snapshot)
-    return refreshPrimary(db,affected,preferred)
+    await lockNativeOwners(db,preferred)
+    await refreshPrimary(db,affected,preferred)
+    return attachWebsiteOrders(db,preferred)
   }
+  customers=customers.filter(c=>!blocked.numbers.has(c.customer_no) &&
+    !(c.merged_into_customer_no && blocked.numbers.has(c.merged_into_customer_no)) &&
+    !(c.crm_id && blocked.crmIds.has(c.crm_id)))
   if (!customers.length) return
   // Resolve ownership at source precision, including updates within one millisecond.
   // Older workers omit updated_at. Break ties by customer number, never page order.
@@ -31,17 +47,21 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     const status=c.merged_into_customer_no?'merged':c.is_deleted || c.deleted_at?'hold':'active'
     return {...c,crm_id,emails,status,display_name:emails.length?emailLocalPart(emails[0]):null}
   })
+  const state=await lockAccountOwners(db,[...new Set(profiles.flatMap(p=>p.emails))].sort(),[],true)
+  // Lock before writing profiles or identities. Projection holds the same lock while
+  // deciding whether to create an active, unnumbered order.
+  await lockNativeOwners(db,state.owners.map(o=>o.id))
   // Release all old bindings before any insert. A previous owner can be in a
   // later page, or can itself be claiming another customer's ID in a swap.
   const unbound=profiles.filter(c=>c.crm_id===null).map(c=>c.customer_no)
   if (unbound.length) await db.query(`UPDATE public.d4u_customer_profile
     SET crm_id=NULL,updated_at=now(),version=version+1
-    WHERE customer_no=ANY($1::text[]) AND crm_id IS NOT NULL`,[unbound])
+    WHERE source='legacy_flow_migration' AND customer_no=ANY($1::text[]) AND crm_id IS NOT NULL`,[unbound])
   const bindings=profiles.filter(c=>c.crm_id!==null).map(({customer_no,crm_id})=>({customer_no,crm_id}))
   if (bindings.length) await db.query(`UPDATE public.d4u_customer_profile p
     SET crm_id=NULL,updated_at=now(),version=p.version+1
     FROM jsonb_to_recordset($1) AS target(customer_no text,crm_id text)
-    WHERE p.crm_id=target.crm_id AND p.customer_no<>target.customer_no`,[JSON.stringify(bindings)])
+    WHERE p.source='legacy_flow_migration' AND p.crm_id=target.crm_id AND p.customer_no<>target.customer_no`,[JSON.stringify(bindings)])
   // A merge target can arrive in a later page. Hold it until its own snapshot arrives.
   await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,source,status)
     SELECT DISTINCT n,'legacy_flow_migration','hold' FROM unnest($1::text[]) n WHERE n IS NOT NULL
@@ -58,46 +78,107 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
       (excluded.status,excluded.merged_into_customer_no,excluded.display_name,excluded.crm_id,excluded.phone,excluded.contact_channel)`,
     [JSON.stringify(profiles)])
 
-  const claims=profiles.flatMap(c=>c.status==='active'?c.emails.map(email_normalized=>({
-    flow_cus_id:c.customer_no,email_normalized,conflict:c.conflict_emails.some(e=>e.toLowerCase()===email_normalized),
-  })):[])
+  // A merge can span pages. Only accept a live Flow root, and count a
+  // mailbox repeated on the same family once, preserving any conflict veto.
+  const grants=new Map<string,{flow_cus_id:string,email_normalized:string,conflict:boolean}>()
+  for (const profile of profiles) {
+    if (!profile.emails.length || profile.is_deleted || profile.deleted_at) continue
+    const no=profile.status==='merged' ?
+      (await resolveOrderRoot(db,{customer_no:profile.customer_no}))?.root_customer_no : profile.customer_no
+    if (!no) continue
+    for (const email of profile.emails) {
+      const key=JSON.stringify([no,email])
+      const conflict=!!grants.get(key)?.conflict || profile.conflict_emails.some(e=>e.toLowerCase()===email)
+      grants.set(key,{flow_cus_id:no,email_normalized:email,conflict})
+    }
+  }
+  const claims=[...grants.values()]
+  const rootEmails=new Map<string,string[]>()
+  for (const {flow_cus_id:no,email_normalized:email} of claims) {
+    const emails=rootEmails.get(no)??[]
+    emails.push(email)
+    rootEmails.set(no,emails)
+  }
   const counts=new Map<string,number>()
   for (const {email_normalized:e} of claims) counts.set(e,(counts.get(e)??0)+1)
-  const state=await lockAccountOwners(db,[...counts.keys()].sort(),[],true)
   // Retire only our own grants. Never reactivate an explicit operator revocation.
   await db.query(`UPDATE public.d4u_customer_identity i SET status='revoked',is_primary=false,updated_at=now()
     FROM jsonb_to_recordset($1) c(customer_no text,emails text[],status text)
-    WHERE i.customer_no=c.customer_no AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL AND i.status='active'
-      AND (c.status<>'active' OR NOT i.email_normalized=ANY(c.emails))`,[JSON.stringify(profiles)])
-  const blocked=await blockedImportEmails(db,claims,state.owners)
+    WHERE i.customer_no=c.customer_no AND EXISTS (SELECT 1 FROM public.d4u_customer_profile p
+      WHERE p.customer_no=i.customer_no AND p.source='legacy_flow_migration') AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL AND i.status='active'
+      AND (c.status<>'active' OR NOT i.email_normalized=ANY(c.emails))`,
+    [JSON.stringify(profiles.map(({customer_no,status})=>({customer_no,status,emails:rootEmails.get(customer_no)??[]})))])
+  const denied=await blockedImportEmails(db,claims,state.owners)
   const create:SilentCustomer[]=[]
+  const ownersToAttach:string[]=[]
   for (const {email_normalized:email,flow_cus_id:cus,conflict} of claims) {
     if (conflict || (counts.get(email)??0)>1) {
       await db.query(`UPDATE public.d4u_customer_identity SET status='conflict',is_primary=false,updated_at=now()
-        WHERE email_normalized=$1 AND source IN ('flow','flow_reconciled') AND verified_at IS NULL AND status='active'`,[email])
+        WHERE customer_no IN (SELECT customer_no FROM public.d4u_customer_profile WHERE source='legacy_flow_migration')
+          AND email_normalized=$1 AND source IN ('flow','flow_reconciled') AND verified_at IS NULL AND status='active'`,[email])
+      // Without a negative identity a contested new mailbox would otherwise
+      // look exactly like an unclaimed native account.
+      await db.query(`INSERT INTO public.d4u_customer_identity(id,customer_no,email_normalized,status,source,snapshot_at)
+        SELECT $1,customer_no,$3,'conflict','flow',now() FROM public.d4u_customer_profile
+        WHERE customer_no=$2 AND source='legacy_flow_migration' AND status='active'
+        ON CONFLICT(customer_no,email_normalized) DO NOTHING`,
+        ['CID_'+randomBytes(16).toString('hex').toUpperCase(),cus,email])
       continue
     }
     const owner=silentOwner(state,email)
-    if (blocked.has(email) || owner.status!=='ok' || (owner.member?.prior_cus && owner.member.prior_cus!==cus)) continue
+    if (denied.has(email) || owner.status!=='ok' || (owner.member?.prior_cus && owner.member.prior_cus!==cus)) continue
     const id=owner.member?.id??generateEntityId(undefined,'cus')
     const {rows}=await db.query(`INSERT INTO public.d4u_customer_identity AS i
         (id,customer_no,email_normalized,medusa_customer_id,source,snapshot_at,is_primary)
       SELECT $1,$2,$3,$4,'flow',now(),NOT EXISTS(SELECT 1 FROM public.d4u_customer_identity
         WHERE customer_no=$2 AND is_primary AND status='active')
+      WHERE EXISTS (SELECT 1 FROM public.d4u_customer_profile
+        WHERE customer_no=$2 AND source='legacy_flow_migration' AND status='active')
       ON CONFLICT(customer_no,email_normalized) DO UPDATE SET medusa_customer_id=excluded.medusa_customer_id,updated_at=now()
-        WHERE i.source='flow' AND i.status='active' AND i.verified_at IS NULL AND i.medusa_customer_id IS NULL
+        WHERE i.source IN ('flow','legacy_flow_migration','flow_reconciled') AND i.status='active' AND i.verified_at IS NULL AND i.medusa_customer_id IS NULL
       RETURNING id`,['CID_'+randomBytes(16).toString('hex').toUpperCase(),cus,email,id])
+    if (owner.member) ownersToAttach.push(id)
     if (rows.length && !owner.member) create.push({id,email,cus})
   }
   await insertSilentCustomers(db,create,randomUUID(),'flow-sync-v1')
-  await refreshPrimary(db,profiles.map(p=>p.customer_no))
+  await refreshPrimary(db,[...new Set([...profiles.map(p=>p.customer_no),...claims.map(c=>c.flow_cus_id)])])
+  await attachWebsiteOrders(db,ownersToAttach)
+}
+
+async function lockNativeOwners(db:Connection,ids:string[]) {
+  if (!ids.length) return
+  await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('d4u-account:customer:'||id,0))
+    FROM unnest($1::text[]) id ORDER BY id`,[ids])
+}
+
+// Only accounts with pending orders need the full formal-order denial checks.
+async function attachWebsiteOrders(db:Connection,ids:string[]) {
+  if (!ids.length) return
+  const {rows}=await db.query<{id:string,email:string}>(`SELECT i.medusa_customer_id id,i.email_normalized email
+    FROM public.d4u_customer_identity i JOIN public.d4u_customer_profile p USING(customer_no)
+    WHERE i.medusa_customer_id=ANY($1) AND i.status='active' AND p.source='legacy_flow_migration'
+      AND EXISTS (SELECT 1 FROM public.d4u_order o JOIN public."order" n ON n.id=o.medusa_order_id
+        WHERE o.customer_no IS NULL AND o.deleted_at IS NULL AND n.customer_id=i.medusa_customer_id)`,[ids])
+  for (const {id,email} of rows) {
+    const root=await resolveOrderRoot(db,{email,medusa_customer_id:id})
+    if (!root?.active_medusa_customer_ids.includes(id)) continue
+    await db.query(`UPDATE public.d4u_order o SET customer_no=$1,updated_at=now(),version=o.version+1
+      WHERE o.customer_no IS NULL AND o.deleted_at IS NULL AND NOT o.is_test
+        AND o.status NOT IN ('review','hold','draft')
+        AND EXISTS (SELECT 1 FROM public."order" n WHERE n.customer_id=$2 AND ${nativeWebsiteOrder})
+        AND EXISTS (SELECT 1 FROM public.d4u_customer_profile p
+          WHERE p.customer_no=$1 AND p.status='active' AND p.source='legacy_flow_migration')`,
+      [root.root_customer_no,id])
+  }
 }
 
 async function refreshPrimary(db:Connection,numbers:string[],preferred:string[]=[]) {
   // If the previous primary disappeared, promote only a Flow-owned, unverified row.
   await db.query(`WITH candidates AS (
       SELECT DISTINCT ON (i.customer_no) i.id FROM public.d4u_customer_identity i
-      WHERE i.customer_no=ANY($1) AND i.status='active' AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL
+      WHERE i.customer_no=ANY($1) AND i.customer_no IN (
+        SELECT customer_no FROM public.d4u_customer_profile WHERE source='legacy_flow_migration')
+        AND i.status='active' AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity live
           WHERE live.customer_no=i.customer_no AND live.status='active' AND live.is_primary)
       ORDER BY i.customer_no,(i.medusa_customer_id=ANY($2)) DESC NULLS LAST,i.created_at,i.id)

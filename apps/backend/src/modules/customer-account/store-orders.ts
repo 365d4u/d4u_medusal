@@ -15,6 +15,7 @@ import { businessEnvironment } from '../payment-shared/environment'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
+import { cleanNativeCustomer, nativeWebsiteOrder } from './native-order-owner'
 import { storeOrderVisibility } from './order-visibility'
 import { ownedOrderMedia } from './order-stage-media'
 import { studioMedia } from './flow-order-staging-projection'
@@ -68,6 +69,11 @@ function summary(r:Row):StoreUnifiedOrderSummary {
 
 const visible=` FROM public.d4u_order o
   WHERE o.customer_no=ANY($1::text[]) AND o.fulfillment_mode=ANY($2::text[])
+    AND ${storeOrderVisibility}`
+
+const nativeVisible=` FROM public.d4u_order o
+  WHERE o.customer_no IS NULL AND o.fulfillment_mode=ANY($2::text[])
+    AND EXISTS (SELECT 1 FROM public."order" n WHERE n.customer_id=$1 AND ${nativeWebsiteOrder})
     AND ${storeOrderVisibility}`
 
 const fields=`${paymentStatusSql},${productFields},
@@ -162,7 +168,7 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
   return links
 }
 
-async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Promise<StoreUnifiedOrderDetail> {
+async function detail(db:Connection,r:Row,root:CustomerRoot|null,preview:boolean,id:string):Promise<StoreUnifiedOrderDetail> {
   const base=summary(r)
   const {rows}=await db.query(`SELECT occurred_at,abs(delta_cents::numeric)::text amount,
     CASE WHEN entry_kind='refund' THEN 'refunded' ELSE 'paid' END kind
@@ -178,7 +184,7 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
       JOIN order_line_item l ON l.id=i.item_id AND l.deleted_at IS NULL
       WHERE n.id=$1 AND n.deleted_at IS NULL AND n.customer_id=ANY($2::text[])
         AND n.metadata->>'is_invoice' IS DISTINCT FROM 'true' AND i.quantity>0 ORDER BY i.id`,
-      [r.medusa_order_id,root.active_medusa_customer_ids])).rows
+      [r.medusa_order_id,root?.active_medusa_customer_ids??[id]])).rows
   }
   if (base.fulfillment_mode==='standard') for (const line of lines) {
     if (typeof line?.title==='string' && /^\d+(?:\.\d+)?$/.test(line.quantity))
@@ -186,7 +192,7 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
   }
   if (!items.length) items.push({title:r.title,sku:typeof r.sku==='string'?r.sku:null,quantity:'1'})
   const extras={items,payments:rows.map(p=>({kind:p.kind,amount_cents:p.amount,occurred_at:p.occurred_at.toISOString()})),
-    pending_payments:preview?[]:await pending(db,r,root)}
+    pending_payments:preview || !root?[]:await pending(db,r,root)}
   const stage_media:Record<StoreMediaStage,StoreStageMedia[]>={
     sketch:[],cad:[],production:[],finished:[],
   }
@@ -226,18 +232,22 @@ export async function readStoreOrders(work:AccountWork,id:string,email:string|nu
   const query:StoreUnifiedOrderQuery=input.id===undefined?parseStoreUnifiedOrderQuery(input.query):accountInput.empty(input.query)
   return work.transaction(async db=>{
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    const root=email && await resolveOrderRoot(db,{email,medusa_customer_id:id})
-    if (!root || !root.active_medusa_customer_ids.includes(id)) throw new AccountError(403,'ORDER_ACCESS_DENIED')
+    const root=email ? await resolveOrderRoot(db,{email,medusa_customer_id:id}) : null
+    if (root ? !root.active_medusa_customer_ids.includes(id) :
+        audience.preview || !email || !await cleanNativeCustomer(db,id,email))
+      throw new AccountError(403,'ORDER_ACCESS_DENIED')
+    const scope=root ? visible : nativeVisible
+    const owner=root?.all_customer_nos??id
     if (input.id!==undefined) {
       if (!storeUnifiedOrderId.test(input.id)) missing()
       const {rows:[r]}=await db.query('SELECT '+fields+`,o.medusa_order_id,o.spec_json->'lines' lines,o.spec_json->'sku' sku`+
-        visible+' AND o.id=$3',[root.all_customer_nos,modes,input.id])
+        scope+' AND o.id=$3',[owner,modes,input.id])
       if (!r) missing()
-      return {order:await detail(db,r,root,audience.preview)}
+      return {order:await detail(db,r,root,audience.preview,id)}
     }
     const {limit=20,offset=0,fulfillment_mode,q}=query
-    const params=[root.all_customer_nos,modes.filter(m=>!fulfillment_mode || m===fulfillment_mode),q??'']
-    const from=visible+` AND ($3='' OR strpos(lower(o.order_no),lower($3))>0 OR
+    const params=[owner,modes.filter(m=>!fulfillment_mode || m===fulfillment_mode),q??'']
+    const from=scope+` AND ($3='' OR strpos(lower(o.order_no),lower($3))>0 OR
       strpos(lower(o.legacy_order_no),lower($3))>0 OR strpos(lower(o.title),lower($3))>0)`
     const {rows:[count]}=await db.query('SELECT count(*)::int n'+from,params)
     const {rows}=await db.query('SELECT '+fields+from+' ORDER BY o.created_at DESC,o.id LIMIT $4 OFFSET $5',[...params,limit,offset])

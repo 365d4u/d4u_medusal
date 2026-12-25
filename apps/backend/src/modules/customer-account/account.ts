@@ -346,10 +346,15 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     },
     async unifiedOrders(id:string,family:unknown,input:StoreOrderRead) {
       requireOrderMaster()
-      const email=await verifiedMailbox(id,family,'STUDIO_EMAIL_VERIFICATION_REQUIRED')
+      const verify=()=>verifiedMailbox(id,family,'ORDER_ACCESS_DENIED').catch(error=>{
+        if (error instanceof AccountError && error.code==='IDENTITY_CONFLICT')
+          throw new AccountError(403,'ORDER_ACCESS_DENIED')
+        throw error
+      })
+      const email=await verify()
       const result=await db.run(work=>readStoreOrders(work,id,email,{preview:false},input))
       // A merge, revocation or sign-out during the snapshot invalidates the response.
-      if (await verifiedMailbox(id,family,'STUDIO_EMAIL_VERIFICATION_REQUIRED')!==email) throw revoked()
+      if (await verify()!==email) throw revoked()
       return result
     },
     async studioOrders(id: string, family: unknown) {

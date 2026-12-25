@@ -1,3 +1,4 @@
+import { nativeProgressJoin, nativeWebsiteOrder } from './native-order-owner'
 import { validInvoiceEmail } from '../../lib/invoice-note'
 import { CustomizationError, type Connection } from '../customization/store'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
@@ -14,7 +15,8 @@ export const progressEligible = `${progressOrderVisibility}
 const readableProgress = `${assignedOrder}
     AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`
 
-const orderProjection = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
+const orderProjection = `SELECT o.id order_id,coalesce(o.customer_no,native.owner_key) customer_no,
+  native.id native_id,native.email native_email,upper(btrim(o.order_no)) order_no,
   o.legacy_order_no,o.title,o.fulfillment_mode,o.status,o.shipping_carrier,o.tracking_number,
   o.line_items->0->>'product_title' product_title,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
   o.product_total_cents::text,o.shipping_fee_cents::text,o.adjustment_cents::text,
@@ -27,7 +29,7 @@ const orderProjection = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key
     CROSS JOIN LATERAL unnest(ARRAY[s.legacy_order_no,f.order_no,f.flow_product_no]) n
     WHERE s.order_id=o.id AND n IS NOT NULL) aliases
-  FROM public.d4u_order o WHERE `
+  FROM public.d4u_order o ${nativeProgressJoin} WHERE `
 
 export const progressOrders = orderProjection + progressEligible
 export const issuedProgressOrders = orderProjection + readableProgress
@@ -38,6 +40,8 @@ export const manualProgressOrders = `${issuedProgressOrders}
 export interface ProgressOrder extends Pick<StudioOrderDetail,'order_no'|'title'|'preview_url'|'current_stage'> {
   order_id:string
   customer_no:string
+  native_id:string|null
+  native_email:string|null
   legacy_order_no:string|null
   aliases:string[]
   fulfillment_mode:UnifiedFulfillmentMode
@@ -97,6 +101,13 @@ export async function billingOwner(db:Connection,root:CustomerRoot):Promise<Admi
 }
 
 export async function progressOwner(db:Connection,orders:ProgressOrder[],issued=false):Promise<AdminProgressOwner> {
+  const first=orders[0]
+  if (orders.some(o=>o.native_id)) {
+    if (first.native_id && orders.every(o=>o.native_id===first.native_id && o.customer_no===first.customer_no))
+      return {customer_no:first.customer_no,customer_id:first.native_id,customer_email:first.native_email,crm_id:null}
+    if (issued) throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
+    throw new CustomizationError(400,'CROSS_CUSTOMER_NOT_ALLOWED','Select orders belonging to the same customer')
+  }
   const root=orders.length && await resolveOrderRoot(db,{customer_no:orders[0].customer_no})
   const sameFamily=root && orders.every(o=>root.all_customer_nos.includes(o.customer_no))
   if (!issued && root && !sameFamily)
@@ -105,6 +116,25 @@ export async function progressOwner(db:Connection,orders:ProgressOrder[],issued=
   if (!owner && issued) throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
   if (!owner) throw new CustomizationError(400,'CUSTOMER_MISMATCH','Select orders belonging to one verified customer')
   return owner
+}
+
+// A native bearer can survive a Flow assignment only with both proofs: the
+// original native orders still belong to that ID, and the ID itself has an
+// active grant in the assigned family. A different primary email is harmless.
+export async function verifyNativeUpgrade(db:Connection,link:AdminProgressOwner,orders:ProgressOrder[]) {
+  const id=link.customer_id,email=link.customer_email
+  if (id && email && orders.every(o=>!o.native_id)) {
+    const root=await resolveOrderRoot(db,{email,medusa_customer_id:id})
+    if (root?.active_medusa_customer_ids.includes(id) && orders.every(o=>root.all_customer_nos.includes(o.customer_no))) {
+      const {rows}=await db.query(`SELECT o.id FROM public.d4u_order o JOIN public."order" n ON n.id=o.medusa_order_id
+        WHERE o.id=ANY($1) AND o.customer_no=ANY($2) AND n.customer_id=$3 AND ${nativeWebsiteOrder}
+          AND o.deleted_at IS NULL AND NOT o.is_test AND lower(btrim(o.status)) NOT IN ('draft','hold','review')
+          AND o.detail_json#>>'{classification,pending}' IS DISTINCT FROM 'true'`,
+        [orders.map(o=>o.order_id),root.all_customer_nos,id])
+      if (rows.length===orders.length) return
+    }
+  }
+  throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
 }
 
 export function assertSameOwner(link:AdminProgressOwner,current:AdminProgressOwner,charge:boolean) {
