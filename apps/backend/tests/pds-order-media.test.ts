@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DIRECT_UPLOAD_CACHE_CONTROL, orderStageMediaOrigin } from '../src/shared/contracts'
+import { database, sha256 } from '../src/modules/payment-shared/security'
+import { cliBearer } from '../src/modules/staff-iam/cli'
+import { randomToken, seal } from '../src/modules/staff-iam/sessions'
+import { iamConfig } from '../src/modules/staff-iam/config'
+import { auditQueue } from '../src/modules/staff-iam/audit-queue'
+import { backfillOrderProgressQueue } from '../src/modules/customer-account/progress-queue-backfill'
+import { readPlan,signPlan } from '../src/modules/customer-account/pds-order-media-plan'
+import { mediaGroups } from '../src/modules/customer-account/progress-read'
+import { mirrorOrderMedia,visibleOrderMediaBatch } from '../src/modules/customer-account/order-stage-media'
+import { masterRouter } from './master-iam-fixture'
+
+const batch_id = 'local-734'
+const item = (order_no:string,data='test',stage='cad')=>({order_no,stage,media_type:'image',
+  content_sha256:sha256(data),byte_size:Buffer.byteLength(data),source_file_id:'file',source_revision_id:'1'})
+const key = (data='test')=>'c365/order-media/cad/'+sha256(data).slice(0,2)+'/'+sha256(data)+'.webp'
+const url = (data='test')=>orderStageMediaOrigin+'/'+key(data)
+const head = {ContentType:'image/webp',ContentLength:4,CacheControl:DIRECT_UPLOAD_CACHE_CONTROL}
+const checksum = (s:string)=>createHash('sha256').update(s).digest('base64')
+
+// Opt in only with an empty, disposable PG17 clone of the migrated schema.
+if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa router and isolated PG17',async t=>{
+  const uri = new URL(process.env.DATABASE_URL!)
+  assert.equal(uri.hostname,'127.0.0.1')
+  assert.ok(+uri.port>10000 && !uri.password && !uri.search && uri.pathname==='/media_734')
+  assert.equal(process.env.BUSINESS_ENVIRONMENT,'test')
+  const pg = database(uri.href)
+  t.after(async()=>{await auditQueue.flush();await pg.end()})
+  const {rows:[info]} = await pg.query(`SELECT current_setting('data_directory') dir,
+    current_setting('server_version_num') ver,current_database() db,inet_server_port() port`)
+  assert.equal(await realpath(info.dir),await realpath(process.env.PDS_MEDIA_TEST_PG_DIR!))
+  assert.equal(Math.floor(+info.ver/10000),17)
+  assert.equal(info.db,'media_734')
+  assert.equal(info.port,+uri.port)
+  assert.equal((await pg.query('SELECT count(*) FROM d4u_order')).rows[0].count,'0')
+  const saved = {...process.env}
+  t.after(()=>{process.env=saved})
+  Object.assign(process.env,{MEDUSA_MEDIA_PROVIDER:'r2',STOREFRONT_URL:'http://localhost:3000',
+    PUBLIC_BACKEND_URL:'http://localhost:9000',R2_ENDPOINT:'https://'+'0'.repeat(32)+'.r2.cloudflarestorage.com',
+    R2_ACCESS_KEY_ID:'fake',R2_SECRET_ACCESS_KEY:'fake',R2_BUCKET:'local-only',R2_PREFIX:'test_c365/medusa/'})
+  const objects = new Map<string,object>()
+  let denied = false,body='test',gets=0,heads=0,unexpected=0
+  t.mock.method(S3Client.prototype,'send',async(command:HeadObjectCommand|GetObjectCommand)=>{
+    if (command instanceof GetObjectCommand) {
+      gets++
+      return {Body:Readable.from([Buffer.from(body.slice(0,2)),Buffer.from(body.slice(2))])}
+    }
+    if (!(command instanceof HeadObjectCommand)) { unexpected++;throw new Error('Unexpected storage operation') }
+    heads++
+    if (denied) throw {$metadata:{httpStatusCode:403}}
+    const object = objects.get(command.input.Key!)
+    if (!object) throw {$metadata:{httpStatusCode:404}}
+    return object
+  })
+  const {api} = await masterRouter(t,'/admin/order-media/pds-import')
+  await pg.query(`INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS734');
+    INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,status,title,current_stage,product_total_cents)
+      SELECT 'id'||n,'CD'||n,'CUS734','legacy_flow',CASE WHEN n=7 THEN 'standard' ELSE 'bespoke' END,
+        CASE WHEN n=8 THEN 'cancelled' ELSE 'active' END,'Fixture','cad',10000 FROM generate_series(1,22) n;
+    UPDATE d4u_order SET deleted_at=now() WHERE id='id9';
+    INSERT INTO d4u_order(id,order_no,origin,title) VALUES ('ambiguous',' cd10 ','legacy_flow','Fixture');
+    INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,audit_bucket,order_no,status)
+      VALUES ('FS_'||repeat('A',32),'flow',' cd11 ','active','CD11','active')`)
+  const seed = async(n:number,source:string,visible=true,mediaUrl=url(),version=1,orderId:string|null='id'+n)=>
+    pg.query(`INSERT INTO d4u_order_stage_media
+      (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,snapshot_at,is_visible,version_no)
+      VALUES ($1,$2,$3,$4,$1,'cad','image',$5,now(),$6,$7)`,
+      [source+n,orderId,' cd'+n+' ',source,mediaUrl,visible,version])
+  await seed(1,'website_admin',true,url(),2)
+  await seed(1,'croper')
+  await seed(2,'website_admin',false,url(),3,null)
+  await seed(2,'croper')
+  await seed(3,'croper',false)
+  await seed(4,'flow',true,orderStageMediaOrigin+'/old.jpg')
+  await seed(5,'croper')
+  await seed(5,'flow')
+  await seed(6,'pds_order_media')
+  await seed(12,'pds_order_media',true,orderStageMediaOrigin+'/old.jpg')
+  const counts = async()=>{
+    await auditQueue.flush()
+    return (await pg.query(`SELECT (SELECT count(*) FROM d4u_order_stage_media) files,
+      (SELECT count(*) FROM d4u_order_stage_version) versions,(SELECT count(*) FROM d4u_staff_audit_log) audit`)).rows[0]
+  }
+  const plan = async(n:number)=> (await api('/plan',200,{items:[item('CD'+n)],check_r2:false})).details[0].plan_token
+  const commit = (plan_token:string,status=200)=>api('/commit',status,{plan_token,batch_id})
+  await t.test('IAM rejects anonymous, forged and unauthorized users and accepts both page grants and CLI',async()=>{
+    for (const route of ['/plan','/presign','/commit']) await api(route,401,{},false)
+    await api('/plan',401,{},false,'POST',{authorization:'Bearer invalid'})
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers}'")
+    for (const route of ['/plan','/presign','/commit']) await api(route,403,{})
+    const sid = randomToken()
+    await pg.query(`INSERT INTO d4u_staff_iam_session(id,session_token_hash,issuer,subject,iam_session_id,
+      client_id,user_id,access_token_enc,scopes_json,expires_at)
+      SELECT 'cli',$1,issuer,subject,'cli',client_id,user_id,$2,scopes_json,expires_at FROM d4u_staff_iam_session
+      WHERE id='local'`,[sha256(sid),seal(iamConfig().key,'session:cli','staff-1')])
+    const headers = {authorization:'Bearer '+cliBearer(iamConfig(),sid)}
+    await api('/plan',403,{},false,'POST',headers)
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{custom-orders}'")
+    const input = {items:[item('CD13')],check_r2:false}
+    await api('/plan',200,input,false,'POST',headers)
+    await api('/plan',200,input)
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{orders}'")
+    await api('/plan',200,input,false,'POST',headers)
+  })
+  await t.test('strict request validation and read-only planning with source counts and capacity limits',async()=>{
+    for (const change of [{stage:'bad'},{media_type:'audio'},{byte_size:0},{byte_size:15*1024**2+1},
+      {media_type:'video',byte_size:100*1024**2+1},{content_sha256:sha256('test').toUpperCase()}])
+      await api('/plan',400,{items:[{...item('CD13'),...change}]})
+    const before = await counts()
+    const items = [...Array.from({length:13},(_,i)=>item('CD'+(i+1))),item('CD13'),item('CD14'),
+      ...Array.from({length:10},(_,i)=>item('CD15',String(i))),
+      ...Array.from({length:16},(_,i)=>item('CD16',String(i),'finished')),
+      {...item('CD17'),version_hint:'改稿'},item('CD7','test','finished')]
+    const {details,summary} = await api('/plan',200,{items})
+    assert.deepEqual(details.map(d=>d.status),['skipped_protected_admin_stage','skipped_protected_admin_stage',
+      'needs_review_hidden_stage','skipped_existing_other_source','skipped_existing_other_source','already_committed',
+      ...Array(5).fill('skipped_ineligible_order'),'needs_review_existing_legacy_media','ready','ready',
+      'needs_review_capacity','needs_review_capacity','needs_review_version','ready'])
+    assert.deepEqual(summary.other_source_stages,{flow:2})
+    assert.equal(summary.duplicates,2)
+    assert.equal(summary.r2_upload_objects,2)
+    assert.equal(summary.r2_upload_bytes,8)
+    assert.equal(heads,2)
+    assert.deepEqual(await counts(),before)
+  })
+  await t.test('signed plans only, HEAD 404 signs an immutable PUT, 200 reuses, 403 fails',async()=>{
+    const plan_token = await plan(13)
+    const input = {plan_token,r2_keys:[key()]}
+    await api('/presign',403,{...input,r2_keys:[key('other')]})
+    await api('/presign',403,{...input,plan_token:plan_token+'x'})
+    await commit(plan_token+'x',403)
+    const payload = readPlan(plan_token,'staff-1')
+    assert.ok(Math.abs(payload.exp-Date.now()/1000-1800)<5)
+    for (const change of [{exp:0},{actor_id:'someone-else'}]) {
+      const forged = signPlan({...payload,...change})
+      await api('/presign',403,{...input,plan_token:forged})
+      await commit(forged,403)
+    }
+    const [signed] = (await api('/presign',200,{plan_tokens:[plan_token,plan_token]})).objects
+    assert.equal(signed.headers['If-None-Match'],'*')
+    assert.equal(signed.headers['Cache-Control'],DIRECT_UPLOAD_CACHE_CONTROL)
+    assert.equal(signed.headers['Content-Type'],'image/webp')
+    const params = new URL(signed.upload_url).searchParams
+    assert.equal(params.get('X-Amz-SignedHeaders'),'cache-control;content-length;content-type;host;if-none-match')
+    assert.equal(params.get('x-amz-checksum-sha256'),checksum('test'))
+    denied = true
+    await api('/presign',502,input)
+    await api('/plan',502,{items:[item('CD13')]})
+    denied = false
+    objects.set(key(),head)
+    const [existing] = (await api('/presign',200,input)).objects
+    assert.equal(existing.status,'already_exists')
+    assert.equal(existing.upload_url,undefined)
+  })
+  await t.test('rejects tampered metadata and streamed bytes without deleting shared objects',async()=>{
+    const token = await plan(13)
+    for (const change of [{ContentLength:3},{ContentType:'image/jpeg'},{CacheControl:'private'},{ChecksumSHA256:checksum('bad')}]) {
+      objects.set(key(),{...head,...change})
+      await commit(token,409)
+    }
+    objects.set(key(),head)
+    body='fake'
+    await commit(token,409)
+    body='test'
+    assert.equal(gets,1)
+    assert.equal(unexpected,0)
+    assert.equal((await counts()).versions,'0')
+  })
+  await t.test('fresh snapshot after waiting on an operator lock, hidden and other-source races and drift',async()=>{
+    await seed(13,'croper')
+    const token = await plan(13)
+    const writer = await pg.connect()
+    try {
+      await writer.query('BEGIN')
+      await writer.query("SELECT id FROM d4u_order WHERE id='id13' FOR UPDATE")
+      await writer.query(`INSERT INTO d4u_order_stage_media
+        (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,snapshot_at)
+        VALUES ('operator','id13','CD13','website_admin','operator','cad','image',$1,now())`,[url()])
+      const pending = commit(token)
+      let waiting = false
+      for (let i=0;i<100 && !waiting;i++) {
+        await delay(20)
+        waiting = !!(await writer.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock'
+          AND query LIKE 'SELECT id FROM public.d4u_order%FOR UPDATE%'`)).rows.length
+        await writer.query('SELECT pg_stat_clear_snapshot()')
+      }
+      await writer.query('COMMIT')
+      assert.equal((await pending).status,'skipped_protected_admin_stage')
+      assert.ok(waiting)
+      assert.equal((await pg.query("SELECT * FROM d4u_order_stage_media WHERE order_id='id13'")).rows.length,2)
+    } finally { await writer.query('ROLLBACK');writer.release() }
+    for (const [n,source,visible,status] of [
+      [14,'croper',true,'conflict_replan_required'],[15,'flow',false,'needs_review_hidden_stage'],
+      [16,'pds_order_media',true,'conflict_replan_required'],
+      [17,'flow',true,'skipped_existing_other_source'],
+    ] as const) {
+      const token = await plan(n)
+      await seed(n,source,visible,url('other'))
+      const before = await counts()
+      assert.equal((await commit(token)).status,status)
+      assert.deepEqual(await counts(),before)
+    }
+    assert.equal((await counts()).versions,'0')
+  })
+  await t.test('silent multi-version commit, exact replay, visible ownership, audit and backfill exclusion',async()=>{
+    const before = (await pg.query("SELECT * FROM d4u_order WHERE id='id18'")).rows
+    const items = [{...item('CD18'),source_updated_at:'2026-12-01T01:02:03Z'},
+      {...item('CD18','more'),version_hint:'二稿'},item('CD18')]
+    objects.set(key('more'),{...head,ChecksumSHA256:checksum('more')})
+    const {details,summary} = await api('/plan',200,{items})
+    assert.equal(summary.r2_reused_objects,2)
+    const token = details[0].plan_token
+    const result = await commit(token)
+    assert.equal(result.inserted_count,2)
+    const receipt = await counts()
+    assert.equal((await commit(token)).status,'already_committed')
+    const again = await api('/plan',200,{items})
+    assert.equal(again.details[0].status,'already_committed')
+    assert.equal(again.summary.new_files+again.summary.r2_upload_objects,0)
+    assert.deepEqual(await counts(),receipt)
+    const {rows} = await pg.query("SELECT * FROM d4u_order_stage_media WHERE order_id='id18' ORDER BY version_no")
+    assert.equal(rows.length,2)
+    for (const [i,m] of rows.entries()) {
+      assert.match(m.id,/^OSM_[0-9A-F]{32}$/)
+      assert.match(m.stage_version_id,/^OSV_[0-9A-F]{32}$/)
+      assert.equal(m.source_system,'pds_order_media')
+      assert.equal(m.source_report_id,sha256(JSON.stringify(['id18','cad',i+1,i?key('more'):key()])))
+      assert.equal(m.sort_order,0)
+      assert.ok(m.is_visible)
+    }
+    assert.equal(rows[0].captured_at.toISOString(),'2026-12-01T01:02:03.000Z')
+    assert.equal(rows[1].captured_at,null)
+    assert.equal((await visibleOrderMediaBatch(pg,['id18'])).length,2)
+    assert.deepEqual((await pg.query("SELECT * FROM d4u_order WHERE id='id18'")).rows,before)
+    assert.equal((await pg.query('SELECT * FROM d4u_order_progress_queue')).rows.length,0)
+    const audit = await pg.query("SELECT * FROM d4u_staff_audit_log WHERE resource_type='pds_order_media'")
+    assert.equal(audit.rows.length,1)
+    assert.equal(audit.rows[0].actor_id,'staff-1')
+    assert.deepEqual(audit.rows[0].safe_summary_json,{batch_id,order_id:'id18',stage:'cad',inserted_count:2,replaced_count:0})
+    await backfillOrderProgressQueue(pg,true)
+    assert.equal((await pg.query("SELECT * FROM d4u_order_progress_queue WHERE order_id='id18'")).rows.length,0)
+    assert.ok((await pg.query("SELECT * FROM d4u_order_progress_queue WHERE order_id='id4'")).rows.length)
+    assert.equal(unexpected,0)
+  })
+  await t.test('verified atomic replacement, immutable queue reference, rollback and upstream replay',async()=>{
+    await pg.query(`INSERT INTO d4u_flow_order_stage_media(id,flow_product_no,source_report_id,gallery_kind,
+      media_type,media_url,snapshot_at) VALUES ('fsm','CD19','upstream','cad','image','https://img.3654u.top/old.jpg',now());
+      INSERT INTO d4u_order_stage_version(id,order_id,stage_bucket,version_no)
+        SELECT 'OSV_'||repeat(n::text,32),'id19','cad',n FROM generate_series(1,3) n;
+      INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,
+        media_url,snapshot_at,version_no,stage_version_id)
+        SELECT 'old'||version_no,'id19','CD19','croper','old'||version_no,'cad','image',
+          'https://img.3654u.top/old'||version_no||'.jpg',now(),version_no,id FROM d4u_order_stage_version
+        WHERE order_id='id19';
+      INSERT INTO d4u_order_progress_queue(order_id,customer_no,notify_bucket,stage_version_id,version_no)
+        VALUES ('id19','CUS734','cad','OSV_'||repeat('2',32),2)`)
+    const mirror = async()=>{
+      const client = await pg.connect()
+      try {
+        await client.query('BEGIN')
+        const result = await mirrorOrderMedia(client,['fsm'])
+        await client.query('COMMIT')
+        return result
+      } finally { client.release() }
+    }
+    assert.equal((await mirror()).inserted,1)
+    const files = async()=> (await pg.query("SELECT * FROM d4u_order_stage_media WHERE order_id='id19' ORDER BY id")).rows
+    const queue = async()=> (await pg.query('SELECT * FROM d4u_order_progress_queue ORDER BY order_id')).rows
+    const original = await files(),unchanged = await queue()
+    const items = [item('CD19'),item('CD19','more')]
+    const {details,summary} = await api('/plan',200,{items})
+    const {plan_token,mode} = details[0]
+    assert.equal(mode,'replace_croper')
+    assert.equal(summary.replace_croper_stages,1)
+    assert.equal(summary.replace_croper_rows,4)
+    assert.equal(summary.new_files,2)
+    objects.set(key('more'),{...head,ChecksumSHA256:checksum('fake')})
+    await commit(plan_token,409)
+    assert.deepEqual(await files(),original)
+    objects.set(key('more'),{...head,ChecksumSHA256:checksum('more')})
+    // Force a conflict on the second receipt after the deletes and first insert.
+    await seed(20,'pds_order_media')
+    await pg.query("UPDATE d4u_order_stage_media SET source_report_id=$1 WHERE order_id='id20'",
+      [sha256(JSON.stringify(['id19','cad',1,key('more')]))])
+    await commit(plan_token,409)
+    assert.deepEqual(await files(),original)
+    await pg.query("UPDATE d4u_order_stage_media SET source_report_id='restored' WHERE order_id='id20'")
+    const result = await commit(plan_token)
+    assert.equal(result.replaced_count,4)
+    assert.equal(result.inserted_count,2)
+    assert.deepEqual(await queue(),unchanged)
+    const current = await files()
+    assert.equal(current.length,2)
+    assert.ok(current.every(m=>m.source_system==='pds_order_media' && m.stage_version_id==='OSV_'+'1'.repeat(32)))
+    assert.deepEqual((await pg.query("SELECT version_no FROM d4u_order_stage_version WHERE order_id='id19' ORDER BY 1"))
+      .rows.map(r=>r.version_no),[1,2])
+    assert.equal((await visibleOrderMediaBatch(pg,['id19'])).length,2)
+    const {groups} = await mediaGroups(pg,[{order_id:'id19',fulfillment_mode:'bespoke'}])
+    assert.equal(groups.get('id19')!.find(g=>g.kind==='cad')!.media.length,2)
+    assert.equal((await commit(plan_token)).status,'already_committed')
+    const again = await api('/plan',200,{items})
+    assert.equal(again.details[0].status,'already_committed')
+    assert.equal(again.summary.r2_upload_objects+again.summary.new_files+again.summary.replace_croper_rows,0)
+    assert.equal((await mirror()).inserted,0)
+    assert.deepEqual(await files(),current)
+    const audit = (await pg.query("SELECT * FROM d4u_staff_audit_log WHERE action='replace_croper'")).rows
+    assert.equal(audit.length,1)
+    assert.equal(audit[0].safe_summary_json.replaced_count,4)
+    assert.equal(unexpected,0)
+  })
+  await t.test('shipping history and operator hides prevent replacement',async()=>{
+    await seed(21,'legacy_shipping_media')
+    await pg.query("UPDATE d4u_order_stage_media SET gallery_kind='finished' WHERE order_id='id21'")
+    const history = await api('/plan',200,{items:[item('CD21','test','finished')]})
+    assert.equal(history.details[0].status,'skipped_existing_other_source')
+    await seed(22,'croper')
+    const token = await plan(22)
+    await pg.query("UPDATE d4u_order_stage_media SET is_visible=false WHERE order_id='id22'")
+    const before = await counts()
+    assert.equal((await commit(token)).status,'needs_review_hidden_stage')
+    assert.deepEqual(await counts(),before)
+  })
+  await t.test('same-stage duplicates cannot trigger deletes, new video appends after existing sort position',async()=>{
+    await seed(6,'croper',true,url('old'))
+    const before = await counts()
+    const duplicate = await api('/plan',200,{items:[item('CD6')]})
+    assert.equal(duplicate.details[0].plan_token,undefined)
+    assert.equal(duplicate.summary.replace_croper_rows,0)
+    assert.deepEqual(await counts(),before)
+    await pg.query("UPDATE d4u_order_stage_media SET sort_order=12 WHERE order_id='id20'")
+    const video = {...item('CD20','film'),media_type:'video'}
+    const {details} = await api('/plan',200,{items:[item('CD20'),video]})
+    assert.equal(details[0].mode,'append_pds')
+    assert.equal(details[0].duplicate_count,1)
+    const [put] = (await api('/presign',200,{plan_tokens:[details[0].plan_token]})).objects
+    assert.equal(put.headers['Content-Type'],'video/mp4')
+    assert.ok(put.r2_key.endsWith('.mp4'))
+    objects.set(put.r2_key,{...head,ContentType:'video/mp4',ChecksumSHA256:checksum('film')})
+    assert.equal((await commit(details[0].plan_token)).inserted_count,1)
+    const {rows} = await pg.query("SELECT sort_order,media_role FROM d4u_order_stage_media WHERE order_id='id20' ORDER BY sort_order")
+    assert.deepEqual(rows.map(r=>r.sort_order),[12,13])
+    assert.equal(rows[1].media_role,'video')
+  })
+})
