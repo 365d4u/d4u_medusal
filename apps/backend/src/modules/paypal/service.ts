@@ -167,8 +167,6 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const invoice = Boolean(input.data?.invoice_number)
     if (order.status === 'APPROVED' && !order.purchase_units[0].payments?.captures?.length &&
         !order.purchase_units[0].payments?.authorizations?.length) {
-      if (binding.attempt_ref) await beginStorefrontCapture(this.options.database_url,binding.attempt_ref,binding.session_id)
-      else await assertNativeSessionAvailable(database(this.options.database_url),binding.session_id)
       if (invoice) {
         // Fence superseded invoice PayPal orders so a stale return can NEVER capture after a switch/re-submit.
         const {rows} = await database(this.options.database_url).query(`SELECT 1
@@ -189,6 +187,10 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
       const key = 'paypal-capture-seq:'+binding.session_id
       const {rows:[counter]} = await db.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])
       const sequence = Number(counter?.payload?.sequence ?? 1)
+      // Reserve only after validating the invoice selection: a superseded
+      // browser tab that never sends a capture must not strand this invoice.
+      if (binding.attempt_ref) await beginStorefrontCapture(this.options.database_url,binding.attempt_ref,binding.session_id)
+      else await assertNativeSessionAvailable(db,binding.session_id)
       try {
         order = await this.request(`/v2/checkout/orders/${encodeURIComponent(binding.order_id)}/capture`, 'POST', {}, sha256(binding.session_id+':capture').slice(0,26)+'-'+sequence, options)
       } catch (error) {

@@ -96,6 +96,25 @@ export class PayPalClient {
   }
 }
 
+// Only an authenticated order lookup can release a legacy checkout. A
+// generic 404, an approval or even one contradictory payment stays fenced.
+export async function unpaidPayPalOrder(client: PayPalClient, config: Credentials, id: string,
+  matches: (unit: any) => boolean) {
+  if (typeof id !== 'string' || !/^[A-Z0-9]{1,20}$/.test(id) || !config.client_id || !config.client_secret ||
+      !['sandbox','production'].includes(config.environment)) return false
+  try {
+    const order = await client.request(config, '/v2/checkout/orders/' + id)
+    const unit = order?.purchase_units?.[0]
+    if (order?.id !== id || !['CREATED','PAYER_ACTION_REQUIRED','VOIDED'].includes(order.status) ||
+        !Array.isArray(order.purchase_units) || order.purchase_units.length !== 1 || !unit || !matches(unit)) return false
+    const payments = unit.payments
+    return payments === undefined || !!(payments && typeof payments === 'object' && !Array.isArray(payments) &&
+      Object.values(payments).every(v => Array.isArray(v) && !v.length))
+  } catch (error) {
+    return error instanceof PayPalOrderRequestError && error.status === 404 && error.gatewayErrorName === 'RESOURCE_NOT_FOUND'
+  }
+}
+
 class RawVerification { constructor(readonly json: string) {} }
 
 export function webhookVerification(webhook_id: string, headers: Record<string, unknown>, event: unknown, raw?: string | Buffer) {

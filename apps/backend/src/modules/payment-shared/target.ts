@@ -91,7 +91,7 @@ export async function assertNativeSessionAvailable(pool:Pool,id:string) {
       WHERE s.id=$1 AND s.deleted_at IS NULL`,[id])
     if (!link) throw new Error('Payment session retired')
     const ref=link.cart_id??link.order_id
-    if (!ref) return
+    if (!ref) throw new Error('Payment session is detached')
     if (await blockedByUnified(db,[link.cart_id?cartKey(ref):invoiceKey(ref)],undefined,true) ||
         !(await db.query(`SELECT 1 FROM payment_session s WHERE s.id=$1 AND s.deleted_at IS NULL
           AND s.status NOT IN ('canceled','error') AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence
@@ -99,5 +99,10 @@ export async function assertNativeSessionAvailable(pool:Pool,id:string) {
             AND allocation_status IN ('allocated','manual_resolution_required'))`,
           [id,businessEnvironment(),link.cart_id?'storefront_checkout':'invoice',ref])).rows.length)
       throw new Error('Payment target is already in use')
+    // Persist the decision BEFORE releasing the target lock. An interrupted
+    // legacy capture is not proof of nonpayment, even after a network timeout.
+    const marker='paypal-capture-started:'+id
+    await db.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES($1,$1,'{}')
+      ON CONFLICT (key) WHERE deleted_at IS NULL DO NOTHING`,[marker])
   }))
 }

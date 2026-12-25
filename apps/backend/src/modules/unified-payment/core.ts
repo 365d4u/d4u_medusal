@@ -16,6 +16,7 @@ import { equal, sha256 } from '../payment-shared/security'
 import { absent, changed, enabled, isCustom, isPlan, PaymentError, provider, retryable,
   type FulfillmentAdapter, type Intent, type Observation, type Psp, type Quote } from './types'
 import { lockTarget } from '../payment-shared/target'
+import { proveUnpaid, type LegacyBatch } from './legacy-retirement'
 import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
@@ -70,6 +71,7 @@ export class UnifiedPaymentCore {
   async create(r:UnifiedCreate,key:string):Promise<UnifiedPaymentIntentResponse> {
     if (!enabled(r.target.kind)) absent()
     if (!/^[\x21-\x7e]{1,200}$/.test(key)) throw new PaymentError('IDEMPOTENCY_KEY_REQUIRED',400)
+    const started=performance.now()
     const {pool,gateway}=this.ctx
     const adapter=this.ctx.adapter(adapterType(r))
     let q=await adapter.resolve(r,r)
@@ -98,11 +100,12 @@ export class UnifiedPaymentCore {
     if (!(await gateway.channels(q)).includes(r.channel)) throw new PaymentError('CHANNEL_UNAVAILABLE',422)
     const config=await gateway.config(r.channel)
     for (let attempt=0;attempt<3;attempt++) {
-      const acquire=async(db:Connection):Promise<{old?:Intent;row?:Intent}>=>{
+      const acquire=async(db:Connection,proof?:LegacyBatch):Promise<{old?:Intent;row?:Intent;probe?:LegacyBatch}>=>{
         await lockTarget(db,q.resources)
         const old=await current(db,q,key)
         if (old) return {old}
-        await guardLegacy(db,q,adapter.retireSessions?.bind(adapter))
+        const probe=await guardLegacy(db,q,{retireSessions:adapter.retireSessions?.bind(adapter),started,proof})
+        if (probe) return {probe}
         const id='upi_'+randomBytes(18).toString('base64url')
         const no='d4u_pi_'+randomBytes(14).toString('hex')
         const expires=new Date(Math.min(q.expires?.getTime()??Infinity,Date.now()+(q.type==='cart'?15:30)*60000))
@@ -121,9 +124,16 @@ export class UnifiedPaymentCore {
         await freeze(db,q,row,this.ctx.payerClient)
         return {row}
       }
-      const claim=q.plan.unissued && adapter.claimDeposit
+      let claim=q.plan.unissued && adapter.claimDeposit
         ?await adapter.claimDeposit(r,q,(tx,issued)=>{q=issued;return acquire(tx)})
         :await transaction(pool,acquire)
+      // Do not query or close a PSP trade with a transaction or advisory
+      // lock open. The second acquire rechecks both generations and the
+      // complete legacy snapshot before retiring anything or issuing a PSP action.
+      if (claim.probe) {
+        const proof=await proveUnpaid(claim.probe)
+        claim=await transaction(pool,tx=>acquire(tx,proof))
+      }
       if (claim.old) {
         const old=claim.old
         if (!same(old,q)||old.idempotency_key===key || !retryable(old)) return replay(old)
