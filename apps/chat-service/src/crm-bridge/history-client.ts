@@ -25,7 +25,9 @@ export function historyClient(c:Config) {
     const response = await fetch(tokenUrl,{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:new URLSearchParams({grant_type:'client_credentials',client_id,client_secret,scope:c.CRM_OPEN_API_SCOPE}),
+      body:new URLSearchParams({
+        grant_type:'client_credentials',client_id,client_secret,scope:c.CRM_OPEN_API_SCOPE,resource:c.CRM_OPEN_API_RESOURCE!,
+      }),
     })
     if (!response.ok) { await response.body?.cancel(); throw Error('CRM authorization unavailable') }
     const grant = credentials.parse(await response.json())

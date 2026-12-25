@@ -29,13 +29,15 @@ npm start
 | CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、live_chat_testing、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、live_chat_official、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
-| 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
+| 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
 | CRM 媒体 | `CRM_MEDIA_ORIGINS` | 仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
 | 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶及最小读写权限，关闭公开域名。桶 CORS 允许官网 PUT、GET、Content-Type 和 If-None-Match。禁止缓存鉴权响应和记录签名 URL。 |
 
 ### CRM 历史鉴权
 
 配置 `CRM_OPEN_API_BASE_URL=https://crm.365d4u.com`，由密钥管理系统注入成对的 `CRM_OPEN_API_CLIENT_ID` 与 `CRM_OPEN_API_CLIENT_SECRET`。默认向同源 `/api/auth/oauth2/token` 提交 URL 编码表单，使用 `grant_type=client_credentials` 和默认 `CRM_OPEN_API_SCOPE=message:read`。自定义签发地址时指定完整的 `CRM_OPEN_API_TOKEN_URL`。服务只在内存中缓存令牌，按 `expires_in` 在到期前 60 秒内的首次请求换签，并发请求共享换签。只有未配置客户端凭据时才使用静态 `CRM_OPEN_API_BEARER_TOKEN`。
+
+每次换签的表单都包含 RFC 8707 的 `resource` 参数。默认去掉 API 基址末尾的所有斜杠再追加 `/open-api`，也可显式设置 `CRM_OPEN_API_RESOURCE=https://crm.365d4u.com/open-api`。
 
 历史分页请求 `GET /open-api/v1/customers/:customerId/visible-messages` 每页携带 Bearer、`X-Workspace-Id` 和 `limit=50`，用 `next_cursor` 续取。OAuth 请求遇 401 时清除对应令牌并重试当前页一次。静态令牌、403 及其他失败不换签。失败时回滚该客户的本次回填，后续请求可重新尝试。
 

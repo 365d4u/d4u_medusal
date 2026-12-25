@@ -11,6 +11,7 @@ const settings = z.object({
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_OPEN_API_BEARER_TOKEN:z.string().min(1).optional(),
   CRM_OPEN_API_TOKEN_URL:z.url({protocol:/^https?$/}).optional(),
+  CRM_OPEN_API_RESOURCE:z.url().optional(),
   CRM_OPEN_API_CLIENT_ID:z.string().min(1).optional(),
   CRM_OPEN_API_CLIENT_SECRET:z.string().min(1).optional(),
   CRM_OPEN_API_SCOPE:z.string().trim().min(1).default('message:read'),
@@ -36,6 +37,7 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
   if ((c.CRM_WORKSPACE_ID==='1')!==(c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official')) throw Error('Workspace/account mismatch')
   if (!!c.CRM_OPEN_API_CLIENT_ID!==!!c.CRM_OPEN_API_CLIENT_SECRET)
     throw Error('Open API requires both client ID and client secret')
+  if (c.CRM_OPEN_API_BASE_URL) c.CRM_OPEN_API_RESOURCE ??= c.CRM_OPEN_API_BASE_URL.replace(/\/+$/,'')+'/open-api'
   for (const endpoint of [c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL]) {
     if (!endpoint) continue
     const url = new URL(endpoint)
