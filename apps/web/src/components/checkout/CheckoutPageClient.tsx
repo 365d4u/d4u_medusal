@@ -18,6 +18,7 @@ import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { checkoutUI } from './CheckoutLayout'
 import {
   CheckoutFieldErrorText,
   CheckoutValidationSummaryBanner,
@@ -2179,7 +2180,15 @@ export function CheckoutPageClient() {
     const apple = method.id === 'pp_oceanpayment-applepay_oceanpayment'
     return {
       id: method.id,
-      label: paypal ? 'PayPal' : apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label,
+      label: paypal
+        ? 'PayPal'
+        : isCard
+          ? 'Debit or Credit Card Payment'
+          : apple
+            ? 'Apple Pay'
+            : plan === 'Klarna'
+              ? 'Pay with Klarna'
+              : plan ?? method.label,
       logoProvider: method.id,
       isCard,
       isApplePay: apple,
@@ -2198,7 +2207,7 @@ export function CheckoutPageClient() {
     <UnifiedCheckoutLayout
       title="Checkout"
       pageWidth="default"
-      pageClassName="checkout-form lg:pb-24"
+      pageClassName="checkout-form"
       headSlot={
         canCard &&
         (cardSelected || formReady) &&
@@ -2267,7 +2276,7 @@ export function CheckoutPageClient() {
         />
       }
     >
-      <div className="min-w-0 space-y-7">
+      <div className="min-w-0 space-y-8 order-2 lg:order-none lg:col-start-1 lg:row-start-1">
         {signedIn && savedAddresses.length > 0 && (
           <div className="rounded-xl border border-[#e5e5e5] bg-[#f8f9fa] p-3.5 space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[#15803d]">
@@ -2564,8 +2573,6 @@ export function CheckoutPageClient() {
             }
             oceanEmbedded={{
               panelId: 'checkout-secure-form',
-              brandWrapperClassName:
-                'mb-2 [&_span]:flex [&_span]:flex-wrap [&_span]:items-center [&_span]:gap-x-2 [&_span]:gap-y-1 [&_img]:h-[17px] [&_img]:w-auto [&_img]:max-w-[40px] [&_img]:object-contain',
               card: {
                 enabled: Boolean(!hardLockedPending && !ownershipConflictError && paymentPolicy),
                 attemptRef: 'card-' + cart.id + '-' + identityCycle,
@@ -2699,7 +2706,7 @@ export function CheckoutPageClient() {
                   disabled={payButtonDisabled}
                   data-checkout-submit="true"
                   data-testid="checkout-pay-button"
-                  className="!rounded-lg !min-h-14 !text-base !font-semibold tracking-[-0.01em]"
+                  className={checkoutUI.action}
                   aria-label={
                     sdkSubmitting
                       ? 'Processing Secure Payment…'

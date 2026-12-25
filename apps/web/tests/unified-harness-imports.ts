@@ -15,6 +15,7 @@ const UNIFIED_UI_FILES = [
   'UnifiedCheckoutLayout',
   'UnifiedContactAddressForm',
   'UnifiedPaymentMethodSection',
+  'CheckoutTrustPillars',
   'CartOrderSummary',
 ] as const
 
@@ -90,6 +91,7 @@ export function buildUnifiedCheckoutHarnessImports(
     if (key === '../InstallmentBadge') return baseImports['./InstallmentBadge'] ?? {}
     if (key === '../OceanEmbeddedPanel') return baseImports['./OceanEmbeddedPanel'] ?? {}
     if (key === '../PaymentContactAddressForm') return baseImports['./PaymentContactAddressForm'] ?? {}
+    if (key === './CheckoutTrustPillars') return unifiedImports['./unified/CheckoutTrustPillars'] ?? {}
     if (key === '@/components/invoice/OrderPay.module.css') return { default: {} }
     return baseImports[key] ?? unifiedImports[key] ?? {}
   }

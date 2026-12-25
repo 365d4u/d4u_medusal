@@ -9,26 +9,27 @@ import {
 } from '@/lib/invoice-api'
 import { toSafeHttpUrl } from '@/lib/format'
 import { checkoutUI } from '../checkout/CheckoutLayout'
+import { CheckoutTrustPillars } from '../checkout/unified/CheckoutTrustPillars'
 import { PaymentAddressFields } from '../checkout/PaymentContactAddressForm'
 
 export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   return (
-    <aside className="min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)]">
-      <div className={checkoutUI.summary}>
+    <aside className={checkoutUI.summaryAside}>
+      <div className={`${checkoutUI.summary} order-1 lg:order-none`}>
         <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
-        <ul className="divide-y divide-[#eee] max-h-[300px] overflow-y-auto">
+        <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee] max-h-[300px] overflow-y-auto">
           {invoice.items.map((item, index) => {
             const thumb = toSafeHttpUrl(item.thumbnail)
             return (
               <li key={index} className="flex gap-3 py-3 first:pt-0 last:pb-0">
-                {thumb && <img loading="lazy" decoding="async" src={thumb} alt="" width={52} height={52} referrerPolicy="no-referrer"
-                  className="size-13 shrink-0 rounded-md border border-[#eee] object-cover"
+                {thumb && <img loading="lazy" decoding="async" src={thumb} alt="" width={48} height={48} referrerPolicy="no-referrer"
+                  className="size-12 shrink-0 rounded-[6px] border border-[#ebebeb] object-cover"
                   onError={event => { event.currentTarget.hidden = true }} />}
                 <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
-                  <p className="text-sm sm:text-base font-semibold">{item.title}</p>
-                  <p className="text-sm text-[#595959]">Qty {item.quantity}</p>
+                  <p className="m-0 text-sm lg:text-base font-semibold text-[#111111]">{item.title}</p>
+                  <p className="m-0 text-xs sm:text-sm text-[#595959]">Qty {item.quantity}</p>
                 </div>
-                <span className="text-sm sm:text-base font-semibold tabular-nums">
+                <span className="text-sm lg:text-base font-semibold text-[#111111] tabular-nums shrink-0">
                   {formatInvoiceLineTotal(item.unit_price, item.quantity, invoice.currency_code)}
                 </span>
               </li>
@@ -36,23 +37,22 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
           })}
         </ul>
         {invoice.customer_note && <p className="whitespace-pre-line text-sm text-[#595959] [overflow-wrap:anywhere]">{invoice.customer_note}</p>}
-        <div className="border-t border-[#e5e5e5] pt-3 flex items-baseline justify-between gap-2">
-          <span className="font-semibold">Total</span>
-          <span className={checkoutUI.total} data-testid="invoice-total-due">
-            {formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}
-          </span>
-        </div>
+        <dl className="m-0 space-y-2 text-sm lg:text-base border-t border-[#e5e5e5] pt-4">
+          <div className="flex items-center justify-between text-[#595959]">
+            <dt>Subtotal</dt>
+            <dd className="m-0 font-medium text-[#111111] tabular-nums">
+              {formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}
+            </dd>
+          </div>
+          <div className="border-t border-[#e5e5e5] pt-3 flex items-baseline justify-between gap-2">
+            <dt className="text-base font-bold text-[#0B0B0B]">Total</dt>
+            <dd className={checkoutUI.total} data-testid="invoice-total-due">
+              {formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}
+            </dd>
+          </div>
+        </dl>
       </div>
-      <div className="flex justify-between gap-3 mt-5">
-        {[
-          ['111', '50+ repurchases'],
-          ['2222', '1.5-year warranty'],
-          ['333', 'You’re part of every step'],
-        ].map(([name, alt]) => (
-          <img loading="lazy" decoding="async" key={name} alt={alt} src={'https://img.3654u.top/c365/2025/11/' + name + '.png'}
-            className="w-[30%] aspect-[4.2] object-contain" />
-        ))}
-      </div>
+      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }

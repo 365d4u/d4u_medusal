@@ -1057,6 +1057,7 @@ export function InvoiceCheckoutClient({
   }
 
   const formattedTotal = invoice ? formatInvoiceMajorMoney(invoice.amount, invoice.currency_code) : '—'
+  const selectedInstallment = installmentMethod(selectedProvider)
   const primaryButtonLabel =
     submitting || switchingMethod
       ? 'Please wait…'
@@ -1064,11 +1065,17 @@ export function InvoiceCheckoutClient({
         ? 'Processing Secure Payment…'
         : !selectedProvider
           ? 'Payment Unavailable'
-          : selectedProvider === 'pp_paypal_paypal'
-            ? 'Pay with PayPal'
-            : cardSelected && formReady && !inlineCard
+          : cardSelected
+            ? formReady && !inlineCard
               ? 'Loading card form…'
-              : 'Pay for order'
+              : 'Pay Securely'
+            : selectedProvider === 'pp_paypal_paypal'
+              ? 'Proceed to PayPal'
+              : selectedProvider === 'pp_oceanpayment-applepay_oceanpayment'
+                ? 'Continue with Apple Pay'
+                : selectedInstallment
+                  ? `Continue to ${selectedInstallment}`
+                  : 'Pay Securely'
   const payButtonDisabled =
     actionBusy || !selectedProvider || (cardSelected && formReady && !inlineCard)
   const refreshStatus = () => void runQuery('refresh')
@@ -1279,9 +1286,9 @@ export function InvoiceCheckoutClient({
         ? 'Pay with Klarna'
         : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
     const detailNote = plan
-      ? 'Continue with ' + plan + ' to view your payment options.'
+      ? 'Continue to ' + plan + ' to view your payment options.'
       : method.id === 'pp_paypal_paypal'
-        ? 'Pay via PayPal.'
+        ? 'Continue to PayPal to complete your purchase.'
         : 'Pay with Apple Pay on a compatible Apple device.'
     return {
       id: method.id,
@@ -1319,7 +1326,7 @@ export function InvoiceCheckoutClient({
     >
       <form
         ref={formRef}
-        className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1"
+        className="min-w-0 space-y-8 order-2 lg:order-none lg:col-start-1 lg:row-start-1"
         noValidate
         onSubmit={(event) => {
           event.preventDefault()
@@ -1382,7 +1389,7 @@ export function InvoiceCheckoutClient({
 
         <UnifiedPaymentMethodSection
           sectionId="invoice-payment-methods"
-          variant="native-radio"
+          variant="button-radio"
           radioName="payment_method"
           methods={unifiedMethods}
           selectedId={selectedProvider}
@@ -1428,18 +1435,19 @@ export function InvoiceCheckoutClient({
           onJumpToFirstError={validation.jumpToFirst}
           validationSummaryTestId="invoice-validation-summary-bottom"
           primaryButton={
-            <button
-              className={
-                'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' +
-                checkoutUI.action
-              }
+            <Button
               type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={submitting || operation === 'ocean'}
               disabled={payButtonDisabled}
+              className={checkoutUI.action}
               data-checkout-submit="true"
               data-testid="invoice-pay-button"
             >
               {primaryButtonLabel}
-            </button>
+            </Button>
           }
           secondaryAction={
             awaitingReturn && !submitError ? (

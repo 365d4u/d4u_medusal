@@ -2133,6 +2133,9 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-first-name').fill('Wilson')
     await p.locator('#card-shipping-last-name').fill('Chen')
     await p.locator('#card-shipping-address-1').fill('725 Fifth Avenue')
+    if ((await p.locator('#card-shipping-address-2').count()) === 0) {
+      await p.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+    }
     await p.locator('#card-shipping-address-2').fill('Apt 18A')
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
@@ -3757,6 +3760,9 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
         r.headers()['x-d4u-draft-gen-changed'] === '1'
     )
     // User edits just shipping address line 2 -> save MUST carry expected_gen_tag and be rejected!
+    if ((await p.locator('#card-shipping-address-2').count()) === 0) {
+      await p.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+    }
     await p.locator('#card-shipping-address-2').fill('Apt 9B')
     const rejectedResp = await saveRejectedGen
     assert.equal(rejectedResp.status(), 204)

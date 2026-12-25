@@ -4,8 +4,8 @@ import type { FormEvent } from 'react'
 import { ChevronDown, Tag, X } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { Button } from '@/components/ui/Button'
-import { CheckoutReviews } from '../CheckoutForm'
 import { checkoutUI } from '../CheckoutLayout'
+import { CheckoutTrustPillars } from './CheckoutTrustPillars'
 import type { StorefrontCartView } from '@/lib/cart-api'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 
@@ -29,19 +29,19 @@ export function CartOrderSummary({
   onRemovePromo,
 }: CartOrderSummaryProps) {
   return (
-    <aside className="contents lg:block lg:min-w-0">
-      <div className={checkoutUI.summary + ' order-first lg:order-none'}>
+    <aside className={checkoutUI.summaryAside}>
+      <div className={`${checkoutUI.summary} order-1 lg:order-none`}>
         <div className="flex items-center justify-between gap-2">
           <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
         </div>
         <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee] max-h-[300px] overflow-y-auto pr-1 pt-1.5">
           {cart.items.map((item) => (
             <li key={item.id} className="py-3 first:pt-0 flex gap-3">
-              <div className="relative h-10 w-10 lg:h-12 lg:w-12 shrink-0 rounded border border-[#ebebeb] bg-[#f5f5f5]">
+              <div className="relative h-12 w-12 shrink-0 rounded-[6px] border border-[#ebebeb] bg-[#f5f5f5]">
                 <SafeMediaImage
                   src={item.thumbnail}
                   alt={item.product_title}
-                  className="h-full w-full object-cover block"
+                  className="h-full w-full rounded-[5px] object-cover block"
                 />
                 <span className="absolute -top-1.5 -right-1.5 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#111111] px-1 text-[10px] font-semibold text-white tabular-nums">
                   {item.quantity}
@@ -179,14 +179,14 @@ export function CartOrderSummary({
           ) : null}
 
           <div className="border-t border-[#e5e5e5] pt-3 flex items-baseline justify-between">
-            <dt className="text-base font-semibold text-[#111111]">Total</dt>
+            <dt className="text-base font-bold text-[#0B0B0B]">Total</dt>
             <dd data-testid="checkout-total" className={checkoutUI.total}>
               {formatMajorDecimalCurrency(cart.total, cart.currency_code)}
             </dd>
           </div>
         </dl>
       </div>
-      <CheckoutReviews />
+      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }

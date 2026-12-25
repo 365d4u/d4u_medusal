@@ -946,7 +946,12 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.fill('#card-shipping-first-name', opts.firstName)
     await page.fill('#card-shipping-last-name', opts.lastName)
     await page.fill('#card-shipping-address-1', opts.address1)
-    await page.fill('#card-shipping-address-2', opts.address2)
+    if (opts.address2) {
+      if ((await page.locator('#card-shipping-address-2').count()) === 0) {
+        await page.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+      }
+      await page.fill('#card-shipping-address-2', opts.address2)
+    }
     await page.fill('#card-shipping-city', opts.city)
     if (opts.country === 'US' || opts.country === 'CA') {
       await page.selectOption('#card-shipping-province', opts.province)
@@ -1045,7 +1050,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       return {
         summaryX: summary.getBoundingClientRect().x,
         formX: form.getBoundingClientRect().x,
-        summaryPosition: getComputedStyle(summary).position,
+        summaryPosition: getComputedStyle(summary.closest('aside') ?? summary).position,
         ys: [email, country, same, payment, terms, pay].map((el) =>
           Math.round(el.getBoundingClientRect().y)
         ),
@@ -1089,7 +1094,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       await page.getByTestId('card-summary-subcopy').innerText(),
       /Custom piece amount is 100% credited/
     )
-    assert.match(await page.getByTestId('card-pay-button').innerText(), /Pay \$165\.00 Securely/)
+    assert.equal((await page.getByTestId('card-summary-total').innerText()).trim(), '$165.00')
+    assert.equal((await page.getByTestId('card-pay-button').innerText()).trim(), 'Proceed to PayPal')
     await page
       .getByTestId(`card-item-${optionalCustom.custom_order_id}`)
       .locator('input[type="checkbox"]')
@@ -1098,7 +1104,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       await page.getByTestId('card-summary-subcopy').innerText(),
       /^Covers shipping & delivery arrangements only\.$/
     )
-    assert.match(await page.getByTestId('card-pay-button').innerText(), /Pay \$65\.00 Securely/)
+    assert.equal((await page.getByTestId('card-summary-total').innerText()).trim(), '$65.00')
+    assert.equal((await page.getByTestId('card-pay-button').innerText()).trim(), 'Proceed to PayPal')
 
     // 390px mobile: Order summary sits ABOVE form (DOM order matching /payit), zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 })

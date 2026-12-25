@@ -209,7 +209,7 @@ export function UnifiedCheckoutSubmitArea({
   primaryButton,
   secondaryAction,
   actionsTestId,
-  className = 'space-y-5',
+  className = 'flex flex-col gap-4',
 }: UnifiedCheckoutSubmitAreaProps) {
   return (
     <div className={className}>

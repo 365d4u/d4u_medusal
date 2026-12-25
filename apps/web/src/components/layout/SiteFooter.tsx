@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
+import { PaymentBrandBadge } from '@/components/payments/PaymentBrandBadges'
 import {
   resolveMobileBottomTabBarVisibility,
   shouldShowMobileBottomTabBar,
@@ -235,16 +236,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
       >
         {paymentBadges.map((badge) => (
           <div key={badge.id} className="shrink-0">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={badge.src}
-              alt={badge.alt}
-              width={100}
-              height={64}
-              loading="lazy"
-              decoding="async"
-              className="w-[50px] md:w-[60px] aspect-[100/64] h-auto block rounded-[5px]"
-            />
+            <PaymentBrandBadge id={badge.id} size="footer" surface="dark" />
           </div>
         ))}
       </div>

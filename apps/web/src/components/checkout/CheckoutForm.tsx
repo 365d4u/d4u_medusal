@@ -1,5 +1,4 @@
-import Link from 'next/link'
-import { AlertCircle, ChevronDown, ShieldCheck } from 'lucide-react'
+import { AlertCircle } from 'lucide-react'
 import { useState, type InputHTMLAttributes } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
 import {
@@ -10,22 +9,6 @@ import {
 import { checkoutUI } from './CheckoutLayout'
 import { CheckoutFieldErrorText } from './CheckoutValidationUI'
 import { states } from '@/lib/us-states'
-
-export function CheckoutReviews() {
-  return (
-    <details open className="mt-6 group bg-[#f8f9fa] border border-[#e9ecef] rounded-xl text-[13px] text-[#374151]">
-      <summary className="flex gap-3 items-center cursor-pointer p-3 text-sm font-semibold text-[#111]">
-        <ShieldCheck className="size-8 p-1.5 rounded-full bg-[#e8f5e8] text-[#28a745]" />
-        365d4u Guarantee
-        <ChevronDown className="ml-auto size-5 group-open:rotate-180" />
-      </summary>
-      <p className="m-0 p-4 border-t border-[#e9ecef] leading-relaxed">
-        We stand behind the quality of our jewelry. For details about repairs, replacements and our 1.5-year limited warranty, see our{' '}
-        <Link href="/refund_returns" className="underline" target="_blank">Refund &amp; Warranty policy</Link>.
-      </p>
-    </details>
-  )
-}
 
 export const fieldStyle =
   'block w-full h-[52px] lg:h-[56px] rounded-[8px] border border-[#D4D2CC] bg-white px-3 pt-4 text-base text-[#111111] transition-colors hover:border-[#8C8A84] focus:outline-none focus:border-[1.5px] focus:border-[#0B0B0B] focus:shadow-[0_0_0_3px_#E5E2DC] aria-[invalid=true]:border-[1.5px] aria-[invalid=true]:border-[#B91C1C] aria-[invalid=true]:bg-[#FEF2F2] aria-[invalid=true]:focus:border-2 aria-[invalid=true]:focus:border-[#B91C1C] aria-[invalid=true]:focus:shadow-[0_0_0_3px_#FEE2E2] disabled:bg-[#F7F6F3] disabled:border-[#E5E2DC] disabled:text-[#737373] disabled:cursor-not-allowed scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0'

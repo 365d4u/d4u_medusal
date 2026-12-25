@@ -21,6 +21,7 @@ import {
 } from '@/lib/store-api'
 import { checkoutUI } from '../CheckoutLayout'
 import { CheckoutFieldErrorText } from '../CheckoutValidationUI'
+import { CheckoutTrustPillars } from './CheckoutTrustPillars'
 
 export interface CardCompositionSummary {
   hasShipping: boolean
@@ -79,20 +80,18 @@ export function CardOrderSummary({
     computedSelection.selectedShippingCount > 0
 
   return (
-    <aside
-      data-testid="card-order-summary"
-      className="min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5"
-    >
-      <div className={checkoutUI.summary}>
+    <aside className={checkoutUI.summaryAside}>
+      <div
+        data-testid="card-order-summary"
+        className={`${checkoutUI.summary} order-1 lg:order-none`}
+      >
         <div className="flex items-center justify-between gap-2">
           <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
-          <span className="text-xs text-[#737373] tabular-nums">
-            {card.items.length > 1
-              ? `${selectedIds.length} of ${card.items.length} selected`
-              : cardComposition.isShippingOnly
-                ? `${selectedIds.length} shipping bill${selectedIds.length === 1 ? '' : 's'}`
-                : `${selectedIds.length} piece${selectedIds.length === 1 ? '' : 's'}`}
-          </span>
+          {card.items.length > 1 ? (
+            <span className="text-xs text-[#737373] tabular-nums">
+              {selectedIds.length} of {card.items.length} selected
+            </span>
+          ) : null}
         </div>
 
         <div
@@ -100,7 +99,7 @@ export function CardOrderSummary({
           tabIndex={-1}
           aria-invalid={visibleItemsError ? true : undefined}
           aria-describedby={visibleItemsError ? 'card-items-error' : undefined}
-          className={`space-y-3 min-w-0 scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0 ${
+          className={`divide-y divide-[#EEEEEE] min-w-0 scroll-mt-36 scroll-mb-[calc(9rem+env(safe-area-inset-bottom))] lg:scroll-mt-44 lg:scroll-mb-0 ${
             visibleItemsError
               ? 'rounded-lg border-[1.5px] border-[#B91C1C] bg-[#FEF2F2] p-2.5'
               : ''
@@ -127,12 +126,12 @@ export function CardOrderSummary({
                   key={targetId}
                   data-testid={`card-item-${targetId}`}
                   data-item-type="shipping_fee_bill"
-                  className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                  className={`py-3 first:pt-0 last:pb-0 transition-colors min-w-0 ${
                     itemConflict || isShippingRowConflicted
-                      ? 'border-[#B45309] bg-[#FFFBEB]'
+                      ? 'rounded-lg border border-[#B45309] bg-[#FFFBEB] p-3'
                       : isSelected
-                        ? 'border-[#E5E2DC] bg-white'
-                        : 'border-[#E5E2DC] bg-[#F7F6F3] opacity-75'
+                        ? ''
+                        : 'opacity-65'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -159,11 +158,11 @@ export function CardOrderSummary({
                               Separate delivery charge · not a jewelry charge
                             </span>
                           </div>
-                          <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
+                          <p className="text-sm lg:text-base font-semibold text-[#111111] break-words [overflow-wrap:anywhere]">
                             {resolvePaymentCardItemTitle(item)}
                           </p>
                         </div>
-                        <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                        <p className="text-sm lg:text-base font-semibold text-[#111111] tabular-nums shrink-0">
                           <MoneyText
                             cents={lockedAmountCents}
                             currencyCode={card.currency_code}
@@ -216,10 +215,10 @@ export function CardOrderSummary({
                   key={targetId}
                   data-testid={`card-item-${targetId}`}
                   data-item-type="flow_order_milestone"
-                  className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                  className={`py-3 first:pt-0 last:pb-0 transition-colors min-w-0 ${
                     itemConflict
-                      ? 'border-[#B45309] bg-[#FFFBEB]'
-                      : 'border-[#E5E2DC] bg-white'
+                      ? 'rounded-lg border border-[#B45309] bg-[#FFFBEB] p-3'
+                      : ''
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -241,20 +240,20 @@ export function CardOrderSummary({
                         key={flowThumbnail}
                         src={flowThumbnail}
                         alt=""
-                        width={64}
-                        height={64}
+                        width={48}
+                        height={48}
                         referrerPolicy="no-referrer"
                         onError={(event) => {
                           event.currentTarget.hidden = true
                         }}
-                        className="size-12 sm:size-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                        className="size-12 shrink-0 rounded-[6px] border border-[#EBEBEB] object-cover"
                       />
                     ) : null}
 
                     <div className="flex-1 min-w-0 space-y-1.5">
                       <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-2.5 gap-y-1">
                         <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-1">
-                          <p className="text-sm font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
+                          <p className="text-sm lg:text-base font-semibold text-[#111111] [overflow-wrap:anywhere]">
                             {resolvePaymentCardItemTitle(item)}
                           </p>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -273,7 +272,7 @@ export function CardOrderSummary({
                             Order {item.order_no}
                           </p>
                         </div>
-                        <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                        <p className="text-sm lg:text-base font-semibold text-[#111111] tabular-nums shrink-0">
                           <MoneyText
                             cents={lockedAmountCents}
                             currencyCode={card.currency_code}
@@ -302,12 +301,12 @@ export function CardOrderSummary({
                 key={targetId}
                 data-testid={`card-item-${targetId}`}
                 data-item-type="custom_order"
-                className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                className={`py-3 first:pt-0 last:pb-0 transition-colors min-w-0 ${
                   itemConflict
-                    ? 'border-[#B45309] bg-[#FFFBEB]'
+                    ? 'rounded-lg border border-[#B45309] bg-[#FFFBEB] p-3'
                     : isSelected
-                      ? 'border-[#E5E2DC] bg-white'
-                      : 'border-[#E5E2DC] bg-[#F7F6F3] opacity-75'
+                      ? ''
+                      : 'opacity-65'
                 }`}
               >
                 <div className="flex items-start gap-3">
@@ -329,19 +328,19 @@ export function CardOrderSummary({
                       key={thumbnail}
                       src={thumbnail}
                       alt=""
-                      width={64}
-                      height={64}
+                      width={48}
+                      height={48}
                       referrerPolicy="no-referrer"
                       onError={(event) => {
                         event.currentTarget.hidden = true
                       }}
-                      className="size-12 sm:size-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                      className="size-12 shrink-0 rounded-[6px] border border-[#EBEBEB] object-cover"
                     />
                   )}
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-2.5 gap-y-1">
                       <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-0.5">
-                        <p className="text-sm font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
+                        <p className="text-sm lg:text-base font-semibold text-[#111111] [overflow-wrap:anywhere]">
                           {resolvePaymentCardItemTitle(item)}
                         </p>
                         <p className="text-xs text-[#595959]">
@@ -353,7 +352,7 @@ export function CardOrderSummary({
                           </p>
                         ) : null}
                       </div>
-                      <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                      <p className="text-sm lg:text-base font-semibold text-[#111111] tabular-nums shrink-0">
                         <MoneyText
                           cents={lockedAmountCents}
                           currencyCode={card.currency_code}
@@ -380,62 +379,68 @@ export function CardOrderSummary({
           />
         </div>
 
-        <div className="space-y-2.5 text-sm border-t border-[#E5E5E5] pt-4">
+        <dl className="m-0 space-y-2 text-sm lg:text-base border-t border-[#E5E5E5] pt-4">
           {cardComposition.isMixed ? (
             <>
               <div className="flex items-center justify-between text-[#595959]">
-                <span>Custom Jewelry ({computedSelection.selectedCustomCount})</span>
-                <MoneyText
-                  cents={computedSelection.customTotalCents}
-                  currencyCode={card.currency_code}
-                />
+                <dt>Custom Jewelry ({computedSelection.selectedCustomCount})</dt>
+                <dd className="m-0 font-medium text-[#111111] tabular-nums">
+                  <MoneyText
+                    cents={computedSelection.customTotalCents}
+                    currencyCode={card.currency_code}
+                  />
+                </dd>
               </div>
               <div className="flex items-center justify-between text-[#595959]">
-                <span>
+                <dt>
                   {cardComposition.allShippingUpgrades
                     ? 'Logistics Upgrade'
                     : 'Shipping Fee'}{' '}
                   ({computedSelection.selectedShippingCount})
-                </span>
-                <MoneyText
-                  cents={computedSelection.shippingTotalCents}
-                  currencyCode={card.currency_code}
-                />
+                </dt>
+                <dd className="m-0 font-medium text-[#111111] tabular-nums">
+                  <MoneyText
+                    cents={computedSelection.shippingTotalCents}
+                    currencyCode={card.currency_code}
+                  />
+                </dd>
               </div>
             </>
           ) : (
             <div className="flex items-center justify-between text-[#595959]">
-              <span>
+              <dt>
                 {cardComposition.isShippingOnly
                   ? cardComposition.allShippingUpgrades
                     ? 'Logistics Upgrade Subtotal'
                     : 'Shipping Fee Subtotal'
                   : 'Subtotal'}
-              </span>
-              <MoneyText
-                cents={computedSelection.totalCents}
-                currencyCode={card.currency_code}
-              />
+              </dt>
+              <dd className="m-0 font-medium text-[#111111] tabular-nums">
+                <MoneyText
+                  cents={computedSelection.totalCents}
+                  currencyCode={card.currency_code}
+                />
+              </dd>
             </div>
           )}
           {shippingOnlySelection ? (
             <div className="flex items-center justify-between text-[#595959]">
-              <span>Applies To</span>
-              <span className="font-medium text-[#111111]">
+              <dt>Applies To</dt>
+              <dd className="m-0 font-medium text-[#111111]">
                 Shipping &amp; Delivery Only
-              </span>
+              </dd>
             </div>
           ) : null}
           <div className="border-t border-[#E5E5E5] pt-3 flex items-baseline justify-between gap-2">
-            <span className="font-semibold text-[#0B0B0B]">Total Due Today</span>
-            <span className={checkoutUI.total} data-testid="card-summary-total">
+            <dt className="text-base font-bold text-[#0B0B0B]">Total</dt>
+            <dd className={checkoutUI.total} data-testid="card-summary-total">
               <MoneyText
                 cents={computedSelection.totalCents}
                 currencyCode={card.currency_code}
               />
-            </span>
+            </dd>
           </div>
-        </div>
+        </dl>
 
         <p
           className="text-center text-[11px] text-[#737373] leading-relaxed"
@@ -444,6 +449,7 @@ export function CardOrderSummary({
           {summarySubcopy}
         </p>
       </div>
+      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }

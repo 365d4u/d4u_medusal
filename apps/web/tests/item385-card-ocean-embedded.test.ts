@@ -769,8 +769,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     const radioGroup = page.locator('#card-payment-methods [role="radiogroup"][aria-label="Payment method"]')
     await radioGroup.waitFor()
 
-    // 1. Native <input type="radio"> controls in exact canonical order
-    const radios = radioGroup.locator('input[type="radio"][name="card_payment_method"]')
+    // 1. Unified button-radio controls in exact canonical order
+    const radios = radioGroup.locator('button[role="radio"]')
     assert.equal(await radios.count(), 5)
     const testIds = await radios.evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
     assert.deepEqual(testIds, [
@@ -781,9 +781,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       'card-payment-method-afterpay',
     ])
 
-    // 2. Single-line centered labels with exact /payit titles & ZERO subtitles
-    const labelTexts = await radioGroup.locator('label').evaluateAll((els) =>
-      els.map((el) => el.textContent?.trim() ?? '')
+    // 2. Single-line centered labels with exact /checkout titles & ZERO subtitles
+    const labelTexts = await radioGroup.locator('[role="radio"]').evaluateAll((els) =>
+      els.map((el) => el.querySelector('span:nth-child(2)')?.textContent?.trim() ?? '')
     )
     assert.deepEqual(labelTexts, [
       'PayPal',
@@ -798,17 +798,18 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.doesNotMatch(bodyText, /Pay securely with Apple Pay/i)
     assert.doesNotMatch(bodyText, /4 interest-free payments/i)
 
-    // 3. Unselected Card row shows 3 compact logos on right
-    const cardLabel = radioGroup.locator('label').filter({ has: page.getByTestId('card-payment-method-ocean_card') })
-    assert.equal(await cardLabel.locator('img').count(), 3)
+    // 3. Unselected Card row shows compact [VISA] [Mastercard] [AMEX] [+5] on right
+    const cardRadio = page.getByTestId('card-payment-method-ocean_card')
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 4)
+    assert.equal(await cardRadio.locator('[data-payment-badge="card-overflow"]').innerText(), '+5')
 
-    // 4. Selecting Card hides the 3 right-side logos and pre-mounts the empty card iframe immediately (0 intents created!)
-    await page.getByTestId('card-payment-method-ocean_card').click()
-    assert.equal(await page.getByTestId('card-payment-method-ocean_card').isChecked(), true)
-    assert.equal(await cardLabel.locator('img').count(), 0, 'Compact 3-logo right badge must hide when Card selected')
+    // 4. Selecting Card hides the compact right-side badges and pre-mounts the empty card iframe immediately (0 intents created!)
+    await cardRadio.click()
+    assert.equal(await cardRadio.isChecked(), true)
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 0, 'Compact card badges must hide when Card selected')
     const cardDetail = page.locator('#card-ocean-panel')
     await cardDetail.waitFor()
-    assert.equal(await cardDetail.locator('img').count(), 9, 'Selected Card detail must show all 9 card brands')
+    assert.equal(await cardDetail.locator('[data-payment-badge]').count(), 8, 'Selected Card detail must show all 8 card brands (without Visa Electron)')
     await page.locator('#oceanpayment-iframe-card').waitFor()
     assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1, 'Pre-mounts empty card frame immediately')
     assert.equal(state.intentCalls.length, 0, 'Pre-mounting card frame must fire ZERO intent calls')
@@ -828,9 +829,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(),false)
     assert.equal(state.statusCalls.length,0)
     assert.equal(state.intentCalls.length,0)
-    // 5. Switching back to PayPal restores the 3 compact card logos on Card row
+    // 5. Switching back to PayPal restores the compact card logos on Card row
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
-    assert.equal(await cardLabel.locator('img').count(), 3)
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 4)
     assert.equal(await page.locator('#card-ocean-panel').count(), 0)
 
     // Historical limits cannot block checkout.

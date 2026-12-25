@@ -336,7 +336,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await afterpayRadio.click()
 
     await page
-      .getByText('Continue with Afterpay to view your payment options.', { exact: true })
+      .getByText('Continue to Afterpay to view your payment options.', { exact: true })
       .waitFor()
     await page.getByText(/By proceeding with your purchase/).waitFor()
 
@@ -351,38 +351,44 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       await page.evaluate(() => window.scrollTo(0, 0))
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
 
       await page.locator('#card-terms').scrollIntoViewIfNeeded()
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
 
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
     }
 
     // Verify every selectable channel maintains strict mutual exclusion at 390px and 1280px
-    for (const channel of ['paypal_ppcp', 'ocean_card', 'ocean_applepay', 'klarna', 'afterpay'] as const) {
+    for (const [channel, expectedLabel] of [
+      ['paypal_ppcp', 'Proceed to PayPal'],
+      ['ocean_card', 'Pay Securely'],
+      ['ocean_applepay', 'Continue with Apple Pay'],
+      ['klarna', 'Continue to Klarna'],
+      ['afterpay', 'Continue to Afterpay'],
+    ] as const) {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.getByTestId(`card-payment-method-${channel}`).click()
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel,
         mobile: true,
       })
       await page.setViewportSize({ width: 1280, height: 900 })
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel,
         mobile: false,
       })
     }
@@ -480,7 +486,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       await page.goto(path)
       await page.getByTestId('invoice-unpaid-checkout').waitFor()
       await page
-        .getByText('Continue with Klarna to view your payment options.', { exact: true })
+        .getByText('Continue to Klarna to view your payment options.', { exact: true })
         .waitFor()
       await page.getByText(/By proceeding with your purchase/).waitFor()
 
@@ -495,7 +501,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         await page.locator('#invoice-terms').scrollIntoViewIfNeeded()
         await assertSingleVisiblePayCta(page, {
           prefix: 'invoice',
-          expectedLabel: 'Pay for order',
+          expectedLabel: 'Continue to Klarna',
           mobile,
         })
       }

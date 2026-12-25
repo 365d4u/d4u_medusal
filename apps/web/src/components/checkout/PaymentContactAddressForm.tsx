@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   CA_PROVINCES,
@@ -79,6 +80,7 @@ export function PaymentAddressFields({
   emailMaxLength = 254,
   fieldMaxLengths,
 }: PaymentAddressFieldsProps) {
+  const [showApartment, setShowApartment] = useState(false)
   const us = address.country_code === 'US'
   const ca = address.country_code === 'CA'
   const regions = us ? states : ca ? CA_PROVINCES : null
@@ -135,7 +137,9 @@ export function PaymentAddressFields({
         <div className={styles.field}>
           <label className="relative block">
             <span
-              className={`${styles.selectLabel} ${err ? '!text-[#991B1B] font-medium' : ''}`}
+              className={`absolute left-3 top-1.5 text-[11px] lg:text-xs pointer-events-none ${
+                err ? 'text-[#991B1B] font-medium' : 'text-[#595959]'
+              }`}
             >
               {label} *
             </span>
@@ -147,7 +151,7 @@ export function PaymentAddressFields({
                 onBlur?.(key, e.target.value)
               }}
             >
-              <option value="">Select a country / region…</option>
+              <option value="">Select a country or region</option>
               {countries.map((c) => (
                 <option key={c.code} value={c.code}>
                   {c.name}
@@ -166,7 +170,9 @@ export function PaymentAddressFields({
         <div className={styles.field}>
           <label className="relative block">
             <span
-              className={`${styles.selectLabel} ${err ? '!text-[#991B1B] font-medium' : ''}`}
+              className={`absolute left-3 top-1.5 text-[11px] lg:text-xs pointer-events-none ${
+                err ? 'text-[#991B1B] font-medium' : 'text-[#595959]'
+              }`}
             >
               {label} *
             </span>
@@ -215,7 +221,7 @@ export function PaymentAddressFields({
   const emailId = idPrefix + '-email'
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-8">
       {onEmail && (
         <section className="space-y-3">
           <h2 className={checkoutUI.heading}>Contact</h2>
@@ -251,18 +257,28 @@ export function PaymentAddressFields({
           </p>
         ) : null}
         {field('country_code', 'Country/Region', 'country')}
-        <div className={styles.pair}>
+        <div className="grid grid-cols-2 gap-2.5 lg:gap-4 items-start">
           {field('first_name', 'First name', 'given-name')}
           {field('last_name', 'Last name', 'family-name')}
         </div>
         {field('address_1', 'Address', 'address-line1')}
-        {field(
-          'address_2',
-          'Apartment, suite, etc. (optional)',
-          'address-line2',
-          false
+        {showApartment || Boolean(address.address_2) || Boolean(errors.address_2) ? (
+          field(
+            'address_2',
+            'Apartment, suite, etc. (optional)',
+            'address-line2',
+            false
+          )
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowApartment(true)}
+            className="text-sm lg:text-base text-[#595959] hover:text-[#0B0B0B] cursor-pointer hover:underline"
+          >
+            + Add apartment, suite, etc.
+          </button>
         )}
-        <div className={styles.pair}>
+        <div className="grid grid-cols-2 gap-2.5 lg:gap-4 items-start">
           {field('city', 'City', 'address-level2')}
           {field(
             'province',

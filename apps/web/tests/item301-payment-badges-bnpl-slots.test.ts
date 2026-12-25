@@ -36,36 +36,38 @@ const MOCK_PNG_1X1 = Buffer.from(
   'base64'
 )
 
-const EXPECTED_ACTIVE_13_ALTS = [
-  'PayPal',
-  'Apple Pay',
-  'VISA',
-  'Mastercard',
-  'Maestro',
-  'JCB',
-  'American Express',
-  'Diners Club International',
-  'Discover',
-  'Klarna',
-  'UnionPay Debit Card',
-  'SSL Secure',
-  'Secure Checkout',
+const EXPECTED_ACTIVE_14_IDS = [
+  'paypal',
+  'apple-pay',
+  'visa',
+  'mastercard',
+  'maestro',
+  'amex',
+  'jcb',
+  'diners',
+  'discover',
+  'unionpay',
+  'klarna',
+  'afterpay',
+  'ssl-secure',
+  'secure-checkout',
 ] as const
 
-const EXPECTED_ACTIVE_13_FILES = [
-  'paypal.png',
-  'apple-pay.png',
-  'visa.png',
-  'mastercard.png',
-  'maestro.png',
-  'jcb.png',
-  'amex.png',
-  'diners-club.png',
-  'discover.png',
-  'klarna.png',
-  'debit-card.png',
-  'ssl-secure.png',
-  'secure-checkout.png',
+const EXPECTED_ACTIVE_14_ALTS = [
+  'PayPal',
+  'Apple Pay',
+  'Visa',
+  'Mastercard',
+  'Maestro',
+  'American Express',
+  'JCB',
+  'Diners Club International',
+  'Discover',
+  'UnionPay',
+  'Klarna',
+  'Afterpay',
+  'SSL Secure',
+  'Secure Checkout',
 ] as const
 
 async function listen(server: Server): Promise<number> {
@@ -76,49 +78,47 @@ async function listen(server: Server): Promise<number> {
   return address.port
 }
 
-describe('Item 301 Unit: Footer artwork and production checkout compatibility', () => {
-  it('defaults to 13 active footer badges in canonical order including Klarna', () => {
+describe('Item 301 + Item 686 Unit: Footer vector badges and production checkout compatibility', () => {
+  it('defaults to 14 active vector footer badges in canonical order including Klarna and Afterpay', () => {
     assert.deepEqual(ENABLED_BNPL_METHODS, {
       klarna: true,
+      afterpay: true,
     })
 
-    assert.equal(FOOTER_PAYMENT_BADGES.length, 13)
-    assert.equal(FOOTER_PAYMENT_BADGES[9].id, 'klarna')
-    assert.equal(FOOTER_PAYMENT_BADGES[9].alt, 'Klarna')
-    assert.equal(FOOTER_PAYMENT_BADGES[9].enabled, true)
+    assert.equal(FOOTER_PAYMENT_BADGES.length, 14)
+    assert.equal(FOOTER_PAYMENT_BADGES[10].id, 'klarna')
+    assert.equal(FOOTER_PAYMENT_BADGES[10].alt, 'Klarna')
+    assert.equal(FOOTER_PAYMENT_BADGES[10].enabled, true)
+    assert.equal(FOOTER_PAYMENT_BADGES[11].id, 'afterpay')
+    assert.equal(FOOTER_PAYMENT_BADGES[11].alt, 'Afterpay')
+    assert.equal(FOOTER_PAYMENT_BADGES[11].enabled, true)
 
     const active = getActiveFooterPaymentBadges()
-    assert.equal(active.length, 13)
+    assert.equal(active.length, 14)
+    assert.deepEqual(
+      active.map((b) => b.id),
+      [...EXPECTED_ACTIVE_14_IDS]
+    )
     assert.deepEqual(
       active.map((b) => b.alt),
-      [...EXPECTED_ACTIVE_13_ALTS]
+      [...EXPECTED_ACTIVE_14_ALTS]
     )
-    assert.deepEqual(
-      active.map((b) => b.src.split('/').pop()),
-      [...EXPECTED_ACTIVE_13_FILES]
-    )
-    // Verify UnionPay Debit Card alt is fixed on debit-card.png
-    const unionPay = active.find((b) => b.id === 'unionpay-debit')
+    const unionPay = active.find((b) => b.id === 'unionpay')
     assert.ok(unionPay)
-    assert.equal(unionPay.alt, 'UnionPay Debit Card')
-    assert.equal(unionPay.src, SITE_UI_ASSETS.paymentBadges.debitCard)
-    assert.equal(
-      active.some((b) => /afterpay/i.test(`${b.id} ${b.alt} ${b.src}`)),
-      false
-    )
+    assert.equal(unionPay.alt, 'UnionPay')
   })
 
-  it('activates Klarna in slot #10 cleanly when enabled override is flipped', () => {
-    const withKlarna = getActiveFooterPaymentBadges({ klarna: true })
-    assert.equal(withKlarna.length, 13)
-    assert.equal(withKlarna[8].id, 'discover')
-    assert.equal(withKlarna[9].id, 'klarna')
-    assert.equal(withKlarna[9].alt, 'Klarna')
-    assert.equal(withKlarna[9].src, SITE_UI_ASSETS.paymentBadges.klarna)
-    assert.equal(withKlarna[10].id, 'unionpay-debit')
+  it('toggles Klarna and Afterpay footer badges cleanly via overrides', () => {
+    const withAll = getActiveFooterPaymentBadges({ klarna: true, afterpay: true })
+    assert.equal(withAll.length, 14)
+    assert.equal(withAll[9].id, 'unionpay')
+    assert.equal(withAll[10].id, 'klarna')
+    assert.equal(withAll[11].id, 'afterpay')
+    assert.equal(withAll[12].id, 'ssl-secure')
 
-    assert.equal(getActiveFooterPaymentBadges({ klarna: false }).length, 12)
-    assert.equal(getActiveFooterPaymentBadges().length, 13)
+    assert.equal(getActiveFooterPaymentBadges({ klarna: false }).length, 13)
+    assert.equal(getActiveFooterPaymentBadges({ klarna: false, afterpay: false }).length, 12)
+    assert.equal(getActiveFooterPaymentBadges().length, 14)
   })
 
   it('keeps footer configuration independent of checkout and invoice payment selection', () => {
@@ -502,54 +502,51 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     }
   }
 
-  it('renders exact 13 active R2 badges in SiteFooter on desktop & 390px mobile with Klarna and 0 overflow', async () => {
+  it('renders exact 14 active vector badges in SiteFooter on desktop & 390px mobile with Klarna + Afterpay and 0 overflow', async () => {
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
     await stubCdnBadges(page)
     await page.goto(`${origin}/about`, { waitUntil: 'networkidle' })
     const badges = page.getByTestId('footer-payment-badges')
     await badges.scrollIntoViewIfNeeded()
-    await badges.locator('img').evaluateAll(async images => {
-      await Promise.all(images.map(image => (image as HTMLImageElement).decode()))
-    })
 
     const desktopResult = await page.evaluate(() => {
       const container = document.querySelector('[data-testid="footer-payment-badges"]')
-      const imgs = Array.from(container?.querySelectorAll('img') ?? [])
+      const items = Array.from(container?.querySelectorAll('[data-payment-badge]') ?? [])
       return {
-        alts: imgs.map((img) => img.getAttribute('alt') || ''),
-        files: imgs.map((img) => (img.getAttribute('src') || '').split('/').pop() || ''),
-        allLoaded: imgs.every((img) => img.complete && img.naturalWidth > 0),
-        heights: imgs.map((img) => Math.round(img.getBoundingClientRect().height)),
+        ids: items.map((el) => el.getAttribute('data-payment-badge') || ''),
+        alts: items.map((el) => el.getAttribute('aria-label') || ''),
+        allSvgs: items.every((el) => Boolean(el.querySelector('svg'))),
+        widths: items.map((el) => Math.round(el.getBoundingClientRect().width)),
+        heights: items.map((el) => Math.round(el.getBoundingClientRect().height)),
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       }
     })
 
-    assert.equal(desktopResult.alts.length, 13)
-    assert.deepEqual(desktopResult.alts, [...EXPECTED_ACTIVE_13_ALTS])
-    assert.deepEqual(desktopResult.files, [...EXPECTED_ACTIVE_13_FILES])
-    assert.equal(desktopResult.allLoaded, true)
+    assert.equal(desktopResult.ids.length, 14)
+    assert.deepEqual(desktopResult.ids, [...EXPECTED_ACTIVE_14_IDS])
+    assert.deepEqual(desktopResult.alts, [...EXPECTED_ACTIVE_14_ALTS])
+    assert.equal(desktopResult.allSvgs, true)
+    assert.equal(new Set(desktopResult.widths).size, 1, 'All footer badges must share uniform rendered width')
     assert.equal(new Set(desktopResult.heights).size, 1, 'All footer badges must share uniform rendered height')
     assert.equal(desktopResult.overflowX, false)
-    assert.equal(
-      desktopResult.alts.some((a) => /afterpay/i.test(a)),
-      false
-    )
 
     // 390px mobile viewport check
     await page.setViewportSize({ width: 390, height: 844 })
     const mobileResult = await page.evaluate(() => {
       const container = document.querySelector('[data-testid="footer-payment-badges"]')
-      const imgs = Array.from(container?.querySelectorAll('img') ?? [])
+      const items = Array.from(container?.querySelectorAll('[data-payment-badge]') ?? [])
       const rect = container?.getBoundingClientRect()
       return {
-        count: imgs.length,
-        heights: imgs.map((img) => Math.round(img.getBoundingClientRect().height)),
+        count: items.length,
+        widths: items.map((el) => Math.round(el.getBoundingClientRect().width)),
+        heights: items.map((el) => Math.round(el.getBoundingClientRect().height)),
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
         rightWithinViewport: rect ? rect.right <= window.innerWidth + 1 : false,
       }
     })
-    assert.equal(mobileResult.count, 13)
+    assert.equal(mobileResult.count, 14)
+    assert.equal(new Set(mobileResult.widths).size, 1)
     assert.equal(new Set(mobileResult.heights).size, 1)
     assert.equal(mobileResult.overflowX, false)
     assert.equal(mobileResult.rightWithinViewport, true)
@@ -557,13 +554,13 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await context.close()
   })
 
-  it('retains production invoice artwork, eligible installment options and the custom card selector', async () => {
+  it('retains unified vector artwork, eligible installment options and the custom card selector', async () => {
     const context = await browser!.newContext({ viewport: { width: 1280, height: 900 } })
     const page = await context.newPage()
     await stubCdnBadges(page)
 
     await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
-    // The expanded card option displays the full set of card brands.
+    // The expanded card option displays the full 8 card brands (without Visa Electron).
     await page.route('**/vendor/oceanpayment-*.js', route => route.fulfill({
       contentType: 'application/javascript',
       body: `window.Oceanpayment = { init() {
@@ -578,14 +575,13 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(await page.getByTestId('invoice-total-due').innerText(), '$650.00')
     for (const id of installmentIds) assert.equal(await page.getByTestId('invoice-method-' + id).count(), 0)
     const card = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
-    await card.check()
-    await page.getByRole('button', { name: 'Pay for order' }).waitFor()
+    await card.click()
+    await page.getByRole('button', { name: 'Pay Securely' }).waitFor()
     assert.ok(await card.isChecked())
-    const badges = page.locator('#invoice-ocean-panel img')
-    assert.deepEqual(await badges.evaluateAll(images => images.map(img => img.getAttribute('alt'))), [
-      'VISA', 'Mastercard', 'Maestro', 'American', 'Electron', 'JCB', 'Diners', 'Discover', 'UnionPay',
+    const badges = page.locator('#invoice-ocean-panel [data-payment-badge]')
+    assert.deepEqual(await badges.evaluateAll(els => els.map(el => el.getAttribute('data-payment-badge'))), [
+      'visa', 'mastercard', 'maestro', 'amex', 'jcb', 'diners', 'discover', 'unionpay',
     ])
-    await badges.evaluateAll(images => Promise.all(images.map(img => (img as HTMLImageElement).decode())))
 
     // 2. Eligible BNPL-enabled backend payload
     await page.goto(`${origin}/pay/${INVOICE_TOKEN_BNPL}`, { waitUntil: 'networkidle' })
@@ -605,26 +601,25 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(await klarnaBtn.isDisabled(), false)
     assert.equal(await afterpayBtn.isDisabled(), false)
     for (const [button, name] of [[klarnaBtn, 'Klarna'], [afterpayBtn, 'Afterpay']] as const) {
-      await button.check()
-      await page.getByText(`Continue with ${name} to view your payment options.`, { exact: true }).waitFor()
-      await page.getByRole('button', { name: 'Pay for order' }).waitFor()
+      await button.click()
+      await page.getByText(`Continue to ${name} to view your payment options.`, { exact: true }).waitFor()
+      await page.getByRole('button', { name: `Continue to ${name}` }).waitFor()
       assert.ok(await button.isChecked())
     }
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 })
-      for (const [provider, asset] of [
-        ['pp_paypal_paypal', '/brand/checkout/paypal.svg'],
-        ['pp_oceanpayment_oceanpayment', '/brand/checkout/VISA.png'],
-        ['pp_oceanpayment-applepay_oceanpayment', '/brand/checkout/applepay.svg'],
-        ['pp_oceanpayment-klarna_oceanpayment', '/brand/klarna.svg'],
-        ['pp_oceanpayment-afterpay_oceanpayment', '/brand/checkout/cash.svg'],
+      for (const [provider, badgeId] of [
+        ['pp_paypal_paypal', 'paypal'],
+        ['pp_oceanpayment_oceanpayment', 'visa'],
+        ['pp_oceanpayment-applepay_oceanpayment', 'apple-pay'],
+        ['pp_oceanpayment-klarna_oceanpayment', 'klarna'],
+        ['pp_oceanpayment-afterpay_oceanpayment', 'afterpay'],
       ]) {
-        const option = page.locator('label').filter({ has: page.getByTestId('invoice-method-' + provider) })
-        const logo = option.locator(`img[src="${asset}"]`)
+        const option = page.getByTestId('invoice-method-' + provider)
+        const logo = option.locator(`[data-payment-badge="${badgeId}"]`)
         await logo.scrollIntoViewIfNeeded()
         assert.equal(await logo.isVisible(), true)
-        await logo.evaluate(image => (image as HTMLImageElement).decode())
         const rowBounds = (await option.boundingBox())!
         const logoBounds = (await logo.boundingBox())!
         assert.ok(logoBounds.x >= rowBounds.x && logoBounds.x + logoBounds.width <= rowBounds.x + rowBounds.width)
@@ -635,19 +630,19 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.goto(`${origin}/pay/${CARD_TOKEN}`, { waitUntil: 'networkidle' })
     const selectorCardRadio = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
     await selectorCardRadio.waitFor()
-    assert.equal(await page.locator('text=Klarna').count(), 0)
-    assert.equal(await page.locator('text=Afterpay').count(), 0)
+    const cardMethods = page.locator('#card-payment-methods')
+    assert.equal(await cardMethods.locator('text=Klarna').count(), 0)
+    assert.equal(await cardMethods.locator('text=Afterpay').count(), 0)
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 })
-      for (const [provider, asset] of [
-        ['paypal_ppcp', '/brand/checkout/paypal.svg'],
-        ['ocean_card', '/brand/checkout/VISA.png'],
-        ['ocean_applepay', '/brand/checkout/applepay.svg'],
+      for (const [provider, badgeId] of [
+        ['paypal_ppcp', 'paypal'],
+        ['ocean_card', 'visa'],
+        ['ocean_applepay', 'apple-pay'],
       ] as const) {
-        const option = page.locator('label').filter({ has: page.getByTestId('card-payment-method-' + provider) })
-        const logo = option.locator(`img[src="${asset}"]`)
+        const option = page.getByTestId('card-payment-method-' + provider)
+        const logo = option.locator(`[data-payment-badge="${badgeId}"]`)
         assert.equal(await logo.isVisible(), true)
-        await logo.evaluate(image => (image as HTMLImageElement).decode())
       }
     }
 
@@ -700,7 +695,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     }
 
     await page.goto(paymentPage)
-    const pay = page.getByRole('button', { name: 'Pay $450.00 Securely' })
+    const pay = page.getByRole('button', { name: 'Proceed to PayPal' })
     const cardMethod = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
     assert.equal(await pay.isDisabled(), false)
     await pay.click()

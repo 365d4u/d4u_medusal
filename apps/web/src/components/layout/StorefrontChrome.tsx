@@ -30,6 +30,7 @@ export function StorefrontChrome({
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
   const checkout = /^\/checkout\/?$/.test(pathname) ||
     /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
+    /^\/pay\/deposit\/[^/]+\/?$/.test(pathname) ||
     /^\/pay\/[^/]+(?:\/thank-you)?\/?$/.test(pathname)
   const trackRoute = pathname === '/track' || pathname.startsWith('/track/')
   const standalone = isStandaloneAuthPath(pathname)

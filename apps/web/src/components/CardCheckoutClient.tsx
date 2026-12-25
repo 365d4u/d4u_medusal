@@ -157,7 +157,7 @@ const CARD_CHANNEL_META: Record<
   paypal_ppcp: {
     logoProvider: 'pp_paypal_paypal',
     label: 'PayPal',
-    detailNote: 'Pay via PayPal.',
+    detailNote: 'Continue to PayPal to complete your purchase.',
   },
   ocean_card: {
     logoProvider: 'pp_oceanpayment_oceanpayment',
@@ -172,12 +172,12 @@ const CARD_CHANNEL_META: Record<
   klarna: {
     logoProvider: 'pp_oceanpayment-klarna_oceanpayment',
     label: 'Pay with Klarna',
-    detailNote: 'Continue with Klarna to view your payment options.',
+    detailNote: 'Continue to Klarna to view your payment options.',
   },
   afterpay: {
     logoProvider: 'pp_oceanpayment-afterpay_oceanpayment',
     label: 'Afterpay',
-    detailNote: 'Continue with Afterpay to view your payment options.',
+    detailNote: 'Continue to Afterpay to view your payment options.',
   },
 }
 
@@ -2539,6 +2539,20 @@ export function CardCheckoutClient({
     hasSelectableProvider &&
     selectedProviderIsAvailable &&
     (!embeddedCardSelected || !formReady || Boolean(inlineCard))
+  const channelPayLabel =
+    provider === 'ocean_card'
+      ? embeddedCardSelected && formReady && !inlineCard
+        ? 'Loading card form…'
+        : 'Pay Securely'
+      : provider === 'paypal_ppcp' || provider === 'paypal_pay_in_4'
+        ? 'Proceed to PayPal'
+        : provider === 'ocean_applepay'
+          ? 'Continue with Apple Pay'
+          : provider === 'klarna'
+            ? 'Continue to Klarna'
+            : provider === 'afterpay'
+              ? 'Continue to Afterpay'
+              : 'Pay Securely'
   const primaryPayLabel = oceanProcessing
     ? 'Processing Secure Payment…'
     : submitting
@@ -2547,9 +2561,7 @@ export function CardCheckoutClient({
         ? allConflictedShippingMandatory
           ? 'Replacement Card Required'
           : 'Update Selection to Continue'
-        : embeddedCardSelected && formReady && !inlineCard
-          ? 'Loading card form…'
-          : `Pay ${formatMoney(computedSelection.totalCents, card.currency_code)} Securely`
+        : channelPayLabel
 
   const applePayHosted = card.payment_policy ? card.payment_policy.applepay_hosted : true
   const hideApplePayForIosIab =
@@ -2635,7 +2647,7 @@ export function CardCheckoutClient({
       <form
         ref={formRef}
         data-testid="card-checkout-form"
-        className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1"
+        className="min-w-0 space-y-8 order-2 lg:order-none lg:col-start-1 lg:row-start-1"
         noValidate
         onSubmit={handleFormSubmit}
       >
@@ -2718,7 +2730,7 @@ export function CardCheckoutClient({
 
         <UnifiedPaymentMethodSection
           sectionId="card-payment-methods"
-          variant="native-radio"
+          variant="button-radio"
           radioName="card_payment_method"
           methods={unifiedMethods}
           selectedId={provider}
