@@ -126,16 +126,6 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
   }
   const commit = async(bucket:OrderStageMediaBucket,version=1)=>
     orderStageMediaResponse.parse(await api(path,200,await prepareFile(bucket,version))).media
-  const blocked = async(buckets:OrderStageMediaBucket[],code='STAGE_NOT_REACHED')=>{
-    const before = heads
-    for (const bucket of buckets) {
-      const key = 'c365/order-media/'+bucket+'/a1/'+digest+'.webp'
-      assert.equal((await api(path+'/presign',409,prepare(bucket))).code,code)
-      assert.equal((await api(path+'/versions',409,{stage_bucket:bucket})).code,code)
-      assert.equal((await api(path,409,{...target(bucket),r2_key:key,media_url:'https://img.3654u.top/'+key,is_visible:true})).code,code)
-    }
-    assert.equal(heads,before)
-  }
   await t.test('implicit historical v1 and IAM actor cannot be forged',async()=>{
     await api(path+'/presign',401,prepare('sketch'),false)
     await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers}'")
@@ -160,7 +150,6 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await api('/old/stage-media/versions',200,{stage_bucket:'sketch'})).version.version_no,2)
   })
   await t.test('sketch, empty versions, upload verification and concurrent revisions',async()=>{
-    await blocked(['cad','wax','casting','finished'])
     const revision = {stage_bucket:'sketch',revision_note:'Narrow band'}
     assert.equal((await api(path+'/versions',409,revision)).code,'CURRENT_VERSION_EMPTY')
     assert.equal((await api(path+'/presign',409,prepare('sketch',2))).code,'STAGE_VERSION_NOT_FOUND')
@@ -233,33 +222,22 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await api(old+'/presign',200,prepare('sketch',2))
     await api(old,200,{...shared,version_no:2,is_visible:true})
   })
-  await t.test('confirmed advancement, production sequence and visibility rechecks even during HEAD',async()=>{
-    // Only the fixture's stage transitions need Flow writes enabled. All media calls stay read-only for orders.
-    const advance = async (version:number,current_stage:string)=>{
-      process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED='true'
-      try { await api('/piece/milestones',200,{version,current_stage,confirm_under_threshold:true},true,'PATCH') }
-      finally { delete process.env.CUSTOM_ORDER_ADMIN_MUTATIONS_ENABLED }
-    }
-    await advance(1,'cad')
+  await t.test('sketch-stage orders accept out-of-order uploads even when upstream media is hidden during HEAD',async()=>{
+    await pg.query("UPDATE d4u_order SET current_stage='sketch' WHERE id='piece'")
+    assert.ok((await detail()).stage_media_groups.every(g=>g.unlocked))
     await commit('cad')
-    await blocked(['wax','casting','finished'])
-    await advance(2,'production')
-    await blocked(['casting','finished'],'PREVIOUS_PRODUCTION_STEP_REQUIRED')
     const wax = await commit('wax')
-    await blocked(['finished'],'PREVIOUS_PRODUCTION_STEP_REQUIRED')
     const patch = (id:string,is_visible:boolean)=>api(path+'/'+id,200,{is_visible},true,'PATCH')
     const pending = await prepareFile('casting')
-    await assert.rejects(db.run(work=>commitOrderStageMedia(work,'piece',pending,actor,async key=>{
+    const {media:casting} = await db.run(work=>commitOrderStageMedia(work,'piece',pending,actor,async key=>{
       await patch(wax.id,false)
       return files.get(key)!
-    })),{code:'PREVIOUS_PRODUCTION_STEP_REQUIRED'})
-    await blocked(['casting'],'PREVIOUS_PRODUCTION_STEP_REQUIRED')
+    }))
     const hidden = await detail()
     assert.equal(hidden.stage_media_groups[2].media_count,0)
     assert.equal(hidden.stage_media_groups[2].versions[0].media[0].is_visible,false)
     assert.ok(hidden.stage_media.every((m:any)=>m.id!==wax.id))
     await patch(wax.id,true)
-    const casting = (await api(path,200,pending)).media
     const video = orderStageMediaPresignResponse.parse(await api(path+'/presign',200,
       {...prepare('finished'),media_type:'video',content_type:'video/quicktime',filename:'finished.mov'}))
     assert.match(video.r2_key,/\.mov$/)
@@ -270,11 +248,35 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await detail()).latest_progress_status.notify_bucket,'finished')
     await api('/old/stage-media/'+casting.id,404,{is_visible:false},true,'PATCH')
     await patch(casting.id,false)
-    await blocked(['finished'],'PREVIOUS_PRODUCTION_STEP_REQUIRED')
     await patch(casting.id,true)
     assert.equal((await detail()).stage_media_groups[4].unlocked,true)
-    await pg.query("UPDATE d4u_order SET status='cancelled' WHERE id='piece'")
-    await blocked(['sketch','cad','wax','casting','finished'])
+    assert.equal((await detail()).current_stage,'sketch')
+  })
+  await t.test('all five bespoke buckets support direct upload, revision, visibility and deletion regardless of status',async()=>{
+    const root='/early/stage-media'
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,status,current_stage,title,product_total_cents,customer_no)
+      VALUES ('early','CD4','website_admin','bespoke','active','sketch','Ring',10000,'CUS648')`)
+    for (const bucket of ['finished','casting','wax','cad','sketch'] as const) {
+      await pg.query("UPDATE d4u_order SET status='active' WHERE id='early'")
+      const upload = async(n:number)=>{
+        const signed=await api(root+'/presign',200,prepare(bucket,n))
+        files.set(signed.r2_key,head(signed))
+        return (await api(root,200,{...target(bucket,n),is_visible:true,
+          r2_key:signed.r2_key,media_url:signed.media_url})).media
+      }
+      await upload(1)
+      const status=(await api('/early',200)).order.latest_progress_status
+      assert.deepEqual([status.queue_status,status.notify_bucket],['pending',bucket])
+      await pg.query("UPDATE d4u_order SET status='cancelled' WHERE id='early'")
+      assert.equal((await api(root+'/versions',200,{stage_bucket:bucket})).version.version_no,2)
+      const media=await upload(2)
+      for (const is_visible of [false,true])
+        assert.equal((await api(root+'/'+media.id,200,{is_visible},true,'PATCH')).media.is_visible,is_visible)
+      await api(root+'/'+media.id,200,undefined,true,'DELETE')
+      await api(root+'/'+media.id,404,undefined,true,'DELETE')
+    }
+    await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id='early'")
+    await api(root+'/presign',404,prepare('finished'))
   })
   await t.test('standard finished media alone supports versioning, notification, visibility and deletion',async()=>{
     const root='/other/stage-media'

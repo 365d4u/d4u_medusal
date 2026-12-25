@@ -105,7 +105,7 @@ export async function commitOrderStageMedia(work:AccountWork,id:string,body:unkn
   verify?:StageUploadVerifier) {
   const input = validate(orderStageMediaCommitRequest,body)
   const {stage_bucket,version_no,media_type,media_url,is_visible,r2_key} = input
-  // Do not hold a row lock during R2 I/O. Recheck the gate under lock after HEAD.
+  // Do not hold a row lock during R2 I/O. Recheck ownership and capacity under lock after HEAD.
   await requireUploadSlot(work,id,stage_bucket,version_no,false)
   const {mime,bytes} = await verifyStageUpload(input,verify)
   const binding = stageUploadBinding(id,actor.actor_id,version_no,r2_key,mime,bytes)
@@ -161,11 +161,11 @@ export async function deleteOrderStageMedia(work:AccountWork,id:string,mediaId:s
   return work.transaction(async db=>{
     const current = await state(db,id)
     const group = current.groups.find(g=>g.versions.some(v=>v.media.some(m=>m.id===mediaId)))
-    if (!group || current.order.fulfillment_mode!=='standard' || group.bucket!=='finished')
+    if (!group)
       throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
     // Content-addressed R2 objects may also belong to other orders and versions.
     const {rows:[media]} = await db.query<Media>(`DELETE FROM public.d4u_order_stage_media
-      WHERE order_id=$1 AND id=$2 AND gallery_kind='finished' RETURNING ${mediaColumns}`,[id,mediaId])
+      WHERE order_id=$1 AND id=$2 AND gallery_kind=$3 RETURNING ${mediaColumns}`,[id,mediaId,group.bucket])
     if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
     await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId},true)
     return {media}
