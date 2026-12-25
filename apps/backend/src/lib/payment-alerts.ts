@@ -1,20 +1,32 @@
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database } from '../modules/payment-shared/security'
 
-const reasons = {
-  extra_capture: '同一笔业务出现额外扣款，请核对流水',
-  captured_order_pending: '已扣款，订单尚未完成',
-  manual_resolution_required: '已收款，需人工核对入账',
-  invoice_posting_failed: '账单已有收款证据，入账失败',
-  unallocated_needs_refund: '支付卡未入账，请人工核对退款',
-  manual_review: '支付状态需人工复核',
-  dispute: 'PayPal 争议状态变更',
-  refunded: 'PayPal 外部退款',
-  reversed: 'PayPal 撤单',
-  webhook_5xx: '五分钟内至少三次回调服务错误',
-  gateway_connection: '五分钟内至少三次网关超时或连接失败',
-}
-type Kind = keyof typeof reasons
+const alerts = {
+  extra_capture: ['red','重复扣款 · 请核对流水'],
+  captured_order_pending: ['red','已扣款 · 订单尚未完成'],
+  manual_resolution_required: ['red','已收款 · 请人工核对入账'],
+  invoice_posting_failed: ['red','账单已收款 · 入账失败'],
+  unallocated_needs_refund: ['red','支付卡未入账 · 请核对退款'],
+  manual_review: ['orange','支付状态需人工复核'],
+  dispute: ['red','PayPal 争议状态变更'],
+  refunded: ['blue','PayPal 外部退款'],
+  reversed: ['red','PayPal 撤单'],
+  webhook_5xx: ['orange','支付回调异常','五分钟内至少三次回调服务错误'],
+  gateway_connection: ['orange','支付网关连接异常','五分钟内至少三次网关超时或连接失败'],
+} as const
+type Kind = keyof typeof alerts
+const channels = new Map(Object.entries({
+  paypal:'PayPal', paypal_ppcp:'PayPal', paypal_paypal:'PayPal',
+  ocean:'Oceanpayment', ocean_card:'Oceanpayment 银行卡', ocean_applepay:'Oceanpayment Apple Pay',
+  oceanpayment_oceanpayment:'Oceanpayment 银行卡', 'oceanpayment-applepay_oceanpayment':'Oceanpayment Apple Pay',
+  klarna:'Klarna', 'oceanpayment-klarna_oceanpayment':'Klarna',
+  afterpay:'Afterpay', 'oceanpayment-afterpay_oceanpayment':'Afterpay',
+}))
+const paypalEvents = new Map(Object.entries({
+  'CUSTOMER.DISPUTE.CREATED':'争议已创建', 'CUSTOMER.DISPUTE.UPDATED':'争议已更新',
+  'CUSTOMER.DISPUTE.RESOLVED':'争议已解决', 'PAYMENT.CAPTURE.REFUNDED':'已退款',
+  'PAYMENT.CAPTURE.REVERSED':'已撤单',
+}))
 type Details = {
   ref?: string | number
   email?: string
@@ -67,28 +79,28 @@ function tenantToken(id:string,secret:string) {
   return pending
 }
 
-async function send(text:string) {
+async function send(card:ReturnType<typeof message>) {
   const env=process.env
   const receive_id=env.PAYMENT_ALERT_FEISHU_CHAT_ID!.trim()
   const hook=env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL?.trim()
-  if (hook) return post(hook,{msg_type:'text',content:{text}})
+  if (hook) return post(hook,{msg_type:'interactive',card})
   for (const prefix of ['PAYMENT_ALERT_FEISHU','FEISHU','DAILY_FEISHU']) {
     const id=env[prefix+'_APP_ID']?.trim(), secret=env[prefix+'_APP_SECRET']?.trim()
     if (!id || !secret) continue
     const bearer=await tenantToken(id,secret)
-    return post(api+'im/v1/messages?receive_id_type=chat_id',{receive_id,msg_type:'text',content:JSON.stringify({text})},bearer)
+    return post(api+'im/v1/messages?receive_id_type=chat_id',{receive_id,msg_type:'interactive',content:JSON.stringify(card)},bearer)
   }
 }
 
 // Select individual reconciliation fields only. Never interpolate gateway errors,
 // payer input, raw response bodies, return URLs or arbitrary event properties.
 function safe(value:unknown, email=false) {
-  const raw=String(value ?? '')
-  if (!raw || /^(?!d4u_)[A-Za-z0-9_-]{43}$/.test(raw)) return '-'
+  const raw=String(value ?? '').trim()
+  if (!raw || /^(-+|null|undefined|NaN|Infinity)$/i.test(raw) || /^(?!d4u_)[A-Za-z0-9_-]{43}$/.test(raw)) return ''
   for (const [name,secret] of Object.entries(process.env)) {
-    if (secret && secret.length>=6 && /(?:SECRET|SECURE_CODE|WEBHOOK_URL|ACCESS_TOKEN)$/.test(name) && raw.includes(secret)) return '-'
+    if (secret && secret.length>=6 && /(?:SECRET|SECURE_CODE|WEBHOOK_URL|ACCESS_TOKEN)$/.test(name) && raw.includes(secret)) return ''
   }
-  if (/(?:access_token|(?:^|\b)(?:inv|pay|irt|rt|pt|wc_order)_|secret|secure_code|cvv)/i.test(raw)) return '-'
+  if (/(?:access_token|(?:^|\b)(?:inv|pay|irt|rt|pt|wc_order|mo)_|[a-f0-9]{64}|secret|secure_code|cvv)/i.test(raw)) return ''
   // Do not discard valid long processor identifiers such as date-based
   // Ocean references. Exclude potential PANs, including embedded numbers.
   for (const [match] of raw.matchAll(/(?:\d[ .-]?){13,19}/g)) {
@@ -97,13 +109,13 @@ function safe(value:unknown, email=false) {
       const value=Number(n)*(i%2?2:1)
       return total+(value>9?value-9:value)
     },0)
-    if (checksum%10===0) return '-'
+    if (checksum%10===0) return ''
   }
-  if (email) return /^[^\s<>/\\?#=&:]+@[^\s<>/\\?#=&:]+$/.test(raw) ? raw : '-'
-  return /^[\w.:-]{1,160}$/.test(raw) ? raw : '-'
+  if (email) return /^[^\s<>/\\?#=&:]+@[^\s<>/\\?#=&:]+$/.test(raw) ? raw : ''
+  return /^[\w.:-]{1,160}$/.test(raw) ? raw : ''
 }
 
-function message(kind:Kind,d:Details) {
+function message(kind:Kind,d:Details,now:number) {
   const env=process.env
   const label=env.PAYMENT_ALERT_ENV_LABEL?.replace(/^\[|\]$/g,'').toUpperCase()
   const tag=label && /^[A-Z0-9_-]{1,24}$/.test(label) ? label :
@@ -113,10 +125,41 @@ function message(kind:Kind,d:Details) {
     const url=new URL(env.ADMIN_PUBLIC_URL || admin)
     if (['https:','http:'].includes(url.protocol)) admin=url.origin
   } catch { /* Use the public admin origin. */ }
-  return ['['+tag+'] '+kind+' '+reasons[kind],
-    '业务单号 '+safe(d.ref),'客户邮箱 '+safe(d.email,true),'金额 '+safe(d.amount)+' '+safe(d.currency),
-    '渠道 '+safe(d.channel),'网关流水 '+safe(d.transaction),
-    ...(d.event ? ['事件 '+safe(d.event)] : []),admin+'/app/payment-bills'].join('\n')
+  const [template,title,description]=alerts[kind]
+  const technical=kind==='webhook_5xx' || kind==='gateway_connection'
+  const ref=technical ? '' : safe(d.ref)
+  const transaction=technical ? '' : safe(d.transaction)
+  const channel=safe(d.channel)
+  const lines:string[]=[]
+  function line(label:string,value?:string) {
+    if (value) lines.push(label+'  '+value)
+  }
+  if (!technical) {
+    line('业务单号',ref)
+    line('客户邮箱',safe(d.email,true))
+    const amount=safe(d.amount), currency=safe(d.currency).toUpperCase()
+    if (/^\d+(?:\.\d+)?$/.test(amount) && /^[A-Z]{3}$/.test(currency)) {
+      const [whole,fraction='']=amount.split('.')
+      line('金额',whole+'.'+fraction.padEnd(2,'0')+' '+currency)
+    }
+  }
+  line('渠道',channels.get(channel.toLowerCase().replace(/^pp_/,'')) ?? channel)
+  line('网关流水',transaction)
+  if (!technical) {
+    const event=safe(d.event)
+    line('事件',paypalEvents.get(event) ?? event)
+  }
+  line('触发说明',description)
+  line('北京时间',new Date(now+8*3600_000).toISOString().slice(0,19).replace('T',' ')+' UTC+8')
+  const target=ref || transaction
+  const url=admin+'/app/payment-bills'+(target ? '?q='+encodeURIComponent(target) : '')
+  return {
+    header:{template,title:{tag:'plain_text',content:'['+tag+'] '+title}},
+    elements:[
+      {tag:'div',text:{tag:'plain_text',content:lines.join('\n')}},
+      {tag:'action',actions:[{tag:'button',type:'primary',text:{tag:'plain_text',content:'查看交易与账单'},url}]},
+    ],
+  }
 }
 
 // Enrichment runs outside the payment transaction on the existing pool. A
@@ -146,8 +189,22 @@ async function enrich(d:Details) {
     currency:d.currency ?? r.currency_code,amount:d.amount ?? (r.amount_minor && (Number(r.amount_minor)/100).toFixed(2))}
 }
 
+function muted(kind:Kind) {
+  return process.env.PAYMENT_ALERT_FEISHU_MUTED_KINDS?.split(',').some(value=>value.trim()===kind)
+}
+
+// A native webhook can race the browser return. Recheck after both workflows
+// have had time to commit, without holding a connection or blocking checkout.
+async function stillPending(session:string) {
+  const {rows}=await database(process.env.DATABASE_URL!).query(`SELECT 1 FROM d4u_storefront_checkout_attempt a
+    LEFT JOIN order_cart oc ON oc.cart_id=a.cart_id AND oc.deleted_at IS NULL
+    WHERE a.payment_session_id=$1 AND a.deleted_at IS NULL AND a.order_id IS NULL
+      AND a.state<>'completed' AND a.recovery_status='pending' AND oc.order_id IS NULL LIMIT 1`,[session])
+  return rows.length>0
+}
+
 export function paymentAlert(kind:Kind, key:string, details:Details) {
-  if (!enabled()) return
+  if (!enabled() || muted(kind)) return
   const now=Date.now(), id=kind+':'+key
   if ((cooldown.get(id) ?? 0)>now) return
   for (const [k,until] of cooldown) {
@@ -155,7 +212,17 @@ export function paymentAlert(kind:Kind, key:string, details:Details) {
     cooldown.delete(k)
   }
   cooldown.set(id,now+600_000)
-  void enrich(details).catch(()=>details).then(data=>send(message(kind,data))).catch(()=>{})
+  const deliver=()=>enrich(details).catch(()=>details).then(data=>send(message(kind,data,now))).catch(()=>{})
+  const session=details.session
+  if (kind==='captured_order_pending' && session && process.env.DATABASE_URL) {
+    setTimeout(()=>{
+      if (!enabled() || muted(kind)) return
+      void stillPending(session).then(pending=>{
+        if (pending) void deliver()
+        else cooldown.delete(id)
+      }).catch(()=>cooldown.delete(id))
+    },60_000).unref()
+  } else void deliver()
 }
 
 export function paymentFailure(kind:'webhook_5xx'|'gateway_connection',channel:string) {

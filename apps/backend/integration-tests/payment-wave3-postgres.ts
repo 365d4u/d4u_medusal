@@ -92,13 +92,13 @@ test('concurrent migrated Woo and native payments allocate once, replay safely a
       const timeout=setTimeout(()=>reject(Error('Missing local alert')),3000)
       t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>{
         clearTimeout(timeout)
-        resolve(JSON.parse(String(init.body)).content.text)
+        resolve(JSON.stringify(JSON.parse(String(init.body)).card))
         return Response.json({code:0})
       })
     })
     paymentAlert('dispute','test-lookup',{channel:'paypal',transaction:'new_100101'})
     const text=await message
-    for (const field of ['100101','payer+full@example.test','10.00 usd','pp_paypal_paypal','new_100101']) {
+    for (const field of ['100101','payer+full@example.test','10.00 USD','PayPal','?q=100101','new_100101']) {
       assert.ok(text.includes(field),field)
     }
     assert.doesNotMatch(text,/inv_private|access_token/)

@@ -44,14 +44,96 @@ test('alert switch and chat gate, webhook priority, full reconciliation fields a
   await flush()
   assert.equal(calls.length,1)
   assert.equal(calls[0].url,process.env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL)
-  const text=calls[0].body.content.text
-  for (const value of ['[TEST]','extra_capture','200005','customer+full@example.test','124.50 USD','ocean','TX-42',
+  const {msg_type,card}=calls[0].body
+  assert.equal(msg_type,'interactive')
+  assert.equal(card.header.title.content,'[TEST] 重复扣款 · 请核对流水')
+  assert.deepEqual(card.elements.at(-1),{tag:'action',actions:[{tag:'button',type:'primary',
+    text:{tag:'plain_text',content:'查看交易与账单'},url:'https://madmin.365d4u.com/app/payment-bills?q=200005'}]})
+  const text=JSON.stringify(card)
+  for (const value of ['[TEST]','1970-01-01 08:00:01 UTC+8','200005','customer+full@example.test','124.50 USD','Oceanpayment','TX-42',
     'https://madmin.365d4u.com/app/payment-bills']) assert.ok(text.includes(value))
   t.mock.timers.tick(600_000)
   paymentAlert('extra_capture','a',{ref:'/pay/pay_private',transaction:'4111111111111111',channel:'hidden-fixture',email:'4111-1111-1111-1111@test.invalid'})
   await flush()
   assert.equal(calls.length,2)
   assert.doesNotMatch(JSON.stringify(calls.map(c=>c.body)),/4111|999|01\/29|inv_private|\/pay\/|hidden-fixture|access_token|SECURE_CODE/)
+})
+
+test('all alert kinds have localized titles, severity, safe filters and compact technical details',async t=>{
+  const calls=alerts(t)
+  process.env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL='https://example.invalid/hook'
+  process.env.ADMIN_PUBLIC_URL='https://admin.example.test/path?token=private'
+  process.env.PAYMENT_ALERT_ENV_LABEL='[prod]'
+  const cases=[
+    ['extra_capture','red','paypal','PayPal'],
+    ['captured_order_pending','red','paypal_ppcp','PayPal'],
+    ['manual_resolution_required','red','ocean_card','Oceanpayment 银行卡'],
+    ['invoice_posting_failed','red','ocean_applepay','Oceanpayment Apple Pay'],
+    ['unallocated_needs_refund','red','klarna','Klarna'],
+    ['dispute','red','afterpay','Afterpay'],
+    ['reversed','red','other','other'],
+    ['manual_review','orange','pp_oceanpayment-applepay_oceanpayment','Oceanpayment Apple Pay'],
+    ['refunded','blue','pp_paypal_paypal','PayPal'],
+    ['webhook_5xx','orange','ocean','Oceanpayment'],
+    ['gateway_connection','orange','paypal','PayPal'],
+  ] as const
+  for (const [kind,color,channel,label] of cases) {
+    paymentAlert(kind,'colors',{ref:'-',transaction:'TX:42',channel,amount:1280,currency:'usd',email:' ',event:'-'})
+    await flush()
+    const card=calls.at(-1)!.body.card
+    assert.equal(card.header.template,color)
+    assert.match(card.header.title.content,/^\[PROD\] /)
+    assert.ok(!JSON.stringify(card).includes(kind))
+    const lines=card.elements[0].text.content.split('\n')
+    const technical=kind==='webhook_5xx' || kind==='gateway_connection'
+    assert.deepEqual(lines.map((line:string)=>line.split('  ')[0]),technical ?
+      ['渠道','触发说明','北京时间'] : ['金额','渠道','网关流水','北京时间'])
+    assert.ok(lines.includes('渠道  '+label))
+    if (!technical) assert.ok(lines.includes('金额  1280.00 USD'))
+    assert.equal(card.elements.at(-1).actions[0].url,
+      'https://admin.example.test/app/payment-bills'+(technical?'':'?q=TX%3A42'))
+  }
+  assert.equal(calls.length,cases.length)
+})
+
+test('muting selected kinds does not consume cooldown or disclose rejected identifiers',async t=>{
+  const calls=alerts(t)
+  process.env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL='https://example.invalid/hook'
+  process.env.PAYMENT_ALERT_FEISHU_MUTED_KINDS=' refunded, manual_review ,'
+  paymentAlert('refunded','mute',{})
+  paymentAlert('manual_review','mute',{})
+  paymentAlert('reversed','mute',{ref:'inv_private',transaction:'x'.repeat(43),channel:'mo_abc1234',event:'a'.repeat(64)})
+  await flush()
+  assert.equal(calls.length,1)
+  assert.doesNotMatch(JSON.stringify(calls[0].body),/private|xxx|mo_abc|aaaa|\?q=|业务单号|网关流水/)
+  delete process.env.PAYMENT_ALERT_FEISHU_MUTED_KINDS
+  paymentAlert('refunded','mute',{ref:'INV-260004'})
+  await flush()
+  assert.equal(calls.length,2)
+  assert.match(calls[1].body.card.elements.at(-1).actions[0].url,/\?q=INV-260004$/)
+})
+
+test('capture waits for synchronization and rechecks before alerting once on unresolved checkout',async t=>{
+  const calls=alerts(t)
+  process.env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL='https://example.invalid/hook'
+  const url=process.env.DATABASE_URL='postgres://mock-pending'
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000})
+  const checks:string[]=[]
+  t.mock.method(database(url),'query',async(sql:string,args:string[])=>{
+    if (!sql.includes('d4u_storefront_checkout_attempt')) return {rows:[]}
+    checks.push(args[0])
+    return {rows:args[0]==='stuck'?[{}]:[]}
+  })
+  for (const session of ['completed','stuck','stuck']) paymentAlert('captured_order_pending',session,{session,ref:session})
+  t.mock.timers.tick(59_999)
+  await flush()
+  assert.equal(checks.length,0)
+  assert.equal(calls.length,0)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.deepEqual(checks,['completed','stuck'])
+  assert.equal(calls.length,1)
+  assert.match(calls[0].body.card.elements[0].text.content,/stuck.*?\n北京时间  1970-01-01 08:00:01/)
 })
 
 test('app credentials fall back by complete pair, share token fetch and keep secrets out of text',async t=>{
@@ -67,6 +149,9 @@ test('app credentials fall back by complete pair, share token fetch and keep sec
     assert.match(send.url,/im\/v1\/messages\?receive_id_type=chat_id$/)
     assert.equal(send.headers.get('Authorization'),'Bearer internal-bearer')
     assert.equal(send.body.receive_id,'oc_alert')
+    assert.equal(send.body.msg_type,'interactive')
+    assert.equal(JSON.parse(send.body.content).header.template,'red')
+    assert.equal(JSON.parse(calls.at(-2)!.body.content).header.template,'orange')
     assert.doesNotMatch(send.body.content,/internal-bearer|fixture/)
   }
   assert.equal(calls.length,9)
@@ -119,8 +204,9 @@ test('verified PayPal exception alerts never serialize a dispute narrative',asyn
   await flush()
   assert.equal(calls.length,3)
   for (const c of calls) {
-    assert.match(c.body.content.text,/PAYPAL42/)
-    assert.doesNotMatch(c.body.content.text,/private-narrative/)
+    assert.match(c.body.card.elements[0].text.content,/PAYPAL42/)
+    assert.match(c.body.card.elements[0].text.content,/事件  (争议已创建|已退款|已撤单)/)
+    assert.doesNotMatch(JSON.stringify(c.body),/private-narrative/)
   }
 })
 
