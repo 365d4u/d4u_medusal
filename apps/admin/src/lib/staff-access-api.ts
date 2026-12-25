@@ -548,10 +548,10 @@ export const PERMISSION_GROUP_META: Array<{
   },
   {
     key: 'cli_workflows',
-    zh: 'CLI 内容与页面工作流',
-    en: 'CLI Content & Page Workflows',
-    zhHint: '仅供 d4u CLI 使用，不增加后台菜单。',
-    enHint: 'For the d4u CLI only. These permissions add no console menus.',
+    zh: '内容与页面',
+    en: 'Content & Pages',
+    zhHint: '这些权限不增加后台菜单。',
+    enHint: 'These permissions add no admin menus.',
   },
 ]
 
@@ -564,6 +564,8 @@ export const PERMISSION_PREREQUISITES: Partial<Record<StaffPermission, StaffPerm
   'tracking-manage': 'tracking',
   'category-edit': 'category-preview',
   'category-publish': 'category-preview',
+  'stories-edit': 'stories-read',
+  'stories-publish': 'stories-read',
   'landing-edit': 'landing-preview',
 }
 
@@ -637,16 +639,16 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     group: 'catalog_customers',
     zh: '商品与分类管理',
     en: 'Products & Categories',
-    zhDesc: '新建草稿，编辑商品、变体、价格、分类、标签和素材。CLI 可调库存、特价并发布 Daily',
-    enDesc: 'Manage drafts, products, variants, categories, tags, pricing and media. CLI includes product, stock, sale price and Daily publishing tools.',
+    zhDesc: '新建草稿，编辑商品、变体、价格、分类、标签和素材。可用发布工具调库存、特价并发布 Daily',
+    enDesc: 'Manage drafts, products, variants, categories, tags, pricing and media. Use the publishing tool to update stock and sale prices or publish Daily posts.',
   },
   'products-publish': {
     code: 'products-publish',
     group: 'catalog_customers',
     zh: '商品上架/下架',
     en: 'Product Publish / Unpublish',
-    zhDesc: '在商品页或 CLI 上架、下架非内部商品，调整在售渠道',
-    enDesc: 'Publish or unpublish non-internal products and manage sales channels in the console or CLI.',
+    zhDesc: '在商品页或发布工具上架、下架非内部商品，调整在售渠道',
+    enDesc: 'Publish or unpublish non-internal products and manage sales channels in the admin or publishing tool.',
   },
   'inventory': {
     code: 'inventory',
@@ -677,8 +679,8 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     group: 'customers_reviews',
     zh: '店铺评价管理',
     en: 'Store Reviews',
-    zhDesc: '网页与 CLI 可导入、审核、编辑、回复、隐藏、移入回收站及设置评价策略',
-    enDesc: 'Import, moderate, edit, reply to, hide or trash reviews and manage policy via console and CLI.',
+    zhDesc: '可导入、审核、编辑、回复、隐藏、移入回收站及设置评价策略',
+    enDesc: 'Import, moderate, edit, reply to, hide or trash reviews and manage policy.',
   },
   'product-reviews': {
     code: 'product-reviews',
@@ -778,10 +780,10 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
   'content-read': {
     code: 'content-read',
     group: 'cli_workflows',
-    zh: '内容只读查阅（CLI）',
-    en: 'Read-only content access (CLI)',
-    zhDesc: '仅允许通过 d4u CLI 只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
-    enDesc: 'View products, categories, Daily and Customer Say through the d4u CLI only. No writing or publishing.',
+    zh: '内容查阅',
+    en: 'View Content',
+    zhDesc: '只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
+    enDesc: 'View products, categories, Daily and Customer Say. No writing or publishing.',
   },
   'category-preview': {
     code: 'category-preview',
@@ -806,6 +808,30 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Category Page Publish',
     zhDesc: '正式发布新版分类页、回滚历史版本、恢复默认模板及刷新前台缓存',
     enDesc: 'Publish live category pages, roll back releases, reset to default template, and revalidate storefront cache',
+  },
+  'stories-read': {
+    code: 'stories-read',
+    group: 'cli_workflows',
+    zh: '故事短视频查看',
+    en: 'View Story Videos',
+    zhDesc: '查看短视频、草稿、变更和历史版本',
+    enDesc: 'View videos, drafts, changes and version history.',
+  },
+  'stories-edit': {
+    code: 'stories-edit',
+    group: 'cli_workflows',
+    zh: '故事短视频编辑',
+    en: 'Edit Story Videos',
+    zhDesc: '上传视频和封面，编辑或撤销草稿、置顶短视频，不含发布',
+    enDesc: 'Upload videos and covers, edit drafts, add videos at the top or discard drafts. Excludes publishing.',
+  },
+  'stories-publish': {
+    code: 'stories-publish',
+    group: 'cli_workflows',
+    zh: '故事短视频发布',
+    en: 'Publish Story Videos',
+    zhDesc: '发布草稿、置顶并发布短视频或恢复历史版本',
+    enDesc: 'Publish drafts, add videos at the top and publish, or restore a previous version.',
   },
   'landing-preview': {
     code: 'landing-preview',

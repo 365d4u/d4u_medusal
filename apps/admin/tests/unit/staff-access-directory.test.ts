@@ -99,7 +99,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 30)
+  assert.equal(STAFF_PERMISSION_CODES.length, 33)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),
@@ -111,7 +111,7 @@ test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/
   const grouped = groupPermissionCodes(STAFF_PERMISSION_CODES)
   const totalGrouped = grouped.reduce((sum, g) => sum + g.items.length, 0)
   assert.equal(totalGrouped, STAFF_PERMISSION_CODES.length)
-  assert.equal(getPermissionLabel('content-read', 'zh-CN'), '内容只读查阅（CLI）')
+  assert.equal(getPermissionLabel('content-read', 'zh-CN'), '内容查阅')
   assert.equal(getPermissionLabel('short-links', 'zh-CN'), '短链管理')
 })
 
@@ -588,7 +588,7 @@ test('Static UI guard: staff workbench files have zero backdrop-blur/filter and 
 test('Permission matrix follows console navigation and isolates CLI tasks', () => {
   const groups = groupPermissionCodes()
   assert.deepEqual(groups.map(group => group.zh), [
-    '订单、推进与账单', '商品、库存与营销', '客户与评价', '数据与店铺设置', '关键审批与财务职责', 'CLI 内容与页面工作流',
+    '订单、推进与账单', '商品、库存与营销', '客户与评价', '数据与店铺设置', '关键审批与财务职责', '内容与页面',
   ])
   assert.deepEqual(groups.map(group => group.items.map(item => item.code)), [
     ['orders', 'custom-orders', 'short-links', 'invoices', 'create_invoices'],
@@ -596,7 +596,7 @@ test('Permission matrix follows console navigation and isolates CLI tasks', () =
     ['customers', 'reviews', 'product-reviews'],
     ['tracking', 'tracking-manage', 'store-settings', 'store-settings-edit', 'contact-channels-edit', 'email-log', 'email-manage'],
     ['manage_payment_limit', 'custom_order.supervisor', 'custom_order.finance', 'custom_order.admin'],
-    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'landing-preview', 'landing-edit'],
+    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'stories-read', 'stories-edit', 'stories-publish', 'landing-preview', 'landing-edit'],
   ])
 })
 
@@ -605,6 +605,7 @@ test('Single and filtered group edits add prerequisites and clear all dependent 
     ['invoices', 'create_invoices'], ['products', 'products-publish'], ['products', 'inventory'],
     ['store-settings', 'store-settings-edit'], ['tracking', 'tracking-manage'], ['email-log', 'email-manage'],
     ['category-preview', 'category-edit'], ['category-preview', 'category-publish'], ['landing-preview', 'landing-edit'],
+    ['stories-read', 'stories-edit'], ['stories-read', 'stories-publish'],
   ] as const) {
     const selected = changePermissionSelection(['orders'], [child], true)
     assert.deepEqual(selected, ['orders', parent, child])
