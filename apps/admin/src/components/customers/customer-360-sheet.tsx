@@ -477,7 +477,7 @@ export function Customer360Sheet({
                 <Alert variant="warning" data-testid="customer-readonly-alert">
                   <Lock className="h-4 w-4" />
                   <AlertDescription>
-                    {t('仅只读查看，修改需超管权限。', 'Read-only; editing requires superadmin.')}
+                    {t('修改需客户档案权限。', 'Customer access required.')}
                   </AlertDescription>
                 </Alert>
               )}

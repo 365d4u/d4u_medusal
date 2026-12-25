@@ -33,6 +33,17 @@ test('review, fulfillment and financial capabilities are independent and fail cl
     fulfillment_status: 'ready_to_ship', refund_status: 'none', risk_status: 'clear', amounts: orderAmounts(225000,225000,0) } as const
   const staff = { customer: false, manage: true, finance: true, pendingReview: false, refundable: 100, addressVerified: true }
   const customer = { ...staff, customer: true, pendingReview: true }
+  const standard = { ...order, order_kind: 'standard', fulfillment_status: 'unfulfilled' } as const
+  const ops = { ...staff, manage:false, finance:false, nativeFulfillment:true, nativeCancel:true, nativeRefund:true, hasRemaining:true, hasAddress:true }
+  const allowed = orderActions(standard,ops).allowed_actions
+  assert.ok(allowed.includes('fulfill') && allowed.includes('verify_address'))
+  assert.ok(!allowed.includes('cancel') && !allowed.includes('refund'))
+  assert.ok(!orderActions(standard,{...ops,finance:true}).allowed_actions.includes('refund'))
+  assert.ok(!orderActions(standard,{...ops,customer:true}).allowed_actions.includes('fulfill'))
+  const unpaid = { ...standard,payment_status:'unpaid',amounts:orderAmounts(225000,0,0) } as const
+  assert.ok(orderActions(unpaid,ops).allowed_actions.includes('cancel'))
+  assert.ok(!orderActions(unpaid,{...ops,nativeCancel:false}).allowed_actions.includes('cancel'))
+  assert.ok(!orderActions(unpaid,ops).allowed_actions.includes('fulfill'))
   assert.ok(orderActions(order,staff).allowed_actions.includes('ship'))
   assert.equal(orderActions(order,staff).blocked_actions.refund,'REFUND_LIMIT')
   assert.deepEqual(orderActions(order, customer).allowed_actions, ['review_artifact'])

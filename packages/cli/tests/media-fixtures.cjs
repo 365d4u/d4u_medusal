@@ -84,6 +84,7 @@ async function mock(t) {
     if (state.upgrade?.action === action) return send(state.upgrade.body, state.upgrade.status)
     if (state.denied) return send({ message: 'Forbidden' }, 403)
     if (state.error) return send({ message: 'Access denied', permission: 'products' }, state.error)
+    if (action === 'reviews/policy') return send(body ? { ...body, revision: body.revision + 1 } : { revision: 3, require_approval: true, blocked_words: [] })
     const [domain, operation] = action.split('/')
     if (['reviews', 'daily'].includes(domain) && operation !== 'media') {
       const field = domain === 'reviews' ? 'reviews' : 'items'

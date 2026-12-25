@@ -34,6 +34,7 @@ export interface ReviewManifest {
   title?: string
   review_date?: string
   reviewer_email?: string
+  store_reply?: string
   helpful_count?: number
   media?: string[]
 }
@@ -128,7 +129,7 @@ function media(value: unknown, local: boolean, min: number, max: number): assert
 }
 
 export function validateReviewManifest(input: unknown, local = true): ReviewManifest {
-  strict(input, ['id','source_id','source_platform','reviewer_name','rating','content','title','review_date','reviewer_email','helpful_count','media'])
+  strict(input, ['id','source_id','source_platform','reviewer_name','rating','content','title','review_date','reviewer_email','store_reply','helpful_count','media'])
   if (input.id !== undefined) contentId(input.id)
   if (input.source_id !== undefined) contentId(input.source_id)
   text(input.reviewer_name, 'reviewer_name', 1, 100)
@@ -136,6 +137,7 @@ export function validateReviewManifest(input: unknown, local = true): ReviewMani
   if (!Number.isInteger(input.rating) || Number(input.rating) < 1 || Number(input.rating) > 5) invalid('rating')
   if (input.title !== undefined) text(input.title, 'title', 0, 200)
   if (input.review_date !== undefined) iso(input.review_date, 'review_date', true)
+  if (input.store_reply !== undefined) text(input.store_reply, 'store_reply', 0, 5000)
   if (input.reviewer_email !== undefined) {
     text(input.reviewer_email, 'reviewer_email', 3, 254)
     if (!/^[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(input.reviewer_email)

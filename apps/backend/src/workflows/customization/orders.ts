@@ -200,7 +200,7 @@ export async function advanceCustomStage(rt: CustomizationRuntime, { id, actor, 
     const state=await progressInput(tx,o)
     const p=evaluateOrderProgress(state)
     const decision = evaluateStageRelease({ progress: p, target_stage_no: target,
-      actor: { is_superadmin: employee.is_superadmin }, override_id: newId('ovr'),
+      actor: { is_superadmin: employee.is_superadmin, can_override_stage_4: staffCapabilities(employee).can_override_stage_4 }, override_id: newId('ovr'),
       override: requested && { custom_order_id: o.id, target_stage_no: target, approved_by_staff_id: employee.id,
         override_reason: requested.override_reason ?? requested.reason,
         request_final_shipment_override: target === 4, superadmin_approval_ref: requested.approval_ref ?? requested.superadmin_approval_ref } })

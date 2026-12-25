@@ -236,7 +236,7 @@ function DeliveryLogItem({ delivery }: { delivery: TrackingDeliveryLog }) {
 
 export function TrackingEventDetailSheet({
   eventId,
-  isSuperAdmin,
+  canManageTracking,
   canWrite,
   writeBusy,
   replayingIds,
@@ -246,7 +246,7 @@ export function TrackingEventDetailSheet({
   onAuthError,
 }: {
   eventId: string | null
-  isSuperAdmin: boolean
+  canManageTracking: boolean
   canWrite: boolean
   writeBusy: boolean
   replayingIds: ReadonlySet<string>
@@ -365,7 +365,7 @@ export function TrackingEventDetailSheet({
                   <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
                   {t('刷新', 'Refresh')}
                 </Button>
-                {isSuperAdmin && replayable && (
+                {canManageTracking && replayable && (
                   <Button
                     type="button"
                     size="sm"

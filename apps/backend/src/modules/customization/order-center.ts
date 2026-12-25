@@ -46,7 +46,7 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
       ? row.custom_status === 'cancelled' ? 'cancellation' : 'confirmed_reduction'
       : undefined,
     addressVerified: row.address_verified,hasAddress:!!row.address_digest,
-    busy:!!row.busy_id,manage:access.manage,nativeAdmin:access.nativeAdmin,
+    busy:!!row.busy_id,manage:access.manage,nativeAdmin:access.nativeAdmin,nativeFulfillment:access.nativeFulfillment,
     productionApproved:[1,2,3].every(stage=>row.approved.includes(stage)),
     reductionsOnly:row.reductions_only===true,
     canVoidQuote:row.valid_owner && row.custom_status==='active' && row.native_status==='pending',

@@ -130,7 +130,7 @@ export default function ShortLinksPage() {
         const res = await adminApi.listShortLinks(
           {
             q: params.q || undefined,
-            namespace: params.category === 'all' ? undefined : params.category,
+            namespace: !permissions.canManageShortLinks ? 'p' : params.category === 'all' ? undefined : params.category,
             status: params.status === 'all' ? undefined : params.status,
             limit: PAGE_SIZE,
             offset: params.nextOffset,
@@ -156,7 +156,7 @@ export default function ShortLinksPage() {
         if (!signal?.aborted) setLoading(false)
       }
     },
-    [permissions.canAccessShortLinks, locale, t]
+    [permissions.canAccessShortLinks, permissions.canManageShortLinks, locale, t]
   )
 
   React.useEffect(() => {
@@ -287,8 +287,8 @@ export default function ShortLinksPage() {
             </div>
             <p className="text-sm text-muted-foreground">
               {t(
-                '当前账号缺少短链管理权限，请联系超级管理员开通。',
-                'Your account requires Short Links access to view or manage short links.'
+                '请联系超级管理员开通短链管理或订单推进权限。',
+                'Your account requires Short Links or Order Progress access.'
               )}
             </p>
           </CardContent>
@@ -309,7 +309,7 @@ export default function ShortLinksPage() {
             {t('短链管理', 'Short Links')}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t(
+            {!permissions.canManageShortLinks ? t('查看订单推进短链及访问情况。', 'View order progress links and clicks.') : t(
               '统一查看与管理收款链接、订单推进短链及通用推广短链，实时掌握点击访问情况。',
               'Manage payment, order progress, and promotional short links with real-time click metrics.'
             )}
@@ -404,7 +404,7 @@ export default function ShortLinksPage() {
 
           <div className="flex flex-col gap-3 border-t border-[#E5E2DC] pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-border">
             {/* Category Filter */}
-            <div className="flex flex-wrap items-center gap-1.5" data-testid="short-links-category-filters">
+            {permissions.canManageShortLinks && <div className="flex flex-wrap items-center gap-1.5" data-testid="short-links-category-filters">
               {SHORT_LINK_CATEGORY_FILTERS.map((item) => {
                 const active = categoryFilter === item.value
                 return (
@@ -426,7 +426,7 @@ export default function ShortLinksPage() {
                   </button>
                 )
               })}
-            </div>
+            </div>}
 
             {/* Status Filter */}
             <div className="flex flex-wrap items-center gap-1.5" data-testid="short-links-status-filters">

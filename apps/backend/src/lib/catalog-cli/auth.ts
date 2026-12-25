@@ -62,6 +62,8 @@ const routes = new Map<string, 'staff' | readonly [CliDomain] | readonly [CliDom
   ['POST /admin/catalog-cli/reviews/media/complete', ['reviews']],
   ['GET /admin/catalog-cli/reviews/list', ['reviews', 'content_read']],
   ['GET /admin/catalog-cli/reviews/status', ['reviews', 'content_read']],
+  ['GET /admin/catalog-cli/reviews/policy', ['reviews']],
+  ['POST /admin/catalog-cli/reviews/policy', ['reviews']],
   ['POST /admin/catalog-cli/reviews/upsert', ['reviews']],
   ['POST /admin/catalog-cli/reviews/moderate', ['reviews']],
   ['POST /admin/catalog-cli/daily/media/prepare', ['daily']],
@@ -127,6 +129,10 @@ function trackCategory(req: MedusaRequest,res: MedusaResponse,actor: CliStaffUse
   })
 }
 
+export function canPublishCatalog(actor: CliStaffUser) {
+  return actor.is_super_admin || (actor.permissions.includes('products') && actor.permissions.includes('products-publish'))
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
   const required = categoryPermissions(key) ?? landingPermissions(key)
@@ -141,9 +147,11 @@ export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () 
   if (!scope) return res.status(403).json({ message: 'Outside CLI scope' })
   const actor = cliActor(req)
   if (!actor) return unauthorized(res)
+  if (key === 'POST /admin/catalog-cli/products/publish' && !canPublishCatalog(actor))
+    return res.status(403).json({ permission:'products and products-publish', message:'Missing CLI publication permission' })
   if (scope !== 'staff' && !scope.some(domain => actor.cli_domains.includes(domain))) {
     const [domain] = scope
-    const permission = domain === 'catalog' ? 'products' : domain === 'reviews' ? 'reviews' : 'products or store-settings'
+    const permission = domain === 'reviews' ? 'reviews' : 'products'
     return res.status(403).json({ permission, message: 'Missing permission: ' + permission })
   }
   next()

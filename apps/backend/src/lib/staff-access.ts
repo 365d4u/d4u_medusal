@@ -1,3 +1,4 @@
+import { safeCatalogWrite } from './admin-product-status'
 import { iamConfig, iamEnabled } from '../modules/staff-iam/config'
 import { effective, hasAdminAccess, readDirectory } from '../modules/staff-iam/access'
 import { MedusaError } from '@medusajs/framework/utils'
@@ -7,26 +8,30 @@ import { ORDER_FILTERS, type OrderKind } from '../shared/contracts/order-center'
 import type { StorefrontPreviewPermissions } from '../shared/contracts/customer-tools'
 
 export const STAFF_PAGES = [
-  {id:'category-preview',label:'Preview category drafts',paths:[],api:[]},
-  {id:'category-edit',label:'Edit category drafts',paths:[],api:[]},
-  {id:'category-publish',label:'Publish category pages',paths:[],api:[]},
-  {id:'landing-edit',label:'Edit landing drafts',paths:[],api:[]},
-  {id:'landing-preview',label:'Preview landing drafts',paths:[],api:[]},
-  {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
-  {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
-  {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
-  {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
-  {id:'store-settings',label:'Store settings',paths:['/settings/store-settings','/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
+  {id:'category-preview',label:'分类页预览',paths:[],api:[]},
+  {id:'category-edit',label:'分类页编辑',paths:[],api:[]},
+  {id:'category-publish',label:'分类页发布',paths:[],api:[]},
+  {id:'landing-edit',label:'落地页草稿编辑',paths:[],api:[]},
+  {id:'landing-preview',label:'落地页草稿预览',paths:[],api:[]},
+  {id:'store-settings-edit',label:'编辑店铺与网站设置',paths:['/settings/store'],api:['store-management/website','store-management/payments','store-management/payment-connections']},
+  {id:'email-manage',label:'管理邮件模板与发信设置',paths:['/settings/store'],api:['email-management']},
+  {id:'tracking-manage',label:'派发与重放归因事件',paths:['/analytics/tracking'],api:['tracking']},
+  {id:'tracking',label:'流量与归因',paths:['/analytics/tracking'],api:['tracking']},
+  {id:'email-log',label:'邮件日志',paths:['/settings/store'],api:['email-management']},
+  {id:'reviews',label:'店铺评价管理',paths:['/reviews'],api:['store-management/reviews']},
+  {id:'product-reviews',label:'商品评价与问答',paths:['/reviews'],api:['store-management/product-reviews']},
+  {id:'store-settings',label:'店铺设置查看',paths:['/settings/store','/settings/contact-channels'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
   // No prefix grants. The two methods on this resource are matched exactly below.
-  {id:'contact-channels-edit',label:'Edit contact channels',paths:['/settings/contact-channels'],api:[]},
-  {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
+  {id:'contact-channels-edit',label:'编辑联系渠道',paths:['/settings/contact-channels'],api:[]},
+  {id:'invoices',label:'交易与账单查看',paths:['/payment-bills','/orders/legacy'],api:['invoices']},
   {id:'short-links',label:'短链管理',paths:['/short-links'],api:[]},
-  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders','/order-progress'],api:['custom-orders','payment-cards','order-progress-links']},
-  {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
-  {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
-  {id:'products-publish',label:'商品上架/下架',paths:[],api:[]},
-  {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
-  {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
+  {id:'custom-orders',label:'定制履约与推进',paths:['/unified-orders','/order-progress','/short-links','/payment-bills','/orders/custom','/orders/payment-cards'],api:['custom-orders','payment-cards']},
+  {id:'orders',label:'产品订单与推进',paths:['/unified-orders','/order-progress','/short-links','/payment-bills','/orders','/orders/legacy'],api:['orders','draft-orders','order-management','legacy-orders']},
+  {id:'products',label:'商品与分类管理',paths:['/products'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
+  {id:'products-publish',label:'商品上架/下架',paths:['/products'],api:[]},
+  {id:'customers',label:'客户档案',paths:['/customer-profiles','/customers'],api:['customers','customer-groups']},
+  {id:'promotions',label:'促销与价目表',paths:['/marketing/promotions'],api:[]},
+  {id:'inventory',label:'库存调整',paths:['/products'],api:['inventory-items','reservations','stock-locations']},
 ]
 export const CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
 export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;can_supervise?:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
@@ -129,19 +134,26 @@ export function canPublishProducts(grant?: StaffGrant | null) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  const unified = grant.super_admin || grant.pages.includes('orders') || grant.pages.includes('custom-orders')
+  if (/^\/admin\/order-progress(?:-links)?(?:\/|$)/.test(resource)) {
+    return unified && (
+      (method==='GET' && /^\/admin\/order-progress-links(?:\/(?:customers\/search|orders))?\/?$/.test(resource)) ||
+      (method==='POST' && /^\/admin\/order-progress(?:-links(?:\/[\w-]{1,128}\/revoke)?)?\/?$/.test(resource))
+    )
+  }
   if (/^\/admin\/order-progress-queue(?:\/|$)/.test(resource)) {
-    return (grant.super_admin || grant.pages.includes('custom-orders')) &&
+    return unified &&
       ((method==='GET' && /^\/admin\/order-progress-queue\/?$/.test(resource)) ||
        (method==='POST' && /^\/admin\/order-progress-queue\/[A-Za-z0-9_-]{1,128}\/dismiss\/?$/.test(resource)))
   }
   if (/^\/admin\/short-links(?:\/|$)/.test(resource)) {
     const manage=grant.super_admin || grant.pages.includes('short-links')
     if (/^\/admin\/short-links\/?$/.test(resource))
-      return (method==='GET' && (manage || grant.pages.includes('custom-orders'))) || (method==='POST' && manage)
+      return (method==='GET' && (manage || unified)) || (method==='POST' && manage)
     return manage && method==='POST' && /^\/admin\/short-links\/(?:g|p|pay)\/[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}\/revoke\/?$/.test(resource)
   }
   if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
-    if (!grant.super_admin && !grant.pages.some(page=>page==='orders'||page==='custom-orders')) return false
+    if (!unified) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
     if (/^\/[^/]+\/manual-refunds$/.test(path)) return method==='POST' && financeGrant(grant)
     if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media(?:\/(?:versions|presign))?$/.test(path)) return method==='POST'
@@ -174,9 +186,26 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(grant.super_admin)return true
   if (resource==='/admin/store-management/contact-channels') {
     const edit=grant.pages.includes('contact-channels-edit')
-    return (method==='GET' && (edit || grant.pages.includes('store-settings'))) || (method==='POST' && edit)
+    return (method==='GET' && (edit || grant.pages.includes('store-settings') || grant.pages.includes('store-settings-edit'))) || (method==='POST' && edit)
   }
   const clean=resource.replace(/\/+$/,'')
+  const has = (page:string) => grant.pages.includes(page)
+  if (clean==='/admin/store-management/daily-sync') return (method==='GET' || method==='POST') && has('store-settings-edit')
+  if (method==='POST' && clean==='/admin/store-management/website') return has('store-settings-edit')
+  if (method==='GET' && financeGrant(grant) && /^\/admin\/store-management\/(?:payments|payment-connections)$/.test(clean)) return true
+  if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
+  if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|events\/[\w-]{1,128}\/replay)$/.test(clean)) return has('tracking-manage')
+  if (method==='POST' && clean==='/admin/order-center/events/replay') return grant.custom_order_role==='admin'
+  if (method==='GET' && clean==='/admin/sms-consent-submissions') return has('customers')
+  if (method==='POST' && /^\/admin\/customers\/cus_[\w-]+$/.test(clean)) return has('customers')
+  if (method==='POST' && /^\/admin\/orders\/order_[\w-]+\/(?:cancel|fulfillments(?:\/[\w-]+\/(?:shipments|mark-as-delivered))?)$/.test(clean)) return has('orders')
+  if (method==='GET' && clean==='/admin/stock-locations' && (has('orders') || has('products'))) return true
+  if (has('products')) {
+    if (method==='GET' && /^\/admin\/sales-channels\/[\w-]+$/.test(clean)) return true
+    if (method==='POST' && /^\/admin\/(?:uploads|product-tags|product-categories(?:\/pcat_[\w-]+)?|product-options\/opt_[\w-]+)$/.test(clean)) return true
+    if (method==='POST' && /^\/admin\/products(?:\/prod_[\w-]+(?:\/options\/batch|\/variants(?:\/variant_[\w-]+(?:\/inventory-items(?:\/[\w-]+)?)?)?)?)?$/.test(clean)) return true
+    if (method==='DELETE' && /^\/admin\/(?:product-tags\/[\w-]+|products\/prod_[\w-]+\/variants\/variant_[\w-]+)$/.test(clean)) return true
+  }
   if (/^\/admin\/custom-orders\/product-specs(?:\/[^/]+)?$/.test(clean)) {
     const products = grant.pages.includes('products')
     const custom = grant.pages.includes('custom-orders')
@@ -195,7 +224,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='GET' && /^\/admin\/order-center(?:\/orders\/[^/]+|\/[^/]+)?$/.test(clean))
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
   if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
-    return grant.pages.includes('custom-orders')
+    return unified
   if (/^\/admin\/shipping-fee-bills(?:\/|$)/.test(clean)) {
     if (method==='POST' && /^\/admin\/shipping-fee-bills\/[^/]+\/refund$/.test(clean)) return financeGrant(grant)
     const orders=grant.pages.some(p=>p==='orders'||p==='custom-orders')
@@ -205,6 +234,22 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
   if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
     return financeGrant(grant)
+  const reviewSection = /^\/admin\/store-management\/(reviews|product-reviews)$/.exec(clean)?.[1]
+  if (method==='POST' && reviewSection) return grant.pages.includes(reviewSection)
+  if (method==='POST' && grant.pages.includes('inventory') &&
+      /^\/admin\/inventory-items\/[\w-]{1,128}\/location-levels(?:\/[\w-]{1,128})?$/.test(clean) && !/\/batch$/i.test(clean)) return true
+  if (grant.pages.includes('promotions')) {
+    if (method==='DELETE' && /^\/admin\/(?:promotions|price-lists)\/(?!batch$)[\w-]+$/.test(clean)) return true
+    // The price picker needs the product list, never native product writes.
+    if (method==='GET' && clean==='/admin/products' && !grant.pages.includes('products')) {
+      const query = new URLSearchParams(path.slice(resource.length))
+      return query.getAll('fields').length===1 && query.get('fields')==='id,title,status,*variants,*variants.prices' &&
+        Array.from(query.keys()).every(key=>['fields','q','limit','offset'].includes(key))
+    }
+    if (method==='GET' && /^\/admin\/price-lists\/[\w-]+\/prices$/.test(clean)) return true
+    if ((method==='GET' || method==='POST') && /^\/admin\/(?:promotions|price-lists)(?:\/(?!batch$)[\w-]+)?$/.test(clean)) return true
+    if (method==='POST' && /^\/admin\/price-lists\/[\w-]+\/prices\/batch$/.test(clean)) return true
+  }
   // No broad /admin GET grant: unknown endpoints and new plugins fail closed.
   if(method==='GET'&&['/admin/users/me','/admin/staff-access/me'].includes(clean))return true
   if(method==='GET'&&grant.pages.length===1&&grant.pages[0]==='contact-channels-edit')return false
@@ -213,7 +258,6 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/drafts'||clean==='/admin/payment-cards'||
-      clean==='/admin/order-progress'||clean==='/admin/order-progress-links'||/^\/admin\/order-progress-links\/[^/]+\/revoke$/.test(clean)||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
       /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
       /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||
@@ -228,12 +272,35 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(method==='POST'&&/^\/admin\/r2-media-upload\/(prepare|complete)$/.test(clean))return grant.pages.includes('products')
   return false
 }
+// Native schemas also accept metadata, incoming quantities and destructive batch operations.
+// Only delegate fields used by the console. Native validation still runs afterwards.
+export function allowsDelegatedWrite(path:string, body:any) {
+  const clean=path.split('?')[0].replace(/\/+$/,'')
+  if (clean.startsWith('/admin/inventory-items/')) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+    const create=clean.endsWith('/location-levels')
+    return Number.isSafeInteger(body.stocked_quantity) && body.stocked_quantity>=0 && body.stocked_quantity<=999_999_999 &&
+      (!create || (typeof body.location_id==='string' && /^[\w-]{1,128}$/.test(body.location_id))) &&
+      Object.keys(body).every(key=>key==='stocked_quantity' || (create && key==='location_id'))
+  }
+  if (clean.startsWith('/admin/customers/'))
+    return !!body && Object.keys(body).every(key=>['first_name','last_name','phone'].includes(key))
+  if (clean==='/admin/products') return !!body && body.status==='draft'
+  if (/^\/admin\/products\/prod_[\w-]+$/.test(clean))
+    return !!body && typeof body==='object' && !Array.isArray(body) && !('status' in body || 'variants' in body || 'options' in body || 'id' in body)
+  return true
+}
+
 export async function requireStaffAccess(req:any,_res:any,next:any){
   if(!staffAccessEnabled())return next()
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)
-  if(!allowsStaffRequest(grant,req.method,req.originalUrl))throw new MedusaError(MedusaError.Types.FORBIDDEN,'This account has not been assigned access to this page or action.')
+  if(!allowsStaffRequest(grant,req.method,req.originalUrl) ||
+    (!grant?.super_admin && req.method==='POST' && !allowsDelegatedWrite(req.originalUrl,req.body)))throw new MedusaError(MedusaError.Types.FORBIDDEN,'This account has not been assigned access to this page or action.')
+  if (!grant?.super_admin && ['POST','DELETE'].includes(req.method) && /^\/admin\/(?:products|product-options)(?:\/|\?|$)/.test(req.originalUrl)) {
+    if (!await safeCatalogWrite(req,canPublishProducts(grant))) throw new MedusaError(MedusaError.Types.FORBIDDEN,'Protected product or field')
+  }
   req.staff_grant=grant
   next()
 }

@@ -179,9 +179,9 @@ test('scheduled job with local Postgres, mocked Feishu and R2: migration, retry 
   await assert.rejects(daily('publish',{user_id:'test',name:'Test'},{ids:['x'],confirm:true},{}),/NO POST/)
 })
 
-test('sync status and trigger reject non-superadmins',async()=>{
+test('sync status and trigger reject read-only staff',async()=>{
   for (const handler of [GET,POST]) {
     const res={status:(n:number)=>({json:()=>n}),setHeader(){}}
-    assert.equal(await handler({params:{section:'daily-sync'},staff_grant:{super_admin:false}} as any,res as any),403)
+    assert.equal(await handler({params:{section:'daily-sync'},staff_grant:{enabled:true,super_admin:false,pages:['store-settings']}} as any,res as any),403)
   }
 })

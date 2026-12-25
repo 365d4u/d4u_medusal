@@ -141,12 +141,12 @@ export function TagManagerDialog({
           <Alert variant="warning" data-testid="tag-manager-readonly-alert">
             <Lock className="h-4 w-4" />
             <AlertDescription>
-              {t('仅超管可新建或删除标签。', 'Superadmin required to create or delete tags.')}
+              {t('新建或删除标签需商品管理权限。', 'Product access required to create or delete tags.')}
             </AlertDescription>
           </Alert>
         )}
 
-        {/* Create New Tag Form (super_admin only) */}
+        {/* Create New Tag Form */}
         {canWrite && (
           <form onSubmit={e => void handleCreate(e)} className="flex items-center gap-2">
             <Input

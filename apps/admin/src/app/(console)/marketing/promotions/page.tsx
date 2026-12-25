@@ -33,25 +33,25 @@ export default function MarketingPromotionsPage() {
     )
   }
 
-  if (!permissions.isSuperAdmin) {
+  if (!permissions.canAccessPromotions) {
     return (
       <Card className="mx-auto max-w-xl" data-testid="promotions-forbidden-card">
         <CardHeader>
           <div className="flex items-center gap-2 text-red-600">
             <ShieldAlert className="h-5 w-5" />
             <CardTitle className="text-base">
-              {t('仅超级管理员可访问促销与特价', 'Super Administrator Required')}
+              {t('无权访问促销与价目表', 'Access restricted')}
             </CardTitle>
           </div>
           <CardDescription>
             {t(
-              '当前账号缺少超级管理员权限，无法查看或管理优惠码与特价价目表。',
-              'Your account lacks Super Administrator permission to access promotions and price lists.'
+              '当前账号缺少促销与价目表权限，无法查看或管理优惠码与特价价目表。',
+              'Your account lacks permission to access promotions and price lists.'
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          {t('需要权限：超级管理员', 'Required role: Super Administrator')}
+          {t('需要权限：促销与价目表', 'Required permission: Promotions & Price Lists')}
         </CardContent>
       </Card>
     )

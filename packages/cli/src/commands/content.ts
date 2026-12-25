@@ -149,6 +149,10 @@ async function review(domain: ContentDomain, client: Api, command: string, ids: 
 }
 
 export async function content(domain: ContentDomain, [command, ...args]: string[], flags: Flags) {
+  if (domain === 'reviews' && command === 'policy') {
+    if (args.length || !!flags.from !== !!flags.yes) throw new Error('Use reviews policy [--from <policy.json> --yes]')
+    return output(await api().request('reviews/policy', flags.from ? readJson(flags.from) : undefined))
+  }
   if (command !== 'push' && command !== 'validate') {
     const client = api()
     return review(domain, client, command, targets(domain, client, args, flags.from), flags.yes)

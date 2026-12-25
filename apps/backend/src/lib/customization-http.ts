@@ -33,7 +33,8 @@ async function verifiedActor(req: Request, access: Access): Promise<Actor> {
   const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
   if (!grant || !allowsStaffRequest(grant, req.method, req.originalUrl)) forbidden()
   return { type: 'staff', id: ctx.actor_id, role: grant.super_admin ? 'admin' : grant.custom_order_role ?? 'staff',
-    is_superadmin: grant.super_admin === true, can_supervise: grant.can_supervise, can_manage_payment_limit: grant.super_admin === true || grant.manage_payment_limit === true }
+    is_superadmin: grant.super_admin === true, can_supervise: grant.can_supervise,
+    can_manage_short_links: grant.super_admin || grant.pages.includes('short-links'), can_manage_payment_limit: grant.super_admin === true || grant.manage_payment_limit === true }
 }
 const paymentFields = new Set(['amount_cents','currency_code','payment_mode','payment_provider','payment_method',
   'receipt_reference','idempotency_key','expected_version','selected_order_ids','amount_overrides_cents','installment_metadata'])

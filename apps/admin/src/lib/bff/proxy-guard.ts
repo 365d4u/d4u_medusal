@@ -21,6 +21,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'shipping-fee-bills',
   'payment-reconciliation',
   'customers',
+  'sms-consent-submissions',
   'customer-tools',
   'customer-profiles',
   'unified-orders',
@@ -186,6 +187,9 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'sms-consent-submissions' && normalized.length !== 1) {
+    return { ok: false, status: 403, code: 'FORBIDDEN_PATH', message: 'Only the SMS consent list is available.' }
+  }
   if (prefix === 'customer-tools') {
     const action = normalized[1]
     if (normalized.length !== 2 || (action !== 'search' && action !== 'preview-codes')) {
@@ -497,7 +501,7 @@ export function validateAdminProxyMethod(
     return { ok: true }
   }
 
-  if (adminPath === '/admin/customer-tools/search') {
+  if (adminPath === '/admin/customer-tools/search' || adminPath === '/admin/sms-consent-submissions') {
     if (method !== 'GET') {
       return {
         ok: false,

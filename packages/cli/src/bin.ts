@@ -58,6 +58,7 @@ const usage = [
   'd4u review get <id> (aliases: d4u reviews get/list, d4u customer-say get/list)',
   'd4u review list [--rating <1..5>] [--status pending|approved|spam|trash] [--q <text>] [--limit <n>] [--offset <n>]',
   'd4u reviews status [ids...] [--from <file>]',
+  'd4u reviews policy [--from <policy.json> --yes]',
   'd4u reviews approve [ids...] [--from <file>] [--yes]',
   'd4u reviews hide [ids...] [--from <file>] [--yes]',
   'd4u reviews trash [ids...] [--from <file>] [--yes]',
@@ -111,6 +112,7 @@ async function main() {
     ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
+    'reviews policy': ['from', 'yes'],
     'catalog validate': ['offline'], 'catalog push': pushFlags,
     'catalog taxonomy': [], 'catalog publish': ['from','yes'], 'catalog status': ['from'],
   }

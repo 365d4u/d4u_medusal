@@ -66,7 +66,7 @@ test('short link management grants are method-specific and logs omit searches an
   assert.ok(allowsStaffRequest(orders,'GET',base+'?q=test'))
   assert.ok(!allowsStaffRequest(orders,'POST',base))
   assert.ok(!allowsStaffRequest(orders,'POST',revoke))
-  assert.ok(!allowsStaffRequest({...orders,pages:['orders']},'GET',base))
+  assert.ok(allowsStaffRequest({...orders,pages:['orders']},'GET',base))
   for (const grant of [manager,{...orders,super_admin:true,pages:[]}]) {
     assert.ok(allowsStaffRequest(grant,'GET',base))
     assert.ok(allowsStaffRequest(grant,'POST',base))
@@ -399,7 +399,7 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   const second=await add(cus,'CD26DEC0002'),third=await add(initialOwner,product+'C',10000),other=await add('CUS999',product+'D')
   await db.query("UPDATE d4u_order SET legacy_order_no='FLOW-B' WHERE id=$1",[second])
   assert.equal(redactWooUrl(admin+'/customers/search?q='+email),admin+'/customers/search')
-  const headers={'content-type':'application/json',staff:'custom-orders','x-forwarded-for':'192.0.2.15'}
+  const headers={'content-type':'application/json',staff:'orders','x-forwarded-for':'192.0.2.15'}
   const request=(url:string,body?:unknown)=>fetch(origin+url,{headers,...(body?{method:'POST',body:JSON.stringify(body)}:{})})
   const result=async (url:string,body?:unknown,status=200)=>{
     const response=await request(url,body)
@@ -798,6 +798,13 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       const pair=await Promise.all([result(short,payload,201),result(short,payload,201)])
       assert.deepEqual(pair[0],pair[1])
     }
+    headers.staff='orders'
+    for (const filter of ['', '?namespace=g', '?namespace=pay']) {
+      const restricted=await result(short+filter)
+      assert.ok(restricted.count>0)
+      assert.ok(restricted.links.every(link=>link.namespace==='p'))
+    }
+    headers.staff='short-links'
     const revoke=short+'/'+progressLink.namespace+'/'+progressLink.code+'/revoke'
     await result(revoke,{})
     await result(revoke,{})

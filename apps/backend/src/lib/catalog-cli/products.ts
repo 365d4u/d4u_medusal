@@ -1,5 +1,5 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
-import { ContainerRegistrationKeys, Modules, ProductStatus } from '@medusajs/framework/utils'
+import { ContainerRegistrationKeys, MedusaError, Modules, ProductStatus } from '@medusajs/framework/utils'
 import {
   ContractValidationError, normalizeCustomProductPricingInput, validateCatalogCliPublishPayload, validateCatalogCliUpsertPayload,
   type CliStaffUser, type CatalogCliPublishResult, type CatalogCliUpsertPayload, type CatalogCliUpsertResult,
@@ -10,8 +10,13 @@ import { productMediaPatch, storedSize } from '../product-media-dimensions'
 import { bad } from '../store-management'
 import { customization, loadProducts, snapshots, storefrontChannel, taxonomy, type CatalogProduct, type Snapshot } from './reads'
 import { planVariantEdits, flows, offer, stock, variantInput } from './variants'
+import { internalProduct } from '../admin-product-status'
+import { canPublishCatalog } from './auth'
 
-type Actor = Pick<CliStaffUser, 'user_id' | 'name'>
+type Actor = CliStaffUser
+function requirePublication(actor: Actor) {
+  if (!canPublishCatalog(actor)) throw new MedusaError(MedusaError.Types.FORBIDDEN, 'Missing CLI publication permission')
+}
 const actorFields = (actor: Actor) => ({ actor_id: actor.user_id, actor_name: actor.name })
 
 function audit(scope: MedusaContainer, actor: Actor, action: string, product: CatalogProduct) {
@@ -45,7 +50,7 @@ function reference(rows: { id: string }[], name: string) {
 
 export async function upsert(scope: MedusaContainer, actor: Actor, body: unknown): Promise<CatalogCliUpsertResult> {
   const input = validateCatalogCliUpsertPayload(body)
-  if (input.handle===genericHandle) throw bad('Reserved internal product')
+  if (input.handle===genericHandle || (input.mode==='standard' && internalProduct({variants:input.variants}))) throw bad('Reserved internal product')
   // Concurrent retries must re-read the handle after the first write finishes.
   return scope.resolve(Modules.LOCKING).execute('catalog-cli:' + input.handle,
     () => saveProduct(scope, actor, input), { timeout: 30 })
@@ -54,10 +59,17 @@ export async function upsert(scope: MedusaContainer, actor: Actor, body: unknown
 async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogCliUpsertPayload): Promise<CatalogCliUpsertResult> {
   const { handle, title, mode, categories, collection, tags, images, thumbnail, description, subtitle } = input
   const [[current], tax] = await Promise.all([loadProducts(scope, { handle: [handle] }), taxonomy(scope)])
+  if (current && internalProduct(current)) throw bad('Reserved internal product')
+  if (current && input.status === 'draft' && current.status !== 'draft') {
+    requirePublication(actor)
+    if (current.status !== 'published') throw bad('Cannot change this product status')
+  }
   const action = current ? 'updated' : 'created'
   const metadata = await metadataPatch(input, current)
   const data = {
-    handle, title, metadata, sales_channels: [{ id: tax.sales_channel.id }],
+    handle, title, metadata,
+    // A content edit must not make an existing live product visible on another channel.
+    ...((!current || canPublishCatalog(actor)) && { sales_channels: [{ id: tax.sales_channel.id }] }),
     ...(description !== undefined && { description }),
     ...(subtitle !== undefined && { subtitle }),
     ...(categories && { category_ids: categories.map(c => reference(tax.categories.filter(r => r.handle === c), c)) }),
@@ -76,7 +88,7 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
     const edit = input.mode === 'standard' ? planVariantEdits(scope, current, input) : undefined
     // Omission preserves even non-draft states, including concurrent admin edits.
     await flows.updateProductsWorkflow(scope).run({ input: { products: [
-      { ...data, id, ...(input.status === 'draft' && { status: ProductStatus.DRAFT }) },
+      { ...data, id, ...(input.status === 'draft' && current.status !== 'draft' && { status: ProductStatus.DRAFT }) },
     ] } })
     if (edit) await edit()
   } else {
@@ -114,8 +126,9 @@ async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogC
 }
 
 function issue({ product, spec, item }: Snapshot) {
-  if (product.handle===genericHandle || product.metadata?.internal_only || product.metadata?.d4u_generic_custom_product)
+  if (internalProduct(product))
     return 'Internal products cannot be published'
+  if (product.status !== 'draft' && product.status !== 'published') return 'Cannot change this product status'
   if (!item.title?.trim()) return 'Missing product title'
   if (!product.thumbnail?.trim() && !item.image_count) return 'Missing thumbnail or product image'
   if (item.mode === 'standard') return item.price_usd ? null : 'Missing a positive USD variant price'
@@ -130,6 +143,7 @@ function issue({ product, spec, item }: Snapshot) {
 }
 
 export async function publish(scope: MedusaContainer, actor: Actor, body: unknown): Promise<CatalogCliPublishResult> {
+  requirePublication(actor)
   const { handles = [], product_ids = [] } = validateCatalogCliPublishPayload(body)
   const result: CatalogCliPublishResult = { published: [], failed: [] }
   const [channel, byHandle, byId] = await Promise.all([

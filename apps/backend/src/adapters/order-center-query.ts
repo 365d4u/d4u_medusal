@@ -10,6 +10,7 @@ export interface OrderAccess {
   finance: boolean
   readSelfServe?: boolean
   manage?: boolean
+  nativeFulfillment?: boolean
   nativeAdmin?: boolean
 }
 

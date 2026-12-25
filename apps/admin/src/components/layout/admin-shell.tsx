@@ -208,7 +208,7 @@ function AdminSidebarBody() {
               </SidebarMenuItem>
             )}
 
-            {permissions.canAccessCustomOrders && (
+            {permissions.canAccessUnifiedOrders && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   active={pathname === '/order-progress' || pathname === '/progress-links'}
@@ -276,7 +276,7 @@ function AdminSidebarBody() {
               </SidebarMenuItem>
             )}
 
-            {permissions.isSuperAdmin && (
+            {permissions.canAccessPromotions && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   active={pathname === '/marketing/promotions'}

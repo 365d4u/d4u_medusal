@@ -23,7 +23,7 @@ function mediaUpload(domain: CliDomain, action: 'prepare' | 'complete', userId: 
   return res.status(400).json({ message: 'Expected image or MP4 video' })
 }
 
-type ContentAction = 'list' | 'status' | 'upsert' | 'moderate' | 'publish' | 'unpublish' | 'prepare' | 'complete'
+type ContentAction = 'policy' | 'save-policy' | 'list' | 'status' | 'upsert' | 'moderate' | 'publish' | 'unpublish' | 'prepare' | 'complete'
 export function contentRoute(domain: ContentDomain, action: ContentAction) {
   return async (req: MedusaRequest, res: MedusaResponse) => {
     const actor = cliActor(req)
@@ -72,6 +72,8 @@ export function catalogRoute(action: 'list' | 'whoami' | 'taxonomy' | 'prepare' 
         }
       }
     } catch (error) {
+      if (error instanceof MedusaError && error.type === MedusaError.Types.FORBIDDEN)
+        return res.status(403).json({ message: error.message })
       if (error instanceof ContractValidationError || (error instanceof MedusaError && error.type === MedusaError.Types.INVALID_DATA))
         return res.status(400).json({ message: error.message })
       throw error

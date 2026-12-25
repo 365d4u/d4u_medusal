@@ -103,11 +103,9 @@ export function VariantInventoryPanel({
   onRequestRefreshOptionsAndVariants,
 }: VariantInventoryPanelProps) {
   const { locale, t } = useAdminI18n()
-  const { session, permissions } = useStaffSession()
+  const { permissions } = useStaffSession()
   const canWrite = permissions.canWriteNativeProducts
-  const canReadInventoryApi = Boolean(
-    session?.grant?.super_admin || session?.grant?.pages?.includes('inventory')
-  )
+  const canReadInventoryApi = permissions.canAdjustInventory
 
   const [inventoryState, setInventoryState] = React.useState<InventoryLoadState>({
     status: 'loading',
@@ -746,7 +744,7 @@ export function VariantInventoryPanel({
     inventoryItem: AdminInventoryItem,
     locationId: string
   ) => {
-    if (!canWrite || inventoryState.status !== 'loaded') return
+    if (!permissions.canAdjustInventory || inventoryState.status !== 'loaded') return
     if (isInventoryWriteInFlight(inventoryItem.id, locationId)) return
 
     const inputKey = `${variant.id}:${locationId}`
@@ -799,8 +797,8 @@ export function VariantInventoryPanel({
           <Lock className="h-4 w-4" />
           <AlertDescription>
             {t(
-              '规格选项、变体与库存修改仅超管可用，当前为只读视图。',
-              'Options, variants & inventory updates require superadmin; currently read-only.'
+              '修改规格选项和变体需商品管理权限。库存数量需单独授予库存调整权限。',
+              'Product access required to edit options and variants. Stock adjustments require inventory access.'
             )}
           </AlertDescription>
         </Alert>
@@ -1275,7 +1273,7 @@ export function VariantInventoryPanel({
                                   )}
                                 </div>
 
-                                {canWrite && (
+                                {permissions.canAdjustInventory && (
                                   <div className="flex items-center gap-2 shrink-0">
                                     <Input
                                       type="text"

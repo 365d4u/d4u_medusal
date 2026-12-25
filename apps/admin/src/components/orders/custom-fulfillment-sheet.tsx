@@ -882,8 +882,8 @@ export function CustomFulfillmentSheet({
                             <span>
                               {stage4RequiresApprovalRef
                                 ? t(
-                                    '超管阶段 04 特批放行（必填理由与审批凭据）',
-                                    'Superadmin Stage 04 Override (Reason & Approval Ref Required)'
+                                    '定制管理员阶段 04 特批放行（必填理由与审批凭据）',
+                                    'Custom Admin Stage 04 Override (Reason & Approval Ref Required)'
                                   )
                                 : t('主管特批放行（需填写审计理由）', 'Supervisor Override (Audit Required)')}
                             </span>

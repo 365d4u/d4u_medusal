@@ -358,9 +358,9 @@ test('Invoice-only staff cannot read or write management pages, mail logs or PDF
 test('One Orders permission covers both order sources without granting mutation or Invoice staff access',()=>{
  const grant={enabled:true,super_admin:false,pages:['orders'],create_invoices:false,manage_payment_limit:false}
  assert.deepEqual(STAFF_PAGES.find(p=>p.id==='orders')?.paths,
-  ['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'])
+  ['/unified-orders','/order-progress','/short-links','/payment-bills','/orders','/orders/legacy'])
  assert.deepEqual(STAFF_PAGES.find(p=>p.id==='invoices'),
-  {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']})
+  {id:'invoices',label:'交易与账单查看',paths:['/payment-bills','/orders/legacy'],api:['invoices']})
  for(const suffix of ['', '/resend', '/void']){
   const endpoint='/admin/invoices/123'+suffix
   assert.equal(allowsStaffRequest(grant,'POST',endpoint),false)
@@ -368,7 +368,7 @@ test('One Orders permission covers both order sources without granting mutation 
   assert.equal(allowsStaffRequest({...grant,pages:['invoices'],create_invoices:true},'POST',endpoint),true)
  }
  assert.equal(STAFF_PAGES.filter(p=>p.id==='orders').length,1)
- assert.equal(STAFF_PAGES.some(p=>['order-management','legacy-orders','promotions','prices'].includes(p.id)),false)
+ assert.equal(STAFF_PAGES.some(p=>['order-management','legacy-orders','prices'].includes(p.id)),false)
  for(const endpoint of ['/admin/orders','/admin/legacy-orders','/admin/order-management','/admin/order-management/pdf']){
   assert.equal(allowsStaffRequest(grant,'GET',endpoint),true)
   assert.equal(allowsStaffRequest(grant,'POST',endpoint),false)

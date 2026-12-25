@@ -379,7 +379,7 @@ for (const domain of ['daily','reviews']) test(domain + ' validation, dry-run, b
   const { base, calls, uploads, env, state } = await mock(t)
   const isReview = domain === 'reviews'
   const name = isReview ? 'review.json' : 'daily.json'
-  const data = isReview ? { ...review, media: daily.media, reviewer_email: 'test@example.org' } : daily
+  const data = isReview ? { ...review, store_reply:'Thank you', media: daily.media, reviewer_email: 'test@example.org' } : daily
   const field = isReview ? 'reviews' : 'items'
   const batch = '.d4u-last-' + domain + '-push.json'
   put(name, data)
@@ -424,7 +424,21 @@ for (const domain of ['daily','reviews']) test(domain + ' validation, dry-run, b
   put(batch, { api_url: 'https://other.example', ids: [id] })
   assert.match((await run([domain,'status','--from',batch], { env, code: 1 })).error, /environment/)
   state.denied = true
-  assert.match((await run([domain,'list'], { env, code: 1 })).error, isReview ? /reviews\)/ : /products or store-settings/)
+  assert.match((await run([domain,'list'], { env, code: 1 })).error, isReview ? /reviews\)/ : /products\)/)
+})
+
+test('reviews policy reads the current revision and requires confirmation to write', async t => {
+  const { run, put } = workspace(t)
+  const { env, calls } = await mock(t)
+  const command = ['reviews','policy']
+  const policy = await run(command, {env})
+  assert.equal(policy.revision,3)
+  put('policy.json',{...policy,blocked_words:['test']})
+  const save = [...command,'--from','policy.json']
+  await run(save,{env,code:1})
+  assert.equal(calls.length,1)
+  assert.equal((await run([...save,'--yes'],{env})).revision,4)
+  assert.deepEqual(calls[1].body.blocked_words,['test'])
 })
 
 test('review source flag fills a batch default, respecting explicit sources and rejecting invalid platforms', async t => {

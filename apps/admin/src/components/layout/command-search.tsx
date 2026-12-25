@@ -158,12 +158,20 @@ export function CommandSearch({
         icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (permissions.canAccessCustomOrders) {
+    if (permissions.canAccessUnifiedOrders) {
       items.push({
         label: t('订单推进', 'Order Progress'),
         keywords: 'order-progress progress track shortlink 订单推进 进度 通知 短链 收款',
         href: '/order-progress',
         icon: <Send className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessPromotions) {
+      items.push({
+        label: t('促销与价目表', 'Promotions & Price Lists'),
+        keywords: 'promotions discounts pricing 促销 优惠码 特价 价目表',
+        href: '/marketing/promotions',
+        icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (permissions.canAccessShortLinks) {

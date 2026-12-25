@@ -720,11 +720,12 @@ export function ProductEditorSheet({
     selectedSalesChannelIds.length,
   ])
 
-  const basicBlockedByChannelsLoading = salesChannelsStatus === 'loading'
+  const canAssignChannels = canWriteNative && (!activeId || canPublishProducts)
+  const basicBlockedByChannelsLoading = canAssignChannels && salesChannelsStatus === 'loading'
   // P1-C: Strictly keep Create locked until sales channels resolve (retry only; no bypass!)
   const createBlockedByChannelsError = !activeId && salesChannelsStatus === 'error'
   const blockedByZeroSalesChannels =
-    salesChannelsStatus === 'loaded' && salesChannelMode.kind === 'empty'
+    canAssignChannels && salesChannelsStatus === 'loaded' && salesChannelMode.kind === 'empty'
   const salesChannelSubmitCheck = React.useMemo(() => {
     if (salesChannelsStatus !== 'loaded') return null
     return resolveSalesChannelSubmitPayload({
@@ -743,7 +744,7 @@ export function ProductEditorSheet({
     product?.sales_channels,
   ])
   const blockedByEmptyMultiChannelSelection = Boolean(
-    salesChannelsStatus === 'loaded' &&
+    canAssignChannels && salesChannelsStatus === 'loaded' &&
       salesChannelMode.kind === 'multi_select' &&
       salesChannelSubmitCheck &&
       !salesChannelSubmitCheck.ok &&
@@ -817,7 +818,7 @@ export function ProductEditorSheet({
 
     const seq = reqSeqRef.current
 
-    if (salesChannelsStatus === 'loading') {
+    if (basicBlockedByChannelsLoading) {
       toast.error(
         t(
           '正在加载可用销售渠道，请稍候后再保存商品',
@@ -838,7 +839,7 @@ export function ProductEditorSheet({
           })
         : null
 
-    if (channelSubmitResolution && !channelSubmitResolution.ok) {
+    if (canAssignChannels && channelSubmitResolution && !channelSubmitResolution.ok) {
       toast.error(
         channelSubmitResolution.reason === 'no_enabled_channels'
           ? t(
@@ -899,7 +900,7 @@ export function ProductEditorSheet({
         title: cleanTitle,
         subtitle: subtitle.trim() || null,
         handle: cleanHandle,
-        status,
+        status: permissions.isSuperAdmin ? status : 'draft',
         description: description.trim() || null,
         categories: selectedCategoryIds.map(id => ({ id })),
         tags: selectedTagIds.map(id => ({ id })),
@@ -935,7 +936,7 @@ export function ProductEditorSheet({
     if (inFlightBasicSaves.has(targetId)) return
 
     const includeSalesChannels = Boolean(
-      channelSubmitResolution?.ok && channelSubmitResolution.includeInPayload
+      canPublishProducts && channelSubmitResolution?.ok && channelSubmitResolution.includeInPayload
     )
     const nextSalesChannelIds =
       channelSubmitResolution?.ok ? channelSubmitResolution.salesChannelIds : selectedSalesChannelIds
@@ -944,7 +945,7 @@ export function ProductEditorSheet({
       title: cleanTitle,
       subtitle: subtitle.trim() || null,
       handle: cleanHandle,
-      ...(status !== initialStatus ? { status } : {}),
+      ...(permissions.isSuperAdmin && status !== initialStatus ? { status } : {}),
       description: description.trim() || null,
       ...(categoriesDirty ? { categories: selectedCategoryIds.map(id => ({ id })) } : {}),
       ...(tagsDirty ? { tags: selectedTagIds.map(id => ({ id })) } : {}),
@@ -1854,11 +1855,11 @@ export function ProductEditorSheet({
                       <AlertDescription>
                         {canPublishProducts
                           ? t(
-                              '当前可操作商品上架或下架；基础信息、分类与图片仅超管可改，定制报价、扩展属性与视频仍可编辑。',
+                              '当前可操作商品上架或下架；编辑基础信息、分类与图片需商品管理权限，定制报价、扩展属性与视频仍可编辑。',
                               'You can publish or unpublish this product. Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
                             )
                           : t(
-                              '基础信息、分类与图片仅超管可改；定制报价、扩展属性与视频仍可编辑。',
+                              '编辑基础信息、分类与图片需商品管理权限；定制报价、扩展属性与视频仍可编辑。',
                               'Basic details, taxonomy & images are read-only; pricing spec, attributes & video remain editable.'
                             )}
                       </AlertDescription>
@@ -1920,7 +1921,7 @@ export function ProductEditorSheet({
                         <div className="space-y-1.5">
                           <Label htmlFor="prod-status">{t('商品状态', 'Status')}</Label>
                           <Select
-                            disabled={!canWriteNative || savingBasic || !isProductLoaded}
+                            disabled={!permissions.isSuperAdmin || savingBasic || !isProductLoaded}
                             value={status}
                             onValueChange={v => setStatus(normalizeStatus(v))}
                           >
@@ -2068,7 +2069,11 @@ export function ProductEditorSheet({
                             )}
                         </div>
 
-                        {salesChannelsStatus === 'loading' ? (
+                        {!canAssignChannels ? (
+                          <p className="text-xs text-muted-foreground">
+                            {t('保存将保留现有渠道，调整渠道需商品上架/下架权限。', 'Saving preserves current channels. Changing them requires publication access.')}
+                          </p>
+                        ) : salesChannelsStatus === 'loading' ? (
                           <div className="space-y-2" data-testid="sales-channels-loading-hint">
                             <Skeleton className="h-14 w-full" />
                             <p className="text-xs text-muted-foreground">
@@ -2247,7 +2252,7 @@ export function ProductEditorSheet({
                                   >
                                     <Checkbox
                                       checked={checked}
-                                      disabled={!canWriteNative}
+                                      disabled={!canAssignChannels}
                                       data-testid={`sales-channel-checkbox-${sc.id}`}
                                       onCheckedChange={val =>
                                         handleToggleSalesChannel(sc.id, val === true)
@@ -2296,7 +2301,7 @@ export function ProductEditorSheet({
                                           {t('已停用', 'Disabled')}
                                         </Badge>
                                       </div>
-                                      {canWriteNative && (
+                                      {canAssignChannels && (
                                         <Button
                                           type="button"
                                           size="sm"
@@ -3074,7 +3079,7 @@ export function ProductEditorSheet({
                                           ) : (
                                             <Badge variant="muted" className="text-[11px]">
                                               <Lock className="h-3 w-3" />
-                                              {t('仅超管可改价', 'Superadmin only')}
+                                              {t('需商品管理权限', 'Product access required')}
                                             </Badge>
                                           )
                                         ) : res.kind === 'ambiguous' ? (
@@ -3175,7 +3180,7 @@ export function ProductEditorSheet({
                       ) : (
                         <Badge variant="muted" className="text-[11px]">
                           <Lock className="h-3 w-3" />
-                          {t('仅超管可修改图片', 'Superadmin only')}
+                          {t('需商品管理权限', 'Product access required')}
                         </Badge>
                       )}
                     </div>

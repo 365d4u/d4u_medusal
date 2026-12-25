@@ -167,7 +167,7 @@ export function CategoryEditorSheet({
               <Alert variant="warning">
                 <Lock className="h-4 w-4" />
                 <AlertDescription>
-                  {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
+                  {t('修改需商品管理权限。', 'Product access required.')}
                 </AlertDescription>
               </Alert>
             )}

@@ -120,8 +120,9 @@ export function NativeOrderActions({
     nativeOrder.id === orderCenterDetail.order_id
   const canWrite = canPerformNativeStandardWrite(
     isAuthoritativeStandard ? orderCenterDetail.order_kind : null,
-    permissions.isSuperAdmin
+    permissions.canAccessNativeOrders
   )
+  const canRefund = canWrite && permissions.isSuperAdmin
 
   const fulfillmentState = React.useMemo(
     () => classifyFulfillmentState(nativeOrder, orderCenterDetail),
@@ -292,7 +293,7 @@ export function NativeOrderActions({
     )
   }, [fulfillmentState.unshippedFulfillments])
 
-  // Fetch stock locations only when super_admin can actually create a new fulfillment (P1-2)
+  // Fetch stock locations only when staff can actually create a new fulfillment (P1-2)
   React.useEffect(() => {
     if (!canWrite || fulfillmentState.mode !== 'create_and_ship' || !actionGates.fulfill.allowed) {
       return
@@ -339,7 +340,7 @@ export function NativeOrderActions({
   }, [eligibleRefundPayments, refundPaymentId])
 
   const openRefundDialog = (preferredPaymentId?: string) => {
-    if (controlsLocked || !canWrite || !actionGates.refund.allowed) return
+    if (controlsLocked || !canRefund || !actionGates.refund.allowed) return
     const target =
       (preferredPaymentId && eligibleRefundPayments.find(p => p.id === preferredPaymentId)) ||
       eligibleRefundPayments[0] ||
@@ -838,7 +839,7 @@ export function NativeOrderActions({
   }
 
   const handleConfirmRefund = async () => {
-    if (!canWrite || controlsLocked || !actionGates.refund.allowed) return
+    if (!canRefund || controlsLocked || !actionGates.refund.allowed) return
 
     const targetOrderId = nativeOrder.id
     const originSessionId = sheetSessionId
@@ -991,7 +992,7 @@ export function NativeOrderActions({
     <div className="space-y-4" data-testid="native-order-actions">
       <Separator />
 
-      {/* Compact read-only notice for non-superadmin staff */}
+      {/* Compact read-only notice for staff without order access */}
       {!canWrite && (
         <div
           className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground flex items-center gap-2"
@@ -1000,8 +1001,8 @@ export function NativeOrderActions({
           <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span>
             {t(
-              '当前账号为只读权限，现货订单发货、取消与退款仅限超级管理员操作。',
-              'Read-only access: standard order fulfillment, cancellation, and refunds require Super Admin.'
+              '发货及取消现货订单需产品订单权限。',
+              'Standard order access required for shipment and cancellation.'
             )}
           </span>
         </div>
@@ -1478,7 +1479,7 @@ export function NativeOrderActions({
             <CreditCard className="h-3.5 w-3.5 text-muted-foreground" />
             <span>{t('支付流水与原路退款', 'Payments & Refunds')}</span>
           </h4>
-          {canWrite && eligibleRefundPayments.length > 0 && actionGates.refund.allowed && (
+          {canRefund && eligibleRefundPayments.length > 0 && actionGates.refund.allowed && (
             <Button
               type="button"
               variant="outline"
@@ -1539,7 +1540,7 @@ export function NativeOrderActions({
         )}
 
         {/* Order-center refund block notice when payments exist but refund gate is blocked */}
-        {canWrite &&
+        {canRefund &&
           payments.length > 0 &&
           !actionGates.refund.allowed &&
           actionGates.refund.reason && (
@@ -1695,7 +1696,7 @@ export function NativeOrderActions({
         )}
       </div>
 
-      {/* 3. Cancel Order Section (Super Admin only) */}
+      {/* 3. Cancel Order Section */}
       {canWrite && (
         <>
           <Separator />
