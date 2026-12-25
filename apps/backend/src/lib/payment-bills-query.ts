@@ -8,6 +8,7 @@ import {
   type PaymentBillRef, type PaymentBillsListResponse, type PaymentBillSource,
 } from '../shared/contracts'
 import { invoiceReportDate, INVOICE_TIMEZONE } from './invoice-reporting'
+import { hasUnifiedPayments } from '../modules/payment-shared/target'
 import { billProjection } from './payment-bills-sql'
 import { billItem, cents } from './payment-bills-view'
 import { currentStaffGrant, type StaffGrant } from './staff-access'
@@ -87,7 +88,8 @@ async function projection(access: BillAccess, search: boolean, selected?: Paymen
   const legacy = invoices && access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  return {legacy,sql:native || legacy || deposits || checkout ? billProjection(native,legacy,search,!!selected,deposits,checkout,true,orders) : null}
+  const unified = native && await hasUnifiedPayments(db())
+  return {legacy,sql:native || legacy || deposits || checkout ? billProjection(native,legacy,search,!!selected,deposits,checkout,true,orders,unified) : null}
 }
 
 // Restrict large JSON snapshots and line-item lookups to the requested page.

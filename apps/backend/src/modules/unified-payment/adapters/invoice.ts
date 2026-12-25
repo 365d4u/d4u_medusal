@@ -28,7 +28,9 @@ function summary(view:any,sharePath:boolean) {
 
 export class InvoiceAdapter implements FulfillmentAdapter {
   constructor(private scope:MedusaContainer,private pool:Pool) {}
-  private async quote(record:any,preview=false,sharePath=false):Promise<Quote> {
+  private async quote(record:any,preview=false,sharePath=false):Promise<Quote & {
+    status:string; nativeTargetOrderId:string|null
+  }> {
     const order=preview?await invoiceOrder(this.scope,record):await invoiceOrderSnapshot(this.scope,record,this.pool)
     const collection=order.payment_collections.find(c=>c.id===record.payment_collection_id)
     const cents=Number(minorUnits(record.amount))
@@ -38,6 +40,9 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     // The legacy page's return flag is only a browser hint. Retain server receipts.
     const sanitized={...record,installment_return_session_id:null,klarna_return_session_id:null}
     const status=invoiceStatus(sanitized,order)
+    // A partial payment is also a conflict for an intent covering the full bill.
+    if (!preview && order.payment_collections.some(c=>Number(c.captured_amount)>0 &&
+        (c.id!==collection.id || minorUnits(c.captured_amount)!==BigInt(cents) || Number(c.refunded_amount)>0))) changed()
     const invoice=preview?summary(invoiceView(sanitized,order),sharePath):undefined
     if (invoice && status==='paid') {
       const times=await oceanPaidTimes(this.pool,capturedSessions(order))
@@ -48,9 +53,11 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     const paymentVersion=Number(record.payment_version??0)
     const revision=sha256(JSON.stringify([String(record.display_id),cents,record.currency_code,paymentVersion,
       record.contact_version??0,record.target_order_id??null]))
-    return {type:'invoice',invoice,id:order.id,display:String(record.display_id),revision,cents,currency:record.currency_code,
+    return {type:'invoice',invoice,status,nativeTargetOrderId:order.metadata.target_order_id??null,
+      id:order.id,display:String(record.display_id),revision,cents,currency:record.currency_code,
       customer:order.customer_id,owner:order.email,resources:[invoiceKey(order.id)],items:installmentItems(order),
-      paid:!['unpaid','failed'].includes(status),plan:{collection:collection.id,paymentVersion,exempt:order.metadata.no_ocean_limit===true}}
+      paid:!['unpaid','failed'].includes(status),plan:{collection:collection.id,paymentVersion,
+        targetOrderId:record.target_order_id??null,exempt:order.metadata.no_ocean_limit===true}}
   }
   async resolve({target,contact}:UnifiedResolve,create?:UnifiedCreate):Promise<Quote> {
     if (target.kind!=='invoice' && target.kind!=='legacy_invoice') absent()
@@ -79,15 +86,27 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     }
     return {...q,contact:payer}
   }
-  async validate(i:Intent) {
+  private async check(i:Intent,stage:'before_capture'|'posting') {
     const q=await this.quote(await invoiceRecord(i.target_display_ref))
-    if (q.paid || q.id!==i.target_id || q.revision!==i.target_revision || q.plan.collection!==i.plan_json.collection ||
+    if (q.id!==i.target_id || q.display!==i.target_display_ref || q.plan.collection!==i.plan_json.collection ||
         q.cents!==Number(i.amount_cents) || q.currency!==i.currency_code || (q.customer??null)!==i.customer_id ||
-        (q.owner??null)!==i.owner_email) changed()
+        (q.owner??null)!==i.owner_email || q.plan.paymentVersion!==i.plan_json.paymentVersion) changed()
+    // The full revision protects checkout. After debit a note edit must not
+    // invalidate the frozen payer, amount or allocation. For older plans the
+    // original target is also recorded on the native order at invoice creation.
+    const target='targetOrderId' in i.plan_json ? i.plan_json.targetOrderId : q.nativeTargetOrderId
+    if (q.revision!==i.target_revision && (stage==='before_capture' || q.plan.targetOrderId!==target)) changed()
+    // A crash can occur after the local capture but before marking the intent
+    // settled. Only this exact posting may recover an already-paid invoice.
+    if (q.paid && !(stage==='posting' && q.status==='paid' && i.posting_session_id &&
+        (await postingFact(this.pool,i.posting_session_id,i.target_id))?.source_session===i.intent_no)) changed()
+  }
+  validate(i:Intent) {
+    return this.check(i,'before_capture')
   }
   async fulfill(i:Intent) {
     const collection=i.plan_json.collection
-    if (!i.posting_session_id) await this.validate(i)
+    await this.check(i,'posting')
     await postLocally(this.scope,this.pool,i,collection,async session=>{
       if (await postingFact(this.pool,session,i.target_id)) return
       const service=this.scope.resolve(Modules.PAYMENT)

@@ -48,7 +48,12 @@ export async function shippingPaymentCases(t: TestContext, runtime: Customizatio
     const paid = await getBill(rt.reader,b.id)
     assert.equal(paid.paid_total_cents,900)
     assert.equal(paid.provider_payment_id,intents.find(i=>i.status==='settled')!.provider_payment_id)
-    assert.equal(intents.find(i=>i.status!=='settled')!.failure_code,'SHIPPING_BILL_NOT_PAYABLE')
+    // Both cards share the shipping bill. Arbitration now precedes allocation.
+    assert.equal(intents.find(i=>i.status!=='settled')!.failure_code,'ADDITIONAL_CAPTURE')
+    const evidence=await rt.reader.query(`SELECT allocation_status FROM d4u_payment_gateway_evidence
+      WHERE business_env='test' AND session_id=ANY($1::text[]) ORDER BY allocation_status`,
+      [sessions.map(i=>i.intent_no)])
+    assert.deepEqual(evidence.rows.map(e=>e.allocation_status),['allocated','unallocated_extra_capture'])
   })
   await t.test('PG17 mixed PayPal return, independent shipping ledger and serialized partial and full refunds',async()=>{
     const order = await createCustomDraft(rt,{actor:admin,body:{customer_email:email,title:'Local',

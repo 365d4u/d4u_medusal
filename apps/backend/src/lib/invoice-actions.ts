@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { cancelOrderWorkflow } from '@medusajs/medusa/core-flows'
-import { MedusaError, Modules } from '@medusajs/framework/utils'
+import { MedusaError } from '@medusajs/framework/utils'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import type { Row } from '../modules/customization/store'
 import { accountDatabase } from '../modules/customer-account/database'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database, sha256 } from '../modules/payment-shared/security'
-import { invoicePaymentLock, invoiceOrder, invoiceOrderSnapshot, invoiceRecord, invoiceStatus, invoiceView } from './invoices'
+import { invoiceStaffWrite, invoiceOrder, invoiceOrderSnapshot, invoiceRecord, invoiceStatus, invoiceView } from './invoices'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { requireMutableInvoice } from './invoice-mutations'
 import { invoiceAttemptFailed } from './invoice-payment-status'
@@ -66,8 +66,7 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
   action: 'resend' | 'void', requestId?: string) {
   const db = database(process.env.DATABASE_URL!)
   const initial = await invoiceRecord(number)
-  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(initial),async () => {
-    const record = await invoiceRecord(number)
+  return invoiceStaffWrite(scope,initial,async record => {
     if (action === 'void') await voidInvoice(scope,record,actor)
     const order = await invoiceOrder(scope,record)
     const invoice = invoiceView(record,order,true)
@@ -86,5 +85,5 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
     const resend = sha256(actor + ':' + requestId)
     await enqueueInvoiceEmail(record,invoice,resend)
     return { invoice, queued: true }
-  },{timeout:30})
+  })
 }

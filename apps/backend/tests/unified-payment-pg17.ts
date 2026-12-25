@@ -10,7 +10,7 @@ import { managedCheckoutError } from '../src/lib/storefront-cart-access'
 import { blockedByUnified } from '../src/modules/payment-shared/target'
 import { pendingIntent } from '../src/modules/customization/card-recovery'
 import { Modules,PaymentSessionStatus } from '@medusajs/framework/utils'
-import { addToCartWorkflow, updateProductVariantsWorkflow, createCartWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow,
+import { cancelOrderWorkflow, capturePaymentWorkflow, addToCartWorkflow, updateProductVariantsWorkflow, createCartWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow,
   createStoresWorkflow, addShippingMethodToCartWorkflow } from '@medusajs/medusa/core-flows'
 import legacyExpiry from '../src/jobs/storefront-checkout-expiry'
 import expiry from '../src/jobs/unified-payment-expiry'
@@ -20,7 +20,12 @@ import { createPaymentIntent, confirmCustomWebhook } from '../src/workflows/cust
 import { drainPaidNotifications } from '../src/lib/paid-notifications'
 import { prepareCustomerRetry } from '../src/lib/klarna-notifications'
 import configure from '../src/scripts/configure-store'
-import { allocatedInvoice,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceCompatKey, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
+import { POST as changePolicy } from '../src/api/admin/invoices/[number]/payment-policy/route'
+import { invoiceAction } from '../src/lib/invoice-actions'
+import { invoiceStaffDetail } from '../src/lib/invoice-reporting'
+import { selectedBills } from '../src/lib/payment-bills-query'
+import { storeInvoiceEndpoint } from '../src/lib/store-invoice-http'
+import { allocatedInvoice,updateInvoiceContact,invoiceStaffWrite,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceRecordByToken, invoiceCompatKey, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { paymentCore } from '../src/modules/unified-payment/runtime'
@@ -430,6 +435,134 @@ export default async function run(args:ExecArgs) {
       console.info('PASS Wave 2 native + payit, regions, PayPal 404, edited addresses, return binding, rollback receipt')
     }
     await invoiceEntry()
+    const patchBill=async(record:Row,patch:Row)=>db.query(
+      "UPDATE d4u_content_record SET payload=payload||$2::jsonb WHERE key=$1",['invoice:'+record.display_id,patch])
+    const billFor=async(ref:string)=>invoiceRecord((await intent(db,ref)).target_display_ref)
+    const edit={contact_version:0,email:'recipient@example.test',note:'New note'}
+    async function rollbackInvoice(record:Row & {display_id:number;token:string},status:string,blocked=true) {
+      const number=String(record.display_id)
+      const before=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED
+      process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='false'
+      try {
+        const staff=await invoiceStaffDetail(container,number)
+        assert.equal(staff.invoice.status,status)
+        assert.ok(staff.attempts.length,'show the headless attempt before a native session exists')
+        const [bill]=await selectedBills({sources:['medusa_invoice'],grant:{super_admin:true} as any},
+          [{source:'medusa_invoice',ref:number}])
+        assert.equal(bill.status,status)
+        for (const link of ['token','number'] as const) {
+          const req={scope:container,params:{number,token:invoiceUnifiedToken(record)},
+            headers:{'x-invoice-key':invoiceCompatKey(record.token)}}
+          let view:Row|undefined
+          await storeInvoiceEndpoint(link,'view')(req as any,{setHeader(){},json(result:Row){view=result.invoice}} as any)
+          assert.equal(view?.status,status)
+          if (status==='approved') assert.equal(view?.payment_choice.provider_id,'pp_oceanpayment-klarna_oceanpayment')
+          assert.doesNotMatch(JSON.stringify(view),/upi_|upc_|d4u_pi_/)
+        }
+        if (!blocked) return
+        const conflict={code:'INVOICE_ON_HOLD'}
+        await assert.rejects(updateInvoiceContact(container,record,edit,'staff'),conflict)
+        await assert.rejects(invoiceAction(container,number,'staff','void'),conflict)
+        await assert.rejects(invoiceAction(container,number,'staff','resend',randomUUID()),conflict)
+        let response=0
+        await changePolicy({scope:container,params:{number},body:{no_ocean_limit:true},auth_context:{actor_id:'staff'}} as any,
+          {status(code:number){response=code;return {json(){}}}} as any)
+        assert.equal(response,409)
+        assert.deepEqual(await invoiceRecord(number),record)
+        const native=await container.resolve(Modules.ORDER).retrieveOrder(record.order_id)
+        assert.equal(native.status,'pending')
+        assert.equal(native.email,contact.email)
+        assert.notEqual(native.metadata?.no_ocean_limit,true)
+        assert.equal((await one("SELECT count(*) n FROM d4u_content_record WHERE key LIKE 'invoice-mail:%' AND payload->>'order_id'=$1",
+          [record.order_id])).n,'0')
+      } finally { process.env.UNIFIED_PAYMENT_INVOICE_ENABLED=before }
+    }
+    async function staffFences() {
+      const fresh=await invoice()
+      const request={version:1 as const,target:fresh,contact}
+      const {target_revision,amount_cents,currency_code,display_ref}=await core.resolve(request)
+      const original=await invoiceRecord(display_ref)
+      await invoiceStaffWrite(container,original,async()=>{
+        await assert.rejects(core.create({...request,target_revision,amount_cents,currency_code,
+          channel:'ocean_card',platform:'web'},randomUUID()),{code:'LEGACY_PAYMENT_IN_PROGRESS'})
+      })
+      const pristine=await updateInvoiceContact(container,original,edit,'staff')
+      assert.equal(pristine.invoice.email,edit.email)
+      const plan=await create(await invoice(),'klarna')
+      const bill=await billFor(plan.ref)
+      await rollbackInvoice(bill,'unpaid')
+      assert.equal((await notice(plan.ref,'-1')).status,'awaiting_clearing')
+      await rollbackInvoice(bill,'approved')
+      await db.query("UPDATE d4u_payment_intent SET recovery_lease_until=now()+interval '1 minute' WHERE id=$1",[plan.ref])
+      assert.equal((await notice(plan.ref)).status,'captured_pending_fulfillment')
+      await rollbackInvoice(bill,'on_hold')
+      // Reproduce a pre-fix plan without a separate allocation target snapshot.
+      await db.query("UPDATE d4u_payment_intent SET plan_json=plan_json-'targetOrderId' WHERE id=$1",[plan.ref])
+      await patchBill(bill,{contact_version:1,note:'Historical note edit'})
+      const resume=async()=>{
+        await db.query(`UPDATE d4u_payment_intent SET status='captured_pending_fulfillment',
+          next_recovery_at=now(),recovery_lease_until=NULL WHERE id=$1`,[plan.ref])
+        await recovery(container)
+        assert.equal((await intent(db,plan.ref)).status,'settled')
+      }
+      await resume()
+      await resume() // crash between native capture and final intent update
+      await rollbackInvoice(await billFor(plan.ref),'paid')
+      assert.equal((await one('SELECT count(*) n FROM payment WHERE payment_collection_id=$1 AND captured_at IS NOT NULL',
+        [bill.payment_collection_id])).n,'1')
+      const pending=await create(await invoice(),'paypal')
+      psp.pending()
+      try {assert.equal((await confirm(pending.return_token!)).clearing_kind,'paypal_pending')}
+      finally {psp.pending(false)}
+      await rollbackInvoice(await billFor(pending.ref),'on_hold')
+      console.info('PASS Wave 2 staff fences and rollback reads, signed 80000, PayPal pending, note drift and native posting replay')
+
+      const before=await create(await invoice(),'paypal')
+      const calls=psp.captures.length
+      await patchBill(await billFor(before.ref),{contact_version:1,note:'Changed before approval'})
+      assert.equal((await confirm(before.return_token!)).error?.code,'TARGET_AMOUNT_CHANGED')
+      assert.equal(psp.captures.length,calls)
+      for (const change of ['amount','currency','paid','cancel']) {
+        const started=await create(await invoice(),'ocean_card')
+        const record=await billFor(started.ref)
+        if (change==='cancel') await cancelOrderWorkflow(container).run({input:{order_id:record.order_id,no_notification:true}})
+        else if (change==='paid') {
+          const other=await payment.createPaymentSession(record.payment_collection_id,{
+            provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}})
+          const auth=await payment.authorizePaymentSession(other.id,{})
+          assert.ok(auth)
+          await capturePaymentWorkflow(container).run({input:{payment_id:auth.id}})
+        } else await patchBill(record,change==='amount'?{amount:151}:{currency_code:'eur'})
+        const result=await notice(started.ref)
+        assert.equal(result.status,'manual_review_required')
+        assert.equal(result.error?.code,'TARGET_AMOUNT_CHANGED')
+        assert.equal((await intent(db,started.ref)).posting_session_id,null)
+      }
+      console.info('PASS Wave 2 strict pre-capture version and post-capture paid, cancellation, amount and currency conflicts')
+
+      for (const status of ['cancelled','expired','failed']) {
+        const target=await invoice()
+        const first=await create(target,'klarna')
+        if (status==='failed') await notice(first.ref,'0')
+        else if (status==='expired') {
+          await db.query('UPDATE d4u_payment_intent SET expires_at=now() WHERE id=$1',[first.ref])
+          await expiry(container)
+        } else await core.cancel(first.ref,first.capability_token!)
+        assert.equal((await intent(db,first.ref)).status,status)
+        const record=await billFor(first.ref)
+        await rollbackInvoice(record,'unpaid',false)
+        const saved=await updateInvoiceContact(container,record,edit,'staff')
+        assert.equal(saved.invoice.contact_version,1)
+        assert.equal(saved.invoice.invoice_email,edit.email)
+        assert.equal((await container.resolve(Modules.ORDER).retrieveOrder(record.order_id)).email,contact.email)
+        const retry=await create(target,'ocean_card')
+        await core.cancel(retry.ref,retry.capability_token!)
+        const voided=await invoiceAction(container,String(record.display_id),'staff','void')
+        assert.equal(voided.invoice.status,'canceled')
+      }
+      console.info('PASS Wave 2 terminal attempts permit edits, retry and void while preserving the native payer email')
+    }
+    await staffFences()
     const woo={kind:'legacy_invoice' as const,number:'100709',key:'wc_order_1234567890123'}
     await db.query(`CREATE TABLE IF NOT EXISTS d4u_woo_payment_link
       (order_number bigint PRIMARY KEY,key_hash text,alias_hash text,token text,amount numeric)`)
@@ -731,10 +864,10 @@ export default async function run(args:ExecArgs) {
       VALUES ('rollback','rollback','unused','rollback','rollback',$1,'rev','pp_paypal_paypal','web',
         '150.00','usd','awaiting_provider',now()+interval '5 minutes','old-session',$2)`,[fenced.cart_id,fenceColl])
     const assertNoOldCapture=()=>assert.rejects(beginStorefrontCapture(url.href,'rollback','old-session'),/no longer eligible/)
-    const assertNoInvoice=async()=>{
+    const assertNoInvoice=async(expected=/not been confirmed/)=>{
       assert.equal(await allocatedInvoice(billRecord.order_id),true)
-      await assert.rejects(beginInvoicePayment(container,billRecord,{},'8.8.8.8'),/not been confirmed/)
-      await assert.rejects(changeInvoicePaymentMethod(container,billRecord,{}),/not been confirmed/)
+      await assert.rejects(beginInvoicePayment(container,billRecord,{},'8.8.8.8'),expected)
+      await assert.rejects(changeInvoicePaymentMethod(container,billRecord,{}),expected)
     }
     process.env.UNIFIED_PAYMENT_CART_ENABLED=process.env.UNIFIED_PAYMENT_CARD_ENABLED=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='false'
     for (const status of ['created','awaiting_customer','capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
@@ -746,6 +879,7 @@ export default async function run(args:ExecArgs) {
       await assert.rejects(legacyCart(fenced.cart_id),{code:'PAYMENT_IN_PROGRESS'})
       await assertNoOldCapture()
       await assertNoInvoice()
+      if (status==='capturing' || status==='manual_review_required') await rollbackInvoice(billRecord,'on_hold')
       for (const c of [false,true]) {
         const id=c?cardRow.target_id:orderId
         assert.ok(await pendingIntent(db,c?id:null,c?cardRow.plan_json.selected:[id]))
@@ -760,7 +894,8 @@ export default async function run(args:ExecArgs) {
         VALUES ('test','ocean',$1,$2,$3,'prior',15000,'usd','manual_resolution_required')`,['prior-'+type,type,id])
     }
     await assertNoOldCapture()
-    await assertNoInvoice()
+    await rollbackInvoice(billRecord,'on_hold')
+    await assertNoInvoice(/Payment is awaiting confirmation/)
     process.env.UNIFIED_PAYMENT_CART_ENABLED=process.env.UNIFIED_PAYMENT_CARD_ENABLED=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='true'
     console.info('PASS P0-2 disabled flags, all four target types, six active v2 states, legacy captures and manual evidence fences')
 
@@ -863,6 +998,14 @@ export default async function run(args:ExecArgs) {
     const total=await one('SELECT count(*) n FROM d4u_payment_intent')
     await migration('down')
     assert.equal((await one("SELECT to_regclass('d4u_payment_intent') AS active")).active,null)
+    const legacyOnly=await invoice()
+    assert.ok(legacyOnly.kind==='invoice')
+    const unmigrated=await invoiceRecordByToken(legacyOnly.token)
+    const mutable=await updateInvoiceContact(container,unmigrated,edit,'staff')
+    assert.equal(mutable.invoice.status,'unpaid')
+    assert.equal(mutable.invoice.email,edit.email)
+    assert.equal((await invoiceAction(container,String(unmigrated.display_id),'staff','void')).invoice.status,'canceled')
+    console.info('PASS Wave 2 pre-migration invoice read, edit and void')
     await migration('up')
     assert.equal((await one('SELECT count(*) n FROM d4u_payment_intent')).n,total.n)
     assert.equal((await intent(db,i.id)).status,'settled')

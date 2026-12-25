@@ -70,7 +70,8 @@ export function billItem(row: Row, grant: StaffGrant): PaymentBillListItem {
   const displayNumber = deposit ? depositBillNumber(row) : row.number
   const checkout = row.source==='standard_checkout'
   const recipient = checkout ? text(row.info?.payer) : deposit ? deposit.customer_email : native ? text(doc.email) ?? text(doc.invoice_email_recipient) : text(doc.billing_email) ?? text(billing?.email)
-  const mutable = !checkout && native && !row.info?.authorized && row.risk==='clear' && ['unpaid','failed'].includes(row.status)
+  const mutable = !checkout && native && !row.info?.authorized && !row.info?.unified_active &&
+    row.risk==='clear' && ['unpaid','failed'].includes(row.status)
   const edit = mutable && (grant.super_admin || grant.create_invoices===true)
   const paypal = [...array(doc.meta_data),...array(doc.woo_rest?.meta_data)].find(m=>['_ppcp_paypal_order_id','_paypal_order_id'].includes(m.key))
   return {

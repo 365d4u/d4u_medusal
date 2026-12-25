@@ -1,6 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { subscribeToInvoicePayment } from '../../../../../lib/invoice-payment-events'
 import { database } from '../../../../../modules/payment-shared/security'
+import { invoiceProtection } from '../../../../../lib/invoice-payment-protection'
 import { invoicePaymentState } from '../../../../../lib/invoice-payment-status'
 import { invoiceOrderSnapshot, invoiceRecord } from '../../../../../lib/invoices'
 
@@ -52,10 +53,12 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
         LEFT JOIN d4u_content_record legacy ON legacy.key=$3 AND legacy.deleted_at IS NULL
         WHERE o.id=$1 AND o.deleted_at IS NULL ORDER BY s.id`,[current.order_id,current.payment_collection_id,
           current.created_by==='api:woo-bill'?'order:'+current.display_id:null])
-      const next = JSON.stringify([current.payment_version,current.payment_provider,current.amount,
+      const protection = await invoiceProtection(db,current.order_id)
+      const next = JSON.stringify([protection.status,current.payment_version,current.payment_provider,current.amount,
         current.installment_return_session_id,current.klarna_return_session_id,rows])
       if (version===next) return
       const order = await invoiceOrderSnapshot(req.scope, current, db)
+      order.invoice_protection=protection
       version=next
       const { status, payment_reason } = invoicePaymentState(current, order)
       const data = JSON.stringify({ status, payment_reason })
