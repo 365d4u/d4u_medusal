@@ -156,8 +156,8 @@ const CARD_CHANNEL_META: Record<
 > = {
   paypal_ppcp: {
     logoProvider: 'pp_paypal_paypal',
-    label: 'PayPal · Pay in 4',
-    detailNote: 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.',
+    label: 'PayPal',
+    detailNote: 'Pay via PayPal.',
   },
   ocean_card: {
     logoProvider: 'pp_oceanpayment_oceanpayment',

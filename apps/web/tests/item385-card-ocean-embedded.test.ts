@@ -277,6 +277,18 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
     )
   })
 
+  it('keeps PayPal checkout radio titles and details free of Pay in 4 promotions', () => {
+    for (const rel of [
+      'src/components/checkout/CheckoutPageClient.tsx',
+      'src/components/InvoiceCheckoutClient.tsx',
+      'src/components/CardCheckoutClient.tsx',
+      'src/components/PaymentMethodSelector.tsx',
+      'src/lib/invoice-api.ts',
+    ]) {
+      assert.doesNotMatch(readFileSync(join(WEB_ROOT, rel), 'utf8'), /Pay in 4/i, rel)
+    }
+  })
+
   it('maps PAYMENT_FAILED and UNVERIFIED_PAYMENT to customer-safe copy and preserves source invariants', () => {
     assert.match(
       describeStoreError(new StoreApiError(409, 'PAYMENT_FAILED', 'Raw gateway trace'), {
@@ -774,14 +786,14 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       els.map((el) => el.textContent?.trim() ?? '')
     )
     assert.deepEqual(labelTexts, [
-      'PayPal · Pay in 4',
+      'PayPal',
       'Debit or Credit Card Payment',
       'Apple Pay',
       'Pay with Klarna',
       'Afterpay',
     ])
     const bodyText = await radioGroup.innerText()
-    assert.match(bodyText, /Pay in full or Pay in 4/i)
+    assert.doesNotMatch(bodyText, /Pay in 4/i)
     assert.doesNotMatch(bodyText, /Visa, Mastercard, and American Express/i)
     assert.doesNotMatch(bodyText, /Pay securely with Apple Pay/i)
     assert.doesNotMatch(bodyText, /4 interest-free payments/i)

@@ -359,9 +359,8 @@ export function resolveInvoicePaymentMethods(
     out.push({
       id: 'pp_paypal_paypal',
       label: m.label || 'PayPal',
-      subtitle: 'Pay in full or Pay in 4 with PayPal',
+      subtitle: 'Pay via PayPal.',
       available: true,
-      badge: 'Pay in 4',
     })
   }
 

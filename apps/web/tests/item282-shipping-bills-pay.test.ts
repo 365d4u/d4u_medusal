@@ -1840,7 +1840,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
 
     // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with native radio semantics (zero subtitles / Express / hosted checkout copy)
     const expectedLabels: Array<[string, string]> = [
-      ['card-payment-method-paypal_ppcp', 'PayPal · Pay in 4'],
+      ['card-payment-method-paypal_ppcp', 'PayPal'],
       ['card-payment-method-ocean_card', 'Debit or Credit Card Payment'],
       ['card-payment-method-ocean_applepay', 'Apple Pay'],
       ['card-payment-method-klarna', 'Pay with Klarna'],

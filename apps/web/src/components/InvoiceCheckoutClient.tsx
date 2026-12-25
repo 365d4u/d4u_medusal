@@ -1277,11 +1277,11 @@ export function InvoiceCheckoutClient({
       ? 'Debit or Credit Card Payment'
       : plan === 'Klarna'
         ? 'Pay with Klarna'
-        : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal · Pay in 4' : 'Apple Pay')
+        : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
     const detailNote = plan
       ? 'Continue with ' + plan + ' to view your payment options.'
       : method.id === 'pp_paypal_paypal'
-        ? 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.'
+        ? 'Pay via PayPal.'
         : 'Pay with Apple Pay on a compatible Apple device.'
     return {
       id: method.id,

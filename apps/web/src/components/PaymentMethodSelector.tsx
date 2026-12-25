@@ -187,10 +187,10 @@ export function PaymentMethodSelector({
     paypal_ppcp: {
       logoProvider: 'pp_paypal_paypal',
       title: 'PayPal',
-      checkoutTitle: 'PayPal · Pay in 4',
-      subtitle: 'Pay in full or Pay in 4 with PayPal',
+      checkoutTitle: 'PayPal',
+      subtitle: 'Pay via PayPal.',
       detailNote: 'Continue to PayPal to complete your payment securely.',
-      checkoutDetailNote: 'Pay in full or Pay in 4 with PayPal.',
+      checkoutDetailNote: 'Pay via PayPal.',
     },
     ocean_card: {
       logoProvider: 'pp_oceanpayment_oceanpayment',

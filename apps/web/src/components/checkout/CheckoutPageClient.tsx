@@ -2179,7 +2179,7 @@ export function CheckoutPageClient() {
     const apple = method.id === 'pp_oceanpayment-applepay_oceanpayment'
     return {
       id: method.id,
-      label: paypal ? 'PayPal · Pay in 4' : apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label,
+      label: paypal ? 'PayPal' : apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label,
       logoProvider: method.id,
       isCard,
       isApplePay: apple,
@@ -2187,7 +2187,7 @@ export function CheckoutPageClient() {
       optionTestId: 'payment-option-' + method.id,
       radioTestId: 'payment-method-' + method.id,
       detailNote: paypal
-        ? 'Pay in full or Pay in 4 with PayPal. Eligibility is confirmed by PayPal.'
+        ? 'Continue to PayPal to complete your purchase.'
         : plan
           ? 'Continue to ' + plan + ' to view your payment options.'
           : 'Pay with Apple Pay on a compatible Apple device.',
