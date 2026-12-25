@@ -22,7 +22,7 @@ export function redactWooUrl(value:unknown){
   if(typeof value!=='string')return '-'
   if (/\/admin\/short-links(?:[/?#]|$)/i.test(value))
     return value.split(/[?#]/,1)[0].replace(/(\/admin\/short-links)\/[^/]+\/[^/]+\/revoke\/?$/i,'$1/:namespace/:code/revoke')
-  if (/\/(?:admin\/(?:staff-access|staff\/audit-logs|customer-tools|order-progress-links|order-progress-queue|customer-profiles|unified-orders|category-preview|landing-preview|catalog-cli)|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview|preview\/(?:landing|category))(?:[/?]|$)/i.test(value))
+  if (/\/(?:admin\/(?:staff-access|staff\/audit-logs|customer-tools|order-progress(?:-links|-queue)?|customer-profiles|unified-orders|category-preview|landing-preview|catalog-cli)|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview|preview\/(?:landing|category))(?:[/?]|$)/i.test(value))
     return value.split(/[?#]/,1)[0]
   if (consentPath.test(value)) return value.split(/[?#]/, 1)[0]
   if (/\/store\/account\/(?:auth|orders\/unified)(?:[/?]|$)/i.test(value)) return value.split(/[?#]/, 1)[0]

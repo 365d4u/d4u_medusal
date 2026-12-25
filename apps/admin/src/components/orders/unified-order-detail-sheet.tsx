@@ -157,7 +157,6 @@ export function UnifiedOrderDetailSheet({
 }: UnifiedOrderDetailSheetProps) {
   const { locale, t } = useAdminI18n()
   const { permissions, transitionCapabilities } = useStaffSession()
-  const progressPaymentEnabled = transitionCapabilities.order_progress_payment_enabled
   const customOrderMutationsEnabled =
     transitionCapabilities.custom_order_admin_mutations_enabled
   const router = useRouter()
@@ -521,6 +520,7 @@ export function UnifiedOrderDetailSheet({
   )
 
   const isStandard = isStandardOrder(detail)
+  const progressPaymentEnabled = transitionCapabilities.order_progress_payment_enabled && !isStandard
   const canMutateThisOrder = isStandard || customOrderMutationsEnabled
   const isCancelled = detail?.status === 'cancelled'
 
@@ -566,6 +566,10 @@ export function UnifiedOrderDetailSheet({
     setQuickProgressError(null)
     setQuickProgressResult(null)
     setQuickProgressOpen(true)
+    if (isStandard) {
+      void handleSubmitQuickProgress()
+      return
+    }
 
     if (progressPaymentEnabled && detail.customer_no) {
       quickProgressCheckAbortRef.current?.abort()
@@ -1064,6 +1068,7 @@ export function UnifiedOrderDetailSheet({
                                 type="button"
                                 size="sm"
                                 variant={quickProgressOpen ? 'outline' : 'default'}
+                                disabled={quickProgressSubmitting}
                                 onClick={handleToggleQuickProgress}
                                 className={
                                   quickProgressOpen
@@ -1122,6 +1127,7 @@ export function UnifiedOrderDetailSheet({
                                 itemCount: 1,
                                 totalAmountCents: quickProgressResult.amountCents,
                                 orderNumbers: [quickProgressResult.orderNo],
+                                includesStandard: isStandard,
                               })
                             : ''
 
@@ -1130,7 +1136,8 @@ export function UnifiedOrderDetailSheet({
                               data-testid="detail-quick-progress-panel"
                               className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3 space-y-2.5 dark:border-border dark:bg-background"
                             >
-                              {quickProgressPreset.visibleMediaCount === 0 ? (
+                              {isStandard && quickProgressSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                              {!isStandard && quickProgressPreset.visibleMediaCount === 0 ? (
                                 <div
                                   data-testid="detail-quick-progress-no-media-hint"
                                   className="flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
@@ -1145,7 +1152,7 @@ export function UnifiedOrderDetailSheet({
                                 </div>
                               ) : null}
 
-                              <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className={isStandard && !quickProgressError ? 'hidden' : 'flex flex-wrap items-center justify-between gap-2'}>
                                 {progressPaymentEnabled ? (
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-[11px] font-medium text-muted-foreground">
@@ -1204,8 +1211,8 @@ export function UnifiedOrderDetailSheet({
                                 ) : (
                                   <span className="text-[11px] text-muted-foreground">
                                     {t(
-                                      '生成客户进度查看与设计确认通知短链',
-                                      'Create a customer progress preview & design confirmation link'
+                                      '生成客户进度通知短链',
+                                      'Create a customer progress link'
                                     )}
                                   </span>
                                 )}
@@ -2167,10 +2174,10 @@ export function UnifiedOrderDetailSheet({
                     ) : null}
                   </section>
 
-                  {/* 4. 阶段素材版本管理（仅定制订单展示，标品无条件不渲染） */}
                   {showStageMedia ? (
                     <StageMediaManager
                       orderId={detail.id}
+                      finishedOnly={isStandard}
                       groups={stageMediaGroups}
                       onRefreshOrder={loadDetail}
                       onOpenLightbox={media => setLightboxMedia(media)}

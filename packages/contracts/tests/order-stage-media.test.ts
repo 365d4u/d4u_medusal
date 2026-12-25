@@ -17,10 +17,17 @@ test('five stage gates follow recorded milestones, even after payment or cancell
     assert.deepEqual(access.map(a=>a.unlocked),ORDER_STAGE_MEDIA_BUCKETS.map((_,i)=>i<n))
     for (const a of access) assert.equal(a.lock_reason_code,a.unlocked ? null : 'STAGE_NOT_REACHED')
   }
-  for (const input of [{...order,status:'cancelled'},{...order,fulfillment_mode:'standard' as const}]) {
+  for (const input of (['bespoke','standard'] as const).map(fulfillment_mode=>({...order,fulfillment_mode,status:'cancelled'}))) {
     assert.ok(evaluateOrderStageMediaAccess({...input,current_stage:'delivered'},[file('wax'),file('casting')])
       .every(a=>!a.unlocked && !a.can_create_version))
   }
+})
+
+test('standard orders only accept finished pieces without production prerequisites',()=>{
+  const standard={...order,fulfillment_mode:'standard' as const}
+  const access=evaluateOrderStageMediaAccess(standard,[file('cad'),file('finished')])
+  assert.deepEqual(access.map(a=>[a.bucket,a.unlocked,a.can_create_version,a.media_count]),[['finished',true,true,1]])
+  assert.equal(evaluateOrderStageMediaAccess(standard,[file('finished',1,false)])[0].can_create_version,false)
 })
 
 test('visible files from any version unlock the next step, only the newest can enable a revision',()=>{

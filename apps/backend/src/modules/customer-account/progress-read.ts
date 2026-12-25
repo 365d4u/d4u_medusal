@@ -5,7 +5,7 @@ import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveRootCustomer, type CustomerRoot } from './customer-root'
 import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, studioOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
+import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderMediaBuckets, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
 
@@ -75,13 +75,13 @@ export function repriceProgressItems(items:LinkItem[],orders:Map<string,Progress
   for (const item of items) if (item.payment_card_id && stale.has(item.payment_card_id)) item.payable=false
 }
 
-function productTitle(value:string) {
+function productTitle(value:string,fallback='Custom Jewelry') {
   const title=value.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu,' ').trim()
   const internalId=/(?:ORD|OPL|CC)_[\w-]+|CUS\d{4,}|^CD\d[\w-]*$/i
   // Count seven digits across phone punctuation, stopping at jewelry units such as K, ct or mm.
   const phone=/\p{Nd}(?:[\s().+/\p{Pd}]*\p{Nd}){6}/u
   if (!title || internalId.test(title) || phone.test(title) || /\S+@\S+\.\S+/.test(title))
-    return 'Custom Jewelry'
+    return fallback
   return title.slice(0,120).replace(/[\ud800-\udbff]$/,'').trimEnd()
 }
 const cdn = 'https://img.3654u.top/'
@@ -91,18 +91,19 @@ function publicAsset(url:string) {
 export function display(order:ProgressOrder) {
   const preview = studioMedia(order.preview_url)
   return {
-    order_no:studioOrderNumber.test(order.order_no) ? order.order_no : '',
-    product_title:productTitle(order.title),
+    order_no:isProgressOrderNumber(order.order_no,order.fulfillment_mode) ? order.order_no : '',
+    product_title:order.fulfillment_mode==='standard'
+      ? productTitle(order.product_title||order.title,'Jewelry Order') : productTitle(order.title),
     thumbnail_url:preview?.type==='image' && publicAsset(preview.url) ? preview.url : null,
     current_stage:order.current_stage && studioStages.includes(order.current_stage) ? order.current_stage : null,
   }
 }
-export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'>[]) {
+export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'|'fulfillment_mode'>[]) {
   type StageMedia={kind:OrderProgressFocusStage;at:number;version_no:number;stage_version_id:string|null;preview_url:string|null}
   const latest=new Map<string,StageMedia>()
   const stages=new Map<string,StageMedia>()
   const previews=new Map<string,{at:number;url:string}>()
-  const groups=new Map(orders.map(o=>[o.order_id,orderProgressFocusStages.map(kind=>({
+  const groups=new Map(orders.map(o=>[o.order_id,orderMediaBuckets(o.fulfillment_mode).map(kind=>({
     kind,media:[] as OrderProgressTrackItem['media_groups'][number]['media'],
   }))]))
   const files=await visibleOrderMediaBatch(db,[...groups.keys()])
@@ -143,6 +144,13 @@ function summary(items:OrderProgressItem[]): OrderProgressSummary {
     paid_count:items.filter(i=>i.status==='paid').length,total_amount_cents:total,
     remaining_amount_cents:items.reduce((n,i)=>n+(i.status==='paid'?0:i.next_amount_cents),0)}
 }
+function standardStatus(order:ProgressOrder):OrderProgressTrackItem['order_status'] {
+  const states=[order.status,order.current_stage].map(value=>value?.trim().toLowerCase())
+  if (order.delivered_at || states.some(s=>s==='delivered' || s==='completed')) return 'delivered'
+  if (order.shipping_at || states.some(s=>s==='shipping' || s==='shipped')) return 'shipping'
+  return order.ready_at || states.includes('ready') ? 'ready' : 'processing'
+}
+
 export async function resolveProgressLink(db:Connection,token:string):Promise<OrderProgressTrackResponse> {
   const link = await readLink(db,token)
   if (!link) return {status:'not_found'}
@@ -156,8 +164,12 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
     const items:OrderProgressTrackItem[] = rows.map(row=>{
       const order = orders.get(row.order_id)!
       const item = projection(row,order)
-      return {...item,focus_stage:item.focus_stage??latest.get(row.order_id)?.kind??null,
-        timeline:studioStages.map(stage=>({stage,updated_at:order[`${stage}_at`]?.toISOString()??null})),
+      const standard=order.fulfillment_mode==='standard'
+      return {...item,...(standard && {fulfillment_mode:order.fulfillment_mode,order_status:standardStatus(order),
+          shipping_carrier:order.shipping_carrier,tracking_number:order.tracking_number,milestone_label:null,
+          current_stage:order.current_stage==='shipping' || order.current_stage==='delivered'?order.current_stage:null}),
+        focus_stage:standard?'finished':item.focus_stage??latest.get(row.order_id)?.kind??null,
+        timeline:standard?[]:studioStages.map(stage=>({stage,updated_at:order[`${stage}_at`]?.toISOString()??null})),
         media_groups:groups.get(row.order_id)!.map(g=>({...g,media:g.media.slice(-24)})),
         payment_url:payments && item.status==='confirmed_unpaid' && row.payable ? '/pay/'+row.payment_card_token : null}
     })
@@ -185,8 +197,9 @@ export async function listProgressLinks(db:Connection,limit:number,offset:number
   const {rows} = await db.query<Link>('SELECT l.*,l.expires_at<=now() AS expired'+from+
     ' ORDER BY l.created_at DESC,l.id LIMIT $4 OFFSET $5',[...params,limit,offset])
   const all = await readItems(db,rows.map(l=>l.id))
-  const {rows:orders} = await db.query<ProgressOrder>(`SELECT id AS order_id,order_no,title,current_stage,CASE WHEN NOT EXISTS (
-      SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible
+  const {rows:orders} = await db.query<ProgressOrder>(`SELECT id AS order_id,order_no,title,current_stage,fulfillment_mode,
+      line_items->0->>'product_title' product_title,CASE WHEN NOT EXISTS (
+      SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))
     ) THEN o.preview_url END preview_url FROM d4u_order o WHERE id=ANY($1::text[])`,[all.map(i=>i.order_id)])
   const byId = new Map(orders.map(o=>[o.order_id,o]))
   return {count,limit,offset,links:rows.map(l=>{

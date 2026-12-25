@@ -29,6 +29,7 @@ import { POST as shortRevoke } from '../src/api/admin/short-links/[namespace]/[c
 import { staffAudit } from '../src/lib/staff-audit'
 import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { GET as search } from '../src/api/admin/order-progress-links/customers/search/route'
+import { POST as createNotice } from '../src/api/admin/order-progress/route'
 import { POST as create, GET as list } from '../src/api/admin/order-progress-links/route'
 import { POST as revokeAdmin } from '../src/api/admin/order-progress-links/[id]/revoke/route'
 import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
@@ -206,6 +207,7 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   app.get(adminPath,list as express.RequestHandler)
   if (pgDir) app.post(adminPath,staffAudit as express.RequestHandler)
   app.post(adminPath,express.json(),create as express.RequestHandler)
+  app.post('/admin/order-progress',express.json(),createNotice as express.RequestHandler)
   app.post(adminPath+'/:id/revoke',express.json(),revokeAdmin as express.RequestHandler)
   const origin = await listen(t,createServer(app))
   process.env.CUSTOMER_AUTH_TRUSTED_PROXIES = '127.0.0.1'
@@ -797,29 +799,45 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   await t.test('manual links can repeat for unfinished test and standard orders and survive completion',async()=>{
     headers['x-forwarded-for']='192.0.2.31'
     const ready=await add(initialOwner,'CD26DEC0201',60000)
-    const standard=await add(cus,'CD26DEC0202')
+    const standard=await add(cus,'#687')
     await db.query("UPDATE d4u_order SET is_test=true,current_stage='ready' WHERE id=$1",[ready])
     await db.query(`UPDATE d4u_order SET fulfillment_mode='standard',current_stage='shipping',
+      shipping_carrier='顺丰',tracking_number='SF687',line_items='[{"product_title":"Gold Band"}]',
       product_total_cents=NULL,grand_total_cents=NULL WHERE id=$1`,[standard])
+    await db.query(`INSERT INTO d4u_order_stage_media
+      (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,is_visible,snapshot_at)
+      SELECT 'std-'||v,$1,'#687','website_admin','std-'||v,CASE WHEN v='hidden' THEN 'finished' ELSE v END,
+        'image','https://img.3654u.top/'||v||'.jpg',v<>'hidden',now()
+      FROM unnest(ARRAY['finished','cad','hidden']) v`,[standard])
     const ids=[ready,standard]
     const available=async()=>(await result(admin+'/orders?customer_no='+cus)).orders.map(o=>o.order_id)
     const before=await available()
     for (const order_id of ids) assert.ok(before.includes(order_id))
-    for (const q of ['CD26DEC0201','CD26DEC0202']) {
+    for (const q of ['CD26DEC0201','%23687']) {
       const {customers}=await result(admin+'/customers/search?q='+q)
       assert.ok(ids.every(id=>customers[0].orders.some(o=>o.order_id===id)))
     }
     const items=ids.map(order_id=>({order_id,amount_cents:0}))
+    delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+    await result(admin,{items:[{...items[1],focus_stage:'cad'}]},400)
+    const single=await result('/admin/order-progress',{items:[items[1]],create_short_link:true},201)
+    assert.ok(single.short_url)
     const issue=async()=>{
       const link=await result(admin,{items,create_short_link:true},201)
       assert.ok(link.short_url)
       const token=link.track_url.split('/').pop()
       assert.match(token,/^pt_[A-Za-z0-9_-]{43}$/)
       const view=await result(trackPath,{token})
-      assert.deepEqual(view.items.map(i=>i.focus_stage),[null,null])
+      assert.deepEqual(view.items.map(i=>i.focus_stage),[null,'finished'])
+      const piece=view.items[1]
+      assert.deepEqual([piece.order_no,piece.product_title,piece.fulfillment_mode,piece.order_status,
+        piece.shipping_carrier,piece.tracking_number,piece.timeline,piece.next_amount_cents,piece.payment_url],
+        ['#687','Gold Band','standard','shipping','顺丰','SF687',[],0,null])
+      assert.deepEqual(piece.media_groups,[{kind:'finished',media:[{type:'image',url:cdn+'finished.jpg'}]}])
       return token
     }
     const first=await issue(),second=await issue()
+    process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
     assert.notEqual(first,second)
     await db.query("UPDATE d4u_order SET current_stage='delivered' WHERE id=$1",[ready])
     assert.equal((await result(trackPath,{token:first})).items.length,2)

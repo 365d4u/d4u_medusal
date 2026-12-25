@@ -36,7 +36,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
   const {rows:[page]}=await db.query<Page>(`WITH RECURSIVE candidates AS (
       SELECT o.customer_no,o.order_no,o.legacy_order_no,o.title,q.order_id,q.status,q.notify_bucket,q.latest_media_at
       FROM public.d4u_order_progress_queue q JOIN public.d4u_order o ON o.id=q.order_id
-      WHERE ${progressEligible}
+      WHERE ${progressEligible} AND (o.fulfillment_mode='bespoke' OR q.notify_bucket='finished')
     ), ${queueRoots}, entries AS (
       SELECT c.*,r.customer_no root,r.display_name FROM candidates c JOIN roots r ON r.member=c.customer_no
     ), matching AS (
@@ -90,7 +90,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
       const terms=suggestion(o,o.notify_bucket,remaining)
       if (!transition_capabilities.order_progress_payment_enabled) terms.suggested_amount_cents='0'
       const stage=media.stages.get(order_id+':'+o.notify_bucket)
-      return {order_id,order_no:o.order_no,title:view.product_title,customer_no,customer_name,current_stage:view.current_stage,
+      return {order_id,fulfillment_mode:o.fulfillment_mode,order_no:o.order_no,title:view.product_title,customer_no,customer_name,current_stage:view.current_stage,
         notify_bucket:o.notify_bucket,stage_version_id:stage?stage.stage_version_id:o.stage_version_id,
         version_no:stage?.version_no??o.version_no,queue_status:o.queue_status,
         trigger_source:o.trigger_source,...terms,

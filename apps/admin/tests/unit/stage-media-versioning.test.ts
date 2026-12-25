@@ -140,7 +140,7 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
       segments: ['unified-orders', VALID_ORD_ID, 'stage-media', VALID_MEDIA_ID],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media/${VALID_MEDIA_ID}`,
       allowedMethod: 'PATCH',
-      rejectedMethods: ['GET', 'POST', 'PUT', 'DELETE'],
+      rejectedMethods: ['GET', 'POST', 'PUT'],
     },
   ]
 
@@ -153,6 +153,9 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
     const okMethod = validateAdminProxyMethod('unified-orders', segRes.adminPath, route.allowedMethod)
     assert.equal(okMethod.ok, true, `Expected ${route.allowedMethod} ${segRes.adminPath} to pass`)
 
+    if (route.allowedMethod === 'PATCH') {
+      assert.ok(validateAdminProxyMethod('unified-orders', segRes.adminPath, 'DELETE').ok)
+    }
     for (const badMethod of route.rejectedMethods) {
       const badRes = validateAdminProxyMethod('unified-orders', segRes.adminPath, badMethod)
       assert.equal(
@@ -162,7 +165,7 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
       )
       if (!badRes.ok) {
         assert.equal(badRes.status, 405)
-        assert.equal(badRes.allow, route.allowedMethod)
+        assert.equal(badRes.allow, route.allowedMethod === 'PATCH' ? 'PATCH, DELETE' : route.allowedMethod)
       }
     }
   }
@@ -204,6 +207,15 @@ test('SHA-256 helpers (WebCrypto and pure-JS fallback) match standard SHA-256 ac
     assert.equal(sha256HexFallback(bytes), expected)
     assert.equal(await computeBlobSha256Hex(new Blob([bytes])), expected)
   }
+})
+
+test('standard details expose only finished media, even with legacy groups', () => {
+  const standard = makeOrder({ fulfillment_mode: 'standard', current_stage: null })
+  const groups = resolveAdminStageMediaGroups(standard)
+  assert.deepEqual(groups.map(g => [g.bucket, g.unlocked]), [['finished', true]])
+  const legacy = resolveAdminStageMediaGroups(makeOrder({ current_stage: 'production' }))
+  const actual = resolveAdminStageMediaGroups({ ...standard, stage_media_groups: [...legacy, ...groups] })
+  assert.deepEqual(actual, groups)
 })
 
 test('stage gates, production 3-step unlock, 9-item per-version capacity, and 409 VERSION_MEDIA_LIMIT_REACHED handling', () => {

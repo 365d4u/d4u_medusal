@@ -32,7 +32,7 @@ const head = (result:OrderStageMediaPresignResponse)=>({
   ChecksumSHA256:new URL(result.upload_url).searchParams.get('x-amz-checksum-sha256')!,
 })
 
-test('IAM allows only the four methods and paths for order staff',()=>{
+test('IAM allows only the permitted methods and paths for order staff',()=>{
   const grant = {enabled:true,super_admin:false,pages:['orders'],create_invoices:false,manage_payment_limit:false}
   for (const [method,suffix] of [['POST',''],['POST','/versions'],['POST','/presign'],['PATCH','/OSM_1']]) {
     const url = base+path+suffix
@@ -41,7 +41,8 @@ test('IAM allows only the four methods and paths for order staff',()=>{
     assert.ok(!allowsStaffRequest({...grant,pages:['customers']},method,url))
     assert.ok(!allowsStaffRequest({...grant,enabled:false},method,url))
     assert.ok(!allowsStaffRequest(grant,method==='PATCH'?'POST':'PATCH',url))
-    assert.ok(!allowsStaffRequest(grant,'DELETE',url))
+    assert.equal(allowsStaffRequest(grant,'DELETE',url),method==='PATCH')
+    assert.ok(!allowsStaffRequest({...grant,pages:['customers']},'DELETE',url))
     assert.ok(!allowsStaffRequest(grant,method,url+'/extra/path'))
   }
 })
@@ -92,7 +93,7 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
       ('old','CD2','legacy_flow','bespoke','active','Old piece',50000),
       ('other','CD3','website_admin','standard','active','Standard',10000);
     INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS648');
-    UPDATE d4u_order SET customer_no='CUS648' WHERE id='piece';
+    UPDATE d4u_order SET customer_no='CUS648' WHERE id IN ('piece','other');
     INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
       gallery_kind,media_type,media_url,snapshot_at)
     SELECT ext,'old','CD2','legacy',ext,'sketch',CASE WHEN ext IN ('mp4','mov','webm') THEN 'video' ELSE 'image' END,
@@ -143,7 +144,15 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await api(path+'/presign',400,{...prepare('sketch'),...actor})
     for (const content_sha256 of [undefined,digest.toUpperCase(),digest.slice(1),digest+'a','z'.repeat(64)])
       assert.equal((await api(path+'/presign',400,{...prepare('sketch'),content_sha256})).code,'INVALID_STAGE_MEDIA_REQUEST')
-    assert.equal((await api('/other/stage-media/presign',409,prepare('sketch'))).code,'STAGE_NOT_REACHED')
+    for (const bucket of ['sketch','cad','wax','casting'] as const) {
+      const root='/other/stage-media'
+      const key='c365/order-media/'+bucket+'/a1/'+digest+'.webp'
+      for (const response of [
+        await api(root+'/presign',400,prepare(bucket)),
+        await api(root+'/versions',400,{stage_bucket:bucket}),
+        await api(root,400,{...target(bucket),r2_key:key,media_url:'https://img.3654u.top/'+key,is_visible:true}),
+      ]) assert.equal(response.code,'INVALID_STAGE_MEDIA_BUCKET')
+    }
     const legacy = (await api('/old',200)).order
     assert.equal(legacy.stage_media.length,7)
     assert.ok(legacy.stage_media.every((m:any)=>m.version_no===1 && m.stage_version_id===null))
@@ -266,6 +275,29 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await detail()).stage_media_groups[4].unlocked,true)
     await pg.query("UPDATE d4u_order SET status='cancelled' WHERE id='piece'")
     await blocked(['sketch','cad','wax','casting','finished'])
+  })
+  await t.test('standard finished media alone supports versioning, notification, visibility and deletion',async()=>{
+    const root='/other/stage-media'
+    const read=async()=> (await api('/other',200)).order
+    assert.deepEqual((await read()).stage_media_groups.map(g=>g.bucket),['finished'])
+    for (const n of [1,2]) {
+      if (n===2) await api(root+'/versions',200,{stage_bucket:'finished'})
+      const signed=await api(root+'/presign',200,prepare('finished',n))
+      assert.equal(signed.r2_key,'c365/order-media/finished/a1/'+digest+'.webp')
+      files.set(signed.r2_key,head(signed))
+      const {media}=await api(root,200,{...target('finished',n),is_visible:true,
+        r2_key:signed.r2_key,media_url:signed.media_url})
+      const status=(await read()).latest_progress_status
+      assert.deepEqual([status.queue_status,status.notify_bucket,status.version_no],['pending','finished',n])
+      for (const is_visible of [false,true])
+        assert.equal((await api(root+'/'+media.id,200,{is_visible},true,'PATCH')).media.is_visible,is_visible)
+      if (n===2) {
+        await api(path+'/'+media.id,404,undefined,true,'DELETE')
+        await api(root+'/'+media.id,200,undefined,true,'DELETE')
+        assert.equal((await read()).stage_media.length,1)
+        assert.equal((await read()).stage_media_groups[0].versions[0].media.length,0)
+      }
+    }
   })
   await t.test('atomic audit records contain no keys or notes and rollback preserves history',async()=>{
     const {rows} = await pg.query(`SELECT * FROM d4u_staff_audit_log WHERE resource_id='piece' AND outcome='success'`)

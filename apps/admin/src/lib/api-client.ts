@@ -1325,6 +1325,12 @@ export const adminApi = {
       }
     )
   },
+  deleteUnifiedOrderStageMedia(id: string, mediaId: string): Promise<OrderStageMediaResponse> {
+    return requestJson<OrderStageMediaResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/${encodeURIComponent(mediaId)}`,
+      { method: 'DELETE', strictJson: true }
+    )
+  },
   updateUnifiedOrderStageMediaVisibility(
     id: string,
     mediaId: string,

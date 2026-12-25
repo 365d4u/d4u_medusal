@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import {
   orderProgressFocusStages,
   progressMilestoneLabels,
-  studioOrderNumber,
+  isProgressOrderNumber,
   studioStages,
   type OrderProgressConfirmRequest,
   type OrderProgressConfirmResponse,
@@ -295,6 +295,11 @@ export function isPureNotificationTrack(
   return items.length > 0 && items.every((item) => getTrackItemAmountCents(item) === 0)
 }
 
+function shipmentField(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 256 || /[\x00-\x1f\x7f]/.test(raw)) return null
+  return raw.trim() || null
+}
+
 function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
   if (!isPlainRecord(raw)) return null
   if (!isSafeId(raw.item_id)) return null
@@ -317,8 +322,9 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     return null
   }
 
+  const standard = raw.fulfillment_mode === 'standard'
   const orderNo =
-    typeof raw.order_no === 'string' && studioOrderNumber.test(raw.order_no.trim())
+    typeof raw.order_no === 'string' && isProgressOrderNumber(raw.order_no.trim(), standard ? 'standard' : 'bespoke')
       ? raw.order_no.trim()
       : ''
 
@@ -327,7 +333,7 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     raw.product_title.trim().length > 0 &&
     raw.product_title.trim().length <= 120
       ? raw.product_title.trim()
-      : 'Custom Jewelry'
+      : standard ? 'Jewelry Order' : 'Custom Jewelry'
 
   const thumbnailUrl = sanitizeTrackImageUrl(raw.thumbnail_url)
   const currentStage = isStudioStage(raw.current_stage) ? raw.current_stage : null
@@ -341,21 +347,28 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     raw.status === 'confirmed_unpaid' ? sanitizeTrackPaymentUrl(raw.payment_url) : null
 
   return {
+    ...(standard && {
+      fulfillment_mode: 'standard' as const,
+      order_status: raw.order_status === 'shipping' || raw.order_status === 'delivered' || raw.order_status === 'ready'
+        ? raw.order_status : 'processing' as const,
+      shipping_carrier: shipmentField(raw.shipping_carrier),
+      tracking_number: shipmentField(raw.tracking_number),
+    }),
     item_id: raw.item_id,
     order_no: orderNo,
     product_title: productTitle,
     thumbnail_url: thumbnailUrl,
-    current_stage: currentStage,
-    focus_stage: focusStage,
-    milestone_label: milestoneLabel,
+    current_stage: !standard || currentStage === 'shipping' || currentStage === 'delivered' ? currentStage : null,
+    focus_stage: standard ? 'finished' : focusStage,
+    milestone_label: standard ? null : milestoneLabel,
     amount_cents: rawAmount,
     next_amount_cents: rawAmount,
     status: raw.status,
     confirmed_at: confirmedAt,
     paid_at: paidAt,
     payment_url: paymentUrl,
-    timeline: sanitizeTimeline(raw.timeline),
-    media_groups: sanitizeMediaGroups(raw.media_groups),
+    timeline: standard ? [] : sanitizeTimeline(raw.timeline),
+    media_groups: sanitizeMediaGroups(raw.media_groups).filter(group => !standard || group.kind === 'finished'),
   }
 }
 

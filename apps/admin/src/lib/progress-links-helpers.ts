@@ -147,6 +147,7 @@ export function translateThresholdStatus(
 export interface ProgressLinkOrderDraft {
   order_id: string
   order_no: string
+  fulfillment_mode?: UnifiedOrder['fulfillment_mode']
   notify_bucket?: OrderProgressNotifyBucket | null
   amount_input: string
   suggested_amount_input?: string
@@ -261,6 +262,7 @@ export function computeQuickProgressPresetFromOrder(
     | 'total_paid_cents'
     | 'current_stage'
   > & {
+    fulfillment_mode?: UnifiedOrder['fulfillment_mode']
     stage_media?: readonly Pick<UnifiedOrderStageMedia, 'gallery_kind' | 'is_visible'>[]
     stage_media_groups?: readonly OrderStageMediaGroup[]
     latest_progress_status?: LatestProgressStatus | null
@@ -280,18 +282,18 @@ export function computeQuickProgressPresetFromOrder(
 
   if (Array.isArray(order.stage_media) && order.stage_media.length > 0) {
     for (const m of order.stage_media) {
-      if (!m.is_visible) continue
+      if (!m.is_visible || (order.fulfillment_mode === 'standard' && m.gallery_kind !== 'finished')) continue
       if (m.gallery_kind in counts) {
         counts[m.gallery_kind as OrderProgressFocusStage] += 1
         visibleMediaCount += 1
       }
     }
-  } else if (Array.isArray(order.stage_media_groups)) {
+  } else if (order.stage_media_groups) {
     for (const group of order.stage_media_groups) {
-      if (!(group.stage_bucket in counts)) continue
-      const bucket = group.stage_bucket as OrderProgressFocusStage
+      if (order.fulfillment_mode === 'standard' && group.bucket !== 'finished') continue
+      const bucket = group.bucket
       for (const version of group.versions) {
-        for (const item of version.items) {
+        for (const item of version.media) {
           if (item.is_visible) {
             counts[bucket] += 1
             visibleMediaCount += 1
@@ -302,9 +304,11 @@ export function computeQuickProgressPresetFromOrder(
   }
 
   const activeBucket: OrderProgressNotifyBucket | null =
-    inferDefaultFocusStage(counts) ??
-    order.latest_progress_status?.notify_bucket ??
-    mapStageToFallbackBucket(order.current_stage)
+    order.fulfillment_mode === 'standard'
+      ? 'finished'
+      : inferDefaultFocusStage(counts) ??
+        order.latest_progress_status?.notify_bucket ??
+        mapStageToFallbackBucket(order.current_stage)
 
   const isUnpriced = order.grand_total_cents === null
   let remainingBig: bigint | null = null
@@ -388,6 +392,7 @@ export function createDraftFromQueueItem(
     | 'grand_total_cents'
     | 'remaining_cents'
     | 'suggested_amount_cents'
+    | 'fulfillment_mode'
   >,
   canCollect: boolean,
   paymentEnabled = true
@@ -398,6 +403,7 @@ export function createDraftFromQueueItem(
   return {
     order_id: item.order_id,
     order_no: item.order_no,
+    ...(item.fulfillment_mode && { fulfillment_mode: item.fulfillment_mode }),
     notify_bucket: item.notify_bucket,
     amount_input: suggested,
     suggested_amount_input: suggested,
@@ -415,7 +421,7 @@ export function createInitialOrderDraft(
     | 'grand_total_cents'
     | 'remaining_cents'
     | 'suggested_payment_cents'
-  >,
+  > & Partial<Pick<AdminProgressOrderDetail, 'fulfillment_mode'>>,
   canCollect: boolean,
   paymentEnabled = true
 ): ProgressLinkOrderDraft {
@@ -426,7 +432,8 @@ export function createInitialOrderDraft(
   return {
     order_id: order.order_id,
     order_no: order.order_no,
-    notify_bucket: inferredBucket,
+    ...(order.fulfillment_mode && { fulfillment_mode: order.fulfillment_mode }),
+    notify_bucket: order.fulfillment_mode === 'standard' ? 'finished' : inferredBucket,
     amount_input: suggested,
     suggested_amount_input: suggested,
     remaining_cents: order.remaining_cents ?? null,
@@ -695,12 +702,18 @@ export function buildCustomerProgressMessage(params: {
   itemCount: number
   totalAmountCents: number
   orderNumbers: readonly string[]
+  includesStandard?: boolean
 }): string {
   const cleanUrl = params.url.trim()
   const cleanOrders = params.orderNumbers
     .map((n) => n.trim())
     .filter((n) => n.length > 0)
   const count = Math.max(1, params.itemCount)
+
+  if (params.includesStandard && params.totalAmountCents === 0) {
+    const reference = cleanOrders.length ? ' for ' + cleanOrders.join(', ') : ''
+    return `Hi from 365D4U! Your order update${reference} is ready. View your jewelry and delivery details here: ${cleanUrl}`
+  }
 
   const orderIntro =
     count === 1

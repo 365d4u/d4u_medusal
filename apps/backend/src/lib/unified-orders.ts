@@ -14,7 +14,7 @@ import { pool } from '../modules/staff-iam/store'
 import { studioStages, unifiedFulfillmentModes, unifiedOrderOrigins, unifiedOrderStatuses } from '../shared/contracts'
 import { allowsStaffRequest, type StaffGrant } from './staff-access'
 import { markAuditCommitted, staffAuditIdentity } from './staff-audit'
-import { commitOrderStageMedia, createOrderStageMediaVersion, presignOrderStageMediaUpload,
+import { deleteOrderStageMedia, commitOrderStageMedia, createOrderStageMediaVersion, presignOrderStageMediaUpload,
   updateOrderStageMediaVisibility } from '../modules/customer-account/order-stage-media-actions'
 
 const field = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/)
@@ -49,7 +49,7 @@ const claimRequest = z.object({
   items:z.array(z.object({order_id:field,version,amount_cents:z.string().regex(/^[1-9]\d{0,18}$/)}).strict()).min(1).max(100)
 }).strict()
 
-type MediaAction = 'media-version'|'media-presign'|'media-commit'|'media-visibility'
+type MediaAction = 'media-version'|'media-presign'|'media-commit'|'media-visibility'|'media-delete'
 export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
@@ -78,12 +78,13 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
           return searchProducts(work,q??'',limit??20)
         }
         if (action!=='list') z.object({}).strict().parse(req.query)
-        if (action==='media-version' || action==='media-presign' || action==='media-commit' || action==='media-visibility') {
+        if (action==='media-version' || action==='media-presign' || action==='media-commit' || action==='media-visibility' || action==='media-delete') {
           const id = field.parse(req.params.id)
           const actor = {actor_id:iam.context.actor_id,identity:staffAuditIdentity(req),started:performance.now()}
           if (action==='media-version') return createOrderStageMediaVersion(work,id,req.body,actor)
           if (action==='media-presign') return presignOrderStageMediaUpload(work,id,req.body,actor)
           if (action==='media-commit') return commitOrderStageMedia(work,id,req.body,actor)
+          if (action==='media-delete') return deleteOrderStageMedia(work,id,field.parse(req.params.mediaId),actor)
           return updateOrderStageMediaVisibility(work,id,field.parse(req.params.mediaId),req.body,actor)
         }
         if (action==='manual-refunds') return recordManualRefund(work,field.parse(req.params.id),iam.context.actor_id,req.body)

@@ -89,6 +89,11 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
   await request('apply-batch',{orders:[{...order,title:'Stale'}],stream_cursors:[
     {stream_key:'new_products',cursor_ts:'2025-12-01T00:00:00Z'}]},409)
   assert.equal((await one('SELECT title FROM d4u_order')).title,'Ring')
+  await db.query(`INSERT INTO d4u_order(id,order_no,origin,customer_no,fulfillment_mode,title,status)
+    VALUES ('retail','RETAIL','website_checkout','CUS1','standard','Band','active')`)
+  await request('apply-batch',{shipping_media:[{...direct,order_no:'RETAIL'}]})
+  assert.deepEqual(await one("SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id='retail'"),
+    {notify_bucket:'finished',status:'pending'})
   await request('apply-batch',{customers:[{customer_no:'CUS1',emails:['next@example.test','other@example.test']}]})
   assert.equal((await one("SELECT status FROM d4u_customer_identity WHERE email_normalized='sample@example.test'")).status,'revoked')
   await db.query("UPDATE d4u_customer_identity SET verified_at=now() WHERE email_normalized='next@example.test'")

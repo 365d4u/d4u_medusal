@@ -68,6 +68,7 @@ const WEB_ROOT = resolve(import.meta.dirname, '..')
 const HOST = '127.0.0.1'
 
 const MULTI_TOKEN = `pt_${'M'.repeat(43)}`
+const STANDARD_TOKEN = `pt_${'R'.repeat(43)}`
 const ALL_ZERO_TOKEN = `pt_${'Z'.repeat(43)}`
 const CONFLICT_TOKEN = `pt_${'C'.repeat(43)}`
 const PAYMENT_DISABLED_TOKEN = `pt_${'D'.repeat(43)}`
@@ -175,6 +176,26 @@ const MULTI_ITEMS: OrderProgressTrackItem[] = [
     ],
   },
 ]
+
+const STANDARD_ITEM: OrderProgressTrackItem = {
+  ...MULTI_ITEMS[0]!,
+  item_id: 'opi_standard',
+  order_no: '#687',
+  product_title: 'Gold Band',
+  fulfillment_mode: 'standard',
+  order_status: 'shipping',
+  shipping_carrier: '顺丰',
+  tracking_number: 'SF687',
+  thumbnail_url: null,
+  milestone_label: 'Deposit',
+  media_groups: [
+    ...MULTI_ITEMS.flatMap(item => item.media_groups),
+    { kind: 'finished', media: [
+      { type: 'image', url: 'https://img.3654u.top/track/band.jpg' },
+      { type: 'video', url: 'https://img.3654u.top/track/band.mp4' },
+    ] },
+  ],
+}
 
 const MULTI_ACTIVE_PAYLOAD = {
   status: 'active' as const,
@@ -666,6 +687,19 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     }
   })
 
+  it('keeps standard shipping details and only the finished gallery on a mixed notice', () => {
+    const items = [STANDARD_ITEM, MULTI_ITEMS[0]!]
+    const view = sanitizeTrackResponse({ ...MULTI_ACTIVE_PAYLOAD, items, summary: computeTrackSummary(items) })
+    assert.ok(view?.status === 'active')
+    const [standard, bespoke] = view.items
+    assert.deepEqual(standard.media_groups.map(group => group.kind), ['finished'])
+    assert.deepEqual(standard.timeline, [])
+    assert.equal(standard.milestone_label, null)
+    assert.equal(standard.current_stage, null)
+    assert.equal(standard.tracking_number, 'SF687')
+    assert.equal(bespoke.media_groups[0].kind, 'sketch')
+  })
+
   it('supports 5th finished bucket (Finished Piece), real product titles, and platform-neutral expired copy', async () => {
     assert.deepEqual(ORDER_TRACK_GALLERY_KINDS, ['sketch', 'cad', 'wax', 'casting', 'finished'])
     assert.equal(ORDER_TRACK_GALLERY_LABELS.finished, 'Finished Piece')
@@ -827,6 +861,11 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
           parsed.token === EXPIRE_ON_CONFIRM_TOKEN
         ) {
           res.writeHead(200).end(JSON.stringify(MULTI_ACTIVE_PAYLOAD))
+          return
+        }
+        if (parsed.token === STANDARD_TOKEN) {
+          const items = [STANDARD_ITEM]
+          res.writeHead(200).end(JSON.stringify({ ...MULTI_ACTIVE_PAYLOAD, items, summary: computeTrackSummary(items) }))
           return
         }
         if (parsed.token === ALL_ZERO_TOKEN) {
@@ -1136,6 +1175,20 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await context?.close()
     context = null
     page = null
+  })
+
+  it('shows standard finished photos, video, shipping and contact without studio milestones', async () => {
+    await page!.goto(`/track/${STANDARD_TOKEN}`, { waitUntil: 'networkidle' })
+    const text = await page!.locator('body').innerText()
+    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Finished Piece', 'Contact Us']) {
+      assert.ok(text.includes(label), label)
+    }
+    assert.doesNotMatch(text, /Sketch|2D Design|3D Design|Wax Mold|Casting|Deposit|Crafting Milestones/)
+    assert.equal(await page!.getByTestId('track-progress-stepper').count(), 0)
+    const gallery = page!.getByTestId('track-gallery-body-finished')
+    assert.equal(await gallery.locator('img').evaluate(img => getComputedStyle(img).objectFit), 'contain')
+    await gallery.getByRole('button').last().click()
+    assert.equal(await page!.getByRole('dialog').locator('video[controls]').count(), 1)
   })
 
   it('renders multi-order tab-paginated track page with collapsed history galleries, vertical stacked actions, site-wide FloatingContactWidget (0 token leak), 0 cookies, 0 PII, 0 backdrop-filter, and 0 overflow on 390x844 & 1280x800', async () => {

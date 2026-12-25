@@ -145,7 +145,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
     if (/^\/[^/]+\/manual-refunds$/.test(path)) return method==='POST' && financeGrant(grant)
     if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media(?:\/(?:versions|presign))?$/.test(path)) return method==='POST'
-    if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media\/[A-Za-z0-9_-]{1,128}$/.test(path)) return method==='PATCH'
+    if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media\/[A-Za-z0-9_-]{1,128}$/.test(path)) return method==='PATCH' || method==='DELETE'
     if (path==="/payment-links/claim") return method==="POST" && financeGrant(grant) && (grant.super_admin || grant.pages.includes("invoices"))
     return (method==='GET' && /^(?:\/[^/]+)?$/.test(path)) ||
       (method==='POST' && path==='') ||
@@ -213,7 +213,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
     if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/drafts'||clean==='/admin/payment-cards'||
-      clean==='/admin/order-progress-links'||/^\/admin\/order-progress-links\/[^/]+\/revoke$/.test(clean)||
+      clean==='/admin/order-progress'||clean==='/admin/order-progress-links'||/^\/admin\/order-progress-links\/[^/]+\/revoke$/.test(clean)||
       /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
       /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
       /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||

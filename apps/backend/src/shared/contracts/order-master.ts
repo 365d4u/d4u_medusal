@@ -109,6 +109,9 @@ export interface UnifiedOrder extends UnifiedOrderSummary, Milestones, Tracking 
   spec_json: unknown
 }
 export const ORDER_STAGE_MEDIA_BUCKETS = ['sketch','cad','wax','casting','finished'] as const
+export function orderMediaBuckets(mode:UnifiedFulfillmentMode):readonly OrderStageMediaBucket[] {
+  return mode === 'standard' ? ['finished'] : ORDER_STAGE_MEDIA_BUCKETS
+}
 export const MAX_STAGE_MEDIA_PER_VERSION = 9
 
 /** Registered files occupy slots even when hidden. Older versions may already exceed the cap. */
@@ -137,23 +140,23 @@ export function evaluateOrderStageMediaAccess(
   order: StageMediaOrder, media: readonly MediaRef[] = [], versions: readonly VersionRef[] = []
 ): OrderStageMediaAccess[] {
   const stage = studioStages.indexOf(order.current_stage || 'sketch')
-  const cancelled = order.status.trim().toLowerCase() === 'cancelled'
+  const cancelled = ['cancelled','canceled'].includes(order.status.trim().toLowerCase())
+  const bespoke = order.fulfillment_mode === 'bespoke'
   const counts = new Map<string,number>()
   for (const file of media) if (file.is_visible)
     counts.set(file.gallery_kind,(counts.get(file.gallery_kind) ?? 0)+1)
-  return ORDER_STAGE_MEDIA_BUCKETS.map(bucket => {
+  return orderMediaBuckets(order.fulfillment_mode).map(bucket => {
     const production = bucket !== 'sketch' && bucket !== 'cad'
     const required = production ? 'production' : bucket
     const previous = bucket === 'casting' ? 'wax' : bucket === 'finished' ? 'casting' : null
     let lock_reason_code: OrderStageMediaAccess['lock_reason_code'] = null
     let lock_reason_message: string | null = null
-    if (order.fulfillment_mode !== 'bespoke' || cancelled || stage < studioStages.indexOf(required)) {
+    if (cancelled || (bespoke && stage < studioStages.indexOf(required))) {
       lock_reason_code = 'STAGE_NOT_REACHED'
-      lock_reason_message = order.fulfillment_mode !== 'bespoke' ? '仅定制订单可添加阶段素材'
-        : cancelled ? '订单已取消'
+      lock_reason_message = cancelled ? '订单已取消'
         : required === 'production' ? '订单尚未进入生产阶段'
         : required === 'cad' ? '订单尚未进入 3D 设计阶段' : '订单阶段无效'
-    } else if (previous && !counts.get(previous)) {
+    } else if (bespoke && previous && !counts.get(previous)) {
       lock_reason_code = 'PREVIOUS_PRODUCTION_STEP_REQUIRED'
       lock_reason_message = previous === 'wax' ? '请先添加可见的蜡模素材' : '请先添加可见的银模素材'
     }

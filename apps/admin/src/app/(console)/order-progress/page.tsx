@@ -99,6 +99,7 @@ interface GeneratedLinkResult {
   itemCount: number
   totalAmountCents: number
   orderNumbers: string[]
+  includesStandard: boolean
 }
 
 function formatDateTimeDisplay(iso: string | null | undefined): string {
@@ -694,6 +695,7 @@ function OrderProgressWorkbenchInner() {
         customerNo: selectedCustomerNo,
         itemCount: orderedSelectedDrafts.length,
         totalAmountCents: built.totalAmountCents,
+        includesStandard: orderedSelectedDrafts.some(d => d.fulfillment_mode === 'standard'),
         orderNumbers: orderedSelectedDrafts.map((d) => d.order_no).filter(Boolean),
       })
       toast.success(t('推进短链已生成', 'Progress short link created.'))
@@ -858,6 +860,7 @@ function OrderProgressWorkbenchInner() {
         customerNo: manualOrdersData.customer_no,
         itemCount: orderedManualDrafts.length,
         totalAmountCents: built.totalAmountCents,
+        includesStandard: orderedManualDrafts.some(d => d.fulfillment_mode === 'standard'),
         orderNumbers: orderedManualDrafts.map((d) => d.order_no).filter(Boolean),
       })
       setManualOpen(false)
@@ -955,6 +958,7 @@ function OrderProgressWorkbenchInner() {
         itemCount: generated.itemCount,
         totalAmountCents: generated.totalAmountCents,
         orderNumbers: generated.orderNumbers,
+        includesStandard: generated.includesStandard,
       })
     : ''
 
@@ -1440,6 +1444,7 @@ function OrderProgressWorkbenchInner() {
                                     data-testid={`queue-order-bucket-${order.order_id}`}
                                     className="inline-flex items-center rounded-full bg-[#0B0B0B] px-2 py-0.5 text-[11px] font-medium text-white tabular-nums"
                                   >
+                                    {order.fulfillment_mode === 'standard' ? t('标品 · ', 'Standard · ') : null}
                                     {bucketLabel}
                                   </span>
                                   <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 text-[11px] text-muted-foreground dark:border-border dark:bg-background">
@@ -2305,6 +2310,11 @@ function OrderProgressWorkbenchInner() {
                                 <span className="truncate text-xs font-medium text-[#0B0B0B] max-w-[220px]">
                                   {order.title || order.product_title}
                                 </span>
+                                {order.fulfillment_mode === 'standard' ? (
+                                  <span className="text-xs text-[#0B0B0B]">
+                                    {t('标品 · 成品', 'Standard · Finished Piece')}
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="flex flex-wrap items-center gap-x-2.5 text-[11px] text-muted-foreground tabular-nums">
                                 <span>

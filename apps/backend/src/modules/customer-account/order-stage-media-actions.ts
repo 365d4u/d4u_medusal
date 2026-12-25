@@ -37,7 +37,9 @@ async function state(db:Connection,id:string,lock=true) {
 }
 
 function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderStageMediaBucket,version?:number) {
-  const group = groups.find(g=>g.bucket===bucket)!
+  const group = groups.find(g=>g.bucket===bucket)
+  if (!group) throw new AccountError(400,'INVALID_STAGE_MEDIA_BUCKET',undefined,
+    {stage_bucket:bucket,message:'标品订单仅支持成品素材'})
   if (group.lock_reason_code) throw new AccountError(409,group.lock_reason_code,undefined,
     {stage_bucket:bucket,message:group.lock_reason_message})
   if (version!==undefined && !group.versions.some(v=>v.version_no===version))
@@ -60,8 +62,8 @@ async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaB
 }
 
 async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/presign'|'/:mediaId',
-  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string}) {
-  const method = suffix==='/:mediaId'?'PATCH':'POST'
+  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string},deleting=false) {
+  const method = deleting?'DELETE':suffix==='/:mediaId'?'PATCH':'POST'
   const route = '/admin/unified-orders/:id/stage-media'+suffix
   await db.query(`INSERT INTO public.d4u_staff_audit_log
     (id,request_id,actor_type,actor_id,source_channel,http_method,route_template,action,resource_type,
@@ -143,7 +145,7 @@ export async function updateOrderStageMediaVisibility(work:AccountWork,id:string
   return work.transaction(async db=>{
     const current = await state(db,id)
     const group = current.groups.find(g=>g.versions.some(v=>v.media.some(m=>m.id===mediaId)))
-    if (!group || current.order.fulfillment_mode!=='bespoke') throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    if (!group) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
     // Always permit hiding a mistaken upload, even after cancellation or an upstream hide.
     if (is_visible) requireAccess(current,group.bucket)
     const {rows:[media]} = await db.query<Media>(`UPDATE public.d4u_order_stage_media
@@ -151,6 +153,21 @@ export async function updateOrderStageMediaVisibility(work:AccountWork,id:string
       RETURNING ${mediaColumns}`,[id,mediaId,is_visible,group.bucket])
     if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
     await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId,is_visible})
+    return {media}
+  })
+}
+
+export async function deleteOrderStageMedia(work:AccountWork,id:string,mediaId:string,actor:Actor) {
+  return work.transaction(async db=>{
+    const current = await state(db,id)
+    const group = current.groups.find(g=>g.versions.some(v=>v.media.some(m=>m.id===mediaId)))
+    if (!group || current.order.fulfillment_mode!=='standard' || group.bucket!=='finished')
+      throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    // Content-addressed R2 objects may also belong to other orders and versions.
+    const {rows:[media]} = await db.query<Media>(`DELETE FROM public.d4u_order_stage_media
+      WHERE order_id=$1 AND id=$2 AND gallery_kind='finished' RETURNING ${mediaColumns}`,[id,mediaId])
+    if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId},true)
     return {media}
   })
 }

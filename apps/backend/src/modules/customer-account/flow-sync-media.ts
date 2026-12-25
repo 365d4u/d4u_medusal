@@ -81,7 +81,7 @@ export async function finishTransfer(db:Connection,input:FlowTransfer) {
     return result
   }
   const {rows}=await db.query(`SELECT id FROM public.d4u_order WHERE id=$1 AND upper(btrim(order_no))=$2
-    AND fulfillment_mode='bespoke' AND deleted_at IS NULL FOR UPDATE`,[job.order_id,job.order_no])
+    AND fulfillment_mode IN ('bespoke','standard') AND deleted_at IS NULL FOR UPDATE`,[job.order_id,job.order_no])
   if (!rows.length) throw new AccountError(409,'FLOW_ORDER_CHANGED')
   await db.query(`UPDATE public.d4u_media_transfer_job SET status='succeeded',r2_key=$2,public_url=$3,
       content_sha256=$4,media_type=$5,bytes_raw=$6,bytes_compressed=$7,last_error=NULL,updated_at=now(),completed_at=now()
