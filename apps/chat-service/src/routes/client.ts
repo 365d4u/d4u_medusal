@@ -1,0 +1,96 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { verify } from 'jsonwebtoken'
+import { z } from 'zod'
+import type { Pool } from 'pg'
+import { ChatError, type Config } from '../config'
+import { chatPageQuery, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
+  liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
+import { bind,enqueue,publicMessage,scope,unread,visible } from '../db/messages'
+import { backfill } from '../crm-bridge/history'
+import type { Streams } from '../stream'
+import type { Media } from '../media'
+
+type Dependencies = {pool:Pool;config:Config;streams:Streams;media:Media}
+declare module 'fastify' {
+  interface FastifyRequest { customer:LiveChatClaims }
+}
+
+function authenticate(req:FastifyRequest,config:Config) {
+  try {
+    const token = /^Bearer ([\w.-]+)$/i.exec(req.headers.authorization ?? '')?.[1]
+    if (!token) throw Error()
+    const auth = liveChatClaims.parse(verify(token,config.LIVE_CHAT_JWT_SECRET,{algorithms:['HS256']}))
+    if (auth.iat>Math.floor(Date.now()/1000)+5) throw Error()
+    return auth
+  } catch { throw new ChatError(401,'AUTH_REQUIRED') }
+}
+
+export async function client(app:FastifyInstance,{pool,config,streams,media}:Dependencies) {
+  app.decorateRequest('customer')
+  app.addHook('onRequest',async (req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    req.customer = authenticate(req,config)
+    await bind(pool,req.customer)
+  })
+  app.get('/bootstrap',async req=>({
+    unreadCount:await unread(pool,req.customer),channels:liveChatChannel.options,realtime:true,
+    uploads:{mimeTypes:liveChatMime.options,maxBytes:liveChatMaxBytes,maxAttachments:5},
+  }))
+  app.get('/messages',async req=>{
+    const q = chatPageQuery.parse(req.query)
+    const a = req.customer
+    await backfill(pool,config,a)
+    // Timeline pagination follows event time, including older messages imported after live sends.
+    // after_seq is the monotonic catch-up feed, like SSE.
+    const {rows} = await pool.query(`SELECT m.* ${visible} AND ($3='all' OR m.channel=$3)
+      AND ($4::bigint IS NULL OR (m.occurred_at,m.sequence_id)<(
+        SELECT occurred_at,sequence_id FROM chat_messages WHERE medusa_customer_id=$1 AND sequence_id=$4))
+      AND ($5::bigint IS NULL OR m.sequence_id>$5)
+      ORDER BY ${q.after_seq?'m.sequence_id ASC':'m.occurred_at DESC,m.sequence_id DESC'} LIMIT $6`,
+      [...scope(a),q.channel,q.before_seq,q.after_seq,q.limit+1])
+    const page = rows.slice(0,q.limit).map(publicMessage)
+    return {messages:q.after_seq?page:page.reverse(),hasMore:rows.length>q.limit}
+  })
+  app.post('/messages',async (req,reply)=>{
+    const a = req.customer
+    const key = req.headers['idempotency-key']
+    const data = chatSend.parse(key && typeof req.body==='object' && req.body!==null && !Array.isArray(req.body)
+      ? {client_message_id:key,...req.body} :req.body)
+    if (key!==undefined && key!==data.client_message_id) throw new ChatError(400,'INVALID_KEY')
+    await streams.limit(a.sub,'send',30)
+    const {message,changed} = await enqueue(pool,a,data,config.LIVE_CHAT_MAX_ATTEMPTS)
+    if (changed) await streams.publish(a.sub,a.flow_crm_id,{type:'message.upserted',message})
+    return reply.code(201).send(message)
+  })
+  app.post('/read',async req=>{
+    const a = req.customer
+    const {last_read_sequence_id:seq} = chatRead.parse(req.body)
+    const {rows:[cursor]} = await pool.query(`INSERT INTO chat_read_cursors(medusa_customer_id,last_read_sequence_id)
+      SELECT $1,$3::bigint WHERE $3::bigint=0 OR EXISTS(SELECT 1 ${visible} AND m.sequence_id=$3)
+      ON CONFLICT(medusa_customer_id) DO UPDATE SET updated_at=now(),
+        last_read_sequence_id=greatest(chat_read_cursors.last_read_sequence_id,excluded.last_read_sequence_id)
+      RETURNING last_read_sequence_id`,[...scope(a),seq])
+    if (!cursor) throw new ChatError(400,'INVALID_CURSOR')
+    const unreadCount = await unread(pool,a)
+    await streams.publish(a.sub,a.flow_crm_id,{type:'unread.updated',unreadCount})
+    return {lastReadSequenceId:cursor.last_read_sequence_id,unreadCount}
+  })
+  app.post('/uploads/prepare',async req=>{
+    const input = chatUploadPrepare.parse(req.body)
+    await streams.limit(req.customer.sub,'upload',15)
+    return media.prepare(req.customer.sub,input)
+  })
+  app.post('/uploads/complete',async req=>{
+    await streams.limit(req.customer.sub,'complete',30)
+    return media.complete(req.customer.sub,chatUploadComplete.parse(req.body).upload_id)
+  })
+  app.get('/media/:uploadId',async(req,reply)=>{
+    const {uploadId} = z.object({uploadId:liveChatKey}).parse(req.params)
+    return media.read(req.customer,uploadId,reply)
+  })
+  app.get('/stream',async(req,reply)=>{
+    const q = z.strictObject({since_seq:chatSequence.optional()}).parse(req.query)
+    const since = chatSequence.optional().parse(req.headers['last-event-id'] ?? q.since_seq)
+    await streams.open(pool,reply,req.customer,since)
+  })
+}

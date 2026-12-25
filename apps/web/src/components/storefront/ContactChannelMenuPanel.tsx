@@ -12,8 +12,9 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
+import { Check, ChevronRight, Copy, Mail, MessageCircle } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   PROTECTED_CONTACT_CONFIG,
@@ -23,6 +24,11 @@ import {
   getResolvedChannelDefinition,
   type ContactChannelId,
 } from '@/lib/contact-channels'
+import {
+  buildLoginRedirectForLiveChat,
+  sanitizeProductContext,
+  type LiveChatProductContext,
+} from '@/lib/live-chat'
 
 export function ChatBubbleDotsGlyph({
   className,
@@ -127,6 +133,8 @@ export interface ContactChannelMenuPanelProps {
   productHandle?: string
   pageType: string
   productId?: string
+  productContext?: LiveChatProductContext | null
+  showLiveChatEntry?: boolean
   testIdPrefix?: string
   placement?: 'top' | 'bottom'
   tabIndex?: number
@@ -159,6 +167,8 @@ export function ContactChannelMenuPanel({
   productHandle,
   pageType,
   productId,
+  productContext,
+  showLiveChatEntry = true,
   testIdPrefix = 'floating-contact',
   placement,
   tabIndex,
@@ -172,7 +182,26 @@ export function ContactChannelMenuPanel({
   const titleId = useId()
   const optInUrl = PROTECTED_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
   const contactChannels = useContactChannels()
+  const liveChat = useOptionalLiveChat()
   const localPanelRef = useRef<HTMLDivElement | null>(null)
+
+  const resolvedProductContext = useMemo<LiveChatProductContext | null>(() => {
+    const base = productContext ?? {
+      ...(productId ? { productId } : {}),
+      ...(productHandle ? { handle: productHandle } : {}),
+      ...(referenceOrderNo ? { orderId: referenceOrderNo } : {}),
+    }
+    return sanitizeProductContext(base)
+  }, [productContext, productHandle, productId, referenceOrderNo])
+
+  const canStartLiveChat =
+    showLiveChatEntry && Boolean(liveChat?.enabled && liveChat.isAuthenticated)
+  const showGuestLiveChatPrompt =
+    showLiveChatEntry && !liveChat?.isAuthenticated
+  const guestLoginHref = useMemo(
+    () => buildLoginRedirectForLiveChat(resolvedProductContext),
+    [resolvedProductContext]
+  )
   const initialFocusAppliedRef = useRef(false)
   const [copiedOrderNo, setCopiedOrderNo] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -351,12 +380,66 @@ export function ContactChannelMenuPanel({
         </div>
       ) : null}
 
-      {/* Scrollable Body (Ordered Enabled Channels + More Contact Options + Minimal Opt-in Link) */}
+      {/* Scrollable Body (Live Chat Entry + Ordered Enabled Channels + More Contact Options + Minimal Opt-in Link) */}
       <div
         ref={bodyRef}
         data-testid={`${testIdPrefix}-body`}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
       >
+        {canStartLiveChat ? (
+          <div>
+            <button
+              type="button"
+              tabIndex={tabIndex}
+              onClick={() => {
+                onNavigateLinkClick?.()
+                liveChat?.openLiveChat(resolvedProductContext)
+              }}
+              data-contact-channel-action="true"
+              data-contact-channel-id="web_live_chat"
+              data-testid={`${testIdPrefix}-channel-live-chat`}
+              className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
+            >
+              <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-white ring-1 ring-[#C5A059]/60">
+                <MessageCircle className="h-[20px] w-[20px]" strokeWidth={2} aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                  Start Live Chat
+                </span>
+                <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555]">
+                  Message 365D4U Support directly
+                </span>
+              </span>
+              <ChevronRight
+                aria-hidden="true"
+                className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                strokeWidth={2}
+              />
+            </button>
+            {quickEntries.length > 0 ? (
+              <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
+            ) : null}
+          </div>
+        ) : showGuestLiveChatPrompt ? (
+          <div className="px-5 pt-2 pb-2.5">
+            <Link
+              href={guestLoginHref}
+              prefetch={false}
+              tabIndex={tabIndex}
+              onClick={() => onNavigateLinkClick?.()}
+              data-testid={`${testIdPrefix}-signin-live-chat`}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#C5A059]" aria-hidden="true" />
+                <span className="leading-snug">Sign in to Live Chat &amp; View History</span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
+            </Link>
+          </div>
+        ) : null}
+
         {quickEntries.length > 0 ? (
           <div className="flex flex-col">
             {quickEntries.map((entry, index) => {

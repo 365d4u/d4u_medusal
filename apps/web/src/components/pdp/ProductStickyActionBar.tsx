@@ -356,6 +356,12 @@ export function ProductStickyActionBar({
               bodyRef={quoteBodyRef}
               pageType="pdp_custom"
               productId={productId}
+              productContext={{
+                productId,
+                handle: productHandle,
+                title: productTitle,
+                imageUrl: thumbnailUrl ?? undefined,
+              }}
               testIdPrefix="pdp-sticky-quote"
               placement="top"
               tabIndex={tabIndex}

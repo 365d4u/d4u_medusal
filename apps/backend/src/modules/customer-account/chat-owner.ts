@@ -78,20 +78,34 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   // A live directory row takes precedence even when Flow has cleared its ID.
   if (local && mirror.has_staging && !mirror.ids.includes(local)) return null
   if (mirror.denied || mirror.ids.length>1 || mirror.ids.some((value:string)=>!validCrmId(value))) return null
-  return {local:local ?? null, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
+  return {local:local ?? null, cus:root?.root_customer_no ?? null, mirrored:mirror.ids.length>0,
+    cleared:mirror.has_staging && !mirror.ids.length, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
 }
 
-export async function chatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>) {
+async function resolveChatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>, allowNew:boolean) {
   // Never keep a database connection across the remote lookup or CRM read.
   const check = (candidate?:string) => db.run(work=>work.transaction(async tx=>{
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     return decision(tx,actor,candidate)
   }))
   const initial = await check()
-  if (!initial) return null
-  const crm_id = initial.local ?? await flow(actor.email).catch(()=>null)
-  if (!validCrmId(crm_id)) return null
-  const current = async () => (await check(crm_id))?.scope===initial.scope
+  if (!initial || (allowNew && initial.cleared)) return null
+  const crm_id = initial.local ?? await flow(actor.email)
+  // A conflict, an unavailable lookup and an explicitly empty directory are distinct.
+  if (!validCrmId(crm_id) && !(allowNew && crm_id===null && !initial.mirrored)) return null
+  const current = async () => {
+    const next = await check(crm_id ?? undefined)
+    return next?.scope===initial.scope && (!allowNew || !next.cleared) && (crm_id!==null || !next.mirrored)
+  }
   if (!initial.local && !await current()) return null
-  return {crm_id,current}
+  return {crm_id,current,cus_code:initial.cus}
+}
+
+export async function chatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>) {
+  const owner = await resolveChatOwner(db,actor,email=>flow(email).catch(()=>null),false)
+  return owner?.crm_id ? {crm_id:owner.crm_id,current:owner.current} : null
+}
+
+export function liveChatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>) {
+  return resolveChatOwner(db,actor,flow,true)
 }

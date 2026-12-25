@@ -1,0 +1,868 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { liveChatMaxBytes, liveChatMime } from '@d4u/contracts/live-chat'
+import {
+  ImagePreprocessError,
+  preprocessImageForDirectUpload,
+} from '@/lib/browser-image-preprocess'
+import {
+  ALL_LIVE_CHAT_CHANNELS,
+  LiveChatApiError,
+  LiveChatTokenManager,
+  applyStreamEvent,
+  buildApiMessageContext,
+  completeChatUpload,
+  computeEarliestSequenceId,
+  computeMaxSequenceId,
+  consumeChatEventStream,
+  createClientMessageId,
+  fetchChatBootstrap,
+  fetchChatMessages,
+  fetchPrivateMediaObjectUrl,
+  markChatRead,
+  markOptimisticFailed,
+  mergeMessages,
+  prepareChatUpload,
+  rememberProductContextMeta,
+  resolveOptimisticMessage,
+  sanitizeProductContext,
+  sendChatMessage,
+  uploadBlobToPresignedUrl,
+  upsertOptimisticMessage,
+  type ChatBootstrap,
+  type ClientChatMessage,
+  type LiveChatChannel,
+  type LiveChatChannelFilter,
+  type LiveChatMimeType,
+  type LiveChatPendingUpload,
+  type LiveChatProductContext,
+} from '@/lib/live-chat'
+
+const PAGE_LIMIT = 30
+const POLL_FALLBACK_INTERVAL_MS = 5_000
+const BACKOFF_SCHEDULE_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
+
+export type LiveChatConnectionState = 'connecting' | 'live' | 'reconnecting'
+
+export interface UseOmniChatOptions {
+  enabled: boolean
+  tokenManager: LiveChatTokenManager
+  initialChannel?: LiveChatChannelFilter
+  onUnreadCountChange?: (count: number) => void
+  onSessionInvalid?: () => void
+}
+
+export interface UseOmniChatResult {
+  messages: ClientChatMessage[]
+  channel: LiveChatChannelFilter
+  setChannel: (next: LiveChatChannelFilter) => void
+  availableChannels: readonly LiveChatChannel[]
+  unreadCount: number
+  hasMore: boolean
+  loading: boolean
+  loadingOlder: boolean
+  error: string | null
+  connectionState: LiveChatConnectionState
+  pendingUploads: LiveChatPendingUpload[]
+  maxAttachments: number
+  maxUploadBytes: number
+  sendMessage: (input: {
+    text?: string
+    productContext?: LiveChatProductContext | null
+  }) => Promise<boolean>
+  retryMessage: (clientMessageId: string) => Promise<boolean>
+  loadOlder: () => Promise<number>
+  refresh: () => Promise<void>
+  markReadToLatest: () => Promise<void>
+  addUploadFiles: (files: FileList | File[]) => Promise<void>
+  removePendingUpload: (localId: string) => void
+  clearUploadError: () => void
+  uploadError: string | null
+  resolveMediaUrl: (uploadId: string) => Promise<string>
+}
+
+interface FailedSendRecord {
+  text?: string
+  uploadIds: string[]
+  context: { orderId?: string; productId?: string } | null
+  productCard?: LiveChatProductContext
+}
+
+function getFriendlyChatError(err: unknown): string {
+  if (err instanceof LiveChatApiError) {
+    if (err.status === 429) {
+      return 'You are sending messages too quickly. Please wait a moment and try again.'
+    }
+    if (err.status === 401 || err.status === 403) {
+      return 'Your session expired. Please sign in again to continue.'
+    }
+    if (err.status === 409) {
+      return 'Unable to match your conversation right now. Please try again shortly.'
+    }
+  }
+  return 'Could not connect right now. Please try again in a moment.'
+}
+
+export function useOmniChat({
+  enabled,
+  tokenManager,
+  initialChannel = 'all',
+  onUnreadCountChange,
+  onSessionInvalid,
+}: UseOmniChatOptions): UseOmniChatResult {
+  const [channel, setChannelState] = useState<LiveChatChannelFilter>(initialChannel)
+  const [messages, setMessages] = useState<ClientChatMessage[]>([])
+  const [availableChannels, setAvailableChannels] = useState<readonly LiveChatChannel[]>(
+    ALL_LIVE_CHAT_CHANNELS
+  )
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loading, setLoading] = useState(enabled)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [connectionState, setConnectionState] =
+    useState<LiveChatConnectionState>('connecting')
+  const [pendingUploads, setPendingUploads] = useState<LiveChatPendingUpload[]>([])
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadLimits, setUploadLimits] = useState<ChatBootstrap['uploads']>({
+    mimeTypes: [...liveChatMime.options],
+    maxBytes: liveChatMaxBytes,
+    maxAttachments: 5,
+  })
+
+  const mountedRef = useRef(true)
+  const channelRef = useRef<LiveChatChannelFilter>(channel)
+  channelRef.current = channel
+  const messagesRef = useRef<ClientChatMessage[]>(messages)
+  messagesRef.current = messages
+  const pendingUploadsRef = useRef<LiveChatPendingUpload[]>(pendingUploads)
+  pendingUploadsRef.current = pendingUploads
+  const maxSeqRef = useRef<string>('0')
+  const lastEventIdRef = useRef<string | undefined>(undefined)
+  const lastMarkedReadSeqRef = useRef<string>('0')
+  const loadSeqRef = useRef(0)
+  const failedSendsRef = useRef<Map<string, FailedSendRecord>>(new Map())
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map())
+  const mediaCacheRef = useRef<Map<string, string>>(new Map())
+  const mediaInflightRef = useRef<Map<string, Promise<string>>>(new Map())
+  const previewUrlsRef = useRef<Set<string>>(new Set())
+
+  const onUnreadChangeRef = useRef(onUnreadCountChange)
+  onUnreadChangeRef.current = onUnreadCountChange
+  const onSessionInvalidRef = useRef(onSessionInvalid)
+  onSessionInvalidRef.current = onSessionInvalid
+
+  const updateUnread = useCallback((next: number) => {
+    const normalized = Math.max(0, next)
+    setUnreadCount(normalized)
+    onUnreadChangeRef.current?.(normalized)
+  }, [])
+
+  const syncMaxSeq = useCallback((list: readonly ClientChatMessage[]) => {
+    const nextMax = computeMaxSequenceId(list)
+    if (BigInt(nextMax) > BigInt(maxSeqRef.current)) {
+      maxSeqRef.current = nextMax
+    }
+  }, [])
+
+  // Cleanup blob URLs and abort pending uploads on unmount
+  useEffect(() => {
+    mountedRef.current = true
+    const uploadControllers = uploadControllersRef.current
+    const mediaCache = mediaCacheRef.current
+    const mediaInflight = mediaInflightRef.current
+    const previewUrls = previewUrlsRef.current
+    return () => {
+      mountedRef.current = false
+      for (const controller of uploadControllers.values()) {
+        controller.abort()
+      }
+      uploadControllers.clear()
+      for (const objectUrl of mediaCache.values()) {
+        try {
+          URL.revokeObjectURL(objectUrl)
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+      mediaCache.clear()
+      mediaInflight.clear()
+      for (const previewUrl of previewUrls) {
+        try {
+          URL.revokeObjectURL(previewUrl)
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+      previewUrls.clear()
+    }
+  }, [])
+
+  const loadInitial = useCallback(
+    async (targetChannel: LiveChatChannelFilter, silent = false) => {
+      if (!enabled) return
+      const reqId = ++loadSeqRef.current
+      if (!silent) {
+        setLoading(true)
+        setError(null)
+      }
+      try {
+        const [boot, page] = await Promise.all([
+          fetchChatBootstrap(tokenManager),
+          fetchChatMessages(tokenManager, {
+            channel: targetChannel,
+            limit: PAGE_LIMIT,
+          }),
+        ])
+        if (!mountedRef.current || reqId !== loadSeqRef.current) return
+        setAvailableChannels(
+          boot.channels.length > 0 ? boot.channels : ALL_LIVE_CHAT_CHANNELS
+        )
+        setUploadLimits(boot.uploads)
+        updateUnread(boot.unreadCount)
+        setHasMore(page.hasMore)
+        setMessages((prev) => {
+          const localPending = prev.filter((m) => Boolean(m.localStatus))
+          const merged = mergeMessages(localPending, page.messages)
+          syncMaxSeq(merged)
+          return merged
+        })
+        setError(null)
+      } catch (err) {
+        if (!mountedRef.current || reqId !== loadSeqRef.current) return
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+          return
+        }
+        if (!silent) {
+          setError(getFriendlyChatError(err))
+        }
+      } finally {
+        if (mountedRef.current && reqId === loadSeqRef.current && !silent) {
+          setLoading(false)
+        }
+      }
+    },
+    [enabled, syncMaxSeq, tokenManager, updateUnread]
+  )
+
+  const syncIncremental = useCallback(async () => {
+    if (!enabled || !mountedRef.current) return
+    const since = maxSeqRef.current
+    try {
+      const [boot, page] = await Promise.all([
+        fetchChatBootstrap(tokenManager),
+        since !== '0'
+          ? fetchChatMessages(tokenManager, {
+              channel: channelRef.current,
+              afterSeq: since,
+              limit: 50,
+            })
+          : fetchChatMessages(tokenManager, {
+              channel: channelRef.current,
+              limit: PAGE_LIMIT,
+            }),
+      ])
+      if (!mountedRef.current) return
+      updateUnread(boot.unreadCount)
+      if (page.messages.length > 0) {
+        setMessages((prev) => {
+          const merged = mergeMessages(prev, page.messages)
+          syncMaxSeq(merged)
+          return merged
+        })
+      }
+    } catch (err) {
+      if (err instanceof LiveChatApiError && err.status === 401) {
+        onSessionInvalidRef.current?.()
+      }
+    }
+  }, [enabled, syncMaxSeq, tokenManager, updateUnread])
+
+  const setChannel = useCallback((next: LiveChatChannelFilter) => {
+    if (next === channelRef.current) return
+    setChannelState(next)
+    setMessages([])
+    setHasMore(false)
+  }, [])
+
+  // Load initial page whenever enabled or channel changes
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
+    void loadInitial(channel, false)
+  }, [enabled, channel, loadInitial])
+
+  // Real-time stream with exponential backoff reconnect + 5s polling fallback when disconnected
+  useEffect(() => {
+    if (!enabled) return
+
+    let disposed = false
+    let streamController: AbortController | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+    let attempt = 0
+    let hadConnectedOnce = false
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+    }
+
+    const startPolling = () => {
+      if (pollTimer !== null || disposed) return
+      pollTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return
+        }
+        void syncIncremental()
+      }, POLL_FALLBACK_INTERVAL_MS)
+    }
+
+    const scheduleReconnect = () => {
+      if (disposed) return
+      setConnectionState('reconnecting')
+      startPolling()
+      const baseDelay =
+        BACKOFF_SCHEDULE_MS[Math.min(attempt, BACKOFF_SCHEDULE_MS.length - 1)]
+      const jitter = Math.floor(Math.random() * 400)
+      attempt += 1
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        void connect()
+      }, baseDelay + jitter)
+    }
+
+    const connect = async () => {
+      if (disposed) return
+      streamController?.abort()
+      const controller = new AbortController()
+      streamController = controller
+      if (!hadConnectedOnce) {
+        setConnectionState('connecting')
+      }
+
+      try {
+        await consumeChatEventStream(tokenManager, {
+          lastEventId: lastEventIdRef.current,
+          sinceSeq: maxSeqRef.current !== '0' ? maxSeqRef.current : undefined,
+          signal: controller.signal,
+          onOpen: () => {
+            if (disposed) return
+            const wasReconnect = hadConnectedOnce
+            hadConnectedOnce = true
+            attempt = 0
+            stopPolling()
+            setConnectionState('live')
+            if (wasReconnect) {
+              // Refresh current page & unread count after reconnect to sync edits/deletions/statuses.
+              void loadInitial(channelRef.current, true)
+            }
+          },
+          onEvent: (event, eventId) => {
+            if (disposed) return
+            if (eventId) {
+              lastEventIdRef.current = eventId
+            }
+            if (event.type === 'message.upserted') {
+              const seq = event.message.sequenceId
+              if (BigInt(seq) > BigInt(maxSeqRef.current)) {
+                maxSeqRef.current = seq
+              }
+            }
+            if (event.type === 'unread.updated') {
+              updateUnread(event.unreadCount)
+              return
+            }
+            if (event.type === 'resync.required') {
+              void loadInitial(channelRef.current, true)
+              return
+            }
+            setMessages((prev) => {
+              const reduced = applyStreamEvent(
+                { messages: prev, unreadCount: 0, needsResync: false },
+                event,
+                channelRef.current
+              )
+              return reduced.messages
+            })
+          },
+        })
+        if (!disposed && !controller.signal.aborted) {
+          scheduleReconnect()
+        }
+      } catch (err) {
+        if (disposed || controller.signal.aborted) return
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+          return
+        }
+        scheduleReconnect()
+      }
+    }
+
+    void connect()
+
+    const handleVisibilityChange = () => {
+      if (disposed || document.visibilityState !== 'visible') return
+      void syncIncremental()
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+
+    return () => {
+      disposed = true
+      streamController?.abort()
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+      stopPolling()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+    }
+  }, [enabled, loadInitial, syncIncremental, tokenManager, updateUnread])
+
+  const loadOlder = useCallback(async (): Promise<number> => {
+    if (!enabled || loadingOlder || !hasMore) return 0
+    const earliest = computeEarliestSequenceId(messagesRef.current)
+    if (!earliest) {
+      setHasMore(false)
+      return 0
+    }
+    setLoadingOlder(true)
+    try {
+      const page = await fetchChatMessages(tokenManager, {
+        channel: channelRef.current,
+        beforeSeq: earliest,
+        limit: PAGE_LIMIT,
+      })
+      if (!mountedRef.current) return 0
+      setHasMore(page.hasMore)
+      if (page.messages.length > 0) {
+        setMessages((prev) => mergeMessages(prev, page.messages))
+      }
+      return page.messages.length
+    } catch (err) {
+      if (mountedRef.current) {
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+        } else {
+          setError(getFriendlyChatError(err))
+        }
+      }
+      return 0
+    } finally {
+      if (mountedRef.current) setLoadingOlder(false)
+    }
+  }, [enabled, hasMore, loadingOlder, tokenManager])
+
+  const markReadToLatest = useCallback(async () => {
+    if (!enabled) return
+    const latestSeq = computeMaxSequenceId(messagesRef.current)
+    if (latestSeq === '0') return
+    if (BigInt(latestSeq) <= BigInt(lastMarkedReadSeqRef.current) && unreadCount === 0) {
+      return
+    }
+    lastMarkedReadSeqRef.current = latestSeq
+    try {
+      const res = await markChatRead(tokenManager, latestSeq)
+      if (!mountedRef.current) return
+      lastMarkedReadSeqRef.current = res.lastReadSequenceId
+      updateUnread(res.unreadCount)
+    } catch {
+      // Non-fatal: will retry on next scroll/visibility update.
+    }
+  }, [enabled, tokenManager, unreadCount, updateUnread])
+
+  const addUploadFiles = useCallback(
+    async (filesInput: FileList | File[]) => {
+      if (!enabled) return
+      setUploadError(null)
+      const incomingFiles = Array.from(filesInput)
+      if (incomingFiles.length === 0) return
+
+      const currentCount = pendingUploadsRef.current.filter(
+        (item) => item.status !== 'error'
+      ).length
+      const remainingSlots = Math.max(0, uploadLimits.maxAttachments - currentCount)
+      if (remainingSlots <= 0) {
+        setUploadError(`You can attach up to ${uploadLimits.maxAttachments} photos per message.`)
+        return
+      }
+
+      const filesToProcess = incomingFiles.slice(0, remainingSlots)
+      if (incomingFiles.length > remainingSlots) {
+        setUploadError(
+          `Only the first ${remainingSlots} photo${remainingSlots === 1 ? '' : 's'} were added (limit ${uploadLimits.maxAttachments}).`
+        )
+      }
+
+      for (const file of filesToProcess) {
+        const localId = createClientMessageId()
+        const previewUrl = URL.createObjectURL(file)
+        previewUrlsRef.current.add(previewUrl)
+
+        const controller = new AbortController()
+        uploadControllersRef.current.set(localId, controller)
+
+        const initialMime: LiveChatMimeType =
+          file.type === 'image/png' ||
+          file.type === 'image/webp' ||
+          file.type === 'image/gif'
+            ? file.type
+            : 'image/jpeg'
+
+        setPendingUploads((prev) => [
+          ...prev,
+          {
+            localId,
+            fileName: file.name || 'photo.jpg',
+            mimeType: initialMime,
+            sizeBytes: file.size,
+            previewUrl,
+            status: 'preparing',
+            progress: 5,
+          },
+        ])
+
+        try {
+          const processed = await preprocessImageForDirectUpload(file)
+          if (controller.signal.aborted || !mountedRef.current) continue
+
+          const mime = processed.contentType as LiveChatMimeType
+          setPendingUploads((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    fileName: processed.filename,
+                    mimeType: mime,
+                    sizeBytes: processed.sizeBytes,
+                    status: 'preparing',
+                    progress: 15,
+                  }
+                : item
+            )
+          )
+
+          const prepared = await prepareChatUpload(
+            tokenManager,
+            {
+              file_name: processed.filename,
+              mime_type: mime,
+              size_bytes: processed.sizeBytes,
+            },
+            controller.signal
+          )
+          if (controller.signal.aborted || !mountedRef.current) continue
+
+          setPendingUploads((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? { ...item, uploadId: prepared.uploadId, status: 'uploading', progress: 25 }
+                : item
+            )
+          )
+
+          await uploadBlobToPresignedUrl(
+            prepared.putUrl,
+            prepared.headers,
+            processed.blob,
+            {
+              signal: controller.signal,
+              onProgress: (pct) => {
+                if (!mountedRef.current) return
+                const mapped = Math.min(92, 25 + Math.round(pct * 0.67))
+                setPendingUploads((prev) =>
+                  prev.map((item) =>
+                    item.localId === localId ? { ...item, progress: mapped } : item
+                  )
+                )
+              },
+            }
+          )
+          if (controller.signal.aborted || !mountedRef.current) continue
+
+          setPendingUploads((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? { ...item, status: 'completing', progress: 96 }
+                : item
+            )
+          )
+
+          await completeChatUpload(tokenManager, prepared.uploadId, controller.signal)
+          if (controller.signal.aborted || !mountedRef.current) continue
+
+          mediaCacheRef.current.set(prepared.uploadId, previewUrl)
+
+          setPendingUploads((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    uploadId: prepared.uploadId,
+                    status: 'ready',
+                    progress: 100,
+                  }
+                : item
+            )
+          )
+        } catch (err) {
+          if (controller.signal.aborted || !mountedRef.current) continue
+          const friendly =
+            err instanceof ImagePreprocessError
+              ? err.message
+              : err instanceof LiveChatApiError && err.status === 429
+                ? 'Too many uploads right now. Please wait a moment.'
+                : 'Could not upload this photo. Please try another JPG, PNG, WebP, or GIF under 10 MB.'
+          setUploadError(friendly)
+          setPendingUploads((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? { ...item, status: 'error', error: friendly }
+                : item
+            )
+          )
+        } finally {
+          uploadControllersRef.current.delete(localId)
+        }
+      }
+    },
+    [enabled, tokenManager, uploadLimits.maxAttachments]
+  )
+
+  const removePendingUpload = useCallback((localId: string) => {
+    uploadControllersRef.current.get(localId)?.abort()
+    uploadControllersRef.current.delete(localId)
+    setPendingUploads((prev) => {
+      const target = prev.find((item) => item.localId === localId)
+      if (target && !target.uploadId) {
+        try {
+          URL.revokeObjectURL(target.previewUrl)
+        } catch {
+          // Ignore revoke errors.
+        }
+        previewUrlsRef.current.delete(target.previewUrl)
+      }
+      return prev.filter((item) => item.localId !== localId)
+    })
+  }, [])
+
+  const sendMessage = useCallback(
+    async (input: {
+      text?: string
+      productContext?: LiveChatProductContext | null
+    }): Promise<boolean> => {
+      if (!enabled) return false
+
+      const readyUploads = pendingUploadsRef.current.filter(
+        (item) => item.status === 'ready' && Boolean(item.uploadId)
+      )
+      const inProgressUploads = pendingUploadsRef.current.some(
+        (item) =>
+          item.status === 'preparing' ||
+          item.status === 'uploading' ||
+          item.status === 'completing'
+      )
+      if (inProgressUploads) {
+        setUploadError('Please wait for your photo upload to finish.')
+        return false
+      }
+
+      const safeProduct = sanitizeProductContext(input.productContext)
+      if (safeProduct) {
+        rememberProductContextMeta(safeProduct)
+      }
+
+      let trimmedText = (input.text ?? '').trim()
+      if (!trimmedText && readyUploads.length === 0 && safeProduct?.title) {
+        trimmedText = `Hi, I’d like a custom quote for ${safeProduct.title}.`
+      }
+      if (!trimmedText && readyUploads.length === 0) {
+        return false
+      }
+
+      const clientMessageId = createClientMessageId()
+      const uploadIds = readyUploads.map((u) => u.uploadId!)
+      const apiContext = buildApiMessageContext(safeProduct)
+
+      const optimistic: ClientChatMessage = {
+        id: clientMessageId,
+        clientMessageId,
+        channel: 'web_live_chat',
+        direction: 'inbound',
+        senderRole: 'customer',
+        senderDisplayName: 'You',
+        kind: uploadIds.length > 0 ? 'media' : 'text',
+        text: trimmedText || null,
+        attachments: readyUploads.map((u) => ({
+          uploadId: u.uploadId!,
+          type: 'image',
+          mediaState: 'ready',
+          mimeType: u.mimeType,
+          sizeBytes: u.sizeBytes,
+        })),
+        context: apiContext,
+        deliveryStatus: 'queued',
+        occurredAt: new Date().toISOString(),
+        sequenceId: '0',
+        localStatus: 'sending',
+        localPreviews: readyUploads.map((u) => ({
+          uploadId: u.uploadId!,
+          objectUrl: u.previewUrl,
+        })),
+        ...(safeProduct ? { localProductCard: safeProduct } : {}),
+      }
+
+      failedSendsRef.current.set(clientMessageId, {
+        ...(trimmedText ? { text: trimmedText } : {}),
+        uploadIds,
+        context: apiContext,
+        ...(safeProduct ? { productCard: safeProduct } : {}),
+      })
+
+      setMessages((prev) => upsertOptimisticMessage(prev, optimistic))
+      setPendingUploads((prev) => prev.filter((item) => item.status !== 'ready'))
+      setUploadError(null)
+      setError(null)
+
+      try {
+        const confirmed = await sendChatMessage(tokenManager, {
+          client_message_id: clientMessageId,
+          ...(trimmedText ? { text: trimmedText } : {}),
+          upload_ids: uploadIds,
+          context: apiContext,
+        })
+        if (!mountedRef.current) return true
+        failedSendsRef.current.delete(clientMessageId)
+        setMessages((prev) => {
+          const next = resolveOptimisticMessage(prev, clientMessageId, confirmed)
+          syncMaxSeq(next)
+          return next
+        })
+        return true
+      } catch (err) {
+        if (!mountedRef.current) return false
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+        }
+        setMessages((prev) =>
+          markOptimisticFailed(prev, clientMessageId, 'Message not sent')
+        )
+        return false
+      }
+    },
+    [enabled, syncMaxSeq, tokenManager]
+  )
+
+  const retryMessage = useCallback(
+    async (clientMessageId: string): Promise<boolean> => {
+      if (!enabled) return false
+      const record = failedSendsRef.current.get(clientMessageId)
+      if (!record) return false
+
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.clientMessageId === clientMessageId
+            ? {
+                ...msg,
+                deliveryStatus: 'queued',
+                localStatus: 'sending',
+                localError: undefined,
+              }
+            : msg
+        )
+      )
+
+      try {
+        const confirmed = await sendChatMessage(tokenManager, {
+          client_message_id: clientMessageId,
+          ...(record.text ? { text: record.text } : {}),
+          upload_ids: record.uploadIds,
+          context: record.context,
+        })
+        if (!mountedRef.current) return true
+        failedSendsRef.current.delete(clientMessageId)
+        setMessages((prev) => {
+          const next = resolveOptimisticMessage(prev, clientMessageId, confirmed)
+          syncMaxSeq(next)
+          return next
+        })
+        return true
+      } catch (err) {
+        if (!mountedRef.current) return false
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+        }
+        setMessages((prev) =>
+          markOptimisticFailed(prev, clientMessageId, 'Message not sent')
+        )
+        return false
+      }
+    },
+    [enabled, syncMaxSeq, tokenManager]
+  )
+
+  const resolveMediaUrl = useCallback(
+    async (uploadId: string): Promise<string> => {
+      const cached = mediaCacheRef.current.get(uploadId)
+      if (cached) return cached
+
+      const inflight = mediaInflightRef.current.get(uploadId)
+      if (inflight) return inflight
+
+      const pending = fetchPrivateMediaObjectUrl(tokenManager, uploadId)
+        .then((objectUrl) => {
+          if (mountedRef.current) {
+            mediaCacheRef.current.set(uploadId, objectUrl)
+          } else {
+            URL.revokeObjectURL(objectUrl)
+          }
+          return objectUrl
+        })
+        .finally(() => {
+          mediaInflightRef.current.delete(uploadId)
+        })
+
+      mediaInflightRef.current.set(uploadId, pending)
+      return pending
+    },
+    [tokenManager]
+  )
+
+  const refresh = useCallback(async () => {
+    await loadInitial(channelRef.current, false)
+  }, [loadInitial])
+
+  return {
+    messages,
+    channel,
+    setChannel,
+    availableChannels,
+    unreadCount,
+    hasMore,
+    loading,
+    loadingOlder,
+    error,
+    connectionState,
+    pendingUploads,
+    maxAttachments: uploadLimits.maxAttachments,
+    maxUploadBytes: uploadLimits.maxBytes,
+    sendMessage,
+    retryMessage,
+    loadOlder,
+    refresh,
+    markReadToLatest,
+    addUploadFiles,
+    removePendingUpload,
+    clearUploadError: () => setUploadError(null),
+    uploadError,
+    resolveMediaUrl,
+  }
+}

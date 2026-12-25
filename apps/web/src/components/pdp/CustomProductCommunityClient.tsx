@@ -1787,6 +1787,10 @@ export function CustomProductCommunityClient({
                       bodyRef={howToStartQuoteBodyRef}
                       pageType="pdp_custom"
                       productId={productId}
+                      productContext={{
+                        productId,
+                        handle: productHandle,
+                      }}
                       testIdPrefix="how-to-start-quote"
                       placement={howToStartQuotePlacement}
                       style={

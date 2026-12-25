@@ -1,0 +1,170 @@
+import { randomUUID } from 'node:crypto'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import type { CrmSyncEvent, CrmVisibleMessage, CrmOutbound } from '../contracts'
+import { ChatError } from '../config'
+import { transaction } from '../db/migrate'
+import { publicMessage, unread } from '../db/messages'
+import { crmFiles } from '../media'
+import type { Streams } from '../stream'
+
+const mismatch = ()=>new ChatError(422,'CHAT_BINDING_CONFLICT')
+type MessageEvent = Extract<CrmSyncEvent,{type:'customer.visible_message.upserted'|'customer.visible_message.deleted'}>
+type Binding = {medusa_customer_id:string;merged_flow_crm_id:string|null;flow_crm_id:string|null;live_chat_crm_id:string|null;
+  external_conversation_id:string;display_name:string}
+
+async function resolve(tx:PoolClient,d:MessageEvent['data']) {
+  const {rows:[match]} = await tx.query(`SELECT * FROM chat_messages WHERE external_message_id=$1 OR crm_message_id=$2 LIMIT 1`,
+    [d.external_message_id,d.crm_message_id])
+  const id = d.medusa_customer_id ?? match?.medusa_customer_id
+  const crm = d.canonical_crm_id ?? match?.crm_id
+  if (!crm || (id && match && id!==match.medusa_customer_id)) throw mismatch()
+  const {rows} = await tx.query<Binding>(id ?
+    'SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 FOR UPDATE' :
+    `SELECT * FROM chat_customer_bindings WHERE coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id)=$1
+      LIMIT 2 FOR UPDATE`,[id ?? crm])
+  if (rows.length>1) throw mismatch()
+  const b = rows[0]
+  if (!b) return
+  if (d.external_conversation_id && 'channel' in d && d.channel==='web_live_chat' &&
+      d.external_conversation_id!==b.external_conversation_id) throw mismatch()
+  const current = b.merged_flow_crm_id ?? b.flow_crm_id ?? b.live_chat_crm_id
+  if (current && current!==crm) throw mismatch()
+  if (!current) {
+    if (!match?.is_local || !d.external_message_id || d.external_message_id!==match.external_message_id) throw mismatch()
+    await tx.query(`UPDATE chat_customer_bindings SET live_chat_crm_id=$2,updated_at=now()
+      WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL`,[b.medusa_customer_id,crm])
+  }
+  return b
+}
+
+export async function insertVisible(tx:PoolClient,b:Binding,d:CrmVisibleMessage,history=false) {
+  const customer = d.direction==='inbound'
+  const {rows:[m]} = await tx.query(`INSERT INTO chat_messages
+    (id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,kind,text,attachments_json,
+      external_message_id,crm_message_id,crm_conversation_id,delivery_status,occurred_at,is_history,
+      crm_revision,is_edited,edited_at,cards_json)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+    ON CONFLICT DO NOTHING RETURNING *`,[
+    randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.channel,d.direction,customer?'customer':'support',
+    customer?b.display_name || 'Customer':'365D4U Support',d.kind==='text'?'text':'media',d.text,JSON.stringify(crmFiles(d)),
+    d.external_message_id,d.crm_message_id,d.crm_conversation_id,
+    ['delivered','read'].includes(d.status ?? '')?'delivered':'sent',d.occurred_at,history,
+    d.revision,d.is_edited,d.edited_at,JSON.stringify(d.cards),
+  ])
+  return m
+}
+
+async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
+  const d = event.data
+  const {rows} = await tx.query(`SELECT * FROM chat_messages WHERE crm_message_id=$1 OR external_message_id=$2 FOR UPDATE`,
+    [d.crm_message_id,d.external_message_id])
+  const old = rows[0]
+  if (rows.length>1 || (old && (old.medusa_customer_id!==b.medusa_customer_id ||
+    (old.crm_message_id && old.crm_message_id!==d.crm_message_id) ||
+    (d.external_message_id && old.external_message_id && d.external_message_id!==old.external_message_id)))) throw mismatch()
+  if (old?.is_deleted || (old && d.revision!==undefined && BigInt(d.revision)<BigInt(old.crm_revision))) return
+  if (event.type==='customer.visible_message.deleted') {
+    if (old) await tx.query(`UPDATE chat_messages SET is_deleted=true,crm_revision=greatest(crm_revision,$2),
+      updated_at=now() WHERE id=$1`,[old.id,d.revision ?? '0'])
+    else await tx.query(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,crm_message_id,external_message_id,
+      channel,direction,sender_role,sender_display_name,kind,delivery_status,is_deleted,occurred_at,crm_revision)
+      VALUES($1,$2,$3,$4,$5,'web_live_chat','outbound','support','365D4U Support','text','sent',true,now(),$6)`,
+      [randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.crm_message_id,d.external_message_id,d.revision ?? '0'])
+    return old?{deleted:old.id}:undefined
+  }
+  const data = event.data
+  if (!old) {
+    const m = await insertVisible(tx,b,data)
+    if (!m) throw mismatch()
+    return {message:publicMessage(m)}
+  }
+  if (old.direction!==data.direction || old.channel!==data.channel) throw mismatch()
+  const status = old.is_local || old.delivery_status==='delivered' ||
+    ['delivered','read'].includes(data.status ?? '')?'delivered':'sent'
+  const files = crmFiles(data)
+  const content = (f:QueryResultRow)=>[f.type,f.originalUrl,f.mediaState]
+  const sameFiles = JSON.stringify(files.map(content))===JSON.stringify(old.attachments_json.map(content))
+  if (old.crm_message_id && old.delivery_status===status && old.crm_revision===data.revision && (old.is_local ||
+    (old.text===(data.text ?? null) && sameFiles && old.is_edited===data.is_edited))) return
+  // A CRM echo must never replace a customer's private upload references.
+  const {rows:[m]} = await tx.query(`UPDATE chat_messages SET crm_id=$2,crm_message_id=$3,crm_conversation_id=$4,
+    delivery_status=$5,text=CASE WHEN is_local THEN text ELSE $6 END,
+    kind=CASE WHEN is_local THEN kind ELSE $7 END,
+    attachments_json=CASE WHEN is_local OR $8 THEN attachments_json ELSE $9 END,
+    crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now()
+    WHERE id=$1 RETURNING *`,[old.id,data.canonical_crm_id,data.crm_message_id,data.crm_conversation_id,status,
+    data.text,data.kind==='text'?'text':'media',sameFiles,JSON.stringify(files),data.revision,data.is_edited,
+    data.edited_at,JSON.stringify(data.cards)])
+  return {message:publicMessage(m)}
+}
+
+async function notify(pool:Pool,streams:Streams,b:Binding,change:Awaited<ReturnType<typeof apply>>) {
+  if (!change) return
+  const id = b.medusa_customer_id
+  await streams.publish(id,b.flow_crm_id,change.message?{type:'message.upserted',message:change.message}:
+    {type:'message.deleted',id:change.deleted})
+  if (change.message?.deliveryStatus==='delivered')
+    await streams.publish(id,b.flow_crm_id,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
+  await streams.publish(id,b.flow_crm_id,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,flow_crm_id:b.flow_crm_id})})
+}
+
+export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
+  if (event.type==='customer.identity_reassigned') {
+    const d = event.data
+    // Only the CRM-owned link can change. Existing logs and uploads never move between Medusa users.
+    const {rows} = await pool.query(`UPDATE chat_customer_bindings SET live_chat_crm_id=$2,
+      history_backfilled_at=NULL,updated_at=now() WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL
+      AND ($3::text IS NULL OR live_chat_crm_id IS NULL OR live_chat_crm_id=$3 OR live_chat_crm_id=$2) RETURNING *`,
+      [d.medusa_customer_id,d.crm_id,d.from_crm_id])
+    for (const b of rows) await streams.publish(b.medusa_customer_id,null,{type:'resync.required'})
+    return true
+  }
+  if (event.type==='customer.merged') {
+    const {from_crm_id:from,to_crm_id:to} = event.data
+    if (from===to) return true
+    const owners = await transaction(pool,async tx=>{
+      const {rows} = await tx.query(`UPDATE chat_customer_bindings SET
+        merged_flow_crm_id=CASE WHEN coalesce(merged_flow_crm_id,flow_crm_id)=$1 THEN $2 ELSE merged_flow_crm_id END,
+        live_chat_crm_id=CASE WHEN live_chat_crm_id=$1 THEN $2 ELSE live_chat_crm_id END,
+        updated_at=now() WHERE coalesce(merged_flow_crm_id,flow_crm_id)=$1 OR live_chat_crm_id=$1 RETURNING *`,[from,to])
+      for (const b of rows) await tx.query(`UPDATE chat_messages SET crm_id=$3,updated_at=now()
+        WHERE medusa_customer_id=$1 AND crm_id=$2`,[b.medusa_customer_id,from,to])
+      return rows
+    })
+    for (const b of owners) await streams.publish(b.medusa_customer_id,b.flow_crm_id,{type:'resync.required'})
+    return true
+  }
+  const result = await transaction(pool,async tx=>{
+    const b = await resolve(tx,event.data)
+    if (!b) return
+    return {b,change:await apply(tx,b,event)}
+  })
+  if (!result) return false
+  await notify(pool,streams,result.b,result.change)
+  return true
+}
+
+export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:string) {
+  const key = input.idempotency_key
+  const result = await transaction(pool,async tx=>{
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key])
+    const {rows:[prior]} = await tx.query('SELECT * FROM chat_messages WHERE outbound_idempotency_key=$1',[key])
+    if (prior) {
+      if (prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
+      return {m:prior,deduplicated:true}
+    }
+    const data:CrmVisibleMessage = {...input,direction:'outbound',status:'sent',revision:'0',is_edited:false}
+    const b = await resolve(tx,data)
+    if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
+    const change = await apply(tx,b,{type:'customer.visible_message.upserted',data})
+    const {rows:[m]} = await tx.query(`UPDATE chat_messages SET outbound_idempotency_key=$2,payload_hash=$3,
+      external_message_id=coalesce(external_message_id,$4) WHERE crm_message_id=$1 AND medusa_customer_id=$5
+      AND NOT is_deleted AND outbound_idempotency_key IS NULL RETURNING *`,
+      [input.crm_message_id,key,hash,'wlc_out_'+randomUUID(),b.medusa_customer_id])
+    if (!m) throw mismatch()
+    return {m,deduplicated:false,b,change}
+  })
+  if (result.b) await notify(pool,streams,result.b,result.change)
+  return {ok:true,external_message_id:result.m.external_message_id,deduplicated:result.deduplicated,
+    occurred_at:result.m.occurred_at.toISOString()}
+}

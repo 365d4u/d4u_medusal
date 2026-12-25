@@ -45,7 +45,7 @@ const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
   { title: 'Product Orders', href: '/account/orders' },
-  { title: 'Chat History', href: '/account/chat-history' },
+  { title: 'Messages', href: '/account/messages' },
   { title: 'Address Book', href: '/account/addresses' },
   { title: 'Profile & Security', href: '/account/profile' },
 ] as const

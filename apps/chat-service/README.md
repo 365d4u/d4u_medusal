@@ -1,0 +1,52 @@
+# 365D4U Live Chat
+
+独立 Fastify 服务。单进程运行 HTTP、共享 Redis 订阅、两个 Graphile worker 和可选 RabbitMQ 消费者。业务表及 Graphile schema 全部位于 `d4u_live_chat`。服务没有 Medusa DB 或 CRM DB 凭据。迁移在检查连接串路径和实际数据库名后执行，使用支持 LISTEN/NOTIFY 的直连 PG。
+
+## 本地开发
+
+在仓库的 `apps/chat-service` 目录使用 Node 22.22+，构建时需要 `../../packages/contracts/src`。生成的 dist 包含契约和 SQL。通过进程环境加载配置，示例见 [.env.example](.env.example)。
+
+```sh
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run migrate
+npm start
+```
+
+启动也会幂等迁移。测试以普通用户在临时目录启动独立 PG 和 Redis，需要 PATH 中的 initdb、pg_ctl、createdb、redis-server，也可用 REDIS_SERVER 指定可执行文件。测试使用本地 HTTP 模拟 CRM、Open API 和 S3 HEAD，真实执行签名、Graphile 调度与 Redis 推送。MQ 用生产解析函数和事务处理器直接注入事件。测试不读取开发数据库。
+
+## 接入配置
+
+| 位置 | 变量 | 说明 |
+| --- | --- | --- |
+| Medusa | `LIVE_CHAT_API_BASE_URL`, `LIVE_CHAT_JWT_SECRET` | 两者都未设置时返回 enabled=false。API 地址使用 HTTPS，开发允许 loopback HTTP。沿用原有 Flow 查找凭据 FLOW_STUDIO_ORDERS_TOKEN。 |
+| 服务 | `LIVE_CHAT_JWT_SECRET`, `CRM_LIVE_CHAT_WEBHOOK_SECRET` | 前者与 Medusa 一致，后者仅与 CRM 共享。各自独立随机生成，至少 32 字节。 |
+| 服务 | `LIVE_CHAT_DATABASE_URL` 或 `DATABASE_URL`, `LIVE_CHAT_REDIS_URL` | 使用独立数据库、独立 Redis 访问权限，隔离各环境。 |
+| 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
+| CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、wlc_testing、https://crm-hooks.365d4u.com/webhooks/v1/web-live-chat/testing-inbox 。生产用 1、wlc_official、https://crm-hooks.365d4u.com/webhooks/v1/web-live-chat/inbox 。 |
+| CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
+| MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭。真实回流需要开启并提供 AMQPS 凭据，vhost 为 crm_customer_events。持久化 topic 交换机 365d.customer_events.v1，按 workspace.&lt;id&gt;.customer.# 绑定。默认队列 d4u.live-chat.&lt;id&gt;。由 broker 配置死信策略。断连退出供进程管理器重启。 |
+| 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_BEARER_TOKEN`, `CRM_MEDIA_ORIGINS` | 以当前工作区只读 Bearer 访问 /open-api/v1/customers/:id/visible-messages，limit=50，响应按 messages 和 next_cursor 解析。省略任一 API 凭据则跳过。失败回滚，后续请求重试。CRM 媒体仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
+| 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶及最小读写权限，关闭公开域名。桶 CORS 允许官网 PUT、GET、Content-Type 和 If-None-Match。禁止缓存鉴权响应和记录签名 URL。 |
+
+## 客户端
+
+共享 Zod 契约见 [live-chat.ts](../../packages/contracts/src/live-chat.ts)。从网关同源反代 /v1/chat，关闭 SSE 缓冲并保留 Authorization 和 Last-Event-ID。跨域部署须在网关仅放行指定官网来源及对应请求头。内部路径仅向 CRM 放行。
+
+1. Web POST `/account/api/chat-session`，同源 JSON 空对象。兼容入口 `/api/account/chat-session` 以 307 跳转到 Cookie 生效的 /account 路径。App 使用 Medusa 客户 Bearer POST `/store/account/chat-session`。返回 token、expires_at、chat_api_base_url、enabled。令牌有效期 600 秒，过期后重新获取。会话验证、邮箱复核与客户归属冲突检查由 Medusa 完成。预览端没有签发入口。
+2. 下列路径相对于 `/v1/chat`，均需 Authorization Bearer。GET /bootstrap 提供渠道、未读数、实时能力和限制。GET /messages 支持 channel、limit、before_seq 或 after_seq。序号均为十进制字符串。默认取最新 30 条，最多 50 条，时间线升序。向前翻页用首条序号定位时间游标，补拉用 after_seq 按序号升序。
+3. POST /messages 提交 text、upload_ids、context 及 client_message_id。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
+4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
+5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
+
+## CRM v1
+
+[线协议](../../packages/contracts/src/live-chat-crm.ts) 使用 X-Chat-Timestamp 十位 Unix 秒和 X-Chat-Signature，值为 sha256= 加 HMAC-SHA256 小写十六进制。签名输入为时间戳、一个点及原始请求字节。GET 使用空正文。允许时差 300 秒。
+
+- 同一事务写入 queued 消息和 Graphile 作业。投递 Idempotency-Key 等于 external_event_id 和 external_message_id。HTTP 202 校验 accepted、duplicate、disposition、eventId、traceId，兼容 200。HTTP 仅确认 sent，MQ 回流关联 CRM 消息并置 delivered。Flow 来源从不由 CRM 回调覆盖。
+- POST /internal/webhooks/crm/outbound 还需 Idempotency-Key 与正文一致。相同命令重复提交返回原 external_message_id，内容冲突返回 409。GET /internal/webhooks/crm/outbound/:idempotencyKey 用于超时对账。
+- POST /internal/webhooks/crm/media-refresh 使用 upload_id 或 external_message_id 与可选零基 attachment_index，仅允许重签已关联有效消息的上传。CRM 归档链接有效 1800 秒，带 expires_at。
+- 事件按路由名及 data / payload 解析，支持消息更新、删除、合并和身份重分配。低版本忽略，删除保留墓碑。Flow 合并使用独立映射直到新会话刷新。身份变更不转移其他 Medusa 客户的消息或图片。

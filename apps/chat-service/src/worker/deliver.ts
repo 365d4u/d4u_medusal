@@ -1,0 +1,62 @@
+import type { TaskList } from 'graphile-worker'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import type { Config } from '../config'
+import { crmInbound, crmReceipt, type CrmInbound } from '../contracts'
+import { signature } from '../crm-bridge/signature'
+import type { Media } from '../media'
+import type { Streams } from '../stream'
+
+async function post(config:Config,input:CrmInbound) {
+  const url = config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL
+  if (!url || config.CRM_LIVE_CHAT_DRY_RUN) return
+  const body = JSON.stringify(input)
+  if (Buffer.byteLength(body)>1048576) throw Error('Payload too large')
+  const at = String(Math.floor(Date.now()/1000))
+  const response = await fetch(url,{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(10000),headers:{
+    'Content-Type':'application/json','X-Chat-Timestamp':at,'Idempotency-Key':input.external_message_id,
+    'X-Chat-Signature':signature(config.CRM_LIVE_CHAT_WEBHOOK_SECRET,at,body),
+  }})
+  if (![200,202].includes(response.status)) { await response.body?.cancel(); throw Error('CRM rejected request') }
+  if (response.status===202) crmReceipt.parse(await response.json())
+  else await response.body?.cancel()
+}
+
+export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskList {
+  return {async deliver_message_to_crm(payload,{job}) {
+    const {external} = z.object({external:z.string()}).parse(payload)
+    try {
+      const {rows:[m]} = await pool.query(`SELECT m.*,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.external_conversation_id
+        FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
+        WHERE external_message_id=$1 AND m.is_local AND NOT is_deleted AND delivery_status='queued'`,[external])
+      if (!m) return
+      const owner = m.medusa_customer_id
+      const crm = m.merged_flow_crm_id ?? m.flow_crm_id ?? m.live_chat_crm_id
+      if (m.crm_id && m.crm_id!==crm) throw Error('Binding changed')
+      const input = crmInbound.parse({
+        schema_version:1,event_type:'customer.message.created',external_event_id:external,
+        account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:m.external_conversation_id,
+        medusa_customer_id:owner,external_message_id:external,crm_id:crm,cus_code:m.cus_code,
+        customer_profile:{display_name:m.sender_display_name,verified_email:m.verified_email},
+        kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:null,
+        context:m.context_json,occurred_at:m.occurred_at.toISOString(),
+        attachments:await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId))),
+      })
+      await post(config,input)
+      // The RabbitMQ echo can arrive before the HTTP response. Never regress delivered to sent.
+      const result = await pool.query(`UPDATE chat_messages SET delivery_status='sent',updated_at=now()
+        WHERE external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued'`,[external])
+      if (result.rowCount) await streams.publish(owner,m.flow_crm_id,{type:'message.status',id:m.id,deliveryStatus:'sent'})
+    } catch {
+      if (job.attempts>=job.max_attempts) {
+        const {rows:[m]} = await pool.query(`UPDATE chat_messages m SET delivery_status='failed',updated_at=now()
+          FROM chat_customer_bindings b WHERE m.medusa_customer_id=b.medusa_customer_id
+          AND external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued'
+          RETURNING m.id,m.medusa_customer_id,b.flow_crm_id`,[external])
+        if (m) await streams.publish(m.medusa_customer_id,m.flow_crm_id,{type:'message.status',id:m.id,deliveryStatus:'failed'})
+      }
+      // Graphile persists the error and schedules backoff. Never persist CRM data or signed URLs.
+      throw Error('CRM delivery failed')
+    }
+  }}
+}

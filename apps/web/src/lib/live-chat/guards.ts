@@ -1,0 +1,656 @@
+import { liveChatChannel, liveChatKey } from '@d4u/contracts/live-chat'
+import type {
+  ChatStreamEvent,
+  ClientChatMessage,
+  LiveChatChannel,
+  LiveChatProductContext,
+  OmniChatMessage,
+} from './types'
+
+const PAYMENT_AND_ISOLATED_PREFIXES = [
+  '/checkout',
+  '/pay',
+  '/payit',
+  '/account/checkout-resume',
+  '/account/preview-orders',
+  '/preview',
+] as const
+
+const LIVE_CHAT_AUTH_HINT_KEY = 'd4u_live_chat_auth_hint_v1'
+const LIVE_CHAT_PRODUCT_CACHE_KEY = 'd4u_live_chat_product_ctx_v1'
+const MAX_CACHED_PRODUCTS = 24
+
+const TECHNICAL_JARGON_PATTERN =
+  /\b(?:R2|SSE|Webhook|Redis|CRM|Token|BFF|Outbox|Sync)\b/i
+
+export function normalizeLiveChatPathname(
+  pathname: string | null | undefined
+): string {
+  if (typeof pathname !== 'string') return ''
+  const trimmed = pathname.trim().toLowerCase()
+  if (!trimmed) return ''
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
+  if (!withoutQuery) return ''
+  const collapsed = (
+    withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
+  ).replace(/\/{2,}/g, '/')
+  if (collapsed === '/') return '/'
+  return collapsed.replace(/\/+$/, '') || '/'
+}
+
+function matchesPrefix(normalized: string, prefix: string): boolean {
+  return normalized === prefix || normalized.startsWith(`${prefix}/`)
+}
+
+/**
+ * Strictly detects checkout, invoice payment, self-serve deposit payment,
+ * and preview/isolated routes where Live Chat must NEVER render mobile fixed
+ * bottom widgets or auto-open desktop drawers over payment actions:
+ * - `/checkout` and `/checkout/*`
+ * - `/pay/[token]`, `/pay/deposit/[handle]`, and `/pay/*`
+ * - `/payit/[id]/[token]` and `/payit/*`
+ * - `/account/checkout-resume`, `/account/preview-orders*`, `/preview*`
+ */
+export function isLiveChatPaymentRoute(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined
+): boolean {
+  const candidates = [
+    normalizeLiveChatPathname(pathname),
+    normalizeLiveChatPathname(browserPathname),
+  ].filter(Boolean)
+
+  if (candidates.length === 0) return false
+  return candidates.some((path) =>
+    PAYMENT_AND_ISOLATED_PREFIXES.some((prefix) => matchesPrefix(path, prefix))
+  )
+}
+
+export function isAccountProtectedLiveChatPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizeLiveChatPathname(pathname)
+  if (!normalized) return false
+  if (
+    matchesPrefix(normalized, '/account/login') ||
+    matchesPrefix(normalized, '/account/reset-password') ||
+    matchesPrefix(normalized, '/account/checkout-resume') ||
+    matchesPrefix(normalized, '/account/preview-orders')
+  ) {
+    return false
+  }
+  return matchesPrefix(normalized, '/account')
+}
+
+export function isTrackOrIsolatedNoAuthProbePath(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined
+): boolean {
+  if (isLiveChatPaymentRoute(pathname, browserPathname)) return true
+  const candidates = [
+    normalizeLiveChatPathname(pathname),
+    normalizeLiveChatPathname(browserPathname),
+  ].filter(Boolean)
+  return candidates.some(
+    (path) =>
+      matchesPrefix(path, '/track') ||
+      matchesPrefix(path, '/tracking') ||
+      matchesPrefix(path, '/account/login')
+  )
+}
+
+export interface LiveChatAutoProbeDecision {
+  action: 'skip' | 'mark_guest' | 'probe'
+  probeKey: string | null
+}
+
+/**
+ * Pure single-probe gate for `LiveChatProvider`:
+ * - Guarantees zero probes on isolated/payment routes and for guests with no auth hint.
+ * - Guarantees at most ONE auto-probe per `(sessionVersion, normalizedPathname)` even when
+ *   `/account/api/chat-session` returns `401` (`guest`) or `403` (`forbidden`).
+ * - Never re-probes when the current session is already `enabled`, `disabled`, `forbidden`, or `unavailable`.
+ */
+export function evaluateLiveChatAutoProbe(input: {
+  pathname: string | null | undefined
+  browserPathname?: string | null | undefined
+  sessionVersion: number
+  hasAuthHint: boolean
+  availability: import('./types').LiveChatAvailability
+  lastProbedKey: string | null
+}): LiveChatAutoProbeDecision {
+  if (isTrackOrIsolatedNoAuthProbePath(input.pathname, input.browserPathname)) {
+    return { action: 'skip', probeKey: null }
+  }
+
+  const normalizedPath = normalizeLiveChatPathname(input.pathname)
+  const shouldProbe =
+    isAccountProtectedLiveChatPath(normalizedPath) || input.hasAuthHint
+
+  if (!shouldProbe) {
+    return {
+      action: input.availability === 'idle' ? 'mark_guest' : 'skip',
+      probeKey: null,
+    }
+  }
+
+  if (
+    input.availability === 'enabled' ||
+    input.availability === 'disabled' ||
+    input.availability === 'forbidden' ||
+    input.availability === 'unavailable' ||
+    input.availability === 'loading'
+  ) {
+    return { action: 'skip', probeKey: null }
+  }
+
+  const probeKey = `${input.sessionVersion}:${normalizedPath}`
+  if (input.lastProbedKey === probeKey) {
+    return { action: 'skip', probeKey }
+  }
+
+  return { action: 'probe', probeKey }
+}
+
+/**
+ * Sanitizes external or relative URLs for safe rendering in links and images.
+ * Strictly blocks `javascript:`, `data:`, `vbscript:`, protocol-relative `//`,
+ * embedded credentials, backslashes, and control characters.
+ */
+export function sanitizeLiveChatUrl(
+  rawUrl: string | null | undefined,
+  options?: { allowBlob?: boolean; allowLoopbackHttp?: boolean }
+): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed || trimmed.length > 2048) return null
+  if (/[\u0000-\u001f\u007f\\]/u.test(trimmed)) return null
+
+  if (options?.allowBlob && trimmed.startsWith('blob:')) {
+    try {
+      const parsed = new URL(trimmed)
+      return parsed.protocol === 'blob:' ? trimmed : null
+    } catch {
+      return null
+    }
+  }
+
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return null
+    try {
+      const parsed = new URL(trimmed, 'https://storefront.local')
+      if (parsed.origin !== 'https://storefront.local') return null
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return null
+    }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+
+  if (parsed.username || parsed.password) return null
+  if (parsed.protocol === 'https:') {
+    return parsed.toString()
+  }
+  if (
+    options?.allowLoopbackHttp &&
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+  ) {
+    return parsed.toString()
+  }
+
+  return null
+}
+
+/**
+ * Validates and cleans product/order context attached to a Live Chat inquiry.
+ */
+export function sanitizeProductContext(
+  raw: LiveChatProductContext | null | undefined
+): LiveChatProductContext | null {
+  if (!raw || typeof raw !== 'object') return null
+
+  const productId =
+    typeof raw.productId === 'string' && liveChatKey.safeParse(raw.productId.trim()).success
+      ? raw.productId.trim()
+      : undefined
+  const orderId =
+    typeof raw.orderId === 'string' && liveChatKey.safeParse(raw.orderId.trim()).success
+      ? raw.orderId.trim()
+      : undefined
+  const handle =
+    typeof raw.handle === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(raw.handle.trim())
+      ? raw.handle.trim()
+      : undefined
+  const title =
+    typeof raw.title === 'string' && raw.title.trim()
+      ? raw.title.trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 160)
+      : undefined
+  const priceLabel =
+    typeof raw.priceLabel === 'string' && raw.priceLabel.trim()
+      ? raw.priceLabel.trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 48)
+      : undefined
+  const imageUrl = sanitizeLiveChatUrl(raw.imageUrl) ?? undefined
+  const href =
+    sanitizeLiveChatUrl(raw.href) ??
+    (handle ? `/product/${encodeURIComponent(handle)}` : undefined)
+
+  if (!productId && !orderId && !title && !handle) return null
+
+  return {
+    ...(productId ? { productId } : {}),
+    ...(orderId ? { orderId } : {}),
+    ...(handle ? { handle } : {}),
+    ...(title ? { title } : {}),
+    ...(priceLabel ? { priceLabel } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(href ? { href } : {}),
+  }
+}
+
+export function buildApiMessageContext(
+  ctx: LiveChatProductContext | null | undefined
+): { orderId?: string; productId?: string } | null {
+  const safe = sanitizeProductContext(ctx)
+  if (!safe) return null
+  const out: { orderId?: string; productId?: string } = {}
+  if (safe.productId) out.productId = safe.productId
+  if (safe.orderId) out.orderId = safe.orderId
+  return Object.keys(out).length > 0 ? out : null
+}
+
+export function buildMessagesUrlWithContext(
+  ctx?: LiveChatProductContext | null
+): string {
+  const safe = sanitizeProductContext(ctx)
+  if (!safe) return '/account/messages'
+  const params = new URLSearchParams()
+  if (safe.productId) params.set('productId', safe.productId)
+  if (safe.orderId) params.set('orderId', safe.orderId)
+  if (safe.handle) params.set('handle', safe.handle)
+  if (safe.title) params.set('title', safe.title)
+  if (safe.imageUrl) params.set('image', safe.imageUrl)
+  if (safe.priceLabel) params.set('price', safe.priceLabel)
+  const qs = params.toString()
+  return qs ? `/account/messages?${qs}` : '/account/messages'
+}
+
+export function buildLoginRedirectForLiveChat(
+  ctx?: LiveChatProductContext | null
+): string {
+  const safe = sanitizeProductContext(ctx)
+  let nextPath = '/account/messages'
+  if (safe) {
+    const params = new URLSearchParams()
+    if (safe.productId) params.set('productId', safe.productId)
+    if (safe.handle) params.set('handle', safe.handle)
+    if (safe.orderId) params.set('orderId', safe.orderId)
+    const qs = params.toString()
+    if (qs && `/account/messages?${qs}`.length <= 240) {
+      nextPath = `/account/messages?${qs}`
+    }
+  }
+  return `/account/login?next=${encodeURIComponent(nextPath)}`
+}
+
+export function parseProductContextFromSearchParams(
+  params: { get: (key: string) => string | null } | URLSearchParams | null | undefined
+): LiveChatProductContext | null {
+  if (!params) return null
+  return sanitizeProductContext({
+    productId: params.get('productId') ?? undefined,
+    orderId: params.get('orderId') ?? undefined,
+    handle: params.get('handle') ?? undefined,
+    title: params.get('title') ?? undefined,
+    imageUrl: params.get('image') ?? undefined,
+    priceLabel: params.get('price') ?? undefined,
+  })
+}
+
+export function rememberProductContextMeta(ctx: LiveChatProductContext | null | undefined): void {
+  const safe = sanitizeProductContext(ctx)
+  if (!safe?.productId || typeof window === 'undefined') return
+  try {
+    const raw = window.sessionStorage.getItem(LIVE_CHAT_PRODUCT_CACHE_KEY)
+    const map: Record<string, LiveChatProductContext> = raw ? JSON.parse(raw) : {}
+    map[safe.productId] = safe
+    const keys = Object.keys(map)
+    if (keys.length > MAX_CACHED_PRODUCTS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_CACHED_PRODUCTS)) {
+        delete map[oldKey]
+      }
+    }
+    window.sessionStorage.setItem(LIVE_CHAT_PRODUCT_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function lookupCachedProductContext(
+  productId: string | null | undefined
+): LiveChatProductContext | null {
+  if (!productId || typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(LIVE_CHAT_PRODUCT_CACHE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, LiveChatProductContext>
+    return sanitizeProductContext(map[productId])
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Lightweight boolean auth hint so unauthenticated storefront visitors make
+ * zero `/account/api/chat-session` or `/account/api/auth/session` calls on mount.
+ * Contains zero PII and zero tokens.
+ */
+export function readLiveChatAuthHint(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null
+  if (!target) return false
+  try {
+    return target.getItem(LIVE_CHAT_AUTH_HINT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setLiveChatAuthHint(
+  authenticated: boolean,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null
+  if (!target) return
+  try {
+    if (authenticated) {
+      target.setItem(LIVE_CHAT_AUTH_HINT_KEY, '1')
+    } else {
+      target.removeItem(LIVE_CHAT_AUTH_HINT_KEY)
+    }
+  } catch {
+    // Ignore storage quota/privacy-mode errors.
+  }
+}
+
+function parseSeqBigInt(seq: string): bigint {
+  try {
+    return BigInt(seq)
+  } catch {
+    return 0n
+  }
+}
+
+export function compareChatMessages(a: ClientChatMessage, b: ClientChatMessage): number {
+  const aIsLocalOnly = Boolean(a.localStatus) && a.sequenceId === '0'
+  const bIsLocalOnly = Boolean(b.localStatus) && b.sequenceId === '0'
+  if (aIsLocalOnly !== bIsLocalOnly) {
+    return aIsLocalOnly ? 1 : -1
+  }
+  const timeA = Date.parse(a.occurredAt)
+  const timeB = Date.parse(b.occurredAt)
+  if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+    return timeA - timeB
+  }
+  const seqA = parseSeqBigInt(a.sequenceId)
+  const seqB = parseSeqBigInt(b.sequenceId)
+  if (seqA !== seqB) {
+    return seqA < seqB ? -1 : 1
+  }
+  return a.id.localeCompare(b.id)
+}
+
+export function computeMaxSequenceId(messages: readonly ClientChatMessage[]): string {
+  let max = 0n
+  for (const m of messages) {
+    if (m.localStatus) continue
+    const val = parseSeqBigInt(m.sequenceId)
+    if (val > max) max = val
+  }
+  return max.toString()
+}
+
+export function computeEarliestSequenceId(
+  messages: readonly ClientChatMessage[]
+): string | null {
+  for (const m of messages) {
+    if (!m.localStatus && m.sequenceId !== '0') {
+      return m.sequenceId
+    }
+  }
+  return null
+}
+
+/**
+ * Idempotently merges server messages into existing timeline state:
+ * - Deduplicates by `id`
+ * - Preserves client-side product card / preview metadata when reconciling an optimistic message
+ * - Sorts chronologically by `(occurredAt, sequenceId)`
+ */
+export function mergeMessages(
+  existing: readonly ClientChatMessage[],
+  incoming: readonly OmniChatMessage[],
+  reconcileClientMessageId?: string
+): ClientChatMessage[] {
+  const byId = new Map<string, ClientChatMessage>()
+  let optimisticCarry: ClientChatMessage | undefined
+
+  for (const msg of existing) {
+    if (reconcileClientMessageId && msg.clientMessageId === reconcileClientMessageId) {
+      optimisticCarry = msg
+      continue
+    }
+    byId.set(msg.id, msg)
+  }
+
+  for (const next of incoming) {
+    const prev = byId.get(next.id)
+    const carried =
+      prev ??
+      (optimisticCarry && next.direction === 'inbound' && next.channel === 'web_live_chat'
+        ? optimisticCarry
+        : undefined)
+    byId.set(next.id, {
+      ...next,
+      ...(carried?.clientMessageId ? { clientMessageId: carried.clientMessageId } : {}),
+      ...(carried?.localProductCard ? { localProductCard: carried.localProductCard } : {}),
+    })
+  }
+
+  return Array.from(byId.values()).sort(compareChatMessages)
+}
+
+export function upsertOptimisticMessage(
+  existing: readonly ClientChatMessage[],
+  optimistic: ClientChatMessage
+): ClientChatMessage[] {
+  const filtered = existing.filter(
+    (m) =>
+      m.id !== optimistic.id &&
+      (!optimistic.clientMessageId || m.clientMessageId !== optimistic.clientMessageId)
+  )
+  return [...filtered, optimistic].sort(compareChatMessages)
+}
+
+export function markOptimisticFailed(
+  existing: readonly ClientChatMessage[],
+  clientMessageId: string,
+  errorText: string
+): ClientChatMessage[] {
+  return existing.map((msg) =>
+    msg.clientMessageId === clientMessageId
+      ? {
+          ...msg,
+          deliveryStatus: 'failed',
+          localStatus: 'failed',
+          localError: errorText,
+        }
+      : msg
+  )
+}
+
+export function resolveOptimisticMessage(
+  existing: readonly ClientChatMessage[],
+  clientMessageId: string,
+  confirmed: OmniChatMessage
+): ClientChatMessage[] {
+  return mergeMessages(existing, [confirmed], clientMessageId)
+}
+
+/**
+ * Pure reducer for incoming stream events (`message.upserted`, `message.status`,
+ * `message.deleted`, `unread.updated`, `resync.required`).
+ */
+export function applyStreamEvent(
+  state: {
+    messages: readonly ClientChatMessage[]
+    unreadCount: number
+    needsResync: boolean
+  },
+  event: ChatStreamEvent,
+  activeChannel: 'all' | LiveChatChannel = 'all'
+): {
+  messages: ClientChatMessage[]
+  unreadCount: number
+  needsResync: boolean
+} {
+  switch (event.type) {
+    case 'message.upserted': {
+      const incoming = event.message
+      const matchesFilter = activeChannel === 'all' || incoming.channel === activeChannel
+      const nextMessages = matchesFilter
+        ? mergeMessages(state.messages, [incoming])
+        : [...state.messages]
+      return {
+        messages: nextMessages,
+        unreadCount: state.unreadCount,
+        needsResync: state.needsResync,
+      }
+    }
+    case 'message.status': {
+      const nextMessages = state.messages.map((msg) =>
+        msg.id === event.id
+          ? { ...msg, deliveryStatus: event.deliveryStatus }
+          : msg
+      )
+      return {
+        messages: nextMessages,
+        unreadCount: state.unreadCount,
+        needsResync: state.needsResync,
+      }
+    }
+    case 'message.deleted': {
+      return {
+        messages: state.messages.filter((msg) => msg.id !== event.id),
+        unreadCount: state.unreadCount,
+        needsResync: state.needsResync,
+      }
+    }
+    case 'unread.updated': {
+      return {
+        messages: [...state.messages],
+        unreadCount: Math.max(0, event.unreadCount),
+        needsResync: state.needsResync,
+      }
+    }
+    case 'resync.required': {
+      return {
+        messages: [...state.messages],
+        unreadCount: state.unreadCount,
+        needsResync: true,
+      }
+    }
+    case 'ping':
+    default:
+      return {
+        messages: [...state.messages],
+        unreadCount: state.unreadCount,
+        needsResync: state.needsResync,
+      }
+  }
+}
+
+export const CHANNEL_DISPLAY_NAMES: Readonly<Record<LiveChatChannel, string>> = {
+  web_live_chat: 'Website',
+  whatsapp: 'WhatsApp',
+  instagram: 'Instagram',
+  imessage: 'iMessage',
+  facebook: 'Facebook',
+  email: 'Email',
+  apple_messages: 'Apple Messages',
+}
+
+export const ALL_LIVE_CHAT_CHANNELS: readonly LiveChatChannel[] = liveChatChannel.options
+
+export function formatChannelFilterLabel(channel: 'all' | LiveChatChannel): string {
+  if (channel === 'all') return 'All'
+  return CHANNEL_DISPLAY_NAMES[channel] ?? 'Messages'
+}
+
+export function formatExternalChannelBadge(channel: LiveChatChannel): string | null {
+  if (channel === 'web_live_chat') return null
+  return `via ${CHANNEL_DISPLAY_NAMES[channel]}`
+}
+
+export function formatDateDivider(isoDate: string, now: Date = new Date()): string {
+  const target = new Date(isoDate)
+  if (Number.isNaN(target.getTime())) return ''
+
+  const startOfDay = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+
+  const diffDays = Math.round((startOfDay(now) - startOfDay(target)) / 86_400_000)
+  if (diffDays === 0) return 'Today'
+  if (diffDays === 1) return 'Yesterday'
+
+  const sameYear = target.getFullYear() === now.getFullYear()
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  }).format(target)
+}
+
+export function formatMessageTime(isoDate: string): string {
+  const target = new Date(isoDate)
+  if (Number.isNaN(target.getTime())) return ''
+  return new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(target)
+}
+
+export function getDateKey(isoDate: string): string {
+  const target = new Date(isoDate)
+  if (Number.isNaN(target.getTime())) return isoDate
+  return `${target.getFullYear()}-${target.getMonth()}-${target.getDate()}`
+}
+
+export function isCopyFreeOfTechnicalJargon(text: string): boolean {
+  return !TECHNICAL_JARGON_PATTERN.test(text)
+}
+
+export function createClientMessageId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `msg_${crypto.randomUUID().replace(/-/g, '')}`
+  }
+  const randomPart = Math.random().toString(36).slice(2, 14)
+  return `msg_${Date.now().toString(36)}_${randomPart}`
+}

@@ -48,7 +48,7 @@ describe('Crisp Live Chat Removal Regression', () => {
     assert.equal(/CrispChatProvider|client\.crisp\.chat/i.test(rootLayoutSrc), false)
     assert.equal(/CrispChatProvider|client\.crisp\.chat/i.test(providersSrc), false)
 
-    // Contact surfaces must not render Live Chat and must preserve zero backdrop-blur
+    // Contact surfaces must never reference Crisp and must preserve zero backdrop-blur
     for (const rel of [
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
@@ -57,7 +57,7 @@ describe('Crisp Live Chat Removal Regression', () => {
       'components/layout/MobileMessageGuestSheet.tsx',
     ]) {
       const src = readFileSync(path.join(SRC_ROOT, rel), 'utf8')
-      assert.equal(/Live Chat|openCrispChat|CrispChatProvider|ContactLiveChatCard|client\.crisp\.chat/.test(src), false, `${rel} must not reference Crisp or Live Chat`)
+      assert.equal(/openCrispChat|CrispChatProvider|ContactLiveChatCard|client\.crisp\.chat/.test(src), false, `${rel} must not reference Crisp`)
       assert.equal(/backdrop-(?:blur|filter)/i.test(src), false, `${rel} must preserve zero backdrop-blur`)
     }
 

@@ -5,6 +5,7 @@ export type MobileTabId = 'home' | 'bag' | 'message' | 'orders' | 'me'
 export const MOBILE_TABBAR_HOME_HREF = '/' as const
 export const MOBILE_TABBAR_BAG_HREF = '/cart' as const
 export const MOBILE_TABBAR_MESSAGE_HREF = '/account/chat-history' as const
+export const MOBILE_TABBAR_MESSAGES_LIVE_HREF = '/account/messages' as const
 // Single-line destination config for the 4th tab (Unified Orders page).
 export const MOBILE_TABBAR_ORDERS_HREF = '/account/orders' as const
 export const MOBILE_TABBAR_PRODUCTS_HREF = MOBILE_TABBAR_ORDERS_HREF
@@ -153,7 +154,10 @@ export function getActiveMobileTabId(
   }
   if (normalized === '/') return 'home'
   if (matchesRoutePrefix(normalized, MOBILE_TABBAR_BAG_HREF)) return 'bag'
-  if (matchesRoutePrefix(normalized, MOBILE_TABBAR_MESSAGE_HREF)) {
+  if (
+    matchesRoutePrefix(normalized, MOBILE_TABBAR_MESSAGE_HREF) ||
+    matchesRoutePrefix(normalized, MOBILE_TABBAR_MESSAGES_LIVE_HREF)
+  ) {
     return 'message'
   }
   if (

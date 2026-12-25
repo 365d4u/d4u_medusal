@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 import { CartProvider } from '@/components/cart/CartProvider'
 import { ContactChannelsProvider } from '@/components/contact/ContactChannelsProvider'
 import { SmsContactProvider } from '@/components/contact/SmsContactProvider'
+import { LiveChatProvider } from '@/components/live-chat/LiveChatProvider'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
@@ -62,16 +63,18 @@ export function StorefrontProviders({
   return (
     <ContactChannelsProvider>
       <CartProvider>
-        <TrackingProvider />
-        <SmsContactProvider>
-          <StorefrontChrome
-            announcement={announcements[0]}
-            announcements={announcements}
-            navItems={navItems}
-          >
-            {children}
-          </StorefrontChrome>
-        </SmsContactProvider>
+        <LiveChatProvider>
+          <TrackingProvider />
+          <SmsContactProvider>
+            <StorefrontChrome
+              announcement={announcements[0]}
+              announcements={announcements}
+              navItems={navItems}
+            >
+              {children}
+            </StorefrontChrome>
+          </SmsContactProvider>
+        </LiveChatProvider>
       </CartProvider>
     </ContactChannelsProvider>
   )

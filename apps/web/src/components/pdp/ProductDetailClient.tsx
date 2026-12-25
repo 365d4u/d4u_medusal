@@ -1968,6 +1968,12 @@ export function ProductDetailClient({
                     bodyRef={customQuoteBodyRef}
                     pageType="pdp_custom"
                     productId={product.id}
+                    productContext={{
+                      productId: product.id,
+                      handle: product.handle,
+                      title: product.title,
+                      imageUrl: stickyThumbnailUrl ?? undefined,
+                    }}
                     testIdPrefix="pdp-custom-quote"
                     placement={customQuotePlacement}
                     style={

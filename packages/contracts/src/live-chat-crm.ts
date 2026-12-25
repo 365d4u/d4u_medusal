@@ -1,0 +1,83 @@
+import { z } from 'zod'
+import { chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
+
+// CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
+const numeric = z.int().nonnegative().transform(String)
+const crmId = z.union([chatSequence,numeric]).refine(s => s !== '0')
+export const crmReference = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/)
+const reference = z.union([crmReference,numeric])
+const instant = z.iso.datetime({offset:true})
+const account = z.enum(['wlc_official','wlc_testing'])
+const kind = z.enum(['text','image','video','audio','file'])
+const mediaState = z.enum(['pending','ready','unavailable'])
+const grant = z.object({url:z.url(),expires_at:instant})
+export const crmInbound = z.strictObject({
+  schema_version:z.literal(1),event_type:z.literal('customer.message.created'),
+  external_event_id:crmReference,account_id:account,external_conversation_id:crmReference,
+  external_message_id:crmReference,medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
+  customer_profile:z.strictObject({display_name:z.string(),verified_email:z.email()}),
+  kind,text:z.string().nullable(),reply_to_external_message_id:z.null(),context:omniChatMessage.shape.context,
+  occurred_at:instant,attachments:z.array(grant.extend({
+    type:z.literal('image'),mime_type:liveChatMime,size_bytes:z.int().positive(),file_name:z.string(),
+    width:z.int().positive().optional(),height:z.int().positive().optional(),sha256:z.string().optional(),
+  })),
+}).refine(v=>v.external_event_id===v.external_message_id)
+export const crmReceipt = z.object({
+  accepted:z.literal(true),duplicate:z.boolean(),disposition:z.literal('enqueued'),eventId:reference,traceId:reference,
+})
+const target = {
+  canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),crm_message_id:reference,
+  external_message_id:crmReference.nullish(),external_conversation_id:crmReference.nullish(),
+  revision:z.union([chatSequence,numeric]).default('0'),
+}
+const content = {
+  crm_conversation_id:reference,channel:liveChatChannel,kind,text:z.string().max(64000).nullish(),
+  occurred_at:instant,media_state:mediaState.optional(),
+  attachments:z.array(z.object({
+    type:z.enum(['image','video','audio','file']),url:z.url().max(8192).nullish(),
+    originalUrl:z.url().max(8192).nullish(),media_state:mediaState.optional(),
+  })).max(30).default([]),
+  cards:z.array(z.object({type:z.string().max(80).optional(),title:z.string().max(500).optional(),
+    description:z.string().max(2000).optional()})).max(20).default([]),
+  reply_to_external_message_id:crmReference.nullish(),reply_to_crm_message_id:reference.nullish(),
+}
+export const crmVisibleMessage = z.strictObject({
+  ...target,...content,account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
+  status:z.enum(['received','sent','delivered','read']).optional(),
+  is_edited:z.boolean().default(false),edited_at:instant.nullish(),
+  sender_role:z.enum(['customer','support']).optional(),
+}).refine(m=>!m.status || (m.direction==='inbound')===(m.status==='received'))
+  .refine(m=>!m.sender_role || (m.direction==='inbound')===(m.sender_role==='customer'))
+  .refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0 || !!m.media_state)
+export const crmOutbound = z.strictObject({
+  ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
+  external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
+  account_id:account,channel:z.literal('web_live_chat'),
+  sender:z.strictObject({role:z.enum(['support','operator','agent']),display_name:z.string()}),
+}).refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0)
+export const crmConfirmation = z.strictObject({
+  ok:z.literal(true),external_message_id:crmReference,deduplicated:z.boolean(),occurred_at:instant,
+})
+export const crmLookup = z.discriminatedUnion('found',[
+  z.strictObject({ok:z.literal(true),found:z.literal(true),external_message_id:crmReference,crm_message_id:reference,occurred_at:instant}),
+  z.strictObject({ok:z.literal(false),found:z.literal(false)}),
+])
+export const crmMediaRefresh = z.union([
+  z.strictObject({external_message_id:crmReference,attachment_index:z.int().nonnegative().default(0)}),
+  z.strictObject({upload_id:liveChatKey}),
+])
+export const crmMediaGrant = grant
+export const crmSyncEvent = z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('customer.visible_message.upserted'),data:crmVisibleMessage}),
+  z.strictObject({type:z.literal('customer.visible_message.deleted'),data:z.strictObject({...target,canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional()})}),
+  z.strictObject({type:z.literal('customer.merged'),data:z.strictObject({from_crm_id:crmId,to_crm_id:crmId})}),
+  z.strictObject({type:z.literal('customer.identity_reassigned'),data:z.strictObject({
+    medusa_customer_id:liveChatKey,crm_id:crmId,from_crm_id:crmId.nullish(),
+  })}),
+])
+export const crmHistoryPage = z.object({messages:z.array(crmVisibleMessage).max(50),next_cursor:z.string().max(2048).nullish()})
+export type CrmVisibleMessage = z.infer<typeof crmVisibleMessage>
+export type CrmSyncEvent = z.infer<typeof crmSyncEvent>
+export type CrmInbound = z.infer<typeof crmInbound>
+export type CrmReceipt = z.infer<typeof crmReceipt>
+export type CrmOutbound = z.infer<typeof crmOutbound>
