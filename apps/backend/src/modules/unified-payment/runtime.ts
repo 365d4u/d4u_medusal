@@ -1,6 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest } from '@medusajs/framework/http'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { customizationRuntime } from '../../adapters/medusa-customization-acl'
+import { trackingClient } from '../../lib/tracking/client'
 import { paymentIp } from '../../lib/client-ip'
 import { enqueuePaidOrder } from '../../lib/paid-notifications'
 import { cartAccessError } from '../../lib/storefront-cart-access'
@@ -18,6 +19,7 @@ export function paymentCore(scope:MedusaContainer,req?:MedusaStoreRequest) {
   const auth=(req as AuthenticatedMedusaRequest|undefined)?.auth_context
   const actor=auth?.actor_type==='customer' && /^Bearer\s+\S+/i.test(req?.headers.authorization??'')?auth.actor_id:undefined
   return new UnifiedPaymentCore({
+    payerClient:req?trackingClient(req):undefined,
     pool,secret:process.env.COOKIE_SECRET!,gateway:new UnifiedPspGateway(req?paymentIp(req):undefined),
     adapter(type) {
       if (type==='cart') return new CartCheckoutAdapter(scope,pool,async id=>{

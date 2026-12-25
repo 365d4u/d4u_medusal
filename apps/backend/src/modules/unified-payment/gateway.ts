@@ -12,8 +12,8 @@ import { isPlan, provider, type Intent, type Observation, type Psp, type Quote }
 export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
   const us=(side:string|undefined)=>side?.toUpperCase()==='US'
   return (!q.available || q.available.includes(checkoutProviderId(provider(ch)))) &&
-    (!isPlan(ch) || (q.currency.toLowerCase()==='usd' && us(q.contact?.billing_address.country_code) &&
-      us(q.contact?.shipping_address.country_code)))
+    (!isPlan(ch) || (q.currency.toLowerCase()==='usd' && us(q.contact?.billing_address.country_code??q.market?.billing_country) &&
+      us(q.contact?.shipping_address.country_code??q.market?.shipping_country)))
 }
 
 // Translate the frozen inputs into the protocol client's existing request shape.
@@ -37,9 +37,7 @@ export class UnifiedPspGateway implements Psp {
   async channels(q:Quote) {
     const policy=await paymentCardPolicy()
     return unifiedPaymentChannelSchema.options.filter(ch=>eligible(q,ch) && policy.methods[provider(ch)].enabled &&
-      (ch!=='ocean_card'||policy.ocean_embedded?.enabled) &&
-      (ch==='paypal'||!policy.ocean.enabled||q.plan.exempt||q.currency!==policy.ocean.currency||
-        q.cents<=policy.ocean.threshold*100))
+      (ch!=='ocean_card'||policy.ocean_embedded?.enabled))
   }
   config(ch:UnifiedPaymentChannel) {return this.client.lockConfig(provider(ch))}
   async start(i:Intent,q:Quote,token:string) {

@@ -2,6 +2,7 @@ import { depositSql } from './deposit-bill'
 import { decimal } from '../adapters/order-center-invoices'
 import { installmentApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
+import { invoiceAttemptSql } from './invoice-payment-protection'
 import { invoiceCaptureCTE } from './invoice-reporting'
 import { KLARNA_INVOICE_PROVIDER } from './invoice-payment-status'
 
@@ -43,7 +44,7 @@ const wooSearch = match(`n.number,n.transaction_id,n.method,n.attempt_ids,n.payp
 
 // Extend the existing running-sum report with the winning payment and its
 // timestamp provenance. Never join raw refunds to raw captures (fan-out).
-function nativeSql(search: boolean) {
+function nativeSql(search: boolean, unified: boolean) {
   const currentAttempt = `coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
     AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)`
   // A detail lookup still needs migration counterparts. Compute running
@@ -64,7 +65,7 @@ function nativeSql(search: boolean) {
            WHEN o.metadata->>'woo_mobile_staff_id' IS NOT NULL THEN 'woo_mobile'
            WHEN i.payload->>'created_by' IN ('api:woocommerce-compat','api:crm') OR o.metadata->>'_crm' IS NOT NULL
              OR o.metadata->>'is_crm_order' IN ('1','true') THEN 'crm' ELSE 'manual' END AS origin,
-      coalesce(pay.provider,attempt.provider,i.payload->>'payment_provider') AS gateway,
+      coalesce(pay.provider,CASE WHEN upi.active THEN upi.provider_id END,attempt.provider,i.payload->>'payment_provider') AS gateway,
       CASE WHEN s.winner IS NOT NULL THEN pay.tx ELSE coalesce(pay.tx,attempt.tx) END AS tx,
       CASE WHEN s.winner IS NOT NULL THEN pay.paypal ELSE coalesce(pay.paypal,attempt.paypal) END AS paypal,
       pay.transactions,coalesce(${decimal("i.payload->>'amount'")},0) AS gross,coalesce(s.captured,0) AS captured,
@@ -72,6 +73,8 @@ function nativeSql(search: boolean) {
       CASE WHEN s.paid_at IS NOT NULL THEN 'paid'
            WHEN o.status='canceled' THEN 'canceled'
            WHEN coalesce(s.captured,0)>0 OR pc.captured_amount>0 THEN 'pending_review'
+           WHEN ev.unresolved THEN 'on_hold'
+           WHEN upi.protection IS NOT NULL THEN upi.protection
            WHEN attempt.approved THEN 'approved'
            WHEN attempt.held THEN 'on_hold' WHEN attempt.failed THEN 'failed' ELSE 'unpaid' END AS state,
       array_remove(ARRAY[
@@ -97,11 +100,14 @@ function nativeSql(search: boolean) {
       jsonb_build_object('billing',coalesce(f.contact->'billing_address',to_jsonb(ba)),
         'shipping',coalesce(f.contact->'shipping_address',to_jsonb(sa)),'payer',f.contact->>'email',
         'order_status',o.status,'no_ocean_limit',o.metadata->'no_ocean_limit',
-        'authorized',pc.authorized_amount>coalesce(pc.captured_amount,0),'active',attempt.active OR pay.active) AS info,
+        'authorized',pc.authorized_amount>coalesce(pc.captured_amount,0),'active',attempt.active OR pay.active,
+        'unified_active',upi.active) AS info,
       ${search ? nativeSearch : 'true'} AS matches
     FROM records i JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL
     LEFT JOIN payment_collection pc ON pc.id=i.payload->>'payment_collection_id' AND pc.deleted_at IS NULL
     LEFT JOIN settlements s ON s.payment_collection_id=i.payload->>'payment_collection_id'
+    LEFT JOIN LATERAL (${unified ? invoiceAttemptSql('o.id') :
+      'SELECT NULL::text AS provider_id,NULL::text AS protection,false AS active'}) upi ON true
     LEFT JOIN order_address ba ON ba.id=o.billing_address_id AND ba.deleted_at IS NULL
     LEFT JOIN order_address sa ON sa.id=o.shipping_address_id AND sa.deleted_at IS NULL
     LEFT JOIN LATERAL (
@@ -379,11 +385,11 @@ function withLinks(search:boolean,orders:boolean) {
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
 export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false,
-  checkout = false, links = false, orders = false) {
+  checkout = false, links = false, orders = false, unified = false) {
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
-  const ctes = [native ? nativeSql(search)+', '+args : 'WITH '+args]
+  const ctes = [native ? nativeSql(search,unified)+', '+args : 'WITH '+args]
   if (legacy) ctes.push(legacySql(search,both,selected))
   if (both) ctes.push(`migration AS (
     SELECT linked,min(number) AS number,bool_or(collected) AS paid,bool_or(receipt_debit AND NOT same_capture) AS different,

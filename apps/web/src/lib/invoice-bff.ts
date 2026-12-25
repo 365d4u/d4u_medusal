@@ -38,6 +38,7 @@ const INVOICE_ADDRESS_KEYS = [
 ] as const
 
 export interface InvoiceBffOptions {
+  unified?: boolean
   fetchImpl?: typeof fetch
   env?: Record<string, string | undefined>
   timeoutMs?: number
@@ -252,7 +253,7 @@ function sanitizeIncomingAddress(raw: unknown): Record<string, string> | undefin
   return out
 }
 
-async function fetchAnonymousPayment(
+export async function fetchAnonymousPayment(
   upstreamPath: string,
   init: {
     method: 'GET' | 'POST'
@@ -594,7 +595,11 @@ export async function resolveLegacyInvoicePath(
     )
   }
 
-  const upstream = await fetchAnonymousPayment(
+  const upstream = options.unified ? await fetchAnonymousPayment(
+    '/store/payments/resolve',
+    { method: 'POST', body: { version: 1, target: { kind: 'legacy_invoice', number, key } } },
+    options
+  ) : await fetchAnonymousPayment(
     `/store/invoices/${encodeURIComponent(number)}`,
     {
       method: 'GET',
@@ -624,7 +629,8 @@ export async function resolveLegacyInvoicePath(
   }
 
   const invoice = upstream.data.invoice as Record<string, unknown> | undefined
-  const paymentPath = invoice?.payment_path
+  const paymentPath = options.unified && key.startsWith('irt_') && upstream.data.display_ref === number && invoice
+    ? '/pay/' + key : invoice?.payment_path
   if (!isSafeInvoicePaymentPath(paymentPath) ||
       String(parseUnifiedInvoiceDisplayId(paymentPath.slice('/pay/'.length))) !== number) {
     return invoicePlainTextResponse(
@@ -682,6 +688,14 @@ export async function proxyPaymentCard(request:Request, parts:string[], options:
     if (!parsed.ok) return parsed.response
     body=parsed.body
   }
+  const upstream=await fetchAnonymousPayment('/store/'+path,{method:read?'GET':'POST',body,
+    extraHeaders:paymentVisitorHeaders(request,options.env)},
+    {timeoutMs:45_000,...options})
+  if (!upstream.ok) return upstream.response
+  return invoiceJsonResponse(upstream.data,{status:upstream.status,retryAfter:upstream.headers.get('retry-after')})
+}
+
+export function paymentVisitorHeaders(request:Request,env?:InvoiceBffOptions['env']) {
   // Only the outer proxy's final hop is authoritative. Never walk back
   // into caller-supplied entries if the proxy peer is private or malformed.
   const trusted=new Headers()
@@ -689,11 +703,7 @@ export async function proxyPaymentCard(request:Request, parts:string[], options:
     const value=request.headers.get(name)
     if (value) trusted.set(name,name==='x-forwarded-for'?value.split(',').at(-1)!:value)
   }
-  const ip=extractClientIpAddress(new Request(request.url,{headers:trusted}),options.env)
-  const ua=visitorHeaders(request,options.env)['user-agent']
-  const upstream=await fetchAnonymousPayment('/store/'+path,{method:read?'GET':'POST',body,
-    extraHeaders:{...(ip && {'x-real-ip':ip,'x-forwarded-for':ip}),...(ua && {'user-agent':ua})}},
-    {timeoutMs:45_000,...options})
-  if (!upstream.ok) return upstream.response
-  return invoiceJsonResponse(upstream.data,{status:upstream.status,retryAfter:upstream.headers.get('retry-after')})
+  const ip=extractClientIpAddress(new Request(request.url,{headers:trusted}),env)
+  const ua=visitorHeaders(request,env)['user-agent']
+  return {...(ip && {'x-real-ip':ip,'x-forwarded-for':ip}),...(ua && {'user-agent':ua})}
 }

@@ -65,10 +65,15 @@ export async function claimLegacy(db:Connection,key:string) {
 // Native writes and invoice method changes have no v1 intent to fence the
 // interval before Medusa persists the session. Publish an expiring claim,
 // release the transaction, then run the workflow (which can contact the PSP).
-export async function withLegacyClaim<T>(pool:Pool,key:string,busy:()=>never,work:()=>Promise<T>) {
-  if (!await hasUnifiedPayments(pool)) return work()
+export async function withLegacyClaim<T>(pool:Pool,key:string,busy:()=>never,work:()=>Promise<T>,
+  check?:(db:Connection)=>Promise<void>) {
+  if (!await hasUnifiedPayments(pool)) {
+    await check?.(pool)
+    return work()
+  }
   const release=await accountDatabase(pool).run(w=>w.transaction(async db=>{
     if (await blockedByUnified(db,[key],undefined,true)) busy()
+    await check?.(db)
     return await claimLegacy(db,key)??busy()
   }))
   try {return await work()}

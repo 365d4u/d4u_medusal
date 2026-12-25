@@ -1,5 +1,5 @@
 import type { GatewayNotification, GatewaySession, VerifiedCapture } from '../../adapters/custom-payment-gateway'
-import type { UnifiedCreate, UnifiedResolve, UnifiedIntentStatus, UnifiedPaymentChannel, UnifiedTargetType,
+import type { UnifiedCreate, UnifiedResolve, UnifiedInvoiceSummary, UnifiedIntentStatus, UnifiedPaymentChannel, UnifiedTargetType,
   UnifiedPaymentNextAction, UnifiedPaymentIntentResponse } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
 import type { installmentItems } from '../oceanpayment/installments'
@@ -9,7 +9,7 @@ export type Quote = {
   owner?:string|null; customer?:string|null; resources:string[]; plan:Row
   contact?:{email:string; shipping_address:Row; billing_address:Row; same_address:boolean}
   items?:ReturnType<typeof installmentItems>; cart?:Row; expires?:Date; available?:string[]
-  paid?:boolean
+  paid?:boolean; invoice?:UnifiedInvoiceSummary; market?:UnifiedResolve['market']
 }
 
 export type Intent = {

@@ -21,6 +21,7 @@ import { legacyInstallments } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
+import { invoiceEvidence, invoiceProtection } from './invoice-payment-protection'
 import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, installmentReturnSession } from './invoice-payment-status'
 
@@ -146,7 +147,11 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
 export async function invoiceOrder(scope:any,record:any){
   const order=await invoiceOrderSnapshot(scope,record,db())
   order.payment_settings=await checkoutPaymentSettings()
-  return record.payment_collection_id ? invoiceReceiptView(db(),order) : order
+  if (!record.payment_collection_id) return order
+  // Only public/staff views include the headless attempt. The adapter checks
+  // native settlement independently, including when posting its own debit.
+  order.invoice_protection=await invoiceProtection(db(),record.order_id)
+  return invoiceReceiptView(db(),order)
 }
 export function invoiceStatus(record:any,order:any){
   return invoicePaymentState(record,order).status
@@ -200,8 +205,7 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
 }
 export async function updateInvoiceContact(scope:any,record:any,input:any,actor:string){
  const {email,note}=validateInvoiceContact(input)
- return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
-  record=await invoiceRecord(String(record.display_id))
+ return invoiceStaffWrite(scope,record,async record=>{
   const order=await invoiceOrder(scope,record)
   requireMutableInvoice(invoiceStatus(record,order))
   if(input.contact_version!==Number(record.contact_version||0))throw invalid('Invoice details changed in another page. Refresh before saving.')
@@ -211,12 +215,12 @@ export async function updateInvoiceContact(scope:any,record:any,input:any,actor:
   await db().query('UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL',['invoice:'+record.display_id,JSON.stringify(next)])
   if(email!==record.email)await db().query(`UPDATE d4u_content_record SET payload=payload||'{"state":"canceled","last_error":"RECIPIENT_CHANGED"}'::jsonb,updated_at=now() WHERE key LIKE 'invoice-mail:%' AND payload->>'order_id'=$1 AND payload->>'channel'='customer' AND payload->>'customer_recipient'<>$2 AND payload->>'state' IN ('pending','retry') AND deleted_at IS NULL`,[record.order_id,email])
   // Invoice recipient and payer email are separate after payment begins.
-  const hasPaymentAttempt=(order.payment_collections||[]).some((p:any)=>p.payment_sessions?.length||p.payments?.length)
+  const hasPaymentAttempt=!!order.invoice_protection?.attempt || (order.payment_collections||[]).some((p:any)=>p.payment_sessions?.length||p.payments?.length)
   if(email!==record.email&&!hasPaymentAttempt)await scope.resolve(Modules.ORDER).updateOrders(order.id,{email})
   const view=invoiceView(next,await invoiceOrder(scope,next),true)
   try{await enqueueInvoiceEmail(next,view)}catch{scope.resolve('logger').warn('Invoice email queue will be reconciled')}
   return {invoice:view}
- },{timeout:30})
+ })
 }
 export function cleanInvoiceAddress(input:any){
   const address:any={}
@@ -233,7 +237,8 @@ export function cleanInvoiceAddress(input:any){
 }
 export function invoicePaymentChoice(record:any,order:any){
   const active=(order.payment_collections||[]).flatMap((c:any)=>c.payment_sessions||[]).find((s:any)=>!['error','canceled'].includes(s.status))
-  return {provider_id:record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
+  const protectedProvider=order.invoice_protection?.status && order.invoice_protection.attempt?.provider_id
+  return {provider_id:protectedProvider||record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
 }
 export const OCEAN_INVOICE_PROVIDERS=['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 export function validateInvoiceProvider(provider:string,appleEnabled=process.env.APPLEPAY_ENABLED==='true'){
@@ -361,11 +366,23 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
   }
   await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
-function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>):Promise<T>{
+function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>,staff=false):Promise<T>{
+  const busy=():never=>{
+    if (staff) throw new MedusaError(MedusaError.Types.CONFLICT,
+      'Resolve the existing payment before changing this invoice.','INVOICE_ON_HOLD')
+    throw unconfirmed()
+  }
   return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
     const current=await invoiceRecord(String(record.display_id))
-    return withLegacyClaim(db(),invoiceKey(current.order_id),()=>{throw unconfirmed()},()=>write(current))
-  },{timeout:8})
+    // Check both ledgers under the same target lock. Only the durable claim
+    // spans the Medusa workflow, never an open PostgreSQL transaction.
+    return withLegacyClaim(db(),invoiceKey(current.order_id),busy,()=>write(current),staff?async tx=>{
+      if (await invoiceEvidence(tx,current.order_id)) busy()
+    }:undefined)
+  },{timeout:staff?30:8})
+}
+export function invoiceStaffWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>) {
+  return legacyInvoiceWrite(scope,record,write,true)
 }
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
   return legacyInvoiceWrite(scope,record,async record=>{
@@ -586,8 +603,7 @@ async function postInvoice(scope:any,record:any,source:InvoiceSource){
     return {invoice}
 }
 export async function allocatedInvoice(order:string) {
-  return await blockedByUnified(db(),[invoiceKey(order)]) || (await db().query(`SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1
-    AND target_type='invoice' AND target_ref=$2 AND allocation_status IN ('allocated','manual_resolution_required')`,[businessEnvironment(),order])).rows.length>0
+  return await blockedByUnified(db(),[invoiceKey(order)]) || !!await invoiceEvidence(db(),order)
 }
 export async function invoiceForSession(scope:any,sessionId:string){
   const session=await scope.resolve(Modules.PAYMENT).retrievePaymentSession(sessionId)

@@ -49,6 +49,7 @@ export function installmentReturnSession(record: InvoiceSelection, sessions: Att
 }
 
 export function invoicePaymentState(record: InvoiceSelection, order: {
+  invoice_protection?: { status?: 'approved' | 'on_hold' | null }
   status: string; legacy_status?:InvoicePaymentState['status']; payment_collections?: Collection[]; invoice_receipts?: Record<string, Receipt>
 }): InvoicePaymentState {
   const collections = order.payment_collections ?? []
@@ -59,6 +60,7 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (captured >= Math.round(Number(record.amount) * 100)) return { status: 'paid' }
 
   if (order.legacy_status && order.legacy_status!=='unpaid') return {status:order.legacy_status}
+  if (order.invoice_protection?.status) return {status:order.invoice_protection.status}
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
   if (sessions.some(session => {
