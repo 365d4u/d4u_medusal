@@ -1,8 +1,12 @@
+import { MedusaError } from '@medusajs/framework/utils'
+import { CheckoutInitialization, checkoutInitialization } from '../paypal/initialization'
+import { PayPalOrderRequestError } from '../paypal/client'
 import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decimal, equal, seal, sha256, storefrontReturnToken, storefrontReturnUrls, storefrontTokenPattern } from '../payment-shared/security'
 import { closePendingInstallment, installmentProvider, planCredentials } from '../oceanpayment/installments'
-import { cancelOceanCheckout } from '../oceanpayment/cancel-checkout'
+import { configuredPaymentOptions } from '../../lib/payment-connections'
+import { cancelOceanCheckout, cancelOceanOrder } from '../oceanpayment/cancel-checkout'
 import { open } from '../customer-account/cipher'
 import type { AccountWork } from '../customer-account/database'
 import type { Connection, Row } from '../customization/store'
@@ -29,11 +33,20 @@ export async function byRef(db: Connection, ref: string, caller: CheckoutCaller)
 }
 
 async function sessionEvidence(db: Connection, row: Row) {
+  if (!row.payment_session_id) return
   const {rows:[evidence]} = await db.query(`SELECT s.id,s.deleted_at,s.provider_id,s.status,s.data,s.payment_collection_id,
-    EXISTS(SELECT 1 FROM payment p WHERE p.payment_session_id=s.id AND p.captured_at IS NOT NULL AND p.deleted_at IS NULL) AS captured,
-    r.payload AS ocean_receipt FROM payment_session s LEFT JOIN d4u_content_record r
-    ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL WHERE s.id=$1`,[row.payment_session_id])
-  if (evidence && (evidence.provider_id !== row.provider_id || evidence.payment_collection_id !== row.payment_collection_id))
+    a.state='captured_order_pending' OR s.status='captured' OR s.data->>'capture_id' IS NOT NULL
+      OR EXISTS(SELECT 1 FROM payment p WHERE p.payment_session_id=a.payment_session_id
+      AND (p.captured_at IS NOT NULL OR p.data->>'capture_id' IS NOT NULL) AND p.deleted_at IS NULL) AS captured,
+    r.payload AS ocean_receipt FROM ${table} a LEFT JOIN payment_session s ON s.id=a.payment_session_id
+    LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||a.payment_session_id AND r.deleted_at IS NULL
+    WHERE a.id=$1 AND a.payment_session_id=$2`,[row.id,row.payment_session_id])
+  if (!evidence) return
+  // Medusa may have removed the session while recalculating the cart. Keep
+  // local payment evidence and use only the original sealed PayPal order.
+  if (!evidence.id && row.provider_id==='pp_paypal_paypal') return {...evidence,id:row.payment_session_id,deleted_at:true}
+  if (!evidence.id) return
+  if (evidence.provider_id !== row.provider_id || evidence.payment_collection_id !== row.payment_collection_id)
     throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
   return evidence
 }
@@ -48,7 +61,9 @@ const settledOrApproved = (result: Observation) =>
 const oceanState = (session?: Row) => oceanFinality('notification',session?.ocean_receipt,session?.data?.binding)
 const captured = (session?: Row) => session?.captured || oceanState(session) === 'captured'
 
-async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string): Promise<boolean> {
+const oceanCard = (provider: string) => provider==='pp_oceanpayment_oceanpayment' || provider==='pp_oceanpayment-applepay_oceanpayment'
+
+async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string, closePending=true): Promise<boolean> {
   const plan = installmentProvider(row.provider_id)
   const method = plan?.method ?? (row.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' :
     row.provider_id==='pp_oceanpayment_oceanpayment' ? 'Credit Card' : undefined)
@@ -64,6 +79,18 @@ async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string):
     return false
   }
   try {
+    if (!closePending) {
+      // A status read may verify a signed miss, never close a pending trade.
+      if (plan || session.ocean_receipt) return false
+      const apple = method==='ApplePay'
+      const options = await configuredPaymentOptions(apple ? 'applepay' : 'ocean', {
+        database_url:process.env.DATABASE_URL!, session_secret:secret, runtime_config:true,
+        account:'', terminal:'', secure_code:'', applepay_terminal:'', applepay_secure_code:'', environment:'',
+      },session.data)
+      return await cancelOceanOrder({account:options.account,terminal:apple && options.applepay_terminal || options.terminal,
+        code:apple && options.applepay_secure_code || options.secure_code},binding.order_number ?? binding.session_id,
+        binding.currency,binding.amount,options.environment==='production',{closePending:false})
+    }
     if (plan) {
       return await closePendingInstallment(planCredentials(plan), binding.order_number ?? binding.session_id, binding.trade_id)
     }
@@ -78,7 +105,12 @@ async function tryCloseRemoteCheckout(db: Connection, row: Row, secret: string):
   }
 }
 
-async function observed(db: Connection, native: CheckoutNative, row: Row): Promise<Observation> {
+async function hasGatewayEvidence(db: Connection, row: Row) {
+  return !!row.payment_session_id && (await db.query(
+    'SELECT 1 FROM d4u_payment_gateway_evidence WHERE session_id=$1 LIMIT 1',[row.payment_session_id])).rows.length>0
+}
+
+async function observed(db: Connection, native: CheckoutNative, row: Row, lookup?: {secret:string; closePending:boolean}): Promise<Observation> {
   const order = await native.order(row.cart_id)
   const session = await sessionEvidence(db,row)
   if (order && (captured(session) || !rejected(row.state))) {
@@ -102,13 +134,49 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
   const expired = row.state === 'expired' || expires <= Date.now()
   const uncertain: Observation = {state:row.state === 'expired' || expires + verificationGraceMs <= Date.now() ? 'expired' : 'verifying'}
   let approved = false, unapproved = false
-  if (row.provider_id === 'pp_paypal_paypal' && session?.data?.binding) {
-    try {
-      const evidence = await native.paypalEvidence(session.data,session.id)
-      if (evidence === 'captured') return {state:'captured_order_pending'}
+  if (row.provider_id === 'pp_paypal_paypal') {
+    const saved = row.gateway_binding
+    const data = saved?.binding?.order_id && !session?.data?.binding?.order_id ? saved : session?.data
+    const binding = data?.binding
+    const unavailable = () => new CheckoutError(503,'PAYPAL_EVIDENCE_UNAVAILABLE')
+    if (expired) {
+      if (row.recovery_status==='manual_resolution_required' || row.order_id ||
+          await hasGatewayEvidence(db,row))
+        return {state:'captured_order_pending'}
+      if (session?.status==='authorized') return {state:'verifying',processing:true}
+      if (!binding?.order_id) {
+        // A session id is reserved before the provider issues an order.
+        // Never infer absence from a lost binding after dispatch or capture.
+        if (saved?.clearing || row.action_ciphertext || session?.data?.approval_url || session?.data?.order_id ||
+            saved?.order_id || row.state==='verifying' || row.failure_code==='SESSION_INITIALIZATION_FAILED') throw unavailable()
+        return {state:'expired',safeToRetry:true,unapproved:true}
+      }
+      // paypalEvidence validates the seal and config revision before GET.
+      // Bind even a 404 (which has no purchase unit) to this original attempt.
+      if (!session || binding.session_id!==row.payment_session_id || binding.attempt_ref!==row.attempt_ref ||
+          binding.amount!==decimal(row.amount_major) || binding.currency!==row.currency_code.toUpperCase() ||
+          (saved?.binding?.order_id && saved.seal!==data.seal)) throw unavailable()
+    }
+    if (binding && session) {
+      let evidence: Awaited<ReturnType<CheckoutNative['paypalEvidence']>>
+      try {
+        evidence = await native.paypalEvidence(data,session.id)
+      } catch (error) {
+        if (!expired) return uncertain
+        if (error instanceof PayPalOrderRequestError && error.status===404 && error.gatewayErrorName==='RESOURCE_NOT_FOUND' &&
+            !saved?.clearing && row.state!=='verifying') return {state:'expired',safeToRetry:true,unapproved:true}
+        throw unavailable()
+      }
+      // A detached capture may already be allocated even though the native
+      // session can no longer authorize it. Recovery posts the original debit.
+      if (evidence === 'captured' || (expired && evidence === 'processing' && await hasGatewayEvidence(db,row)))
+        return {state:'captured_order_pending'}
       if (evidence === 'declined' || evidence === 'cancelled') return {state:evidence}
       if (evidence === 'processing' || evidence === 'completed') return {state:'verifying',processing:true}
-      if (evidence === 'unknown') return uncertain
+      if (evidence === 'unknown') {
+        if (expired) throw unavailable()
+        return uncertain
+      }
       approved = evidence === 'approved'
       unapproved = evidence === 'pending'
       if (approved && row.state === 'awaiting_provider' && expired && expires + verificationGraceMs > Date.now())
@@ -118,7 +186,12 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
       // APPROVED can still describe an interrupted capture whose remote result
       // has not arrived. Expiry alone cannot retire that payment authority.
       if (expired) return {state:'expired',safeToRetry:unapproved && row.state!=='verifying',approved,unapproved}
-    } catch { return uncertain }
+    }
+  }
+  if (lookup && expired && oceanCard(row.provider_id) && session) {
+    if (row.recovery_status!=='pending' || await hasGatewayEvidence(db,row)) return {state:'captured_order_pending'}
+    if (await tryCloseRemoteCheckout(db,row,lookup.secret,lookup.closePending)) return {state:'cancelled'}
+    return uncertain
   }
   if (row.payment_session_id && (!session || session.deleted_at || !session.data?.binding)) return uncertain
   if (expired) return {state:'expired',safeToRetry:!row.payment_session_id}
@@ -158,7 +231,7 @@ export async function readPreparedAttempt(db: Connection, native: CheckoutNative
 
 async function readStatus(db: Connection, native: CheckoutNative, row: Row, secret: string) {
   if (row.recovery_status==='manual_resolution_required') return view(row,{state:'captured_order_pending'},secret)
-  const result = await observed(db,native,row)
+  const result = await observed(db,native,row,{secret,closePending:false})
   if (needsOriginalCart(result.state) && cartRevision(await native.cart(row.cart_id)) !== row.cart_revision)
     return view({...row,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
   return replayView(row,result,secret)
@@ -172,14 +245,36 @@ function replayView(row: Row, result: Observation, secret: string) {
   return view(singleUse ? {...row,action_ciphertext:null} : row,result,secret)
 }
 
-async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string) {
+async function persist(work: AccountWork, native: CheckoutNative, row: Row, result: Awaited<ReturnType<typeof observed>>, failure?: string, unissuedSession?: string) {
   await work.transaction(async db=>{
     if (result.state === 'completed' || result.state === 'captured_order_pending') await lockHeldSaleProducts(db,row.attempt_ref)
-    const {rows:[current]} = await db.query(`SELECT state,recovery_status FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
+    const {rows:[current]} = await db.query(`SELECT state,recovery_status,failure_code FROM ${table} WHERE id=$1 FOR UPDATE`,[row.id])
     if (current.recovery_status==='manual_resolution_required') {
       result.state='captured_order_pending'
       delete result.order
       return
+    }
+    // A missing session alone is not proof: Medusa also deletes it on an
+    // ambiguous POST timeout. Require positive evidence from this invocation.
+    if (unissuedSession && row.provider_id==='pp_paypal_paypal' && result.state==='verifying' &&
+        current.state==='initiating' && current.recovery_status==='pending') {
+      const orphan = await db.query(`SELECT 1 FROM ${table} WHERE id=$1 AND (payment_session_id=$2 OR payment_session_id IS NULL)
+        AND gateway_binding IS NULL AND action_ciphertext IS NULL AND order_id IS NULL AND deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM payment_session WHERE id=$2)
+        AND NOT EXISTS (SELECT 1 FROM payment WHERE payment_session_id=$2)
+        AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE session_id=$2)`,[row.id,unissuedSession])
+      if (orphan.rows.length) result.state='declined'
+    }
+    if ((row.provider_id==='pp_paypal_paypal' || oceanCard(row.provider_id)) && !rejected(row.state) && safeToRetry(result) &&
+        (row.state==='expired' || new Date(row.expires_at).getTime()<=Date.now())) {
+      // A receipt can arrive during GET. Never retire over a newer debit.
+      const session = await sessionEvidence(db,row)
+      if (captured(session) || await hasGatewayEvidence(db,row)) {
+        result.state='captured_order_pending'
+        return
+      }
+      if (session?.status==='authorized' || (current.state==='verifying' && row.state!=='verifying'))
+        throw new CheckoutError(409,'CANCELLATION_UNCONFIRMED')
     }
     if (result.state==='cancelled' && current.state==='verifying' && row.state!=='verifying')
       throw new CheckoutError(409,'CANCELLATION_UNCONFIRMED')
@@ -196,6 +291,12 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
     else if (current.state === 'expired' && !result.installmentApproved &&
              !['captured_order_pending','completed','declined','cancelled'].includes(result.state)) result.state=current.state
     const {state,order} = result
+    if (state!=='completed' && state!=='captured_order_pending') {
+      // A replay has no new failure of its own. Keep an uncertain initial
+      // dispatch marked even if a later complete sees a missing session.
+      if (current.failure_code==='SESSION_INITIALIZATION_FAILED') failure=current.failure_code
+      else failure ??= current.failure_code ?? undefined
+    }
     if (state==='completed' || state==='captured_order_pending') {
       const allocated = await settleCapturedHolds(db,row.id)
       if (!allocated && state==='captured_order_pending') failure = lostSaleHold
@@ -217,15 +318,28 @@ async function persist(work: AccountWork, native: CheckoutNative, row: Row, resu
 
 async function initialize(db: AccountWork, native: CheckoutNative, cart: Row, row: Row, caller: CheckoutCaller, secret: string) {
   let failed = false
-  try { await native.initiate(cart,row,caller.ip,secret) } catch { failed = true }
+  let cartChanged = false
+  const trace = new CheckoutInitialization(row.attempt_ref)
+  try {
+    await checkoutInitialization.run(trace,()=>native.initiate(cart,row,caller.ip,secret))
+  } catch (error) {
+    failed = true
+    cartChanged = (error instanceof CheckoutError && error.code==='CART_CHANGED') ||
+      (error instanceof MedusaError && error.message==='CART_CHANGED')
+    trace.log(row.provider_id,error)
+  }
   const saved = (await db.query(`SELECT * FROM ${table} WHERE id=$1`,[row.id])).rows[0]
   const result = await observed(db,native,saved)
   // No capture has started during initiation. A missed initial lookup must not
   // turn a valid unpaid redirect into an un-cancellable verifying attempt.
-  if (saved.provider_id==='pp_paypal_paypal' && saved.action_ciphertext && result.state==='verifying' && !result.processing)
+  if (!failed && saved.provider_id==='pp_paypal_paypal' && saved.action_ciphertext && result.state==='verifying' && !result.processing)
     result.state='awaiting_provider'
-  if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating') result.state = 'declined'
-  await persist(db,native,saved,result,failed ? 'SESSION_INITIALIZATION_FAILED' : undefined)
+  if (failed && !saved.action_ciphertext && !saved.payment_session_id && result.state === 'initiating')
+    result.state = saved.gateway_binding || saved.order_id || trace.session ? 'verifying' : 'declined'
+  // Never let a late workflow error override an uncertain or captured payment.
+  const failure = cartChanged && safeToRetry(result) ? 'CART_CHANGED' : failed ? 'SESSION_INITIALIZATION_FAILED' : undefined
+  await persist(db,native,saved,result,failure,failed ? trace.unissuedSession : undefined)
+  if (cartChanged && safeToRetry(result)) throw new CheckoutError(409,'CART_CHANGED')
   return view(saved,result,secret)
 }
 
@@ -246,16 +360,22 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   if (same && same.fingerprint_hash !== fingerprint) throw new CheckoutError(409,'IDEMPOTENCY_CONFLICT')
   for (const prior of same ? [same] : rows) {
     // Ambiguous expiry of an already-issued external payment is never proof it cannot settle.
-    const result = await observed(db,native,prior)
+    const owner = !!caller.actor && cart.customer?.has_account === true && cart.customer_id === caller.actor && prior.customer_id === caller.actor
+    const authorized=owner || (!!caller.capability && equal(sha256(caller.capability),prior.capability_hash))
+    const result = await observed(db,native,prior,{secret,closePending:!same && authorized})
+    if (result.state==='captured_order_pending' && prior.provider_id==='pp_paypal_paypal' && authorized)
+      return view(prior,result,secret)
     const reusable = prior.fingerprint_hash === fingerprint
     const closed = safeToRetry(result)
     if (!same && closed) {
+      // Fence late approvals and avoid rechecking every superseded PayPal
+      // redirect on all subsequent submissions. persist rechecks under lock.
+      if (result.state==='expired' && prior.provider_id==='pp_paypal_paypal') result.state='cancelled'
       await persist(db,native,prior,result)
-      if (rejected(result.state) || result.state==='expired') continue
+      if (safeToRetry(result)) continue
     }
     if (!same && input.cart_revision !== revision && result.state !== 'completed')
       throw new CheckoutError(409,'CART_CHANGED',revision)
-    const owner = !!caller.actor && cart.customer?.has_account === true && cart.customer_id === caller.actor && prior.customer_id === caller.actor
     if (!owner && !same && ['verifying','captured_order_pending'].includes(result.state)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     if (!owner && !same && !reusable && result.state!=='completed') throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     if (!owner && !caller.capability && same && prior.cart_revision === revision && result.state!=='completed') {
@@ -268,9 +388,9 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
     if (owner && caller.capability) await db.query(`UPDATE ${table} SET capability_hash=$2,updated_at=now() WHERE id=$1`,
       [prior.id,sha256(caller.capability)])
     if (needsOriginalCart(result.state) && revision !== prior.cart_revision) {
-      // The exact fingerprint and capability (or cart and attempt owner) are verified above.
-      // Reconcile the original reference without resuming payment against a different cart.
-      return view({...prior,failure_code:'CART_CHANGED'},{state:'verifying'},secret)
+      // Keep the authorized original attempt available to readStatus, but
+      // do not resume it or report a pending charge for a stale cart.
+      throw new CheckoutError(409,'CART_CHANGED',revision)
     }
     if (!same && reusable) await db.query(`UPDATE ${table} SET idempotency_aliases=idempotency_aliases || jsonb_build_array($2::text)
       WHERE id=$1`,[prior.id,key])
@@ -334,6 +454,8 @@ async function cancelRow(db: AccountWork, native: CheckoutNative, row: Row, secr
     await persist(db, native, row, result)
     return view(row, result, secret)
   }
+  if (!remoteClosed && !safeToRetry(result) && oceanCard(row.provider_id) &&
+      (row.state==='expired' || new Date(row.expires_at).getTime()<=Date.now())) throw unavailable()
   if (!remoteClosed && !safeToRetry(result)) console.warn(JSON.stringify({
     event:'storefront_checkout_cancel_unconfirmed_retired',provider_id:row.provider_id,prior_state:result.state,
   }))
@@ -460,7 +582,7 @@ export async function confirmStorefrontReturn(db: Connection, native: CheckoutNa
     if (canFinish && ((result.approved && result.state!=='expired') || result.state==='captured_order_pending'))
       return returnSummary(await completeRow(work,native,row,secret,result))
     if (result.approved && result.state!=='expired') result.state='verifying'
-    if (result.state==='expired' && !paypal && row.state!=='verifying') result.safeToRetry=true
+    if (result.state==='expired' && !paypal && !oceanCard(row.provider_id) && row.state!=='verifying') result.safeToRetry=true
     return returnSummary(view({...row,action_ciphertext:null},result,secret))
   })
 }

@@ -1008,6 +1008,49 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     }
   })
 
+  it('Item 698 retries a verified expired replay once with a stable new key and the prepared capability', async () => {
+    const url = 'https://shop.365d4u.com/account/api/checkout/payment'
+    const cart = { cart_id: 'cart_698', attempt_epoch: 2, updated_at: new Date().toISOString() }
+    const input = { cart_revision: 'b'.repeat(64), provider_id: 'pp_paypal_paypal' as const }
+    const credentials = deriveCheckoutAttemptCredentials(TEST_SECRET, cart.cart_id, 2, input.cart_revision, input.provider_id)
+    const cookie = makeSignedCookie(CART_COOKIE_NAME, cart) + '; ' + makeSignedCookie(CHECKOUT_COOKIE_NAME,
+      { ...cart, ...input, ...credentials, attempt_ref: 'chk_expired698' })
+    const prepared = await handleCheckoutPreparePost(new Request(url.replace('/payment','/prepare'), {
+      method: 'POST', headers: { Origin: new URL(url).origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }), { env: TEST_ENV, fetchImpl: async (_url,init) => {
+      assert.equal(init?.method,'GET')
+      return makeJsonResponse({ ...input, cart_id: cart.cart_id, amount: '10.00', currency_code: 'usd',
+        expires_at: new Date().toISOString(), attempt_ref: 'chk_expired698', state: 'expired', safe_to_retry: true })
+    } })
+    const renewed = prepared.headers.getSetCookie().find(line => line.startsWith(CHECKOUT_COOKIE_NAME + '='))!
+    const binding = readSignedCheckoutCookie(new Request(url, { headers: { Cookie: renewed.split(';')[0] } }), TEST_SECRET).payload!
+    assert.equal(binding.attempt_epoch, 3)
+    assert.equal(binding.attempt_ref, undefined)
+    assert.notEqual(binding.idempotency_key, credentials.idempotency_key)
+
+    const keys: string[] = []
+    const submit = (safe: boolean) => handleCheckoutPaymentPost(new Request(url, {
+      method: 'POST', headers: { Origin: new URL(url).origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }), { env: TEST_ENV, fetchImpl: async (_url, init) => {
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('x-d4u-checkout-capability'), credentials.capability_token)
+      const key = headers.get('idempotency-key')!
+      keys.push(key)
+      const replay = key === credentials.idempotency_key
+      return makeJsonResponse({ ...input, cart_id: cart.cart_id, amount: '10.00', currency_code: 'usd',
+        expires_at: new Date().toISOString(), attempt_ref: replay ? 'chk_expired698' : 'chk_new698',
+        state: replay ? 'expired' : 'awaiting_provider', safe_to_retry: replay && safe }, 201)
+    } })
+    assert.equal((await (await submit(false)).json()).attempt_ref, 'chk_expired698')
+    assert.deepEqual(keys, [credentials.idempotency_key])
+    for (let i=0; i<2; i++) assert.equal((await (await submit(true)).json()).attempt_ref, 'chk_new698')
+    assert.equal(keys.length, 5)
+    assert.notEqual(keys[2], credentials.idempotency_key)
+    assert.equal(keys[2], keys[4])
+  })
+
   it('recovers a lost payment response only by reading the original prepared cart and capability', async () => {
     const base = 'https://shop.365d4u.com/account/api/checkout/'
     const cart = { cart_id: 'cart_recover', attempt_epoch: 3, updated_at: new Date().toISOString() }

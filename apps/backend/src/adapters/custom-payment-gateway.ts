@@ -143,7 +143,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         && empty(payments.captures) && empty(payments.authorizations))
       const approvedForCapture = authorizeCapture && order.status === 'APPROVED' && clear
       if (!approvedForCapture && (order.status !== 'COMPLETED' || !Array.isArray(payments?.captures) || payments.captures.length !== 1)) {
-        const unpaid = clear && ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED'].includes(order.status)
+        const unpaid = clear && ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED','EXPIRED'].includes(order.status)
         observe(unpaid ? {classification:order.status === 'VOIDED' ? 'confirmed_failed_or_closed' : 'unapproved'}
           : {classification:'in_flight_or_authorized',authorized:true})
         return null

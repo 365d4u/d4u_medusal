@@ -61,10 +61,12 @@ export async function assertCatalogSession(url:string,sessionId:string,storefron
   throw new MedusaError(MedusaError.Types.CONFLICT,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
  const quantities=new Map<string,number>()
  for(const row of rows){
-  if(!storefront && row.managed_checkout)throw new MedusaError(MedusaError.Types.CONFLICT,'USE_CHECKOUT_ATTEMPT')
+  // Only a verified storefront profile reaches this branch. Its Medusa
+  // price and campaign limits were checked by checkStandardItem/reserveSales.
+  if(storefront)continue
+  if(row.managed_checkout)throw new MedusaError(MedusaError.Types.CONFLICT,'USE_CHECKOUT_ATTEMPT')
   const legacy=row.product_metadata?.legacy,variant=row.variant_metadata?.catalog_pricing
   if(!legacy?.parity_version||!variant)continue
-  if(storefront && row.currency_code!=='usd')continue
   const expected=variantPrice(variant,legacy.seckill)
   if(Math.abs(Number(row.unit_price)-expected)>.005)throw new MedusaError(MedusaError.Types.INVALID_DATA,'The offer or product price has changed. Please refresh your shopping bag before payment.')
   if(activeSale(legacy.seckill)&&!isDeposit(variant)&&expected<Number(variant.regular_price)){

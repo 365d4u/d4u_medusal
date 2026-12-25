@@ -1,4 +1,5 @@
-import { Modules } from '@medusajs/framework/utils'
+import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
+import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
 import { limitPaymentReturns } from '../src/lib/payment-return-limit'
 import { POST as postReturn } from '../src/api/store/checkout/attempts/return-confirm/route'
@@ -14,7 +15,10 @@ import { POST as postCreate } from '../src/api/store/checkout/attempts/route'
 import expire from '../src/jobs/storefront-checkout-expiry'
 import PayPal from '../src/modules/paypal/service'
 import { database, saveStorefrontAction, seal, storefrontReturnToken, sha256 } from '../src/modules/payment-shared/security'
-import { completeAttempt, createAttempt, readAttempt } from '../src/modules/storefront-checkout/attempts'
+import Ocean, { OceanApplePayProvider } from '../src/modules/oceanpayment/service'
+import { environmentConnections, encryptConnections } from '../src/lib/payment-connections'
+import { assertCatalogSession } from '../src/lib/catalog-checkout'
+import { cancelCheckoutAttempt, completeAttempt, createAttempt, readAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { lostSaleHold, saleHoldUsage } from '../src/modules/storefront-checkout/holds'
 import { beginStorefrontCapture, recordCheckoutReceipt } from '../src/modules/storefront-checkout/receipts'
@@ -148,7 +152,9 @@ test('only the verified registered cart and attempt owner can rotate a lost capa
   assert.equal((await readAttempt(f.work,f.native,again.attempt_ref,recovered,secret)).state,'awaiting_provider')
   assert.equal((await completeAttempt(f.work,f.native,again.attempt_ref,recovered,secret)).state,'awaiting_provider')
   cart.total += 1
-  const changed = await createAttempt(f.work,f.native,input,'first',{...caller,capability:undefined},secret)
+  await assert.rejects(createAttempt(f.work,f.native,input,'first',{...caller,capability:undefined},secret),
+    {status:409,code:'CART_CHANGED',cart_revision:cartRevision(cart)})
+  const changed = await readAttempt(f.work,f.native,first.attempt_ref,recovered,secret)
   assert.equal(changed.attempt_ref,first.attempt_ref)
   assert.equal(changed.state,'verifying')
   assert.equal(changed.action,undefined)
@@ -186,15 +192,18 @@ for (const phase of ['awaiting_provider','initiating with session','initiating w
       {code:'CART_CHANGED',cart_revision:current.cart_revision})
     assert.deepEqual(await create(first.capability_token,'new-key',current,409),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
     assert.deepEqual(await create(first.capability_token,key,current,409),{code:'IDEMPOTENCY_CONFLICT'})
-    const recovered = await create(first.capability_token,key,input,201)
+    const stale = phase === 'awaiting_provider' || phase.startsWith('initiating')
+    const response = await create(first.capability_token,key,input,stale ? 409 : 201)
+    if (stale) assert.deepEqual(response,{code:'CART_CHANGED',cart_revision:current.cart_revision})
+    const recovered = await f.request(GET,first)
+    if (!stale) assert.deepEqual(response,recovered)
     assert.equal(recovered.attempt_ref,first.attempt_ref)
     assert.equal(recovered.cart_revision,input.cart_revision)
     assert.equal(recovered.state,phase === 'captured_order_pending' ? phase : 'verifying')
     assert.equal(recovered.safe_to_retry,false)
     assert.equal(recovered.action,undefined)
     assert.equal(recovered.capability_token,undefined)
-    if (phase === 'awaiting_provider' || phase.startsWith('initiating')) assert.equal(recovered.failure_code,'CART_CHANGED')
-    assert.deepEqual(await f.request(GET,first),recovered)
+    if (stale) assert.equal(recovered.failure_code,'CART_CHANGED')
     assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
     assert.equal((await f.pg.query('SELECT id FROM payment_session')).rows.length,noSession ? 0 : 1)
     assert.equal(f.workflow.calls,0)
@@ -567,6 +576,159 @@ test('Item 499 COMPLETED evidence recovers an interrupted order without another 
   assert.equal(f.gateway.captures,0)
 })
 
+test('Item 698 a live expired Ocean session requires a signed lookup before switching',async t=>{
+  const f=await checkout(t), attempt=await f.start(ocean,'old')
+  const session_id=f.carts.cart.payment_collection.payment_sessions[0].id
+  const binding={amount:'10.00',method:'Credit Card',currency:'USD',session_id,attempt_ref:attempt.attempt_ref,config_revision:'3'}
+  const cfg=environmentConnections({OCEAN_ACCOUNT:'acc',OCEAN_TERMINAL:'term',OCEAN_SECURE_CODE:'fixture'} as NodeJS.ProcessEnv)
+  cfg.revision=3
+  await f.pg.query("INSERT INTO d4u_content_record(id,key,payload) VALUES('snap','settings:payment-connections:version:3',$1)",[encryptConnections(cfg,secret)])
+  await f.pg.query('UPDATE payment_session SET data=$1',[{binding,seal:seal(binding,secret)}])
+  await f.elapse(30)
+  const paypalFetch=globalThis.fetch
+  let verified=false, calls=0
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (String(url).includes('paypal.com')) return paypalFetch(url,init)
+    const params=new URLSearchParams(init.body)
+    assert.equal(new URL(url).pathname,'/service/check/normal')
+    assert.equal(params.get('terminal'),'term')
+    assert.equal(params.get('order_number'),session_id)
+    calls++
+    const row={account:'acc',terminal:'term',order_number:session_id,order_currency:'USD',order_amount:'10.00',
+      order_sourceUrl:'',payment_id:'',payment_results:'2',payment_dateTime:'',auth_status:'0'}
+    const signValue=sha256(Object.values(row).join('')+(verified?'fixture':'wrong'))
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  assert.equal((await f.request(GET,attempt)).safe_to_retry,false)
+  await assert.rejects(f.start(paypal,'new'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  verified=true
+  assert.equal((await f.request(GET,attempt)).safe_to_retry,true)
+  assert.equal((await f.start(paypal,'new')).state,'awaiting_provider')
+  assert.equal(calls,4)
+})
+
+async function expiredPayPal(t:TestContext) {
+  const f=await checkout(t), first=await f.start(paypal,'old')
+  const session=f.carts.cart.payment_collection.payment_sessions[0]
+  const binding={...session.data.binding,order_id:'ORDER698'}
+  const data={binding,seal:seal(binding,secret)}
+  await f.pg.query('UPDATE payment_session SET data=$1',[data])
+  await f.pg.query(`UPDATE d4u_storefront_checkout_attempt SET state='expired',expires_at=now()-interval '1 day',
+    action_ciphertext=NULL,gateway_binding=$1`,[data])
+  const replies={status:'CREATED',reads:0}
+  const original=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (!String(url).endsWith('/orders/ORDER698')) return original(url,init)
+    replies.reads++
+    assert.equal(init.method,'GET')
+    const status=replies.status
+    if (status==='TIMEOUT') throw new DOMException('private details','TimeoutError')
+    if (status==='RESOURCE_NOT_FOUND' || status==='NOT_AUTHORIZED') return Response.json({name:status},{status:404})
+    const amount={value:'10.00',currency_code:'USD'}
+    const captures=status==='COMPLETED' ? [{id:'CAP698',status,amount}] : []
+    return Response.json({id:'ORDER698',status,purchase_units:[{custom_id:session.id,amount,payments:{captures}}]})
+  })
+  const detach=async()=>{
+    await f.pg.exec('DELETE FROM payment_session')
+    f.carts.cart.payment_collection.payment_sessions=[]
+  }
+  return {...f,first,session,replies,detach}
+}
+
+for (const status of ['CREATED','PAYER_ACTION_REQUIRED','VOIDED','EXPIRED','RESOURCE_NOT_FOUND','UNISSUED']) {
+  test('Item 698 expired PayPal '+status+' allows a fresh order and fences stale capture',async t=>{
+    const f=await expiredPayPal(t)
+    f.replies.status=status
+    if (status==='UNISSUED') await f.pg.exec(`UPDATE payment_session SET data='{}';
+      UPDATE d4u_storefront_checkout_attempt SET gateway_binding=NULL`)
+    if (status==='PAYER_ACTION_REQUIRED' || status==='RESOURCE_NOT_FOUND') {
+      await f.detach()
+      f.carts.cart.shipping_address.address_1='New address'
+    }
+    assert.equal((await f.request(GET,f.first)).safe_to_retry,true)
+    const retry=await f.start(paypal,'fresh')
+    assert.equal(retry.state,'awaiting_provider')
+    assert.equal(retry.action?.kind,'paypal_redirect')
+    assert.notEqual(retry.attempt_ref,f.first.attempt_ref)
+    assert.equal(f.replies.reads,status==='UNISSUED'?0:2)
+    assert.equal((await f.start(paypal,'fresh',f.carts.cart,retry.capability_token)).attempt_ref,retry.attempt_ref)
+    await assert.rejects(beginStorefrontCapture(f.url,f.first.attempt_ref,f.session.id))
+    assert.equal(f.gateway.captures,0)
+  })
+}
+
+test('Item 698 detached PayPal lookup blocks timeout and ambiguous 404, then permits a verified switch with a changed amount',async t=>{
+  const f=await expiredPayPal(t)
+  await f.detach()
+  const caller={channels:['channel'],ip:'127.0.0.1',capability:f.first.capability_token}
+  for (const status of ['TIMEOUT','NOT_AUTHORIZED','UNRECOGNIZED']) {
+    f.replies.status=status
+    assert.deepEqual(await f.request(GET,f.first,'',{},503),{code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+    await assert.rejects(f.start(ocean,'switch'),{status:503,code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+    await assert.rejects(cancelCheckoutAttempt(f.work,f.native,f.first.attempt_ref,caller,secret),{status:503})
+  }
+  assert.deepEqual((await f.pg.query('SELECT state FROM d4u_storefront_checkout_attempt')).rows,[{state:'expired'}])
+  f.replies.status='CREATED'
+  f.carts.cart.total=11
+  f.carts.cart.payment_collection.amount=11
+  assert.equal((await f.start(ocean,'switch')).state,'awaiting_provider')
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 completed PayPal after expiry records the debit and blocks all replacement sessions',async t=>{
+  const f=await expiredPayPal(t)
+  f.replies.status='COMPLETED'
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.request(GET,f.first)).state,'captured_order_pending')
+  await assert.rejects(f.start(ocean,'switch'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.deepEqual((await f.pg.query('SELECT psp_transaction_id FROM d4u_payment_gateway_evidence')).rows,[{psp_transaction_id:'CAP698'}])
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 checkout reports a detached PayPal capture to the original capability without a new debit',async t=>{
+  const f=await expiredPayPal(t)
+  await f.detach()
+  f.replies.status='COMPLETED'
+  const result=await f.start(paypal,'retry',f.carts.cart,f.first.capability_token)
+  assert.equal(result.state,'captured_order_pending')
+  assert.equal(result.safe_to_retry,false)
+  assert.equal(result.attempt_ref,f.first.attempt_ref)
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 a local debit arriving during the PayPal GET takes priority over an unpaid response',async t=>{
+  const f=await expiredPayPal(t)
+  f.native.paypalEvidence=async()=>{
+    await f.pg.query('INSERT INTO payment VALUES ($1,now(),null)',[f.session.id])
+    return 'pending'
+  }
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+})
+
+test('Item 698 local capture or a bad seal cannot be overridden by a PayPal 404',async t=>{
+  const f=await expiredPayPal(t)
+  f.replies.status='RESOURCE_NOT_FOUND'
+  await f.detach()
+  await f.pg.exec("UPDATE d4u_storefront_checkout_attempt SET gateway_binding=gateway_binding || '{\"seal\":\"invalid\"}'")
+  await assert.rejects(f.start(paypal,'retry'),{code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+  await f.pg.query('INSERT INTO payment VALUES ($1,now(),null)',[f.session.id])
+  assert.equal((await f.request(GET,f.first)).state,'captured_order_pending')
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal(f.replies.reads,0)
+})
+
+test('Item 698 concurrent submission cannot replace a PayPal capture in progress',async t=>{
+  const f=await checkout(t),first=await f.start(paypal,'active')
+  f.gateway.status='APPROVED'
+  await beginStorefrontCapture(f.url,first.attempt_ref,f.carts.cart.payment_collection.payment_sessions[0].id)
+  await assert.rejects(f.start(ocean,'second-tab'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+  assert.equal(f.gateway.captures,0)
+})
+
 test('Item 499 expiry releases unapproved PayPal and its stateless status remains safe on reload',async t=>{
   const f=await checkout(t),a=await f.start(paypal,'expired')
   const rt=storefrontReturnToken(a.attempt_ref,secret)
@@ -579,4 +741,238 @@ test('Item 499 expiry releases unapproved PayPal and its stateless status remain
     state:'expired',amount:'10.00',currency_code:'usd',safe_to_retry:true})
   assert.equal(f.gateway.captures,0)
   assert.equal((await f.hold(a.attempt_ref)).status,'expired')
+})
+
+// Exercise the actual storefront provider, including the catalog and contact
+// queries. Mirror Medusa's cleanup when the provider rejects createSession.
+async function providerInitialization(t: TestContext, method=paypal) {
+  const f=await checkout(t)
+  await f.pg.query(eventSchemaV8[0])
+  await f.pg.exec(`
+    ALTER TABLE cart ADD COLUMN metadata jsonb, ADD COLUMN completed_at timestamptz,
+      ADD COLUMN updated_at timestamptz DEFAULT now(), ADD COLUMN email text, ADD COLUMN customer_id text,
+      ADD COLUMN shipping_address_id text, ADD COLUMN billing_address_id text;
+    ALTER TABLE product_variant ADD COLUMN allow_backorder boolean DEFAULT false;
+    ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 10, ADD COLUMN currency_code text DEFAULT 'usd';
+    CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
+    CREATE TABLE cart_address(id text,deleted_at timestamptz);
+    CREATE TABLE d4u_attribution_record(entity_type text,entity_id text,first_touch_json jsonb,last_touch_json jsonb);
+    INSERT INTO product_sales_channel VALUES ('prod','channel',null);
+    INSERT INTO cart_line_item VALUES ('cart','prod','var',null,1,10);
+    UPDATE cart_payment_collection SET payment_collection_id='pc_cart'`)
+  const Provider=method===paypal ? PayPal : method===ocean ? Ocean : OceanApplePayProvider
+  const provider=new Provider({}, {database_url:f.url,session_secret:secret,
+    account:'fixture',terminal:'fixture',secure_code:'fixture',backend_url:'https://backend.example.test',storefront_url:'https://store.example.test',
+    client_id:randomUUID(),client_secret:'fixture',webhook_id:'fixture',environment:'sandbox'})
+  const calls={creates:0,currency:'usd',cleanup:true,failAfterSave:false,respond:async()=>Response.json({id:'ORDER698',
+    links:[{rel:'payer-action',href:'https://www.sandbox.paypal.com/approve'}]})}
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    if (url.endsWith('/v1/oauth2/token')) return Response.json({access_token:'fixture-token',expires_in:3600})
+    if (init.method==='GET') return Response.json({id:'ORDER698',status:'CREATED',purchase_units:[{
+      custom_id:session,amount:{value:f.carts.cart.total.toFixed(2),currency_code:'USD'}}]})
+    calls.creates++
+    assert.equal(new URL(url).pathname,'/v2/checkout/orders')
+    assert.equal(init.headers!['PayPal-Request-Id'],session)
+    const body=JSON.parse(String(init.body))
+    assert.equal(body.purchase_units[0].custom_id,session)
+    assert.equal(body.purchase_units[0].amount.value,f.carts.cart.total.toFixed(2))
+    assert.equal(body.purchase_units[0].amount.currency_code,'USD')
+    assert.equal(body.payment_source.paypal.experience_context.user_action,'PAY_NOW')
+    return calls.respond()
+  })
+  let session=''
+  f.native.initiate=async (cart,row)=>{
+    session='payses_'+randomUUID()
+    const profile={attempt_ref:row.attempt_ref,payment_collection_id:row.payment_collection_id,provider_id:method}
+    await f.pg.query("INSERT INTO payment_session (id,payment_collection_id,provider_id,status,data,amount) VALUES ($1,$2,$3,'pending','{}',$4)",
+      [session,row.payment_collection_id,method,cart.total])
+    try {
+      const result=await provider.initiatePayment({amount:cart.total,currency_code:calls.currency,data:{...profile,
+        billing_address:cart.billing_address,email:cart.email,ip_address:'8.8.8.8',session_id:session,return_profile:'next_storefront',profile_proof:seal(profile,secret),shipping_address:cart.shipping_address}})
+      if (calls.failAfterSave) throw Error('workflow failed after save')
+      await f.pg.query('UPDATE payment_session SET data=$2 WHERE id=$1',[session,result.data])
+    } catch (error) {
+      if(calls.cleanup) await f.pg.query('DELETE FROM payment_session WHERE id=$1',[session])
+      throw error
+    }
+  }
+  return {...f,calls}
+}
+
+test('Item 698 storefront PayPal creates an actionable order through catalog and contact preflight',async t=>{
+  const f=await providerInitialization(t)
+  const result=await f.start(paypal,'first')
+  assert.equal(result.action?.kind,'paypal_redirect')
+  assert.equal(f.calls.creates,1)
+})
+
+test('Item 698 pre-dispatch failure retires only the compensated PayPal session and preserves the failure on replay',async t=>{
+  const f=await providerInitialization(t)
+  const logs:string[]=[]
+  t.mock.method(console,'error',(line:string)=>logs.push(line))
+  f.calls.currency='invalid'
+  const first=await f.start(paypal,'first')
+  assert.equal(first.state,'declined')
+  assert.equal(first.safe_to_retry,true)
+  assert.equal(first.failure_code,'SESSION_INITIALIZATION_FAILED')
+  assert.equal(f.calls.creates,0)
+  assert.equal((await f.hold(first.attempt_ref)).status,'released')
+  assert.equal(JSON.parse(logs[0]).stage,'payload')
+  assert.equal(JSON.parse(logs[0]).message,'Invalid payment currency')
+  const replay=await f.start(paypal,'first',f.carts.cart,first.capability_token)
+  assert.equal(replay.failure_code,first.failure_code)
+  assert.equal((await f.pg.query<any>('SELECT failure_code FROM d4u_storefront_checkout_attempt')).rows[0].failure_code,first.failure_code)
+  f.calls.currency='usd'
+  assert.equal((await f.start(paypal,'retry')).action?.kind,'paypal_redirect')
+  assert.equal(f.calls.creates,1)
+})
+
+test('Item 698 rejected Orders create logs only safe fields and permits the next submit',async t=>{
+  const f=await providerInitialization(t)
+  const logs:string[]=[]
+  t.mock.method(console,'error',(line:string)=>logs.push(line))
+  const success=f.calls.respond
+  f.calls.respond=async()=>Response.json({name:'INVALID_REQUEST',debug_id:'abc123def4567',
+    message:'customer@example.test Bearer secret-token 4111111111111111',
+    details:[{issue:'INVALID_PARAMETER_SYNTAX',field:'/purchase_units/0/shipping/address/postal_code',value:'PII'}]},{status:400})
+  const first=await f.start(paypal,'first')
+  assert.equal(first.safe_to_retry,true)
+  assert.deepEqual(logs.map(line=>JSON.parse(line)),[{event:'storefront_checkout_initialization_failed',
+    provider_id:paypal,attempt_ref:first.attempt_ref,stage:'create_order',http_status:400,
+    error_name:'PayPalRequestError',paypal_name:'INVALID_REQUEST',debug_id:'abc123def4567',
+    issue:'INVALID_PARAMETER_SYNTAX',field:'/purchase_units/0/shipping/address/postal_code',message:'Payment session initialization failed'}])
+  f.calls.respond=success
+  assert.equal((await f.start(paypal,'retry')).action?.kind,'paypal_redirect')
+  assert.equal(f.calls.creates,2)
+})
+
+for (const scenario of ['timeout','malformed rejection','approval missing','session remains','payment remains','binding remains','gateway receipt']) {
+  test('Item 698 never releases uncertain PayPal initialization after '+scenario,async t=>{
+    const f=await providerInitialization(t)
+    const logs:string[]=[]
+    t.mock.method(console,'error',(line:string)=>logs.push(line))
+    f.calls.respond=async()=>{
+      if(scenario==='timeout') throw new Error('customer@example.test secret-token')
+      if(scenario==='malformed rejection') return Response.json({name:'INVALID_REQUEST',id:'ORDER698',
+        details:[{issue:'INVALID_PARAMETER_SYNTAX'}],debug_id:'secret-token'},{status:400})
+      if(scenario==='approval missing') return Response.json({id:'ORDER698'})
+      if(scenario==='session remains') f.calls.cleanup=false
+      if(scenario==='gateway receipt') await f.pg.exec(`INSERT INTO d4u_payment_gateway_evidence
+        (business_env,gateway_family,psp_transaction_id,target_type,target_ref,session_id,amount_minor,currency_code,allocation_status)
+        SELECT 'test','paypal','CAP698','storefront_checkout','cart',id,1000,'usd','allocated' FROM payment_session`)
+      if(scenario==='payment remains') await f.pg.exec('INSERT INTO payment(payment_session_id) SELECT id FROM payment_session')
+      if(scenario==='binding remains') await f.pg.exec(`UPDATE d4u_storefront_checkout_attempt SET gateway_binding='{"clearing":true}'`)
+      return Response.json({name:'UNPROCESSABLE_ENTITY',details:[{issue:'INVALID_PARAMETER_VALUE'}]},{status:422})
+    }
+    const first=await f.start(paypal,'first')
+    assert.equal(first.state,'verifying')
+    assert.equal(first.safe_to_retry,false)
+    assert.equal(first.failure_code,'SESSION_INITIALIZATION_FAILED')
+    assert.equal(logs.length,1)
+    assert.doesNotMatch(logs[0],/secret-token|customer@example/)
+    assert.equal(JSON.parse(logs[0]).stage,scenario==='approval missing'?'approval_url':'create_order')
+    const replay=await f.start(paypal,'first',f.carts.cart,first.capability_token)
+    assert.equal(replay.failure_code,first.failure_code)
+    assert.equal(replay.safe_to_retry,false)
+    await assert.rejects(f.start(paypal,'other'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+    await assert.rejects(cancelCheckoutAttempt(f.work,f.native,first.attempt_ref,
+      {channels:['channel'],ip:'127.0.0.1',capability:first.capability_token},secret),{code:'CANCELLATION_UNCONFIRMED'})
+    await f.pg.exec("UPDATE d4u_storefront_checkout_attempt SET state='expired'")
+    await assert.rejects(f.start(paypal,'after-expiry'),{code:scenario==='gateway receipt'?'CHECKOUT_ALREADY_IN_PROGRESS':'PAYPAL_EVIDENCE_UNAVAILABLE'})
+    assert.equal(f.calls.creates,1)
+  })
+}
+
+test('Item 698 workflow rollback after saving an external order never issues a second order',async t=>{
+  const f=await providerInitialization(t)
+  f.calls.failAfterSave=true
+  const logs:string[]=[]
+  t.mock.method(console,'error',(line:string)=>logs.push(line))
+  const first=await f.start(paypal,'first')
+  assert.equal(first.state,'verifying')
+  assert.equal(first.safe_to_retry,false)
+  assert.equal(first.action,undefined)
+  assert.equal(JSON.parse(logs[0]).stage,'workflow')
+  const replay=await f.start(paypal,'first',f.carts.cart,first.capability_token)
+  assert.equal(replay.safe_to_retry,false)
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal(f.calls.creates,1)
+})
+
+async function legacyRing(t: TestContext, method: string) {
+  const f=await providerInitialization(t,method)
+  const cart=f.carts.cart, item=cart.items[0]
+  cart.total=item.unit_price=item.variant.calculated_price.calculated_amount=299
+  item.variant.calculated_price.original_amount=299
+  Object.assign(item.product.metadata,{legacy:{id:698,parity_version:1}})
+  Object.assign(item.variant.metadata,{catalog_pricing:{regular_price:399}})
+  await f.pg.query('UPDATE product SET metadata=$1',[item.product.metadata])
+  await f.pg.query('UPDATE product_variant SET metadata=$1',[item.variant.metadata])
+  await f.pg.exec('UPDATE cart_line_item SET unit_price=299')
+  return {...f,cart,item}
+}
+
+for (const method of [paypal,ocean,'pp_oceanpayment-applepay_oceanpayment']) {
+  test('Item 698 managed '+method+' uses the live $299 despite the imported $399 price',async t=>{
+    const f=await legacyRing(t,method)
+    const first=await f.start(method,'ring')
+    assert.equal(first.state,'awaiting_provider')
+    assert.equal(first.amount,'299.00')
+    if (method===paypal) assert.equal(first.action?.kind,'paypal_redirect')
+    else {
+      assert.ok(first.action?.kind==='ocean_embedded' || first.action?.kind==='ocean_hosted')
+      assert.equal(first.action.fields.order_amount,'299.00')
+    }
+    assert.equal(f.calls.creates,method===paypal?1:0)
+    assert.equal((await f.pg.query('SELECT session_id FROM d4u_payment_contact')).rows.length,1)
+    assert.equal((await f.pg.query<any>("SELECT metadata FROM cart WHERE id='cart'")).rows[0].metadata._wc_order_attribution_source_type,'typein')
+    const sessions=(await f.pg.query('SELECT id,provider_id FROM payment_session')).rows
+    f.cart.payment_collection={id:'pc_cart',payment_sessions:sessions}
+    await validateCheckoutHolds(f.cart,f.scope)
+    f.item.variant.calculated_price.calculated_amount=329
+    await assert.rejects(validateCheckoutHolds(f.cart,f.scope),/CART_CHANGED/)
+  })
+}
+
+test('Item 698 stale Medusa line returns HTTP 409 CART_CHANGED before any order or hold',async t=>{
+  const f=await legacyRing(t,paypal)
+  f.item.variant.calculated_price.calculated_amount=329
+  for (const method of [paypal,ocean]) {
+    const result=await f.request(postCreate,{},'ring-'+method,f.input(f.cart,method),409)
+    assert.equal(result.code,'CART_CHANGED')
+  }
+  assert.equal(f.calls.creates,0)
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,0)
+  assert.equal((await f.pg.query('SELECT id FROM d4u_catalog_sale_hold')).rows.length,0)
+})
+
+test('Item 698 native sessions retain imported price validation and managed sessions still reject unpublished items',async t=>{
+  const f=await legacyRing(t,paypal)
+  await f.pg.query("INSERT INTO payment_session VALUES ('native','pc_cart',$1,'pending','{}',null)",[paypal])
+  await assert.rejects(assertCatalogSession(f.url,'native'),/The offer or product price has changed/)
+  await f.pg.exec("UPDATE product SET status='draft'")
+  await assert.rejects(assertCatalogSession(f.url,'native',true,true),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
+})
+
+test('Item 698 a typed CART_CHANGED during initialization releases the unpaid attempt and reaches the caller',async t=>{
+  const f=await checkout(t)
+  const initiate=f.native.initiate
+  f.native.initiate=async()=>{throw new MedusaError(MedusaError.Types.CONFLICT,'CART_CHANGED')}
+  await assert.rejects(f.start(paypal,'old'),{status:409,code:'CART_CHANGED'})
+  const first=(await f.pg.query<any>('SELECT * FROM d4u_storefront_checkout_attempt')).rows[0]
+  assert.equal(first.state,'declined')
+  assert.equal(first.failure_code,'CART_CHANGED')
+  assert.equal((await f.hold(first.attempt_ref)).status,'released')
+  f.native.initiate=initiate
+  assert.equal((await f.start(paypal,'fresh')).action?.kind,'paypal_redirect')
+})
+
+test('Item 698 CART_CHANGED after dispatch cannot release an uncertain PayPal payment',async t=>{
+  const f=await providerInitialization(t)
+  f.calls.respond=async()=>{throw new MedusaError(MedusaError.Types.CONFLICT,'CART_CHANGED')}
+  const result=await f.start(paypal,'sent')
+  assert.equal(result.state,'verifying')
+  assert.equal(result.safe_to_retry,false)
+  await assert.rejects(f.start(paypal,'again'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal(f.calls.creates,1)
 })

@@ -1127,7 +1127,10 @@ export function CheckoutPageClient() {
       if (currentCart ? attempt.cart_id !== currentCart.id : !fromReturn) return
       // A confirmed payment takes precedence even when a shopper has just
       // started another submission while the status request was in flight.
-      if (paymentConfirmed(attempt)) submitOpSeqRef.current++
+      if (paymentConfirmed(attempt)) {
+        submitOpSeqRef.current++
+        setPaymentError(null)
+      }
       setPendingRecoveryHint(false)
       if (attempt.state === 'completed' && attempt.order) {
         flow.setIsPaidSuccess(true)
@@ -1143,13 +1146,16 @@ export function CheckoutPageClient() {
         recordActiveAttemptRef(attempt.attempt_ref)
         setActiveAttempt(null)
         setPendingAttempt(attempt)
-        setPaymentError(null)
       } else {
+        // A background read can finish right after a failed submission.
+        // Only a confirmed resolution of this attempt clears its notice.
+        if (attempt.safe_to_retry) {
+          sentCardRef.current = null
+          if (latestAttemptRef.current === attempt.attempt_ref) setPaymentError(null)
+        }
         recordActiveAttemptRef(attempt.safe_to_retry ? null : attempt.attempt_ref)
-        if (attempt.safe_to_retry) sentCardRef.current = null
         setPendingAttempt(null)
         setActiveAttempt(null)
-        setPaymentError(null)
       }
     },
     [flow.setIsPaidSuccess, recordActiveAttemptRef, router, setPaymentError]
@@ -1277,8 +1283,12 @@ export function CheckoutPageClient() {
             (!stopped || (submitInFlight.current && paymentConfirmed(attempt)))) {
           restoreAttempt(attempt)
         }
-      } catch {
-        // A new bag may have no bound attempt.
+      } catch (error) {
+        // A new bag may have no bound attempt. Report an actual failed lookup.
+        if (!stopped && seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
+            error instanceof StoreApiError && error.code === 'PAYPAL_EVIDENCE_UNAVAILABLE') {
+          setPaymentError(describeCheckoutError(error))
+        }
       }
       if (!stopped && pendingRef) timer = setTimeout(read, 12000)
     }
@@ -1969,6 +1979,9 @@ export function CheckoutPageClient() {
 
       if (attempt.klarna_approved || attempt.afterpay_approved ||
           attempt.state === 'initiating' || attempt.state === 'verifying') {
+        if (!attempt.klarna_approved && !attempt.afterpay_approved) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
+        }
         // The regular recovery effect checks status after submission. Never
         // replay a provider action or discard the submitted SDK reference.
         restoreAttempt(attempt)
@@ -1977,6 +1990,7 @@ export function CheckoutPageClient() {
 
       if (attempt.state === 'declined' || attempt.state === 'cancelled') {
         if (!attempt.safe_to_retry) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
           restoreAttempt(attempt)
           return
         }
@@ -1987,7 +2001,9 @@ export function CheckoutPageClient() {
 
       if (attempt.state === 'expired') {
         if (!attempt.safe_to_retry) {
+          setPaymentError('We couldn’t confirm your previous payment. Please try again shortly. If you already paid, do not pay again.')
           restoreAttempt(attempt)
+          setPendingRecoveryHint(true)
           return
         }
         setPaymentError('Your previous checkout session expired. Please refresh your bag or try another payment method.')
@@ -2008,6 +2024,7 @@ export function CheckoutPageClient() {
         }
         if (!isGuardCurrent(paymentGuard)) return
         if (!attempt.action || attempt.provider_id !== selectedProvider || attempt.cart_revision !== activeCartRevision) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
           restoreAttempt(attempt)
         } else if (selectedProvider === 'pp_oceanpayment_oceanpayment') {
           await submitCard(attempt, paymentGuard)

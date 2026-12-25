@@ -3619,11 +3619,9 @@ export async function handleCheckoutPreparePost(
   const existingChk = readSignedCheckoutCookie(request, secret, nowMs).payload
   const sameCart = existingChk?.cart_id === cartId
   const sameEpoch = sameCart && matchesCheckoutEpoch(existingChk, currentEpoch, secret)
-  if (
-    sameEpoch &&
-    existingChk.cart_revision === input.cartRevision &&
+  const sameBinding = sameEpoch && existingChk.cart_revision === input.cartRevision &&
     existingChk.provider_id === input.providerId
-  ) {
+  if (sameBinding && !existingChk.attempt_ref) {
     return jsonBffResponse({ prepared: true, reused: true }, { status: 200 })
   }
 
@@ -3646,6 +3644,9 @@ export async function handleCheckoutPreparePost(
         authMode: 'none',
       })
 
+      if (statusRes.status === 503 && statusRes.body.code === 'PAYPAL_EVIDENCE_UNAVAILABLE') {
+        return jsonBffResponse({ code: statusRes.body.code }, { status: 503 })
+      }
       let safeToRotate = false
       let canAutoCancel = false
       if (statusRes.status === 200) {
@@ -3659,6 +3660,7 @@ export async function handleCheckoutPreparePost(
           safeToRotate = sameAttempt && existingView.safe_to_retry === true
           canAutoCancel =
             sameAttempt &&
+            (!sameBinding || existingView.state === 'expired') &&
             existingView.safe_to_retry === false &&
             ['awaiting_provider', 'expired', 'initiating', 'verifying'].includes(existingView.state) &&
             !existingView.klarna_approved &&
@@ -3668,6 +3670,11 @@ export async function handleCheckoutPreparePost(
         }
       }
 
+      // Rotate a confirmed expired reference even when the method and total
+      // are unchanged. A lost response then has a fresh acknowledged prepare.
+      if (sameBinding && !safeToRotate && !canAutoCancel) {
+        return jsonBffResponse({ prepared: true, reused: true }, { status: 200 })
+      }
       if (!safeToRotate && canAutoCancel) {
         const cancelRes = await callMedusaStore(request, {
           ...options,
@@ -3679,6 +3686,9 @@ export async function handleCheckoutPreparePost(
           },
           authMode: 'none',
         })
+        if (cancelRes.status === 503 && cancelRes.body.code === 'PAYPAL_EVIDENCE_UNAVAILABLE') {
+          return jsonBffResponse({ code: cancelRes.body.code }, { status: 503 })
+        }
         if (cancelRes.status === 200) {
           try {
             const cancelledView = parseStorefrontCheckoutAttemptView(cancelRes.body)
@@ -3839,6 +3849,25 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
 
   let binding: CheckoutBinding = existingChk
   let attemptRes = await postAttempt(binding)
+  // Replaying the original key returns its terminal result. A verified expired
+  // attempt gets one fresh key, shared across tabs and lost-response retries.
+  // Keep the pre-issued capability so the status route can still recover it.
+  if (attemptRes.ok && attemptRes.body.safe_to_retry === true) {
+    let prior: StorefrontCheckoutAttemptView
+    try {
+      prior = parseStorefrontCheckoutAttemptView(attemptRes.body)
+    } catch {
+      return jsonBffResponse({ code: 'INVALID_UPSTREAM_RESPONSE' }, { status: 502 })
+    }
+    if (prior.cart_id === cartId && prior.cart_revision === cartRevision && prior.provider_id === typedProvider &&
+        CHECKOUT_REF_PATTERN.test(prior.attempt_ref) && (!existingChk.attempt_ref || existingChk.attempt_ref === prior.attempt_ref) &&
+        (prior.state === 'expired' || (prior.state === 'cancelled' && Date.parse(prior.expires_at) <= nowMs))) {
+      const key = createHmac('sha256', secret)
+        .update(`d4u-chk-retry-v1|${existingChk.idempotency_key}|${prior.attempt_ref}`).digest('hex')
+      binding = { provider_id: typedProvider, cart_revision: cartRevision, idempotency_key: 'chk_' + key.slice(0, 48) }
+      attemptRes = await postAttempt(binding)
+    }
+  }
   if (
     !existingChk.attempt_ref &&
     attemptRes.status === 409 &&
