@@ -1,6 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { accountInput, AccountInputError } from './account'
-import type { MAX_STAGE_MEDIA_PER_VERSION, OrderProductFields, OrderStageMediaBucket, UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
+import type { StageMediaLimit, OrderProductFields, OrderStageMediaBucket, UnifiedFulfillmentMode, UnifiedOrderStageThresholdPlan } from './order-master'
 import type { StudioStage, StudioMedia } from './studio-order'
 
 /** GET /store/account/orders/unified. Customer scope comes exclusively from the session. */
@@ -83,7 +83,7 @@ export type StoreStageMedia = StudioMedia & {version_no:number}
 export interface StoreStageMediaGroup {
   bucket: OrderStageMediaBucket
   /** Older customer preview projections omit the upload limit. */
-  max_items_per_version?: typeof MAX_STAGE_MEDIA_PER_VERSION
+  max_items_per_version?: StageMediaLimit
   /** Published versions only. No staff identities, internal notes or hidden files. */
   versions: { version_no:number, media:StoreStageMedia[] }[]
 }

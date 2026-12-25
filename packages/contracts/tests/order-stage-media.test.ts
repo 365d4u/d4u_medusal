@@ -45,8 +45,13 @@ test('only visible files in the newest version enable a revision of that bucket'
 
 test('every group exposes the per-version cap and historical over-cap versions have zero slots',()=>{
   assert.equal(MAX_STAGE_MEDIA_PER_VERSION,9)
-  assert.ok(evaluateOrderStageMediaAccess(order).every(g=>g.max_items_per_version===9))
-  assert.deepEqual([0,8,9,12].map(remainingStageMediaSlots),[9,1,0,0])
+  for (const fulfillment_mode of ['bespoke','standard'] as const) {
+    for (const group of evaluateOrderStageMediaAccess({...order,fulfillment_mode})) {
+      const limit = group.bucket === 'finished' ? 15 : 9
+      assert.equal(group.max_items_per_version,limit)
+      assert.deepEqual([0,limit-1,limit,limit+1].map(n=>remainingStageMediaSlots(n,limit)),[limit,1,0,0])
+    }
+  }
 })
 
 test('strict upload requests enforce type, size, ownership path, exact URL and no injected actor',()=>{

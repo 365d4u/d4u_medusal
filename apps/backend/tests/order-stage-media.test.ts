@@ -301,6 +301,35 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
       }
     }
   })
+  await t.test('presign and commit enforce the per-version limit for both fulfillment modes',async()=>{
+    for (const mode of ['bespoke','standard']) {
+      const id='limit-'+mode
+      await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,status,title,product_total_cents,customer_no)
+        VALUES ($1,$2,'website_admin',$3,'active','Ring',10000,'CUS648')`,[id,mode==='standard'?'CD6':'CD5',mode])
+      const root='/'+id+'/stage-media'
+      for (const bucket of ['finished','sketch','cad','wax','casting'] as const) {
+        if (mode==='standard' && bucket!=='finished') continue
+        const limit=bucket==='finished'?15:9
+        const request=(n:number)=>({...prepare(bucket),content_sha256:n.toString(16).padStart(64,'0')})
+        const sign=async(n:number)=>{
+          const signed=await api(root+'/presign',200,request(n))
+          files.set(signed.r2_key,head(signed))
+          return {...target(bucket),is_visible:true,r2_key:signed.r2_key,media_url:signed.media_url}
+        }
+        // A valid signature issued before the version fills must not reserve a slot.
+        const extra=await sign(limit+1)
+        for (let n=1;n<=limit;n++) await api(root,200,await sign(n))
+        const group=(await api('/'+id,200)).order.stage_media_groups.find((g:{bucket:string})=>g.bucket===bucket)!
+        assert.equal(group.max_items_per_version,limit)
+        assert.equal(group.versions[0].media.length,limit)
+        for (const error of [await api(root+'/presign',409,request(limit+1)),await api(root,409,extra)]) {
+          assert.equal(error.code,'VERSION_MEDIA_LIMIT_REACHED')
+          assert.equal(error.max_items_per_version,limit)
+          assert.equal(error.message,`单个版本最多支持 ${limit} 个素材，请新建版本`)
+        }
+      }
+    }
+  })
   await t.test('atomic audit records contain no keys or notes and rollback preserves history',async()=>{
     const {rows} = await pg.query(`SELECT * FROM d4u_staff_audit_log WHERE resource_id='piece' AND outcome='success'`)
     assert.ok(rows.every(row=>row.actor_id===actor.actor_id))

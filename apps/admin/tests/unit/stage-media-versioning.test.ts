@@ -223,7 +223,7 @@ test('bespoke buckets are independent of progress and standard orders remain fin
     const groups = resolveAdminStageMediaGroups({ ...order, stage_media: [] })
     assert.deepEqual(groups.map(g => g.bucket), [...ORDER_STAGE_MEDIA_BUCKETS])
     assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
-    assert.ok(groups.every(g => !g.can_create_version && g.max_items_per_version === MAX_STAGE_MEDIA_PER_VERSION))
+    assert.ok(groups.every(g => !g.can_create_version && g.max_items_per_version === (g.bucket === 'finished' ? 15 : MAX_STAGE_MEDIA_PER_VERSION)))
     const standard = resolveAdminStageMediaGroups({ ...order, fulfillment_mode: 'standard', stage_media_groups: groups })
     assert.deepEqual(standard.map(g => g.bucket), ['finished'])
   }
@@ -239,7 +239,7 @@ test('legacy bespoke locks are ignored while version history and capacity are pr
       lock_reason_message: '请先提交银模素材后再提交成品素材',
       latest_version_no: 1,
       can_create_version: false,
-      max_items_per_version: 9,
+      max_items_per_version: 15,
       media_count: 0,
       versions: [],
     },
@@ -288,7 +288,19 @@ test('legacy bespoke locks are ignored while version history and capacity are pr
   assert.equal(resolved[1].lock_reason_message, null)
   assert.equal(resolved[1].can_create_version, false)
 
-  // 4. 9-item per-version capacity calculations (including hidden items & legacy >9 overflow)
+  for (const mode of ['bespoke', 'standard'] as const) {
+    const finished = resolveAdminStageMediaGroups(makeOrder({ fulfillment_mode: mode })).find(g => g.bucket === 'finished')!
+    const capacity = (used: number) => computeStageVersionCapacity(used, finished.max_items_per_version)
+    assert.equal(capacity(0).remainingSlots, 15)
+    assert.equal(capacity(9).remainingSlots, 6)
+    assert.equal(capacity(14).countLabel, '14 / 15')
+    assert.equal(capacity(14).remainingSlots, 1)
+    assert.equal(capacity(15).isFull, true)
+    assert.equal(capacity(15).countLabel, '15 / 15')
+    assert.equal(capacity(16).remainingSlots, 0)
+  }
+
+  // Non-finished stages retain the nine-item cap, including hidden registrations.
   const cap0 = computeStageVersionCapacity(0)
   assert.deepEqual(cap0, {
     usedCount: 0,
@@ -331,8 +343,12 @@ test('legacy bespoke locks are ignored while version history and capacity are pr
 
   const limitConflict = new AdminApiError(409, 'Conflict', 'VERSION_MEDIA_LIMIT_REACHED')
   assert.equal(isStageMediaConflictError(limitConflict), true)
-  assert.match(formatUnifiedOrderError(limitConflict, 'zh-CN'), /9 个素材上限.*新建版本/)
-  assert.match(formatUnifiedOrderError(limitConflict, 'en'), /9-item limit.*new version/i)
+  assert.match(formatUnifiedOrderError(limitConflict, 'zh-CN'), /已达素材上限.*新建版本/)
+  for (const limit of [9, 15]) {
+    const error = new AdminApiError(409, 'Conflict', 'VERSION_MEDIA_LIMIT_REACHED', undefined, { max_items_per_version: limit })
+    assert.match(formatUnifiedOrderError(error, 'zh-CN'), new RegExp(`${limit} 个素材上限.*新建版本`))
+    assert.match(formatUnifiedOrderError(error, 'en'), new RegExp(`${limit}-item limit.*new version`, 'i'))
+  }
 })
 
 test('uploadOrderStageMediaDirect computes final Blob SHA-256, passes content_sha256, forwards signed headers verbatim, and commits', async () => {
@@ -770,7 +786,7 @@ test('uploadOrderStageMediaDirect compresses video, passes SHA-256, forwards sig
   }
 })
 
-test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact backend gate hooks, and 9-item cap UI', () => {
+test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact backend gate hooks, and stage-specific cap UI', () => {
   const managerSrc = readFileSync(
     path.join(ADMIN_SRC, 'components/orders/stage-media-manager.tsx'),
     'utf8'
@@ -814,6 +830,9 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact
   assert.equal(managerSrc.includes('stage-version-limit-notice-'), true)
   assert.equal(managerSrc.includes('computeStageVersionCapacity'), true)
   assert.equal(managerSrc.includes('capacity.isFull'), true)
+  assert.equal(managerSrc.includes('files.length > capacity.remainingSlots'), true)
+  assert.equal(managerSrc.includes('capacity.countLabel'), true)
+  assert.equal(managerSrc.includes('multiple'), true)
   assert.equal(managerSrc.includes('stage-media-visibility-btn-'), true)
   assert.equal(managerSrc.includes('stage-new-version-dialog'), true)
   assert.equal(detailSrc.includes('<StageMediaManager'), true)

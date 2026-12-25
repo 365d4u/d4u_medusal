@@ -157,10 +157,12 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
     await pg.query(`INSERT INTO d4u_order_stage_media
       (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,snapshot_at,is_visible,version_no)
       SELECT 'std'||n,'sku','CD26DEC0124','website_admin','std'||n,'finished','image',
-        'https://img.3654u.top/std'||n||'.jpg',now(),n<>3,n FROM generate_series(1,3) n`)
+        'https://img.3654u.top/std'||n||'.jpg',now(),n<>3,least(n,2) FROM generate_series(1,17) n`)
     const {order}=await get('a','/sku')
     assert.deepEqual(order.stage_media_groups.map(g=>g.bucket),['finished'])
     assert.deepEqual(order.stage_media_groups[0].versions.map(v=>v.version_no),[2,1])
+    assert.equal(order.stage_media_groups[0].max_items_per_version,15)
+    assert.equal(order.stage_media_groups[0].versions[0].media.length,15)
     assert.doesNotMatch(JSON.stringify(order),/std3|standard\.jpg|milestones|thresholds/)
   })
   await t.test('versioned public media retain v1 and exclude staff metadata, hidden and unpublished revisions',async()=>{
@@ -174,7 +176,7 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
         now(),version_no=2,version_no,id,'staff-1' FROM d4u_order_stage_version WHERE version_no<4`)
     const {order}=await get('a','/piece')
     assert.deepEqual(order.stage_media_groups.map((g:any)=>g.bucket),['sketch','cad','wax','casting','finished'])
-    assert.ok(order.stage_media_groups.every((g:any)=>g.max_items_per_version===9))
+    assert.deepEqual(order.stage_media_groups.map((g:any)=>g.max_items_per_version),[9,9,9,9,15])
     assert.deepEqual(order.stage_media_groups[0].versions.map((v:any)=>v.version_no),[2,1])
     assert.deepEqual(order.stage_media.sketch.map((m:any)=>m.version_no).sort(),[1,2])
     assert.equal(order.stage_media_groups[0].versions[0].media[0].version_no,2)

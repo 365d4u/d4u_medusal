@@ -266,7 +266,7 @@ const CODE_MESSAGES: Record<string, string> = {
   MEDIA_ALREADY_REGISTERED:
     '该素材已保存，无需重复提交 / This media file has already been saved.',
   VERSION_MEDIA_LIMIT_REACHED:
-    '当前版本已达 9 个素材上限，可点击「新建版本」继续添加 / This version has reached the 9-item limit. Create a new version to add more.',
+    '当前版本已达素材上限，可点击「新建版本」继续添加 / This version has reached the media limit. Create a new version to add more.',
   INVALID_STAGE_MEDIA_REQUEST:
     '提交的素材信息无效，请检查文件格式与大小后重试 / Invalid stage media request.',
   IAM_LOGIN_REQUIRED:

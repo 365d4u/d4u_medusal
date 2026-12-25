@@ -112,10 +112,14 @@ export function orderMediaBuckets(mode:UnifiedFulfillmentMode):readonly OrderSta
   return mode === 'standard' ? ['finished'] : ORDER_STAGE_MEDIA_BUCKETS
 }
 export const MAX_STAGE_MEDIA_PER_VERSION = 9
+export function stageMediaLimit(bucket:OrderStageMediaBucket) {
+  return bucket === 'finished' ? 15 : MAX_STAGE_MEDIA_PER_VERSION
+}
+export type StageMediaLimit = ReturnType<typeof stageMediaLimit>
 
 /** Registered files occupy slots even when hidden. Older versions may already exceed the cap. */
-export function remainingStageMediaSlots(registered:number) {
-  return Math.max(0,MAX_STAGE_MEDIA_PER_VERSION-registered)
+export function remainingStageMediaSlots(registered:number,limit:number=MAX_STAGE_MEDIA_PER_VERSION) {
+  return Math.max(0,limit-registered)
 }
 export type OrderStageMediaBucket = typeof ORDER_STAGE_MEDIA_BUCKETS[number]
 export type StageMediaOrder = Pick<UnifiedOrderSummary,'fulfillment_mode'|'current_stage'|'status'>
@@ -126,7 +130,7 @@ export interface OrderStageMediaAccess {
   lock_reason_message: string | null
   latest_version_no: number
   can_create_version: boolean
-  max_items_per_version: typeof MAX_STAGE_MEDIA_PER_VERSION
+  max_items_per_version: StageMediaLimit
   /** Visible, owned files across all versions. */
   media_count: number
 }
@@ -149,7 +153,7 @@ export function evaluateOrderStageMediaAccess(
     return {bucket,unlocked,latest_version_no,
       lock_reason_code:unlocked ? null : 'STAGE_NOT_REACHED',
       lock_reason_message:unlocked ? null : '订单已取消',
-      max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
+      max_items_per_version:stageMediaLimit(bucket),
       can_create_version:unlocked && media.some(m => m.gallery_kind === bucket &&
         m.version_no === latest_version_no && m.is_visible),media_count:counts.get(bucket) ?? 0}
   })

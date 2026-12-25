@@ -829,6 +829,10 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       SELECT 'std-'||v,$1,'#687','website_admin','std-'||v,CASE WHEN v='hidden' THEN 'finished' ELSE v END,
         'image','https://img.3654u.top/'||v||'.jpg',v<>'hidden',now()
       FROM unnest(ARRAY['finished','cad','hidden']) v`,[standard])
+    await db.query(`INSERT INTO d4u_order_stage_media
+      (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,is_visible,snapshot_at)
+      SELECT 'std-extra-'||n,$1,'#687','website_admin','std-extra-'||n,'finished','image',
+        'https://img.3654u.top/finished-'||n||'.jpg',true,now() FROM generate_series(1,14) n`,[standard])
     const ids=[ready,standard]
     const available=async()=>(await result(admin+'/orders?customer_no='+cus)).orders.map(o=>o.order_id)
     const before=await available()
@@ -853,7 +857,9 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       assert.deepEqual([piece.order_no,piece.product_title,piece.fulfillment_mode,piece.order_status,
         piece.shipping_carrier,piece.tracking_number,piece.timeline,piece.next_amount_cents,piece.payment_url],
         ['#687','Gold Band','standard','shipping','顺丰','SF687',[],0,null])
-      assert.deepEqual(piece.media_groups,[{kind:'finished',media:[{type:'image',url:cdn+'finished.jpg'}]}])
+      assert.deepEqual(piece.media_groups.map(group=>group.kind),['finished'])
+      assert.deepEqual(piece.media_groups[0].media.map(m=>m.url).sort(),
+        [cdn+'finished.jpg',...Array.from({length:14},(_,i)=>cdn+'finished-'+(i+1)+'.jpg')].sort())
       return token
     }
     const first=await issue(),second=await issue()
