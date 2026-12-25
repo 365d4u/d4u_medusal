@@ -81,7 +81,10 @@ export const unifiedPaymentIntentResponseSchema = z.strictObject({
   expires_at:z.string().datetime(),clearing_kind:z.enum(['ocean_80000','paypal_pending']).nullable(),
   next_action:unifiedPaymentNextActionSchema,platform,cancel_path:paymentCancelPathSchema.optional(),
   deposit_card_token:card.optional(),capability_token:z.string().regex(/^upc_[\w-]{43}$/).optional(),return_token:unifiedConfirmSchema.shape.return_token.optional(),
-  receipt:z.strictObject({order_id:z.string().optional(),display_ref:z.string(),paid_at:z.string().datetime()}).nullable(),
+  receipt:z.strictObject({order_id:z.string().optional(),display_ref:z.string(),paid_at:z.string().datetime(),
+    cart_hash:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    tracking_purchases:z.array(z.strictObject({event_id:z.string(),currency:z.string(),value_cents:z.number().int(),
+      content_ids:z.array(z.string()),captured_at:z.string().optional()})).optional()}).nullable(),
   error:z.strictObject({code:z.string()}).nullable(),
   verification:z.enum(['unpaid','unknown','declined','approved','adjustment','pending','captured']).optional(),
 })

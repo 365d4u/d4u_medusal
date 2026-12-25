@@ -4007,7 +4007,7 @@ function bindingForAttempt(
 }
 
 // A late return may still have its signed checkout while another bag is active.
-function completedReturnCleanup(
+export function completedReturnCleanup(
   request: Request, secret: string, secure: boolean, nowMs: number, paidCartId: string
 ): string[] {
   const cart = readSignedCartCookie(request, secret, nowMs).payload

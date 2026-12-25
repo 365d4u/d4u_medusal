@@ -1,5 +1,8 @@
 'use client'
 
+import { useUnifiedPaymentFlow } from './unified/useUnifiedPaymentFlow'
+import { PaymentProgress } from './unified/UnifiedPaymentReturnClient'
+import { failedPayment, type PaymentView } from '@/lib/unified-payment'
 import { embeddedCheckoutReturn } from '@/lib/checkout-return'
 
 import {
@@ -223,7 +226,21 @@ function clearReturnRefQueryParam() {
   }
 }
 
-export function CheckoutPageClient() {
+const channels = {
+  pp_paypal_paypal: 'paypal',
+  pp_oceanpayment_oceanpayment: 'ocean_card',
+  'pp_oceanpayment-applepay_oceanpayment': 'applepay_hosted',
+  'pp_oceanpayment-klarna_oceanpayment': 'klarna',
+  'pp_oceanpayment-afterpay_oceanpayment': 'afterpay',
+} as const
+
+export function UnifiedCartCheckoutClient() {
+  const { cart } = useCart()
+  const payment = useUnifiedPaymentFlow({ version: 1, target: { kind: 'cart', cart_id: cart?.id ?? '' } })
+  return <CheckoutPageClient unified={payment} />
+}
+
+export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof useUnifiedPaymentFlow> } = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const {
@@ -283,7 +300,11 @@ export function CheckoutPageClient() {
   const recoveryRead = useRef(0)
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const returningKlarna = pending?.state === 'returning' ? pending : null
-  const hardLockedPending = Boolean(
+  const [rollback, setRollback] = useState<{ cart_id: string; view: PaymentView } | null>(null)
+  const projected = rollback && rollback.cart_id === cart?.id ? rollback.view : null
+  const payment = unified ? unified.current : projected
+  const protectedPayment = payment && (!payment.safe_to_retry || payment.status === 'capturing') ? payment : null
+  const hardLockedPending = !!protectedPayment || Boolean(
     pending &&
       (pending.klarna_approved ||
         pending.afterpay_approved ||
@@ -295,7 +316,9 @@ export function CheckoutPageClient() {
     useState<PublicCheckoutAttemptView | null>(null)
   const activeAttemptRef = useRef<PublicCheckoutAttemptView | null>(null)
   activeAttemptRef.current = activeAttempt
-  const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
+  const [legacyInline, setLegacyInline] = useState<InlineCardControl | null>(null)
+  const inlineCard = unified ? unified.inlineCard : legacyInline
+  const setInlineCard = unified?.setInlineCard ?? setLegacyInline
   const [sdkSubmitting, setSdkSubmitting] = useState(false)
   const sentCardRef = useRef<string | null>(null)
 
@@ -512,6 +535,7 @@ export function CheckoutPageClient() {
       applyRestoredCartDraft(restored, latestCart)
     },
     onPageShowPersisted: () => {
+      if (unified) { setSdkSubmitting(false); return }
       if (activeAttemptRef.current) {
         setPendingAttempt(activeAttemptRef.current)
         setActiveAttempt(null)
@@ -542,9 +566,11 @@ export function CheckoutPageClient() {
     },
   })
 
-  const paymentSubmitting = flow.isSubmitting
+  const paymentSubmitting = flow.isSubmitting || !!unified?.busy
   const setPaymentSubmitting = flow.setIsSubmitting
-  const paymentError = flow.errorMessage
+  const paymentError = unified?.error || flow.errorMessage || (searchParams.get('payment_changed') === '1'
+    ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
+    : searchParams.get('payment_failed') === '1' ? failedPayment : null)
   const setPaymentError = flow.setErrorMessage
   const applePaySupported = flow.applePaySupported
 
@@ -1067,7 +1093,8 @@ export function CheckoutPageClient() {
       .filter((method) => {
         if (!method.enabled) return false
         if (installmentMethod(method.id)) {
-          return installmentMarket(billingCountry, cart?.currency_code)
+          return installmentMarket(billingCountry, cart?.currency_code) &&
+            (!unified || installmentMarket(shipping.country_code, cart?.currency_code))
         }
         if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
           return paymentPolicy.applepay_enabled && applePaySupported
@@ -1075,7 +1102,7 @@ export function CheckoutPageClient() {
         return true
       })
       .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
-  }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code])
+  }, [paymentPolicy, applePaySupported, billingCountry, shipping.country_code, cart?.currency_code, !!unified])
 
   useEffect(() => {
     if (enabledPaymentMethods.length === 0) return
@@ -1164,6 +1191,7 @@ export function CheckoutPageClient() {
 
   const claimKlarnaReturn = useCallback(
     (persisted = false) => {
+      if (unified) return
       const marker = klarnaHandoff.take()
       if (!marker) return
       if (
@@ -1258,7 +1286,7 @@ export function CheckoutPageClient() {
   const hasDelivery = !!cart?.shipping_methods.length
   const pendingRef = pending?.attempt_ref
   useEffect(() => {
-    if (returnRefParam) return
+    if (unified || returnRefParam) return
     if (
       typeof document === 'undefined' ||
       !cart?.id ||
@@ -1281,18 +1309,25 @@ export function CheckoutPageClient() {
       try {
         const attempt = await fetchCheckoutStatus(pendingRef)
         if (attempt.cart_id !== cart.id) throw new Error('Checkout bag changed')
+        const status = (attempt as { unified?: PaymentView }).unified
+        if (!stopped && seq === recoveryRead.current && !sessionChanged(epoch, identity)) {
+          setRollback(status ? { cart_id: cart.id, view: status } : null)
+        }
+        if (status) return
         if (seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
             (!stopped || (submitInFlight.current && paymentConfirmed(attempt)))) {
           restoreAttempt(attempt)
         }
       } catch (error) {
+        if (!stopped && seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
+            error instanceof StoreApiError && error.status === 404) setRollback(null)
         // A new bag may have no bound attempt. Report an actual failed lookup.
         if (!stopped && seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
             error instanceof StoreApiError && error.code === 'PAYPAL_EVIDENCE_UNAVAILABLE') {
           setPaymentError(describeCheckoutError(error))
         }
       }
-      if (!stopped && pendingRef) timer = setTimeout(read, 12000)
+      if (!stopped && (pendingRef || projected)) timer = setTimeout(read, projected ? 5000 : 12000)
     }
     const resume = () => {
       if (document.visibilityState === 'visible') {
@@ -1316,6 +1351,8 @@ export function CheckoutPageClient() {
     getSessionEpoch,
     sessionChanged,
     returnRefParam,
+    !!unified,
+    projected?.ref,
     pendingRef,
     pendingRecoveryHint,
     addressSaving,
@@ -1339,6 +1376,12 @@ export function CheckoutPageClient() {
       try {
         const attempt = await fetchCheckoutStatus(returnRefParam)
         if (!current()) return
+        const status = (attempt as { unified?: PaymentView }).unified
+        if (status) {
+          setRollback({ cart_id: attempt.cart_id, view: status })
+          clearReturnRefQueryParam()
+          return
+        }
         if (attempt.attempt_ref === returnRefParam && paymentConfirmed(attempt) &&
             (!latestCartRef.current || attempt.cart_id === latestCartRef.current.id)) {
           restoreAttempt(attempt, true)
@@ -1939,6 +1982,20 @@ export function CheckoutPageClient() {
         currency: cart.currency_code,
       })
 
+      if (unified) {
+        if (confirmedCart.id !== cart.id) {
+          setPaymentError('Your shopping bag changed. Review the delivery address and total before continuing.')
+          return
+        }
+        await unified.submit({ channel: channels[selectedProvider], cancel_path: '/checkout' }, undefined, {
+          id: confirmedCart.id, cart_revision: activeCartRevision, currency_code: confirmedCart.currency_code, refresh: async () => refreshCart(),
+          amount_cents: parseMajorToCents(confirmedCart.total, { allowZero: true }) ?? -1,
+          valid: () => !sessionChanged(epoch, identityVersion) && submitOpSeqRef.current === opSeq &&
+            getCurrentCartSignalVersion() === startCartSignalVersion && latestCartRef.current?.id === confirmedCart.id,
+        })
+        return
+      }
+
       await prepareCheckoutPayment({
         provider_id: selectedProvider,
         cart_revision: activeCartRevision,
@@ -2079,6 +2136,15 @@ export function CheckoutPageClient() {
     [setPaymentError]
   )
 
+  useEffect(() => {
+    if (protectedPayment?.status === 'settled') router.replace('/checkout/success')
+  }, [protectedPayment?.status, router])
+
+  if (protectedPayment) {
+    return <PageContainer width="default" maskSensitiveContent>
+      <PaymentProgress view={protectedPayment} refresh={() => unified ? void unified.refresh() : window.location.reload()} />
+    </PageContainer>
+  }
   if (cartLoading && !cart) {
     return (
       <PageContainer width="default" maskSensitiveContent>
@@ -2551,8 +2617,9 @@ export function CheckoutPageClient() {
               }
               setActiveAttempt(null)
               setPendingAttempt(null)
+              if (unified && nextProvider !== selectedProvider) unified.switchMethod()
               setSelectedProvider(nextProvider)
-              setPaymentError(null)
+              if (!unified) setPaymentError(null)
             }}
             topNotice={
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
@@ -2603,8 +2670,9 @@ export function CheckoutPageClient() {
                       : 'Resolve the account notice above before entering your card.',
                 onInlineCardChange: setInlineCard,
                 onProcessingChange: setSdkSubmitting,
-                onDeclinedOrError: handleOceanError,
+                onDeclinedOrError: unified?.decline ?? handleOceanError,
                 onPaymentComplete: () => {
+                  if (unified) { void unified.confirm(); return }
                   if (sentCardRef.current) {
                     window.location.assign(
                       embeddedCheckoutReturn(

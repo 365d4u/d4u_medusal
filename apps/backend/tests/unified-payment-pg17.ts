@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { ExecArgs } from '@medusajs/framework/types'
+import { retireBeforeCartEdit } from '../src/modules/unified-payment/cart-edit'
 import { withCartLock } from '../src/modules/storefront-checkout/database'
 import { createAttempt } from '../src/modules/storefront-checkout/attempts'
 import { beginStorefrontCapture } from '../src/modules/storefront-checkout/receipts'
@@ -192,10 +193,19 @@ export default async function run(args:ExecArgs) {
       if (probe?.unlocked!==true) held.push(no)
       return
     }
-    const probe=await one(`SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(
-      'd4u:pay-target:'||business_env||':'||resource,0))) unlocked FROM d4u_payment_intent,
+    // A sibling in the ten-click race can still be finishing its short
+    // reservation. Keep the HTTP response suspended until both locks are
+    // independently available. A lock spanning this request cannot pass.
+    const inspect=()=>one(`SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(
+      'd4u:pay-target:'||business_env||':'||resource,0)) AND
+      (target_type<>'cart' OR pg_try_advisory_xact_lock(hashtextextended(
+        'd4u-account:storefront-cart:'||target_id,0)))) unlocked FROM d4u_payment_intent,
       LATERAL unnest(resource_keys) resource WHERE intent_no=$1`,[no])
-    if (probe.unlocked!==true) held.push(no)
+    for (let attempt=0;attempt<25;attempt++) {
+      if ((await inspect()).unlocked===true) return
+      await new Promise(resolve=>setTimeout(resolve,20))
+    }
+    held.push(no)
   })
   global.fetch=psp.mock
   try {
@@ -221,9 +231,9 @@ export default async function run(args:ExecArgs) {
         options:{Size:'7'},manage_inventory:false,prices:[{currency_code:'usd',amount:150}]}],
     }]}})).result[0]
     const variant=product.variants[0]
-    async function cart():Promise<Extract<UnifiedTargetLocator,{kind:"cart"}>> {
+    async function cart(buyer?:{id:string;email?:string|null}):Promise<Extract<UnifiedTargetLocator,{kind:"cart"}>> {
       const result=(await createCartWorkflow(container).run({input:{currency_code:'usd',region_id:region.id,
-        sales_channel_id:channel.id,email:contact.email,shipping_address:address,billing_address:address,
+        sales_channel_id:channel.id,email:buyer?.email??contact.email,...(buyer&&{customer_id:buyer.id}),shipping_address:address,billing_address:address,
         items:[{variant_id:variant.id,quantity:1}]}})).result
       await addShippingMethodToCartWorkflow(container).run({input:{cart_id:result.id,options:[{id:shipping.id}]}})
       return {kind:'cart',cart_id:result.id}
@@ -810,6 +820,20 @@ export default async function run(args:ExecArgs) {
       psp.ocean.set(binding.order_number,oceanResult('0'))
       const oceanNext=await create(ocean.target,'ocean_card')
       assert.equal((await notice(oceanNext.ref)).status,'settled')
+      const editing=await startUnpaid()
+      psp.probes.set(editing.attempt.gateway_binding.binding.order_id,async()=>{})
+      await published()
+      await retireBeforeCartEdit(db,container,editing.target.cart_id)
+      assert.equal((await one('SELECT state FROM d4u_storefront_checkout_attempt WHERE id=$1',[editing.attempt.id])).state,'cancelled')
+      assert.equal((await payment.listPaymentSessions({payment_collection_id:editing.attempt.payment_collection_id})).length,0)
+      await withCartLock(editing.target.cart_id,async()=>{
+        const probe=await one("SELECT pg_try_advisory_xact_lock(hashtextextended('d4u-account:storefront-cart:'||$1,0)) unlocked",
+          [editing.target.cart_id])
+        assert.equal(probe.unlocked,false)
+      },false)
+      const upgraded=await create(editing.target,'ocean_card')
+      assert.equal((await notice(upgraded.ref)).status,'settled')
+      console.info('PASS Wave 4 unlocked pre-edit retirement before the edit barrier and offline posting')
       const cartLegacy=await startUnpaid()
       const old=cartLegacy.attempt
       psp.probes.set(old.gateway_binding.binding.order_id,async()=>{})
@@ -972,6 +996,58 @@ export default async function run(args:ExecArgs) {
     const memberCore=paymentCore(container,{headers:{authorization:'Bearer test'},socket:{},
       auth_context:{actor_type:'customer',actor_id:member.id},publishable_key_context:{sales_channel_ids:[channel.id]},
       method:'POST',body:{},originalUrl:'/store/payments/resolve'} as any)
+    // Real Medusa bags, including zero-price shipping. Cart checkout submits
+    // no parallel contact payload and must never allocate a collection early.
+    const mutation=async(id:string)=>withCartLock(id,async()=>true,false)
+    for(const buyer of [undefined,member]) {
+      const api=buyer?memberCore:core
+      for(const mode of ['paypal','ocean_card','applepay_hosted','klarna','afterpay'] as const) {
+        const target=await cart(buyer)
+        const input={version:1 as const,target}
+        if (buyer) {
+          await assert.rejects(core.resolve(input))
+          await assert.rejects(core.cartStatus(target.cart_id))
+        }
+        const before=await sessions()
+        const q=await api.resolve(input)
+        assert.ok(q.channels.includes(mode))
+        const view=await api.create({...input,target_revision:q.target_revision,amount_cents:q.amount_cents,
+          currency_code:q.currency_code,channel:mode,platform:'web'},randomUUID())
+        assert.equal(view.status,'awaiting_customer',JSON.stringify(view))
+        assert.equal(await sessions(),before)
+        assert.equal(Number((await one('SELECT count(*) n FROM cart_payment_collection WHERE cart_id=$1',[target.cart_id])).n),0)
+        assert.equal(await mutation(target.cart_id),true)
+        process.env.UNIFIED_PAYMENT_CART_ENABLED='false'
+        assert.equal((await api.cartStatus(target.cart_id))?.status,'awaiting_customer')
+        if(mode==='paypal') psp.approve()
+        const result=mode==='paypal'?await confirm(view.return_token!):await notice(view.ref)
+        assert.equal(result.status,'settled',JSON.stringify(result))
+        assert.equal(Number((await one('SELECT count(*) n FROM order_cart WHERE cart_id=$1',[target.cart_id])).n),1)
+        assert.equal((await api.cartStatus(target.cart_id))?.status,'settled')
+        await assert.rejects(mutation(target.cart_id),{code:'PAYMENT_IN_PROGRESS'})
+        process.env.UNIFIED_PAYMENT_CART_ENABLED='true'
+      }
+    }
+    const editable=await cart()
+    const active=await create(editable,'klarna')
+    process.env.UNIFIED_PAYMENT_CART_ENABLED='false'
+    for(const state of ['capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required','failed','expired','cancelled']) {
+      await db.query(`UPDATE d4u_payment_intent SET status=$2,
+        captured_at=CASE WHEN $2='captured_pending_fulfillment' THEN now() END,
+        provider_payment_id=CASE WHEN $2='captured_pending_fulfillment' THEN 'mock-'||id END,
+        verified_capture_json=CASE WHEN $2='captured_pending_fulfillment' THEN '{}'::jsonb END
+        WHERE id=$1`,[active.ref,state])
+      const status=await core.cartStatus(editable.cart_id)
+      if (['failed','expired','cancelled'].includes(state)) {
+        assert.equal(status,null)
+        assert.equal(await mutation(editable.cart_id),true)
+      } else {
+        assert.equal(status?.status,state)
+        await assert.rejects(mutation(editable.cart_id),{code:'PAYMENT_IN_PROGRESS'})
+      }
+    }
+    process.env.UNIFIED_PAYMENT_CART_ENABLED='true'
+    console.info('PASS Wave 4 guest/member x five channels, no pre-capture collection or session, edit barrier and rollback completion')
     const memberPay=async(target:UnifiedTargetLocator,channel:UnifiedPaymentChannel)=>{
       const input={version:1 as const,target,contact:{...contact,email:member.email!}}
       const view=await memberCore.resolve(input)
@@ -1347,6 +1423,17 @@ export default async function run(args:ExecArgs) {
     await expiry(container)
     process.env.UNIFIED_PAYMENT_CART_ENABLED='true'
     assert.equal(await hold(reserved.ref),'expired')
+    const planBag=await cart()
+    const planPayment=await create(planBag,'klarna')
+    assert.equal((await notice(planPayment.ref,'-1')).status,'awaiting_clearing')
+    assert.equal((await one("SELECT expires_at>now()+interval '350 minutes' AS extended FROM d4u_catalog_sale_hold WHERE attempt_id=$1",
+      [planPayment.ref])).extended,true)
+    await legacyExpiry(container)
+    assert.equal(await hold(planPayment.ref),'held')
+    await assert.rejects(mutation(planBag.cart_id),{code:'PAYMENT_IN_PROGRESS'})
+    assert.equal((await notice(planPayment.ref,'0')).status,'failed')
+    assert.equal(await mutation(planBag.cart_id),true)
+    console.info('PASS Wave 4 signed 80000 six-hour sale hold, legacy expiry isolation and unlock after decline')
     const locked=await create(await cart(),'paypal')
     assert.equal(await hold(locked.ref),'held')
     await setPrice(450,false)
@@ -1360,6 +1447,8 @@ export default async function run(args:ExecArgs) {
     const total=await one('SELECT count(*) n FROM d4u_payment_intent')
     await migration('down')
     assert.equal((await one("SELECT to_regclass('d4u_payment_intent') AS active")).active,null)
+    assert.equal(await core.cartStatus(editable.cart_id),null)
+    assert.equal(await mutation(editable.cart_id),true)
     const legacyOnly=await invoice()
     assert.ok(legacyOnly.kind==='invoice')
     const unmigrated=await invoiceRecordByToken(legacyOnly.token)

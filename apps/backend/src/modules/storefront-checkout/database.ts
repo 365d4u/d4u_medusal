@@ -1,3 +1,4 @@
+import { cartEditKey as editKey, protectedCart } from '../payment-shared/cart-protection'
 import { setTimeout as wait } from 'node:timers/promises'
 import { blockedByUnified, cartKey, claimLegacy, legacyClaimKey, lockTarget } from '../payment-shared/target'
 import type { AccountWork } from '../customer-account/database'
@@ -33,18 +34,18 @@ async function hasReceiptStore(db:AccountWork) {
   return !!(await db.query(`SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('d4u_content_record')
     AND attname='payload' AND NOT attisdropped`)).rows.length
 }
-const editKey=(id:string)=>'storefront-cart:'+id
-export async function lockCart(db: AccountWork, cartId: string) {
+export async function lockCart(db: AccountWork, cartId: string, readOnly=false) {
   await db.lock(editKey(cartId))
-  if (!await hasReceiptStore(db)) return
+  const receiptStore=await hasReceiptStore(db)
   // Edits/merges still serialize on the existing session lock. A checkout
   // releases that lock after publishing its claim and needs no lock to clear it.
   const deadline=Date.now()+10000
-  while ((await db.query(`SELECT 1 FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL
+  while (receiptStore && (await db.query(`SELECT 1 FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL
     AND (payload->>'until')::timestamptz>clock_timestamp()`,[legacyClaimKey(cartKey(cartId))])).rows.length) {
     if (Date.now()>=deadline) throw new CheckoutError(503,'CART_BUSY')
     await wait(30)
   }
+  if (!readOnly && await db.transaction(tx=>protectedCart(tx,cartId))) throw new CheckoutError(409,'PAYMENT_IN_PROGRESS')
 }
 
 export function withCartLock<T>(cartId: string, fn: (db: AccountWork) => Promise<T>, payment=true) {

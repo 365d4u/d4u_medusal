@@ -1,6 +1,8 @@
 import type { MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { unifiedConfirmSchema, unifiedCreateSchema, unifiedResolveSchema, ContractValidationError } from '../../shared/contracts'
 import { requestLimiter } from '../../lib/account-rate-limit'
+import { checkoutPurchases } from '../../lib/tracking/native'
+import { checkoutPurchaseSummary } from '../../lib/storefront-checkout-http'
 import { paymentIp } from '../../lib/client-ip'
 import { AccountError } from '../customer-account/errors'
 import { sha256 } from '../payment-shared/security'
@@ -12,7 +14,7 @@ import { enabled, PaymentError } from './types'
 
 const limitDeposit=requestLimiter()
 
-type Operation='resolve'|'create'|'read'|'confirm'|'cancel'|'verify'
+type Operation='cart-status'|'resolve'|'create'|'read'|'confirm'|'cancel'|'verify'
 export function paymentEndpoint(operation:Operation) {
   return async (req:MedusaStoreRequest,res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
@@ -22,6 +24,10 @@ export function paymentEndpoint(operation:Operation) {
       const capability=req.get('x-unified-payment-capability')??''
       const view=await withGatewayBudget(async()=>{
         switch (operation) {
+          case 'cart-status': {
+            if (!/^[\w-]{4,128}$/.test(req.params.id)) throw new PaymentError('CART_NOT_FOUND',404)
+            return {current:await core.cartStatus(req.params.id)}
+          }
           case 'resolve': return core.resolve(unifiedResolveSchema.parse(req.body))
           case 'create': {
             const input=unifiedCreateSchema.parse(req.body)
@@ -46,6 +52,11 @@ export function paymentEndpoint(operation:Operation) {
           case 'read': return core.read(req.params.ref,capability)
         }
       })
+      const active='current' in view ? view.current : view
+      if (active?.target_type==='cart' && active.status==='settled' && active.receipt?.order_id) {
+        const purchases=checkoutPurchaseSummary(await checkoutPurchases(req.scope,active.receipt.order_id))
+        if (purchases.length) active.receipt.tracking_purchases=purchases
+      }
       return res.status('status' in view && ['created','capturing'].includes(view.status)?202:200).json(view)
     } catch (e) {
       if (e instanceof AccountError && e.status===429) {

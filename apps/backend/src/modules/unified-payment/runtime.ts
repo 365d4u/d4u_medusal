@@ -18,15 +18,17 @@ export function paymentCore(scope:MedusaContainer,req?:MedusaStoreRequest) {
   const pool=database(process.env.DATABASE_URL!)
   const auth=(req as AuthenticatedMedusaRequest|undefined)?.auth_context
   const actor=auth?.actor_type==='customer' && /^Bearer\s+\S+/i.test(req?.headers.authorization??'')?auth.actor_id:undefined
+  const cartAccess=async(id:string)=>{
+    if (!req || (req.headers['x-unified-cart-id'] && req.headers['x-unified-cart-id']!==id)) absent()
+    const error=await cartAccessError(req,id,pool)
+    if (error) throw new PaymentError(error[1],error[0])
+  }
   return new UnifiedPaymentCore({
+    cartAccess,
     payerClient:req?trackingClient(req):undefined,
     pool,secret:process.env.COOKIE_SECRET!,gateway:new UnifiedPspGateway(req?paymentIp(req):undefined),
     adapter(type) {
-      if (type==='cart') return new CartCheckoutAdapter(scope,pool,async id=>{
-        if (!req) absent()
-        const error=await cartAccessError(req,id,pool)
-        if (error) throw new PaymentError(error[1],error[0])
-      })
+      if (type==='cart') return new CartCheckoutAdapter(scope,pool,cartAccess)
       if (type==='invoice') return new InvoiceAdapter(scope,pool)
       return new CustomCardAdapter(customizationRuntime(scope),actor,req?.publishable_key_context?.sales_channel_ids)
     },

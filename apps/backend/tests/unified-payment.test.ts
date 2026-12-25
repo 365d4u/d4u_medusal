@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { unifiedIntentStatusSchema } from '../src/shared/contracts'
 import { enabled, retryable, type Quote } from '../src/modules/unified-payment/types'
 import { eligible, UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
+import { lockPaymentTargets, protectedCart } from '../src/modules/payment-shared/cart-protection'
 import { protectedCard, customPaymentBlocked } from '../src/modules/payment-shared/custom-protection'
 import { GET as capabilities } from '../src/api/store/payments/capabilities/route'
 import { blockedByUnified, customKeys, lockTarget } from '../src/modules/payment-shared/target'
@@ -87,19 +88,23 @@ test('invoice capability and market preview cannot bypass the disabled flag or v
   assert.equal(eligible({...preview,contact} as Quote,'afterpay'),false)
 })
 
-test('card and guest deposit rollout has one backend authority, never enables cart',()=>{
+test('cart, card and guest deposit rollout use strict independent backend flags',()=>{
+  const cart=process.env.UNIFIED_PAYMENT_CART_ENABLED
   const before=process.env.UNIFIED_PAYMENT_CARD_ENABLED
   try {
     for (const flag of ['false','1','TRUE','true']) {
       process.env.UNIFIED_PAYMENT_CARD_ENABLED=flag
+      process.env.UNIFIED_PAYMENT_CART_ENABLED=flag==='false'?'true':'TRUE'
       let body:Record<string,unknown>={}
       capabilities({} as never,{setHeader(){},json(data:Record<string,unknown>){body=data}} as never)
       assert.equal(body.card,flag==='true')
       assert.equal(enabled('self_serve_deposit'),body.card)
       assert.equal(enabled('custom_order'),body.card)
-      assert.ok(!('cart' in body))
+      assert.equal(body.cart,flag==='false')
     }
   } finally {
+    if (cart===undefined) delete process.env.UNIFIED_PAYMENT_CART_ENABLED
+    else process.env.UNIFIED_PAYMENT_CART_ENABLED=cart
     if (before===undefined) delete process.env.UNIFIED_PAYMENT_CARD_ENABLED
     else process.env.UNIFIED_PAYMENT_CARD_ENABLED=before
   }
@@ -129,5 +134,26 @@ test('no unified table or 42P01 still protects manual evidence, no other errors 
       assert.match(calls[0],/pg_advisory_xact_lock/)
       assert.equal(await protectedCard(db,'card1'),true)
     }
+  }
+})
+
+test('cart edits take the edit barrier before the target and still protect evidence without a v2 table',async()=>{
+  const calls:unknown[]=[]
+  await lockPaymentTargets({query:async(_sql,values)=>{
+    calls.push(values)
+    return {rows:[]}
+  }} as Connection,['cart:b','cart:a','cart:b'])
+  assert.deepEqual(calls.slice(0,2),[['d4u-account:storefront-cart:a'],['d4u-account:storefront-cart:b']])
+  assert.deepEqual((calls[2] as unknown[])[1],['cart:a','cart:b'])
+  for (const present of [true,false]) {
+    const db={query:async(sql:string)=>{
+      if (sql.includes('pg_advisory_xact_lock')) return {rows:[]}
+      if (sql.includes("to_regclass('d4u_payment_intent')")) throw Object.assign(new Error(),{code:'42P01'})
+      if (sql.includes('to_regclass')) return {rows:[{installed:true}]}
+      assert.match(sql,/FROM d4u_payment_gateway_evidence/)
+      assert.match(sql,/manual_resolution_required/)
+      return {rows:present?[{}]:[]}
+    }} as Connection
+    assert.equal(await protectedCart(db,'cart_709'),present)
   }
 })

@@ -42,7 +42,11 @@ export class UnifiedPspGateway implements Psp {
   config(ch:UnifiedPaymentChannel) {return this.client.lockConfig(provider(ch))}
   async start(i:Intent,q:Quote,token:string) {
     const request=gatewayInput(i)
-    request.return_path='/pay/callback?target=unified&ref='+i.id+'&rt='+token+'&platform='+i.platform
+    // Hosted and embedded fields reach the browser. Web carts resume these
+    // through the per-intent HttpOnly cookie, never a token inside backUrl.
+    const clientFields=i.platform==='web' && i.target_type==='cart' && (i.channel==='applepay_hosted'||i.channel==='ocean_card')
+    request.return_path='/pay/callback?target=unified&ref='+i.id+
+      (clientFields?'&cart=1':'&rt='+token)+'&platform='+i.platform
     const c=q.contact!
     const raw=await this.client.createSession(request,{...c.billing_address,email:c.email},this.ip,q.items,
       c.shipping_address,{mode:i.channel==='ocean_card'?'embedded':'hosted',defaultReturn:false})

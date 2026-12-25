@@ -1,3 +1,4 @@
+import { retireBeforeCartEdit } from '../modules/unified-payment/cart-edit'
 import { blockedByUnified, cartKey, invoiceKey, withLegacyClaim } from '../modules/payment-shared/target'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
@@ -90,6 +91,7 @@ export async function cartAccessError(req: MedusaRequest, id: string, db: Connec
     AND (c.deleted_at IS NULL OR c.metadata ? 'd4u_cart_merge_into')`,[id])
   const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
   if (!cart?.sales_channel_id || !channels?.includes(cart.sales_channel_id) ||
+      (req.headers['x-unified-sales-channel'] && req.headers['x-unified-sales-channel']!==cart.sales_channel_id) ||
       (cart.customer_id && cart.has_account == null)) return [404,'CART_NOT_FOUND'] as const
   // A stale read queued during sign-in must not erase the new cart cookie.
   // Only the bind endpoint can resolve a retired ID, after checking ownership.
@@ -169,6 +171,22 @@ async function collectionCart(db: Connection, id: string): Promise<string | unde
   return rows[0]?.cart_id
 }
 
+export async function hasNativeSession(db:Connection,id:string) {
+  return !!(await db.query(`SELECT 1 FROM cart_payment_collection c JOIN payment_session s
+    ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
+    WHERE c.cart_id=$1 AND c.deleted_at IS NULL LIMIT 1`,[id])).rows.length
+}
+
+// Both account transfer and Store edits can refresh a collection. Run
+// retirement before either the customer lock or the cart edit barrier.
+export async function prepareCartEdit(req:MedusaRequest,id:string) {
+  const pool=database(process.env.DATABASE_URL!)
+  if (!await hasNativeSession(pool,id)) return
+  const error=await cartAccessError(req,id,pool)
+  if (error) throw new CheckoutError(error[0],error[1])
+  await retireBeforeCartEdit(pool,req.scope,id)
+}
+
 // Express next() does not await the route, and a disconnected client can close
 // before a workflow commits. Hold the lock around the handler promise itself.
 // Single-cart writers never enter the member -> source -> target bind path.
@@ -179,12 +197,16 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
   return async (req: Req, res: Res) => {
     const id = source === 'collection' ? await collectionCart(database(process.env.DATABASE_URL!),req.params.id)
       : source === 'body' ? req.body?.cart_id : req.params.id
+    const cutover=source==='path' && process.env.UNIFIED_PAYMENT_CART_ENABLED==='true'
     const execute = async (db: Connection) => {
       if (source === 'collection' && await collectionCart(db,req.params.id) !== id)
         return res.status(409).json({code:'CART_CHANGED'})
       if (id) {
         const error = await cartAccessError(req,id,db)
         if (error) return res.status(error[0]).json({code:error[1]})
+        // A legacy writer could have won the interval between the preflight and this lock.
+        if (cutover && await hasNativeSession(db,id))
+          return res.status(409).json({code:'LEGACY_PAYMENT_IN_PROGRESS'})
         if (source !== 'path') {
           // Native cart collections, session creation/update and completion can
           // bypass the managed attempts endpoint. Leave unlinked invoices alone.
@@ -210,6 +232,7 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
     try {
       if (!id && source==='collection') return await execute(database(process.env.DATABASE_URL!))
       if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
+      if (cutover) await prepareCartEdit(req,id)
       return await withCartLock(id,execute,source!=='path')
     } catch (error) {
       if (error instanceof CheckoutError) return res.status(error.status).json({code:error.code})

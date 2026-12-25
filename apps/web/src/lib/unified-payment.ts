@@ -11,6 +11,7 @@ export const unavailable = 'We couldn’t confirm your payment. Please refresh t
 export function paymentMessage(code?: string) {
   switch (code) {
     case 'PAYMENT_NOT_FOUND': return 'This payment link is invalid or has expired.'
+    case 'CART_CHANGED':
     case 'TARGET_AMOUNT_CHANGED': return 'The order has changed. Refresh to review the latest amount before paying.'
     case 'LEGACY_PAYMENT_IN_PROGRESS':
     case 'PAYMENT_IN_PROGRESS': return 'A payment is already being checked. Please refresh to check its status.'
@@ -21,9 +22,9 @@ export function paymentMessage(code?: string) {
   }
 }
 
-export async function paymentRequest<T>(path: string, body?: unknown, key?: string): Promise<T> {
+export async function paymentRequest<T>(path: string, body?: unknown, key?: string, cart = false): Promise<T> {
   const kind = (body as {target?: {kind?:string}} | undefined)?.target?.kind
-  const scope = kind === 'self_serve_deposit' || kind === 'custom_order' ? '/account' : '/pay'
+  const scope = cart || kind === 'cart' || kind === 'self_serve_deposit' || kind === 'custom_order' ? '/account' : '/pay'
   const response = await fetch(scope + '/api/unified/' + path, {
     method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
     redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(48_000),

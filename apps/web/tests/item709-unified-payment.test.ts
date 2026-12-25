@@ -242,3 +242,86 @@ test('card and deposit issue scoped credentials and only resume the bound card o
     assert.equal((await proxyUnifiedPayment(request(create, '', 'https://other.test'), ['intents'], options)).status, 403)
   }
 })
+
+test('cart issuance, member/guest isolation, rollback guards and cookie-free sealed receipt', async () => {
+  const { checkoutStatus, unifiedCartEnabled } = await import('../src/lib/unified-payment-bff.ts')
+  const { CART_COOKIE_NAME, signStorefrontCookieValue, buildCookieTimestamps, RECEIPT_COOKIE_NAME } =
+    await import('../src/lib/cart-checkout-bff.ts')
+  const { sha256Hex } = await import('../src/lib/bff-auth.ts')
+  const secret = 'fixture-cart-only-01234567890123456789'
+  const cartEnv = { ...env, STOREFRONT_COOKIE_SECRET: secret }
+  for (const cart of [false, true]) for (const web of [undefined, 'true', 'false']) {
+    assert.equal(await unifiedCartEnabled({ env: { ...cartEnv, UNIFIED_PAYMENT_CART_ENABLED: web },
+      fetchImpl: async () => Response.json({ version: 1, cart }) }), cart && web !== 'false')
+  }
+  const bag = (cart_id: string) => CART_COOKIE_NAME + '=' + signStorefrontCookieValue(CART_COOKIE_NAME,
+    { cart_id, sales_channel_id: 'sc_1', updated_at: new Date().toISOString(), ...buildCookieTimestamps(3600) }, secret)
+  const cart_id = 'cart_709'
+  const target = { kind:'cart', cart_id }
+  const input = { version: 1, target, channel:'paypal', platform:'web', amount_cents:15000,
+    currency_code:'usd', cancel_path:'/checkout', target_revision:'b'.repeat(64) }
+  const base = { ...view, target_type:'cart' }
+  let status = 'awaiting_clearing'
+  let enabled = true
+  const seen: string[] = []
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname
+    seen.push(path)
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get('authorization'), null)
+    if (path.endsWith('/capabilities')) return Response.json({ version:1, cart:enabled })
+    if (path.endsWith('/confirm')) {
+      assert.equal(JSON.parse(String(init!.body)).return_token, rt)
+      return Response.json({ ...base, status:'settled', safe_to_retry:false,
+        receipt:{ paid_at:new Date().toISOString(), order_id:'order_paid', display_ref:'709', cart_hash:sha256Hex(cart_id) } })
+    }
+    assert.equal(headers.get('x-unified-cart-id'), cart_id)
+    assert.equal(headers.get('x-unified-sales-channel'), 'sc_1')
+    if (path.endsWith('/intents')) return Response.json({ ...base, capability_token:cap, return_token:rt })
+    if (path.endsWith('/status')) return Response.json({ current:{ ...base, status, safe_to_retry:false,
+      clearing_kind:status==='awaiting_clearing'?'ocean_80000':null } })
+    assert.equal(headers.get('x-unified-payment-capability'), cap)
+    return Response.json(base)
+  }
+  const opts = { env:cartEnv, fetchImpl }
+  for (const wrong of ['', bag('cart_other'), bag(cart_id)+'x']) {
+    assert.equal((await proxyUnifiedPayment(request(input, wrong), ['intents'], opts, true)).status, 404)
+  }
+  assert.equal((await proxyUnifiedPayment(request(input, bag(cart_id)), ['intents'], opts)).status, 404)
+  assert.equal(seen.length,0)
+  const member = await proxyUnifiedPayment(request(input, bag(cart_id)+'; d4u_cust_at=verified_member'), ['intents'], {
+    ...opts, fetchImpl:async (url, init) => {
+      if (String(url).endsWith('/capabilities')) return Response.json({version:1,cart:true})
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('authorization'),'Bearer verified_member')
+      assert.equal(headers.get('x-unified-cart-id'),cart_id)
+      assert.equal(headers.get('x-unified-sales-channel'),'sc_1')
+      assert.equal(headers.get('cookie'),null)
+      return Response.json({code:'CART_OWNERSHIP_CONFLICT'},{status:403})
+    },
+  },true)
+  assert.equal(member.status,403)
+  const result = await proxyUnifiedPayment(request(input, bag(cart_id)), ['intents'], opts, true)
+  assert.equal(result.status,200)
+  assert.doesNotMatch(await result.text(), /upc_|urt_/)
+  const [auth, nonce] = result.headers.getSetCookie()
+  assert.match(auth,/Path=\/account\/api\/unified; Max-Age=7200; HttpOnly; SameSite=Lax; Secure/)
+  assert.doesNotMatch(nonce,/upc_/)
+  const bound = '; '+auth.split(';')[0]
+  enabled = false
+  assert.equal((await proxyUnifiedPayment(request(undefined, bag('cart_other')+bound), ['intents',ref], opts,true)).status,404)
+  for (const op of ['verify','cancel']) {
+    assert.equal((await proxyUnifiedPayment(request({}, bag(cart_id)+bound), ['intents',ref,op], opts,true)).status,200)
+  }
+  for (status of ['capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
+    const old = await checkoutStatus(request(undefined, bag(cart_id)), opts)
+    assert.equal((await old.json()).unified.status,status)
+  }
+  for (const [cookie, same] of [['',false],[bag('cart_other'),false],[bag(cart_id),true]] as const) {
+    const res = await proxyUnifiedPayment(request({version:1,return_token:rt},cookie),['returns','confirm'],opts)
+    assert.equal(res.status,200)
+    const cookies = res.headers.getSetCookie()
+    assert.ok(cookies.some(c => c.startsWith(RECEIPT_COOKIE_NAME+'=')))
+    assert.equal(cookies.some(c => c.startsWith(CART_COOKIE_NAME+'=')),same)
+  }
+})

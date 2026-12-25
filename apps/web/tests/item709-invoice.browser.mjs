@@ -1,6 +1,7 @@
 // Run after next build with node --test tests/item709-invoice.browser.mjs.
 // Real production Next server, local Store API doubles and no external traffic.
 import assert from 'node:assert/strict'
+import { createHash, createHmac } from 'node:crypto'
 import { test } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -32,7 +33,7 @@ const card = {
     allow_amount_edit: false, allow_customer_deselect: false }],
 }
 
-test('invoice, payit, payment card and deposit SSR, five methods, safe retries, sticky errors and rollback', { timeout: 180000 }, async t => {
+test('invoice, payit, payment card, deposit and cart SSR, five methods, safe retries, sticky errors and rollback', { timeout: 300000 }, async t => {
   const calls = [], errors = []
   let enabled = true, current = null, fail = false, clear = false, seq = 0, settled = false
   const api = createServer(async (req, res) => {
@@ -44,7 +45,7 @@ test('invoice, payit, payment card and deposit SSR, five methods, safe retries, 
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(data))
     }
-    if (url === '/store/payments/capabilities') return reply({ version: 1, invoice: enabled, card: enabled })
+    if (url === '/store/payments/capabilities') return reply({ version: 1, invoice: enabled, card: enabled, cart: enabled })
     if (url.startsWith('/store/payment-cards/')) {
       calls.push('legacy-card')
       return reply({ ...card, status: 'processing', effective_status: 'processing' })
@@ -55,7 +56,10 @@ test('invoice, payit, payment card and deposit SSR, five methods, safe retries, 
     }
     if (!url.startsWith('/store/payments/')) return reply({}, 404)
     calls.push({ url, body })
+    if (url.endsWith('/status')) return reply({ current })
     if (url.endsWith('/resolve')) {
+      if (body.target.kind === 'cart') return reply({ version: 1, target_type: 'cart', display_ref: body.target.cart_id,
+        target_revision: 'a'.repeat(64), ...amount, channels, current })
       if (['payment_card', 'self_serve_deposit'].includes(body.target.kind)) {
         return reply({ version: 1, target_type: 'payment_card', display_ref: 'CC-709', target_revision: 'a'.repeat(64),
           ...amount, channels: current && !current.safe_to_retry ? [] : channels, current,
@@ -73,7 +77,7 @@ test('invoice, payit, payment card and deposit SSR, five methods, safe retries, 
       if (fail) return reply({ code: 'PAYMENT_FAILED', message: 'sensitive internal diagnostic' }, 409)
       const ref = 'upi_browser_' + ++seq
       current = { version: 1, ...amount, status: 'awaiting_customer', channel: body.channel, ref,
-        target_type: body.target.kind === 'invoice' ? 'invoice' : 'payment_card', safe_to_retry: true, platform: 'web', receipt: null, error: null,
+        target_type: body.target.kind === 'cart' ? 'cart' : body.target.kind === 'invoice' ? 'invoice' : 'payment_card', safe_to_retry: true, platform: 'web', receipt: null, error: null,
         clearing_kind: null, expires_at: new Date(Date.now() + 3600000).toISOString(), next_action: { type: 'none' } }
       const fields = { methods: 'ApplePay', backUrl: '/pay/callback', order_number: 'd4u_pi_test', signValue: 'fake' }
       const next_action = body.channel === 'ocean_card'
@@ -87,7 +91,8 @@ test('invoice, payit, payment card and deposit SSR, five methods, safe retries, 
     if (url.endsWith('/returns/confirm') || url.endsWith('/cancel')) {
       const result = { ...current, status: settled ? 'settled' : clear ? 'awaiting_clearing' : 'cancelled',
         clearing_kind: clear ? 'ocean_80000' : null, safe_to_retry: !settled && !clear,
-        receipt: settled ? { paid_at: new Date().toISOString(), display_ref: '200005' } : null }
+        receipt: settled ? { paid_at: new Date().toISOString(), display_ref: '200005',
+          ...(current.target_type === 'cart' && {order_id:'order_checkout',cart_hash:createHash('sha256').update('cart_browser').digest('hex')}) } : null }
       current = clear || settled ? result : null
       return reply(result)
     }
@@ -272,6 +277,117 @@ test('invoice, payit, payment card and deposit SSR, five methods, safe retries, 
       assert.equal(calls.slice(index).some(c => c.url?.endsWith('/resolve')), false)
       assert.equal(await submit.count(), 0)
     }
+    enabled = true
+    clear = fail = settled = false
+    current = null
+    const name = 'd4u_web_cart_v1'
+    const iat = Math.floor(Date.now()/1000)
+    const value = Buffer.from(JSON.stringify({cart_id:'cart_browser', sales_channel_id:'sc_709', iat, exp:iat+3600,
+      updated_at:new Date().toISOString()})).toString('base64url')
+    const mac = createHmac('sha256','test-only-web-checkout-cookie-709-123456789')
+      .update('d4u-cookie-v1:'+name+':'+value).digest('base64url')
+    await page.context().addCookies([{ name, value:value+'.'+mac, url:origin, httpOnly:true, sameSite:'Lax' }])
+    const cart = {
+      id:'cart_browser', cart_revision:'a'.repeat(64), sales_channel_id:'sc_709', region_id:'reg_709',
+      email:'guest@example.test', currency_code:'usd', shipping_address:address, billing_address:address,
+      shipping_methods:[{id:'sm_709', shipping_option_id:'standard', name:'Free delivery', amount:'0'}],
+      total:'1350', subtotal:'1350', item_subtotal:'1350', tax_total:'0', shipping_total:'0',
+      pre_discount_subtotal:'1350', discount_total:'0', promotions:[], free_intl_shipping_remaining:'0',
+      region_countries:[{iso_2:'us',display_name:'United States'}], item_count:1,
+      items:[{ id:'item_709', variant_id:'variant_709', title:'Test Ring', quantity:1, unit_price:'1350',total:'1350' }],
+    }
+    const saved = [], legacy = []
+    const ids = ['paypal_paypal','oceanpayment_oceanpayment','oceanpayment-applepay_oceanpayment',
+      'oceanpayment-klarna_oceanpayment','oceanpayment-afterpay_oceanpayment']
+    await page.route('**/account/api/**', route => {
+      const req = route.request()
+      const path = new URL(req.url()).pathname.split('/account/api/')[1]
+      if (path.startsWith('unified/') || path.startsWith('checkout/status') || path === 'checkout/receipt') return route.fallback()
+      if (path === 'checkout/payment-methods') return route.fulfill({ json:{revision:1, applepay_enabled:true, applepay_hosted:true,
+        ocean:{enabled:true,threshold:1,currency:'usd'}, ocean_sandbox:false,
+        methods:ids.map(id=>({id:'pp_'+id,enabled:true,label:id}))} })
+      if (path === 'cart' || path === 'cart/promotions') return route.fulfill({json:{cart}})
+      if (path === 'checkout/address' || path === 'checkout/shipping') {
+        if (req.postData()) {
+          const data = req.postDataJSON()
+          saved.push(data)
+          Object.assign(cart,{email:data.email ?? cart.email, shipping_address:data.shipping_address ?? cart.shipping_address})
+        }
+        return route.fulfill({json:{cart,shipping_options:[{id:'standard',name:'Free',amount:'0',is_free:true,currency_code:'usd'}]}})
+      }
+      if (path === 'checkout/prepare' || path === 'checkout/payment') {
+        legacy.push(path)
+        return route.fulfill({status:409,json:{code:'CART_CHANGED'}})
+      }
+      return route.fulfill({status:401,json:{code:'AUTHENTICATION_REQUIRED'}})
+    })
+    const button = page.getByTestId('checkout-pay-button')
+    const choose = n => page.getByTestId('payment-option-pp_'+ids[n]).click()
+    const checkout = async () => {
+      await page.goto(origin+'/checkout')
+      await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    }
+    const follow = async (index, url) => {
+      await choose(index)
+      await Promise.all([page.waitForRequest(url),button.click()])
+      assert.equal(current.channel, channels[index])
+    }
+    await checkout()
+    assert.equal(await button.evaluate(el => getComputedStyle(el).height),'56px')
+    const form = page.locator('main.checkout-form').filter({has:button})
+    assert.doesNotMatch(await form.innerText(), /pay in 4|\b(?:BFF|intent|provider|session)\b/i)
+    assert.equal(await form.locator('[class*="backdrop-blur"],.fixed.bottom-0').count(),0)
+    await page.getByText('Add coupons').first().click()
+    await page.getByPlaceholder('Promo code').first().fill('RING')
+    await Promise.all([page.waitForRequest('**/cart/promotions'),page.getByRole('button',{name:'Apply',exact:true}).first().click()])
+    await page.locator('#checkout-email').fill('edited@example.test')
+    await page.getByRole('button',{name:'Edit',exact:true}).first().click()
+    await page.locator('[autocomplete$="address-line1"]').first().fill('2 Main St')
+    await page.route('https://www.paypal.com/checkoutnow',route=>route.fulfill({contentType:'text/html',body:'PayPal'}))
+    await follow(0,'https://www.paypal.com/checkoutnow')
+    assert.equal(saved.at(-1).email,'edited@example.test')
+    assert.equal(saved.at(-1).shipping_address.address_1,'2 Main St')
+    await page.waitForURL('https://www.paypal.com/checkoutnow')
+    await Promise.all([page.waitForResponse('**/returns/confirm'),page.goBack()])
+    await button.waitFor()
+    assert.equal(current,null)
+    await follow(3,'https://secure.oceanpayment.com/klarna')
+    await page.goto(origin+'/pay/callback?target=unified&intent_id='+current.ref)
+    await button.waitFor()
+    assert.equal(current,null)
+    await follow(4,'https://secure.oceanpayment.com/afterpay')
+    await Promise.all([page.waitForResponse('**/cancel'),choose(2)])
+    await follow(2,'https://secure.oceanpayment.com/gateway/service/pay')
+    await choose(1)
+    await page.locator('#oceanpayment-iframe-card').waitFor()
+    await button.click()
+    const declined = page.getByText(/Your payment was unsuccessful/).first()
+    await declined.waitFor()
+    await choose(3)
+    assert.equal(await declined.isVisible(),true)
+    await follow(3,'https://secure.oceanpayment.com/klarna')
+    assert.deepEqual(legacy,[])
+    clear = true
+    enabled = false
+    await page.goto(origin+'/pay/return?intent_id='+current.ref)
+    await page.getByTestId('payment-progress').waitFor()
+    await page.goto(origin+'/checkout')
+    await page.getByTestId('payment-progress').waitFor()
+    assert.match(await page.getByTestId('payment-progress').innerText(),/Payment Approved/)
+    await button.waitFor({state:'hidden'})
+    const approvedCart = current
+    current = null
+    await checkout()
+    await Promise.all([page.waitForResponse('**/checkout/prepare'),button.click()])
+    assert.deepEqual(legacy,['checkout/prepare'])
+    current = approvedCart
+    clear = false
+    settled = true
+    await page.context().clearCookies()
+    await page.goto(origin+'/pay/callback?target=unified&rt=urt_'+'r'.repeat(43)+'&redirect=https://evil.test')
+    await page.waitForURL(origin+'/checkout/success')
+    await page.getByTestId('checkout-success-receipt').waitFor()
+    assert.match(await page.getByTestId('receipt-display-id').innerText(),/200005/)
     assert.equal(errors.length, 0, errors.join('\n'))
   } catch (error) {
     console.error(page.url().split('?')[0], (await page.locator('body').innerText()).slice(0, 650),
