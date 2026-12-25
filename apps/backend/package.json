@@ -14,7 +14,9 @@
   ],
   "scripts": {
     "sync:shared": "node scripts/sync-shared-packages.cjs",
+    "sync:shared:check": "node scripts/sync-shared-packages.cjs --check",
     "check:shared": "node scripts/sync-shared-packages.cjs --check",
+    "typecheck": "tsc --noEmit",
     "check:test-types": "tsc --project tests",
     "prebuild": "npm run sync:shared",
     "pretest:payments": "npm run sync:shared",

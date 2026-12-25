@@ -241,7 +241,6 @@ export function CheckoutPageClient() {
     removePromo,
   } = useCart()
 
-  const cancelledBanner = searchParams.get('cancelled') === '1'
   const rawReturnRefParam = searchParams.get('return_ref')?.trim() || null
   const returnRefParam = isValidCheckoutReturnRef(rawReturnRefParam) ? rawReturnRefParam : null
 
@@ -1981,6 +1980,7 @@ export function CheckoutPageClient() {
           restoreAttempt(attempt)
           return
         }
+        if (attempt.state === 'cancelled') return
         setPaymentError('Payment could not be initialized. Please try again or choose another payment method.')
         return
       }
@@ -2255,12 +2255,6 @@ export function CheckoutPageClient() {
                   Start a Fresh Bag
                 </Button>
               </div>
-            </Alert>
-          ) : null}
-
-          {cancelledBanner && !hardLockedPending ? (
-            <Alert variant="info" title="Back to checkout">
-              Your shopping bag is saved. If you did not pay, choose another payment method below.
             </Alert>
           ) : null}
         </>

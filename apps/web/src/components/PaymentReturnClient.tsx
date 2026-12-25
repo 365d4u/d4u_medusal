@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clearCheckoutDraft } from '@/lib/checkout-draft'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { trackConfirmedPurchases } from '@/lib/tracking'
 import { Truck } from 'lucide-react'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
@@ -94,6 +94,7 @@ function cleanupMatchedPayment(
 }
 
 export function PaymentReturnClient() {
+  const router = useRouter()
   const searchParams = useSearchParams()
   const isResumeReturn = searchParams.get('resume')?.trim() === '1'
   const queryIntentId = searchParams.get('intent_id')?.trim() || null
@@ -245,10 +246,10 @@ export function PaymentReturnClient() {
           return
         }
 
-        if ((outcome.kind === 'pending' || outcome.kind === 'cancelled') && isExplicitlyCancelled &&
+        if ((outcome.kind === 'cancelled' || (outcome.kind === 'pending' && isExplicitlyCancelled)) &&
             localCtx?.target === 'card' && localCtx.card_token) {
           // Let the token page re-read the card before clearing this handoff.
-          window.location.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
+          router.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
           return
         }
         if (outcome.kind === 'pending') {
@@ -487,6 +488,7 @@ export function PaymentReturnClient() {
       }
     }
   }, [
+    router,
     lookupKey,
     isResumeReturn,
     queryIntentId,
@@ -952,7 +954,6 @@ export function PaymentReturnClient() {
         </Card>
       ) : phase === 'cancelled' ? (
         <Card padding="lg" className="text-center space-y-5">
-          <Badge variant="neutral">Payment Cancelled</Badge>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
             Payment Was Cancelled
           </h1>
@@ -979,19 +980,6 @@ export function PaymentReturnClient() {
                 {savedOrderId ? 'Return to Custom Order' : 'My Custom Orders'}
               </ButtonLink>
             )}
-            {queryRef &&
-            isExplicitlyCancelled &&
-            queryTarget !== 'order' &&
-            !statelessAuthRequiredRef.current ? (
-              <Button
-                variant="secondary"
-                loading={retrying}
-                onClick={() => void verifyCapture()}
-                className="w-full sm:w-auto"
-              >
-                {retrying ? 'Checking…' : 'Check Status Again'}
-              </Button>
-            ) : null}
           </div>
         </Card>
       ) : phase === 'failed' ? (

@@ -23,9 +23,12 @@ export async function allowedSalesChannels(db: Pool, channels: string[]) {
 const cardColumns = `p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,visible.channel_ids,
     jsonb_build_object('is_ready_to_ship',m.is_ready_to_ship,'requires_quote',m.requires_quote,
       'menu_order',m.menu_order,'total_sales',m.total_sales,
+      'catalog_cover_video_width',p.metadata->'catalog_cover_video_width','catalog_cover_video_height',p.metadata->'catalog_cover_video_height',
+      'image_width',p.metadata->'image_width','image_height',p.metadata->'image_height',
       'video',m.video,'video_width',m.video_width,'video_height',m.video_height,
       'legacy',to_jsonb(l) || jsonb_build_object('gallery_images',CASE WHEN jsonb_typeof(m.legacy->'gallery_images')='array'
-        THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video")') END)) AS metadata,
+        THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video" || @.url == $thumb)',
+          jsonb_build_object('thumb',p.thumbnail)) END)) AS metadata,
     coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom`
 
 const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,

@@ -328,7 +328,11 @@ export async function preprocessImageForDirectUpload(
         `GIF file exceeds the ${formatMaxMb()} limit. Please compress or trim it before uploading.`
       )
     }
+    // The logical screen describes the animation, even for partial frames.
+    const header = new DataView(await file.slice(0, 10).arrayBuffer())
+    const isGif = header.byteLength === 10 && header.getUint32(0) === 0x47494638
     return {
+      ...(isGif ? { width: header.getUint16(6, true), height: header.getUint16(8, true) } : {}),
       blob: file,
       contentType: 'image/gif',
       filename: buildSafeImageFilename(file.name, 'image/gif'),
@@ -340,6 +344,7 @@ export async function preprocessImageForDirectUpload(
   const decodeFn = options.runtime?.decodeImage ?? decodeImageWithBrowser
   const createCanvasFn = options.runtime?.createCanvas ?? createBrowserCanvas
 
+  let originalSize: { width: number; height: number } | undefined
   const fallbackOriginalOrThrow = (reason: string): PreprocessedImageResult => {
     if (originalAllowedMime && isImageUploadSize(file.size)) {
       return {
@@ -347,6 +352,7 @@ export async function preprocessImageForDirectUpload(
         contentType: originalAllowedMime,
         filename: buildSafeImageFilename(file.name, originalAllowedMime),
         sizeBytes: file.size,
+        ...originalSize,
         strategy: 'original_kept',
       }
     }
@@ -370,6 +376,7 @@ export async function preprocessImageForDirectUpload(
 
     const srcWidth = Math.max(1, Math.round(decoded.width))
     const srcHeight = Math.max(1, Math.round(decoded.height))
+    originalSize = { width: srcWidth, height: srcHeight }
     const { width: targetWidth, height: targetHeight } = computeScaledDimensions(
       srcWidth,
       srcHeight,

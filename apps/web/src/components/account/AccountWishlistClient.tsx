@@ -299,7 +299,7 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
             </Card>
           ) : (
             <WaterfallVideoProvider>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-7 sm:gap-x-6">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-7 sm:gap-x-6 items-start">
                 {products.map((product, idx) => (
                   <div key={product.id} className="relative flex flex-col">
                     <ProductCard product={product} layout="grid" order={idx} />

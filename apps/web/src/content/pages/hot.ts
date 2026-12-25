@@ -2,7 +2,10 @@ import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing
 import { normalizeFavoritesCount } from '@/lib/format'
 import type { CategoryNode } from '@/lib/catalog-api'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import { computeWaterfallAspectRatio } from '@/lib/waterfall-layout'
+import {
+  computeWaterfallAspectRatio,
+  type WaterfallMeasuredRatioLookup,
+} from '@/lib/waterfall-layout'
 
 export type HotStoryCategory =
   | 'Nameplates'
@@ -889,13 +892,15 @@ export interface HighCustomIndexedProduct {
   readonly product: CatalogProductCard
   readonly index: number
   readonly ratio: number
+  readonly cssAspectRatio: string
 }
 
 export function distributeCatalogMasonryColumns(
   products: readonly CatalogProductCard[],
   columnCount: number,
   estimatedColumnWidth: number,
-  isMobile: boolean
+  isMobile: boolean,
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
 ): HighCustomIndexedProduct[][] {
   const cols = Math.max(1, Math.floor(columnCount))
   const safeWidth = estimatedColumnWidth > 0 ? estimatedColumnWidth : 280
@@ -910,9 +915,14 @@ export function distributeCatalogMasonryColumns(
         shortest = c
       }
     }
-    const aspect = computeWaterfallAspectRatio(product)
+    const aspect = computeWaterfallAspectRatio(product, 'natural', measuredRatios)
     const safeRatio = aspect.ratio > 0 ? aspect.ratio : 1
-    buckets[shortest]!.push({ product, index, ratio: safeRatio })
+    buckets[shortest]!.push({
+      product,
+      index,
+      ratio: safeRatio,
+      cssAspectRatio: aspect.cssAspectRatio,
+    })
     heights[shortest] = heights[shortest]! + safeWidth / safeRatio + captionHeight
   })
 

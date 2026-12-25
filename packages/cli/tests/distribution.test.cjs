@@ -37,8 +37,8 @@ async function distribution(t) {
   const state = { bytes: Buffer.from('verified package') }
   const server = http.createServer((req, res) => {
     assert.equal(req.headers.authorization, undefined)
-    assert.equal(req.headers['x-d4u-cli-version'], '0.8.0')
-    assert.equal(req.headers['user-agent'], 'd4u-cli/0.8.0')
+    assert.equal(req.headers['x-d4u-cli-version'], '0.9.0')
+    assert.equal(req.headers['user-agent'], 'd4u-cli/0.9.0')
     calls.push(req.url)
     if (req.url === '/redirect') res.writeHead(302, { location: '/cli/manifest.json' }).end()
     else if (req.url.endsWith('manifest.json')) res.end(JSON.stringify(state.manifest))
@@ -58,8 +58,8 @@ async function distribution(t) {
 test('version aliases print the package version without network access', async t => {
   const { run, json } = workspace(t)
   for (const flag of ['--version', '-v', 'version']) {
-    assert.equal((await run(flag)).stdout.trim(), '0.8.0')
-    assert.deepEqual(await json(flag), { version: '0.8.0' })
+    assert.equal((await run(flag)).stdout.trim(), '0.9.0')
+    assert.deepEqual(await json(flag), { version: '0.9.0' })
   }
 })
 
@@ -98,16 +98,16 @@ test('upgrade --check respects API config, overrides and SemVer precedence witho
   const { base, calls, state } = await distribution(t)
   await json('config', 'set', '--url', base)
   assert.deepEqual(await json('upgrade', '--check', '--force'), {
-    current_version: '0.8.0', latest_version: '0.10.0', min_version: null,
+    current_version: '0.9.0', latest_version: '0.10.0', min_version: null,
     update_available: true, force_upgrade: false, upgrade_message: null,
   })
-  state.manifest.version = '0.8.0-rc.1'
+  state.manifest.version = '0.9.0-rc.1'
   env.D4U_CLI_DIST_URL = base + '/custom/'
   assert.equal((await json('upgrade', '--check')).update_available, false)
-  state.manifest.version = '0.8.0+build.5'
+  state.manifest.version = '0.9.0+build.5'
   assert.match((await run('upgrade', '--url', base + '/manifest.json')).stdout, /已是最新版.*--force.*同步/)
   assert.deepEqual(calls, ['/cli/manifest.json', '/custom/manifest.json', '/manifest.json'])
-  state.manifest.version = '0.8.0-01'
+  state.manifest.version = '0.9.0-01'
   await assert.rejects(run('upgrade', '--check'), /SemVer/)
 })
 
@@ -131,11 +131,11 @@ test('manifest minimum blocks business commands, including offline checks, but p
   const validate = ['catalog', 'validate', join(__dirname, '../examples'), '--offline']
   Object.assign(state.manifest, { min_version: '0.3.0', upgrade_message: 'media update' })
   assert.deepEqual(await json('upgrade', '--check'), {
-    current_version: '0.8.0', latest_version: '0.10.0', min_version: '0.3.0',
+    current_version: '0.9.0', latest_version: '0.10.0', min_version: '0.3.0',
     update_available: true, force_upgrade: false, upgrade_message: 'media update',
   })
   assert.equal((await json(...validate)).valid, true)
-  state.manifest.min_version = '0.9.0'
+  state.manifest.min_version = '0.9.1'
   assert.equal((await json('upgrade', '--check')).force_upgrade, true)
   for (const args of [validate, ['reviews','validate','.','--offline'], ['daily','publish','a','--yes'], ['whoami'], ['catalog','push','.'], ['catalog','publish','ring','--yes']])
     await assert.rejects(run(...args, '--json'), error => {
@@ -143,13 +143,13 @@ test('manifest minimum blocks business commands, including offline checks, but p
       const result = JSON.parse(error.stdout)
       assert.match(result.message, /强制升级.*media update.*d4u upgrade/)
       assert.deepEqual(result, {
-        code: 'CLI_UPGRADE_REQUIRED', current_version: '0.8.0', min_version: '0.9.0',
+        code: 'CLI_UPGRADE_REQUIRED', current_version: '0.9.0', min_version: '0.9.1',
         latest_version: '0.10.0', upgrade_command: 'd4u upgrade', message: result.message,
       })
       return true
     })
-  await assert.rejects(run('whoami'), error => error.code === 42 && /强制升级.*v0.9.0/.test(error.stderr))
-  assert.equal((await json('version')).version, '0.8.0')
+  await assert.rejects(run('whoami'), error => error.code === 42 && /强制升级.*v0.9.1/.test(error.stderr))
+  assert.equal((await json('version')).version, '0.9.0')
   assert.equal((await json('config', 'show')).url, base)
   assert.ok((await json('skill', 'sync')).skills.length)
   assert.deepEqual(calls, ['/cli/manifest.json', '/cli/manifest.json'])
@@ -157,7 +157,7 @@ test('manifest minimum blocks business commands, including offline checks, but p
     mockInstall(home, env)
     assert.equal((await json('upgrade')).upgraded, true)
   }
-  state.manifest.min_version = 'v0.9.0'
+  state.manifest.min_version = 'v0.9.1'
   await assert.rejects(run('upgrade', '--check'), /min_version/)
 })
 
@@ -201,8 +201,8 @@ test('upgrade verifies bytes before npm, syncs skills after success and cleans u
   assert.deepEqual(result.skills.map(s => s.name), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-reviews'])
   assert.ok(fs.existsSync(skill))
   assert.deepEqual(fs.readdirSync(temp), [])
-  state.manifest.version = '0.8.0'
-  assert.match((await run('upgrade', '--force')).stdout, /0.8.0 → v0.8.0[\s\S]+d4u-catalog/)
+  state.manifest.version = '0.9.0'
+  assert.match((await run('upgrade', '--force')).stdout, /0.9.0 → v0.9.0[\s\S]+d4u-catalog/)
 })
 
 test('interactive reminder is silent in machine modes and caches both success and failure for 12h', async t => {
@@ -239,11 +239,11 @@ test('build:dist emits a deployable manifest, tarball and standalone installers'
     '--base-url', base + '/cli/', '--out-dir', dir])
   const manifest = JSON.parse(fs.readFileSync(join(dir, 'manifest.json')))
   const bytes = fs.readFileSync(join(dir, manifest.tarball))
-  assert.equal(manifest.version, '0.8.0')
-  assert.equal(manifest.min_version, '0.7.0')
-  assert.equal(manifest.upgrade_message, 'v0.8.0 新增分类页草稿预览、发布与回滚。')
+  assert.equal(manifest.version, '0.9.0')
+  assert.equal(manifest.min_version, '0.9.0')
+  assert.equal(manifest.upgrade_message, 'v0.9.0 商品媒体上传自动记录旋转校正后的显示宽高。')
   assert.equal(manifest.min_node, 22)
-  assert.equal(manifest.tarball, 'releases/365d4u-cli-0.8.0.tgz')
+  assert.equal(manifest.tarball, 'releases/365d4u-cli-0.9.0.tgz')
   assert.equal(manifest.tarball_url, base + '/cli/' + manifest.tarball)
   assert.equal(manifest.sha256, sha256(bytes))
   assert.equal(new Date(manifest.published_at).toISOString(), manifest.published_at)
@@ -279,7 +279,7 @@ test('build:dist emits a deployable manifest, tarball and standalone installers'
   assert.deepEqual(fs.readdirSync(join(home, 'package/skills')).sort(), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-reviews'])
   env.TEST_BIN = join(home, 'package/dist/bin.js')
   const { stdout } = await exec('sh', [sh], { env })
-  assert.match(stdout, /Verified d4u v0.8.0[\s\S]+d4u-catalog[\s\S]+d4u login/)
+  assert.match(stdout, /Verified d4u v0.9.0[\s\S]+d4u-catalog[\s\S]+d4u login/)
   assert.deepEqual(fs.readFileSync(join(home, 'installed.tgz')), bytes)
   assert.deepEqual(fs.readdirSync(temp), [])
 })

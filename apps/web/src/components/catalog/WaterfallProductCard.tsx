@@ -264,34 +264,44 @@ export function WaterfallProductCard({
   const radiusClass = CARD_RADIUS_CLASSES[resolvedStyle.radius]
   const ringRadiusClass = CARD_RING_RADIUS_CLASSES[resolvedStyle.radius]
   const titleClampClass = resolvedStyle.title_lines === 2 ? 'line-clamp-2' : 'line-clamp-1'
-  const allowVideoPlayback = media_behavior.cover_video_mode !== 'poster_only'
+  const allowVideoPlayback =
+    !hidePriceAndCta && media_behavior.cover_video_mode !== 'poster_only'
   const coverVideoHoverOnly = media_behavior.cover_video_mode === 'hover_only'
 
   const rawCoverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
   const coverVideoUrl = allowVideoPlayback ? rawCoverVideoUrl : null
   const hasCoverVideo = Boolean(coverVideoUrl)
   const videoUrl =
-    allowVideoPlayback && !hasCoverVideo
+    allowVideoPlayback && !previewMode && !hasCoverVideo
       ? (product.video_url ?? product.video ?? null)
       : null
   const hasLegacyVideo = Boolean(videoUrl)
   const hasVideo = hasCoverVideo || hasLegacyVideo
-  const hasAnyProductVideo = Boolean(rawCoverVideoUrl || product.video_url || product.video)
   const allowNaturalAspectProbe =
     resolvedStyle.aspect_ratio === 'natural' && needsAspectProbe && Boolean(onMediaAspectResolved)
   const needsCoverAspectProbe = Boolean(hasCoverVideo && allowNaturalAspectProbe)
   const needsLegacyVideoAspectProbe = Boolean(hasLegacyVideo && allowNaturalAspectProbe)
-  const needsImageAspectProbe = Boolean(
-    !hasVideo && !hasAnyProductVideo && allowNaturalAspectProbe
-  )
+  // Measure static primary <img> whenever no video slot is active on this card
+  // (covers pure-image cards, poster_only cards, and stale image-only preview cards;
+  // never lets a video card's poster or hover image override the active video slot).
+  const needsImageAspectProbe = Boolean(!hasVideo && allowNaturalAspectProbe)
+  const aspectOptions =
+    !allowVideoPlayback
+      ? { posterOnly: true }
+      : previewMode
+        ? { ignoreDetailVideo: true }
+        : undefined
   const aspect =
-    providedAspect ?? computeWaterfallAspectRatio(product, resolvedStyle.aspect_ratio)
+    providedAspect ??
+    computeWaterfallAspectRatio(product, resolvedStyle.aspect_ratio, undefined, aspectOptions)
   const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
+
+  const activeMediaUrl = coverVideoUrl ?? videoUrl ?? (product.image || null)
 
   const reportMediaDimensions = useCallback(
     (mediaUrl: string, width: number, height: number) => {
       const callback = onMediaAspectResolvedRef.current
-      if (!callback || !mediaUrl) return
+      if (!callback || !mediaUrl || !activeMediaUrl || mediaUrl !== activeMediaUrl) return
       if (
         typeof width !== 'number' ||
         typeof height !== 'number' ||
@@ -307,14 +317,15 @@ export function WaterfallProductCard({
       reportedAspectKeyRef.current = key
       callback(product.id, mediaUrl, width / height)
     },
-    [product.id]
+    [product.id, activeMediaUrl]
   )
 
   const handleCoverVideoNaturalDimensions = useCallback(
     (width: number, height: number, mediaUrl: string) => {
+      if (!coverVideoUrl || mediaUrl !== coverVideoUrl) return
       reportMediaDimensions(mediaUrl, width, height)
     },
-    [reportMediaDimensions]
+    [coverVideoUrl, reportMediaDimensions]
   )
   const [coverPlaybackState, setCoverPlaybackState] = useState<{
     isPlaying: boolean
@@ -567,7 +578,12 @@ export function WaterfallProductCard({
       }
     }
 
-    if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
+    if (
+      video.readyState >= 1 &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0 &&
+      video.getAttribute('src') === videoUrl
+    ) {
       reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
     }
 
@@ -992,13 +1008,21 @@ export function WaterfallProductCard({
                     tabIndex={-1}
                     onLoadedMetadata={(event) => {
                       const video = event.currentTarget
-                      if (video.videoWidth > 0 && video.videoHeight > 0) {
+                      if (
+                        video.getAttribute('src') === videoUrl &&
+                        video.videoWidth > 0 &&
+                        video.videoHeight > 0
+                      ) {
                         reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
                       }
                     }}
                     onLoadedData={(event) => {
                       const video = event.currentTarget
-                      if (video.videoWidth > 0 && video.videoHeight > 0) {
+                      if (
+                        video.getAttribute('src') === videoUrl &&
+                        video.videoWidth > 0 &&
+                        video.videoHeight > 0
+                      ) {
                         reportMediaDimensions(videoUrl, video.videoWidth, video.videoHeight)
                       }
                       if (hasDecodedVideoFrame(video)) {

@@ -182,6 +182,13 @@ for (const method of ['Klarna','Afterpay'] as const) test('verified '+method+' a
   for (let n=0;n<2;n++) assert.deepEqual(await stateless(),{state:'declined',safe_to_retry:true,currency_code:'usd',amount:'10.00'})
   assert.equal(failure.afterpay_approved,undefined)
   assert.equal(failure.safe_to_retry,true)
+  await pg.query("UPDATE d4u_storefront_checkout_attempt SET state='declined'")
+  for (const payment_details of ['50008:Transaction canceled by customer','80101:Customer canceled transaction','80010:Transaction Do Not Honour']) {
+    await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE id='receipt'",[{...receipt,payment_status:'0',payment_details}])
+    const state = payment_details.startsWith('80010:') ? 'declined' : 'cancelled'
+    assert.equal((await completeAttempt(work,native,ref,caller,secret)).state,state)
+    assert.deepEqual(await stateless(),{state,safe_to_retry:true,currency_code:'usd',amount:'10.00'})
+  }
 })
 
 test('expired installments require the original capability but retire even when remote close is unconfirmed',async t=>{

@@ -53,6 +53,7 @@ import {
   parseAnonymousId,
 } from './tracking/attribution.ts'
 import { normalizeFavoritesCount } from './format.ts'
+import type { CatalogProductCard } from './storefront-api.ts'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -1764,45 +1765,7 @@ export async function captureBffOrderPaymentIntent(
 
 export interface AccountWishlistResponse {
   ids: string[]
-  products: Array<{
-    id: string
-    handle: string
-    title: string
-    subtitle: string | null
-    href: string
-    image: string | null
-    hoverImage: string | null
-    cover_video_url?: string | null
-    video: string | null
-    video_url: string | null
-    video_width: number | null
-    video_height: number | null
-    price: string | null
-    compareAtPrice: string | null
-    currencyCode: string
-    hasFromPrefix: boolean
-    requiresQuote: boolean
-    isReadyToShip: boolean
-    inStock: boolean
-    discountPercent: number | null
-    badge: string | null
-    primaryTag: { name: string; type: number } | null
-    sale: {
-      active: boolean
-      label: string | null
-      endsAt: string | null
-      remaining: number | null
-      isLive: boolean
-    } | null
-    ratingAvg: number | null
-    reviewCount: number
-    favoritesCount: number
-    isFlashSale: boolean
-    flashEndTs: number | null
-    flashRemaining: number | null
-    flashSold: number | null
-    isSemiCustom: boolean
-  }>
+  products: CatalogProductCard[]
 }
 
 export interface WishlistShareResponse {

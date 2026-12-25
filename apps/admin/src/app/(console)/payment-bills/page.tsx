@@ -1044,7 +1044,7 @@ function PaymentBillsContent() {
               onSubmit={e => {
                 e.preventDefault()
                 const { q: trimmed, dates } = billSearchSubmission(searchInput)
-                if (dates) {
+                if (dates && datePreset !== 'all') {
                   setDatePreset(dates.preset)
                   setPaidFrom(dates.from)
                   setPaidTo(dates.to)

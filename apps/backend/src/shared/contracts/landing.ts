@@ -37,6 +37,8 @@ export interface CatalogProductSummary extends Pick<CatalogProductCard, 'id' | '
   cover_video_url: string | null
   cover_video_width: number | null
   cover_video_height: number | null
+  video_width?: number | null
+  video_height?: number | null
   detail_video_url: string | null
   detail_video_width: number | null
   detail_video_height: number | null

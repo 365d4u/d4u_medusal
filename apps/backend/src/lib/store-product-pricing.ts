@@ -6,6 +6,7 @@ import { storefrontProductVideoUrl } from '../shared/contracts'
 import type { Connection, Row } from '../modules/customization/store'
 import { favoriteCounts, legacyFavorites } from '../modules/legacy-content/product-favorites'
 import { managementDb } from './store-management'
+import { catalogMediaFields } from './storefront-catalog-media'
 import { productQuoteContexts } from './storefront-categories'
 import { publicQuotePricing, quoteOnlyProduct } from './storefront-pricing'
 
@@ -17,7 +18,10 @@ export async function storeProductDataById(db: Connection, ids: string[], view: 
     const product_spec = specs.get(id)
     const requires_quote = quoteOnlyProduct({...contexts.get(id),product_spec})
     const data: StoreProductData = {requires_quote,custom_pricing:requires_quote ? publicQuotePricing(product_spec) : null}
-    if (view === 'card') data.cover_video_url = storefrontProductVideoUrl(contexts.get(id)?.catalog_cover_video)
+    const context = contexts.get(id)
+    const cover = storefrontProductVideoUrl(context?.catalog_cover_video)
+    if (view === 'card') data.cover_video_url = cover
+    if (view !== 'variant') Object.assign(data,catalogMediaFields(context?.metadata,context?.thumbnail,cover))
     if (counts) data.favorites_count = counts.get(id) ?? legacyFavorites(contexts.get(id)?.legacy_favorites)
     return [id,data]
   }))

@@ -687,7 +687,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       assert.equal(await p.getByRole('link', { name: 'Return to Checkout', exact: true }).count(), 0)
       assert.equal(await p.getByTestId('checkout-return-loading').isVisible(), false)
     }
-    for (const [state, label] of [['cancelled','Payment Cancelled'], ['declined','Payment Declined'], ['expired','Checkout Session Expired']]) {
+    for (const [state, label] of [['declined','Payment Declined'], ['expired','Checkout Session Expired']]) {
       result = { state, safe_to_retry: true }
       await p.goto('/checkout/return?ref=chk_499&rt=' + rt)
       for (let i = 0; i < 3; i++) {
@@ -698,8 +698,11 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       }
     }
     result = { state: 'cancelled', safe_to_retry: true }
+    await p.goto('/checkout/return?ref=chk_499&rt=' + rt)
+    await p.waitForURL('**/checkout')
+    assert.equal(await p.getByText('Payment Declined').count(), 0)
     await p.goto('/checkout/return?rt=' + rt + '&cancelled=1&token=PP499')
-    await p.waitForURL('**/checkout?cancelled=1')
+    await p.waitForURL('**/checkout')
     assert.deepEqual(calls.at(-1), { rt, cancelled: true })
   })
 
@@ -983,6 +986,8 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.goto(`/payit/200999/${VALID_PAYIT_KEY}?payment_return=1`, { waitUntil: 'networkidle' })
     await p.getByTestId('invoice-unpaid-checkout').waitFor({ state: 'visible' })
     assert.equal(await p.getByText('Payment Confirmation Pending').count(), 0)
+    assert.equal(await p.getByText('Payment Failed', { exact: true }).count(), 0)
+    assert.equal(new URL(p.url()).searchParams.has('payment_return'), false)
     assert.equal(await p.getByText(/could not verify its contact details/i).count(), 0)
     await p.waitForFunction(
       (expected) => (document.getElementById('invoice-email') as HTMLInputElement | null)?.value === expected,

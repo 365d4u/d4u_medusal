@@ -2,8 +2,9 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
 import type CustomizationService from '../../modules/customization/service'
 import {
-  CATALOG_CLI_CHANNEL, type CatalogCliStatusItem, type CatalogCliTaxonomyResponse, type CustomProductPricingSpec,
+  CATALOG_CLI_CHANNEL, storefrontProductVideoUrl, type CatalogCliStatusItem, type CatalogCliTaxonomyResponse, type CustomProductPricingSpec,
 } from '../../shared/contracts'
+import { catalogMediaFields } from '../storefront-catalog-media'
 import { bad, managementDb } from '../store-management'
 import { allowedSalesChannels, catalogRegion } from '../storefront-catalog-reads'
 import { productQuoteContexts } from '../storefront-categories'
@@ -48,6 +49,7 @@ export async function taxonomy(scope: MedusaContainer): Promise<CatalogCliTaxono
       custom_quote: 'USD integer cents for deposit_cents and estimated_total_min_cents / estimated_total_max_cents',
       images: 'HTTPS images', catalog_cover_video: 'store MP4', video: 'distinct store MP4 for detail',
       fresh_drops_weight: 'non-negative integer',
+      dimensions: 'Display pixels 1..8192 in pairs: cover_video_*, detail_video_*, image_*, gallery_images[{url,width,height}]',
     },
   }
 }
@@ -113,6 +115,7 @@ export async function snapshots(scope: MedusaContainer, products: CatalogProduct
     return {
       product, spec, variantPrices: variants.map(v => usd.get(v.price_set?.id ?? '') ?? null),
       item: {
+        ...catalogMediaFields(metadata,product.thumbnail,storefrontProductVideoUrl(metadata?.catalog_cover_video)),
         product_id: id, title, handle, status, mode: quote ? 'custom_quote' : 'standard',
         price_usd: !quote && amounts.length ? Math.min(...amounts) : null,
         deposit_cents: quote ? spec?.deposit_cents ?? null : null,
@@ -159,10 +162,13 @@ export async function productList(query: Query) {
           SELECT 1 FROM product_category_product pc JOIN product_category c ON c.id=pc.product_category_id
           WHERE pc.product_id=p.id AND c.deleted_at IS NULL AND (c.handle=$3 OR c.id=$3)))
     ), page AS (
-      SELECT * FROM matches ORDER BY created_at DESC,id LIMIT $4 OFFSET $5
+      SELECT m.*,p.thumbnail,p.metadata FROM matches m JOIN product p ON m.id=p.id ORDER BY m.created_at DESC,m.id LIMIT $4 OFFSET $5
     )
     SELECT (SELECT count(*)::int FROM matches) AS count,
       (SELECT json_agg(page ORDER BY created_at DESC,id) FROM page) AS products`,
     [status, q, category, limit, offset])
-  return { products: rows[0].products ?? [], count: rows[0].count, limit, offset }
+  const products = (rows[0].products ?? []).map(({metadata,thumbnail,...item})=>({
+    ...item,...catalogMediaFields(metadata,thumbnail,storefrontProductVideoUrl(metadata?.catalog_cover_video)),
+  }))
+  return { products, count: rows[0].count, limit, offset }
 }

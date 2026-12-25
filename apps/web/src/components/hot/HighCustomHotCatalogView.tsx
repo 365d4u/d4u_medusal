@@ -27,6 +27,16 @@ import {
 import { buildBreadcrumbListJsonLd } from '@/lib/seo-metadata'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { getWaterfallFilterState } from '@/lib/waterfall-floating-filter'
+import {
+  needsWaterfallAspectProbe,
+  sharedWaterfallAspectCache,
+  shouldAcceptRuntimeWaterfallAspectRatio,
+} from '@/lib/waterfall-layout'
+import {
+  createWaterfallAspectBatcher,
+  DEFAULT_ASPECT_REFLOW_BATCH_MS,
+  type WaterfallAspectBatcher,
+} from '@/lib/waterfall-virtualizer'
 import { HighCustomHotStoriesRail } from './HighCustomHotStoriesRail'
 import { HighCustomProductCard } from './HighCustomProductCard'
 import { HotCloseIcon, HotOutIcon, HotTuneIcon } from './HotIcons'
@@ -96,12 +106,98 @@ export function HighCustomHotCatalogView({
   const [portalReady, setPortalReady] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(1280)
   const [feedWidth, setFeedWidth] = useState(1240)
+  const [measuredRatios, setMeasuredRatios] = useState<ReadonlyMap<string, number>>(
+    () => new Map()
+  )
 
   const feedRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
   const switchAbortRef = useRef<AbortController | null>(null)
   const moreAbortRef = useRef<AbortController | null>(null)
   const loadingMoreRef = useRef(false)
+  const productByIdRef = useRef<Map<string, CatalogProductCard>>(new Map())
+  const measuredRatiosRef = useRef<Map<string, number>>(new Map())
+
+  // Keep product lookup map synchronously in sync with current list
+  productByIdRef.current = new Map(products.map((item) => [item.id, item]))
+
+  const flushAspectBatchRef = useRef<(batch: ReadonlyMap<string, number>) => void>(
+    () => {}
+  )
+  flushAspectBatchRef.current = (batch) => {
+    let changed = false
+    for (const [key, ratio] of batch) {
+      const prev = measuredRatiosRef.current.get(key)
+      if (prev === undefined || Math.abs(prev - ratio) > 1e-4) {
+        measuredRatiosRef.current.set(key, ratio)
+        changed = true
+      }
+    }
+    if (changed) {
+      setMeasuredRatios(new Map(measuredRatiosRef.current))
+    }
+  }
+
+  const aspectBatcherRef = useRef<WaterfallAspectBatcher | null>(null)
+  if (!aspectBatcherRef.current) {
+    aspectBatcherRef.current = createWaterfallAspectBatcher(
+      (batch) => flushAspectBatchRef.current(batch),
+      { windowMs: DEFAULT_ASPECT_REFLOW_BATCH_MS }
+    )
+  }
+
+  useEffect(() => {
+    return () => {
+      aspectBatcherRef.current?.cancel()
+    }
+  }, [])
+
+  // Seed previously measured ratios AFTER hydration so SSR and initial hydration stay identical
+  useEffect(() => {
+    const seeded = sharedWaterfallAspectCache.seedInto(
+      products,
+      measuredRatiosRef.current
+    )
+    if (seeded > 0) {
+      setMeasuredRatios(new Map(measuredRatiosRef.current))
+    }
+  }, [products])
+
+  const handleMediaAspectResolved = useCallback(
+    (productId: string, mediaUrl: string, rawRatio: number) => {
+      if (
+        !productId ||
+        !mediaUrl ||
+        !Number.isFinite(rawRatio) ||
+        rawRatio <= 0
+      ) {
+        return
+      }
+      const product = productByIdRef.current.get(productId)
+      if (!product) return
+
+      const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
+        product,
+        mediaUrl,
+        rawRatio
+      )
+      if (!accepted) return
+
+      const clamped = sharedWaterfallAspectCache.set(
+        accepted.aspectKey,
+        accepted.clampedRatio
+      )
+      if (clamped === null) return
+
+      const prevMeasured = measuredRatiosRef.current.get(accepted.aspectKey)
+      if (prevMeasured !== undefined && Math.abs(prevMeasured - clamped) <= 1e-4) {
+        return
+      }
+
+      aspectBatcherRef.current?.enqueue(accepted.aspectKey, clamped)
+    },
+    []
+  )
 
   const activeSubcategory = useMemo(
     () =>
@@ -168,6 +264,7 @@ export function HighCustomHotCatalogView({
       if (nextHandle === selectedSubHandle && !loadError) return
       switchAbortRef.current?.abort()
       moreAbortRef.current?.abort()
+      aspectBatcherRef.current?.cancel()
       loadingMoreRef.current = false
       setLoadingMore(false)
       setLoadError(null)
@@ -348,9 +445,10 @@ export function HighCustomHotCatalogView({
         products,
         columnCount,
         estimatedColWidth,
-        isMobile
+        isMobile,
+        measuredRatios
       ),
-    [columnCount, estimatedColWidth, isMobile, products]
+    [columnCount, estimatedColWidth, isMobile, measuredRatios, products]
   )
 
   const filterState = getWaterfallFilterState(basePath, params)
@@ -543,12 +641,18 @@ export function HighCustomHotCatalogView({
               >
                 {masonryColumns.map((colItems, colIdx) => (
                   <div key={`hc-col-${colIdx}`} className="hc-col">
-                    {colItems.map(({ product, index, ratio }) => (
+                    {colItems.map(({ product, index, ratio, cssAspectRatio }) => (
                       <HighCustomProductCard
                         key={product.id}
                         product={product}
                         index={index}
                         ratio={ratio}
+                        cssAspectRatio={cssAspectRatio}
+                        needsAspectProbe={needsWaterfallAspectProbe(
+                          product,
+                          measuredRatios
+                        )}
+                        onMediaAspectResolved={handleMediaAspectResolved}
                       />
                     ))}
                   </div>

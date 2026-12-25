@@ -8,6 +8,8 @@ import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {readHomepageSettings} from '../../../../lib/homepage-settings'
 import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {probeMediaDimensions} from '../../../../lib/media-dimensions'
+import {productMediaPatch} from '../../../../lib/product-media-dimensions'
 import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
 const actor=(req:any)=>req.auth_context.actor_id
 async function settingsResponse(res:MedusaResponse,work:()=>Promise<unknown>){
@@ -56,6 +58,7 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
   const legacy:any=p.metadata?.legacy||{}
   const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
   return res.json({product:p,attributes:{...legacy,catalog_cover_video:p.metadata?.catalog_cover_video ?? null,
+   cover_video_width:p.metadata?.catalog_cover_video_width ?? null,cover_video_height:p.metadata?.catalog_cover_video_height ?? null,
    full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
  }
  return res.status(404).json({message:'Page not found'})
@@ -144,6 +147,23 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   if(input.expected_catalog_cover_video!==undefined&&input.expected_catalog_cover_video!==null&&typeof input.expected_catalog_cover_video!=='string')throw bad('Invalid expected_catalog_cover_video')
   if(input.expected_video!==undefined&&input.expected_video!==null&&typeof input.expected_video!=='string')throw bad('Invalid expected_video')
   const cover=input.catalog_cover_video===undefined ? undefined : adminProductVideo(input.catalog_cover_video)
+  // Probe before the row lock. Re-evaluate URL identity against the locked row.
+  let baseline
+  if(cover || input.video){
+   const client=await managementDb().connect()
+   try{baseline=(await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL',[body.id])).rows[0]}
+   finally{client.release()}
+  }
+  const slots={catalog_cover_video:cover,video:input.video,cover_video_width:input.cover_video_width,
+   cover_video_height:input.cover_video_height,catalog_cover_video_width:input.catalog_cover_video_width,
+   catalog_cover_video_height:input.catalog_cover_video_height,video_width:input.video_width,video_height:input.video_height,
+   detail_video_width:input.detail_video_width,detail_video_height:input.detail_video_height}
+  const probes=new Map<string,ReturnType<typeof probeMediaDimensions>>()
+  await productMediaPatch(slots,baseline,url=>{
+   const result=probeMediaDimensions(url)
+   probes.set(url,result)
+   return result
+  })
   try{
    await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
     const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
@@ -162,15 +182,17 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
      nextPatch.video=retained ? input.video : adminProductVideo(input.video) ?? ''
     }
     const effectiveCover=cover===undefined ? current?.catalog_cover_video ?? null : cover
-    const effectiveDetail=input.video===undefined ? (typeof current?.legacy?.video==='string' ? current.legacy.video : '') : nextPatch.video
+    const effectiveDetail=input.video===undefined ? (current?.legacy?.video || current?.video || '') : nextPatch.video
     assertDistinctProductVideos(effectiveCover,effectiveDetail)
+    const dimensions=await productMediaPatch(slots,{metadata:current},async url=>probes.get(url) ?? null)
+    Object.assign(nextPatch,dimensions.legacy)
     // Omitted covers survive older clients and partial saves. Only an explicit clear removes the top-level key.
     await client.query(`UPDATE product SET metadata=jsonb_set(
       CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
       CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb)
       - $3::text[] || $4::jsonb,
       updated_at=now() WHERE id=$1`,
-     [body.id,JSON.stringify(nextPatch),cover===null ? ['catalog_cover_video'] : [],JSON.stringify(cover ? {catalog_cover_video:cover} : {})])
+     [body.id,JSON.stringify(nextPatch),cover===null ? ['catalog_cover_video'] : [],JSON.stringify({...dimensions.root,...(cover ? {catalog_cover_video:cover} : {})})])
     return {revision:(history?.revision||0)+1,attributes:{...nextPatch,video:effectiveDetail,
      catalog_cover_video:effectiveCover}}
    })

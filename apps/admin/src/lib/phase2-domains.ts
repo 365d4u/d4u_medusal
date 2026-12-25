@@ -1,3 +1,5 @@
+import { catalogVideoDimensions } from '@d4u/contracts'
+import type { UploadDimensions } from '@d4u/contracts/media-upload'
 import type {
   AdminProductCategory,
   AdminProductCategoryRef,
@@ -371,6 +373,18 @@ export const PRODUCT_ATTRIBUTE_FLAG_KEYS = [
   'show_on_checkout',
 ] as const
 
+export function storedMediaSize(width: unknown, height: unknown) {
+  const pair = catalogVideoDimensions(width, height)
+  return { width: pair.video_width, height: pair.video_height }
+}
+
+export function videoSlotPatch(slot: 'catalog_cover_video' | 'video', url: string, size?: UploadDimensions) {
+  const pair = storedMediaSize(url.trim() ? size?.width : null, size?.height)
+  return slot === 'video'
+    ? { video: url, detailSizeUrl: url, video_width: pair.width, video_height: pair.height }
+    : { catalog_cover_video: url, coverSizeUrl: url, cover_video_width: pair.width, cover_video_height: pair.height }
+}
+
 export function normalizeProductAttributes(
   raw: Record<string, unknown> | null | undefined
 ): ProductAttributesRecord {
@@ -381,6 +395,12 @@ export function normalizeProductAttributes(
       : Boolean(src.full_payment_only)
   const sortNum = Number(src.sort)
   const freshWeight = src.fresh_drops_weight
+  const cover = typeof src.catalog_cover_video === 'string' ? src.catalog_cover_video : ''
+  const detail = typeof src.video === 'string' ? src.video : ''
+  const coverSize = src.coverSizeUrl == null || src.coverSizeUrl === cover
+    ? storedMediaSize(src.cover_video_width, src.cover_video_height) : undefined
+  const detailSize = src.detailSizeUrl == null || src.detailSizeUrl === detail
+    ? storedMediaSize(src.video_width, src.video_height) : undefined
   return {
     specifications: typeof src.specifications === 'string' ? src.specifications : '',
     short_description: typeof src.short_description === 'string' ? src.short_description : '',
@@ -395,8 +415,14 @@ export function normalizeProductAttributes(
     show_on_checkout: Boolean(src.show_on_checkout),
     sort: Number.isFinite(sortNum) ? sortNum : 0,
     fresh_drops_weight: typeof freshWeight === 'number' && Number.isSafeInteger(freshWeight) && freshWeight >= 0 ? freshWeight : 0,
-    catalog_cover_video: typeof src.catalog_cover_video === 'string' ? src.catalog_cover_video : '',
-    video: typeof src.video === 'string' ? src.video : '',
+    catalog_cover_video: cover,
+    coverSizeUrl: cover,
+    cover_video_width: cover.trim() ? coverSize?.width ?? null : null,
+    cover_video_height: cover.trim() ? coverSize?.height ?? null : null,
+    video: detail,
+    detailSizeUrl: detail,
+    video_width: detail.trim() ? detailSize?.width ?? null : null,
+    video_height: detail.trim() ? detailSize?.height ?? null : null,
   }
 }
 
@@ -476,6 +502,8 @@ export function buildProductAttributesSavePayload(
   if (nextCover !== baseCover) {
     payload.catalog_cover_video = nextCover
     payload.expected_catalog_cover_video = baseCover
+    payload.cover_video_width = normalized.cover_video_width
+    payload.cover_video_height = normalized.cover_video_height
   }
 
   const nextDetail =
@@ -483,6 +511,8 @@ export function buildProductAttributesSavePayload(
   if (nextDetail !== baseline.video) {
     payload.video = nextDetail
     payload.expected_video = baseline.video
+    payload.video_width = normalized.video_width
+    payload.video_height = normalized.video_height
   }
 
   return payload
@@ -522,8 +552,12 @@ export function resolveSavedProductAttributesFromResponse(
   return {
     attrs: {
       ...normalized,
-      catalog_cover_video: coverVideo,
-      video: detailVideo,
+      ...videoSlotPatch('catalog_cover_video', coverVideo, meta
+        ? storedMediaSize(meta.catalog_cover_video_width, meta.catalog_cover_video_height)
+        : storedMediaSize(normalized.cover_video_width, normalized.cover_video_height)),
+      ...videoSlotPatch('video', detailVideo, legacy
+        ? storedMediaSize(legacy.video_width, legacy.video_height)
+        : storedMediaSize(normalized.video_width, normalized.video_height)),
     },
     baseline: {
       catalog_cover_video: coverVideo,

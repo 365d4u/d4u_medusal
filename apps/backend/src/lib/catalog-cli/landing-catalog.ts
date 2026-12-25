@@ -96,8 +96,7 @@ const publicImage = (value: unknown) => mediaGallery([value]).find(m => m.type==
 async function summaries(ctx: LandingContext, cards: CatalogProductCard[]): Promise<CatalogProductSummary[]> {
   if (!cards.length) return []
   // Batch the remaining public fields. A visibility change between the two reads invalidates the entire read.
-  const { rows } = await managementDb().query(`SELECT p.id,p.metadata->'image_width' AS iw,p.metadata->'image_height' AS ih,
-    p.metadata->'catalog_cover_video_width' AS cw,p.metadata->'catalog_cover_video_height' AS ch,
+  const { rows } = await managementDb().query(`SELECT p.id,
     p.metadata#>'{legacy,gallery_images}' AS gallery,
     ARRAY(SELECT i.url FROM image i WHERE i.product_id=p.id AND i.deleted_at IS NULL ORDER BY i.rank,i.id) AS images,
     ARRAY(SELECT jsonb_build_object('id',c.id,'name',c.name,'handle',c.handle)
@@ -119,10 +118,12 @@ async function summaries(ctx: LandingContext, cards: CatalogProductCard[]): Prom
     const detail = mediaGallery([c.video_url],cover).find(item => item.type === 'video')?.url ?? null
     const gallery = Array.isArray(r.gallery) ? r.gallery : []
     const media = mediaGallery([c.thumbnail,...r.images,...gallery,detail],cover)
-    const image = publicImage(c.thumbnail) ?? media.find(m => m.type==='image')?.url ?? null
+    const thumbnail = publicImage(c.thumbnail)
+    const image = thumbnail ?? media.find(m => m.type==='image')?.url ?? null
     const first = gallery.find(m => m?.url === image)
-    const size = catalogVideoDimensions(r.iw ?? first?.width,r.ih ?? first?.height)
-    const video = catalogVideoDimensions(r.cw,r.ch)
+    const size = thumbnail ? catalogVideoDimensions(c.image_width,c.image_height)
+      : catalogVideoDimensions(first?.width,first?.height)
+    const video = catalogVideoDimensions(c.cover_video_width,c.cover_video_height)
     // A quote-only card can be ordered without a standard priced stock variant.
     const available = c.in_stock || c.requires_quote
     return {
@@ -130,6 +131,7 @@ async function summaries(ctx: LandingContext, cards: CatalogProductCard[]): Prom
       href: '/product/' + encodeURIComponent(c.handle), image, hover_image: publicImage(c.hover_image),
       image_width: image ? size.video_width : null, image_height: image ? size.video_height : null,
       cover_video_url: cover, cover_video_width: cover ? video.video_width : null, cover_video_height: cover ? video.video_height : null,
+      video_width: detail ? c.video_width : null, video_height: detail ? c.video_height : null,
       detail_video_url: detail, detail_video_width: detail ? c.video_width : null, detail_video_height: detail ? c.video_height : null,
       media, categories: r.categories, tags: r.tags, collections: r.collections, currency_code: c.currency_code,
       price_cents: cents(c.from_price), compare_at_price_cents: cents(c.compare_at_price), has_from_prefix: c.has_price_range,

@@ -45,7 +45,7 @@ export default async function ShareCollectionPage({
 
         {result.status === 'ok' && result.products.length > 0 ? (
           <WaterfallVideoProvider>
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-7 sm:gap-x-6">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-7 sm:gap-x-6 items-start">
               {result.products.map((product, idx) => (
                 <ProductCard
                   key={product.id}

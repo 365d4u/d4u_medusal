@@ -18,6 +18,7 @@ import { storefrontUrl } from './landing-catalog'
 type Action = 'schema'|'page'|'history'|'diff'|'prepare'|'complete'|'validate'|'draft'|'revoke'|'publish'|'rollback'|'reset'|'revalidate'
 const lookup = z.string().regex(/^[\w-]{1,160}$/)
 const media = z.object({
+  width:z.number().int().min(1).max(8192).optional(),height:z.number().int().min(1).max(8192).optional(),
   category: CategoryHandleSchema, slot: CategoryMediaSlotSchema, kind: z.enum(['image','video']),
 })
 const prepare = media.extend({
@@ -35,7 +36,7 @@ async function upload(action: 'prepare'|'complete', req: MedusaRequest, res: Med
   const owner = 'category-cli:'+actor
   if (kind === 'image') return directImageUpload(data,res,{scope:'admin-category',actor_id:owner,asset},action)
   if ('content_type' in data && data.content_type !== 'video/mp4') throw new CategoryError(400,'INVALID_VIDEO')
-  return handleR2VideoUpload('upload_ticket' in data ? { action,receipt:data.upload_ticket } : { action,bytes:data.content_length },
+  return handleR2VideoUpload('upload_ticket' in data ? { action,receipt:data.upload_ticket,width:data.width,height:data.height } : { action,bytes:data.content_length },
     { kind:'category',actorId:owner,asset },res,'catalog')
 }
 

@@ -1071,7 +1071,7 @@ test('Woo labels and payment time hints distinguish list rows from details', () 
     assert.equal(billListTimeHint(basis), null)
   }
   assert.equal(billListTimeHint('missing_review'), '时间待复核')
-  assert.equal(billListTimeHint('unpaid'), null)
+  assert.equal(billListTimeHint('unpaid'), '尚未实付')
 })
 
 test('risk labels never expose internal codes', () => {

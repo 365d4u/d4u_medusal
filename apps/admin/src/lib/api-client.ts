@@ -92,6 +92,8 @@ import {
   validatePublishedAdminCdnUrl,
 } from './r2-upload-url'
 import {
+  displayDimensions,
+  type UploadDimensions,
   isImageUploadMimeType,
   type DirectImageUploadCompleteRequest,
   type DirectImageUploadCompleteResponse,
@@ -1573,7 +1575,7 @@ export const adminApi = {
       strictJson: true,
     })
   },
-  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
+  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<UploadedMedia> {
     return uploadAdminImageDirect(file, { signal })
   },
   async uploadAdminVideo(
@@ -1595,11 +1597,12 @@ export const adminApi = {
   },
   completeR2VideoUpload(
     receipt: string,
-    signal?: AbortSignal
-  ): Promise<{ url: string; type: 'video' }> {
+    signal?: AbortSignal,
+    size?: UploadDimensions
+  ): Promise<UploadDimensions & { url: string; type: 'video' }> {
     return requestJson('/api/admin/r2-video-upload', {
       method: 'POST',
-      body: { action: 'complete', receipt },
+      body: { action: 'complete', receipt, ...displayDimensions(size?.width, size?.height) },
       signal,
       strictJson: true,
     })
@@ -2057,6 +2060,17 @@ export interface UploadAdminImageDirectOptions {
   r2UrlOverrides?: { origin?: string; prefix?: string; bucket?: string; requirePin?: boolean }
 }
 
+export interface UploadedMedia {
+  url: string
+  width: number | null
+  height: number | null
+}
+
+function uploadedMedia(url: string, server: UploadDimensions, local: UploadDimensions): UploadedMedia {
+  const size = displayDimensions(server.width, server.height) ?? displayDimensions(local.width, local.height)
+  return { url, width: size?.width ?? null, height: size?.height ?? null }
+}
+
 /**
  * 3-layer browser image preprocessing (2048px) -> JSON prepare -> verified R2 direct PUT
  * (single Content-Type header, omit credentials, error on redirect, no-referrer) -> JSON complete.
@@ -2065,7 +2079,7 @@ export interface UploadAdminImageDirectOptions {
 export async function uploadAdminImageDirect(
   file: File,
   options: UploadAdminImageDirectOptions = {}
-): Promise<{ url: string }> {
+): Promise<UploadedMedia> {
   const fetchImpl = options.fetchImpl ?? fetch
   const signal = options.signal
 
@@ -2158,6 +2172,7 @@ export async function uploadAdminImageDirect(
 
   const completeBody: DirectImageUploadCompleteRequest = {
     upload_ticket: uploadTicket,
+    ...displayDimensions(processed.width, processed.height),
   }
   let completed: DirectImageUploadCompleteResponse
   try {
@@ -2193,7 +2208,7 @@ export async function uploadAdminImageDirect(
     )
   }
 
-  return { url: verifiedCdnUrl }
+  return uploadedMedia(verifiedCdnUrl, completed, processed)
 }
 
 export type AdminVideoUploadProgressEvent =
@@ -2244,8 +2259,9 @@ export interface UploadAdminVideoDirectOptions {
   onProgress?: (event: AdminVideoUploadProgressEvent) => void
 }
 
-export interface UploadAdminVideoDirectResult {
-  url: string
+export interface UploadAdminVideoDirectResult extends UploadedMedia {
+  coverVideo?: UploadedMedia
+  posterImage?: UploadedMedia
   coverVideoUrl?: string
   posterImageUrl?: string
   primaryBytes: number
@@ -2255,14 +2271,15 @@ export interface UploadAdminVideoDirectResult {
 }
 
 async function uploadPreparedVideoBlobToR2(
-  blob: Blob,
+  processed: UploadDimensions & { blob: Blob },
   options: {
     signal?: AbortSignal
     fetchImpl: typeof fetch
     r2UrlOverrides?: UploadAdminVideoDirectOptions['r2UrlOverrides']
     onStage?: (stage: 'uploading' | 'finalizing') => void
   }
-): Promise<string> {
+): Promise<UploadedMedia> {
+  const { blob } = processed
   const { signal, fetchImpl } = options
 
   if (signal?.aborted) {
@@ -2317,11 +2334,11 @@ async function uploadPreparedVideoBlobToR2(
   }
 
   options.onStage?.('finalizing')
-  let completed: { url: string; type: 'video' }
+  let completed: UploadDimensions & { url: string; type: 'video' }
   try {
     completed = await requestJson('/api/admin/r2-video-upload', {
       method: 'POST',
-      body: { action: 'complete', receipt },
+      body: { action: 'complete', receipt, ...displayDimensions(processed.width, processed.height) },
       signal,
       fetchImpl,
       strictJson: true,
@@ -2346,7 +2363,7 @@ async function uploadPreparedVideoBlobToR2(
     )
   }
 
-  return verifiedVideoUrl
+  return uploadedMedia(verifiedVideoUrl, completed, processed)
 }
 
 async function uploadPreprocessedImageToR2(
@@ -2356,7 +2373,7 @@ async function uploadPreprocessedImageToR2(
     fetchImpl: typeof fetch
     r2UrlOverrides?: UploadAdminVideoDirectOptions['r2UrlOverrides']
   }
-): Promise<string> {
+): Promise<UploadedMedia> {
   const { signal, fetchImpl } = options
 
   if (signal?.aborted) {
@@ -2435,7 +2452,7 @@ async function uploadPreprocessedImageToR2(
       '/api/admin/r2-media-upload/complete',
       {
         method: 'POST',
-        body: { upload_ticket: uploadTicket },
+        body: { upload_ticket: uploadTicket, ...displayDimensions(processed.width, processed.height) },
         signal,
         fetchImpl,
         strictJson: true,
@@ -2463,7 +2480,7 @@ async function uploadPreprocessedImageToR2(
     )
   }
 
-  return verifiedCdnUrl
+  return uploadedMedia(verifiedCdnUrl, completed, processed)
 }
 
 /**
@@ -2509,7 +2526,7 @@ export async function uploadAdminVideoDirect(
     throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
   }
 
-  const primaryUrl = await uploadPreparedVideoBlobToR2(bundle.primary.blob, {
+  const primary = await uploadPreparedVideoBlobToR2(bundle.primary, {
     signal,
     fetchImpl,
     r2UrlOverrides: options.r2UrlOverrides,
@@ -2520,13 +2537,13 @@ export async function uploadAdminVideoDirect(
     },
   })
 
-  let coverVideoUrl: string | undefined
+  let coverVideo: UploadedMedia | undefined
   if (bundle.derivedCoverVideo) {
     if (signal?.aborted) {
       throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
     }
     try {
-      coverVideoUrl = await uploadPreparedVideoBlobToR2(bundle.derivedCoverVideo.blob, {
+      coverVideo = await uploadPreparedVideoBlobToR2(bundle.derivedCoverVideo, {
         signal,
         fetchImpl,
         r2UrlOverrides: options.r2UrlOverrides,
@@ -2544,14 +2561,14 @@ export async function uploadAdminVideoDirect(
     }
   }
 
-  let posterImageUrl: string | undefined
+  let posterImage: UploadedMedia | undefined
   if (bundle.derivedPosterImage) {
     if (signal?.aborted) {
       throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
     }
     try {
       options.onProgress?.({ stage: 'uploading_poster' })
-      posterImageUrl = await uploadPreprocessedImageToR2(bundle.derivedPosterImage, {
+      posterImage = await uploadPreprocessedImageToR2(bundle.derivedPosterImage, {
         signal,
         fetchImpl,
         r2UrlOverrides: options.r2UrlOverrides,
@@ -2565,15 +2582,15 @@ export async function uploadAdminVideoDirect(
   }
 
   return {
-    url: primaryUrl,
-    ...(coverVideoUrl ? { coverVideoUrl } : {}),
-    ...(posterImageUrl ? { posterImageUrl } : {}),
+    ...primary,
+    ...(coverVideo ? { coverVideo, coverVideoUrl: coverVideo.url } : {}),
+    ...(posterImage ? { posterImage, posterImageUrl: posterImage.url } : {}),
     primaryBytes: bundle.primary.sizeBytes,
     originalBytes: bundle.primary.originalSizeBytes,
-    ...(coverVideoUrl && bundle.derivedCoverVideo
+    ...(coverVideo && bundle.derivedCoverVideo
       ? { coverBytes: bundle.derivedCoverVideo.sizeBytes }
       : {}),
-    ...(posterImageUrl && bundle.derivedPosterImage
+    ...(posterImage && bundle.derivedPosterImage
       ? { posterBytes: bundle.derivedPosterImage.sizeBytes }
       : {}),
   }

@@ -126,6 +126,18 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
     return createPaymentIntent(rt,{actor:holder,id:fresh.access_token,ip:'192.0.2.1',
       body:{payment_provider:provider,idempotency_key:key,billing_address:billing}})
   }
+  if (plan.method === 'Afterpay') {
+    const closed = await newTrade('customer-cancel')
+    const body: Row = { ...trades.get(closed.intent_no), payment_id: 'trade-' + closed.intent_no,
+      notice_type: 'transaction', response_type: '1', payment_status: '0', payment_authType: '0',
+      payment_details: '80101:Customer canceled transaction' }
+    body.signValue = sha256(RESPONSE_FIELDS.map(k => body[k] ?? '').join('') + code)
+    await confirmCustomWebhook(rt, 'ocean', closed.intent_no, { body, headers: {} })
+    queryResult = '0'
+    const result = await confirm(closed.return_ref)
+    assert.equal(result.status, 'cancelled')
+    assert.equal(result.safe_to_retry, true)
+  }
   // A missing trade, a preauthorization, or a lost close reply cannot allow a new charge.
   const approved=await newTrade('approved')
   queryResult='2'

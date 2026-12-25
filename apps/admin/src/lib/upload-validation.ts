@@ -1,3 +1,6 @@
+import { displayDimensions } from '@d4u/contracts/media-upload'
+import { validatePublishedAdminCdnUrl } from './r2-upload-url'
+
 /**
  * Streaming request-size guard & real multipart image MIME + Magic Bytes validator
  * for `/api/admin-upload` (P1-10).
@@ -133,7 +136,7 @@ export function detectImageMagicMime(bytes: Uint8Array): string | null {
 }
 
 export type MultipartImageValidationResult =
-  | { ok: true; fileCount: number }
+  | { ok: true; fileCount: number; form: FormData }
   | { ok: false; status: number; code: string; message: string }
 
 /**
@@ -230,5 +233,31 @@ export async function validateMultipartImageUpload(
     }
   }
 
-  return { ok: true, fileCount: fileEntries.length }
+  const form = new FormData()
+  for (const file of fileEntries) form.append('files', file)
+  // A single form-level hint cannot describe several different files.
+  const dimension = (key: string) => {
+    const values = formData.getAll(key)
+    const value = values[0]
+    return values.length === 1 && typeof value === 'string' && /^\d{1,4}$/.test(value) ? Number(value) : null
+  }
+  const size = displayDimensions(dimension('width'), dimension('height'))
+  if (fileEntries.length === 1 && size) {
+    form.set('width', String(size.width))
+    form.set('height', String(size.height))
+  }
+  return { ok: true, fileCount: fileEntries.length, form }
+}
+
+export function rebuildMultipartImageResponse(files: unknown, count: number) {
+  if (!Array.isArray(files) || files.length !== count) return null
+  const result = []
+  for (const file of files) {
+    const url = validatePublishedAdminCdnUrl(file?.url, 'image', {
+      stagingPrefix: process.env.R2_UPLOAD_PATH_PREFIX,
+    })
+    if (!url || typeof file.id !== 'string' || !file.id.trim()) return null
+    result.push({ id: file.id, url, ...displayDimensions(file.width, file.height) })
+  }
+  return { files: result }
 }

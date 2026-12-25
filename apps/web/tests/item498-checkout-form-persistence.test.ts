@@ -2257,7 +2257,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
 
     await inspectDraft(p, origin, /1direct@|Alex|Broadway|Park Ave|2125550111|4111111111111111|cvv/i)
 
-    // 1. Return via /pay/return?cancelled=1 -> 100% restored
+    // Hosted cancellation without a cancelled query flag restores the same card draft.
     await p.goto(`/pay/${CARD_TOKEN_A}`, { waitUntil: 'networkidle' })
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
     assert.equal(await p.inputValue('#card-email'), '1direct@gmail.com')
@@ -2267,7 +2267,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'secure.oceanpayment.com')
     const returnRef = lastReturnRefByToken[CARD_TOKEN_A]
-    await p.goto(`/pay/return?ref=${encodeURIComponent(returnRef)}&cancelled=1`, { waitUntil: 'networkidle' })
+    await p.goto(`/pay/return?ref=${encodeURIComponent(returnRef)}`, { waitUntil: 'networkidle' })
     await p.waitForURL((u) => u.pathname === `/pay/${CARD_TOKEN_A}`)
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
     assert.equal(await p.inputValue('#card-email'), '1direct@gmail.com')

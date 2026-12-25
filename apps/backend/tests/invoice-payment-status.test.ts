@@ -114,3 +114,23 @@ test('A full refund closes the payment link and a partial refund keeps the order
   assert.deepEqual(refunded, { status: 'refunded' })
   assert.equal(canPayInvoice(refunded.status), false)
 })
+
+test('verified customer cancellation reopens an unpaid invoice without hiding declines or funds', () => {
+  for (const [provider_id, payment_details, expected] of [
+    ['pp_oceanpayment-applepay_oceanpayment', '50008:Transaction canceled by customer', 'unpaid'],
+    ['pp_oceanpayment-afterpay_oceanpayment', '80101:Customer canceled transaction', 'unpaid'],
+    [card.provider_id, '80005:Cancelled', 'unpaid'],
+    [card.provider_id, 'Transaction CANCELLED by buyer', 'unpaid'],
+    [card.provider_id, '80010:Transaction Do Not Honour', 'failed'],
+    [card.provider_id, 'Transaction declined', 'failed'],
+  ]) {
+    const order = (payment_status: string, captured_amount = 0) => ({
+      status: 'pending', payment_collections: [{ captured_amount, payment_sessions: [{ ...card, provider_id, status: 'error' }] }],
+      invoice_receipts: { 'ocean-receipt:card': { payment_status, payment_details, payment_authType: '0' } },
+    })
+    assert.equal(invoicePaymentState(invoice, order('0')).status, expected)
+    assert.equal(invoicePaymentState(invoice, order('-1')).status, 'on_hold')
+    assert.equal(invoicePaymentState(invoice, order('1')).status, 'on_hold')
+    assert.equal(invoicePaymentState(invoice, order('0', 10)).status, 'paid')
+  }
+})

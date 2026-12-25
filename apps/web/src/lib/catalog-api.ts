@@ -3269,16 +3269,50 @@ export function projectHydratedWishlistProduct(
     return null
   }
 
+  const pickPairedDimensions = (
+    ...pairs: Array<[unknown, unknown]>
+  ): { width: unknown; height: unknown } => {
+    for (const [w, h] of pairs) {
+      if (w !== undefined && w !== null && h !== undefined && h !== null) {
+        return { width: w, height: h }
+      }
+    }
+    return { width: null, height: null }
+  }
+
+  const coverDims = pickPairedDimensions(
+    [rec.cover_video_width, rec.cover_video_height],
+    [metadata?.catalog_cover_video_width, metadata?.catalog_cover_video_height],
+    [metadata?.cover_video_width, metadata?.cover_video_height]
+  )
+  const imageDims = pickPairedDimensions(
+    [rec.image_width, rec.image_height],
+    [metadata?.image_width, metadata?.image_height],
+    [legacy?.image_width, legacy?.image_height]
+  )
+  const detailDims = pickPairedDimensions(
+    [rec.video_width, rec.video_height],
+    [rec.detail_video_width, rec.detail_video_height],
+    [legacy?.video_width, legacy?.video_height],
+    [metadata?.video_width, metadata?.video_height]
+  )
+
   return projectProductCard({
     id,
     handle,
     title,
     subtitle: rec.subtitle ?? null,
     thumbnail: rec.thumbnail ?? legacy?.image ?? null,
+    image_width: imageDims.width,
+    image_height: imageDims.height,
     cover_video_url: rec.cover_video_url ?? metadata?.catalog_cover_video ?? null,
-    video_url: legacy?.video ?? metadata?.video ?? null,
-    video_width: legacy?.video_width ?? metadata?.video_width ?? null,
-    video_height: legacy?.video_height ?? metadata?.video_height ?? null,
+    cover_video_width: coverDims.width,
+    cover_video_height: coverDims.height,
+    video_url: rec.video_url ?? legacy?.video ?? metadata?.video ?? null,
+    video_width: detailDims.width,
+    video_height: detailDims.height,
+    detail_video_width: detailDims.width,
+    detail_video_height: detailDims.height,
     images: rec.images,
     gallery_images: legacy?.gallery_images,
     currency_code: currencyCode,

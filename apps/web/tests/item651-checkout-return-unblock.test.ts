@@ -235,12 +235,12 @@ const ALL_METHODS = [
 ]
 
 describe('Item 651: Editable checkout during unconfirmed returns and protection after capture', () => {
-  it('/checkout/return immediately redirects back to editable /checkout?return_ref=... on initiating, verifying, awaiting_provider, and transient errors without clearing cart or showing deadlock copy', async (t) => {
-    for (const unconfirmedState of ['initiating', 'verifying', 'awaiting_provider', 'network_error'] as const) {
+  it('/checkout/return preserves drafts, routes cancellations silently, shows real declines and resumes unconfirmed returns', async (t) => {
+    for (const returnState of ['initiating', 'verifying', 'awaiting_provider', 'network_error', 'cancelled', 'declined'] as const) {
       const replaced: string[] = []
       let cartCleared = 0
       let draftCleared = 0
-      const ref = `chk_651_${unconfirmedState}`
+      const ref = `chk_651_${returnState}`
 
       const render = component(t, 'checkout/CheckoutReturnClient', {
         'next/navigation': {
@@ -262,13 +262,13 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
         '@/lib/cart-api': {
           ...cartApi,
           completeCheckoutAttempt: async () => {
-            if (unconfirmedState === 'network_error') throw new Error('Timeout')
+            if (returnState === 'network_error') throw new Error('Timeout')
             return {
               attempt_ref: ref,
               cart_id: 'cart_651',
               provider_id: 'pp_paypal_paypal',
-              state: unconfirmedState,
-              safe_to_retry: false,
+              state: returnState,
+              safe_to_retry: returnState === 'cancelled' || returnState === 'declined',
               amount: '299.00',
               currency_code: 'usd',
             }
@@ -285,18 +285,22 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
         loadingTree,
         (n) => n.type === 'ButtonLink' && n.props?.href === `/checkout?return_ref=${ref}`
       )
-      assert.ok(loadingReturnLink, `${unconfirmedState}: loading screen must provide Return to Checkout link`)
+      assert.ok(loadingReturnLink, `${returnState}: loading screen must provide Return to Checkout link`)
 
       await flushMicrotasks()
       const postTree = render()
 
-      assert.deepEqual(
-        replaced,
-        [`/checkout?return_ref=${ref}`],
-        `${unconfirmedState}: must immediately redirect to /checkout?return_ref=...`
-      )
-      assert.equal(cartCleared, 0, `${unconfirmedState}: must NOT clear cart cookie/local state`)
-      assert.equal(draftCleared, 0, `${unconfirmedState}: must NOT clear user checkout draft`)
+      if (returnState === 'declined') {
+        assert.deepEqual(replaced, [])
+        assert.match(collectText(postTree), /Payment Declined/)
+      } else if (returnState === 'cancelled') {
+        assert.deepEqual(replaced, ['/checkout'])
+        assert.doesNotMatch(collectText(postTree), /Payment Declined|Payment Cancelled/)
+      } else {
+        assert.deepEqual(replaced, [`/checkout?return_ref=${ref}`])
+      }
+      assert.equal(cartCleared, 0, `${returnState}: must NOT clear cart cookie/local state`)
+      assert.equal(draftCleared, 0, `${returnState}: must NOT clear user checkout draft`)
       assert.equal(find(postTree, (n) => n.props?.['data-testid'] === 'checkout-return-verifying'), undefined)
       assert.equal(find(postTree, (n) => n.props?.['data-testid'] === 'checkout-return-awaiting'), undefined)
       const text = collectText(postTree)
@@ -691,8 +695,12 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       }
     }
 
-    // 2. Confirmed captured_pending_allocation -> MUST lock
-    {
+    // Confirmed capture and review stay protected even if the public status still says pending.
+    for (const probe of [
+      { status: 'captured_pending_allocation' },
+      { status: 'pending', status_classification: 'captured' },
+      { status: 'pending', manual_review: true },
+    ]) {
       const render = mountCheckout('CardCheckoutClient', {
         '@/lib/store-api': {
           ...storeApi,
@@ -705,10 +713,9 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
             ...baseCard,
             pending_attempt: {
               intent_id: 'pi_651_captured',
-              status: 'captured_pending_allocation',
+              ...probe,
               method: 'ocean_card',
               safe_to_retry: false,
-              manual_review: false,
             },
           }),
         },
@@ -717,7 +724,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       await flushMicrotasks()
       const tree = render({ token: 'tok_651_cap' })
 
-      assert.equal(find(tree, (n) => n.type === 'CardStatusBanners').props.pendingVerification.status, 'captured_pending_allocation')
+      assert.equal(find(tree, (n) => n.type === 'CardStatusBanners').props.pendingVerification.status, probe.status)
       const payBtn = find(tree, (n) => n.props?.['data-testid'] === 'card-pay-button')
       assert.equal(payBtn.props.disabled, true, '/pay/[token]: confirmed captured_pending_allocation must lock Pay button')
     }
@@ -734,8 +741,8 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       amount: 280,
       currency_code: 'usd',
       email: 'buyer@example.com',
-      shipping_address: null,
-      billing_address: null,
+      shipping_address: SAMPLE_CART.shipping_address,
+      billing_address: SAMPLE_CART.billing_address,
       items: [{ title: 'Custom Ring', quantity: 1, unit_price: 280 }],
       payment_choice: { provider_id: 'pp_paypal_paypal', version: 1 },
       ocean_allowed: true,
@@ -745,6 +752,10 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
 
     let completeCalled = 0
     let fetchCalled = 0
+    let switches = 0
+    let paymentCalls = 0
+    const refresh = Promise.withResolvers<void>()
+    const methodChange = Promise.withResolvers<void>()
     const render = mountCheckout('InvoiceCheckoutClient', {
       '@/lib/store-api': {
         ...storeApi,
@@ -757,8 +768,18 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
           throw new storeApi.StoreApiError(502, 'GATEWAY_TIMEOUT', 'Upstream timeout')
         },
         fetchInvoiceByToken: async () => {
-          fetchCalled += 1
-          return { invoice: sampleInvoice }
+          if (++fetchCalled === 1) return { invoice: sampleInvoice }
+          await refresh.promise
+          return { invoice: { ...sampleInvoice, status: 'paid' } }
+        },
+        switchInvoicePaymentMethod: async () => {
+          switches++
+          await methodChange.promise
+          throw new Error('Late method response')
+        },
+        beginInvoicePaymentSession: async () => {
+          paymentCalls++
+          throw new Error('The invoice was already paid')
         },
       },
     })
@@ -771,10 +792,11 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     const tree = render({ token: 'inv_651', initialPaymentReturn: true })
 
     assert.equal(completeCalled, 1)
-    assert.ok(fetchCalled >= 1, 'failed verify must fall back directly to fetchInvoiceByToken')
+    assert.equal(fetchCalled, 1, 'failed verify must fall back directly to fetchInvoiceByToken')
     assert.equal(new URL(browserState.getHref()).searchParams.has('payment_return'), false)
     assert.equal(find(tree, (n) => n.props?.['data-testid'] === 'invoice-error-card'), undefined)
     assert.ok(find(tree, (n) => n.props?.['data-testid'] === 'invoice-unpaid-checkout'))
+    assert.equal(find(tree, n => n.props?.title === 'Payment Failed'), undefined)
     assert.doesNotMatch(collectText(tree), /Payment Confirmation Pending|do not pay twice/i)
 
     const payBtn = find(tree, (n) => n.props?.['data-testid'] === 'invoice-pay-button')
@@ -785,6 +807,27 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     for (const radio of radios) {
       assert.equal(radio.props.disabled, false, '/payit: all 5 payment radios must stay enabled')
     }
+
+    // Allow an explicit payment during a read. A late paid response must win
+    // over the switch even if that switch fails and would normally fall through.
+    find(tree, n => n.type === 'button' && collectText(n) === 'Refresh Status').props.onClick()
+    const checking = render({ token: 'inv_651', initialPaymentReturn: true })
+    assert.equal(fetchCalled, 2)
+    assert.equal(find(checking, n => n.props?.['data-testid'] === 'invoice-pay-button').props.disabled, false)
+    const klarna = find(checking, n => n.props?.['data-testid'] === 'invoice-method-pp_oceanpayment-klarna_oceanpayment')
+    assert.equal(klarna.props.disabled, false)
+    klarna.props.onChange()
+    const switched = render({ token: 'inv_651', initialPaymentReturn: true })
+    const submit = find(switched, n => n.type === 'form').props.onSubmit
+    submit({ preventDefault() {} })
+    submit({ preventDefault() {} })
+    assert.equal(switches, 1)
+    refresh.resolve()
+    await flushMicrotasks()
+    methodChange.resolve()
+    await flushMicrotasks()
+    assert.equal(paymentCalls, 0)
+    assert.equal(browserState.replacedUrls.at(-1), '/pay/inv_651/thank-you')
   })
 
   it('recognizes captured status even when the public probe still says pending', () => {

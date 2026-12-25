@@ -6,7 +6,7 @@ import {
   type CatalogGetResponse, type CatalogListResponse, type LandingDraftMetadata, type LandingGetResponse,
   type LandingPageDraftInput, type LandingPreviewRequest, type LandingPreviewResponse,
   type LandingSchemaResponse, type LandingValidationResult, type StorefrontConfigResponse,
-} from '@d4u/contracts'
+} from '../../../contracts/src/landing'
 import { api, ApiError, output } from '../runtime'
 import { UpgradeRequired } from '../version'
 

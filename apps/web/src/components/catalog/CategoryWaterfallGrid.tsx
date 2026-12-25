@@ -32,6 +32,7 @@ import {
   type CollectionLayoutMode,
   type CollectionPaginationMode,
   type ProductCardStyleInput,
+  type WaterfallAspectResolutionOptions,
 } from '@/lib/waterfall-layout'
 import {
   appendVirtualMasonryLayout,
@@ -257,6 +258,17 @@ export function CategoryWaterfallGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cardStyleKey]
   )
+  const isPosterOnly =
+    resolvedCardStyle.media_behavior.cover_video_mode === 'poster_only' ||
+    hidePriceAndCta
+  const ignoreDetailVideo = previewMode && !isPosterOnly
+  const aspectOptions = useMemo<WaterfallAspectResolutionOptions | undefined>(() => {
+    if (!isPosterOnly && !ignoreDetailVideo) return undefined
+    return {
+      ...(isPosterOnly ? { posterOnly: true } : {}),
+      ...(ignoreDetailVideo ? { ignoreDetailVideo: true } : {}),
+    }
+  }, [isPosterOnly, ignoreDetailVideo])
   const colMobile = columns.mobile ?? DEFAULT_COLLECTION_COLUMNS.mobile
   const colTablet = columns.tablet ?? DEFAULT_COLLECTION_COLUMNS.tablet
   const colDesktop = columns.desktop ?? DEFAULT_COLLECTION_COLUMNS.desktop
@@ -289,6 +301,7 @@ export function CategoryWaterfallGrid({
   const [columnCount, setColumnCount] = useState<1 | 2 | 3 | 4 | 5>(resolvedColumns.desktop)
   const [layout, setLayout] = useState<VirtualMasonryLayout | null>(null)
   const [slots, setSlots] = useState<RecycledSlot[]>([])
+  const [gridAspectRevision, setGridAspectRevision] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -382,7 +395,12 @@ export function CategoryWaterfallGrid({
     }
 
     const prevLayout = layoutRef.current
-    if (!prevLayout) return
+    if (!prevLayout) {
+      if (layoutMode === 'grid') {
+        setGridAspectRevision((rev) => rev + 1)
+      }
+      return
+    }
 
     const measureEl = measureRef.current
     const canvasTopBefore = measureEl ? measureEl.getBoundingClientRect().top : 0
@@ -430,7 +448,6 @@ export function CategoryWaterfallGrid({
   const handleMediaAspectResolved = useCallback(
     (productId: string, mediaUrl: string, rawRatio: number) => {
       if (
-        layoutMode !== 'waterfall' ||
         resolvedCardStyle.aspect_ratio !== 'natural' ||
         !productId ||
         !mediaUrl ||
@@ -442,10 +459,10 @@ export function CategoryWaterfallGrid({
       const product = productByIdRef.current.get(productId)
       if (!product) return
 
-      const target = resolveWaterfallActiveMediaTarget(product)
+      const target = resolveWaterfallActiveMediaTarget(product, aspectOptions)
       if (
         target.kind === 'none' ||
-        (target.hasKnownServerDimensions && !target.usesFallbackVideoDimensions) ||
+        target.hasKnownServerDimensions ||
         !target.url ||
         !target.aspectKey ||
         target.url !== mediaUrl
@@ -456,7 +473,8 @@ export function CategoryWaterfallGrid({
       const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
         product,
         mediaUrl,
-        rawRatio
+        rawRatio,
+        aspectOptions
       )
       if (!accepted) {
         return
@@ -475,7 +493,7 @@ export function CategoryWaterfallGrid({
 
       aspectBatcherRef.current?.enqueue(accepted.aspectKey, clamped)
     },
-    [layoutMode, resolvedCardStyle.aspect_ratio]
+    [resolvedCardStyle.aspect_ratio, aspectOptions]
   )
 
   const recomputeLayoutFromMeasure = useCallback(
@@ -508,7 +526,9 @@ export function CategoryWaterfallGrid({
         prevLayout.metrics.colCount === nextCols &&
         prevLayout.metrics.gapPx === nextGapPx &&
         prevLayout.metrics.metaHeightPx === nextMetaHeightPx &&
-        prevLayout.metrics.aspectOverride === resolvedCardStyle.aspect_ratio
+        prevLayout.metrics.aspectOverride === resolvedCardStyle.aspect_ratio &&
+        Boolean(prevLayout.metrics.posterOnly) === isPosterOnly &&
+        Boolean(prevLayout.metrics.ignoreDetailVideo) === ignoreDetailVideo
       ) {
         syncVisibleSlotsForLayout(prevLayout)
         return
@@ -522,6 +542,8 @@ export function CategoryWaterfallGrid({
           gapPx: nextGapPx,
           metaHeightPx: nextMetaHeightPx,
           aspectOverride: resolvedCardStyle.aspect_ratio,
+          ...(isPosterOnly ? { posterOnly: true } : {}),
+          ...(ignoreDetailVideo ? { ignoreDetailVideo: true } : {}),
         },
         measuredRatiosRef.current
       )
@@ -536,6 +558,8 @@ export function CategoryWaterfallGrid({
       resolvedColumns,
       density,
       resolvedCardStyle,
+      isPosterOnly,
+      ignoreDetailVideo,
       syncVisibleSlotsForLayout,
     ]
   )
@@ -558,7 +582,11 @@ export function CategoryWaterfallGrid({
     }
     productByIdRef.current = nextById
     const nextMeasured = new Map<string, number>()
-    sharedWaterfallAspectCache.seedInto(filteredInitialProducts, nextMeasured)
+    sharedWaterfallAspectCache.seedInto(
+      filteredInitialProducts,
+      nextMeasured,
+      aspectOptions
+    )
     measuredRatiosRef.current = nextMeasured
 
     productsRef.current = filteredInitialProducts
@@ -617,10 +645,14 @@ export function CategoryWaterfallGrid({
     if (!measureEl || typeof window === 'undefined') return
 
     // Seed client-cached aspect ratios AFTER hydration so SSR and initial hydration stay identical
-    sharedWaterfallAspectCache.seedInto(
+    const seededCount = sharedWaterfallAspectCache.seedInto(
       productsRef.current,
-      measuredRatiosRef.current
+      measuredRatiosRef.current,
+      aspectOptions
     )
+    if (layoutMode === 'grid' && seededCount > 0) {
+      setGridAspectRevision((rev) => rev + 1)
+    }
     recomputeLayoutFromMeasure(productsRef.current, true)
 
     const scheduleScrollSync = () => {
@@ -768,7 +800,8 @@ export function CategoryWaterfallGrid({
           }
           sharedWaterfallAspectCache.seedInto(
             uniqueIncoming,
-            measuredRatiosRef.current
+            measuredRatiosRef.current,
+            aspectOptions
           )
 
           const nextProducts = [...productsRef.current, ...uniqueIncoming]
@@ -913,20 +946,42 @@ export function CategoryWaterfallGrid({
         <div ref={measureRef} className="relative w-full">
           {!isVirtualized ? (
             /* Zero-jump semantic SSR grid (and native grid mode): SEO-indexable links & identical Row 1 geometry */
-            <div className={staticGridClass}>
-              {products.map((product, index) => (
-                <div key={product.id} className="min-w-0">
-                  <WaterfallProductCard
-                    product={product}
-                    index={index}
-                    aspect={computeWaterfallAspectRatio(product, resolvedCardStyle.aspect_ratio)}
-                    cardStyle={resolvedCardStyle}
-                    previewMode={previewMode}
-                    hidePriceAndCta={hidePriceAndCta}
-                    onProductNavigate={onProductNavigate}
-                  />
-                </div>
-              ))}
+            <div className={staticGridClass} data-grid-aspect-revision={gridAspectRevision}>
+              {products.map((product, index) => {
+                const isInteractiveGrid =
+                  layoutMode === 'grid' && resolvedCardStyle.aspect_ratio === 'natural'
+                return (
+                  <div key={product.id} className="min-w-0">
+                    <WaterfallProductCard
+                      product={product}
+                      index={index}
+                      aspect={computeWaterfallAspectRatio(
+                        product,
+                        resolvedCardStyle.aspect_ratio,
+                        isInteractiveGrid ? measuredRatiosRef.current : undefined,
+                        aspectOptions
+                      )}
+                      needsAspectProbe={
+                        isInteractiveGrid
+                          ? needsWaterfallAspectProbe(
+                              product,
+                              measuredRatiosRef.current,
+                              resolvedCardStyle.aspect_ratio,
+                              aspectOptions
+                            )
+                          : false
+                      }
+                      onMediaAspectResolved={
+                        isInteractiveGrid ? handleMediaAspectResolved : undefined
+                      }
+                      cardStyle={resolvedCardStyle}
+                      previewMode={previewMode}
+                      hidePriceAndCta={hidePriceAndCta}
+                      onProductNavigate={onProductNavigate}
+                    />
+                  </div>
+                )
+              })}
             </div>
           ) : (
             /* True fixed-pool DOM-recycling virtual canvas (keys = slot.slotId) */
@@ -959,7 +1014,8 @@ export function CategoryWaterfallGrid({
                         ? needsWaterfallAspectProbe(
                             item,
                             measuredRatiosRef.current,
-                            resolvedCardStyle.aspect_ratio
+                            resolvedCardStyle.aspect_ratio,
+                            aspectOptions
                           )
                         : false
                     }

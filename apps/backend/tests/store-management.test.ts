@@ -16,10 +16,11 @@ const productAttributes={specifications:'ring size',short_description:'',persona
  is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,full_payment_only:true,sort:0,video:''}
 
 async function productFixture(t:TestContext,url:string,id:string,metadata:Record<string,unknown>|null,beforeSave?:(pg:PGlite)=>Promise<void>){
+ t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:404}))
  const pg=new PGlite()
  t.after(()=>pg.close())
  await pg.exec(`
-  CREATE TABLE product(id text PRIMARY KEY,title text,metadata jsonb,updated_at timestamptz,deleted_at timestamptz);
+  CREATE TABLE product(id text PRIMARY KEY,title text,thumbnail text,metadata jsonb,updated_at timestamptz,deleted_at timestamptz);
   CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
   CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
   CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE SQL AS 'SELECT $1';
@@ -147,7 +148,9 @@ test('Catalog covers round-trip independently, preserve other keys and support e
  const save=async(changes:Record<string,unknown>)=> (await saveManagement({...req,body:{id,
   attributes:{...productAttributes,video,...changes}}},res) as any).product.metadata
  assert.equal((await load()).catalog_cover_video,null)
- const first=await save({catalog_cover_video:cover,video:undefined})
+ const first=await save({catalog_cover_video:cover,video:undefined,cover_video_width:600,cover_video_height:900})
+ assert.equal(first.catalog_cover_video_width,600)
+ assert.equal(first.catalog_cover_video_height,900)
  assert.equal(first.catalog_cover_video,cover)
  assert.equal(first.legacy.video,video)
  assert.equal(Object.hasOwn(first.legacy,'catalog_cover_video'),false)
@@ -161,7 +164,7 @@ test('Catalog covers round-trip independently, preserve other keys and support e
  for(const value of invalid)for(const field of ['video','catalog_cover_video']){
   await assert.rejects(()=>save({[field]:value}),{message:'Use a valid HTTPS MP4 video link from the store media library.'})
  }
- assert.deepEqual((await service.retrieveProduct()).metadata,first)
+ assert.deepEqual((await service.retrieveProduct()).metadata,{...first,legacy:{...first.legacy,video_width:null,video_height:null}})
  for(const clear of [null,'']){
   const updated=await save({catalog_cover_video:video,video:cover})
   assert.equal(updated.legacy.video,cover)
@@ -169,7 +172,7 @@ test('Catalog covers round-trip independently, preserve other keys and support e
   const result=await save({catalog_cover_video:clear})
   assert.equal(Object.hasOwn(result,'catalog_cover_video'),false)
   assert.equal((await load()).catalog_cover_video,null)
-  assert.deepEqual(result,{source:'import',nullable:null,parallel:true,legacy:{id:9,...productAttributes,video,semi_full_payment_only:true}})
+  assert.deepEqual(result,{source:'import',nullable:null,parallel:true,catalog_cover_video_width:null,catalog_cover_video_height:null,legacy:{id:9,...productAttributes,video,video_width:null,video_height:null,semi_full_payment_only:true}})
  }
 })
 
@@ -296,6 +299,12 @@ test('Native product metadata validates single and batch writes (including all 4
   ()=>check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{legacy:{video:encodedCover}}}]},true),
   {message:SAME_PRODUCT_VIDEO_ERROR}
  )
+ const media:any={thumbnail:'https://img.365d4u.com/new.jpg',metadata:{image_width:200,image_height:310,
+  catalog_cover_video:cover,catalog_cover_video_width:1920,catalog_cover_video_height:1080,
+  legacy:{video:detail,video_width:720,video_height:1280}}}
+ await check('/admin/products/prod_Native1',media,true)
+ assert.deepEqual([media.metadata.image_width,media.metadata.image_height,media.metadata.catalog_cover_video_width,
+  media.metadata.legacy.video_height],[200,310,1920,1280])
  // Swapping both slots in one request (cover=B, detail=A) succeeds cleanly
  await check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:detail,legacy:{video:cover}}},true,{id:'prod_Native1'})
  await check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{catalog_cover_video:detail,legacy:{video:cover}}}]},true)
@@ -303,10 +312,10 @@ test('Native product metadata validates single and batch writes (including all 4
  for(const clear of [null,'']){
   const update={metadata:{catalog_cover_video:clear}}
   await check('/admin/products/prod_Native1?fields=metadata',update,true)
-  assert.deepEqual(mergeMetadata(existing,update.metadata),{legacy:existing.legacy,marker:true})
+  assert.deepEqual(mergeMetadata(existing,update.metadata),{legacy:existing.legacy,marker:true,catalog_cover_video_width:null,catalog_cover_video_height:null})
   const create={metadata:{catalog_cover_video:clear,source:'new'}}
   await check('/admin/products/batch',{create:[create],update:[{metadata:{catalog_cover_video:cover}}]})
-  assert.deepEqual(create.metadata,{source:'new'})
+  assert.deepEqual(create.metadata,{source:'new',catalog_cover_video_width:null,catalog_cover_video_height:null})
  }
 })
 
@@ -472,7 +481,7 @@ for(const metadata of [null,{legacy:[]},{legacy:''}]){
    const res={setHeader(){},json:(value:any)=>value} as any
    await saveManagement({...req,body:{id,attributes:productAttributes}},res)
    const loaded=await getManagement({...req,query:{id}},res) as any
-   assert.deepEqual(loaded.attributes,{...productAttributes,catalog_cover_video:null,semi_full_payment_only:true})
+   assert.deepEqual(loaded.attributes,{...productAttributes,video_width:null,video_height:null,catalog_cover_video:null,cover_video_width:null,cover_video_height:null,semi_full_payment_only:true})
   }finally{
    if(prevDb===undefined)delete process.env.DATABASE_URL
    else process.env.DATABASE_URL=prevDb

@@ -1,6 +1,7 @@
 import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
 import { normalizeComparableVideoUrl, storefrontHttpsUrl, storefrontProductVideoUrl } from './storefront'
 import { ContractValidationError, ContractErrorCode } from './errors'
+import { validUploadDimensions, type UploadDimensions } from './media-upload'
 import type { StaffPermission } from './staff-access'
 
 export type CliDomain = 'catalog' | 'reviews' | 'daily'
@@ -30,8 +31,8 @@ export type CliLoginResult =
   | { status: 'approved'; access_token: string; expires_at: string; user: CliStaffUser }
 
 export const CATALOG_CLI_VIDEO_MAX_BYTES = 50 * 1024 * 1024
-export const D4U_CLI_MIN_VERSION = '0.7.0'
-export const D4U_CLI_LATEST_VERSION = '0.8.0'
+export const D4U_CLI_MIN_VERSION = '0.9.0'
+export const D4U_CLI_LATEST_VERSION = '0.9.0'
 export const DEFAULT_CLI_MIN_VERSION = D4U_CLI_MIN_VERSION
 export const DEFAULT_CLI_LATEST_VERSION = D4U_CLI_LATEST_VERSION
 export const CATALOG_CLI_DEFAULT_MIN_VERSION = DEFAULT_CLI_MIN_VERSION
@@ -72,7 +73,16 @@ interface CatalogCliBase {
   tags?: string[]
   collection?: string | null
   images?: string[]
-  thumbnail?: string
+  thumbnail?: string | null
+  cover_video_width?: number | null
+  cover_video_height?: number | null
+  detail_video_width?: number | null
+  detail_video_height?: number | null
+  image_width?: number | null
+  image_height?: number | null
+  video_width?: number | null
+  video_height?: number | null
+  gallery_images?: ({ url: string } & UploadDimensions)[]
   fresh_drops_weight?: number
   catalog_cover_video?: string | null
   video?: string | null
@@ -93,7 +103,8 @@ export interface CatalogCliTaxonomyResponse {
   default_location: { id: string; name: string }
   fields: Record<string, string>
 }
-export interface CatalogCliStatusItem {
+export interface CatalogCliStatusItem extends Pick<CatalogCliBase,'image_width'|'image_height'|
+  'cover_video_width'|'cover_video_height'|'detail_video_width'|'detail_video_height'|'video_width'|'video_height'> {
   product_id: string
   handle: string
   title: string
@@ -108,7 +119,7 @@ export interface CatalogCliStatusItem {
   admin_url: string
   storefront_url: string
 }
-export type CatalogCliUpsertResult = CatalogCliStatusItem & { action: 'created' | 'updated' }
+export type CatalogCliUpsertResult = CatalogCliStatusItem & { action: 'created' | 'updated'; gallery_images?: CatalogCliBase['gallery_images'] }
 export interface CatalogCliPublishResult {
   published: CatalogCliStatusItem[]
   failed: { handle?: string; product_id?: string; message: string }[]
@@ -203,7 +214,8 @@ function standard(input: Record<string, unknown>) {
 export function validateCatalogCliProductManifest(value: unknown, local = true): CatalogCliProductManifest {
   object(value, 'product')
   const common = ['mode','handle','title','status','subtitle','description','categories','tags','collection',
-    'images','thumbnail','catalog_cover_video','video','fresh_drops_weight']
+    'images','thumbnail','catalog_cover_video','video','fresh_drops_weight','gallery_images',
+    ...['image','cover_video','detail_video','video'].flatMap(k => [k+'_width',k+'_height'])]
   const fields = value.mode === 'standard' ? ['options','variants','seckill'] : ['deposit_cents',
     'estimated_total_min_cents','estimated_total_max_cents','estimated_price_note','self_serve_deposit_enabled']
   object(value, 'product', [...common,...fields])
@@ -215,7 +227,19 @@ export function validateCatalogCliProductManifest(value: unknown, local = true):
   if (value.collection != null) text(value.collection, 'collection')
   if (value.fresh_drops_weight !== undefined) quantity(value.fresh_drops_weight, 'fresh_drops_weight')
   for (const image of (value.images as string[] | undefined) ?? []) media(image, false, local)
-  if (value.thumbnail !== undefined) text(value.thumbnail, 'thumbnail')
+  for (const k of ['image','cover_video','detail_video','video']) {
+    if (!validUploadDimensions({width:value[k+'_width'],height:value[k+'_height']})) invalid('Invalid dimensions: '+k)
+  }
+  if (value.gallery_images !== undefined) {
+    if (!Array.isArray(value.gallery_images)) invalid('Expected gallery_images array')
+    for (const item of value.gallery_images) {
+      object(item,'gallery image',['url','width','height'])
+      text(item.url,'gallery image')
+      media(item.url,false,local)
+      if (!validUploadDimensions(item)) invalid('Invalid gallery dimensions')
+    }
+  }
+  if (value.thumbnail != null) text(value.thumbnail, 'thumbnail')
   media(value.thumbnail, false, local)
   const { catalog_cover_video: cover, video } = value
   media(cover, true, local)

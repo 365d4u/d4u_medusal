@@ -183,7 +183,7 @@ export function translateBillTimeBasis(
 }
 
 export function billListTimeHint(basis: PaymentBillTimeBasis, locale: AdminLocale = 'zh-CN') {
-  return basis === 'missing_review' ? translateBillTimeBasis(basis, locale) : null
+  return basis === 'missing_review' || basis === 'unpaid' ? translateBillTimeBasis(basis, locale) : null
 }
 
 export function billSearchSubmission(input: string) {

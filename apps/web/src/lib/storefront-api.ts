@@ -147,6 +147,8 @@ export interface CatalogProductCard {
   video_url: string | null
   video_width: number | null
   video_height: number | null
+  detail_video_width?: number | null
+  detail_video_height?: number | null
   price: string | null
   compareAtPrice: string | null
   currencyCode: string
@@ -795,6 +797,13 @@ export function projectProductCard(
     if (parsedWidth !== null && parsedHeight !== null) {
       videoWidth = parsedWidth
       videoHeight = parsedHeight
+    } else {
+      const parsedDetailWidth = parseVideoDimension(rec.detail_video_width)
+      const parsedDetailHeight = parseVideoDimension(rec.detail_video_height)
+      if (parsedDetailWidth !== null && parsedDetailHeight !== null) {
+        videoWidth = parsedDetailWidth
+        videoHeight = parsedDetailHeight
+      }
     }
   }
 
@@ -927,6 +936,9 @@ export function projectProductCard(
     video_url: videoUrl,
     video_width: videoWidth,
     video_height: videoHeight,
+    ...(videoWidth !== null && videoHeight !== null
+      ? { detail_video_width: videoWidth, detail_video_height: videoHeight }
+      : {}),
     price: effectivePrice,
     compareAtPrice,
     currencyCode,

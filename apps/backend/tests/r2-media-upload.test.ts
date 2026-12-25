@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { Readable } from 'node:stream'
 import { sign } from 'jsonwebtoken'
 import middlewares from '../src/api/middlewares'
 import { POST as adminPrepare } from '../src/api/admin/r2-media-upload/prepare/route'
@@ -89,6 +90,11 @@ function mockR2(t: TestContext) {
     if (!file) throw { $metadata: { httpStatusCode: 404 } }
     if (command instanceof HeadObjectCommand) return file
     if (command instanceof GetObjectCommand) {
+      if (command.input.Range === 'bytes=0-65535') {
+        const data = Buffer.alloc(file.ContentLength)
+        file.header.copy(data)
+        return { ...file,ContentRange:'bytes 0-'+(data.length-1)+'/'+data.length,Body:Readable.from([data]) }
+      }
       const length = Math.min(file.ContentLength, command.input.Range === 'bytes=0-11' ? 12 : 32)
       const bytes = Buffer.alloc(length)
       file.header.copy(bytes)
@@ -174,12 +180,12 @@ test('HEAD and bounded range verify all image types before conditional publish a
     const res = await finish()
     assert.equal(res.code, 200)
     const { key } = res.data
-    assert.deepEqual(res.data, { key, url: 'https://img.3654u.top/' + key, content_type: mime, size_bytes: bytes })
+    assert.deepEqual(res.data, { key, url: 'https://img.3654u.top/' + key, content_type: mime, size_bytes: bytes, width:null,height:null })
     assert.equal(key.split('.').pop(), ext)
     if (store) assert.equal(validReviewMedia({ type: 'image', url: res.data.url }), true)
     else assert.match(key, /^test_c365\/medusa\/gold-ring-[0-9A-HJKMNP-TV-Z]{26}\.webp$/)
     assert.deepEqual(calls.map(c => c.constructor.name), ['HeadObjectCommand', 'HeadObjectCommand',
-      'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand'])
+      'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand', 'GetObjectCommand'])
     assert.equal(calls[1].input.Key, pending)
     assert.deepEqual(calls[2].input, { Bucket: bucket, Key: pending, Range: 'bytes=0-31', IfMatch: etag })
     assert.deepEqual(calls[3].input, {
@@ -574,4 +580,14 @@ test('category images and videos bind the slot, verify magic, copy the same ETag
     assert((await run(asset,prepare.data.upload_ticket)).code>=400)
     assert(!objects.has(bad))
   }
+})
+
+test('published image and idempotent retry return server display dimensions',async t=>{
+  fixture(t)
+  const {put} = mockR2(t)
+  const {pending,finish} = await stage(false,'image/gif',24)
+  put(pending,Buffer.from('47494638396180026801','hex'),{ContentLength:24,ContentType:'image/gif'})
+  const first = await finish()
+  assert.deepEqual([first.data.width,first.data.height],[640,360])
+  assert.deepEqual((await finish()).data,first.data)
 })

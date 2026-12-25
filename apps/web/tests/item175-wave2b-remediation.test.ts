@@ -821,6 +821,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
         '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
         './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
         '@/lib/account-api': {
+          fetchAccountSession: async () => ({ authenticated: true }),
           fetchAccountAddresses: async () => {
             addressCalls += 1
             return { addresses: [] }
@@ -1008,6 +1009,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
         '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
         './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
         '@/lib/account-api': {
+          fetchAccountSession: async () => ({ authenticated: true }),
           fetchAccountAddresses: async () => ({ addresses: ++accountLoads === 1 ? [] : [addrB] }),
         },
         '@/lib/cart-api': {
@@ -2337,7 +2339,11 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
         '@/components/ui/Card': { Card: 'Card' },
         '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
         './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
-        '@/lib/account-api': { fetchAccountAddresses: async () => ({ addresses: [] }), createAccountAddress },
+        '@/lib/account-api': {
+          fetchAccountSession: async () => ({ authenticated: true }),
+          fetchAccountAddresses: async () => ({ addresses: [] }),
+          createAccountAddress,
+        },
         '@/lib/cart-api': {
           ...cartApi,
           fetchCheckoutPaymentMethods: async () => ({

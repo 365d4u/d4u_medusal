@@ -28,7 +28,7 @@ async function fixture(t) {
       return
     }
     assert.equal(req.headers.authorization,'Bearer local-cli-test')
-    assert.equal(req.headers['x-d4u-cli-version'],'0.8.0')
+    assert.equal(req.headers['x-d4u-cli-version'],'0.9.0')
     commands.push(req.headers['x-d4u-cli-command'])
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined
     const path = req.url.replace('/admin/catalog-cli/categories/','')
@@ -130,5 +130,5 @@ test('mobile image compression, dry run and unauthenticated direct PUT',async t=
   await run(args)
   assert.deepEqual(calls.map(c=>c.path),['media/prepare','media/complete'])
   assert.equal(calls[0].body.content_type,'image/webp')
-  assert.deepEqual(calls[1].body,{category:'rings',slot:'banner-mobile',kind:'image',upload_ticket:'ticket'})
+  assert.deepEqual(calls[1].body,{category:'rings',slot:'banner-mobile',kind:'image',width:1200,height:600,upload_ticket:'ticket'})
 })

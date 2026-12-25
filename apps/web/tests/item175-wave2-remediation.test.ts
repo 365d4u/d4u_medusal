@@ -509,6 +509,7 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
       '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
       './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
       '@/lib/account-api': {
+        fetchAccountSession: async () => ({ authenticated: true }),
         fetchAccountAddresses: async () => {
           addressFetchCount += 1
           return { addresses: addressFetchCount === 1 ? [addrA] : [addrB] }

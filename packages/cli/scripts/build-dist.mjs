@@ -11,8 +11,8 @@ const root = dirname(scripts)
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
-  'min-version': { type: 'string', default: '0.7.0' },
-  'upgrade-message': { type: 'string', default: 'v0.8.0 新增分类页草稿预览、发布与回滚。' },
+  'min-version': { type: 'string', default: '0.9.0' },
+  'upgrade-message': { type: 'string', default: 'v0.9.0 商品媒体上传自动记录旋转校正后的显示宽高。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)

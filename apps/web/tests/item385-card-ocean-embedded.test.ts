@@ -1165,7 +1165,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.statusCalls.length, 2)
   })
 
-  it('Part B4: preserves handoff on PAYMENT_PENDING & UNVERIFIED_PAYMENT, recovers via Check Payment Status, and enforces UNALLOCATED_NEEDS_REFUND lock', async () => {
+  it('Part B4: preserves the handoff while pending, allows editing, and locks UNALLOCATED_NEEDS_REFUND', async () => {
     const token = 'tok_385_pending_01'
     state.cards.set(token, makeCard('CC-385-PENDING'))
     state.intentReplies.set(token, [
@@ -1589,7 +1589,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(state.statusCalls.length, 0)
   })
 
-  it('keeps a post-authorization Apple Pay close locked through duplicate callbacks and a pending reload without cancelling', async () => {
+  it('keeps an unconfirmed Apple Pay close editable through duplicate callbacks and reload without cancelling', async () => {
     await enableWallet()
     const token = 'tok_385_wallet_close'
     state.cards.set(token, makeCard('CC-385-CLOSE'))
@@ -1623,6 +1623,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
     await page.reload()
     await page.locator('[data-testid="card-pay-button"]:enabled').waitFor()
+    assert.deepEqual(state.returnCalls, [{ return_ref: reply.body.return_ref }])
+    assert.equal(state.intentCalls.length, 1)
+    assert.ok(await page.evaluate(tok => sessionStorage.getItem('d4u_card_handoff:' + tok), token))
     assert.equal(await page.getByTestId('card-pending-verification').count(), 0)
     assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), false)
   })

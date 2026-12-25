@@ -225,6 +225,14 @@ test('A returned Oceanpayment session requires a verified result to release the 
     assert.equal((await confirmPaymentReturn(rt, { actor: holder, body: { return_ref: closedIntent.return_ref, cancelled: true } })).safe_to_retry,true)
     assert.equal((await getIntent(pg, closedIntent.id)).status, 'cancelled')
   }
+  const apple = await session(issued.access_token, 'apple-cancel', { payment_provider: 'ocean_applepay', billing_address: billing }, holder)
+  const fields = apple.session!.fields
+  const notice = psp.oceanNotice(fields, 'wallet-closed', { payment_status: '0', payment_details: '50008:Transaction canceled by customer' })
+  await confirmCustomWebhook(rt, 'ocean', apple.intent_no, notice)
+  psp.oceanOrders.set(apple.intent_no, { ...fields, payment_results: '0', auth_status: '0', payment_id: 'wallet-closed' })
+  const result = await confirmPaymentReturn(rt, { actor: holder, body: { return_ref: apple.return_ref } })
+  assert.equal(result.status, 'cancelled')
+  assert.equal(result.safe_to_retry, true)
   const declined = await session(issued.access_token, 'declined-return', { payment_provider: 'ocean_card', billing_address: billing }, holder)
   const { account, terminal, order_number } = declined.session!.fields
   psp.oceanOrders.set(order_number, { account, terminal, order_number, order_currency: 'USD', order_amount: '5.00',

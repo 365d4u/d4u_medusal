@@ -881,6 +881,8 @@ export interface AdminCustomerSummary {
 }
 
 export interface AdminProductImage {
+  width?: number | null
+  height?: number | null
   id?: string
   url: string
 }
@@ -1001,6 +1003,12 @@ export interface ProductAttributesRecord {
   show_on_checkout: boolean
   sort: number
   fresh_drops_weight: number
+  cover_video_width?: number | null
+  cover_video_height?: number | null
+  coverSizeUrl?: string
+  video_width?: number | null
+  video_height?: number | null
+  detailSizeUrl?: string
   catalog_cover_video: string
   video: string
   [key: string]: unknown

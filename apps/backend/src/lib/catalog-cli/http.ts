@@ -17,7 +17,7 @@ function mediaUpload(domain: CliDomain, action: 'prepare' | 'complete', userId: 
   const owner = (domain === 'catalog' ? 'catalog-cli:' : 'catalog-cli-' + domain + ':') + userId
   if (kind === 'image') return directImageUpload(data, res, { scope: scopes[domain], actor_id: owner }, action)
   if (kind === 'video' && (action === 'complete' || data.content_type === 'video/mp4')) {
-    return handleR2VideoUpload({ action, bytes: data.content_length, receipt: data.upload_ticket },
+    return handleR2VideoUpload({ action, bytes: data.content_length, receipt: data.upload_ticket, width:data.width, height:data.height },
       { kind: kinds[domain], actorId: owner }, res, 'catalog')
   }
   return res.status(400).json({ message: 'Expected image or MP4 video' })
