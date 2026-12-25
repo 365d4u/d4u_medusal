@@ -1,14 +1,15 @@
 # 客服文件订单素材管线
 
 在仓库根目录使用 Node 24。默认盘为 /Volumes/Xiaomi PSSD/media，需先挂载。
-本工具只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
+scan、sync、delta 只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
+push 使用独立的 365D IAM 凭证，默认只读对账。显式传入 --apply 会直传 R2 并静默更新订单图库。
 PDS_BASE_URL 或 --base-url 可指定受信任的 HTTPS 服务，命令行优先。
 默认并发 4。网络错误、429 和 5xx 触发指数退避，元数据请求最多重试 4 次，下载最多重试 3 次。下载使用独立 HTTPS 连接，空闲超时 60 秒，单次尝试总时限 15 分钟，最多跟随 5 次 HTTPS 跳转。
 
 ## 运行
 
 以下示例假设已从运营台准备好 website_admin 阶段清单。每次同步前使用最新清单。
-未传 --protected-stages 时只沿用扫描清单中已有的保护标记，工具不会查询运营台。
+未传 --protected-stages 时本地只沿用扫描清单中已有的保护标记。push 还会在服务端重新检查正式订单和图库。
 保护文件可为数组，也可为包含 protected 数组的对象。无效规则会终止执行。
 
 ~~~json
@@ -29,7 +30,7 @@ node --test scripts/pds-order-media/tests/*.mjs
 ~~~
 
 - scan 只读目录元数据，可用 --limit-orders N 限制订单目录数。相同标签会覆盖本地报告。
-  reports 中 Markdown 按判定和阶段汇总，JSON 的 items 保留逐文件记录。
+  reports 中 Markdown 按判定和阶段汇总，JSON 的 items 保留逐文件记录和网盘源时间 source_updated_at。
   为避免备注和文件名泄露个人信息，original_name 是脱敏模式名。请用订单号和 file_id 回查。
 - sync 只消费本工具生成的可信清单。先排除受保护阶段和非 include 项，再按订单、文件数过滤。
   保护范围是整个订单阶段，既有缓存和产物保持原样。未来导入也必须重新应用最新保护名单。
@@ -52,3 +53,39 @@ zero_bytes 表示空文件，corrupt_media 表示缺少有效尺寸，ffprobe_fa
 标准输出为 {"processed":10,"skipped":2,"failed":1} 形式的当次统计。
 有失败时标准错误输出数量，默认退出码仍为 0。传 --fail-on-error 则在全批结束并输出统计后返回 1。
 清单非法、无法持久化断点或失败日志等批次级错误仍会中止任务。
+
+## 订单阶段静默导入
+
+用环境变量 D4U_API_BASE_URL 提供受信任的 Medusa HTTPS 源站，用 D4U_API_TOKEN 提供 d4u 登录所得的 IAM Bearer 凭证值。
+可用 --api-base 覆盖源站，--token-env 指定其他环境变量名。只有本机回环地址允许 HTTP。
+无需 PDS_API_KEY、R2 长期密钥或数据库凭据。请勿把凭证放在命令行、清单或报告里。
+
+~~~sh
+media='/Volumes/Xiaomi PSSD/media'
+cli=scripts/pds-order-media/cli.mjs
+manifest="$media/reports/2026-12-v2-manifest.json"
+node "$cli" push --manifest "$manifest" --workdir "$media" --limit-orders 50 \
+  --protected-stages "$media/protected.json" --report "$media/reports/plan.json" --json
+node "$cli" push --manifest "$manifest" --workdir "$media" --orders CD26DEC0035,CD26DEC0036 \
+  --protected-stages "$media/protected.json" --batch-id dec-pilot-1 --concurrency 4 --apply
+~~~
+
+- 仅处理 include。按 file_id、订单、阶段和 SHA-1（无 SHA-1 时按 revision_id）查找最新完成的断点。
+  忽略未换行尾记录。缺少匹配断点的阶段整体暂缓，以免仅替换部分成品。文件缺失、路径越界、大小或 SHA-256 不符均中止。
+  旧清单未提供源时间时 captured_at 留空，断点的处理时间不会作为拍摄时间。
+- 每批最多 50 单。默认仅调用 plan，输出中文汇总。--json 输出结构化明细，--report 写脱敏 JSON。
+  insert_empty 补齐空阶段，append_pds 同源去重追加。replace_croper 会在验真通过后，**整阶段替换旧同步来源的可见记录**。
+  先核对阶段数、拟删除行数及新增数。请使用完整清单，服务端无法发现清单外遗漏的文件。
+  既有人工上传优先跳过，任意隐藏行转复核，其他来源（含 legacy_shipping_media）跳过。
+  无版本提示按 V1 处理，明确连续的 V1、V2、二稿、三稿等可以分版。含糊改稿、倒插、版本缺口或超过每版 9 个（成品 15 个）转复核。
+- --apply 重新对账后调用 presign 和 commit。仅上传缺失对象，默认并发 4，429、5xx 与网络错误指数退避。
+  412 由服务端继续验真。单阶段事务失败会保留原图库。不会删除对象、改里程碑、写推进队列或发通知，新增可见素材可在 /track 展示。
+  回执追加到 state/push.jsonl。中断时用同一清单重新执行，始终以服务端重查结果为准，已提交阶段不会再次写入。
+- 三个 POST 接口共用 /admin/order-media/pds-import/ 前缀。接受 365D IAM 的 CLI Bearer 或通过来源检查的运营台会话，
+  要求超管、orders 或 custom-orders 权限。后端用 JWT_SECRET（至少 32 个字符）签发绑定环境和员工的 30 分钟 HMAC 计划。
+  只有 NODE_ENV 和 BUSINESS_ENVIRONMENT 同为 test 时才允许缺省，使用进程内随机密钥。重启后该测试凭证失效。
+  预签地址有效 5 分钟。计划和预签地址只保留在内存中。
+
+隔离验活使用本机空白 PG17 的迁移后副本，库名 media_734，127.0.0.1 端口大于 10000。
+在 apps/backend 设置 BUSINESS_ENVIRONMENT=test、DATABASE_URL 和 PDS_MEDIA_TEST_PG_DIR（该实例的数据目录），
+运行 `node --require ts-node/register --test tests/pds-order-media.test.ts`。测试用真实 IAM 路由和模拟对象存储。

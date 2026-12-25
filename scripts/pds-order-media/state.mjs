@@ -39,7 +39,7 @@ export async function matches(path, hash, algorithm) {
   return false
 }
 
-export async function checkpoints(root) {
+export async function checkpoints(root, { readOnly = false } = {}) {
   const path = join(root, 'state/checkpoint.jsonl')
   let data = ''
   try { data = await readFile(path, 'utf8') }
@@ -47,7 +47,7 @@ export async function checkpoints(root) {
   // Only newline-terminated records have committed.
   if (data && !data.endsWith('\n')) {
     data = data.slice(0, data.lastIndexOf('\n') + 1)
-    await save(path, data)
+    if (!readOnly) await save(path, data)
   }
   const key = row => [row.file_id, row.pds_sha1 || row.revision_id, row.stage, row.order_no].join(':')
   const rows = new Map()

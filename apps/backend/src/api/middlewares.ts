@@ -28,6 +28,7 @@ import { protectGenericProduct } from '../lib/generic-custom-product'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { guardNativeProductStatus } from '../lib/admin-product-status'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { requirePdsOrderMedia } from '../lib/pds-order-media-http'
 import { guardLanding, guardCategory } from '../lib/landing-preview'
 import { guardPreview } from '../lib/storefront-preview'
 
@@ -198,7 +199,9 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: '/admin/internal/flow-sync/apply-batch', method:'POST', bodyParser:{sizeLimit:'2mb'} },
-  { matcher: /^\/admin(?!\/catalog-cli(?:\/|$)|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/admin/order-media/pds-import/*', method:'POST', bodyParser:{sizeLimit:'2mb'},
+    middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
+  { matcher: /^\/admin(?!\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: '/admin/products/:id/status', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectGenericProduct, validateNativeProductVideos, guardNativeProductStatus] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },

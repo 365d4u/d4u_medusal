@@ -1,0 +1,167 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { z } from 'zod'
+import { ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey, orderStageMediaMaxBytes, orderStageMediaOrigin,
+  orderStageMediaCommitRequest, stageMediaLimit, type OrderStageMediaBucket as Stage } from '../../shared/contracts'
+import { pdsMime, type PdsObject } from '../../lib/pds-order-media-storage'
+import type { Connection } from '../customization/store'
+import { AccountError } from './errors'
+import { mirroredMediaSource, stageMediaOwners } from './order-stage-media'
+
+const identifier = z.string().regex(/^[\w-]{1,128}$/)
+const candidate = z.strictObject({
+  order_no:z.string().trim().regex(/^[a-zA-Z0-9#_-]{1,64}$/).toUpperCase(),
+  stage:z.enum(ORDER_STAGE_MEDIA_BUCKETS), media_type:z.enum(['image','video']),
+  content_sha256:z.string().regex(/^[0-9a-f]{64}$/), byte_size:z.int().positive(),
+  width:z.int().positive().nullish(),height:z.int().positive().nullish(),duration_sec:z.number().nonnegative().nullish(),
+  version_hint:z.union([z.int().positive(),z.string().max(64)]).nullish(),
+  source_file_id:identifier,source_revision_id:identifier.nullable(),
+  source_sha1:z.string().regex(/^[0-9a-f]{40}$/i).nullish(),source_updated_at:z.iso.datetime({offset:true}).nullish(),
+}).refine(v=>v.byte_size<=orderStageMediaMaxBytes[v.media_type] && !!(v.source_revision_id || v.source_sha1))
+export const planRequest = z.strictObject({
+  batch_id:identifier.optional(),items:z.array(candidate).min(1).max(2500),check_r2:z.boolean().default(true),
+})
+const token = z.string().min(1).max(1500000)
+export const presignRequest = z.union([
+  z.strictObject({plan_tokens:z.array(token).min(1).max(250)}),
+  z.strictObject({plan_token:token,r2_keys:z.array(z.string().max(160)).min(1).max(2500)}),
+])
+export const commitRequest = z.strictObject({plan_token:token,batch_id:identifier})
+
+type Candidate = z.infer<typeof candidate>
+type Order = {id:string,order_no:string,fulfillment_mode:'standard'|'bespoke'}
+type Media = {id:string,order_id:string|null,order_no:string,source_system:string,source_report_id:string,
+  media_url:string,media_type:string,version_no:number,stage_version_id:string|null,is_visible:boolean,
+  sort_order:number,updated_at:string,gallery_kind:Stage}
+type Version = {id:string,order_id:string,stage_bucket:Stage,version_no:number,updated_at:string}
+export type StageState = {order:Order,stage:Stage,media:Media[],versions:Version[]}
+type Planned = PdsObject & {source_report_id:string,source_updated_at:string|null,source_revision_hash:string}
+export type Plan = {
+  version:1,exp:number,actor_id:string,order_id:string,order_no:string,stage:Stage,
+  mode:'replace_croper'|'insert_empty'|'append_pds',replace_ids:string[],retained_hash:string,
+  target_version_no:number,precondition_snapshot_hash:string,items:Planned[],
+}
+
+const hash = (value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const testKey = randomBytes(32)
+function signature(data:string) {
+  const secret = process.env.JWT_SECRET?.trim()
+  const key = secret && secret.length>=32 ? secret :
+    process.env.NODE_ENV==='test' && process.env.BUSINESS_ENVIRONMENT==='test' ? testKey : undefined
+  if (!key) throw new AccountError(503,'PDS_SIGNING_UNAVAILABLE')
+  return createHmac('sha256',key).update(JSON.stringify(['pds_order_media',process.env.BUSINESS_ENVIRONMENT,data])).digest('base64url')
+}
+export function signPlan(plan:Plan) {
+  const data = Buffer.from(JSON.stringify(plan)).toString('base64url')
+  return data+'.'+signature(data)
+}
+export function readPlan(value:string,actor:string):Plan {
+  const [data,mac,extra] = value.split('.')
+  const invalid = new AccountError(403,'INVALID_PDS_PLAN')
+  if (!data || !mac || extra!==undefined || !/^[\w-]{43}$/.test(mac) ||
+    !timingSafeEqual(Buffer.from(mac),Buffer.from(signature(data)))) throw invalid
+  const plan:Plan = JSON.parse(Buffer.from(data,'base64url').toString())
+  if (plan.version!==1 || plan.actor_id!==actor || plan.exp<=Date.now()/1000) throw invalid
+  return plan
+}
+
+// One normalized-number resolution per batch, identical to /track for non-staging files.
+export async function loadStages(db:Connection,numbers:string[]) {
+  const {rows:orders} = await db.query<Order>(`WITH batch AS (
+      SELECT order_no,NULL::text legacy_staging_id FROM unnest($1::text[]) AS n(order_no)
+    ), ${stageMediaOwners}
+    SELECT o.id,r.order_no,o.fulfillment_mode FROM resolved r JOIN public.d4u_order o ON o.id=r.owner_id
+    WHERE o.deleted_at IS NULL AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`,[numbers])
+  const ids = orders.map(o=>o.id)
+  const {rows:files} = await db.query<Media>(`SELECT id,order_id,upper(btrim(order_no)) order_no,source_system,
+    source_report_id,media_url,media_type,version_no,stage_version_id,is_visible,sort_order,
+    extract(epoch FROM updated_at)::text updated_at,gallery_kind FROM public.d4u_order_stage_media
+    WHERE order_id=ANY($1::text[]) OR upper(btrim(order_no))=ANY($2::text[]) ORDER BY id`,[ids,numbers])
+  const {rows:versions} = await db.query<Version>(`SELECT id,order_id,stage_bucket,version_no,
+    extract(epoch FROM updated_at)::text updated_at FROM public.d4u_order_stage_version
+    WHERE order_id=ANY($1::text[]) ORDER BY version_no,id`,[ids])
+  return (number:string,stage:Stage):StageState|undefined=>{
+    const order = orders.find(o=>o.order_no===number)
+    if (!order || (order.fulfillment_mode==='standard' && stage!=='finished')) return
+    return {order,stage,media:files.filter(m=>m.gallery_kind===stage && (m.order_id===order.id || m.order_no===number)),
+      versions:versions.filter(v=>v.order_id===order.id && v.stage_bucket===stage)}
+  }
+}
+
+export const snapshot = ({media,versions}:StageState)=>hash([media,versions])
+export const retainedHash = (media:Media[])=>hash(media)
+export const replaceIds = (state:StageState)=>state.media.filter(m=>m.source_system===mirroredMediaSource).map(m=>m.id)
+const otherSource = (m:Media)=>m.source_system!=='pds_order_media' && m.source_system!==mirroredMediaSource
+export const mediaUrl = (item:PdsObject)=>orderStageMediaOrigin+'/'+item.r2_key
+export function protection({media}:StageState) {
+  if (media.some(m=>m.source_system==='website_admin')) return 'skipped_protected_admin_stage'
+  if (media.some(m=>!m.is_visible)) return 'needs_review_hidden_stage'
+  if (media.some(otherSource)) return 'skipped_existing_other_source'
+}
+
+function versionNumber(hint:Candidate['version_hint']) {
+  if (hint==null) return 1
+  if (hint==='二稿') return 2
+  if (hint==='三稿') return 3
+  const match = /^v?([1-9]\d{0,5})$/i.exec(String(hint))
+  return match ? Number(match[1]) : 0
+}
+
+type Decision = {order_no:string,stage:Stage,duplicate_count:number,other_sources:string[],status:string,plan?:Plan}
+export function decide(state:StageState|undefined,group:Candidate[],actor_id:string):Decision {
+  const {order_no,stage} = group[0]
+  const result = {order_no,stage,duplicate_count:0,other_sources:[] as string[]}
+  if (!state) return {...result,status:'skipped_ineligible_order'}
+  const protectedStatus = protection(state)
+  if (protectedStatus==='skipped_existing_other_source') {
+    result.other_sources = [...new Set(state.media.filter(otherSource)
+      .map(m=>/^[a-z][a-z0-9_-]{0,47}$/.test(m.source_system)?m.source_system:'other'))].sort()
+  }
+  if (protectedStatus) return {...result,status:protectedStatus}
+  const {versions,order:{id:order_id}} = state
+  if (state.media.some(m=>m.order_id!==order_id || m.order_no!==order_no))
+    return {...result,status:'needs_review_ownership'}
+  const replace_ids = replaceIds(state)
+  // Only retained files occupy slots. A matching old URL still needs a verified PDS registration.
+  const media = state.media.filter(m=>m.source_system==='pds_order_media')
+  for (const m of media) {
+    const r2_key = m.media_url.slice(orderStageMediaOrigin.length+1)
+    if (!orderStageMediaCommitRequest.safeParse({stage_bucket:stage,version_no:m.version_no,
+      media_type:m.media_type,media_url:m.media_url,r2_key,is_visible:true}).success)
+      return {...result,status:'needs_review_existing_legacy_media'}
+  }
+  const counts = new Map<number,number>()
+  for (const m of media) counts.set(m.version_no,(counts.get(m.version_no)??0)+1)
+  const latest = Math.max(1,...counts.keys())
+  const urls = new Set(media.map(m=>m.media_url)), reports = new Set(media.map(m=>m.source_report_id))
+  const unique = new Map<string,Planned>()
+  let ambiguous = versions.some(v=>!state.media.some(m=>m.version_no===v.version_no) &&
+      !(replace_ids.length && v.version_no===1)) ||
+    state.media.some(m=>m.stage_version_id && !versions.some(v=>v.id===m.stage_version_id && v.version_no===m.version_no))
+  for (const row of group) {
+    const {content_sha256,media_type,byte_size,source_updated_at,version_hint} = row
+    const r2_key = orderStageMediaKey({stage_bucket:stage,content_sha256,content_type:pdsMime(media_type)})
+    const version_no = versionNumber(version_hint)
+    const source_report_id = hash([order_id,stage,version_no,r2_key])
+    const previous = unique.get(r2_key)
+    if (previous && previous.byte_size!==byte_size) throw new AccountError(400,'PDS_SIZE_CONFLICT')
+    if (previous || urls.has(orderStageMediaOrigin+'/'+r2_key) || reports.has(source_report_id)) {
+      result.duplicate_count++
+      continue
+    }
+    if (!version_no || version_no<latest) ambiguous = true
+    unique.set(r2_key,{r2_key,stage,content_sha256,byte_size,media_type,version_no,source_report_id,
+      source_updated_at:source_updated_at??null,source_revision_hash:hash([row.source_file_id,row.source_revision_id,row.source_sha1])})
+    counts.set(version_no,(counts.get(version_no)??0)+1)
+  }
+  if (!unique.size) return {...result,status:'already_committed'}
+  // Only explicit, consecutive revisions can advance a stage. Never fill an empty operator version.
+  const sequence = [...counts.keys()].sort((a,b)=>a-b)
+  if (ambiguous || sequence.some((v,i)=>v!==i+1)) return {...result,status:'needs_review_version'}
+  if ([...counts.values()].some(n=>n>stageMediaLimit(stage))) return {...result,status:'needs_review_capacity'}
+  const items = [...unique.values()].sort((a,b)=>a.version_no-b.version_no)
+  const plan:Plan = {version:1,exp:Math.floor(Date.now()/1000)+1800,actor_id,order_id,order_no,stage,
+    target_version_no:items[0].version_no,precondition_snapshot_hash:snapshot(state),
+    mode:replace_ids.length?'replace_croper':media.length?'append_pds':'insert_empty',
+    replace_ids,retained_hash:retainedHash(media),items}
+  return {...result,status:'ready',plan}
+}

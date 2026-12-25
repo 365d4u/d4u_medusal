@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { classify, isProtected, orderNumber, safeName, stages } from './classifier.mjs'
 import { FileFailure, processFile } from './compressor.mjs'
-import { parallel } from './pds-client.mjs'
+import { parallel, sourceUpdatedAt } from './pds-client.mjs'
 import { checkpoints, load, save } from './state.mjs'
 
 export function summary(items) {
@@ -42,6 +42,7 @@ export async function scan(client, { root, year, month, tag, limitOrders, concur
       const hash = file.content_hash
       items.push({
         order_no, file_id: file.file_id, revision_id: file.revision_id ?? null,
+        source_updated_at: sourceUpdatedAt(file),
         pds_sha1: /^[a-f\d]{40}$/i.test(hash) ? hash.toLowerCase() : null,
         original_name: safeName(file.name), size_raw: file.size ?? null,
         ...classify(order_no, prefix + file.name, protectedSet),

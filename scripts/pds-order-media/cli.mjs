@@ -4,17 +4,19 @@ import { parseArgs } from 'node:util'
 import { orderNumber, protectedStages } from './classifier.mjs'
 import { createClient, defaultBase } from './pds-client.mjs'
 import { delta, scan, sync } from './pipeline.mjs'
+import { push, formatPush } from './pusher.mjs'
 import { defaultRoot, initialize, load } from './state.mjs'
 
 const commands = {
   scan: ['year', 'month', 'limit-orders', 'tag', 'protected-stages'],
   sync: ['manifest', 'orders', 'limit-files', 'keep-raw', 'clean-raw', 'fail-on-error', 'protected-stages'],
   delta: ['drive-id', 'init-cursor'],
+  push: ['manifest', 'api-base', 'token-env', 'orders', 'limit-orders', 'apply', 'batch-id', 'report', 'json', 'protected-stages'],
 }
-const flags = ['keep-raw', 'clean-raw', 'fail-on-error', 'init-cursor']
+const flags = ['keep-raw', 'clean-raw', 'fail-on-error', 'init-cursor', 'apply', 'json']
 
 export function parse([command, ...args]) {
-  if (!Object.hasOwn(commands, command)) throw new Error('Expected scan, sync or delta')
+  if (!Object.hasOwn(commands, command)) throw new Error('Expected scan, sync, delta or push')
   const keys = [...commands[command], 'workdir', 'base-url', 'concurrency']
   const options = Object.fromEntries(keys.map(key => [key, { type: flags.includes(key) ? 'boolean' : 'string' }]))
   const { values: v } = parseArgs({ args, options, allowPositionals: false })
@@ -28,6 +30,16 @@ export function parse([command, ...args]) {
   if (command === 'scan' && (!/^\d{4}年$/.test(year) || !/^(?:0?[1-9]|1[0-2])月[A-Z]{3}$/.test(month)
     || !/^[\w-]+$/.test(tag))) throw new Error('Invalid scan arguments')
   const orders = v.orders?.toUpperCase().split(',').map(order => order.trim())
+  if (command === 'push') {
+    const apiBase = v['api-base'] ?? process.env.D4U_API_BASE_URL
+    const tokenEnv = v['token-env'] ?? 'D4U_API_TOKEN'
+    if (!manifest || !apiBase || !/^[A-Za-z_]\w*$/.test(tokenEnv) || v.workdir === '' || v.report === '' ||
+      v['protected-stages'] === '' || v['base-url'] !== undefined || orders?.some(order => orderNumber(order) !== order) ||
+      (v['batch-id'] !== undefined && !/^[\w-]{1,128}$/.test(v['batch-id']))) throw new Error('Invalid push arguments')
+    return { command, root: resolve(v.workdir ?? defaultRoot), manifest, orders, apiBase, tokenEnv,
+      concurrency: positive(v.concurrency) ?? 4, limitOrders: positive(v['limit-orders']), apply: !!v.apply,
+      batchId: v['batch-id'], report: v.report, json: !!v.json, protection: v['protected-stages'] }
+  }
   if (command === 'sync' && (!manifest || (v['keep-raw'] && v['clean-raw']) ||
     orders?.some(order => orderNumber(order) !== order))) throw new Error('Invalid sync arguments')
   const drive = v['drive-id'] ?? '1070'
@@ -45,6 +57,7 @@ export function parse([command, ...args]) {
 export async function main(args) {
   const options = parse(args)
   options.protectedSet = protectedStages(options.protection ? await load(options.protection) : [])
+  if (options.command === 'push') return push(options)
   const client = createClient(options)
   await initialize(options.root)
   const result = await { scan, sync, delta }[options.command](client, options)
@@ -57,16 +70,19 @@ export async function main(args) {
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(await main(process.argv.slice(2))))
+    const result = await main(process.argv.slice(2))
+    console.log(process.argv[2] === 'push' && !process.argv.includes('--json') ? formatPush(result) : JSON.stringify(result))
   } catch (error) {
     const safe = new Set([
-      'Expected scan, sync or delta', 'Expected positive integer', 'Invalid scan arguments',
+      'Expected scan, sync, delta or push', 'Expected positive integer', 'Invalid scan arguments',
+      'Invalid push arguments', 'Missing IAM credential', 'Invalid processed path', 'Invalid processed file',
+      'Processed file mismatch', 'Invalid import response', 'Upload failed', 'Import unavailable',
       'Invalid sync arguments', 'Invalid options', 'Invalid protected stages', 'Invalid protected stage',
       'Missing PDS_API_KEY', 'PDS retries exhausted', 'Folder missing', 'Invalid file metadata',
       'Invalid manifest item', 'SHA-1 mismatch', 'Size mismatch', 'Invalid dimensions', 'Missing cursor',
       'Cursor drive mismatch', 'Repeated cursor', 'Repeated marker', 'ffmpeg failed', 'ffprobe failed', 'cwebp failed',
     ])
-    const status = safe.has(error.message) || /^PDS HTTP \d{3}$/.test(error.message)
+    const status = safe.has(error.message) || /^(?:PDS|Import|Upload) HTTP \d{3}$/.test(error.message)
       ? error.message : 'Check arguments, credentials, inputs and disk'
     console.error('PDS pipeline failed. ' + status)
     process.exitCode = 1

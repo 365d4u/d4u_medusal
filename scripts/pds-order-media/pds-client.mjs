@@ -6,6 +6,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 export const defaultBase = 'https://bj21063.api.aliyunfile.com'
 
+export function sourceUpdatedAt(file) {
+  const value = file.updated_at
+  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString() : null
+}
+
 export async function parallel(items, concurrency, fn) {
   const queue = items.values()
   let failure

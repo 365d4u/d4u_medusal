@@ -78,7 +78,7 @@ test('protected stages normalize both input shapes and fail closed for malformed
 test('scan masks free text, summarizes all decisions and sync protects old and merged manifests', async t => {
   const root = await workspace(t)
   const folder = (file_id, name) => ({ file_id, name, type: 'folder' })
-  const file = (file_id, name) => ({ file_id, name, type: 'file', revision_id: '1' })
+  const file = (file_id, name) => ({ file_id, name, type: 'file', revision_id: '1', updated_at: '2026-12-02T03:04:05Z' })
   const tree = {
     root: [folder('y', '2026年')], y: [folder('m', '12月DEC')],
     m: [folder('o', order + ' PRIVATE'), folder('n', 'PRIVATE')],
@@ -95,6 +95,7 @@ test('scan masks free text, summarizes all decisions and sync protects old and m
   const manifest = join(root, 'reports/test-manifest.json')
   for (const path of [manifest, join(root, 'reports/test-summary.md')]) assert.doesNotMatch(await readFile(path, 'utf8'), /PRIVATE/)
   const { items } = await load(manifest)
+  assert.ok(items.every(row => row.source_updated_at === '2026-12-02T03:04:05.000Z'))
   const old = items.filter(i => i.stage === 'wax').map(i => ({ ...i, decision: 'include' }))
   await save(manifest, { items: old })
   assert.equal((await sync(client, { ...options, manifest })).processed, 0)
