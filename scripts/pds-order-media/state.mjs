@@ -39,6 +39,12 @@ export async function matches(path, hash, algorithm) {
   return false
 }
 
+export function withDrive(row, manifestDrive) {
+  const drive_id = row.drive_id || manifestDrive || '1070'
+  if (!/^\d+$/.test(drive_id)) throw new Error('Invalid manifest item')
+  return { ...row, drive_id: String(drive_id) }
+}
+
 export async function checkpoints(root, { readOnly = false } = {}) {
   const path = join(root, 'state/checkpoint.jsonl')
   let data = ''
@@ -49,7 +55,7 @@ export async function checkpoints(root, { readOnly = false } = {}) {
     data = data.slice(0, data.lastIndexOf('\n') + 1)
     if (!readOnly) await save(path, data)
   }
-  const key = row => [row.file_id, row.pds_sha1 || row.revision_id, row.stage, row.order_no].join(':')
+  const key = row => [row.drive_id || '1070', row.file_id, row.pds_sha1 || row.revision_id, row.stage, row.order_no].join(':')
   const rows = new Map()
   for (const line of data.split('\n').filter(Boolean)) {
     const row = JSON.parse(line)

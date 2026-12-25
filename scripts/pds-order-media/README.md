@@ -1,7 +1,7 @@
 # 客服文件订单素材管线
 
 在仓库根目录使用 Node 24。默认盘为 /Volumes/Xiaomi PSSD/media，需先挂载。
-scan、sync、delta 只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
+scan、scan-finished、sync、delta 只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
 push 使用独立的 365D IAM 凭证，默认只读对账。显式传入 --apply 会直传 R2 并静默更新订单图库。
 PDS_BASE_URL 或 --base-url 可指定受信任的 HTTPS 服务，命令行优先。
 默认并发 4。网络错误、429 和 5xx 触发指数退避，元数据请求最多重试 4 次，下载最多重试 3 次。下载使用独立 HTTPS 连接，空闲超时 60 秒，单次尝试总时限 15 分钟，最多跟随 5 次 HTTPS 跳转。
@@ -28,6 +28,25 @@ node "$cli" delta --drive-id 1070 --init-cursor
 node "$cli" delta --drive-id 1070
 node --test scripts/pds-order-media/tests/*.mjs
 ~~~
+
+### 每日出货成品
+
+~~~sh
+node "$cli" scan-finished --year 2026 --month 202612,202611 --tag 2026-12-finished \
+  --drive-id 1040 --root-name 'B每日出货-Daily finished products' \
+  --protected-stages "$media/protected.json" --workdir "$media" --concurrency 4
+node "$cli" sync --manifest "$media/reports/2026-12-finished-manifest.json" \
+  --protected-stages "$media/protected.json" --workdir "$media"
+~~~
+
+- 盘号和根目录默认如上。--month 可指定同一年内一个或多个出货月。逐月遍历所有批次目录，日期笔误也保留在 ship_date_folder。
+  --limit-days N 限制本次扫描的批次总数，--limit-orders N 限制不同订单数，已选订单会合并所选批次内的所有目录。抽样清单可能缺图，请用完整扫描结果推送。
+- 只识别以 CD、2 至 4 位年份、3 位英文字母和 3 至 6 位数字开头的订单目录。递归采集 JPG、JPEG、PNG、WebP、HEIC、MP4 和 MOV，跳过备份、归档和工厂内部文件。
+  返修、重做、补发和 rework 目录进入复核。按 file_id 去重，人工保护优先于复核，复核优先于正常收录。
+- reports/<tag>-summary.md 汇总订单月份、文件分类及可同步成品超过 15 个的订单数。清单保留全部合规文件，由 push 的 plan 校验容量。
+  sync 和 push 共用同一份清单，优先读取文件的 drive_id，其次读取清单的 drive_id，旧清单默认为 1070。不同网盘的原件和断点分开保存。
+
+### 通用规则
 
 - scan 只读目录元数据，可用 --limit-orders N 限制订单目录数。相同标签会覆盖本地报告。
   reports 中 Markdown 按判定和阶段汇总，JSON 的 items 保留逐文件记录和网盘源时间 source_updated_at。

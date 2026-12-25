@@ -22,6 +22,11 @@ export function mediaType(name) {
   return null
 }
 
+export function skipFinishedFolder(name) {
+  const normalized = name.normalize('NFKC').trim()
+  return archive.test(normalized) || internal.test(normalized)
+}
+
 export function classify(order, relativePath, protectedSet) {
   const dirs = relativePath.normalize('NFKC').split(/[\\/]/)
   const name = dirs.pop()

@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { isProtected, mediaType, orderNumber, stages } from './classifier.mjs'
 import { paths } from './compressor.mjs'
 import { parallel } from './pds-client.mjs'
-import { checkpoints, digest, load, save } from './state.mjs'
+import { withDrive, checkpoints, digest, load, save } from './state.mjs'
 
 const cache = 'public, max-age=31536000, immutable'
 const pair = row => row.order_no + ':' + row.stage
@@ -82,7 +82,7 @@ async function verifiedFile(root, row, checkpoint) {
 }
 
 export async function candidates({ root, manifest, protectedSet, orders, limitOrders, concurrency }) {
-  const { items } = await load(manifest)
+  const { items, drive_id } = await load(manifest)
   const blocked = new Set(protectedSet)
   for (const row of items) if (row.decision === 'protected_admin_stage')
     blocked.add(row.order_no.trim().toUpperCase() + ':' + row.stage.trim().toLowerCase())
@@ -99,7 +99,7 @@ export async function candidates({ root, manifest, protectedSet, orders, limitOr
     if (!/^[\w-]+$/.test(row.file_id) || !(row.pds_sha1 || row.revision_id) ||
       (row.pds_sha1 && !/^[a-f0-9]{40}$/i.test(row.pds_sha1)) ||
       (row.revision_id && !/^[\w-]+$/.test(row.revision_id))) throw new Error('Invalid manifest item')
-    const checkpoint = state.get(row)
+    const checkpoint = state.get(withDrive(row, drive_id))
     const matches = checkpoint && (row.pds_sha1 ? checkpoint.pds_sha1 === row.pds_sha1 :
       checkpoint.revision_id === row.revision_id)
     if (!matches) incomplete.add(pair(row))

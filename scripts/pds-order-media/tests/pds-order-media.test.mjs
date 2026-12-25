@@ -10,7 +10,8 @@ import { classify, orderNumber, protectedStages, safeName } from '../classifier.
 import { parse } from '../cli.mjs'
 import { paths } from '../compressor.mjs'
 import { createClient } from '../pds-client.mjs'
-import { delta, scan, sync } from '../pipeline.mjs'
+import { candidates } from '../pusher.mjs'
+import { delta, scan, scanFinished, sync } from '../pipeline.mjs'
 import { checkpoints, defaultRoot, digest, initialize, load, save } from '../state.mjs'
 
 const order = 'CD26DEC0035'
@@ -287,10 +288,13 @@ test('native HTTPS isolates redirects, retries interrupted streams and publishes
   })
   const path = join(root, 'download')
   await writeFile(path, 'old')
-  const calls = [], delays = []
+  const calls = [], delays = [], requests = []
   const steps = [429, 503, 'disconnect', 301, 302, 200]
   const client = createClient({
-    request: async () => Response.json({ url: 'https://example.invalid/start' }),
+    request: async (_, options) => {
+      requests.push(JSON.parse(options.body))
+      return Response.json({ url: 'https://example.invalid/start' })
+    },
     wait: async ms => {
       delays.push(ms)
       assert.equal(await readFile(path, 'utf8'), 'old')
@@ -314,7 +318,8 @@ test('native HTTPS isolates redirects, retries interrupted streams and publishes
       return req
     },
   })
-  await client.downloadToFile('id', path)
+  await client.downloadToFile('id', path, '1040')
+  assert.equal(requests[0].drive_id, '1040')
   assert.deepEqual(delays, [500, 1000, 2000])
   assert.equal(await readFile(path, 'utf8'), 'ok')
   assert.equal(calls[4].url.pathname, '/relative')
@@ -388,4 +393,92 @@ test('CLI retries failed cached files, prints counts and optionally exits nonzer
     assert.match(result.stderr, /Failed files: 1/)
   }
   assert.equal((await readFile(join(root, 'state/failed.jsonl'), 'utf8')).trim().split('\n').length, 2)
+})
+
+const finishedArgs = ['scan-finished', '--year', '2026', '--month', '202612,202611', '--tag', 'shipping']
+
+test('scan-finished validates shipment scope before IO', () => {
+  const options = parse([...finishedArgs, '--limit-days', '2', '--limit-orders', '1'])
+  assert.equal(options.drive, '1040')
+  assert.equal(options.rootName, 'B每日出货-Daily finished products')
+  assert.equal(options.limitDays, 2)
+  assert.equal(options.limitOrders, 1)
+  for (const month of ['202613', '202612,', '202511', '12月DEC']) {
+    assert.throws(() => parse(['scan-finished', '--year', '2026', '--month', month]))
+  }
+  assert.throws(() => parse([...finishedArgs, '--limit-days', '0']))
+  assert.throws(() => parse([...finishedArgs.slice(0, -2), '--tag', '../x']))
+})
+
+test('finished includes typo days, deduplicates across months, protects and reviews without leaking remarks', async t => {
+  const root = await workspace(t)
+  const folder = (file_id, name) => ({ file_id, name, type: 'folder' })
+  const updated_at = '2026-12-25T01:00:00.000Z'
+  const file = (file_id, name) => ({ file_id, name, type: 'file', revision_id: '1', updated_at })
+  const photo = file('photo', 'IMG_PRIVATE.jpg')
+  const tree = {
+    root: [folder('b', 'B每日出货-Daily finished products')], b: [folder('y', '2026')],
+    y: [folder('dec', '202612'), folder('nov', '202611')],
+    dec: [folder('typo', '20161215'), folder('day', '20261225')], nov: [folder('early', '20261130')],
+    typo: [folder('normal', 'CD26DEC0647 PRIVATE'), folder('ignore', '2026122502')],
+    day: [folder('repair', 'CD22APR078-TX返'), folder('protected', 'CD26NOV1627 rework')],
+    early: [folder('again', 'CD26DEC0647')],
+    normal: [photo, photo, folder('nested', '展示'), folder('old', '备份'), file('bad', '内部.jpg'),
+      file('doc', 'PRIVATE.pdf'), file('gif', 'PRIVATE.gif'), file('shared', 'IMG.jpg')],
+    nested: [file('video', 'video_PRIVATE.mp4')],
+    repair: [file('review', 'PRIVATE.heic'), file('shared', 'IMG.jpg')],
+    protected: [file('admin', 'IMG.webp')],
+    again: [photo, ...Array.from({ length: 14 }, (_, i) => file('more' + i, 'PRIVATE.JPEG'))],
+  }
+  const client = { listAllFiles: id => tree[id] }
+  const options = { ...parse(finishedArgs), root,
+    protectedSet: protectedStages([{ order_no: 'CD26NOV1627', stage: 'finished' }]) }
+  const stats = await scanFinished(client, options)
+  assert.equal(stats.unmatched_folders, 1)
+  assert.equal(stats.over_limit_orders, 1)
+  assert.deepEqual(stats.order_months, { CD26DEC: 1, CD22APR: 1, CD26NOV: 1 })
+  assert.deepEqual(stats.counts, { include: 16, needs_review: 2, protected_admin_stage: 1, blocked: 0, archived_subdir: 0 })
+  const data = await load(join(root, 'reports/shipping-manifest.json'))
+  const report = await readFile(join(root, 'reports/shipping-summary.md'), 'utf8')
+  assert.doesNotMatch(JSON.stringify(data) + report, /PRIVATE/)
+  assert.match(report, /超过 15 个的订单数 1/)
+  assert.equal(data.drive_id, '1040')
+  assert.equal(data.kind, 'finished')
+  assert.ok(data.items.every(i => i.stage === 'finished' && i.drive_id === '1040' && i.source_updated_at === updated_at))
+  const rows = Object.fromEntries(data.items.map(i => [i.file_id, i]))
+  assert.equal(rows.photo.ship_date_folder, '20161215')
+  assert.equal(rows.photo.original_name, 'IMG_xxxx.jpg')
+  assert.equal(rows.photo.decision, 'include')
+  assert.equal(rows.video.decision, 'include')
+  assert.equal(rows.review.reason, 'rework_folder_review')
+  assert.equal(rows.shared.decision, 'needs_review')
+  assert.equal(rows.admin.decision, 'protected_admin_stage')
+  const limited = await scanFinished(client, { ...options, limitDays: 1, limitOrders: 1 })
+  assert.equal(limited.counts.include, 3)
+  assert.equal(limited.orders, 1)
+})
+
+test('finished sync resolves drive per file, isolates checkpoints and supplies canonical push candidates', async t => {
+  const root = await workspace(t)
+  const manifest = join(root, 'reports/finished.json')
+  const row = { order_no: order, stage: 'finished', decision: 'include', revision_id: 'v1',
+    file_id: 'same', original_name: 'other.png' }
+  const source = join(root, 'sample.png')
+  execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=32x48',
+    '-frames:v', '1', source])
+  const drives = []
+  const client = { downloadToFile(id, tmp, drive) { drives.push(drive); return copyFile(source, tmp) } }
+  const options = { root, manifest, concurrency: 1 }
+  await save(manifest, { drive_id: '1040', items: [row, { ...row, drive_id: '1070' },
+    { ...row, order_no: 'CD26NOV1627', decision: 'protected_admin_stage' }] })
+  assert.equal((await sync(client, options)).processed, 2)
+  assert.deepEqual(drives, ['1040', '1070'])
+  await save(manifest, { drive_id: '1040', items: [row] })
+  const { files } = await candidates(options)
+  assert.equal(files.length, 1)
+  const hash = files[0].item.content_sha256
+  assert.equal(files[0].r2_key, 'c365/order-media/finished/' + hash.slice(0, 2) + '/' + hash + '.webp')
+  assert.equal(paths('finished', hash, 'mp4').r2_key, files[0].r2_key.replace('.webp', '.mp4'))
+  await save(manifest, { items: [row] })
+  assert.equal((await sync(client, options)).skipped, 1)
 })
