@@ -1,3 +1,4 @@
+import { safeOrderProfile } from './order-visibility'
 import type { Connection } from '../customization/store'
 import { mailboxWhitespace } from './flow-customer-candidates'
 
@@ -30,15 +31,25 @@ export const historicalMailboxCollision = `s.link_source='hold' AND s.linked_cus
 const allowed = `i.status='active'
   AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity deny
     WHERE deny.email_normalized=i.email_normalized AND deny.status IN ('conflict','hold'))
-  AND NOT (${deniedLegacyMailbox('i.email_normalized',true)})
-  AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
+  AND NOT (${deniedLegacyMailbox('i.email_normalized',true)})`
+
+const legacyOrderGuard = `AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_order_staging s
     WHERE s.flow_email_normalized=i.email_normalized AND s.audit_bucket='C1_MULTI_CUS'
       AND NOT (i.source='flow_reconciled' AND i.medusa_customer_id IS NOT NULL
         AND i.snapshot_at IS NOT NULL AND i.snapshot_at>s.updated_at AND ${historicalMailboxCollision}))`
 
 // Traverse upwards first, then walk all branches from that root. A cycle,
 // missing node, excessive depth or frozen parent cannot yield an active root.
-export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promise<CustomerRoot | null> {
+export function resolveRootCustomer(db: Connection, lookup: Lookup) {
+  return resolveFamily(db,lookup,false)
+}
+
+export function resolveOrderRoot(db: Connection, lookup: Lookup) {
+  return resolveFamily(db,lookup,true)
+}
+
+async function resolveFamily(db: Connection, lookup: Lookup, formalOrders:boolean): Promise<CustomerRoot | null> {
+  const profileGuard=formalOrders ? safeOrderProfile : 'true'
   if (!await hasCustomerMaster(db)) return null
   const no = 'customer_no' in lookup ? lookup.customer_no : null
   const email = 'email' in lookup ? lookup.email.trim().toLowerCase() : null
@@ -60,20 +71,21 @@ export async function resolveRootCustomer(db: Connection, lookup: Lookup): Promi
           AND lower(btrim(c.email,$4))=i.email_normalized)))
     ), ancestors AS (
       SELECT p.customer_no,p.merged_into_customer_no,p.status,p.version,ARRAY[p.customer_no] AS visited
-      FROM public.d4u_customer_profile p JOIN seed USING(customer_no)
+      FROM public.d4u_customer_profile p JOIN seed USING(customer_no) WHERE ${profileGuard}
       UNION ALL
       SELECT p.customer_no,p.merged_into_customer_no,p.status,p.version,a.visited||p.customer_no
       FROM ancestors a JOIN public.d4u_customer_profile p ON p.customer_no=a.merged_into_customer_no
-      WHERE cardinality(a.visited)<64 AND NOT p.customer_no=ANY(a.visited)
+      WHERE ${profileGuard} AND cardinality(a.visited)<64 AND NOT p.customer_no=ANY(a.visited)
     ), root AS (SELECT customer_no,version FROM ancestors WHERE status='active'),
     family AS (
       SELECT customer_no,1 AS depth FROM root
       UNION ALL
       SELECT p.customer_no,f.depth+1 FROM family f JOIN public.d4u_customer_profile p
-        ON p.merged_into_customer_no=f.customer_no WHERE f.depth<64
+        ON p.merged_into_customer_no=f.customer_no WHERE ${profileGuard} AND f.depth<64
     ), members AS (
       SELECT i.email_normalized,i.medusa_customer_id FROM public.d4u_customer_identity i
       WHERE i.customer_no=ANY(ARRAY(SELECT customer_no FROM family)) AND ${allowed}
+        ${formalOrders ? '' : legacyOrderGuard}
         AND NOT EXISTS (SELECT 1 FROM public.customer owner WHERE owner.id=$3
           AND owner.metadata->>'source'='flow_import'
           AND owner.metadata->>'flow_cus_id' NOT IN (SELECT customer_no FROM family))

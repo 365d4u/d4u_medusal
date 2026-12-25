@@ -5,7 +5,7 @@ import {
 } from '../../shared/contracts'
 import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import type { Connection } from '../customization/store'
-import { resolveRootCustomer } from './customer-root'
+import { resolveOrderRoot } from './customer-root'
 import { billingOwner, progressEligible, progressOrders, remainingCents, type ProgressOrder } from './progress-owner'
 import { mediaGroups, display } from './progress-read'
 import { progressStatusColumns, queueRoots } from './progress-queue'
@@ -81,7 +81,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
   const media=await mediaGroups(db,rows)
   for (const {customer_no,customer_name,latest_media_at,ids} of customers) {
     // Reuse the same mailbox conflict and ownership decisions as manual issuance.
-    const root=await resolveRootCustomer(db,{customer_no})
+    const root=await resolveOrderRoot(db,{customer_no})
     const owner=root && await billingOwner(db,root)
     const orders=ids.map((order_id):AdminOrderProgressQueueItem=>{
       const o=byId.get(order_id)!

@@ -3,7 +3,7 @@ import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
-import { resolveRootCustomer, type CustomerRoot } from './customer-root'
+import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderMediaBuckets, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
@@ -183,7 +183,7 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
 
 export async function listProgressLinks(db:Connection,limit:number,offset:number,
   filters:AdminOrderProgressListRequest={}):Promise<AdminOrderProgressListResponse> {
-  const root=filters.customer_no && await resolveRootCustomer(db,{customer_no:filters.customer_no.toUpperCase()})
+  const root=filters.customer_no && await resolveOrderRoot(db,{customer_no:filters.customer_no.toUpperCase()})
   const params=[root?root.all_customer_nos:filters.customer_no?[filters.customer_no.toUpperCase()]:null,
     filters.status??'all',filters.q??'']
   const from=` FROM public.d4u_order_progress_link l
@@ -215,14 +215,14 @@ export async function listProgressLinks(db:Connection,limit:number,offset:number
 export async function searchProgressCustomers(db:Connection,q:string):Promise<AdminOrderProgressSearchResponse> {
   const roots=new Map<string,CustomerRoot>()
   if (q.includes('@')) {
-    const root=await resolveRootCustomer(db,{email:q})
+    const root=await resolveOrderRoot(db,{email:q})
     if (root) roots.set(root.root_customer_no,root)
   } else {
     const {rows}=await db.query(`SELECT customer_no FROM d4u_customer_profile
       WHERE customer_no=upper($1) OR crm_id=$1
       UNION SELECT customer_no FROM (${manualProgressOrders} AND ${matchNumbers}) matches`,[q,[q.toUpperCase()]])
     for (const {customer_no} of rows) {
-      const root=await resolveRootCustomer(db,{customer_no})
+      const root=await resolveOrderRoot(db,{customer_no})
       if (root) roots.set(root.root_customer_no,root)
     }
   }
@@ -262,7 +262,7 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
 }
 
 export async function progressCustomerOrders(db:Connection,customer_no:string) {
-  const root=await resolveRootCustomer(db,{customer_no})
+  const root=await resolveOrderRoot(db,{customer_no})
   const customer=root && await familyOrders(db,root)
   if (!customer) throw new CustomizationError(404,'CUSTOMER_NOT_FOUND','Customer unavailable')
   return customer

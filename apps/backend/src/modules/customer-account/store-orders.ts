@@ -12,7 +12,7 @@ import { pendingIntent } from '../customization/card-recovery'
 import { cardSharePath } from '../customization/payment-urls'
 import { invoicePayPath } from '../../lib/invoices'
 import { businessEnvironment } from '../payment-shared/environment'
-import { customerOrderAccess, type CustomerRoot } from './customer-root'
+import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
 import { storeOrderVisibility } from './order-visibility'
@@ -226,7 +226,7 @@ export async function readStoreOrders(work:AccountWork,id:string,email:string|nu
   const query:StoreUnifiedOrderQuery=input.id===undefined?parseStoreUnifiedOrderQuery(input.query):accountInput.empty(input.query)
   return work.transaction(async db=>{
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    const root=await customerOrderAccess(db,id,email)
+    const root=email && await resolveOrderRoot(db,{email,medusa_customer_id:id})
     if (!root || !root.active_medusa_customer_ids.includes(id)) throw new AccountError(403,'ORDER_ACCESS_DENIED')
     if (input.id!==undefined) {
       if (!storeUnifiedOrderId.test(input.id)) missing()
