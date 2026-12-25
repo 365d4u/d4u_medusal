@@ -17,6 +17,10 @@ import {
 import { fetchCategoryPageConfig } from '@/lib/category-page-api'
 import { appendPreservedQueryParams } from '@/lib/custom-taxonomy-map'
 import {
+  fetchHighCustomPins,
+  type HighCustomPinsResult,
+} from '@/lib/high-custom-pins-api'
+import {
   buildStorefrontPageMetadata,
   selectCategoryOgImage,
   toPublicSeoImageUrl,
@@ -181,14 +185,45 @@ export default async function ProductCategoryPage({
     effectiveParams.page === 1 &&
     effectiveParams.limit === DEFAULT_SHOP_PAGE_SIZE
 
+  const shouldLoadHighCustomPins =
+    isHighCustomHotView &&
+    !effectiveParams.q &&
+    !effectiveParams.tag &&
+    !effectiveParams.collection &&
+    !effectiveParams.feed &&
+    effectiveParams.sort === 'menu_order' &&
+    effectiveParams.page === 1
+
+  const facetsPromise = fetchShopFacets({ categoryIndex })
+  const storiesPromise = isHighCustomRoot
+    ? loadCachedStoreStories('high-custom')
+    : Promise.resolve(null)
+
+  const initialPins: HighCustomPinsResult | null = shouldLoadHighCustomPins
+    ? await fetchHighCustomPins(matchedInitialSub?.handle ?? null)
+    : null
+
+  const usePinnedBrowse = Boolean(
+    initialPins &&
+      initialPins.enabled &&
+      !initialPins.degraded &&
+      initialPins.items.length > 0
+  )
+
   const [result, facets, highCustomStoriesResult] = await Promise.all([
-    isDefaultCategoryBrowse
-      ? loadCachedDefaultCategoryBrowse(node.id)
-      : fetchCatalogBrowse(effectiveParams, { categoryIndex }),
-    fetchShopFacets({ categoryIndex }),
-    isHighCustomRoot
-      ? loadCachedStoreStories('high-custom')
-      : Promise.resolve(null),
+    usePinnedBrowse
+      ? fetchCatalogBrowse(
+          {
+            ...effectiveParams,
+            excludeProductIds: initialPins?.pinned_product_ids,
+          },
+          { categoryIndex }
+        )
+      : isDefaultCategoryBrowse
+        ? loadCachedDefaultCategoryBrowse(node.id)
+        : fetchCatalogBrowse(effectiveParams, { categoryIndex }),
+    facetsPromise,
+    storiesPromise,
   ])
 
   const highCustomStories = highCustomStoriesResult
@@ -235,6 +270,7 @@ export default async function ProductCategoryPage({
         subcategories={node.children}
         initialSubcategoryHandle={matchedInitialSub?.handle ?? null}
         stories={highCustomStories}
+        initialPins={initialPins}
       />
     )
   }

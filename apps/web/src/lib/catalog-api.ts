@@ -43,9 +43,46 @@ import {
 export const MAX_CATALOG_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MAX_CATALOG_FEED_UPSTREAM_BYTES = 50 * 1024 * 1024 // 50 MiB
 export const DEFAULT_CATALOG_FEED_TIMEOUT_MS = 30_000
+export const MAX_EXCLUDE_PRODUCT_IDS = 60
 const CATALOG_CONTEXT_CACHE_TTL_MS = 60 * 1000
 const SAFE_SALES_CHANNEL_ID = /^sc_[A-Za-z0-9_-]{1,120}$/
 const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
+
+export function parseExcludeProductIdsParam(
+  raw: string | null | undefined
+): { ok: true; value: string[] | undefined } | { ok: false } {
+  if (raw === null || raw === undefined || raw === '') {
+    return { ok: true, value: undefined }
+  }
+  if (typeof raw !== 'string' || raw.length > MAX_EXCLUDE_PRODUCT_IDS * 126) {
+    return { ok: false }
+  }
+  const ids = raw.split(',')
+  if (
+    ids.length > MAX_EXCLUDE_PRODUCT_IDS ||
+    ids.some((id) => !CANONICAL_PRODUCT_ID.test(id))
+  ) {
+    return { ok: false }
+  }
+  return { ok: true, value: [...new Set(ids)] }
+}
+
+export function normalizeExcludeProductIds(
+  ids: readonly string[] | undefined
+): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) return []
+  const deduped: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue
+    const clean = raw.trim()
+    if (!CANONICAL_PRODUCT_ID.test(clean) || seen.has(clean)) continue
+    seen.add(clean)
+    deduped.push(clean)
+    if (deduped.length >= MAX_EXCLUDE_PRODUCT_IDS) break
+  }
+  return deduped
+}
 
 export type CatalogSort =
   | 'menu_order'
@@ -115,6 +152,7 @@ export interface ShopBrowseParams {
   feed?: CatalogFeed
   page: number
   limit: number
+  excludeProductIds?: readonly string[]
 }
 
 export interface CatalogBrowseResult {
@@ -1446,6 +1484,10 @@ export async function fetchCatalogBrowse(
       qs.set('legacy_collection', params.collection)
     }
   }
+  const excludedIds = normalizeExcludeProductIds(params.excludeProductIds)
+  if (excludedIds.length > 0) {
+    qs.set('exclude_product_ids', excludedIds.join(','))
+  }
   if (resolvedCategory && resolvedCategory.id.startsWith('pcat_')) {
     qs.set('category_id', resolvedCategory.id)
   } else if (params.category && params.category.startsWith('pcat_')) {
@@ -1498,6 +1540,7 @@ export interface CatalogProductsPageQuery {
   collection?: string
   feed?: CatalogFeed
   q?: string
+  exclude_product_ids?: readonly string[]
   limit: number
   offset: number
 }
@@ -1553,6 +1596,10 @@ export async function fetchCatalogProductsPage(
   }
   if (query.q) {
     qs.set('q', query.q)
+  }
+  const excludedIds = normalizeExcludeProductIds(query.exclude_product_ids)
+  if (excludedIds.length > 0) {
+    qs.set('exclude_product_ids', excludedIds.join(','))
   }
 
   const res = await fetchStoreJsonDetailed(

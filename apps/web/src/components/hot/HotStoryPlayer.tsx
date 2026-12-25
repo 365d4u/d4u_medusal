@@ -33,6 +33,7 @@ export interface HotStoryPlayerProps {
   activeIndex: number
   onSelect: (index: number) => void
   onClose: () => void
+  defaultMuted?: boolean
 }
 
 const FALLBACK_SLIDE_DURATION_MS = 4700
@@ -62,24 +63,32 @@ export function HotStoryPlayer({
   activeIndex,
   onSelect,
   onClose,
+  defaultMuted = true,
 }: HotStoryPlayerProps) {
   const currentItem = videos[activeIndex] ?? null
+  const currentVideoUrl = currentItem?.videoUrl.trim() ?? ''
+  const currentPosterUrl = currentItem?.posterUrl.trim() ?? ''
+  const hasVideo = currentVideoUrl.length > 0
+  const hasPoster = currentPosterUrl.length > 0
+  const hasMultipleStories = videos.length > 1
   const contactMenuId = useId()
 
   const [mounted, setMounted] = useState(false)
   const [paused, setPaused] = useState(false)
   const [contactMenuOpen, setContactMenuOpen] = useState(false)
-  const [muted, setMuted] = useState(true)
+  const [muted, setMuted] = useState(defaultMuted)
   const [videoReady, setVideoReady] = useState(false)
-  const [buffering, setBuffering] = useState(true)
+  const [buffering, setBuffering] = useState(hasVideo)
   const [videoFailed, setVideoFailed] = useState(false)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const activeBarRef = useRef<HTMLSpanElement | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const effectivePausedRef = useRef(false)
-  const bufferingRef = useRef(true)
-  const mutedRef = useRef(true)
+  const bufferingRef = useRef(hasVideo)
+  const mutedRef = useRef(defaultMuted)
+  const hasVideoRef = useRef(hasVideo)
+  const hasMultipleStoriesRef = useRef(hasMultipleStories)
   const contactMenuOpenRef = useRef(false)
   const videoFailedRef = useRef(false)
   const elapsedRef = useRef(0)
@@ -94,6 +103,8 @@ export function HotStoryPlayer({
   effectivePausedRef.current = effectivePaused
   bufferingRef.current = buffering
   mutedRef.current = muted
+  hasVideoRef.current = hasVideo
+  hasMultipleStoriesRef.current = hasMultipleStories
   contactMenuOpenRef.current = contactMenuOpen
   videoFailedRef.current = videoFailed
 
@@ -236,20 +247,31 @@ export function HotStoryPlayer({
     setPaused(false)
     setContactMenuOpen(false)
     setVideoReady(false)
-    setBuffering(true)
+    setBuffering(hasVideo)
     setVideoFailed(false)
     elapsedRef.current = 0
     lastFrameRef.current = performance.now()
     if (activeBarRef.current) {
-      activeBarRef.current.style.setProperty('--hc-progress', '0')
+      activeBarRef.current.style.setProperty(
+        '--hc-progress',
+        !hasVideo && !hasMultipleStories ? '1' : '0'
+      )
     }
 
     const el = videoRef.current
+    if (!hasVideo) {
+      releaseStoryVideoElement(el)
+      return
+    }
     if (!el) return
     try {
       releaseStoryVideoElement(el)
-      el.poster = currentItem.posterUrl
-      el.src = currentItem.videoUrl
+      if (hasPoster) {
+        el.poster = currentPosterUrl
+      } else {
+        el.removeAttribute('poster')
+      }
+      el.src = currentVideoUrl
       el.muted = mutedRef.current
       el.load()
       const playPromise = el.play()
@@ -264,6 +286,20 @@ export function HotStoryPlayer({
             !effectivePausedRef.current &&
             videoRef.current === el
           ) {
+            if (!el.muted) {
+              el.muted = true
+              mutedRef.current = true
+              setMuted(true)
+              const mutedRetry = el.play()
+              if (mutedRetry && typeof mutedRetry.catch === 'function') {
+                mutedRetry.catch(() => {
+                  if (videoRef.current === el) {
+                    setPaused(true)
+                  }
+                })
+              }
+              return
+            }
             setPaused(true)
           }
         })
@@ -271,7 +307,17 @@ export function HotStoryPlayer({
     } catch {
       // ignore load errors
     }
-  }, [activeIndex, clearStallTimer, currentItem, mounted])
+  }, [
+    activeIndex,
+    clearStallTimer,
+    currentItem,
+    currentPosterUrl,
+    currentVideoUrl,
+    hasMultipleStories,
+    hasPoster,
+    hasVideo,
+    mounted,
+  ])
 
   useEffect(() => {
     return () => clearStallTimer()
@@ -329,6 +375,7 @@ export function HotStoryPlayer({
   const scheduleStallRecovery = useCallback(() => {
     clearStallTimer()
     if (
+      !hasVideoRef.current ||
       effectivePausedRef.current ||
       videoFailedRef.current ||
       stallRecoveryCountRef.current >= MAX_STALL_RECOVERIES_PER_VIDEO
@@ -340,9 +387,11 @@ export function HotStoryPlayer({
       const el = videoRef.current
       if (
         !el ||
+        !hasVideoRef.current ||
         effectivePausedRef.current ||
         videoFailedRef.current ||
-        !currentItem
+        !currentItem ||
+        !currentVideoUrl
       ) {
         return
       }
@@ -354,7 +403,7 @@ export function HotStoryPlayer({
       const resumeAt = Number.isFinite(el.currentTime) ? el.currentTime : 0
       try {
         releaseStoryVideoElement(el)
-        el.src = currentItem.videoUrl
+        el.src = currentVideoUrl
         el.muted = mutedRef.current
         el.load()
         if (resumeAt > 0.25) {
@@ -365,7 +414,7 @@ export function HotStoryPlayer({
         // ignore recovery failure
       }
     }, STALL_RECOVERY_DELAY_MS)
-  }, [clearStallTimer, currentItem])
+  }, [clearStallTimer, currentItem, currentVideoUrl])
 
   // Zero-re-render GPU progress bar animation via direct ref CSS variable updates
   useEffect(() => {
@@ -375,7 +424,7 @@ export function HotStoryPlayer({
     const tick = (now: number) => {
       if (!effectivePausedRef.current) {
         const el = videoRef.current
-        if (el && !videoFailedRef.current) {
+        if (hasVideoRef.current && el && !videoFailedRef.current) {
           if (
             !bufferingRef.current &&
             Number.isFinite(el.duration) &&
@@ -387,6 +436,8 @@ export function HotStoryPlayer({
               fraction.toFixed(4)
             )
           }
+        } else if (!hasVideoRef.current && !hasMultipleStoriesRef.current) {
+          activeBarRef.current?.style.setProperty('--hc-progress', '1')
         } else {
           elapsedRef.current += Math.max(
             0,
@@ -535,71 +586,77 @@ export function HotStoryPlayer({
         onTouchEnd={handleTouchEnd}
       >
         <div className="hc-motion">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            className="hc-motion-poster"
-            src={currentItem.posterUrl}
-            alt={currentItem.name}
-          />
-          <video
-            ref={videoRef}
-            className="hc-motion-video"
-            playsInline
-            muted={muted}
-            preload="auto"
-            style={{ opacity: !videoFailed && videoReady ? 1 : 0 }}
-            onLoadedData={() => {
-              setVideoReady(true)
-            }}
-            onCanPlay={() => {
-              clearStallTimer()
-              setVideoReady(true)
-              setBuffering(false)
-              const el = videoRef.current
-              if (el && el.paused && !effectivePausedRef.current) {
-                el.play().catch(() => {})
-              }
-            }}
-            onPlaying={() => {
-              clearStallTimer()
-              setVideoReady(true)
-              setBuffering(false)
-            }}
-            onTimeUpdate={() => {
-              const el = videoRef.current
-              if (el && el.readyState >= 3 && bufferingRef.current) {
+          {hasPoster ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              className="hc-motion-poster"
+              src={currentPosterUrl}
+              alt={currentItem.name || 'Custom fine jewelry'}
+              data-testid="hot-story-poster-img"
+            />
+          ) : null}
+          {hasVideo ? (
+            <video
+              ref={videoRef}
+              className="hc-motion-video"
+              playsInline
+              muted={muted}
+              preload="auto"
+              data-testid="hot-story-video"
+              style={{ opacity: !videoFailed && videoReady ? 1 : 0 }}
+              onLoadedData={() => {
+                setVideoReady(true)
+              }}
+              onCanPlay={() => {
+                clearStallTimer()
+                setVideoReady(true)
+                setBuffering(false)
+                const el = videoRef.current
+                if (el && el.paused && !effectivePausedRef.current) {
+                  el.play().catch(() => {})
+                }
+              }}
+              onPlaying={() => {
+                clearStallTimer()
+                setVideoReady(true)
+                setBuffering(false)
+              }}
+              onTimeUpdate={() => {
+                const el = videoRef.current
+                if (el && el.readyState >= 3 && bufferingRef.current) {
+                  clearStallTimer()
+                  setBuffering(false)
+                }
+              }}
+              onWaiting={() => {
+                if (!effectivePausedRef.current) {
+                  setBuffering(true)
+                  scheduleStallRecovery()
+                }
+              }}
+              onStalled={() => {
+                if (!effectivePausedRef.current) {
+                  setBuffering(true)
+                  scheduleStallRecovery()
+                }
+              }}
+              onEnded={() => {
+                clearStallTimer()
+                advanceRef.current(1)
+              }}
+              onError={() => {
+                const el = videoRef.current
+                if (!el || !el.hasAttribute('src') || el.error === null) return
                 clearStallTimer()
                 setBuffering(false)
-              }
-            }}
-            onWaiting={() => {
-              if (!effectivePausedRef.current) {
-                setBuffering(true)
-                scheduleStallRecovery()
-              }
-            }}
-            onStalled={() => {
-              if (!effectivePausedRef.current) {
-                setBuffering(true)
-                scheduleStallRecovery()
-              }
-            }}
-            onEnded={() => {
-              clearStallTimer()
-              advanceRef.current(1)
-            }}
-            onError={() => {
-              const el = videoRef.current
-              if (!el || !el.hasAttribute('src') || el.error === null) return
-              clearStallTimer()
-              setBuffering(false)
-              setVideoFailed(true)
-              elapsedRef.current = 0
-              setPaused(false)
-            }}
-          />
+                setVideoFailed(true)
+                elapsedRef.current = 0
+                setPaused(false)
+              }}
+            />
+          ) : null}
 
-          {buffering && !effectivePaused && !videoFailed ? (
+          {hasVideo && buffering && !effectivePaused && !videoFailed ? (
             <div
               className="hc-buffering-indicator"
               role="status"
@@ -630,40 +687,44 @@ export function HotStoryPlayer({
           />
           <b data-testid="hot-story-player-title">{currentItem.name}</b>
           <div className="hc-player-controls">
-            <button
-              type="button"
-              className="hc-icon"
-              aria-label={muted ? 'Unmute video' : 'Mute video'}
-              aria-pressed={!muted}
-              data-testid="hot-story-mute-toggle"
-              onClick={toggleMute}
-            >
-              {muted ? (
-                <HotVolumeMutedIcon className="hc-icon-svg" />
-              ) : (
-                <HotVolumeOnIcon className="hc-icon-svg" />
-              )}
-            </button>
-            <button
-              type="button"
-              className="hc-icon"
-              aria-label={effectivePaused ? 'Play' : 'Pause'}
-              data-testid="hot-story-pause-toggle"
-              onClick={() => {
-                if (contactMenuOpen) {
-                  closeContactMenu(false)
-                  setPaused(false)
-                } else {
-                  togglePause()
-                }
-              }}
-            >
-              {effectivePaused ? (
-                <HotPlayIcon className="hc-icon-svg" />
-              ) : (
-                <HotPauseIcon className="hc-icon-svg" />
-              )}
-            </button>
+            {hasVideo ? (
+              <button
+                type="button"
+                className="hc-icon"
+                aria-label={muted ? 'Unmute video' : 'Mute video'}
+                aria-pressed={!muted}
+                data-testid="hot-story-mute-toggle"
+                onClick={toggleMute}
+              >
+                {muted ? (
+                  <HotVolumeMutedIcon className="hc-icon-svg" />
+                ) : (
+                  <HotVolumeOnIcon className="hc-icon-svg" />
+                )}
+              </button>
+            ) : null}
+            {hasVideo || hasMultipleStories ? (
+              <button
+                type="button"
+                className="hc-icon"
+                aria-label={effectivePaused ? 'Play' : 'Pause'}
+                data-testid="hot-story-pause-toggle"
+                onClick={() => {
+                  if (contactMenuOpen) {
+                    closeContactMenu(false)
+                    setPaused(false)
+                  } else {
+                    togglePause()
+                  }
+                }}
+              >
+                {effectivePaused ? (
+                  <HotPlayIcon className="hc-icon-svg" />
+                ) : (
+                  <HotPauseIcon className="hc-icon-svg" />
+                )}
+              </button>
+            ) : null}
             <button
               ref={closeBtnRef}
               type="button"
@@ -682,24 +743,28 @@ export function HotStoryPlayer({
           </div>
         </div>
 
-        <button
-          type="button"
-          className="hc-tap hc-tap-prev"
-          aria-label="Previous video"
-          onClick={() => {
-            if (contactMenuOpen) closeContactMenu(true)
-            else advance(-1)
-          }}
-        />
-        <button
-          type="button"
-          className="hc-tap hc-tap-next"
-          aria-label="Next video"
-          onClick={() => {
-            if (contactMenuOpen) closeContactMenu(true)
-            else advance(1)
-          }}
-        />
+        {hasMultipleStories ? (
+          <>
+            <button
+              type="button"
+              className="hc-tap hc-tap-prev"
+              aria-label="Previous video"
+              onClick={() => {
+                if (contactMenuOpen) closeContactMenu(true)
+                else advance(-1)
+              }}
+            />
+            <button
+              type="button"
+              className="hc-tap hc-tap-next"
+              aria-label="Next video"
+              onClick={() => {
+                if (contactMenuOpen) closeContactMenu(true)
+                else advance(1)
+              }}
+            />
+          </>
+        ) : null}
 
         {contactMenuOpen ? (
           <div
@@ -768,30 +833,34 @@ export function HotStoryPlayer({
         </div>
       </div>
 
-      <button
-        type="button"
-        className="hc-player-arrow hc-circle hc-pa-prev"
-        aria-label="Previous video"
-        data-testid="hot-story-prev-arrow"
-        onClick={() => {
-          clearStallTimer()
-          setContactMenuOpen(false)
-          onSelect((activeIndex - 1 + videos.length) % videos.length)
-        }}
-      >
-        <HotChevronLeftIcon className="hc-icon-svg" />
-      </button>
-      <button
-        type="button"
-        className="hc-player-arrow hc-circle hc-pa-next"
-        aria-label="Next video"
-        data-testid="hot-story-next-arrow"
-        onClick={() => {
-          advance(1)
-        }}
-      >
-        <HotChevronRightIcon className="hc-icon-svg" />
-      </button>
+      {hasMultipleStories ? (
+        <>
+          <button
+            type="button"
+            className="hc-player-arrow hc-circle hc-pa-prev"
+            aria-label="Previous video"
+            data-testid="hot-story-prev-arrow"
+            onClick={() => {
+              clearStallTimer()
+              setContactMenuOpen(false)
+              onSelect((activeIndex - 1 + videos.length) % videos.length)
+            }}
+          >
+            <HotChevronLeftIcon className="hc-icon-svg" />
+          </button>
+          <button
+            type="button"
+            className="hc-player-arrow hc-circle hc-pa-next"
+            aria-label="Next video"
+            data-testid="hot-story-next-arrow"
+            onClick={() => {
+              advance(1)
+            }}
+          >
+            <HotChevronRightIcon className="hc-icon-svg" />
+          </button>
+        </>
+      ) : null}
     </div>,
     document.body
   )

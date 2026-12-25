@@ -6,9 +6,13 @@ import Link from 'next/link'
 import { Loader2, RotateCcw, X } from 'lucide-react'
 import {
   HOT_STORY_VIDEOS,
-  distributeCatalogMasonryColumns,
+  buildHighCustomFeedItems,
+  distributeHighCustomFeedColumns,
   filterVisibleSubcategories,
+  isHighCustomPinsEligibleParams,
   resolveHotColumnCount,
+  toDailyStoryPlayerItem,
+  toDailyStoryWaterfallMediaDimensions,
   type HotStoryVideoItem,
 } from '@/content/pages/hot'
 import type { BreadcrumbItem } from '@/components/catalog/CatalogBrowseView'
@@ -26,6 +30,11 @@ import {
   type ShopBrowseParams,
   type ShopFacets,
 } from '@/lib/catalog-api'
+import type {
+  HighCustomPinItem,
+  HighCustomPinnedDailyStoryItem,
+  HighCustomPinsResult,
+} from '@/lib/high-custom-pins-api'
 import { buildBreadcrumbListJsonLd } from '@/lib/seo-metadata'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { getWaterfallFilterState } from '@/lib/waterfall-floating-filter'
@@ -33,15 +42,18 @@ import {
   needsWaterfallAspectProbe,
   sharedWaterfallAspectCache,
   shouldAcceptRuntimeWaterfallAspectRatio,
+  type WaterfallMediaDimensions,
 } from '@/lib/waterfall-layout'
 import {
   createWaterfallAspectBatcher,
   DEFAULT_ASPECT_REFLOW_BATCH_MS,
   type WaterfallAspectBatcher,
 } from '@/lib/waterfall-virtualizer'
+import { HighCustomDailyStoryCard } from './HighCustomDailyStoryCard'
 import { HighCustomHotStoriesRail } from './HighCustomHotStoriesRail'
 import { HighCustomProductCard } from './HighCustomProductCard'
 import { HotCloseIcon, HotOutIcon, HotTuneIcon } from './HotIcons'
+import { HotStoryPlayer } from './HotStoryPlayer'
 import './hot-stories.css'
 
 export interface HighCustomHotCatalogViewProps {
@@ -54,11 +66,13 @@ export interface HighCustomHotCatalogViewProps {
   subcategories: CategoryNode[]
   initialSubcategoryHandle?: string | null
   stories?: readonly HotStoryVideoItem[]
+  initialPins?: HighCustomPinsResult | null
 }
 
 function buildCatalogQueryString(input: {
   categoryId: string
   params: ShopBrowseParams
+  excludeProductIds?: readonly string[]
   limit: number
   offset: number
 }): string {
@@ -71,9 +85,32 @@ function buildCatalogQueryString(input: {
   if (input.params.collection) qs.set('collection', input.params.collection)
   if (input.params.feed) qs.set('feed', input.params.feed)
   if (input.params.q) qs.set('q', input.params.q)
+  if (input.excludeProductIds && input.excludeProductIds.length > 0) {
+    qs.set('exclude_product_ids', input.excludeProductIds.join(','))
+  }
   qs.set('limit', String(input.limit))
   qs.set('offset', String(input.offset))
   return qs.toString()
+}
+
+function extractInitialPinState(
+  initialPins: HighCustomPinsResult | null | undefined,
+  pinsEligible: boolean
+): {
+  items: HighCustomPinItem[]
+  excludedProductIds: string[]
+} {
+  if (!pinsEligible || !initialPins || !initialPins.enabled) {
+    return { items: [], excludedProductIds: [] }
+  }
+  const items = Array.isArray(initialPins.items) ? initialPins.items : []
+  const excludedProductIds =
+    !initialPins.degraded &&
+    items.length > 0 &&
+    Array.isArray(initialPins.pinned_product_ids)
+      ? initialPins.pinned_product_ids
+      : []
+  return { items, excludedProductIds }
 }
 
 export function HighCustomHotCatalogView({
@@ -86,9 +123,15 @@ export function HighCustomHotCatalogView({
   subcategories,
   initialSubcategoryHandle = null,
   stories,
+  initialPins = null,
 }: HighCustomHotCatalogViewProps) {
   const resolvedStories = stories ?? HOT_STORY_VIDEOS
   const hasStories = resolvedStories.length > 0
+  const pinsEligible = isHighCustomPinsEligibleParams(params)
+  const initialPinState = useMemo(
+    () => extractInitialPinState(initialPins, pinsEligible),
+    [initialPins, pinsEligible]
+  )
   const visibleSubcategories = useMemo(
     () => filterVisibleSubcategories(subcategories),
     [subcategories]
@@ -96,6 +139,12 @@ export function HighCustomHotCatalogView({
 
   const [selectedSubHandle, setSelectedSubHandle] = useState<string | null>(
     initialSubcategoryHandle
+  )
+  const [pinnedItems, setPinnedItems] = useState<HighCustomPinItem[]>(
+    () => initialPinState.items
+  )
+  const [excludedProductIds, setExcludedProductIds] = useState<string[]>(
+    () => initialPinState.excludedProductIds
   )
   const [products, setProducts] = useState<CatalogProductCard[]>(
     result.products
@@ -107,7 +156,10 @@ export function HighCustomHotCatalogView({
   const [switchingCategory, setSwitchingCategory] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [storyOpen, setStoryOpen] = useState(false)
+  const [railStoryOpen, setRailStoryOpen] = useState(false)
+  const [activeDailyStoryId, setActiveDailyStoryId] = useState<string | null>(
+    null
+  )
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false)
   const [portalReady, setPortalReady] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(1280)
@@ -121,11 +173,49 @@ export function HighCustomHotCatalogView({
   const switchAbortRef = useRef<AbortController | null>(null)
   const moreAbortRef = useRef<AbortController | null>(null)
   const loadingMoreRef = useRef(false)
-  const productByIdRef = useRef<Map<string, CatalogProductCard>>(new Map())
+  const mediaItemByIdRef = useRef<Map<string, WaterfallMediaDimensions>>(
+    new Map()
+  )
   const measuredRatiosRef = useRef<Map<string, number>>(new Map())
 
-  // Keep product lookup map synchronously in sync with current list
-  productByIdRef.current = new Map(products.map((item) => [item.id, item]))
+  const activePinnedItems = useMemo(
+    () => (pinsEligible ? pinnedItems : []),
+    [pinnedItems, pinsEligible]
+  )
+  const activeExcludedProductIds = useMemo(
+    () => (pinsEligible ? excludedProductIds : []),
+    [excludedProductIds, pinsEligible]
+  )
+  const feedItems = useMemo(
+    () => buildHighCustomFeedItems(activePinnedItems, products),
+    [activePinnedItems, products]
+  )
+  const dailyStories = useMemo(
+    () =>
+      activePinnedItems.filter(
+        (entry): entry is HighCustomPinnedDailyStoryItem =>
+          entry.kind === 'daily_story'
+      ),
+    [activePinnedItems]
+  )
+  const dailyStoryPlayerItems = useMemo(
+    () => dailyStories.map(toDailyStoryPlayerItem),
+    [dailyStories]
+  )
+  const activeDailyStoryIndex = useMemo(() => {
+    if (!activeDailyStoryId) return -1
+    return dailyStories.findIndex((story) => story.id === activeDailyStoryId)
+  }, [activeDailyStoryId, dailyStories])
+  const storyOpen = railStoryOpen || activeDailyStoryIndex >= 0
+
+  // Keep media target lookup map synchronously in sync with current feed items
+  mediaItemByIdRef.current = new Map<string, WaterfallMediaDimensions>(
+    feedItems.map((entry): [string, WaterfallMediaDimensions] =>
+      entry.kind === 'product'
+        ? [entry.product.id, entry.product]
+        : [entry.story.id, toDailyStoryWaterfallMediaDimensions(entry.story)]
+    )
+  )
 
   const flushAspectBatchRef = useRef<(batch: ReadonlyMap<string, number>) => void>(
     () => {}
@@ -160,30 +250,35 @@ export function HighCustomHotCatalogView({
 
   // Seed previously measured ratios AFTER hydration so SSR and initial hydration stay identical
   useEffect(() => {
+    const targets: WaterfallMediaDimensions[] = feedItems.map((entry) =>
+      entry.kind === 'product'
+        ? entry.product
+        : toDailyStoryWaterfallMediaDimensions(entry.story)
+    )
     const seeded = sharedWaterfallAspectCache.seedInto(
-      products,
+      targets,
       measuredRatiosRef.current
     )
     if (seeded > 0) {
       setMeasuredRatios(new Map(measuredRatiosRef.current))
     }
-  }, [products])
+  }, [feedItems])
 
   const handleMediaAspectResolved = useCallback(
-    (productId: string, mediaUrl: string, rawRatio: number) => {
+    (itemId: string, mediaUrl: string, rawRatio: number) => {
       if (
-        !productId ||
+        !itemId ||
         !mediaUrl ||
         !Number.isFinite(rawRatio) ||
         rawRatio <= 0
       ) {
         return
       }
-      const product = productByIdRef.current.get(productId)
-      if (!product) return
+      const mediaTarget = mediaItemByIdRef.current.get(itemId)
+      if (!mediaTarget) return
 
       const accepted = shouldAcceptRuntimeWaterfallAspectRatio(
-        product,
+        mediaTarget,
         mediaUrl,
         rawRatio
       )
@@ -219,15 +314,26 @@ export function HighCustomHotCatalogView({
 
   // Sync when server-rendered props change (e.g. sort/tag/collection change from Filters drawer)
   useEffect(() => {
+    switchAbortRef.current?.abort()
+    moreAbortRef.current?.abort()
     setSelectedSubHandle(initialSubcategoryHandle)
+    setPinnedItems(initialPinState.items)
+    setExcludedProductIds(initialPinState.excludedProductIds)
     setProducts(result.products)
     setTotalCount(result.count)
     setLoadedOffset(result.products.length)
+    setActiveDailyStoryId(null)
     setLoadError(null)
     setSwitchingCategory(false)
     setLoadingMore(false)
     loadingMoreRef.current = false
-  }, [initialSubcategoryHandle, result.count, result.products])
+  }, [
+    initialPinState.excludedProductIds,
+    initialPinState.items,
+    initialSubcategoryHandle,
+    result.count,
+    result.products,
+  ])
 
   useEffect(() => {
     setPortalReady(true)
@@ -264,7 +370,7 @@ export function HighCustomHotCatalogView({
     }
   }, [filterDrawerOpen])
 
-  // Switch subcategory pill seamlessly via read-only GET /shop/api/catalog-products
+  // Switch subcategory pill seamlessly via read-only GET /shop/api/high-custom-pins & /shop/api/catalog-products
   const handleSelectSubcategory = useCallback(
     async (nextHandle: string | null) => {
       if (nextHandle === selectedSubHandle && !loadError) return
@@ -274,6 +380,7 @@ export function HighCustomHotCatalogView({
       loadingMoreRef.current = false
       setLoadingMore(false)
       setLoadError(null)
+      setActiveDailyStoryId(null)
       setSelectedSubHandle(nextHandle)
 
       // Update URL ?sub= cleanly without full-page navigation
@@ -284,9 +391,11 @@ export function HighCustomHotCatalogView({
         window.history.replaceState(null, '', url.pathname + url.search)
       }
 
-      // Restore initial SSR batch immediately when returning to the initial state
-      if (nextHandle === initialSubcategoryHandle) {
+      // Restore initial SSR batch & pins snapshot immediately when returning to the initial state
+      if (nextHandle === initialSubcategoryHandle && !loadError) {
         setSwitchingCategory(false)
+        setPinnedItems(initialPinState.items)
+        setExcludedProductIds(initialPinState.excludedProductIds)
         setProducts(result.products)
         setTotalCount(result.count)
         setLoadedOffset(result.products.length)
@@ -302,9 +411,45 @@ export function HighCustomHotCatalogView({
       setSwitchingCategory(true)
 
       try {
+        let nextPins: HighCustomPinItem[] = []
+        let nextExcludedIds: string[] = []
+
+        if (pinsEligible) {
+          try {
+            const pinsUrl = nextHandle
+              ? `/shop/api/high-custom-pins?category=${encodeURIComponent(nextHandle)}`
+              : '/shop/api/high-custom-pins'
+            const pinsRes = await fetch(pinsUrl, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              signal: controller.signal,
+            })
+            if (controller.signal.aborted) return
+            if (pinsRes.ok) {
+              const pinsPayload = (await pinsRes.json()) as Partial<HighCustomPinsResult>
+              if (pinsPayload && pinsPayload.enabled === true) {
+                nextPins = Array.isArray(pinsPayload.items)
+                  ? pinsPayload.items
+                  : []
+                nextExcludedIds =
+                  !pinsPayload.degraded &&
+                  nextPins.length > 0 &&
+                  Array.isArray(pinsPayload.pinned_product_ids)
+                    ? pinsPayload.pinned_product_ids
+                    : []
+              }
+            }
+          } catch {
+            if (controller.signal.aborted) return
+            nextPins = []
+            nextExcludedIds = []
+          }
+        }
+
         const qs = buildCatalogQueryString({
           categoryId: targetCategoryId,
           params,
+          excludeProductIds: nextExcludedIds,
           limit: pageSize,
           offset: 0,
         })
@@ -324,6 +469,8 @@ export function HighCustomHotCatalogView({
           typeof payload.count === 'number' && Number.isFinite(payload.count)
             ? payload.count
             : incoming.length
+        setPinnedItems(nextPins)
+        setExcludedProductIds(nextExcludedIds)
         setProducts(incoming)
         setTotalCount(nextTotal)
         setLoadedOffset(incoming.length)
@@ -340,10 +487,13 @@ export function HighCustomHotCatalogView({
     },
     [
       categoryId,
+      initialPinState.excludedProductIds,
+      initialPinState.items,
       initialSubcategoryHandle,
       loadError,
       pageSize,
       params,
+      pinsEligible,
       result.count,
       result.products,
       selectedSubHandle,
@@ -351,7 +501,7 @@ export function HighCustomHotCatalogView({
     ]
   )
 
-  // Load next page of real products via GET /shop/api/catalog-products
+  // Load next page of real products via GET /shop/api/catalog-products using fixed exclusion snapshot
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || switchingCategory || !hasMore) return
     loadingMoreRef.current = true
@@ -364,6 +514,7 @@ export function HighCustomHotCatalogView({
       const qs = buildCatalogQueryString({
         categoryId: activeCategoryId,
         params,
+        excludeProductIds: activeExcludedProductIds,
         limit: pageSize,
         offset: loadedOffset,
       })
@@ -388,6 +539,9 @@ export function HighCustomHotCatalogView({
       if (incoming.length > 0) {
         setProducts((prev) => {
           const seen = new Set(prev.map((item) => item.id))
+          for (const excludedId of activeExcludedProductIds) {
+            seen.add(excludedId)
+          }
           const fresh = incoming.filter((item) => !seen.has(item.id))
           return fresh.length > 0 ? [...prev, ...fresh] : prev
         })
@@ -406,6 +560,7 @@ export function HighCustomHotCatalogView({
     }
   }, [
     activeCategoryId,
+    activeExcludedProductIds,
     hasMore,
     loadedOffset,
     pageSize,
@@ -447,14 +602,26 @@ export function HighCustomHotCatalogView({
 
   const masonryColumns = useMemo(
     () =>
-      distributeCatalogMasonryColumns(
-        products,
+      distributeHighCustomFeedColumns(
+        feedItems,
         columnCount,
         estimatedColWidth,
         isMobile,
         measuredRatios
       ),
-    [columnCount, estimatedColWidth, isMobile, measuredRatios, products]
+    [columnCount, estimatedColWidth, feedItems, isMobile, measuredRatios]
+  )
+
+  const handleOpenDailyStory = useCallback((storyId: string) => {
+    setActiveDailyStoryId(storyId)
+  }, [])
+
+  const handleSelectDailyStoryIndex = useCallback(
+    (nextIndex: number) => {
+      const target = dailyStories[nextIndex]
+      setActiveDailyStoryId(target ? target.id : null)
+    },
+    [dailyStories]
   )
 
   const filterState = getWaterfallFilterState(basePath, params)
@@ -542,7 +709,7 @@ export function HighCustomHotCatalogView({
         {hasStories ? (
           <HighCustomHotStoriesRail
             videos={resolvedStories}
-            onStoryOpenChange={setStoryOpen}
+            onStoryOpenChange={setRailStoryOpen}
           />
         ) : (
           <h1 className="sr-only">
@@ -647,7 +814,7 @@ export function HighCustomHotCatalogView({
           ) : null}
 
           <WaterfallVideoProvider suspended={storyOpen}>
-            {products.length > 0 ? (
+            {feedItems.length > 0 ? (
               <div
                 ref={feedRef}
                 className={`hc-feed${switchingCategory ? ' hc-feed-loading' : ''}`}
@@ -656,20 +823,36 @@ export function HighCustomHotCatalogView({
               >
                 {masonryColumns.map((colItems, colIdx) => (
                   <div key={`hc-col-${colIdx}`} className="hc-col">
-                    {colItems.map(({ product, index, ratio, cssAspectRatio }) => (
-                      <HighCustomProductCard
-                        key={product.id}
-                        product={product}
-                        index={index}
-                        ratio={ratio}
-                        cssAspectRatio={cssAspectRatio}
-                        needsAspectProbe={needsWaterfallAspectProbe(
-                          product,
-                          measuredRatios
-                        )}
-                        onMediaAspectResolved={handleMediaAspectResolved}
-                      />
-                    ))}
+                    {colItems.map(({ item, index, ratio, cssAspectRatio }) =>
+                      item.kind === 'product' ? (
+                        <HighCustomProductCard
+                          key={item.key}
+                          product={item.product}
+                          index={index}
+                          ratio={ratio}
+                          cssAspectRatio={cssAspectRatio}
+                          needsAspectProbe={needsWaterfallAspectProbe(
+                            item.product,
+                            measuredRatios
+                          )}
+                          onMediaAspectResolved={handleMediaAspectResolved}
+                        />
+                      ) : (
+                        <HighCustomDailyStoryCard
+                          key={item.key}
+                          story={item.story}
+                          index={index}
+                          ratio={ratio}
+                          cssAspectRatio={cssAspectRatio}
+                          needsAspectProbe={needsWaterfallAspectProbe(
+                            toDailyStoryWaterfallMediaDimensions(item.story),
+                            measuredRatios
+                          )}
+                          onMediaAspectResolved={handleMediaAspectResolved}
+                          onOpenStory={handleOpenDailyStory}
+                        />
+                      )
+                    )}
                   </div>
                 ))}
               </div>
@@ -711,10 +894,12 @@ export function HighCustomHotCatalogView({
           <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
 
           <div className="hc-footer-actions">
-            {totalCount > 0 ? (
+            {totalCount > 0 || activePinnedItems.length > 0 ? (
               <p className="hc-count-note">
-                <span key={`${products.length}-${totalCount}`}>
-                  {`Showing ${products.length} of ${totalCount} custom pieces`}
+                <span
+                  key={`${feedItems.length}-${activePinnedItems.length + totalCount}`}
+                >
+                  {`Showing ${feedItems.length} of ${activePinnedItems.length + totalCount} custom pieces`}
                 </span>
               </p>
             ) : null}
@@ -898,6 +1083,15 @@ export function HighCustomHotCatalogView({
             document.body
           )
         : null}
+      {activeDailyStoryIndex >= 0 && dailyStoryPlayerItems.length > 0 ? (
+        <HotStoryPlayer
+          videos={dailyStoryPlayerItems}
+          activeIndex={activeDailyStoryIndex}
+          defaultMuted={false}
+          onSelect={handleSelectDailyStoryIndex}
+          onClose={() => setActiveDailyStoryId(null)}
+        />
+      ) : null}
     </main>
   )
 }
