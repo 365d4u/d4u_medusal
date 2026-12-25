@@ -21,6 +21,7 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
+  ORDER_TRACK_GALLERY_LABELS,
   ORDER_TRACK_SIGN_IN_HREF,
   ORDER_TRACK_STAGE_LABELS,
   computeTrackSummary,
@@ -187,7 +188,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     [trackData.items]
   )
   const remainingActionCount = summary.pending_count + summary.confirmed_unpaid_count
-  const showMobileStickyBar = isMulti && remainingActionCount > 1
+  const showMobileStickyBar = !isPureNotice && isMulti && remainingActionCount > 1
 
   const activeIndex = useMemo(() => {
     const idx = trackData.items.findIndex((entry) => entry.item_id === selectedItemId)
@@ -475,9 +476,12 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     activeItem.timeline.map((step) => [step.stage, step.updated_at])
   )
   const activeAmountCents = getTrackItemAmountCents(activeItem)
-  const milestoneText =
-    activeItem.milestone_label ??
-    (activeAmountCents > 0 ? 'Milestone Payment' : 'Design Confirmation')
+  const milestoneText = isPureNotice
+    ? activeItem.focus_stage
+      ? `${ORDER_TRACK_GALLERY_LABELS[activeItem.focus_stage]} Update`
+      : 'Latest Update'
+    : (activeItem.milestone_label ??
+      (activeAmountCents > 0 ? 'Milestone Payment' : 'Design Confirmation'))
   const amountText = formatTrackUsd(activeAmountCents, {
     compactZero: true,
   })
@@ -491,7 +495,9 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
         summary.paid_count > 0 ? 'All approved & paid' : 'All designs approved'
       }`
     : isPureNotice
-      ? `${summary.total_items} pieces · ${remainingActionCount} awaiting approval`
+      ? summary.confirmed_no_payment_count > 0
+        ? `${summary.total_items} pieces · Ready to review · ${summary.confirmed_no_payment_count} approved`
+        : `${summary.total_items} pieces · Ready to review`
       : [
           `${summary.total_items} pieces`,
           `${remainingActionCount} awaiting action`,
@@ -532,8 +538,8 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   </p>
                 </div>
 
-                <div className="shrink-0">
-                  {allCompleted ? (
+                {allCompleted ? (
+                  <div className="shrink-0">
                     <span
                       data-testid="track-all-complete-badge"
                       className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3.5 py-2 text-xs font-semibold text-[#15803D]"
@@ -545,7 +551,9 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                           : 'All Designs Approved'}
                       </span>
                     </span>
-                  ) : (
+                  </div>
+                ) : !isPureNotice ? (
+                  <div className="shrink-0">
                     <Button
                       type="button"
                       variant="primary"
@@ -557,8 +565,8 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                     >
                       {busyScope === 'all' ? 'Preparing...' : approveAllLabel}
                     </Button>
-                  )}
-                </div>
+                  </div>
+                ) : null}
               </div>
             </section>
 
@@ -826,6 +834,10 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   <Check size={13} strokeWidth={2.5} aria-hidden />
                   Approved
                 </span>
+              ) : isPureNotice ? (
+                <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-white px-3 py-1 text-xs font-medium text-[#111111]">
+                  Ready to Review
+                </span>
               ) : activeItem.status === 'confirmed_unpaid' ? (
                 activeAmountCents > 0 ? (
                   <span className="inline-flex items-center rounded-full border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1 text-xs font-semibold text-[#B45309]">
@@ -1059,94 +1071,144 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
             data-testid={`track-item-actions-${activeItem.item_id}`}
             className="flex flex-col gap-2.5 border-t border-[#E5E2DC] pt-4 sm:pt-5"
           >
-            {activeItem.status === 'pending' ? (
-              <Button
-                type="button"
-                variant="primary"
-                size="lg"
-                fullWidth
-                disabled={anyBusy}
-                onClick={() =>
-                  void submitConfirmation('single', activeItem.item_id)
-                }
-                data-testid={`track-item-action-${activeItem.item_id}`}
-                className="tabular-nums"
-              >
-                {isItemBusy
-                  ? 'Confirming...'
-                  : activeAmountCents > 0
-                    ? `Approve & Pay ${formatTrackUsd(activeAmountCents)}`
-                    : 'Approve Design'}
-              </Button>
-            ) : activeItem.status === 'confirmed_unpaid' ? (
-              <div className="flex flex-col gap-1.5">
+            {isPureNotice ? (
+              <>
+                {activeItem.status === 'confirmed_no_payment' ? (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved ✓
+                  </span>
+                ) : activeItem.status === 'paid' ? (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved &amp; Paid ✓
+                  </span>
+                ) : (
+                  <p
+                    data-testid={`track-item-contact-hint-${activeItem.item_id}`}
+                    className="text-center text-sm text-[#595959]"
+                  >
+                    Ready to confirm or request changes? Contact our team anytime.
+                  </p>
+                )}
+
                 <Button
                   type="button"
                   variant="primary"
                   size="lg"
                   fullWidth
-                  disabled={anyBusy}
-                  onClick={() => {
-                    if (activeItem.payment_url && activeAmountCents > 0) {
-                      navigateToPayment(activeItem.payment_url)
-                    } else {
+                  data-floating-contact-external-trigger="true"
+                  onClick={(event) =>
+                    handleOpenContactWidget(
+                      event,
+                      activeItem.order_no,
+                      'order_progress_track'
+                    )
+                  }
+                  data-testid={`track-item-contact-${activeItem.item_id}`}
+                >
+                  <MessageSquare size={15} aria-hidden />
+                  Contact Us
+                </Button>
+              </>
+            ) : (
+              <>
+                {activeItem.status === 'pending' ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    disabled={anyBusy}
+                    onClick={() =>
                       void submitConfirmation('single', activeItem.item_id)
                     }
-                  }}
-                  data-testid={`track-item-action-${activeItem.item_id}`}
-                  className="tabular-nums"
-                >
-                  {isItemBusy
-                    ? activeAmountCents > 0
-                      ? 'Opening Payment...'
-                      : 'Confirming...'
-                    : activeAmountCents > 0
-                      ? `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`
-                      : 'Approve Design'}
-                </Button>
-                {activeAmountCents > 0 && continueInfo.combinedCount > 1 ? (
-                  <p className="text-center text-xs text-[#595959] tabular-nums">
-                    Combined checkout ({continueInfo.combinedCount} pieces)
-                  </p>
-                ) : null}
-              </div>
-            ) : activeItem.status === 'confirmed_no_payment' ? (
-              <span
-                data-testid={`track-item-status-${activeItem.item_id}`}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
-              >
-                <Check size={16} strokeWidth={2.5} aria-hidden />
-                Approved ✓
-              </span>
-            ) : (
-              <span
-                data-testid={`track-item-status-${activeItem.item_id}`}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
-              >
-                <Check size={16} strokeWidth={2.5} aria-hidden />
-                Approved &amp; Paid ✓
-              </span>
-            )}
+                    data-testid={`track-item-action-${activeItem.item_id}`}
+                    className="tabular-nums"
+                  >
+                    {isItemBusy
+                      ? 'Confirming...'
+                      : activeAmountCents > 0
+                        ? `Approve & Pay ${formatTrackUsd(activeAmountCents)}`
+                        : 'Approve Design'}
+                  </Button>
+                ) : activeItem.status === 'confirmed_unpaid' ? (
+                  <div className="flex flex-col gap-1.5">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      fullWidth
+                      disabled={anyBusy}
+                      onClick={() => {
+                        if (activeItem.payment_url && activeAmountCents > 0) {
+                          navigateToPayment(activeItem.payment_url)
+                        } else {
+                          void submitConfirmation('single', activeItem.item_id)
+                        }
+                      }}
+                      data-testid={`track-item-action-${activeItem.item_id}`}
+                      className="tabular-nums"
+                    >
+                      {isItemBusy
+                        ? activeAmountCents > 0
+                          ? 'Opening Payment...'
+                          : 'Confirming...'
+                        : activeAmountCents > 0
+                          ? `Continue to Payment (${formatTrackUsd(continueInfo.amountCents)})`
+                          : 'Approve Design'}
+                    </Button>
+                    {activeAmountCents > 0 && continueInfo.combinedCount > 1 ? (
+                      <p className="text-center text-xs text-[#595959] tabular-nums">
+                        Combined checkout ({continueInfo.combinedCount} pieces)
+                      </p>
+                    ) : null}
+                  </div>
+                ) : activeItem.status === 'confirmed_no_payment' ? (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved ✓
+                  </span>
+                ) : (
+                  <span
+                    data-testid={`track-item-status-${activeItem.item_id}`}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]"
+                  >
+                    <Check size={16} strokeWidth={2.5} aria-hidden />
+                    Approved &amp; Paid ✓
+                  </span>
+                )}
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="lg"
-              fullWidth
-              data-floating-contact-external-trigger="true"
-              onClick={(event) =>
-                handleOpenContactWidget(
-                  event,
-                  activeItem.order_no,
-                  'order_progress_track'
-                )
-              }
-              data-testid={`track-item-contact-${activeItem.item_id}`}
-              className="border-[#E5E2DC] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] hover:bg-[#F7F6F3]"
-            >
-              <MessageSquare size={15} aria-hidden />
-              Request Revisions / Contact Us
-            </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  fullWidth
+                  data-floating-contact-external-trigger="true"
+                  onClick={(event) =>
+                    handleOpenContactWidget(
+                      event,
+                      activeItem.order_no,
+                      'order_progress_track'
+                    )
+                  }
+                  data-testid={`track-item-contact-${activeItem.item_id}`}
+                  className="border-[#E5E2DC] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] hover:bg-[#F7F6F3]"
+                >
+                  <MessageSquare size={15} aria-hidden />
+                  Contact Us
+                </Button>
+              </>
+            )}
           </div>
 
           {/* 5. Lightweight Previous / Next Piece pagination footer (multi-piece only) */}
@@ -1219,7 +1281,9 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
 
           <div className="mt-5 border-t border-[#E5E2DC] pt-4">
             <p className="text-sm font-semibold text-[#111111]">
-              Need adjustments or have questions?
+              {isPureNotice
+                ? 'Ready to proceed or have questions?'
+                : 'Need adjustments or have questions?'}
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
               <a

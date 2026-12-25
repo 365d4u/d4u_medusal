@@ -75,6 +75,7 @@ const EXPIRE_ON_CONFIRM_TOKEN = `pt_${'G'.repeat(43)}`
 const EMPTY_GALLERIES_TOKEN = `pt_${'E'.repeat(43)}`
 const EXPIRED_TOKEN = `pt_${'X'.repeat(43)}`
 const FINISHED_RECONFIRM_TOKEN = `pt_${'F'.repeat(43)}`
+const HISTORICAL_APPROVED_ZERO_TOKEN = `pt_${'H'.repeat(43)}`
 const NOT_FOUND_TOKEN = `pt_${'N'.repeat(43)}`
 const INVALID_TOKEN = 'invalid-short-token'
 
@@ -900,6 +901,33 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
           )
           return
         }
+        if (parsed.token === HISTORICAL_APPROVED_ZERO_TOKEN) {
+          const approvedZeroItems: OrderProgressTrackItem[] = [
+            {
+              ...MULTI_ITEMS[0]!,
+              amount_cents: 0,
+              next_amount_cents: 0,
+              status: 'confirmed_no_payment',
+              confirmed_at: '2026-12-20T00:00:00.000Z',
+            },
+            {
+              ...MULTI_ITEMS[1]!,
+              milestone_label: null,
+              amount_cents: 0,
+              next_amount_cents: 0,
+              status: 'confirmed_no_payment',
+              confirmed_at: '2026-12-20T00:05:00.000Z',
+            },
+          ]
+          res.writeHead(200).end(
+            JSON.stringify({
+              ...MULTI_ACTIVE_PAYLOAD,
+              summary: computeTrackSummary(approvedZeroItems),
+              items: approvedZeroItems,
+            })
+          )
+          return
+        }
         if (parsed.token === EXPIRED_TOKEN) {
           res.writeHead(200).end(JSON.stringify({ status: 'expired' }))
           return
@@ -1233,7 +1261,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await imgDialog.getByRole('button', { name: 'Close preview' }).click()
     await imgDialog.waitFor({ state: 'hidden' })
 
-    // Request Revisions / Contact Us opens site-wide FloatingContactWidget panel (0 token leak, 0 Crisp)
+    // Contact Us opens site-wide FloatingContactWidget panel (0 token leak, 0 Crisp)
     await page!.getByTestId('track-item-contact-opi_cad_300').click()
     const floatingWidget = page!.getByTestId('floating-contact-widget')
     await floatingWidget.waitFor({ state: 'visible' })
@@ -1470,45 +1498,121 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       (await page!.getByTestId('track-galleries-empty').innerText()).trim(),
       'Studio previews will appear here as each crafting stage completes.'
     )
+    assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
+    assert.equal(
+      (await page!.getByTestId('track-item-contact-opi_sketch_free').innerText()).trim(),
+      'Contact Us'
+    )
 
-    // All-$0 multi-order link (pure notification mode) hides all $0/$0.00 amounts and payment guidance
+    // All-$0 multi-order link (pure notification mode): hides all $0/$0.00 amounts,
+    // removes self-serve Approve Design / Approve All buttons & mobile bottom bar,
+    // and elevates unified solid-black Contact Us primary CTA
     const zeroRes = await page!.goto(`/track/${ALL_ZERO_TOKEN}`, { waitUntil: 'networkidle' })
     assert.equal(zeroRes?.status(), 200)
     const zeroMainText = await page!.getByTestId('track-order-view').innerText()
     assert.doesNotMatch(zeroMainText, /\$0(?:\.00)?/)
     assert.equal(zeroMainText.toLowerCase().includes('no payment'), false)
+    assert.doesNotMatch(
+      zeroMainText,
+      /Approve Design|Approve All|Pending approval|awaiting approval|Tap Approve|Request Revisions/i
+    )
+    assert.equal(zeroMainText.includes('Ready to Confirm'), false)
     assert.ok(
       (await page!.getByTestId('track-summary-meta').innerText()).includes(
-        '2 awaiting approval'
+        '2 pieces · Ready to review'
       )
     )
     assert.equal(await page!.getByTestId('track-tab-badge-opi_sketch_free').count(), 0)
     assert.equal(await page!.getByTestId('track-tab-badge-opi_cad_300').count(), 0)
+    const zeroMilestoneText = await page!
+      .getByTestId('track-item-milestone-opi_sketch_free')
+      .innerText()
+    assert.equal(zeroMilestoneText.includes('·'), false)
+    assert.ok(zeroMilestoneText.includes('2D Design Update'))
+    assert.ok(zeroMilestoneText.includes('Ready to Review'))
+    assert.equal(await page!.getByTestId('track-item-no-payment-hint-opi_sketch_free').count(), 0)
+    assert.equal(await page!.getByTestId('track-mobile-summary-bar').count(), 0)
+    assert.equal(await page!.getByTestId('track-mobile-approve-all-btn').count(), 0)
+    assert.equal(await page!.getByTestId('track-approve-all-btn').count(), 0)
+    assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
     assert.equal(
-      (await page!.getByTestId('track-item-milestone-opi_sketch_free').innerText()).includes('·'),
+      await page!.getByTestId('track-item-actions-opi_sketch_free').locator('button').count(),
+      1
+    )
+    assert.equal(
+      (await page!.getByTestId('track-item-contact-hint-opi_sketch_free').innerText()).trim(),
+      'Ready to confirm or request changes? Contact our team anytime.'
+    )
+
+    const zeroContactBtn = page!.getByTestId('track-item-contact-opi_sketch_free')
+    assert.equal((await zeroContactBtn.innerText()).trim(), 'Contact Us')
+    const zeroContactColors = await zeroContactBtn.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { bg: s.backgroundColor, color: s.color }
+    })
+    assert.equal(zeroContactColors.bg, 'rgb(11, 11, 11)')
+    assert.equal(zeroContactColors.color, 'rgb(255, 255, 255)')
+
+    // Clicking unified Contact Us opens site-wide contact channels (0 Crisp, 0 token leak, 0 confirm API calls)
+    await zeroContactBtn.click()
+    const zeroContactPanel = page!.getByTestId('floating-contact-panel')
+    await zeroContactPanel.waitFor({ state: 'visible' })
+    assert.ok(
+      (await zeroContactPanel.getByTestId('floating-contact-reference-order').innerText()).includes(
+        'CD26DEC0001'
+      )
+    )
+    assert.equal(await zeroContactPanel.getByTestId('floating-contact-channel-live-chat').count(), 0)
+    const zeroContactAudit = await zeroContactPanel.evaluate((el, tok) => {
+      const links = Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href') || '')
+      return {
+        linkCount: links.length,
+        hasTokenInHtml: el.innerHTML.includes(tok),
+        hasContactFallback: links.includes('/contact'),
+      }
+    }, ALL_ZERO_TOKEN)
+    assert.ok(zeroContactAudit.linkCount >= 2)
+    assert.equal(zeroContactAudit.hasTokenInHtml, false)
+    assert.equal(zeroContactAudit.hasContactFallback, true)
+    assert.equal(confirmCalls.length, 0)
+    await page!.keyboard.press('Escape')
+    await zeroContactPanel.waitFor({ state: 'hidden' })
+
+    // Verify desktop viewport also has no Approve buttons, no overflow, and single Contact Us primary CTA
+    await page!.setViewportSize({ width: 1280, height: 800 })
+    assert.equal(await page!.getByTestId('track-approve-all-btn').count(), 0)
+    assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
+    assert.equal(
+      await page!.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
       false
     )
-    assert.equal(await page!.getByTestId('track-item-no-payment-hint-opi_sketch_free').count(), 0)
-    const zeroMobileBar = page!.getByTestId('track-mobile-summary-bar')
-    await zeroMobileBar.waitFor({ state: 'visible' })
-    assert.doesNotMatch(await zeroMobileBar.innerText(), /\$0/)
-    assert.equal(
-      await page!.getByTestId('track-approve-all-btn').innerText(),
-      'Approve All Designs'
+    await page!.setViewportSize({ width: 390, height: 844 })
+
+    // Historical already-confirmed $0 link preserves read-only Approved state with Contact Us CTA
+    const histApprovedRes = await page!.goto(`/track/${HISTORICAL_APPROVED_ZERO_TOKEN}`, {
+      waitUntil: 'networkidle',
+    })
+    assert.equal(histApprovedRes?.status(), 200)
+    assert.ok(
+      (await page!.getByTestId('track-all-complete-badge').innerText()).includes(
+        'All Designs Approved'
+      )
     )
-    assert.equal(
-      await page!.getByTestId('track-item-action-opi_sketch_free').innerText(),
-      'Approve Design'
-    )
-    // Approving piece 1 in pure-notification mode updates tab badge to Approved ✓ without redirecting
-    await page!.getByTestId('track-item-action-opi_sketch_free').click()
-    await page!.getByTestId('track-item-status-opi_sketch_free').waitFor({ state: 'visible' })
     assert.equal(
       await page!.getByTestId('track-tab-badge-opi_sketch_free').innerText(),
       'Approved ✓'
     )
-    assert.equal(await page!.getByTestId('track-tab-badge-opi_cad_300').count(), 0)
-    assert.equal(new URL(page!.url()).pathname, `/track/${ALL_ZERO_TOKEN}`)
+    assert.ok(
+      (await page!.getByTestId('track-item-status-opi_sketch_free').innerText()).includes(
+        'Approved ✓'
+      )
+    )
+    assert.equal(await page!.getByTestId('track-approve-all-btn').count(), 0)
+    assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
+    assert.equal(
+      (await page!.getByTestId('track-item-contact-opi_sketch_free').innerText()).trim(),
+      'Contact Us'
+    )
 
     for (const tc of [
       { path: `/track/${EXPIRED_TOKEN}`, expectBackendCall: true },
@@ -1531,26 +1635,37 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
       assert.doesNotMatch(expiredText, /\b(?:sms|text message)\b/i)
     }
 
-    // 5th bucket 'finished' (Finished Piece) + real product title + confirmed_unpaid with $0/null payment_url re-confirmation
+    // 5th bucket 'finished' (Finished Piece) + real product title in pure notification mode:
+    // shows neutral Finished Piece Update / Ready to Review and unified Contact Us CTA (no Approve Design)
     const finishedRes = await page!.goto(`/track/${FINISHED_RECONFIRM_TOKEN}`, {
       waitUntil: 'networkidle',
     })
     assert.equal(finishedRes?.status(), 200)
     assert.ok((await page!.getByTestId('track-order-header').innerText()).includes('18K Emerald Cut Halo Ring'))
+    const finishedMilestoneText = await page!
+      .getByTestId('track-item-milestone-opi_finished_reconfirm')
+      .innerText()
+    assert.ok(finishedMilestoneText.includes('Finished Piece Update'))
+    assert.ok(finishedMilestoneText.includes('Ready to Review'))
+    assert.equal(finishedMilestoneText.includes('Ready to Confirm'), false)
     const focusGallery = page!.getByTestId('track-gallery-focus')
     assert.equal(await focusGallery.getAttribute('data-gallery-kind'), 'finished')
     assert.equal(await focusGallery.getAttribute('data-expanded'), 'true')
     assert.ok((await focusGallery.innerText()).includes('Finished Piece'))
-    assert.equal(
-      await page!.getByTestId('track-item-action-opi_finished_reconfirm').innerText(),
-      'Approve Design'
-    )
-    await page!.getByTestId('track-item-action-opi_finished_reconfirm').click()
-    await page!.getByTestId('track-item-status-opi_finished_reconfirm').waitFor({ state: 'visible' })
+    assert.equal(await page!.getByTestId('track-item-action-opi_finished_reconfirm').count(), 0)
+    const finishedContactBtn = page!.getByTestId('track-item-contact-opi_finished_reconfirm')
+    assert.equal((await finishedContactBtn.innerText()).trim(), 'Contact Us')
+    await finishedContactBtn.click()
+    const finishedContactPanel = page!.getByTestId('floating-contact-panel')
+    await finishedContactPanel.waitFor({ state: 'visible' })
     assert.ok(
-      (await page!.getByTestId('track-item-status-opi_finished_reconfirm').innerText()).includes(
-        'Approved ✓'
-      )
+      (
+        await finishedContactPanel
+          .getByTestId('floating-contact-reference-order')
+          .innerText()
+      ).includes('CD26DEC0999')
     )
+    await page!.keyboard.press('Escape')
+    await finishedContactPanel.waitFor({ state: 'hidden' })
   })
 })

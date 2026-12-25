@@ -626,7 +626,10 @@ test('platform-neutral English message, partial-payment follow-up accuracy, shar
     orderNumbers: ['CD001'],
   })
   assert.ok(msgZeroSingle.includes('Order CD001'))
-  assert.ok(msgZeroSingle.includes('confirm your design'))
+  assert.ok(msgZeroSingle.includes('view your studio previews'))
+  assert.ok(msgZeroSingle.includes('reply directly'))
+  assert.doesNotMatch(msgZeroSingle, /confirm your design|tap approve|approve and confirm/i)
+  assert.doesNotMatch(msgZeroSingle, /\b(?:sms|text message)\b/i)
   assert.equal(msgZeroSingle.includes('$0'), false)
 
   // Partial payment fix: 3-order link where 1 is paid ($300), 1 is approved ($0), 1 is pending ($200)

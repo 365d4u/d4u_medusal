@@ -714,7 +714,7 @@ export function buildCustomerProgressMessage(params: {
   const actionLine =
     params.totalAmountCents > 0
       ? `Please view your studio previews and confirm or complete payment (${formatMoney(params.totalAmountCents, 'usd')}) here: ${cleanUrl}`
-      : `Please view your studio previews and confirm your design here: ${cleanUrl}`
+      : `Please view your studio previews here and reply directly to let us know if you're ready to proceed or would like any adjustments: ${cleanUrl}`
 
   return `Hi from 365D4U! ${orderIntro} ${actionLine}`
 }
