@@ -252,10 +252,13 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
 
     // 4. Timeout, 500, malformed JSON, duplicate IDs, and missing config degrade cleanly to fallback
     const slowFetch: typeof fetch = (_url, init) =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () =>
+      new Promise((resolve, reject) => {
+        // Simulate an open socket so Node stays alive for the unref'ed request deadline.
+        const response = setTimeout(() => resolve(new Response(null, { status: 504 })), 1000)
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(response)
           reject(new DOMException('Aborted', 'AbortError'))
-        )
+        }, { once: true })
       })
     const timedOut = await fetchStoreStories('high-custom', {
       env: BASE_ENV,
