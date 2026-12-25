@@ -1,3 +1,4 @@
+import { pendingFact } from '../modules/unified-payment/payment-fact'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database } from '../modules/payment-shared/security'
 
@@ -196,11 +197,7 @@ function muted(kind:Kind) {
 // A native webhook can race the browser return. Recheck after both workflows
 // have had time to commit, without holding a connection or blocking checkout.
 async function stillPending(session:string) {
-  const {rows}=await database(process.env.DATABASE_URL!).query(`SELECT 1 FROM d4u_storefront_checkout_attempt a
-    LEFT JOIN order_cart oc ON oc.cart_id=a.cart_id AND oc.deleted_at IS NULL
-    WHERE a.payment_session_id=$1 AND a.deleted_at IS NULL AND a.order_id IS NULL
-      AND a.state<>'completed' AND a.recovery_status='pending' AND oc.order_id IS NULL LIMIT 1`,[session])
-  return rows.length>0
+  return pendingFact(database(process.env.DATABASE_URL!),session)
 }
 
 export function paymentAlert(kind:Kind, key:string, details:Details) {

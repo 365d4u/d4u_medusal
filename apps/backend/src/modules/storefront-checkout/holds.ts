@@ -67,17 +67,17 @@ export async function settleCapturedHolds(db: Connection, attemptId: string) {
   return rows.length === 0
 }
 
-export function checkStandardItem(item: any, currency: string) {
+export function checkStandardItem(item: any, currency: string, priceLocked=false) {
   const v = item.variant, p = item.product
   const price = priceAmount(item.unit_price)
   const current = priceAmount(v?.calculated_price?.calculated_amount)
   if (!p || p.status !== 'published' || !v || !standardVariant(v,p) || price == null || current == null ||
       !Number.isSafeInteger(Number(item.quantity)) || Number(item.quantity) < 1)
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
-  if (current !== price) throw new CheckoutError(409,'CART_CHANGED')
+  if (!priceLocked && current !== price) throw new CheckoutError(409,'CART_CHANGED')
   const offer = catalogOffer(p,v,price,currency)
-  if (offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
-  if (offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
+  if (!priceLocked && offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
+  if (!priceLocked && offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
   if (!importedStockAvailable(v))
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
   return offer
@@ -117,7 +117,7 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
     if ((offer.productLimit != null && productUsed+item.quantity > offer.productLimit) ||
         (offer.variantLimit != null && variantUsed+item.quantity > offer.variantLimit)) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
     // A receipt can outlive the price list that created this allocation.
-    const holdExpiry = standard ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
+    const holdExpiry = standard && !attemptId.startsWith('upi_') ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
     await db.query(`INSERT INTO d4u_catalog_sale_hold(id,product_id,variant_id,sale_version,cart_id,attempt_id,quantity,status,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,'held',$8) ON CONFLICT(attempt_id,variant_id)
         ${renew ? `DO UPDATE SET status='held',expires_at=EXCLUDED.expires_at,updated_at=now()

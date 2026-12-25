@@ -1,5 +1,6 @@
 import { checkoutInitialization, type CheckoutInitialization } from './initialization'
 import { businessEnvironment } from '../payment-shared/environment'
+import { localPosting } from '../unified-payment/posting'
 import { postingEvidence } from '../storefront-checkout/posting'
 import { paypalEventCapture, paypalException, recordPaypalException } from './events'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
@@ -37,6 +38,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     return binding
   }
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,'pp_paypal_paypal','init',input.amount,input.currency_code)
     if (input.data?.posting) {
       const data=await postingEvidence(this.options.database_url,this.options.session_secret,'pp_paypal_paypal',input.data,input.amount,input.currency_code)
       return {id:String(data.session_id),status:PaymentSessionStatus.PENDING,data}
@@ -131,6 +133,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     return 'unknown' as const
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,'pp_paypal_paypal','authorize')
     if (input.data?.posting) {
       await postingEvidence(this.options.database_url,this.options.session_secret,'pp_paypal_paypal',input.data)
       return {status:PaymentSessionStatus.CAPTURED}
@@ -156,6 +159,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     if (status==='pending') await notifyInvoiceHold(database(this.options.database_url),sessionId)
   }
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,'pp_paypal_paypal','authorize')
     if (input.data?.posting) return {status:PaymentSessionStatus.CAPTURED,
       data:await postingEvidence(this.options.database_url,this.options.session_secret,'pp_paypal_paypal',input.data)}
     let { order, binding, options } = await this.order(input.data)
@@ -222,10 +226,13 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     }
     return { status: PaymentSessionStatus.PENDING, data: input.data }
   }
-  async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> { const result = await this.authorizePayment(input); if (result.status !== PaymentSessionStatus.CAPTURED) throw new Error("PayPal capture not confirmed"); return { data: result.data } }
+  async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,'pp_paypal_paypal','capture')
+    const result = await this.authorizePayment(input); if (result.status !== PaymentSessionStatus.CAPTURED) throw new Error("PayPal capture not confirmed"); return { data: result.data } }
   async retrievePayment(input: RetrievePaymentInput): Promise<RetrievePaymentOutput> { return { data: { ...input.data, status: (await this.getPaymentStatus(input)).status } } }
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (binding.amount !== decimal(input.amount) || binding.currency !== input.currency_code.toUpperCase()) throw new Error("Cart changed. Create a new PayPal session."); return { data: input.data } }
   async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> {
+    if (input.data?.unified_posting) throw new Error('Captured posting cannot be cancelled')
     const { status } = await this.getPaymentStatus(input)
     if (status === PaymentSessionStatus.CAPTURED) throw new Error('Captured payment requires a refund')
     if (status === PaymentSessionStatus.PENDING_AUTHORIZATION) throw new Error('PayPal payment is awaiting confirmation. Please do not pay again.')

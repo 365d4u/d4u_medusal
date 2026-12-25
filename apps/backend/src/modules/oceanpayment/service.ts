@@ -1,3 +1,4 @@
+import { localPosting } from '../unified-payment/posting'
 import { postingEvidence } from '../storefront-checkout/posting'
 import { isOceanAdjustment, recordExternalNotice } from '../payment-shared/external-notices'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
@@ -31,6 +32,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     return this.method === "ApplePay" ? { account: options.account, terminal: options.applepay_terminal || options.terminal, code: options.applepay_secure_code || options.secure_code } : { account: options.account, terminal: options.terminal, code: options.secure_code }
   }
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,this.providerId,'init',input.amount,input.currency_code)
     if (input.data?.posting) {
       const data=await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data,input.amount,input.currency_code)
       return {id:String(data.session_id),status:PaymentSessionStatus.PENDING,data}
@@ -102,6 +104,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,this.providerId,'authorize')
     if (input.data?.posting) {
       await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data)
       return {status:PaymentSessionStatus.CAPTURED}
@@ -111,6 +114,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
       state==='declined' ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
   }
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,this.providerId,'authorize')
     if (input.data?.posting) return {status:PaymentSessionStatus.CAPTURED,
       data:await postingEvidence(this.options.database_url,this.options.session_secret,this.providerId,input.data)}
     const verified = await this.receipt(input.data)
@@ -125,13 +129,16 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     return {status:PaymentSessionStatus.CAPTURED,data:{...input.data,ocean_payment_id:receipt.payment_id}}
   }
   async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> {
+    if (input.data?.unified_posting) return localPosting(input.data,this.providerId,'capture')
     const result = await this.authorizePayment(input)
     if (result.status!==PaymentSessionStatus.CAPTURED) throw new Error('Oceanpayment has not confirmed capture')
     return {data:result.data}
   }
   async retrievePayment(input: RetrievePaymentInput): Promise<RetrievePaymentOutput> { return { data: { ...input.data, status: (await this.getPaymentStatus(input)).status } } }
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (decimal(input.amount) !== binding.amount || input.currency_code.toUpperCase() !== binding.currency) throw new Error("Cart changed. Create a new payment session before paying."); return { data: input.data } }
-  async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> { if ((await this.getPaymentStatus(input)).status === PaymentSessionStatus.CAPTURED) throw new Error("Captured payment requires a refund"); return { data: input.data } }
+  async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> {
+    if (input.data?.unified_posting) throw new Error('Captured posting cannot be cancelled')
+    if ((await this.getPaymentStatus(input)).status === PaymentSessionStatus.CAPTURED) throw new Error("Captured payment requires a refund"); return { data: input.data } }
   async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
   // Includes Medusa complete-cart compensation after a captured payment.
   async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {

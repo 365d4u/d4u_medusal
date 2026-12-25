@@ -1,3 +1,4 @@
+import { paidFact } from '../modules/unified-payment/payment-fact'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { receiptContact } from '../modules/payment-shared/payment-contact'
 import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
@@ -71,6 +72,11 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(!payments.length)return false
   const payment=payments[0]
   const finalPayment=payments[payments.length-1]
+  const fact=await paidFact(db(),payment,order.id)
+  // order.placed can run before the core commits settlement. The core or
+  // reconciliation will retry. Never let an incomplete posting fall back to v1.
+  if (payments.some(p=>p.data?.unified_posting) &&
+      (!fact || payments.length!==1 || new Date(fact.paid_at).getTime()<cutoff)) return false
   const targets=notificationTargets()
   const start=installmentProvider(finalPayment.provider_id) ? await installmentMailStart(db(),targets.environment) : undefined
   const customer=customerPaidEmailEligible(order,finalPayment,process.env,start)
@@ -122,7 +128,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
   // Keep the scan cutoff and idempotency keys tied to the actual posting.
-  const callback = payments.length===1 ? (await oceanPaidTimes(db(),[payment])).get(payment.id)?.paidAt : undefined
+  const callback = fact?.paid_at ?? (payments.length===1 ? (await oceanPaidTimes(db(),[payment])).get(payment.id)?.paidAt : undefined)
   const paidAt = callback ?? finalPayment.captured_at
   const payload=paidPayload(order,payment,callback)
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
@@ -130,7 +136,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
   const email = await paymentSuccessEmail(paymentEmailDetails(order, payload.method), order.currency_code, evidence ? orderStatus : null)
   await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
-    ...(installmentProvider(payment.provider_id) && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
+    ...(installmentProvider(payment.provider_id) && {session_id:fact?.source_session??payment.payment_session_id??payment.data?.binding?.session_id})})
   await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
     payload:{...payload,crm_payment_evidence:evidence,
       website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})

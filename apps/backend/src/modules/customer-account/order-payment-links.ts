@@ -1,3 +1,4 @@
+import { actualCardProvider, postingFact } from '../unified-payment/payment-fact'
 import { nativeLineColumns, nativeLineTables } from './order-products'
 import { shipping, total } from './native-order-backfill'
 import { nativeProductLedger } from '../../adapters/order-center-ledgers'
@@ -236,6 +237,7 @@ const nativeSql = `WITH scoped AS (
 SELECT b.id,b.display,b.owner,b.target,b.customer_id,b.identity_conflict,b.order_kind,b.version,
   b.grand::bigint::text AS grand,b.freight::bigint::text AS freight,a.allocation_id AS ref,
   e.gateway_family AS family,e.psp_transaction_id AS tx,a.captured::bigint::text AS amount,a.captured_at AS at,
+  ps.data->>'unified_posting' posting,a.payment_session_id,
   a.refunded::bigint::text AS returned,
   (SELECT jsonb_agg(jsonb_build_object('id',g.psp_refund_id,'amount',f.amount::bigint::text,'at',f.updated_at))
     FROM native_refunds f JOIN guards g ON g.request_key=f.request_key AND g.session_id=a.payment_session_id
@@ -255,6 +257,15 @@ ORDER BY a.allocation_id`
 export async function nativeFacts(db:Connection,id:string):Promise<Fact[]> {
   const {rows}=await db.query(nativeSql,[businessEnvironment(),id])
   if (!rows.length) return []
+  for (const row of rows) if (row.posting) {
+    const fact=await postingFact(db,row.payment_session_id,id)
+    if (!fact || fact.status!=='settled' || fact.transaction_id!==row.tx || fact.amount_cents!==row.amount) return []
+    row.at=fact.paid_at
+    if (row.order_kind==='standard') {
+      row.identity_conflict=!!fact.customer_id && row.customer_id!==fact.customer_id
+      row.customer_id=fact.customer_id
+    }
+  }
   const b=rows[0]
   requireFact(rows.reduce((n,r)=>n+BigInt(r.amount),0n)===BigInt(b.grand))
   const invoice=b.order_kind==='invoice'
@@ -308,7 +319,7 @@ async function progressFact(db:Connection,i:Row,posting:boolean):Promise<Fact> {
 
 export async function customFacts(db:Connection,id:string,postingCard?:string):Promise<Fact[]> {
   const {rows:matches}=await db.query(`SELECT i.id,i.customer_id,i.payment_card_id card,i.custom_order_id,
-    i.provider_payment_id tx,i.payment_provider provider,i.amount_cents::bigint::text amount,
+    i.provider_payment_id tx,${actualCardProvider} provider,i.amount_cents::bigint::text amount,
     coalesce(i.settled_at,c.paid_at) at,e.gateway_family family,e.allocation_status,
     c.receipt_json->'card'->'settled_items' settled,c.receipt_json->>'payment_intent_id' intent_id,c.items_json items
     FROM d4u_custom_payment_intent i JOIN d4u_payment_gateway_evidence e
@@ -318,9 +329,7 @@ export async function customFacts(db:Connection,id:string,postingCard?:string):P
       AND e.amount_minor=i.amount_cents AND lower(e.currency_code)='usd'
       AND e.gateway_family=split_part(i.payment_provider,'_',1)
     LEFT JOIN d4u_custom_payment_card c ON c.id=i.payment_card_id AND c.deleted_at IS NULL AND c.status='paid'
-      AND c.customer_id=i.customer_id AND c.provider_payment_id=i.provider_payment_id AND (c.provider=i.payment_provider OR
-        (i.payment_provider='ocean_card' AND i.payment_method IN ('klarna','afterpay') AND c.provider=i.payment_method
-         AND c.items_json->0->>'item_type'='flow_order_milestone'))
+      AND c.customer_id=i.customer_id AND c.provider_payment_id=i.provider_payment_id AND c.provider=${actualCardProvider}
       AND lower(c.currency_code)='usd' AND (c.receipt_json->'card'->>'settled_total_cents')::numeric=i.amount_cents
     WHERE i.id=$2 AND i.deleted_at IS NULL AND ((i.status='settled' AND i.settled_at IS NOT NULL)
         OR (c.id=$3 AND i.status='captured_pending_allocation' AND i.verified_capture_json IS NOT NULL))

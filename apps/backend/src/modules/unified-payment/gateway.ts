@@ -1,0 +1,94 @@
+import { createCustomPaymentGateway, type PaymentIntent } from '../../adapters/custom-payment-gateway'
+import { checkoutProviderId, paymentCardPolicy } from '../../lib/custom-payment-policy'
+import { formatCentsToMajorString, unifiedPaymentChannelSchema, unifiedPaymentNextActionSchema,
+  type UnifiedPaymentChannel } from '../../shared/contracts'
+import { CustomizationError } from '../customization/store'
+import type { Observation as LegacyObservation } from '../customization/card-recovery'
+import { isOceanAdjustment, isPayPalAdjustment } from '../payment-shared/external-notices'
+import { installmentApproved } from '../payment-shared/ocean-finality'
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
+import { isPlan, provider, type Intent, type Observation, type Psp, type Quote } from './types'
+
+export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
+  const us=(side:string|undefined)=>side?.toUpperCase()==='US'
+  return (!q.available || q.available.includes(checkoutProviderId(provider(ch)))) &&
+    (!isPlan(ch) || (q.currency.toLowerCase()==='usd' && us(q.contact?.billing_address.country_code) &&
+      us(q.contact?.shipping_address.country_code)))
+}
+
+// Translate the frozen inputs into the protocol client's existing request shape.
+// No session fields or merchant details are accepted from a caller.
+export function gatewayInput(i:Intent):PaymentIntent {
+  const plan=i.plan_json
+  return {
+    ...i,target_type:i.target_type==='custom_order'?'custom_order':'payment_card',
+    payment_card_id:i.target_type==='custom_order'?null:i.target_id,
+    custom_order_id:i.target_type==='custom_order'?i.target_id:null,
+    payment_provider:provider(i.channel),payment_method:provider(i.channel),
+    payment_mode:isPlan(i.channel)?'installment':'partial',amount_cents:Number(i.amount_cents),
+    selected_order_ids_json:plan.selected??[],order_versions_json:plan.versions??{},amount_overrides_json:{},
+    customer_email:i.payer_email,customer_id:i.customer_id??'',source_intent_no:null,return_path:'/',
+    status:i.status==='settled'?'settled':'pending_gateway',
+  }
+}
+
+export class UnifiedPspGateway implements Psp {
+  constructor(private ip?:string, private client=createCustomPaymentGateway()) {}
+  async channels(q:Quote) {
+    const policy=await paymentCardPolicy()
+    return unifiedPaymentChannelSchema.options.filter(ch=>eligible(q,ch) && policy.methods[provider(ch)].enabled &&
+      (ch!=='ocean_card'||policy.ocean_embedded?.enabled) &&
+      (ch==='paypal'||!policy.ocean.enabled||q.plan.exempt||q.currency!==policy.ocean.currency||
+        q.cents<=policy.ocean.threshold*100))
+  }
+  config(ch:UnifiedPaymentChannel) {return this.client.lockConfig(provider(ch))}
+  async start(i:Intent,q:Quote,token:string) {
+    const request=gatewayInput(i)
+    request.return_path='/pay/callback?target=unified&ref='+i.id+'&rt='+token+'&platform='+i.platform
+    const c=q.contact!
+    const raw=await this.client.createSession(request,{...c.billing_address,email:c.email},this.ip,q.items,
+      c.shipping_address,{mode:i.channel==='ocean_card'?'embedded':'hosted',defaultReturn:false})
+    const a=raw.checkout
+    const action=unifiedPaymentNextActionSchema.parse(a.mode==='embedded'
+      ? {type:'ocean_embedded',environment:a.sandbox?'sandbox':'live',fields:a.fields}
+      : a.mode==='hosted'?{type:'ocean_hosted_post',url:a.action_url,fields:a.fields}
+      : {type:'redirect_url',url:a.approval_url,provider_order_id:raw.id})
+    // Only retain the fields needed to re-verify the provider binding.
+    const session={...raw,checkout:{mode:a.mode,method:a.method,order_id:a.order_id,
+      fields:a.fields && {order_number:a.fields.order_number}}}
+    return {action,session}
+  }
+  async inspect(i:Intent,{notice,beforeCapture,close}:Parameters<Psp['inspect']>[1]):Promise<Observation> {
+    const req=gatewayInput(i)
+    const paypal=i.channel==='paypal'
+    let observed:LegacyObservation|undefined
+    let pending:string|undefined, approved=false
+    const data=notice?.body
+    try {
+      const capture=await this.client.capture(req,{
+        notification:notice,reportMismatchedCapture:true,observe:o=>{observed=o},onPendingCapture:id=>{pending=id},onApprovedOrder:()=>{approved=true},
+        authorizeCapture:paypal?beforeCapture:undefined,captureRequestId:i.intent_no+':cap:'+i.capture_seq,
+      })
+      if (capture) return {kind:'captured',capture}
+      if (data && (paypal?isPayPalAdjustment(data):isOceanAdjustment(data))) return {kind:'adjustment'}
+      if (pending) return {kind:'pending',trade:pending}
+      if (approved) return {kind:'approved'}
+      if (observed?.classification==='confirmed_failed_or_closed') return {kind:'declined'}
+      if (['unapproved','paypal_not_found','signed_no_order'].includes(observed?.classification??'')) return {kind:'unpaid'}
+      if (close && observed?.closableTrade && !observed.authorized &&
+          await this.client.closeTrade(req,observed.closableTrade)) return {kind:'unpaid'}
+    } catch (error) {
+      if (!(error instanceof CustomizationError)) throw error
+      if (error.code==='PAYMENT_FAILED') return {kind:'declined'}
+      if (error.code!=='PAYMENT_PENDING') throw error
+      // The shared client raises PAYMENT_PENDING only after checking the original
+      // merchant, signature, payment id, plan, amount and currency.
+      if (data && isPlan(i.channel) && data.payment_status==='-1' && installmentApproved(i.intent_no,i.provider_id,{
+        session_id:i.intent_no,trade_id:i.provider_session_id,method:i.gateway_session_json?.checkout.method,
+        currency:i.currency_code.toUpperCase(),amount:formatCentsToMajorString(Number(i.amount_cents)),
+      },data)) return {kind:'pending',trade:data.payment_id}
+    }
+    return {kind:'unknown'}
+  }
+  refundPayment():never {return denyAutomaticRefund()}
+}

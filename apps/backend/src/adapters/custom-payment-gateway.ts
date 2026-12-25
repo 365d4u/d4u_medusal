@@ -39,7 +39,13 @@ export interface RefundRequest {
 }
 export type GatewayRefund = { id: string | null; failure_reason?: string; status: 'pending' | 'succeeded' | 'failed' }
 export type GatewayNotification = { body: Row; headers: Row; raw?: Buffer | string }
-export type CaptureOptions = { observe?: (o: Observation) => void; returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void | number> }
+export type CaptureOptions = {
+  // Only the unified core supplies these. They never come from payment_session.data.
+  captureRequestId?: string
+  onPendingCapture?: (transaction:string)=>void
+  onApprovedOrder?: ()=>void
+  reportMismatchedCapture?: boolean
+  observe?: (o: Observation) => void; returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void | number> }
 export function embeddedOcean(i: PaymentIntent) {
   return i.target_type === 'payment_card' && (i.payment_provider === 'ocean_card' || i.payment_provider === 'ocean_applepay') &&
     i.gateway_session_json?.checkout?.mode === 'embedded'
@@ -61,6 +67,15 @@ function pending(): never { throw new CustomizationError(409, 'PAYMENT_PENDING',
 function amountMatches(amount: unknown, currency: unknown, cents: number, code: string) {
   try { return typeof currency === 'string' && currency.toUpperCase() === code.toUpperCase() && decimal(amount) === formatCentsToMajorString(cents) }
   catch { return false }
+}
+// Only usable after the original merchant, order, trade and final sale have
+// been authenticated. The core records the actual debit for manual review.
+function mismatchedCapture(trade:unknown,value:unknown,code:unknown,method:string):VerifiedCapture {
+  if (typeof code!=='string' || !/^[a-z]{3}$/i.test(code)) invalid()
+  let cents:number
+  try {cents=Number(decimal(value).replace('.',''))} catch {invalid()}
+  if (!Number.isSafeInteger(cents) || cents<=0) invalid()
+  return {provider_payment_id:externalId(trade),captured_amount_cents:cents,currency_code:code.toLowerCase(),payment_method:method}
 }
 function externalId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 160) invalid()
@@ -98,7 +113,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     if (!isPaypal(i.payment_provider)) oceanCredentials(config, i.payment_provider)
     return config
   }
-  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: CaptureOptions['authorizeCapture'], returning = false, observe?: CaptureOptions['observe']) {
+  async function paypalCapture(i: PaymentIntent, c: Connections, notification?: GatewayNotification, authorizeCapture?: CaptureOptions['authorizeCapture'], returning = false, observe?: CaptureOptions['observe'], unified?: CaptureOptions) {
     const options = { ...c.paypal, config_revision: String(c.revision) }
     const approval = notification?.body.event_type === 'CHECKOUT.ORDER.APPROVED'
     if (notification) {
@@ -128,7 +143,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       } else if (!/^PAYMENT\.CAPTURE\.(COMPLETED|PENDING|DENIED|DECLINED)$/.test(body.event_type) ||
           (body.resource?.custom_id != null ? body.resource.custom_id !== i.intent_no :
             body.resource?.supplementary_data?.related_ids?.order_id !== i.provider_session_id) ||
-          !amountMatches(body.resource?.amount?.value, body.resource?.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
+          (!(unified?.reportMismatchedCapture && body.event_type==='PAYMENT.CAPTURE.COMPLETED') &&
+            !amountMatches(body.resource?.amount?.value, body.resource?.amount?.currency_code, i.amount_cents, i.currency_code))) invalid()
     }
     const sessionId = externalId(i.provider_session_id)
     const route = '/v2/checkout/orders/' + encodeURIComponent(sessionId)
@@ -152,12 +168,20 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       throw new CustomizationError(409,'PAYMENT_FAILED','Payment declined')
     }
     if (approval && !['APPROVED','COMPLETED'].includes(order.status)) invalid()
+    const pendingCapture = (captures:Row[]) => {
+      if (!unified?.onPendingCapture || captures.length!==1 || captures[0].status!=='PENDING') return false
+      if (!amountMatches(captures[0].amount?.value,captures[0].amount?.currency_code,i.amount_cents,i.currency_code)) invalid()
+      unified.onPendingCapture(externalId(captures[0].id))
+      return true
+    }
+    if (pendingCapture(initial)) return null
     if (approval && order.status === 'APPROVED' && (unit.payments?.captures?.length || unit.payments?.authorizations?.length)) pending()
     if (observe) {
       const payments = unit.payments
       const empty = (list: unknown) => list === undefined || (Array.isArray(list) && !list.length)
       const clear = payments === undefined || (payments && typeof payments === 'object' && !Array.isArray(payments)
         && empty(payments.captures) && empty(payments.authorizations))
+      if (order.status==='APPROVED' && clear) unified?.onApprovedOrder?.()
       const approvedForCapture = authorizeCapture && order.status === 'APPROVED' && clear
       if (!approvedForCapture && (order.status !== 'COMPLETED' || !Array.isArray(payments?.captures) || payments.captures.length !== 1)) {
         const unpaid = clear && ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED','EXPIRED'].includes(order.status)
@@ -169,7 +193,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     if (authorizeCapture && order.status === 'APPROVED' && !initial.length && !unit.payments?.authorizations?.length) {
       const attempt = await authorizeCapture()
       try {
-        await client.request(options, route + '/capture', 'POST', {}, sha256(i.intent_no + ':capture:' + (attempt ?? 1)).slice(0, 32))
+        await client.request(options, route + '/capture', 'POST', {}, unified?.captureRequestId ?? sha256(i.intent_no + ':capture:' + (attempt ?? 1)).slice(0, 32))
       } catch (error) {
         // Concurrent captures or a lost response can leave an already completed order.
         order = await client.request(options, route)
@@ -179,11 +203,13 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
             captures.every(c=>['DECLINED','DENIED','FAILED'].includes(c.status))) {
           throw new CustomizationError(409,'PAYMENT_FAILED','PayPal declined this payment')
         }
+        if (pendingCapture(captures)) return null
         if (captures.some(c=>c.status==='PENDING')) pending()
         if (order.status !== 'COMPLETED') throw new CustomizationError(502, 'CAPTURE_UNCONFIRMED', 'Gateway capture unconfirmed')
       }
       if (order.status !== 'COMPLETED') order = await client.request(options, route)
       unit = paypalOrderUnit(i, order)
+      if (pendingCapture(unit.payments?.captures ?? [])) return null
     }
     if (order.status !== 'COMPLETED') {
       if (returning && order.status === 'VOIDED') throw new CustomizationError(409, 'PAYMENT_CANCELLED', 'Provider cancelled the order')
@@ -201,7 +227,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       observe({classification:'in_flight_or_authorized',authorized:true})
       return null
     }
-    if (!amountMatches(capture.amount?.value, capture.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
+    if (!amountMatches(capture.amount?.value, capture.amount?.currency_code, i.amount_cents, i.currency_code)) {
+      if (unified?.reportMismatchedCapture && capture.status==='COMPLETED')
+        return mismatchedCapture(capture.id,capture.amount?.value,capture.amount?.currency_code,'paypal_ppcp')
+      invalid()
+    }
     // Pay Later is selected through the SDK funding source. Only persist plan details
     // actually supplied by the PSP. Never infer an installment schedule from the requested button.
     const installment: InstallmentMetadata | undefined = order.payment_source?.paylater && typeof order.payment_source.paylater === 'object' && !Array.isArray(order.payment_source.paylater)
@@ -313,9 +343,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           (customPlan(i.payment_provider) && (i.provider_session_id !== trade || i.gateway_session_json?.id !== trade))) invalid()
       return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport)
     },
-    async capture(i, { notification, authorizeCapture, returning, observe } = {}) {
+    async capture(i, options = {}) {
+      const { notification, authorizeCapture, returning, observe } = options
       const c = await pinnedConnections(i)
-      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning, observe)
+      if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning, observe, options)
       const credentials = oceanCredentials(c, i.payment_provider)
       const plan = customPlan(i.payment_provider)
       const embedded = embeddedOcean(i)
@@ -336,10 +367,14 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
             verifyPlanIdentity(plan.method, { method: i.gateway_session_json?.checkout?.method, trade_id: i.provider_session_id }, data)
           } catch { invalid() }
         }
-        if (!amountMatches(data.order_amount,data.order_currency,i.amount_cents,i.currency_code)) invalid()
         const state = oceanFinality('notification',data,plan ? {
           session_id:i.intent_no,method:plan.method,trade_id:i.provider_session_id,
         } : undefined)
+        if (!amountMatches(data.order_amount,data.order_currency,i.amount_cents,i.currency_code)) {
+          if (options.reportMismatchedCapture && state==='captured')
+            return mismatchedCapture(data.payment_id,data.order_amount,data.order_currency,i.payment_provider)
+          invalid()
+        }
         if (state === 'declined' || isOceanCustomerCancellation(data)) {
           if (i.gateway_session_json?.recovery?.authorized_trades?.some(id=>id!==data.payment_id)) pending()
           throw new CustomizationError(409, 'PAYMENT_FAILED', 'Provider declined the payment')
@@ -362,6 +397,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           observe({classification:'signed_no_order'})
           return null
         }
+        if (options.reportMismatchedCapture && rows.length===1 && oceanFinality('query',rows[0])==='captured' &&
+            rows[0].order_number===i.intent_no && (!plan || rows[0].payment_id===i.provider_session_id) &&
+            !amountMatches(rows[0].order_amount,rows[0].order_currency,i.amount_cents,i.currency_code))
+          return mismatchedCapture(rows[0].payment_id,rows[0].order_amount,rows[0].order_currency,i.payment_provider)
         if (rows.some(row => !amountMatches(row.order_amount,row.order_currency,i.amount_cents,i.currency_code) ||
             (plan && i.provider_session_id && row.payment_id !== i.provider_session_id))) invalid()
         const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
