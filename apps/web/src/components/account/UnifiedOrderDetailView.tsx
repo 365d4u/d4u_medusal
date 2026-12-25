@@ -298,7 +298,7 @@ export function UnifiedOrderDetailView({
                     </div>
                   ) : null}
                 </div>
-                <div className="flex flex-wrap gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
                   {activeVersion.media.map((item, idx) => (
                     <StudioMediaPreview
                       key={`${group.stage}-v${activeVersion.versionNo}-${item.url}-${idx}`}
@@ -308,6 +308,7 @@ export function UnifiedOrderDetailView({
                           ? `${group.label} · v${activeVersion.versionNo} · ${idx + 1}`
                           : `${group.label} · ${idx + 1}`
                       }
+                      triggerClassName="group relative block aspect-[4/3] w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F5F4F1] text-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
                     />
                   ))}
                 </div>

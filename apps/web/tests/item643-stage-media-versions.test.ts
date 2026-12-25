@@ -278,4 +278,21 @@ test('UnifiedOrderDetailView renders multi-version selector with solid surfaces 
   assert.equal(src.includes('unified-media-version-tabs-'), true)
   assert.equal(src.includes('unified-media-version-tab-'), true)
   assert.equal(src.includes('resolveSelectedStageMediaVersion'), true)
+  assert.equal(src.includes('aspect-[4/3]'), true)
+
+  const mediaSrc = readFileSync(
+    path.join(WEB_SRC, 'components/account/StudioOrderMedia.tsx'),
+    'utf8'
+  )
+  const trackSrc = readFileSync(
+    path.join(WEB_SRC, 'components/track/OrderTrackView.tsx'),
+    'utf8'
+  )
+  assert.equal(forbiddenBackdropRe.test(mediaSrc), false)
+  assert.equal(forbiddenBackdropRe.test(trackSrc), false)
+  assert.equal(mediaSrc.includes('object-contain'), true)
+  assert.equal(mediaSrc.includes('object-cover'), false)
+  assert.equal(mediaSrc.includes('absolute inset-0'), true)
+  assert.equal(mediaSrc.includes('max-h-full max-w-full'), true)
+  assert.equal(trackSrc.includes('aspect-[4/3]'), true)
 })

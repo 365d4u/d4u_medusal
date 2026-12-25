@@ -614,11 +614,11 @@ export function StageMediaManager({
                               <button
                                 type="button"
                                 onClick={() => onOpenLightbox(media)}
-                                className="group relative block aspect-square w-full overflow-hidden bg-[#F7F6F3] text-left cursor-pointer dark:bg-muted"
+                                className="group relative block aspect-[4/3] w-full overflow-hidden bg-[#F5F4F1] text-left cursor-pointer dark:bg-muted"
                               >
                                 {media.media_type === 'video' ? (
-                                  <div
-                                    className={`flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-white ${
+                                  <span
+                                    className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-white ${
                                       media.is_visible ? '' : 'opacity-45'
                                     }`}
                                   >
@@ -628,20 +628,22 @@ export function StageMediaManager({
                                     <span className="text-[10px] font-medium">
                                       {t('播放视频', 'Play Video')}
                                     </span>
-                                  </div>
+                                  </span>
                                 ) : (
-                                  /* eslint-disable-next-line @next/next/no-img-element */
-                                  <img
-                                    src={media.media_url}
-                                    alt={`${stageLabel} v${media.version_no}`}
-                                    loading="lazy"
-                                    className={`h-full w-full object-cover transition-transform duration-200 group-hover:scale-105 ${
-                                      media.is_visible ? '' : 'opacity-45 grayscale'
-                                    }`}
-                                  />
+                                  <span className="absolute inset-0 flex items-center justify-center p-1.5">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                      src={media.media_url}
+                                      alt={`${stageLabel} v${media.version_no}`}
+                                      loading="lazy"
+                                      className={`h-full w-full max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] ${
+                                        media.is_visible ? '' : 'opacity-45 grayscale'
+                                      }`}
+                                    />
+                                  </span>
                                 )}
 
-                                <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
                                   {media.media_type === 'video' ? (
                                     <Film className="h-2.5 w-2.5" />
                                   ) : null}
@@ -649,7 +651,7 @@ export function StageMediaManager({
                                 </span>
 
                                 {!media.is_visible ? (
-                                  <span className="absolute right-1.5 top-1.5 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                  <span className="pointer-events-none absolute right-1.5 top-1.5 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
                                     {t('已隐藏', 'Hidden')}
                                   </span>
                                 ) : null}
