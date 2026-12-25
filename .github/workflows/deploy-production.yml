@@ -167,6 +167,11 @@ jobs:
         with:
           node-version: '22.22.2'
 
+      - name: Install shared contracts dependencies
+        if: env.BUILD_WEB == 'true' || env.BUILD_ADMIN == 'true'
+        working-directory: packages/contracts
+        run: npm ci
+
       - uses: actions/cache@v4
         if: env.BUILD_BACKEND == 'true'
         with:
