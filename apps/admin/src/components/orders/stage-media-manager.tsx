@@ -497,7 +497,7 @@ export function StageMediaManager({
                 {/* Version Switcher + Revision Note + Media Grid (shown when unlocked OR when historical media exists) */}
                 {unlocked || hasAnyMediaInGroup ? (
                   <div className="space-y-2.5">
-                    {/* Version Tabs + Per-Version N / 9 Capacity Counter */}
+                    {/* Version Tabs + Per-Version Capacity Counter */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div
                         className="flex flex-wrap items-center gap-1.5"
@@ -553,7 +553,7 @@ export function StageMediaManager({
                       </span>
                     </div>
 
-                    {/* Gentle Cap Notice when Active Version Reaches 9 / 9 */}
+                    {/* Gentle Cap Notice when Active Version Is Full */}
                     {unlocked && capacity.isFull ? (
                       <div
                         className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40"

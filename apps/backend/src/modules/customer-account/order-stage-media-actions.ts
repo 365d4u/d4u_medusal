@@ -2,7 +2,7 @@ import { enqueueProgressMedia } from './progress-queue'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { signStageUpload, stageUploadBinding, verifyStageUpload, type StageUploadVerifier } from '../../lib/order-stage-media-upload'
 import {
-  MAX_STAGE_MEDIA_PER_VERSION, remainingStageMediaSlots,
+  remainingStageMediaSlots,
   orderStageMediaCommitRequest, orderStageMediaPresignRequest, orderStageMediaVersionRequest,
   orderStageMediaVisibilityRequest, type OrderStageMediaBucket, type OrderStageMediaResponse,
   type OrderStageMediaVersion, type StageMediaOrder, type StaffAuditLog,
@@ -54,9 +54,10 @@ async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaB
   const group = requireAccess(current,bucket,version)
   const {rows:[{registered}]} = await db.query(`SELECT count(*)::int AS registered
     FROM public.d4u_order_stage_media WHERE order_id=$1 AND gallery_kind=$2 AND version_no=$3`,[id,bucket,version])
-  if (!remainingStageMediaSlots(registered)) throw new AccountError(409,'VERSION_MEDIA_LIMIT_REACHED',undefined,{
-    message:`单个版本最多支持 ${MAX_STAGE_MEDIA_PER_VERSION} 个素材，请新建版本`,
-    max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,stage_bucket:bucket,version_no:version,
+  const limit = group.max_items_per_version
+  if (!remainingStageMediaSlots(registered,limit)) throw new AccountError(409,'VERSION_MEDIA_LIMIT_REACHED',undefined,{
+    message:`单个版本最多支持 ${limit} 个素材，请新建版本`,
+    max_items_per_version:limit,stage_bucket:bucket,version_no:version,
   })
   return {order:current.order,version:group.versions.find(v=>v.version_no===version)!}
 }

@@ -295,8 +295,8 @@ export const UNIFIED_ORDER_ERROR_MESSAGES: Record<string, LocalizedErrorMessage>
     en: 'This media file has already been saved.',
   },
   VERSION_MEDIA_LIMIT_REACHED: {
-    zh: '当前版本已达 9 个素材上限，可点击「新建版本」继续添加。',
-    en: 'This version has reached the 9-item limit. Create a new version to add more.',
+    zh: '当前版本已达素材上限，可点击「新建版本」继续添加。',
+    en: 'This version has reached the media limit. Create a new version to add more.',
   },
   INVALID_STAGE_MEDIA_REQUEST: {
     zh: '提交的素材信息无效，请检查文件格式与大小后重试。',
@@ -345,6 +345,12 @@ export function formatUnifiedOrderError(
   fallback?: string
 ): string {
   if (err instanceof AdminApiError) {
+    const limit = err.data?.max_items_per_version
+    if (err.code === 'VERSION_MEDIA_LIMIT_REACHED' && typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) {
+      return locale === 'en'
+        ? `This version has reached the ${limit}-item limit. Create a new version to add more.`
+        : `当前版本已达 ${limit} 个素材上限，可点击「新建版本」继续添加。`
+    }
     if (err.code && UNIFIED_ORDER_ERROR_MESSAGES[err.code]) {
       return getUnifiedOrderErrorMessage(err.code, locale)
     }
@@ -1257,7 +1263,7 @@ export interface StageVersionCapacity {
 
 /**
  * Computes registered-item capacity for a single stage version (counting hidden items too).
- * Defaults to shared contract `MAX_STAGE_MEDIA_PER_VERSION` (9).
+ * Use the limit returned for the selected stage.
  */
 export function computeStageVersionCapacity(
   registeredCount: number,
@@ -1273,10 +1279,7 @@ export function computeStageVersionCapacity(
     typeof registeredCount === 'number' && Number.isFinite(registeredCount) && registeredCount > 0
       ? Math.floor(registeredCount)
       : 0
-  const remainingSlots =
-    maxItems === MAX_STAGE_MEDIA_PER_VERSION
-      ? remainingStageMediaSlots(usedCount)
-      : Math.max(0, maxItems - usedCount)
+  const remainingSlots = remainingStageMediaSlots(usedCount, maxItems)
   return {
     usedCount,
     maxItems,

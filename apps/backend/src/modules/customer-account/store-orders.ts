@@ -4,7 +4,7 @@ import {
   accountInput, computeUnifiedOrderStageThresholds, parseStoreUnifiedOrderQuery, storeUnifiedOrderId,
   studioStages, type StoreUnifiedOrderSummary, type StoreUnifiedOrderDetail, type StorePendingPayment,
   type StoreUnifiedOrderListResponse, type StoreUnifiedOrderDetailResponse, type UnifiedFulfillmentMode,
-  MAX_STAGE_MEDIA_PER_VERSION, ORDER_STAGE_MEDIA_BUCKETS, type StoreMediaStage, type StoreStageMedia,
+  stageMediaLimit, ORDER_STAGE_MEDIA_BUCKETS, type StoreMediaStage, type StoreStageMedia,
   type StoreStageMediaGroup, type StoreUnifiedOrderQuery,
 } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
@@ -208,7 +208,7 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
     }
   }
   const group=<T extends StoreStageMediaGroup['bucket']>(bucket:T):StoreStageMediaGroup & {bucket:T}=>({
-    bucket,max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
+    bucket,max_items_per_version:stageMediaLimit(bucket),
     versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
       .sort((a,b)=>b.version_no-a.version_no),
   })
