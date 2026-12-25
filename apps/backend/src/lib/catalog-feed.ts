@@ -1,7 +1,7 @@
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, metaProductContentId, storefrontAmount, trackingText,
   type CatalogFeedItem, type CatalogFeedResponse } from '../shared/contracts'
 import { mediaGallery } from './storefront-catalog-media'
-import { pricedVariants, quoteOnlyProduct, standardVariant } from './storefront-pricing'
+import { hasNativeCategories, pricedVariants, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 type Flags = {
   is_ready_to_ship?: unknown; is_semi?: unknown; semi_deposit?: unknown; requires_quote?: unknown
@@ -17,7 +17,7 @@ export type FeedProduct = {
 }
 type FeedVariant = {
   id: string; title: string; sku?: string | null; deleted_at?: unknown
-  metadata?: Metadata & {catalog_pricing?: {title?:string; options?:Record<string,unknown>}; source_stock_status?: string}
+  metadata?: Metadata & {is_deposit?:boolean; catalog_pricing?: {title?:string; options?:Record<string,unknown>}; source_stock_status?: string}
   options: {value:string;option?:{title:string}}[]
   calculated_price?: {calculated_amount:unknown;original_amount?:unknown;currency_code?:string}
   manage_inventory: boolean; allow_backorder?: boolean; inventory_quantity?: number
@@ -72,7 +72,9 @@ export function feedEligible(p: FeedProduct) {
       p.handle==='d4u-custom-jewelry-generic' || nonRetail.test(p.handle) || nonRetail.test(p.title) ||
       custom(m) || custom(legacy) || quoteOnlyProduct(p) ||
       (p.product_spec && p.product_spec.pricing_mode!=='standard')) return false
-  const handles = [...p.category_handles,...(Array.isArray(legacy?.category_slugs) ? legacy.category_slugs : [])]
+  const handles = hasNativeCategories(p) || p.product_spec
+    ? [...p.category_handles,...p.categories.map(c=>c.handle)]
+    : Array.isArray(legacy?.category_slugs) ? legacy.category_slugs : []
   if (handles.some(h=>/^(?:high-custom|semi-custom|full-custom|fullsemi|.+-personalized)$/i.test(h))) return false
   // Imports set a boolean, while catalog CLI products can have just the category.
   const ready = m?.is_ready_to_ship ?? legacy?.is_ready_to_ship
@@ -80,7 +82,7 @@ export function feedEligible(p: FeedProduct) {
 }
 
 function retailVariant(v: FeedVariant, p: FeedProduct) {
-  const imported = v.metadata?.catalog_pricing
+  const imported = v.metadata?.is_deposit === false ? undefined : v.metadata?.catalog_pricing
   const labels = [v.title,v.sku,imported?.title,...v.options.map(o=>o.value),...Object.values(imported?.options ?? {})]
   return !v.deleted_at && validId(v.id) && standardVariant(v,p) &&
     v.sku?.trim().toUpperCase()!==DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU &&

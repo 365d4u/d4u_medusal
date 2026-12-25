@@ -2,7 +2,7 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import type { CartMergeSummary } from '../../shared/contracts'
 import { checkoutPricing } from '../../lib/storefront-categories'
 import type { Connection } from '../customization/store'
-import { checkoutVariants } from './cart'
+import { checkoutVariants } from './variants'
 import { CheckoutError } from './database'
 import { checkStandardItem, saleHoldUsage } from './holds'
 

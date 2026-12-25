@@ -2,7 +2,7 @@ import { oceanHostedBillingFields } from '../oceanpayment/session'
 import { installmentItems, installmentProvider } from '../oceanpayment/installments'
 import { storefrontCartRevisionPayload } from '../../shared/contracts'
 import type { MedusaContainer } from '@medusajs/framework/types'
-import { QueryContext, getVariantAvailability } from '@medusajs/framework/utils'
+import { checkoutVariants } from './variants'
 import { createPaymentCollectionForCartWorkflow, createPaymentSessionsWorkflow, completeCartWorkflowId } from '@medusajs/medusa/core-flows'
 import { Modules } from '@medusajs/framework/utils'
 import { decimal, seal, sha256 } from '../payment-shared/security'
@@ -21,18 +21,6 @@ const fields = ['id','region_id','email','sales_channel_id','currency_code','cus
   'payment_collection.payment_sessions.id','payment_collection.payment_sessions.provider_id']
 
 export function cartRevision(cart: any) { return sha256(storefrontCartRevisionPayload(cart)) }
-
-export async function checkoutVariants(scope: MedusaContainer, cart: any, ids: string[]) {
-  const query = scope.resolve('query')
-  const {data} = await query.graph({entity:'variant',filters:{id:ids},fields:['id','product_id','title','sku','metadata','calculated_price.*','manage_inventory',
-    'allow_backorder','options.value','options.option_id','product.sales_channels.id','product.id','product.metadata','product.status',
-    'product.options.id','product.options.title'],pagination:{take:ids.length},
-    context:{calculated_price:QueryContext({currency_code:cart.currency_code,region_id:cart.region_id,
-      customer:{groups:cart.customer?.groups ?? []}})}})
-  const managed = data.filter(v=>v.manage_inventory && !v.allow_backorder).map(v=>v.id)
-  const stock = managed.length ? await getVariantAvailability(query,{sales_channel_id:cart.sales_channel_id,variant_ids:managed}) : {}
-  return {variants:new Map(data.map(v=>[v.id,v])),stock,managed}
-}
 
 export function checkoutNative(scope: MedusaContainer) {
   const query = scope.resolve('query')

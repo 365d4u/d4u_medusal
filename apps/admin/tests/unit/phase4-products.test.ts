@@ -30,6 +30,7 @@ import {
   parseNonNegativeInventoryQuantity,
   PHASE4_PRODUCT_DETAIL_FIELDS,
   PHASE4_VARIANT_INVENTORY_FIELDS,
+  phase4CatalogApi,
   rememberVariantInventoryLinks,
   resetInventoryWriteQueueForTests,
   resolveDefaultCreateSalesChannelIds,
@@ -1034,4 +1035,26 @@ test('P1-D: paginateAllByCount reads all pages and throws explicit errors on cap
       }),
     (err: unknown) => (err as { code?: string })?.code === 'PAGINATION_NO_PROGRESS'
   )
+})
+
+test('restocks clear only the stale imported flag and unmanaged sold-out edits preserve it', async t => {
+  const variant = { id: 'v1', title: 'Ring', manage_inventory: true, inventory_quantity: 2,
+    metadata: { source_stock_status: 'outofstock' } }
+  for (const managed of [true, false]) {
+    const built = buildLosslessVariantUpdatePayload({ ...variant, manage_inventory: managed },
+      { title: 'Ring', sku: null, allow_backorder: false })
+    assert.ok(built.ok)
+    assert.deepEqual(built.payload.metadata, managed ? { source_stock_status: '' } : undefined)
+  }
+  const clear = t.mock.method(phase4CatalogApi, 'updateProductVariant', async () => ({}))
+  t.mock.method(phase4CatalogApi, 'createInventoryLocationLevel', async () => ({}))
+  for (const quantity of [0, 2]) {
+    await phase4CatalogApi.saveInventoryLocationStock({ id: 'stock-v1', location_levels: [] }, 'loc', quantity,
+      { productId: 'prod', variant })
+  }
+  assert.deepEqual(clear.mock.calls.map(call=>call.arguments), [['prod', 'v1', { metadata: { source_stock_status: '' } }]])
+  clear.mock.mockImplementation(async () => { throw new Error('metadata unavailable') })
+  const saved = await phase4CatalogApi.saveInventoryLocationStock({ id: 'stock-v1', location_levels: [] }, 'loc', 4,
+    { productId: 'prod', variant })
+  assert.equal(saved.stockFlagPending, true)
 })

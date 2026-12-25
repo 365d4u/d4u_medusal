@@ -200,6 +200,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.query("INSERT INTO product_sales_channel VALUES($1,'sc_primary',null)",[productId])
     await pg.query("INSERT INTO product_variant VALUES($1,$2,$3,'{}',null,$4)",[variantId,title,productId,sku])
     await pg.query("INSERT INTO cart_line_item VALUES('test-cart',$1,$2,null,1,$3)",[productId,variantId,price])
+    const pricingScope = {resolve:()=>({graph:async ({entity})=>({data:[entity==='cart'
+      ? {id:'test-cart',currency_code:'usd'} : {id:variantId,product_id:productId,title,sku,calculated_price:{calculated_amount:price}}]})})} as any
     const lockUrl = new URL(url)
     lockUrl.searchParams.set('application_name','d4u_storefront_locks')
     t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
@@ -249,7 +251,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.equal(retail.display,null)
       assert.equal(retail.spec.deposit_cents,null)
       assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
-      await assertCatalogSession(url,'native-session')
+      await assertCatalogSession(url,'native-session',false,false,pricingScope)
       await request(path,200,'admin',{pricing_mode:'custom_quote'},'PUT')
       await rejectNative()
       for (const [url,items] of [['/store/carts',{items:[{variant_id:variantId,quantity:1}]}],
@@ -283,7 +285,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.exec('UPDATE product_variant SET allow_backorder=true')
     assert.equal(await standardCartItemsEligible(pg,'collection','collection'),true)
     assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
-    await assertCatalogSession(url,'native-session')
+    await assertCatalogSession(url,'native-session',false,false,pricingScope)
     assert.equal(await standardCartItemsEligible(pg,'unlinked-invoice','collection'),true)
     await assertCatalogSession(url,'invoice-session')
     await pg.exec("UPDATE product_sales_channel SET sales_channel_id='sc_foreign'")

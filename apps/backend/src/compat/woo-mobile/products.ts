@@ -1,3 +1,4 @@
+import { importedStockAvailable } from '../../lib/storefront-pricing'
 import { createHash } from 'node:crypto'
 import { getVariantAvailability, QueryContext } from '@medusajs/framework/utils'
 import { database } from '../../modules/payment-shared/security'
@@ -27,7 +28,7 @@ function productDto(product:any, id:number, inventory:Record<string,{availabilit
   const cheapest = priced.reduce((best:any,v)=>!best || Number(priceOf(v)) < Number(priceOf(best)) ? v : best, null)
   const price = cheapest ? money(priceOf(cheapest)) : ''
   const regular = cheapest ? money(cheapest.calculated_price.original_amount ?? priceOf(cheapest)) : ''
-  const available = (v:any) => v.metadata?.source_stock_status !== 'outofstock' && (!v.manage_inventory || (inventory[v.id]?.availability || 0) > 0)
+  const available = (v:any) => importedStockAvailable(v) && (!v.manage_inventory || (inventory[v.id]?.availability || 0) > 0)
   const inStock = variants.some(available)
   const backorder = variants.some(v=>v.allow_backorder)
   const images:any[] = [...(product.images || [])].sort((a,b)=>a.rank-b.rank)
