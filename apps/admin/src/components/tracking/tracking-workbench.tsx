@@ -150,7 +150,7 @@ export function TrackingWorkbench() {
   const localeRef = React.useRef(locale)
   localeRef.current = locale
   const { session, permissions, refreshSession } = useStaffSession()
-  const isSuperAdmin = permissions.isSuperAdmin
+  const canManageTracking = permissions.canManageTracking
   const sessionUserKey = session?.user?.id || '__anonymous__'
   const sessionUserKeyRef = React.useRef(sessionUserKey)
   sessionUserKeyRef.current = sessionUserKey
@@ -411,7 +411,7 @@ export function TrackingWorkbench() {
     setRefreshTick(prev => prev + 1)
   }
 
-  const canWrite = isSuperAdmin && overviewStatus === 'loaded' && overview !== null
+  const canWrite = canManageTracking && overviewStatus === 'loaded' && overview !== null
 
   const executeDispatchLocked = async () => {
     try {
@@ -644,10 +644,10 @@ export function TrackingWorkbench() {
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
             {t('流量与归因监控', 'Traffic & Attribution')}
           </h1>
-          {isSuperAdmin ? (
+          {canManageTracking ? (
             <Badge variant="default" data-testid="tracking-role-superadmin">
               <ShieldCheck className="h-3 w-3" />
-              {t('超管可操作', 'Superadmin')}
+              {t('可派发与重放', 'Dispatch and replay')}
             </Badge>
           ) : (
             <Badge variant="muted" data-testid="tracking-role-readonly">
@@ -707,7 +707,7 @@ export function TrackingWorkbench() {
             {t('刷新', 'Refresh')}
           </Button>
 
-          {isSuperAdmin && (
+          {canManageTracking && (
             <Button
               type="button"
               size="sm"
@@ -1566,7 +1566,7 @@ export function TrackingWorkbench() {
                               <Eye className="h-3.5 w-3.5" />
                               {t('详情', 'Inspect')}
                             </Button>
-                            {isSuperAdmin && replayable && (
+                            {canManageTracking && replayable && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -2078,7 +2078,7 @@ export function TrackingWorkbench() {
                                   <Eye className="h-3.5 w-3.5" />
                                   {t('回传详情', 'Logs')}
                                 </Button>
-                                {isSuperAdmin && replayable && (
+                                {canManageTracking && replayable && (
                                   <Button
                                     type="button"
                                     size="sm"
@@ -2148,7 +2148,7 @@ export function TrackingWorkbench() {
       {/* Drawers */}
       <TrackingEventDetailSheet
         eventId={selectedEventId}
-        isSuperAdmin={isSuperAdmin}
+        canManageTracking={canManageTracking}
         canWrite={canWrite}
         writeBusy={writeBusy}
         replayingIds={replayingIds}

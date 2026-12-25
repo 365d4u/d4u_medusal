@@ -79,7 +79,7 @@ d4u reviews list --status pending
 d4u reviews get customer-1
 ```
 
-商品列表和详情、Daily 和评价详情、星级过滤依赖本版后端的 GET 扩展。401 请重新运行 `d4u login`，403 请联系管理员确认权限（商品及分类 products，Daily 为 products 或 store-settings，评价 reviews），404 请核对 ID、handle 和服务端版本。不要粘贴登录凭证。
+商品列表和详情、Daily 和评价详情、星级过滤依赖本版后端的 GET 扩展。401 请重新运行 `d4u login`，403 请联系管理员确认权限（商品与 Daily 为 products，评价为 reviews，以上只读查询也可使用 content-read），404 请核对 ID、handle 和服务端版本。不要粘贴登录凭证。
 
 ## 升级与 Codex Skills
 
@@ -149,7 +149,7 @@ d4u daily push ./ready/daily --require-prebuilt
 
 ## 店铺评价和每日出货
 
-`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 需要 `products` 或 `store-settings`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md)、[d4u-daily](skills/d4u-daily/SKILL.md)、[d4u-category](skills/d4u-category/SKILL.md)、[d4u-landing](skills/d4u-landing/SKILL.md) 和 [d4u-media](skills/d4u-media/SKILL.md)。
+`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 写入、上传及发布需要 `products`。商品上架或转为草稿还需 `products-publish`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md)、[d4u-daily](skills/d4u-daily/SKILL.md)、[d4u-category](skills/d4u-category/SKILL.md)、[d4u-landing](skills/d4u-landing/SKILL.md) 和 [d4u-media](skills/d4u-media/SKILL.md)。
 
 每条记录占一个目录。validate 和 push 接受清单路径、单条目录或批次父目录。批量扫描限一级子目录。支持 `--json`、离线预检 `validate --offline`、推送预览 `push --dry-run` 和媒体并发 `push --concurrency 4`（1–32）。示例只演示结构，推送前替换为获准公开的真实内容和有效链接。
 
@@ -167,6 +167,8 @@ d4u reviews list --status pending --q ring --limit 25
 d4u reviews status --from .d4u-last-reviews-push.json
 d4u reviews approve --from .d4u-last-reviews-push.json
 ```
+
+在 `review.json` 里填写 `store_reply` 可编辑店铺回复，留空字符串可清除。用 `d4u reviews policy --json` 读取审核策略，保留 `revision` 并编辑 `require_approval` 与 `blocked_words` 后执行 `d4u reviews policy --from policy.json --yes` 保存。
 
 每次 push 均进入 pending，重推已批准的评价会立即撤下，待重新审核。禁止在清单中设置 status。确认后用 `approve` 批准并展示到 `/customer-says`，`hide` 标记为 spam，`trash` 移入回收站。list 支持 pending、approved、spam、trash。
 

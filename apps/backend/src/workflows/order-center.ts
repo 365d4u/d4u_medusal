@@ -26,6 +26,10 @@ function pending(): never {
   throw new ContractValidationError('ORDER_ACTION_PENDING','Reconcile the original operation')
 }
 
+export function nativeFulfillmentAction(action:unknown) {
+  return typeof action==='string' && ['verify_address','fulfill','ship','complete','cancel'].includes(action)
+}
+
 function authorize(actor: Actor,access: OrderAccess,row: Row,cmd: OrderCommand) {
   if (actor.type==='customer') {
     if (actor.id!==access.customerId || row.customer_id!==actor.id || row.order_kind!=='custom' ||
@@ -33,6 +37,9 @@ function authorize(actor: Actor,access: OrderAccess,row: Row,cmd: OrderCommand) 
     return
   }
   if (actor.type!=='staff' || actor.crm || access.customerId!==null || cmd.action==='pay') forbidden()
+  // Only ordinary standard orders may use delegated fulfillment. The authoritative
+  // projection still checks stock, address, payment, risk and cancellation eligibility.
+  if (row.order_kind==='standard' && access.nativeFulfillment && nativeFulfillmentAction(cmd.action)) return
   if (row.order_kind==='custom' ? !access.manage : !access.nativeAdmin || !actor.is_superadmin) forbidden()
   const needsFinance=['refund','record_payment'].includes(cmd.action) ||
     (cmd.action==='cancel' && (row.order_kind!=='custom' || row.custom_stage===4))

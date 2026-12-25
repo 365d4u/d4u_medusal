@@ -39,6 +39,7 @@ import { POST as reviewsMediaComplete } from '../src/api/admin/catalog-cli/revie
 import { GET as reviewsList } from '../src/api/admin/catalog-cli/reviews/list/route'
 import { GET as reviewsStatus } from '../src/api/admin/catalog-cli/reviews/status/route'
 import { POST as reviewsUpsert } from '../src/api/admin/catalog-cli/reviews/upsert/route'
+import { POST as reviewsPolicy } from '../src/api/admin/catalog-cli/reviews/policy/route'
 import { POST as reviewsModerate } from '../src/api/admin/catalog-cli/reviews/moderate/route'
 import { POST as dailyMediaPrepare } from '../src/api/admin/catalog-cli/daily/media/prepare/route'
 import { POST as dailyMediaComplete } from '../src/api/admin/catalog-cli/daily/media/complete/route'
@@ -60,6 +61,7 @@ const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': c
   'reviews/status': reviewsStatus,
   'reviews/upsert': reviewsUpsert,
   'reviews/moderate': reviewsModerate,
+  'reviews/policy': reviewsPolicy,
   'daily/media/prepare': dailyMediaPrepare,
   'daily/media/complete': dailyMediaComplete,
   'daily/list': dailyList,
@@ -240,14 +242,14 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   assert.equal(await validateSession(config, token, false, true), null)
   const me = () => call('whoami', {}, {}, token)
   assert.deepEqual((await me()).data.cli_domains, ['catalog','daily'])
-  assert.equal((await call('products/publish', {}, {}, token)).code, 400)
+  assert.equal((await call('products/publish', {}, {}, token)).code, 403)
   await pg.exec('DELETE FROM d4u_staff_role_permission')
   assert.deepEqual((await me()).data.cli_domains, [])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) if (path !== 'whoami') {
     const denied = await call(path, {}, {}, token)
     assert.equal(denied.code, 403)
     assert.equal(denied.data.permission, path.startsWith('reviews/') ? 'reviews' :
-      path.startsWith('daily/') ? 'products or store-settings' : 'products')
+      path==='products/publish' ? 'products and products-publish' : 'products')
   }
   await pg.exec("UPDATE d4u_staff_direct_grant SET is_super_admin=true WHERE open_id='open-employee'")
   assert.equal((await me()).data.is_super_admin, true)
@@ -499,10 +501,13 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal(edited.product_id, first.product_id)
   assert.equal(edited.action, 'updated')
   assert.equal(edited.status, 'draft')
-  assert.deepEqual(p.sales_channels, [{ id: 'sc_1' }])
+  assert.deepEqual(p.sales_channels, [{ id: 'sc_1' }, { id: 'unrelated' }])
   assert.equal(products.length, 1)
   assert.equal(lists.length, 1)
   assert.equal(levels.get('AUR-YG-6').stocked_quantity, 4)
+  assert.equal((await live({ handles: [p.handle], confirm:true })).code, 403)
+  await grant(['products','products-publish'])
+  t.after(() => grant(['products']))
   assert.equal((await live({ handles: [p.handle] })).code, 400)
   assert.equal(p.status, 'draft')
   const result = (await live({ handles: [p.handle], product_ids: [p.id], confirm: true })).data
@@ -511,6 +516,10 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal((await push(change)).data.status, 'published')
   assert.equal(p.metadata.cli_audit.last_published_by, 'alice')
   assert.ok(p.metadata.cli_audit.last_pushed_at)
+  await grant(['products'])
+  assert.equal((await push({ ...change, status:'draft' })).code, 403)
+  assert.equal(p.status, 'published')
+  await grant(['products','products-publish'])
   assert.equal((await push({ ...change, status: 'draft' })).data.status, 'draft')
   const summary = (await call('products/status', { handles: p.handle + ',absent' }, scope)).data
   assert.deepEqual(summary.missing, ['absent'])
@@ -550,6 +559,8 @@ test('concurrent retries create once, preserve consumed quota and disable exhaus
 })
 
 test('quote upserts a normalized specification with no fake price or retail variant', async t => {
+  await grant(['products','products-publish'])
+  t.after(() => grant(['products']))
   const { push, live, products, specs, prices } = catalog(t)
   const created = (await push(pendant)).data
   const result = (await push({ ...pendant, deposit_cents: 15000 })).data
@@ -568,6 +579,8 @@ test('quote upserts a normalized specification with no fake price or retail vari
 })
 
 test('publish returns per-item failures for missing title/media/price/spec or unknown handle', async t => {
+  await grant(['products','products-publish'])
+  t.after(() => grant(['products']))
   const { push, live, products, specs, prices } = catalog(t)
   await push(ring)
   await push(pendant)
@@ -599,7 +612,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
   t.after(() => grant(['products']))
   for (const [permission, expected] of [
     ['super_admin', ['catalog','reviews','daily']], ['products', ['catalog','daily']],
-    ['content-read', ['content_read']], ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
+    ['content-read', ['content_read']], ['reviews', ['reviews']], ['store-settings', []], ['', []],
   ] as [string, string[]][]) {
     await grant(permission && permission !== 'super_admin' ? [permission] : [], permission === 'super_admin')
     const me = await call('whoami')
@@ -607,7 +620,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     assert.deepEqual(me.data.cli_domains, expected)
     assert.equal(me.headers['x-d4u-cli-latest-version'], '0.9.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
-      assert.equal((await call(path)).code, expected.includes(domain) ? 400 : 403)
+      assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
       assert.equal((await call(path, {}, {}, one, '0.2.0')).code, 426)
     }
@@ -673,7 +686,7 @@ test('store reviews stay pending until confirmed, preserve identity, dates, medi
   await grant(['reviews'])
   t.after(() => grant(['products']))
   const input = { source_id: 'customer-1', source_platform: ' Instagram ', reviewer_name: 'Test', reviewer_email: 'test@example.com',
-    rating: 4, review_date: '2026-01-02', content: 'Example review', media: [mediaUrl], helpful_count: 3 }
+    rating: 4, review_date: '2026-01-02', content: 'Example review', store_reply: 'Thank you', media: [mediaUrl], helpful_count: 3 }
   const push = (body: unknown) => call('reviews/upsert', body)
   assert.equal((await push({ ...input, status: 'approved' })).code, 400)
   assert.equal((await push({ ...input, source_platform: 'unknown' })).code, 400)
@@ -693,6 +706,10 @@ test('store reviews stay pending until confirmed, preserve identity, dates, medi
   assert.equal((await call('reviews/list', { rating: '6' })).code, 400)
   const detail = (await call('reviews/status', { ids: first.id, detail: '1' })).data.reviews[0]
   assert.equal(detail.content, input.content)
+  assert.equal(detail.store_reply, 'Thank you')
+  const policy = {revision:0,require_approval:true,blocked_words:['spam']}
+  assert.equal((await call('reviews/policy',policy)).data.revision,1)
+  assert.equal((await call('reviews/policy',policy)).code,400)
   assert.equal(detail.media[0].url, mediaUrl)
   assert.equal(detail.pinned, null)
   assert.ok(!JSON.stringify(detail).includes(input.reviewer_email))
@@ -739,6 +756,9 @@ test('store reviews stay pending until confirmed, preserve identity, dates, medi
 test('daily isolates drafts, projects only confirmed fields, resolves duplicate anchors and rolls back oversized payloads', async t => {
   setup(t)
   await grant(['store-settings'])
+  for (const path of ['daily/media/prepare','daily/media/complete','daily/upsert','daily/publish','daily/unpublish'] as const)
+    assert.equal((await call(path)).code,403,path)
+  await grant(['products'])
   t.after(() => grant(['products']))
   const key = 'feishu_daily_shipments', drafts = 'daily_shipments_drafts'
   const history = { record_id: 'recABC', fields: { '产品编号': 'Order #OLD', '邮箱': 'legacy@example.org', '时间': 1700000000000 } }
@@ -805,11 +825,11 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'POST landing/preview':['landing-edit'],
     'POST landing/ld_1/refresh':['landing-edit'],
     'POST landing/ld_1/revoke':['landing-edit'],
-    'POST products/publish':['products'],
+    'POST products/publish':['products','products-publish'],
     'GET products/list':['products','content-read'],
     'GET products/status':['products','content-read'],
   }
-  for (const p of ['store-settings','products','catalog-read','landing-edit','landing-preview','super_admin','tracking',
+  for (const p of ['store-settings','products','products-publish','products+products-publish','catalog-read','landing-edit','landing-preview','super_admin','tracking',
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')
@@ -822,7 +842,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
       const res = response()
       let allowed = false
       catalogAccess(req,res as any,()=>{ allowed=true })
-      assert.equal(allowed,p==='super_admin' || grants.some(code=>permissions.includes(code)),p+' '+key)
+      assert.equal(allowed,p==='super_admin' || (key==='POST products/publish' ? permissions.every(code=>grants.includes(code)) : grants.some(code=>permissions.includes(code))),p+' '+key)
       if (!allowed) assert.equal(res.code,403)
     }
     for (const [method,path] of [['GET','landing/preview'],['HEAD','landing/schema'],['POST','catalog/list'],

@@ -1,3 +1,4 @@
+import { customOrderCapabilities } from '@d4u/contracts/staff-access'
 import type { StaffGrant, StaffRole, StaffSession } from './admin-types'
 
 export type NavSectionId = 'operations' | 'finance_data' | 'settings'
@@ -23,6 +24,8 @@ export interface NavPermissions {
   canAccessLegacyWp: boolean
   canAccessLegacyInvoices: boolean
   canAccessLegacyOrders: boolean
+  canAccessPromotions: boolean
+  canAdjustInventory: boolean
   canAccessProducts: boolean
   canAccessCustomers: boolean
   canAccessReviews: boolean
@@ -35,6 +38,9 @@ export interface NavPermissions {
   canWriteProductReviews: boolean
   canAccessFinance: boolean
   canAdminCustomOrders: boolean
+  canWriteWebsite: boolean
+  canManageEmail: boolean
+  canManageTracking: boolean
   canAccessAnalytics: boolean
   canAccessSettingsStaff: boolean
   canAccessSettingsStore: boolean
@@ -59,7 +65,7 @@ export function canAccessFinance(grant: StaffGrant | null | undefined): boolean 
 export function canAccessAnalytics(grant: StaffGrant | null | undefined): boolean {
   if (!grant?.enabled) return false
   if (grant.super_admin) return true
-  return grant.pages.includes('tracking')
+  return grant.pages.includes('tracking') || grant.pages.includes('tracking-manage')
 }
 
 function extractActiveGrant(input: StaffGrantOrSession): StaffGrant | null {
@@ -76,7 +82,7 @@ export function canReadContactChannels(input: StaffGrantOrSession): boolean {
   if (!grant) return false
   if (grant.super_admin === true) return true
   const pages = grant.pages || []
-  return pages.includes('store-settings') || pages.includes('contact-channels-edit')
+  return pages.includes('store-settings-edit') || pages.includes('store-settings') || pages.includes('contact-channels-edit')
 }
 
 export function canWriteContactChannels(input: StaffGrantOrSession): boolean {
@@ -99,6 +105,7 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   if (!grant?.enabled) return false
   if (grant.super_admin) return true
   return (
+    canAccessFinance(grant) || grant.pages.includes('email-manage') || grant.pages.includes('store-settings-edit') ||
     grant.pages.includes('store-settings') ||
     grant.pages.includes('email-log') ||
     grant.pages.includes('contact-channels-edit')
@@ -127,6 +134,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessLegacyWp: false,
       canAccessLegacyInvoices: false,
       canAccessLegacyOrders: false,
+      canAccessPromotions: false,
+      canAdjustInventory: false,
       canAccessProducts: false,
       canAccessCustomers: false,
       canAccessReviews: false,
@@ -139,6 +148,9 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canWriteProductReviews: false,
       canAccessFinance: false,
       canAdminCustomOrders: false,
+      canWriteWebsite: false,
+      canManageEmail: false,
+      canManageTracking: false,
       canAccessAnalytics: false,
       canAccessSettingsStaff: false,
       canAccessSettingsStore: false,
@@ -155,13 +167,14 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const role: StaffRole = grant.custom_order_role ?? (superAdmin ? 'admin' : 'staff')
   const pages = new Set(grant.pages || [])
 
-  const finance = superAdmin || role === 'finance' || role === 'admin'
-  const adminRole = superAdmin || role === 'admin'
-  const analytics = superAdmin || pages.has('tracking')
+  const duties = customOrderCapabilities(superAdmin, role, grant.can_supervise, grant.manage_payment_limit)
+  const finance = duties.can_finance
+  const adminRole = duties.can_admin
+  const analytics = canAccessAnalytics(grant)
   const nativeOrders = superAdmin || pages.has('orders')
   const customOrders = superAdmin || pages.has('custom-orders')
   const manageShortLinks = superAdmin || pages.has('short-links')
-  const accessShortLinks = manageShortLinks || customOrders
+  const accessShortLinks = manageShortLinks || nativeOrders || customOrders
   const unifiedOrders = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const claimPaymentLinks =
     superAdmin || (finance && pages.has('invoices') && (pages.has('orders') || pages.has('custom-orders')))
@@ -178,8 +191,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const publishProducts = superAdmin || pages.has('products-publish')
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
-  const settingsStore = superAdmin || pages.has('store-settings') || pages.has('email-log')
-  const readContactChannels = superAdmin || pages.has('store-settings') || pages.has('contact-channels-edit')
+  const settingsStore = finance || pages.has('email-manage') || pages.has('store-settings-edit') || pages.has('store-settings') || pages.has('email-log')
+  const readContactChannels = canReadContactChannels(grant)
   const writeContactChannels = superAdmin || pages.has('contact-channels-edit')
 
   return {
@@ -202,20 +215,21 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessLegacyWp: legacyWp,
     canAccessLegacyInvoices: legacyInvoices,
     canAccessLegacyOrders: legacyWp || legacyInvoices,
+    canAccessPromotions: superAdmin || pages.has('promotions'),
+    canAdjustInventory: superAdmin || pages.has('inventory'),
     canAccessProducts: products,
     canAccessCustomers: customers,
     canAccessReviews: reviews,
-    // Strictly aligned with apps/backend/src/lib/staff-access.ts allowsStaffRequest:
-    // Non-superadmin page holders can PUT product-specs and POST product-attributes/r2-video-upload,
-    // `products-publish` unlocks ONLY status-only POST /admin/products/:id/status,
-    // while native product/variant/category/upload/customer/review writes require super_admin.
-    canWriteNativeProducts: superAdmin,
+    canWriteNativeProducts: products,
+    canWriteWebsite: superAdmin || pages.has('store-settings-edit'),
+    canManageEmail: superAdmin || pages.has('email-manage'),
+    canManageTracking: superAdmin || pages.has('tracking-manage'),
     canPublishProducts: publishProducts,
     canWriteProductPricingSpec: superAdmin || pages.has('products') || (pages.has('custom-orders') && role === 'admin'),
     canWriteProductAttributesAndVideo: superAdmin || pages.has('products'),
-    canWriteCustomers: superAdmin,
-    canWriteStoreReviews: superAdmin,
-    canWriteProductReviews: superAdmin,
+    canWriteCustomers: customers,
+    canWriteStoreReviews: superAdmin || pages.has('reviews'),
+    canWriteProductReviews: superAdmin || pages.has('product-reviews'),
     canAccessFinance: finance,
     canAdminCustomOrders: adminRole,
     canAccessAnalytics: analytics,
@@ -223,9 +237,9 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessSettingsStore: settingsStore,
     canReadContactChannels: readContactChannels,
     canWriteContactChannels: writeContactChannels,
-    canOverrideStage1To3: superAdmin || role === 'supervisor' || role === 'admin',
-    canOverrideStage4: superAdmin,
-    canExemptOcean: superAdmin || grant.manage_payment_limit === true || role === 'admin',
+    canOverrideStage1To3: duties.can_override_stage_1_to_3,
+    canOverrideStage4: duties.can_override_stage_4,
+    canExemptOcean: duties.can_exempt_ocean,
     roleLabelKey: superAdmin ? 'superadmin' : role,
   }
 }

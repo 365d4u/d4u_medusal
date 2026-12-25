@@ -587,7 +587,7 @@ export default function ProductsAndCategoriesPage() {
               ) : (
                 <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="products-readonly-badge">
                   <Lock className="h-3 w-3" />
-                  {t('新建商品仅超管可用', 'Create requires superadmin')}
+                  {t('新建需商品管理权限', 'Product access required')}
                 </Badge>
               )}
             </>
@@ -599,7 +599,7 @@ export default function ProductsAndCategoriesPage() {
           ) : (
             <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="categories-readonly-badge">
               <Lock className="h-3 w-3" />
-              {t('分类管理仅超管可写', 'Categories read-only')}
+              {t('需商品管理权限', 'Categories read-only')}
             </Badge>
           )}
         </div>

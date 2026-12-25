@@ -3,7 +3,7 @@ import {
   confirmedContentIds, isContentVideo, reviewStatuses, validateReviewManifest,
   type ReviewStatus, type ReviewSourcePlatform, type ReviewSummary,
 } from '../../shared/contracts'
-import { bad, contentRecord, validateReview } from '../store-management'
+import { bad, contentRecord, validateReview, validateReviewOptions, reviewOptions } from '../store-management'
 import { validCliMedia } from '../media-storage'
 import { changeContent, list, lookup, queryIds, saveContent, type Actor, type Query } from './content'
 import { origins } from './reads'
@@ -15,6 +15,7 @@ interface Review {
   reviewer_name: string
   rating: number
   title?: string
+  store_reply?: string
   content: string
   status: ReviewStatus
   review_date: string
@@ -37,6 +38,19 @@ function summary(row: Review, revision: number): ReviewSummary {
 
 export async function reviews(action: string, actor: Actor, body: unknown, query: Query) {
   const public_url = origins().storefront_origin + '/customer-says'
+  if (action === 'policy') return reviewOptions()
+  if (action === 'save-policy') {
+    const settings = validateReviewOptions(body)
+    const policyKey = 'settings:reviews'
+    return changeContent([policyKey], actor, 'reviews.policy', async db => {
+      const old = await contentRecord(policyKey, db)
+      const revision = old?.revision ?? 0
+      if ((body as { revision?: number }).revision !== revision) throw bad('Settings changed. Reload first.')
+      const result = { ...settings, revision: revision + 1 }
+      await saveContent(db, policyKey, result)
+      return { result, changed: [policyKey] }
+    })
+  }
   if (action === 'list' || action === 'status') {
     const doc = await contentRecord(key)
     const rows: Review[] = doc?.reviews ?? []
@@ -44,7 +58,7 @@ export async function reviews(action: string, actor: Actor, body: unknown, query
     if (action === 'status') {
       const { rows: found, missing } = lookup(queryIds(query), rows, matches)
       return { reviews: found.map(row => query.detail === '1' ? {
-        ...summary(row, revision), content: row.content, pinned: row.pinned ?? row.is_pinned ?? null,
+        ...summary(row, revision), content: row.content, store_reply: row.store_reply, pinned: row.pinned ?? row.is_pinned ?? null,
         media: (row.media ?? []).map(({ type, url }) => ({ type, url })),
       } : summary(row, revision)), missing, revision, public_url }
     }
@@ -78,6 +92,7 @@ export async function reviews(action: string, actor: Actor, body: unknown, query
           ...prior, ...fields, status: 'pending',
           media: media?.map(url => ({ url, type: isContentVideo(url) ? 'video' : 'image' })) ?? prior?.media,
         }, false, prior?.media),
+        ...(fields.store_reply !== undefined && { store_reply: fields.store_reply.trim() }),
         rating: fields.rating, id: reviewId, source_id: source_id ?? prior?.source_id,
       }
       if (prior) rows[rows.indexOf(prior)] = item

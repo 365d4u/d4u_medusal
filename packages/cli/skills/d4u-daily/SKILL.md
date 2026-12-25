@@ -20,7 +20,7 @@ d4u daily get cli:job-1 --json
 
 仅需本地预压缩时使用 `d4u-media`，不登录、不推送。0.5.0 起可用 `d4u media compress --manifest ./daily.json --out ./ready --dry-run --json` 预演，去掉 `--dry-run` 生成独立成品目录。后续获准推送时改用成品目录，先运行 `d4u daily push ./ready --require-prebuilt --dry-run --json`，预检通过再按下面的授权流程执行。严格模式缺标记、摘要不符或超限会停在上传前，不要自动去掉该选项。仅在明确要求重新编码时使用互斥的 `--force-compress`。报告 `summary` 中的复用、缓存、实际编码和 PUT 次数及较低规格提示。
 
-先运行 `d4u --version` 和 `d4u whoami --json`。需要 0.4.0 以上版本，核对员工、环境和 `cli_domains` 中的 `daily`。401 用 `d4u login`，403 核对商品管理或店铺设置权限，426 或退出码 42 用 `d4u upgrade`。
+先运行 `d4u --version` 和 `d4u whoami --json`。需要 0.4.0 以上版本，核对员工、环境和 `cli_domains` 中的 `daily`。401 用 `d4u login`，403 核对商品与分类权限 `products`，426 或退出码 42 用 `d4u upgrade`。
 
 每件作品建一个目录，放入 `daily.json` 和已获公开授权的素材。只写四个字段。用稳定的 `source_id`（2–80 位英文字母、数字、点、下划线或连字符）、公开编号 `product_code`、带时区的完成时间 `completed_at` 和 1–20 个 `media` 相对路径或站内 CDN 链接。编号和来源 ID 都会公开。检查素材、文件名和编号，去掉邮箱、电话、地址和客户身份信息。草稿记录隔离，但上传完成后的媒体链接可访问。
 

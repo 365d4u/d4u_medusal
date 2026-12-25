@@ -1,3 +1,4 @@
+import { STAFF_PERMISSION_CODES, type StaffPermission } from '@d4u/contracts/staff-access'
 import { AdminApiError } from './api-client'
 import { stripBasePath, withBasePath } from './base-path'
 import type { AdminLocale } from './i18n'
@@ -6,36 +7,7 @@ import type { AdminLocale } from './i18n'
 // Wave 1 Staff Directory & RBAC Contracts (1:1 parity with packages/contracts/src/staff-access.ts)
 // ============================================================================
 
-export const STAFF_PERMISSION_CODES = [
-  'tracking',
-  'email-log',
-  'reviews',
-  'product-reviews',
-  'store-settings',
-  'invoices',
-  'custom-orders',
-  'short-links',
-  'orders',
-  'products',
-  'products-publish',
-  'customers',
-  'inventory',
-  'create_invoices',
-  'manage_payment_limit',
-  'custom_order.supervisor',
-  'custom_order.finance',
-  'custom_order.admin',
-  'contact-channels-edit',
-  'content-read',
-  'category-preview',
-  'category-edit',
-  'category-publish',
-  'catalog-read',
-  'landing-edit',
-  'landing-preview',
-] as const
-
-export type StaffPermission = (typeof STAFF_PERMISSION_CODES)[number]
+export { STAFF_PERMISSION_CODES, type StaffPermission }
 export type StaffRevision = string
 
 export interface StaffVersioned {
@@ -542,6 +514,8 @@ export async function loadStaffWorkspaceSnapshot(
 export type PermissionGroupKey =
   | 'orders_fulfillment'
   | 'catalog_customers'
+  | 'customers_reviews'
+  | 'cli_workflows'
   | 'analytics_settings'
   | 'actions_custom_roles'
 
@@ -561,166 +535,158 @@ export const PERMISSION_GROUP_META: Array<{
   zhHint?: string
   enHint?: string
 }> = [
-  {
-    key: 'orders_fulfillment',
-    zh: '订单与履约页面',
-    en: 'Orders & Fulfillment',
-  },
-  {
-    key: 'catalog_customers',
-    zh: '商品与客户运营页面',
-    en: 'Catalog & Customer Ops',
-  },
-  {
-    key: 'analytics_settings',
-    zh: '数据与店铺设置页面',
-    en: 'Analytics & Store Settings',
-  },
+  { key: 'orders_fulfillment', zh: '订单、推进与账单', en: 'Orders, Progress & Billing' },
+  { key: 'catalog_customers', zh: '商品、库存与营销', en: 'Products, Inventory & Marketing' },
+  { key: 'customers_reviews', zh: '客户与评价', en: 'Customers & Reviews' },
+  { key: 'analytics_settings', zh: '数据与店铺设置', en: 'Analytics & Store Settings' },
   {
     key: 'actions_custom_roles',
-    zh: '关键业务操作与定制单职责',
-    en: 'Key Actions & Custom Order Roles',
-    zhHint: '注：定制单主管与定制单财务同时勾选不会自动获得定制单管理员权限。',
-    enHint: 'Note: Combining Supervisor and Finance does not grant Custom Order Admin.',
+    zh: '关键审批与财务职责',
+    en: 'Approvals & Finance',
+    zhHint: '主管与财务可以兼任。第 4 阶段特批需定制管理员权限和审批凭据。',
+    enHint: 'Supervisor and finance may be combined. Stage 4 requires custom order admin and an approval reference.',
+  },
+  {
+    key: 'cli_workflows',
+    zh: 'CLI 内容与页面工作流',
+    en: 'CLI Content & Page Workflows',
+    zhHint: '仅供 d4u CLI 使用，不增加后台菜单。',
+    enHint: 'For the d4u CLI only. These permissions add no console menus.',
   },
 ]
 
+export const PERMISSION_PREREQUISITES: Partial<Record<StaffPermission, StaffPermission>> = {
+  create_invoices: 'invoices',
+  'products-publish': 'products',
+  inventory: 'products',
+  'store-settings-edit': 'store-settings',
+  'email-manage': 'email-log',
+  'tracking-manage': 'tracking',
+  'category-edit': 'category-preview',
+  'category-publish': 'category-preview',
+  'landing-edit': 'landing-preview',
+}
+
+// Apply only explicit edits. Loading or saving unrelated legacy grants must never expand access.
+export function changePermissionSelection(
+  selected: readonly StaffPermission[],
+  codes: readonly StaffPermission[],
+  checked: boolean,
+  available: readonly StaffPermission[] = STAFF_PERMISSION_CODES,
+): StaffPermission[] {
+  const next = new Set(selected)
+  for (const code of codes) {
+    if (checked) {
+      const parent = PERMISSION_PREREQUISITES[code]
+      if (!available.includes(code) || (parent && !available.includes(parent))) continue
+      if (parent) next.add(parent)
+      next.add(code)
+    } else {
+      next.delete(code)
+      for (const child of next) {
+        if (PERMISSION_PREREQUISITES[child] === code) next.delete(child)
+      }
+    }
+  }
+  return [...next]
+}
+
 export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
-  orders: {
+  'orders': {
     code: 'orders',
     group: 'orders_fulfillment',
-    zh: '全部订单',
-    en: 'All Orders',
-    zhDesc: '查看与处理标准订单及综合订单中心',
-    enDesc: 'View and process standard orders in order center',
+    zh: '产品订单与推进',
+    en: 'Product Orders & Progress',
+    zhDesc: '处理统一订单、改价、阶段素材、运费与推进短链，履约发货、取消未付标品订单及查看账单',
+    enDesc: 'Manage unified orders, pricing, media, shipping and progress links. Fulfill and ship standard orders, cancel eligible unpaid orders and view bills.',
   },
   'custom-orders': {
     code: 'custom-orders',
     group: 'orders_fulfillment',
-    zh: '定制履约',
-    en: 'Custom Orders',
-    zhDesc: '查看与推进定制订单履约阶段与收款卡',
-    enDesc: 'Manage custom order stages and payment cards',
+    zh: '定制履约与推进',
+    en: 'Custom Fulfillment & Progress',
+    zhDesc: '处理统一订单、改价、阶段素材、运费与推进短链，管理定制履约和订金',
+    enDesc: 'Manage unified orders, pricing, media, shipping, progress links, custom fulfillment and deposits.',
   },
   'short-links': {
     code: 'short-links',
     group: 'orders_fulfillment',
     zh: '短链管理',
     en: 'Short Links',
-    zhDesc: '查看、创建与停用收款链接、订单推进及通用推广短链',
-    enDesc: 'View, create, and revoke payment, order progress, and general short links',
+    zhDesc: '查看和停用全部短链，创建推广与收款短链。推进短链由订单权限签发',
+    enDesc: 'View and revoke all links. Create marketing and payment links. Progress links require order access.',
   },
-  invoices: {
+  'invoices': {
     code: 'invoices',
     group: 'orders_fulfillment',
-    zh: '账单与发票',
-    en: 'Invoices & Billing',
-    zhDesc: '查看收款账单、手工发票及支付记录',
-    enDesc: 'View billing records, manual invoices and payment links',
+    zh: '交易与账单查看',
+    en: 'Transactions & Bills',
+    zhDesc: '查看手工账单、历史发票、订金和相关支付记录',
+    enDesc: 'View manual bills, historical invoices, deposits and related payments.',
   },
-  'catalog-read': {
-    code: 'catalog-read',
-    group: 'catalog_customers',
-    zh: '商品目录只读',
-    en: 'Catalog Read-Only',
-    zhDesc: '只读查询当前渠道的公开商品与目录信息',
-    enDesc: 'Read-only access to public catalog products in the current sales channel',
+  'create_invoices': {
+    code: 'create_invoices',
+    group: 'orders_fulfillment',
+    zh: '开具与管理账单',
+    en: 'Manage Invoices',
+    zhDesc: '开具手工账单、修改联系人、重发或作废账单',
+    enDesc: 'Create manual bills, update contacts, resend and void bills.',
   },
-  'category-preview': {
-    code: 'category-preview',
-    group: 'catalog_customers',
-    zh: '分类页预览',
-    en: 'Category Page Preview',
-    zhDesc: '只读查看分类页草稿内容、变更对比及受保护预览页面',
-    enDesc: 'View category page drafts, diffs, and protected preview pages (read-only)',
-  },
-  'category-edit': {
-    code: 'category-edit',
-    group: 'catalog_customers',
-    zh: '分类页编辑',
-    en: 'Category Page Edit',
-    zhDesc: '上传分类素材、创建、编辑及撤销分类页草稿与受保护预览链接（不可直接发布上线）',
-    enDesc: 'Upload category assets and create, edit, or revoke category page drafts and preview links (cannot publish live)',
-  },
-  'category-publish': {
-    code: 'category-publish',
-    group: 'catalog_customers',
-    zh: '分类页发布',
-    en: 'Category Page Publish',
-    zhDesc: '正式发布新版分类页、回滚历史版本、恢复默认模板及刷新前台缓存',
-    enDesc: 'Publish live category pages, roll back releases, reset to default template, and revalidate storefront cache',
-  },
-  'landing-edit': {
-    code: 'landing-edit',
-    group: 'catalog_customers',
-    zh: '落地页草稿编辑',
-    en: 'Landing Draft Edit',
-    zhDesc: '读取站点配置，创建、编辑、刷新及撤销落地页草稿与预览链接',
-    enDesc: 'Read storefront settings and create, edit, refresh, or revoke landing drafts and preview links',
-  },
-  'landing-preview': {
-    code: 'landing-preview',
-    group: 'catalog_customers',
-    zh: '落地页草稿预览',
-    en: 'Landing Draft Preview',
-    zhDesc: '只读查看落地页草稿内容及受保护预览页面',
-    enDesc: 'View landing drafts and protected landing preview pages (read-only)',
-  },
-  products: {
+  'products': {
     code: 'products',
     group: 'catalog_customers',
-    zh: '商品与分类',
+    zh: '商品与分类管理',
     en: 'Products & Categories',
-    zhDesc: '查看与维护商品目录、分类与标签',
-    enDesc: 'Manage catalog products, categories and tags',
+    zhDesc: '新建草稿，编辑商品、变体、价格、分类、标签和素材。CLI 可调库存、特价并发布 Daily',
+    enDesc: 'Manage drafts, products, variants, categories, tags, pricing and media. CLI includes product, stock, sale price and Daily publishing tools.',
   },
   'products-publish': {
     code: 'products-publish',
     group: 'catalog_customers',
     zh: '商品上架/下架',
     en: 'Product Publish / Unpublish',
-    zhDesc: '仅允许切换非内部商品的上架与草稿状态（不可修改标题、价格、规格或删除商品）',
-    enDesc: 'Toggle non-internal products between published and draft only (no title, price, variant, or delete edits)',
+    zhDesc: '在商品页或 CLI 上架、下架非内部商品，调整在售渠道',
+    enDesc: 'Publish or unpublish non-internal products and manage sales channels in the console or CLI.',
   },
-  inventory: {
+  'inventory': {
     code: 'inventory',
     group: 'catalog_customers',
-    zh: '库存管理',
-    en: 'Inventory',
-    zhDesc: '查看与调整商品库存数量与库位',
-    enDesc: 'View and update stock quantities and locations',
+    zh: '库存调整',
+    en: 'Stock Adjustments',
+    zhDesc: '在商品详情 → 规格与库存查看库位，初始化或调整在库数量',
+    enDesc: 'View locations and set stock quantities under Product details → Variants & Stock.',
   },
-  customers: {
+  'promotions': {
+    code: 'promotions',
+    group: 'catalog_customers',
+    zh: '促销与价目表',
+    en: 'Promotions & Price Lists',
+    zhDesc: '创建、编辑、启停或删除优惠码与价目表，调整变体特价',
+    enDesc: 'Create, edit, activate, deactivate and delete promotions and price lists. Set variant prices.',
+  },
+  'customers': {
     code: 'customers',
-    group: 'catalog_customers',
-    zh: '客户管理',
-    en: 'Customers',
-    zhDesc: '查看与维护客户档案及历史订单',
-    enDesc: 'View and maintain customer profiles and order history',
+    group: 'customers_reviews',
+    zh: '客户档案',
+    en: 'Customer Profiles',
+    zhDesc: '维护客户资料与邮箱身份、合并客户、查看短信同意记录。订单和前台预览另需相应订单或账单权限',
+    enDesc: 'Manage profiles and email identities, merge customers and view SMS consents. Orders and previews also require corresponding order or bill access.',
   },
-  'content-read': {
-    code: 'content-read',
-    group: 'catalog_customers',
-    zh: '内容只读查阅（CLI）',
-    en: 'Read-only content access (CLI)',
-    zhDesc: '仅允许通过 d4u CLI 只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
-    enDesc: 'View products, categories, Daily and Customer Say through the d4u CLI only. No writing or publishing.',
-  },
-  reviews: {
+  'reviews': {
     code: 'reviews',
-    group: 'catalog_customers',
-    zh: '店铺评价',
+    group: 'customers_reviews',
+    zh: '店铺评价管理',
     en: 'Store Reviews',
-    zhDesc: '审核与回复店铺评价内容',
-    enDesc: 'Moderate and reply to store reviews',
+    zhDesc: '网页与 CLI 可导入、审核、编辑、回复、隐藏、移入回收站及设置评价策略',
+    enDesc: 'Import, moderate, edit, reply to, hide or trash reviews and manage policy via console and CLI.',
   },
   'product-reviews': {
     code: 'product-reviews',
-    group: 'catalog_customers',
+    group: 'customers_reviews',
     zh: '商品评价与问答',
     en: 'Product Reviews & Q&A',
-    zhDesc: '审核与回复商品详情页评论及问答',
-    enDesc: 'Moderate and answer product reviews and questions',
+    zhDesc: '导入、审核、编辑、回复、隐藏或移除商品评论与问答，设置审核策略',
+    enDesc: 'Import, edit, moderate, reply to, hide or trash comments and questions and manage policy.',
   },
   tracking: {
     code: 'tracking',
@@ -730,13 +696,23 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     zhDesc: '查看广告归因事件与回传投递状态',
     enDesc: 'View attribution events and delivery status',
   },
+  'tracking-manage': {
+    code: 'tracking-manage', group: 'analytics_settings',
+    zh: '派发与重放归因事件', en: 'Dispatch & Replay Events',
+    zhDesc: '手动派发归因事件，重放符合条件的事件', enDesc: 'Dispatch attribution events and replay eligible events.',
+  },
   'store-settings': {
     code: 'store-settings',
     group: 'analytics_settings',
-    zh: '店铺设置',
-    en: 'Store Settings',
-    zhDesc: '查看店铺支付方式、公告栏、站点配置及联系渠道（只读）',
-    enDesc: 'View store payment methods, banners, site settings, and contact channels (read-only)',
+    zh: '店铺设置查看',
+    en: 'View Store Settings',
+    zhDesc: '只读查看支付方式、通道、站点配置和联系渠道',
+    enDesc: 'View payment methods, connections, site settings and contact channels.',
+  },
+  'store-settings-edit': {
+    code: 'store-settings-edit', group: 'analytics_settings',
+    zh: '编辑店铺与网站设置', en: 'Edit Store & Website',
+    zhDesc: '编辑网站配置和公告栏，手动同步或重试 Daily。支付配置另需财务职责', enDesc: 'Edit website and announcements and run or retry Daily sync. Payment changes require finance.',
   },
   'contact-channels-edit': {
     code: 'contact-channels-edit',
@@ -754,45 +730,98 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     zhDesc: '查看客户通知邮件发送记录与模板',
     enDesc: 'View customer notification email logs and templates',
   },
-  create_invoices: {
-    code: 'create_invoices',
-    group: 'actions_custom_roles',
-    zh: '开具发票',
-    en: 'Create Invoices',
-    zhDesc: '允许创建手工发票（需配合「账单与发票」页面权限）',
-    enDesc: 'Allow creating manual invoices (requires Invoices page)',
+  'email-manage': {
+    code: 'email-manage', group: 'analytics_settings',
+    zh: '管理邮件模板与发信设置', en: 'Manage Email Templates',
+    zhDesc: '预览和保存通知邮件主题与正文，发信触发条件由系统控制', enDesc: 'Preview and save email subjects and bodies. Triggers are system controlled.',
   },
-  manage_payment_limit: {
+  'manage_payment_limit': {
     code: 'manage_payment_limit',
     group: 'actions_custom_roles',
     zh: '支付限额豁免',
     en: 'Payment Limit Override',
-    zhDesc: '允许为大额订单申请或批准支付通道限额豁免',
-    enDesc: 'Allow overriding payment gateway amount limits',
+    zhDesc: '在有权处理的账单和收款卡上豁免 Ocean 支付限额',
+    enDesc: 'Exempt eligible bills and payment cards from Ocean payment limits.',
   },
   'custom_order.supervisor': {
     code: 'custom_order.supervisor',
     group: 'actions_custom_roles',
-    zh: '定制单主管',
+    zh: '定制主管',
     en: 'Custom Order Supervisor',
-    zhDesc: '具备定制单阶段特批放行与生产监督权限',
-    enDesc: 'Approve custom order stage overrides and production checks',
+    zhDesc: '特批放行定制履约第 1 至 3 阶段',
+    enDesc: 'Override custom fulfillment stages 1–3.',
   },
   'custom_order.finance': {
     code: 'custom_order.finance',
     group: 'actions_custom_roles',
-    zh: '定制单财务',
-    en: 'Custom Order Finance',
-    zhDesc: '具备收款对账、退款审批与异常账目处理权限',
-    enDesc: 'Access reconciliation, refund approvals and payment anomalies',
+    zh: '财务对账与支付配置',
+    en: 'Finance & Payment Settings',
+    zhDesc: '处理对账异常、退款和账单认领，可直接配置支付通道与策略。订单与账单另授',
+    enDesc: 'Handle reconciliation, refunds and claims. Configure payment connections and policies. Orders and bills require separate access.',
   },
   'custom_order.admin': {
     code: 'custom_order.admin',
     group: 'actions_custom_roles',
-    zh: '定制单管理员',
+    zh: '定制管理员',
     en: 'Custom Order Admin',
-    zhDesc: '具备定制履约全阶段管理、发货特批与退款结案权限',
-    enDesc: 'Full custom fulfillment administration and closure authority',
+    zhDesc: '兼具主管和财务职责，可特批第 4 阶段、重放订单事件及退款结案。限额豁免另授',
+    enDesc: 'Includes supervisor and finance duties plus final shipment overrides, order event replay and refund closure. Payment limit overrides require separate permission.',
+  },
+  'catalog-read': {
+    code: 'catalog-read',
+    group: 'cli_workflows',
+    zh: '商品目录只读',
+    en: 'Catalog Read-Only',
+    zhDesc: '只读查询当前渠道的公开商品与目录信息',
+    enDesc: 'Read-only access to public catalog products in the current sales channel',
+  },
+  'content-read': {
+    code: 'content-read',
+    group: 'cli_workflows',
+    zh: '内容只读查阅（CLI）',
+    en: 'Read-only content access (CLI)',
+    zhDesc: '仅允许通过 d4u CLI 只读查阅商品、分类、Daily 与 Customer Say，不含写入与发布权限',
+    enDesc: 'View products, categories, Daily and Customer Say through the d4u CLI only. No writing or publishing.',
+  },
+  'category-preview': {
+    code: 'category-preview',
+    group: 'cli_workflows',
+    zh: '分类页预览',
+    en: 'Category Page Preview',
+    zhDesc: '只读查看分类页草稿内容、变更对比及受保护预览页面',
+    enDesc: 'View category page drafts, diffs, and protected preview pages (read-only)',
+  },
+  'category-edit': {
+    code: 'category-edit',
+    group: 'cli_workflows',
+    zh: '分类页编辑',
+    en: 'Category Page Edit',
+    zhDesc: '上传分类素材、创建、编辑及撤销分类页草稿与受保护预览链接（不可直接发布上线）',
+    enDesc: 'Upload category assets and create, edit, or revoke category page drafts and preview links (cannot publish live)',
+  },
+  'category-publish': {
+    code: 'category-publish',
+    group: 'cli_workflows',
+    zh: '分类页发布',
+    en: 'Category Page Publish',
+    zhDesc: '正式发布新版分类页、回滚历史版本、恢复默认模板及刷新前台缓存',
+    enDesc: 'Publish live category pages, roll back releases, reset to default template, and revalidate storefront cache',
+  },
+  'landing-preview': {
+    code: 'landing-preview',
+    group: 'cli_workflows',
+    zh: '落地页草稿预览',
+    en: 'Landing Draft Preview',
+    zhDesc: '只读查看落地页草稿内容及受保护预览页面',
+    enDesc: 'View landing drafts and protected landing preview pages (read-only)',
+  },
+  'landing-edit': {
+    code: 'landing-edit',
+    group: 'cli_workflows',
+    zh: '落地页草稿编辑',
+    en: 'Landing Draft Edit',
+    zhDesc: '读取站点配置，创建、编辑、刷新及撤销落地页草稿与预览链接',
+    enDesc: 'Read storefront settings and create, edit, refresh, or revoke landing drafts and preview links',
   },
 }
 

@@ -6,7 +6,7 @@ import type { OrderAccess } from '../adapters/order-center-query'
 import { ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery } from '../shared/contracts'
 import { replayOrderEvent } from '../modules/customization/order-delivery'
 import { readOrderCenter, readStaffOrderWindow } from '../modules/customization/order-center'
-import { executeOrderCommand } from '../workflows/order-center'
+import { executeOrderCommand, nativeFulfillmentAction } from '../workflows/order-center'
 import { CustomizationError, type Actor } from '../modules/customization/store'
 import { crmPrincipal } from './crm-integration-auth'
 import { authorizedOrderKinds, currentStaffGrant, financeGrant, type StaffGrant } from './staff-access'
@@ -14,7 +14,7 @@ import { authorizedOrderKinds, currentStaffGrant, financeGrant, type StaffGrant 
 type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
 type Area = 'store' | 'admin'
 
-export async function orderAccess(req: Request, area: Area): Promise<OrderAccess> {
+export async function orderAccess(req: Request, area: Area, replay=false): Promise<OrderAccess> {
   if (crmPrincipal(req) || req.headers?.['x-d4u-integration-key'] !== undefined)
     throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
   const ctx = req.auth_context
@@ -24,10 +24,10 @@ export async function orderAccess(req: Request, area: Area): Promise<OrderAccess
 
   const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
   const kinds = authorizedOrderKinds(grant)
-  if (grant?.enabled !== true || !kinds.length)
+  if (grant?.enabled !== true || (!kinds.length && !(replay && grant.custom_order_role==='admin')))
     throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
   req.staff_grant=grant
-  return {customerId:null,kinds,finance:financeGrant(grant),manage:kinds.includes('custom'),nativeAdmin:grant.super_admin===true}
+  return {customerId:null,kinds,finance:financeGrant(grant),manage:kinds.includes('custom'),nativeFulfillment:kinds.includes('standard'),nativeAdmin:grant.super_admin===true}
 }
 
 export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'action' | 'replay') {
@@ -35,14 +35,15 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
     try {
-      const access = await orderAccess(req, area)
+      const access = await orderAccess(req, area, mode==='replay')
       if (mode==='replay') {
-        if (area!=='admin' || !access.nativeAdmin) throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
+        if (area!=='admin' || (!access.nativeAdmin && req.staff_grant?.custom_order_role!=='admin')) throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
         const replay=await replayOrderEvent(customizationRuntime(req.scope),req.auth_context.actor_id,req.body as Record<string,unknown>)
         return res.status(202).json(replay)
       }
       if (mode==='action') {
-        if (area==='admin' && !access.manage)
+        if (area==='admin' && !access.manage &&
+            !(access.nativeFulfillment && nativeFulfillmentAction((req.body as { action?: unknown })?.action)))
           throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
         if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
         const grant=req.staff_grant

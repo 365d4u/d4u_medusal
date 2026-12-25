@@ -95,6 +95,7 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   refundable: number
   addressVerified: boolean
   manage?: boolean
+  nativeFulfillment?: boolean
   nativeAdmin?: boolean
   pendingQuote?: boolean
   approvedQuoteOnly?: boolean
@@ -122,6 +123,7 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   const standard = order.order_kind === 'standard'
   const manage = actor.manage === true && !actor.customer
   const native = actor.nativeAdmin === true && !actor.customer
+  const fulfillment = native || (actor.nativeFulfillment === true && !actor.customer)
   const blocked = actor.busy || order.risk_status !== 'clear' || !order.amounts ||
     [order.order_status, order.payment_status, order.refund_status, order.fulfillment_status].includes('review') ||
     order.refund_status === 'pending' || order.payment_status === 'overpaid' ? 'REVIEW_REQUIRED'
@@ -140,7 +142,7 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   decide('review_artifact', !actor.customer && !manage ? 'FORBIDDEN' : closed ?? (!actor.pendingReview ? 'NO_PENDING_REVIEW' : undefined))
   const active = order.order_status === 'active'
   const nativeClear = !actor.busy && active && order.amounts && order.risk_status === 'clear'
-  const nativeDelivery = !native || !standard ? 'FORBIDDEN' : !nativeClear ? 'REVIEW_REQUIRED'
+  const nativeDelivery = !fulfillment || !standard ? 'FORBIDDEN' : !nativeClear ? 'REVIEW_REQUIRED'
     : !['none','partial'].includes(order.refund_status) ? 'REVIEW_REQUIRED'
     : order.payment_status !== 'settled' ? 'FINAL_PAYMENT_REQUIRED' : undefined
   const nativeShip = nativeDelivery ?? (order.refund_status !== 'none' ? 'REVIEW_REQUIRED'
@@ -159,10 +161,10 @@ export function orderActions(order: OrderStates & { amounts: OrderAmounts | null
   // The existing staff cancellation workflow uses the stage-based retention.
   // A final-stage decision or any explicit refund override requires finance.
   decide('cancel', custom ? !manage || (order.fulfillment_status==='ready_to_ship' && !actor.finance) ? 'FORBIDDEN' : closed
-    : standard && native && nativeClear && actor.nativeCancel===true && order.payment_status === 'unpaid' && order.fulfillment_status === 'unfulfilled'
+    : standard && fulfillment && nativeClear && actor.nativeCancel===true && order.payment_status === 'unpaid' && order.fulfillment_status === 'unfulfilled'
       ? undefined : 'NATIVE_WORKFLOW')
   decide('set_address', !custom || !manage ? 'FORBIDDEN' : closed)
-  decide('verify_address', !(custom ? manage : standard && native) ? 'FORBIDDEN'
+  decide('verify_address', !(custom ? manage : standard && fulfillment) ? 'FORBIDDEN'
     : !nativeClear || (custom && shipped) || !actor.hasAddress ? 'REVIEW_REQUIRED' : undefined)
   decide('fulfill', nativeShip ?? (actor.hasRemaining ? undefined : 'FULFILLMENT_REQUIRED'))
   decide('ship', custom ? !manage ? 'FORBIDDEN' : blocked ??

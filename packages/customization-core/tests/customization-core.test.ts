@@ -448,6 +448,20 @@ describe('@d4u/customization-core — 4. Supervisor Override & Stage 4 Final Shi
       assert.equal(rejected.shortfall_cents, 3_500)
     }
 
+    const request = {
+      progress: progressUnpaidShipping, target_stage_no: 4 as const,
+      override: { custom_order_id: 'co_ship_1', target_stage_no: 4 as const, approved_by_staff_id: 'admin_01',
+        override_reason: 'Approved shipping exception', request_final_shipment_override: true, superadmin_approval_ref: 'REF-4' },
+    }
+    assert.equal(evaluateStageRelease({ ...request, actor: { is_superadmin:false } }).allowed, false)
+    const actor = { is_superadmin:false, can_override_stage_4:true }
+    const delegated = evaluateStageRelease({ ...request, actor })
+    assert.ok(delegated.allowed)
+    assert.equal(delegated.audit?.is_superadmin, undefined)
+    assert.equal(delegated.audit?.approved_by_staff_id,'admin_01')
+    assert.equal(delegated.audit?.superadmin_approval_ref,'REF-4')
+    assert.throws(() => evaluateStageRelease({ ...request, actor, override:{...request.override,superadmin_approval_ref:''} }))
+
     // The authenticated superadmin can grant the requested and audited waiver.
     const superadminGranted = evaluateStageRelease({
       actor: { is_superadmin: true },

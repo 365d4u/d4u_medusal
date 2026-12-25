@@ -170,13 +170,15 @@ export function StoreSettingsPanel() {
 
   const grantPages = React.useMemo(() => new Set(session?.grant?.pages || []), [session?.grant?.pages])
   // P1-4: Strict read vs write permissions aligned with backend `apps/backend/src/lib/staff-access.ts`
-  const canWriteWebsite = permissions.isSuperAdmin
-  const canWriteReviewsPolicy = permissions.isSuperAdmin
+  const canWriteWebsite = permissions.canWriteWebsite
+  const canReadWebsite = canWriteWebsite || grantPages.has('store-settings')
+  const canWriteReviewsPolicy = permissions.canWriteStoreReviews || permissions.canWriteProductReviews
   const canWritePayments = permissions.isSuperAdmin || permissions.canAccessFinance
   const canReadStoreReviews = permissions.isSuperAdmin || grantPages.has('reviews')
   const canReadProductReviews = permissions.isSuperAdmin || grantPages.has('product-reviews')
 
-  const [section, setSection] = React.useState<SubSection>('website')
+  const [selectedSection, setSection] = React.useState<SubSection>(canReadWebsite ? 'website' : 'payments')
+  const section = (selectedSection === 'website' && !canReadWebsite) || (selectedSection === 'moderation' && !canWriteReviewsPolicy) ? 'payments' : selectedSection
 
   // ---- 1. Website & top_ads independent state machine (P0-3, P1-5, P1-8, P1-9) ----
   const [websiteStatus, setWebsiteStatus] = React.useState<SectionLoadStatus>('idle')
@@ -658,7 +660,7 @@ export function StoreSettingsPanel() {
   }
 
   const handleAddBlockedWord = (kind: 'reviews' | 'product-reviews') => {
-    if (!canWriteReviewsPolicy) return
+    if (!(kind === 'reviews' ? permissions.canWriteStoreReviews : permissions.canWriteProductReviews)) return
     const raw = kind === 'reviews' ? newStoreWord : newProductWord
     const policy = kind === 'reviews' ? storeReviewPolicy : productReviewPolicy
     if (!policy) return
@@ -682,7 +684,7 @@ export function StoreSettingsPanel() {
   }
 
   const handleSaveModeration = async (kind: 'reviews' | 'product-reviews') => {
-    if (!canWriteReviewsPolicy) return
+    if (!(kind === 'reviews' ? permissions.canWriteStoreReviews : permissions.canWriteProductReviews)) return
     const status = kind === 'reviews' ? storeReviewsStatus : productReviewsStatus
     const policy = kind === 'reviews' ? storeReviewPolicy : productReviewPolicy
     const isBusy = kind === 'reviews' ? storeReviewsSaving : productReviewsSaving
@@ -761,7 +763,7 @@ export function StoreSettingsPanel() {
             { id: 'connections', icon: Shield, zh: '支付网关凭据', en: 'Gateway Credentials' },
             { id: 'moderation', icon: MessageSquare, zh: '评价默认审核策略', en: 'Review Moderation' },
           ] as const
-        ).map(item => {
+        ).filter(item => item.id === 'website' ? canReadWebsite : item.id !== 'moderation' || canWriteReviewsPolicy).map(item => {
           const Icon = item.icon
           const active = section === item.id
           return (
@@ -788,7 +790,7 @@ export function StoreSettingsPanel() {
             <Alert variant="warning" data-testid="store-website-readonly-alert">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
+                {t('当前权限仅可查看。', 'Read only.')}
               </AlertDescription>
             </Alert>
           )}
@@ -2176,7 +2178,7 @@ export function StoreSettingsPanel() {
             <Alert variant="warning" data-testid="store-moderation-readonly-alert">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t('仅只读查看，修改需超管权限。', 'Read-only; requires superadmin.')}
+                {t('当前权限仅可查看。', 'Read only.')}
               </AlertDescription>
             </Alert>
           )}

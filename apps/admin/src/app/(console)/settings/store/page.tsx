@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StoreSettingsPanel } from '@/components/settings/store-settings-panel'
+import { EmailTemplatesPanel } from '@/components/settings/email-templates-panel'
 import { EmailLogPanel } from '@/components/settings/email-log-panel'
 
 export default function StoreSettingsAndEmailLogPage() {
@@ -24,8 +25,8 @@ export default function StoreSettingsAndEmailLogPage() {
   }, [refreshSession])
 
   const grantPages = React.useMemo(() => new Set(session?.grant?.pages || []), [session?.grant?.pages])
-  const canStoreSettings = permissions.isSuperAdmin || grantPages.has('store-settings')
-  const canEmailLog = permissions.isSuperAdmin || grantPages.has('email-log')
+  const canStoreSettings = permissions.canAccessFinance || permissions.canWriteWebsite || grantPages.has('store-settings')
+  const canEmailLog = permissions.canManageEmail || grantPages.has('email-log')
 
   const defaultTab = canStoreSettings ? 'store' : 'email'
   const [activeTab, setActiveTab] = React.useState<'store' | 'email'>(defaultTab)
@@ -82,7 +83,7 @@ export default function StoreSettingsAndEmailLogPage() {
         {!canStoreSettings && (
           <Badge variant="muted">
             <Lock className="h-3 w-3" />
-            {t('仅邮件日志权限', 'Email Log Only')}
+            {t('仅邮件权限', 'Email Only')}
           </Badge>
         )}
         {!canEmailLog && (
@@ -111,7 +112,7 @@ export default function StoreSettingsAndEmailLogPage() {
             data-testid="store-tab-email"
           >
             <Mail className="mr-1.5 h-3.5 w-3.5" />
-            {t('邮件发送日志', 'Email Delivery Log')}
+            {permissions.canManageEmail ? t('邮件模板与日志', 'Templates & Log') : t('邮件发送日志', 'Email Delivery Log')}
             {!canEmailLog && <Lock className="ml-1.5 h-3 w-3" />}
           </TabsTrigger>
         </TabsList>
@@ -124,6 +125,7 @@ export default function StoreSettingsAndEmailLogPage() {
 
         {canEmailLog && (
           <TabsContent value="email" data-testid="store-tabpanel-email">
+            <EmailTemplatesPanel canEdit={permissions.canManageEmail} />
             <EmailLogPanel />
           </TabsContent>
         )}

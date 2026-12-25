@@ -741,15 +741,15 @@ export function getDisplaySafeTrackingUrl(raw: string | null | undefined): strin
 
 /**
  * Strictly aligned with `apps/backend/src/lib/staff-access.ts` and `native-order-boundary.ts`:
- * - Native standard write endpoints require `super_admin === true`.
+ * - Standard fulfillment requires orders access. Refund authorization is separate.
  * - Authoritative order kind MUST be `'standard'` (NEVER `'custom'` or `'invoice'`),
  *   even if the caller entered via `?openId=` with a guessed placeholder row!
  */
 export function canPerformNativeStandardWrite(
   authoritativeOrderKind: 'standard' | 'custom' | 'invoice' | string | undefined | null,
-  isSuperAdmin: boolean
+  canFulfill: boolean
 ): boolean {
-  return authoritativeOrderKind === 'standard' && isSuperAdmin === true
+  return authoritativeOrderKind === 'standard' && canFulfill === true
 }
 
 /**

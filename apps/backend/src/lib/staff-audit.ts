@@ -35,7 +35,7 @@ export function markAuditCommitted(req: MedusaRequest) {
   committed.add(req)
 }
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
-const command = /^(?:login|logout|whoami|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash))$/
+const command = /^(?:login|logout|whoami|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
 const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.

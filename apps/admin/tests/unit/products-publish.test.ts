@@ -31,13 +31,13 @@ import {
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 
-test('Item 621 Admin: products-publish is registered in staff permission catalog alongside category-publish', () => {
+test('Item 621 Admin: products-publish is registered in staff permission catalog separately from CLI category-publish', () => {
   assert.ok(STAFF_PERMISSION_CODES.includes('products-publish'))
   assert.ok(STAFF_PAGE_IDS.includes('products-publish'))
 
   const meta = STAFF_PERMISSION_META['products-publish']
   assert.equal(meta.code, 'products-publish')
-  assert.equal(meta.group, STAFF_PERMISSION_META['category-publish'].group)
+  assert.notEqual(meta.group, STAFF_PERMISSION_META['category-publish'].group)
   assert.equal(meta.group, 'catalog_customers')
 
   assert.equal(getPermissionLabel('products-publish', 'zh-CN'), '商品上架/下架')
@@ -52,10 +52,10 @@ test('Item 621 Admin: products-publish is registered in staff permission catalog
   const catalogGroup = groups.find(g => g.key === 'catalog_customers')
   assert.ok(catalogGroup, 'Expected catalog_customers permission group')
   assert.ok(catalogGroup.items.some(item => item.code === 'products-publish'))
-  assert.ok(catalogGroup.items.some(item => item.code === 'category-publish'))
+  assert.ok(groups.find(g => g.key === 'cli_workflows')?.items.some(item => item.code === 'category-publish'))
 })
 
-test('Item 621 Admin: canPublishProducts is independent and NEVER unlocks canWriteNativeProducts for non-superadmin', () => {
+test('Item 621 Admin: native product editing and publication are independent', () => {
   const baseGrant = {
     enabled: true,
     super_admin: false,
@@ -65,20 +65,20 @@ test('Item 621 Admin: canPublishProducts is independent and NEVER unlocks canWri
     custom_order_role: 'staff' as const,
   }
 
-  // Only `products` (no `products-publish`) -> can read products page, cannot publish/unpublish, cannot write native
+  // Only `products` (no `products-publish`) -> can read products page, can edit drafts, cannot publish/unpublish
   const readOnlyGrant = { ...baseGrant, pages: ['products'] }
   const readOnlyPerms = resolveNavPermissions(readOnlyGrant)
   assert.equal(readOnlyPerms.canAccessProducts, true)
   assert.equal(readOnlyPerms.canPublishProducts, false)
-  assert.equal(readOnlyPerms.canWriteNativeProducts, false)
+  assert.equal(readOnlyPerms.canWriteNativeProducts, true)
   assert.equal(canPublishProducts(readOnlyGrant), false)
 
-  // `products` + `products-publish` -> unlocks publish/unpublish ONLY, never native edits
+  // `products` + `products-publish` -> can edit and publish/unpublish
   const publisherGrant = { ...baseGrant, pages: ['products', 'products-publish'] }
   const publisherPerms = resolveNavPermissions(publisherGrant)
   assert.equal(publisherPerms.canAccessProducts, true)
   assert.equal(publisherPerms.canPublishProducts, true)
-  assert.equal(publisherPerms.canWriteNativeProducts, false)
+  assert.equal(publisherPerms.canWriteNativeProducts, true)
   assert.equal(publisherPerms.canWriteCustomers, false)
   assert.equal(publisherPerms.canWriteStoreReviews, false)
   assert.equal(publisherPerms.canWriteProductReviews, false)

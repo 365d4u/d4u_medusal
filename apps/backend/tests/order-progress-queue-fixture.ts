@@ -13,7 +13,7 @@ import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 
 export async function exerciseProgressQueue(db:Pool,origin:string) {
   const queue='/admin/order-progress-queue', links='/admin/order-progress-links'
-  const request=async(path:string,body?:unknown,status=200,staff='custom-orders')=>{
+  const request=async(path:string,body?:unknown,status=200,staff='orders')=>{
     const response=await fetch(origin+path,{headers:{'content-type':'application/json',staff,'x-forwarded-for':'192.0.2.121'},
       ...(body?{method:'POST',body:JSON.stringify(body)}:{})})
     const result=await response.json()
@@ -55,7 +55,7 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
       WHERE id LIKE 'ORD_Q%' AND id<>'ORD_Q1' AND
         ((current_stage='production' AND kind IN ('wax','casting','finished')) OR
           (kind='sketch' AND id IN ('ORD_Q3','ORD_Q16')) OR (kind='cad' AND id NOT IN ('ORD_Q2','ORD_Q3','ORD_Q16')))`)
-  await request(queue,undefined,403,'orders')
+  await request(queue,undefined,403,'products')
   await request(queue+'?bucket=invalid',undefined,400)
   await upload('ORD_Q1',1,false)
   assert.equal(await row('ORD_Q1'),undefined)
@@ -126,7 +126,7 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   await request(links+'/'+second.id+'/revoke',{})
   assert.equal((await row('ORD_Q1')).status,'pending')
   assert.equal((await request(links+'?status=revoked&customer_no=CUS6482&q=CD6481')).count,2)
-  await request(queue+'/ORD_Q1/dismiss',{},403,'orders')
+  await request(queue+'/ORD_Q1/dismiss',{},403,'products')
   await request(queue+'/ORD_Q1/dismiss',{})
   await request(queue+'/ORD_Q1/dismiss',{},409)
   assert.equal((await row('ORD_Q1')).dismissed_by,'staff_514')

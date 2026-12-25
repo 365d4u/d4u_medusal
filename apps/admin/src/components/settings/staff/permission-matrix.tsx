@@ -1,10 +1,12 @@
 'use client'
 
 import * as React from 'react'
-import { Info, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAdminI18n } from '@/lib/i18n'
 import {
+  changePermissionSelection,
+  PERMISSION_PREREQUISITES,
   getPermissionDescription,
   getPermissionLabel,
   groupPermissionCodes,
@@ -52,31 +54,10 @@ export function PermissionMatrix({
       .filter(group => group.items.length > 0)
   }, [groups, query])
 
-  const toggleCode = (code: StaffPermission, checked: boolean) => {
-    if (disabled) return
-    if (checked && removeOnly) return
-    if (checked) {
-      onChange([...new Set([...selected, code])])
-    } else {
-      onChange(selected.filter(item => item !== code))
-    }
+  const toggleGroup = (codes: readonly StaffPermission[], checked: boolean) => {
+    if (disabled || (checked && removeOnly)) return
+    onChange(changePermissionSelection(selected, codes, checked, permissionCodes))
   }
-
-  const toggleGroup = (codes: StaffPermission[], selectAll: boolean) => {
-    if (disabled) return
-    if (selectAll && removeOnly) return
-    if (selectAll) {
-      onChange([...new Set([...selected, ...codes])])
-    } else {
-      const toRemove = new Set<StaffPermission>(codes)
-      onChange(selected.filter(item => !toRemove.has(item)))
-    }
-  }
-
-  const needsInvoicesPageHint =
-    selectedSet.has('create_invoices') && !selectedSet.has('invoices')
-  const needsProductsPageHint =
-    selectedSet.has('products-publish') && !selectedSet.has('products')
 
   return (
     <div className="space-y-4" data-testid={testIdPrefix}>
@@ -104,7 +85,7 @@ export function PermissionMatrix({
               variant="ghost"
               size="sm"
               className="h-7 px-2 text-xs"
-              onClick={() => onChange([...permissionCodes])}
+              onClick={() => toggleGroup(permissionCodes, true)}
               data-testid={`${testIdPrefix}-select-all`}
             >
               {t('全选', 'Select all')}
@@ -125,35 +106,9 @@ export function PermissionMatrix({
         </div>
       </div>
 
-      {needsInvoicesPageHint && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
-          data-testid={`${testIdPrefix}-invoice-hint`}
-        >
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span>
-            {t(
-              '提示：「开具发票」操作需要同时拥有「账单与发票」页面访问权限才能在界面中使用。',
-              'Tip: "Create Invoices" also requires the "Invoices & Billing" page permission to use in the console.'
-            )}
-          </span>
-        </div>
-      )}
-
-      {needsProductsPageHint && (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
-          data-testid={`${testIdPrefix}-products-publish-hint`}
-        >
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span>
-            {t(
-              '提示：「商品上架/下架」操作在运营台商品页中使用，通常需要同时拥有「商品与分类」页面访问权限。',
-              'Tip: "Product Publish / Unpublish" is used on the Products page and typically requires the "Products & Categories" page permission.'
-            )}
-          </span>
-        </div>
-      )}
+      <p className="text-xs text-muted-foreground">
+        {t('勾选时自动补齐所需权限，取消前置权限会同时取消依赖项。', 'Selecting a permission adds its prerequisites. Removing one clears its dependents.')}
+      </p>
 
       {filteredGroups.length === 0 ? (
         <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] py-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
@@ -208,7 +163,9 @@ export function PermissionMatrix({
                 <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2">
                   {group.items.map(item => {
                     const checked = selectedSet.has(item.code)
-                    const itemDisabled = disabled || (removeOnly && !checked)
+                    const parent = PERMISSION_PREREQUISITES[item.code]
+                    const missing = parent && !selectedSet.has(parent)
+                    const itemDisabled = disabled || (!checked && (removeOnly || Boolean(parent && !permissionCodes.includes(parent))))
                     return (
                       <label
                         key={item.code}
@@ -223,13 +180,22 @@ export function PermissionMatrix({
                         <Checkbox
                           checked={checked}
                           disabled={itemDisabled}
-                          onCheckedChange={val => toggleCode(item.code, val === true)}
+                          onCheckedChange={val => toggleGroup([item.code], val === true)}
                           data-testid={`${testIdPrefix}-checkbox-${item.code}`}
                           className="mt-0.5"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-medium text-[#0B0B0B] dark:text-zinc-100">
                             {getPermissionLabel(item.code, locale)}
+                            {parent && (
+                              <span className={cn(
+                                'ml-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-normal',
+                                checked && missing ? 'bg-amber-100 text-amber-900' : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'
+                              )}>
+                                {checked && missing ? t('缺少 ', 'Missing ') : t('依赖 ', 'Requires ')}
+                                {getPermissionLabel(parent, locale)}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
                             {getPermissionDescription(item.code, locale)}

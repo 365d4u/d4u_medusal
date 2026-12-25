@@ -323,8 +323,8 @@ test('Settled manual invoice with risk_status clear NEVER displays Needs Review 
   assert.equal(reviewRisk.label, '需复核')
 })
 
-test('Staff page permission label for invoices uses Payment Bills / 支付账单', () => {
-  assert.equal(translateStaffPage('invoices', 'zh-CN'), '支付账单')
+test('Staff page permission label for invoices uses Payment Bills / 交易与账单查看', () => {
+  assert.equal(translateStaffPage('invoices', 'zh-CN'), '交易与账单查看')
   assert.equal(translateStaffPage('invoices', 'en'), 'Payment Bills')
 })
 

@@ -632,6 +632,22 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       await request(contacts,edit || permission==='store-settings' ? 200 : 403,second)
       await request(contacts,edit ? 200 : 403,second,{revision:published.version,value:published.value},same)
     }
+    const all = (await request(admin+'/roles',200,root)).data.permissionCodes
+    assert.equal(all.length,30)
+    await request('/admin/promotions',403,second)
+    await request('/admin/price-lists',403,second,{},same)
+    revision = (await request(employee,200,root,{openId,revision,employee:{
+      roleIds:[],directGrant:{isSuperAdmin:false,permissions:all}}},same,'PUT')).data.revision
+    const full = (await request(me,200,second)).data.grant
+    assert.equal(full.super_admin,false)
+    assert.ok(full.pages.includes('promotions') && full.pages.includes('inventory'))
+    for (const path of [admin+'/roles',admin+'/employees','/admin/staff/audit-logs'])
+      await request(path,403,second)
+    for (const path of [admin+'/roles',admin+'/employees/revoke','/admin/products/batch','/admin/inventory-items/batch'])
+      await request(path,403,second,{},same)
+    await request('/admin/inventory-items/i1/location-levels/l1',403,second,{stocked_quantity:1,metadata:{}},same)
+    await request('/admin/store-management/daily-sync',400,second,{mode:'invalid'},same)
+    await request('/admin/products',403,second,{status:'published'},same)
     const updated = await request(employee,200,root,{openId,revision,employee:{
       roleIds:[],directGrant:{isSuperAdmin:false,permissions:['products']}}},same,'PUT')
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['products'])

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
   STAFF_PERMISSION_CODES,
+  changePermissionSelection,
   buildDeleteRoleBody,
   buildPreviewPayload,
   buildSaveEmployeeBody,
@@ -98,7 +99,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 26)
+  assert.equal(STAFF_PERMISSION_CODES.length, 30)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),
@@ -582,4 +583,54 @@ test('Static UI guard: staff workbench files have zero backdrop-blur/filter and 
       `Contract forbids using raw avatarUrl in browser UI (${path.basename(file)})`
     )
   }
+})
+
+test('Permission matrix follows console navigation and isolates CLI tasks', () => {
+  const groups = groupPermissionCodes()
+  assert.deepEqual(groups.map(group => group.zh), [
+    '订单、推进与账单', '商品、库存与营销', '客户与评价', '数据与店铺设置', '关键审批与财务职责', 'CLI 内容与页面工作流',
+  ])
+  assert.deepEqual(groups.map(group => group.items.map(item => item.code)), [
+    ['orders', 'custom-orders', 'short-links', 'invoices', 'create_invoices'],
+    ['products', 'products-publish', 'inventory', 'promotions'],
+    ['customers', 'reviews', 'product-reviews'],
+    ['tracking', 'tracking-manage', 'store-settings', 'store-settings-edit', 'contact-channels-edit', 'email-log', 'email-manage'],
+    ['manage_payment_limit', 'custom_order.supervisor', 'custom_order.finance', 'custom_order.admin'],
+    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'landing-preview', 'landing-edit'],
+  ])
+})
+
+test('Single and filtered group edits add prerequisites and clear all dependent grants without rewriting legacy grants', () => {
+  for (const [parent, child] of [
+    ['invoices', 'create_invoices'], ['products', 'products-publish'], ['products', 'inventory'],
+    ['store-settings', 'store-settings-edit'], ['tracking', 'tracking-manage'], ['email-log', 'email-manage'],
+    ['category-preview', 'category-edit'], ['category-preview', 'category-publish'], ['landing-preview', 'landing-edit'],
+  ] as const) {
+    const selected = changePermissionSelection(['orders'], [child], true)
+    assert.deepEqual(selected, ['orders', parent, child])
+    assert.deepEqual(changePermissionSelection(selected, [parent], false), ['orders'])
+    assert.deepEqual(changePermissionSelection(selected, [child], false), ['orders', parent])
+    assert.deepEqual(changePermissionSelection([], [child], true, [child]), [])
+  }
+  const filtered = changePermissionSelection(['create_invoices'], ['inventory', 'products-publish'], true)
+  assert.deepEqual(filtered, ['create_invoices', 'products', 'inventory', 'products-publish'])
+  assert.deepEqual(changePermissionSelection(filtered, ['products'], false), ['create_invoices'])
+})
+
+test('Console actions use the same permission as their navigation entry', () => {
+  const src = (name: string) => readFileSync(path.join(ADMIN_SRC_DIR, name + '.tsx'), 'utf8')
+  for (const file of ['app/(console)/unified-orders/page', 'app/(console)/order-progress/page']) {
+    assert.match(src(file), /if \(!permissions\.canAccessUnifiedOrders\)/)
+  }
+  assert.match(src('components/orders/unified-order-detail-sheet'), /isEligibleForQuickProgress = permissions\.canAccessUnifiedOrders/)
+  assert.match(src('components/layout/admin-shell'), /permissions\.canAccessUnifiedOrders && \([\s\S]{0,200}\/order-progress/)
+  assert.match(src('app/(console)/marketing/promotions/page'), /if \(!permissions\.canAccessPromotions\)/)
+  assert.match(src('app/(console)/short-links/page'), /permissions\.canManageShortLinks && link\.status/)
+  const reviews = src('app/(console)/reviews/page')
+  assert.match(reviews, /canWriteStore && importReviews\('reviews'/)
+  assert.match(reviews, /canWriteProduct && importReviews\('product-reviews'/)
+  assert.match(reviews, /canWritePolicy = settingsSection === 'reviews' \? canWriteStore : canWriteProduct/)
+  assert.match(src('components/settings/store-settings-panel'), /canWriteWebsite && <DailySyncPanel/)
+  assert.match(src('components/tracking/tracking-workbench'), /canManageTracking && replayable/)
+  assert.match(src('app/(console)/settings/store/page'), /EmailTemplatesPanel canEdit=\{permissions\.canManageEmail\}/)
 })

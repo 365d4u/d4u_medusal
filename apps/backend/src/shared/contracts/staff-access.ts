@@ -11,9 +11,27 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.finance', 'custom_order.admin', 'contact-channels-edit',
   'content-read',
   'category-preview', 'category-edit', 'category-publish',
-  'catalog-read', 'landing-edit', 'landing-preview',
+  'catalog-read', 'landing-edit', 'landing-preview', 'promotions',
+  'store-settings-edit', 'email-manage', 'tracking-manage',
 ] as const
 export type StaffPermission = typeof STAFF_PERMISSION_CODES[number]
+// Duties are independent of page entry and of one another, even when IAM projects a single role.
+export function customOrderCapabilities(
+  superAdmin: boolean,
+  role: 'staff' | 'supervisor' | 'finance' | 'admin',
+  canSupervise?: boolean,
+  managePaymentLimit?: boolean,
+) {
+  const admin = superAdmin || role === 'admin'
+  return {
+    can_override_stage_1_to_3: admin || role === 'supervisor' || canSupervise === true,
+    can_override_stage_4: admin,
+    can_exempt_ocean: superAdmin || managePaymentLimit === true,
+    can_finance: admin || role === 'finance',
+    can_admin: admin,
+  }
+}
+
 export type StaffProductStatus = 'published' | 'draft'
 export interface StaffProductStatusResult {
   product: { id: string, status: StaffProductStatus }

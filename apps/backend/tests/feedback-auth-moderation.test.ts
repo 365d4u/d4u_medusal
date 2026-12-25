@@ -104,7 +104,7 @@ async function fixture(t: TestContext) {
 
 const submit = (body:object,id='c1')=>call(feedback,{body,auth_context:customer(id)})
 const admin = async (section:string,body?:object,query:object={})=>
-  (await call(body ? adminSave : adminGet,{params:{section},query,body,auth_context:{actor_id:'staff'}})).data
+  (await call(body ? adminSave : adminGet,{params:{section},query,body,staff_grant:{enabled:true,super_admin:true},auth_context:{actor_id:'staff'}})).data
 const list = async (section:string)=>(await call(legacy,{
   query:section==='reviews' ? {action:'reviews'} : {action:'product_reviews',product_id:'prod'},
   scope:{resolve:()=>({})},
@@ -425,4 +425,40 @@ test('fixed windows charge atomically, expire independently and pass per-key TTL
   })
   await assert.rejects(remote([['short',5,600000],['hour',15,3600000]]),{status:429,retryAfter:121})
   assert.deepEqual(args,['5','15','600000','3600000'])
+})
+
+test('delegated moderators can edit and reply only within their section, including policy and imports',async t=>{
+  await fixture(t)
+  const write = (section:string,page:string,body:object) => call(adminSave,{
+    params:{section},auth_context:{actor_id:'employee'},staff_grant:{enabled:true,super_admin:false,pages:[page]},body,
+  })
+  for (const section of ['reviews','product-reviews']) {
+    const other=section==='reviews'?'product-reviews':'reviews'
+    const root={id:'root',product_id:'prod',content:'Question',reviewer_name:'Customer',rating:5,status:'pending'}
+    await admin(section,{revision:0,review:root})
+    const settings={action:'settings',settings:{revision:0,require_approval:true,blocked_words:['spam']}}
+    assert.equal((await write(section,other,settings)).code,403)
+    assert.equal((await write(section,section,settings)).data.settings.revision,1)
+    const imported={action:'import',revision:1,reviews:[{...root,id:'removed',status:'trash'}]}
+    assert.equal((await write(section,other,imported)).code,403)
+    assert.equal((await write(section,section,imported)).data.revision,2)
+    const moderate={revision:2,review:{...root,status:'approved',content:'Edited',store_reply:'Thank you'}}
+    assert.equal((await write(section,other,moderate)).code,403)
+    assert.equal((await write(section,section,moderate)).data.success,true)
+    const published=(await list(section)).reviews[0]
+    assert.equal(published.rating,5)
+    if(section==='reviews'){
+      assert.equal(published.store_reply,'Thank you')
+      assert.equal(published.content,'Edited')
+      assert.equal((await write(section,section,{revision:3,review:{...root,status:'spam'}})).code,200)
+      assert.equal((await list(section)).total,0)
+      assert.equal((await write(section,section,{revision:4,review:{...root,status:'approved'}})).code,200)
+      assert.equal((await list(section)).reviews[0].store_reply,'Thank you')
+    }else{
+      assert.equal(published.content,'Edited')
+      const reply={reviewer_name:'Store',parent_id:'root',product_id:'prod',content:'Answer'}
+      assert.equal((await write(section,section,{revision:3,review:reply})).data.success,true)
+      assert.equal((await list(section)).reviews[0].children[0].content,'Answer')
+    }
+  }
 })

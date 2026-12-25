@@ -176,12 +176,12 @@ test('P1-3: Non-superadmin page permissions match backend staff-access write cap
   assert.equal(perms.canAccessProducts, true)
   assert.equal(perms.canAccessCustomers, true)
   assert.equal(perms.canAccessReviews, true)
-  assert.equal(perms.canWriteNativeProducts, false)
+  assert.equal(perms.canWriteNativeProducts, true)
   assert.equal(perms.canWriteProductPricingSpec, true)
   assert.equal(perms.canWriteProductAttributesAndVideo, true)
-  assert.equal(perms.canWriteCustomers, false)
-  assert.equal(perms.canWriteStoreReviews, false)
-  assert.equal(perms.canWriteProductReviews, false)
+  assert.equal(perms.canWriteCustomers, true)
+  assert.equal(perms.canWriteStoreReviews, true)
+  assert.equal(perms.canWriteProductReviews, true)
 
   const superPerms = resolveNavPermissions({ ...staffGrant, super_admin: true })
   assert.equal(superPerms.canWriteNativeProducts, true)
@@ -816,4 +816,47 @@ test('P1-10: Streaming upload byte-limiter and real image Magic Bytes validator'
   assert.equal(validateR2PresignedPutUrl('https://evil.example.com/upload'), false)
   assert.equal(validateVideoFileForR2({ name: 'clip.mp4', type: 'video/mp4', size: 1024 }, 'zh-CN'), null)
   assert.ok(validateVideoFileForR2({ name: 'bad.jpg', type: 'image/jpeg', size: 1024 }, 'zh-CN'))
+})
+
+test('Order progress, short links, inventory, promotions and review permissions are independent', () => {
+  const nav = (...pages: string[]) => resolveNavPermissions({
+    enabled: true, super_admin: false, pages, create_invoices: false, manage_payment_limit: false,
+  })
+  for (const order of ['orders', 'custom-orders']) {
+    assert.ok(nav(order).canAccessUnifiedOrders && nav(order).canAccessShortLinks)
+    assert.equal(nav(order).canManageShortLinks, false)
+    assert.equal(nav(order, 'short-links').canManageShortLinks, true)
+  }
+  assert.equal(nav('orders').canAccessCustomOrders, false)
+  assert.equal(nav('store-settings-edit').canWriteWebsite, true)
+  assert.equal(nav('store-settings').canWriteWebsite, false)
+  assert.equal(nav('store-settings-edit').canAccessFinance, false)
+  assert.equal(nav('email-log').canManageEmail, false)
+  assert.equal(nav('email-manage').canManageEmail, true)
+  assert.equal(nav('tracking').canManageTracking, false)
+  assert.equal(nav('tracking-manage').canManageTracking, true)
+  assert.equal(nav('short-links').canAccessUnifiedOrders, false)
+  assert.equal(nav('short-links').canManageShortLinks, true)
+  assert.equal(nav('products').canAdjustInventory, false)
+  assert.equal(nav('products', 'inventory').canAdjustInventory, true)
+  assert.equal(nav('inventory').canWriteNativeProducts, false)
+  assert.equal(nav('products').canAccessPromotions, false)
+  assert.equal(nav('promotions').canAccessPromotions, true)
+  assert.equal(nav('promotions').canWriteNativeProducts, false)
+  assert.equal(nav('reviews').canWriteProductReviews, false)
+  assert.equal(nav('product-reviews').canWriteStoreReviews, false)
+})
+
+test('Combined supervisor and finance grants retain approvals without stage 4 or payment exemption', () => {
+  const base = { enabled: true, super_admin: false, pages: ['custom-orders'], create_invoices: false, manage_payment_limit: false }
+  const combined = resolveNavPermissions({ ...base, custom_order_role: 'finance', can_supervise: true })
+  assert.ok(combined.canAccessFinance && combined.canOverrideStage1To3)
+  assert.equal(combined.canAdminCustomOrders, false)
+  assert.equal(resolveNavPermissions({...base, pages: [], custom_order_role: 'finance'}).canAccessSettingsStore, true)
+  const admin = resolveNavPermissions({ ...base, custom_order_role: 'admin' })
+  for (const p of [combined, admin]) {
+    assert.equal(p.canExemptOcean, false)
+    assert.equal(p.canOverrideStage4, p === admin)
+    assert.equal(p.canAccessSettingsStaff, false)
+  }
 })

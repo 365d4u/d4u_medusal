@@ -89,7 +89,8 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   if (!response.ok || !payload) {
     const domain = path.split('/')[3]
     const fallback = ['landing','storefront','catalog'].includes(domain) ? ''
-      : domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
+      : domain === 'reviews' ? 'reviews'
+      : path === '/admin/catalog-cli/products/publish' ? 'products and products-publish' : 'products'
     let message = readOnly ? '查询失败，请检查参数和服务端版本' : String(payload?.message || 'Invalid API response')
     if (response.status === 401) message = loginHint
     if (readOnly && response.status === 404) message = '未找到记录，请检查 ID、handle 或服务端版本'

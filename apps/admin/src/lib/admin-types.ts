@@ -38,6 +38,7 @@ export interface StaffGrant {
   pages: string[]
   create_invoices: boolean
   manage_payment_limit: boolean
+  can_supervise?: boolean
   custom_order_role?: StaffRole
   updated_by?: string
   updated_at?: string
@@ -1023,6 +1024,7 @@ export interface StoreReviewMedia {
 }
 
 export interface StoreReviewRecord {
+  store_reply?: string
   id: string
   reviewer_name: string
   email?: string

@@ -536,7 +536,7 @@ export function UnifiedOrderDetailSheet({
     }
   }, [customOrderMutationsEnabled, isStandard])
 
-  const isEligibleForQuickProgress = permissions.canAccessCustomOrders && detail
+  const isEligibleForQuickProgress = permissions.canAccessUnifiedOrders && detail
     ? isOrderEligibleForQuickProgressLink(detail)
     : false
   const quickProgressPreset = React.useMemo(

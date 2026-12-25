@@ -292,7 +292,7 @@ function OrderProgressWorkbenchInner() {
       },
       signal?: AbortSignal
     ) => {
-      if (!permissions.canAccessCustomOrders) return
+      if (!permissions.canAccessUnifiedOrders) return
       setQueueLoading(true)
       setQueueError(null)
       try {
@@ -364,7 +364,7 @@ function OrderProgressWorkbenchInner() {
       initialCustomerNo,
       initialOrderId,
       loadManualCustomerOrders,
-      permissions.canAccessCustomOrders,
+      permissions.canAccessUnifiedOrders,
       progressPaymentEnabled,
       syncTransitionCapabilities,
       t,
@@ -372,7 +372,7 @@ function OrderProgressWorkbenchInner() {
   )
 
   React.useEffect(() => {
-    if (!permissions.canAccessCustomOrders || activeTab === 'history') return
+    if (!permissions.canAccessUnifiedOrders || activeTab === 'history') return
     const controller = new AbortController()
     void loadQueue(
       {
@@ -384,7 +384,7 @@ function OrderProgressWorkbenchInner() {
       controller.signal
     )
     return () => controller.abort()
-  }, [activeTab, bucketFilter, debouncedQuery, queueOffset, loadQueue, permissions.canAccessCustomOrders])
+  }, [activeTab, bucketFilter, debouncedQuery, queueOffset, loadQueue, permissions.canAccessUnifiedOrders])
 
   const loadHistory = React.useCallback(
     async (
@@ -396,7 +396,7 @@ function OrderProgressWorkbenchInner() {
       },
       signal?: AbortSignal
     ) => {
-      if (!permissions.canAccessCustomOrders) return
+      if (!permissions.canAccessUnifiedOrders) return
       setHistoryLoading(true)
       setHistoryError(null)
       try {
@@ -426,11 +426,11 @@ function OrderProgressWorkbenchInner() {
         if (!signal?.aborted) setHistoryLoading(false)
       }
     },
-    [permissions.canAccessCustomOrders, t]
+    [permissions.canAccessUnifiedOrders, t]
   )
 
   React.useEffect(() => {
-    if (!permissions.canAccessCustomOrders || activeTab !== 'history') return
+    if (!permissions.canAccessUnifiedOrders || activeTab !== 'history') return
     const controller = new AbortController()
     void loadHistory(
       {
@@ -449,7 +449,7 @@ function OrderProgressWorkbenchInner() {
     historyCustomerFilter,
     historyOffset,
     loadHistory,
-    permissions.canAccessCustomOrders,
+    permissions.canAccessUnifiedOrders,
   ])
 
   const clearSelection = React.useCallback(() => {
@@ -932,7 +932,7 @@ function OrderProgressWorkbenchInner() {
     }
   }
 
-  if (!permissions.canAccessCustomOrders) {
+  if (!permissions.canAccessUnifiedOrders) {
     return (
       <div className="mx-auto max-w-xl py-10" data-testid="order-progress-forbidden">
         <div className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-6 space-y-2 dark:border-border dark:bg-card">
@@ -942,8 +942,8 @@ function OrderProgressWorkbenchInner() {
           </div>
           <p className="text-sm text-muted-foreground">
             {t(
-              '当前账号缺少定制履约权限，请联系超级管理员开通。',
-              'Your account requires custom order permission to access Order Progress.'
+              '请联系超级管理员开通产品订单或定制履约权限。',
+              'Your account requires product or custom order permission to access Order Progress.'
             )}
           </p>
         </div>

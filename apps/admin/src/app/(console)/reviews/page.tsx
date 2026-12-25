@@ -269,7 +269,9 @@ export default function ReviewsModerationPage() {
   }>({ status: canProductReviews ? 'loading' : 'loaded', data: null, error: null })
 
   const [settingsDialogOpen, setSettingsDialogOpen] = React.useState(false)
+  const [importing, setImporting] = React.useState(false)
   const [settingsSection, setSettingsSection] = React.useState<ReviewSection>('reviews')
+  const canWritePolicy = settingsSection === 'reviews' ? canWriteStore : canWriteProduct
   const [settingsRevision, setSettingsRevision] = React.useState(0)
   const [settingsRequireApproval, setSettingsRequireApproval] = React.useState(true)
   const [blockedWordsText, setBlockedWordsText] = React.useState('')
@@ -603,13 +605,66 @@ export default function ReviewsModerationPage() {
     return next
   }
 
+  const importReviews = (section: ReviewSection, snapshot: ReviewViewSnapshot) => (
+    <label className="flex flex-wrap items-center gap-2 text-sm">
+      {t('导入评价文件（JSON）', 'Import reviews (JSON)')}
+      <Input type="file" className="max-w-xs" accept=".json,application/json"
+        disabled={importing || snapshot.status !== 'loaded' || snapshot.stale}
+        onChange={async event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (!file || importing || snapshot.stale) return
+          setImporting(true)
+          try {
+            const data = JSON.parse(await file.text())
+            const reviews = Array.isArray(data) ? data : data?.reviews
+            if (!Array.isArray(reviews) || !reviews.length || reviews.length > 5000) {
+              throw new Error(t('请选择包含 1 至 5000 条评价的文件', 'Select 1 to 5,000 reviews.'))
+            }
+            if (!window.confirm(t(`将导入或更新 ${reviews.length} 条评价，是否继续？`, `Import or update ${reviews.length} reviews?`))) return
+            await enqueueSectionWrite(section, async () => {
+              const result = await adminApi.saveStoreReview(section, {
+                action: 'import', reviews, kind: data.kind, revision: snapshot.revision,
+              })
+              recordObservedRevision(section, result.revision, 'tab')
+              await refreshSectionViews(section)
+            })
+            toast.success(t('已导入评价', 'Reviews imported'))
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : t('导入失败', 'Import failed'))
+          } finally {
+            setImporting(false)
+          }
+        }} />
+    </label>
+  )
+
+  const editComment = (item: StoreReviewRecord, locked: boolean) => canWriteProduct && (
+    <details key={prodTabSnap.revision} className="pt-1 text-sm">
+      <summary className="cursor-pointer font-medium">{t('编辑内容', 'Edit comment')}</summary>
+      <form className="mt-2 space-y-2" onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        void handleModerate('product-reviews', item, item.status, prodTabSnap.revision, prodTabSnap.stale, {
+          title: String(data.get('title') ?? '').trim(),
+          content: String(data.get('content') ?? '').trim(),
+        })
+      }}>
+        <Input name="title" defaultValue={item.title} maxLength={200} aria-label={t('标题', 'Title')} />
+        <Textarea name="content" defaultValue={item.content} required maxLength={5000} aria-label={t('正文', 'Comment')} />
+        <Button type="submit" size="sm" disabled={locked}>{t('保存', 'Save')}</Button>
+      </form>
+    </details>
+  )
+
   // P0-4 + P1-7: Bound strictly to the row's immutable `snapshotRevision` and live stale state!
   const handleModerate = async (
     section: ReviewSection,
     review: StoreReviewRecord,
     nextStatus: ReviewStatus,
     snapshotRevision: number,
-    isSnapshotStale = false
+    isSnapshotStale = false,
+    edit?: { title: string; content: string; store_reply?: string }
   ) => {
     const canWrite = section === 'reviews' ? canWriteStore : canWriteProduct
     if (!canWrite) return
@@ -668,7 +723,7 @@ export default function ReviewsModerationPage() {
           section === 'product-reviews'
         )
         const res = await adminApi.saveStoreReview(section, {
-          review: payload,
+          review: edit ? { ...payload, ...edit } : payload,
           revision: revisionToSend,
         })
 
@@ -695,7 +750,7 @@ export default function ReviewsModerationPage() {
           }
         }
 
-        const actionLabel =
+        const actionLabel = edit ? t('评价与回复已保存', 'Review and reply saved') :
           nextStatus === 'approved'
             ? t('已审核通过', 'Approved')
             : nextStatus === 'spam'
@@ -1237,7 +1292,6 @@ export default function ReviewsModerationPage() {
       pendingProdSnap.count !== null &&
       pendingProdSnap.items.length < pendingProdSnap.count)
 
-  const readOnlyAll = !canWriteStore && !canWriteProduct
 
   return (
     <div className="space-y-5">
@@ -1328,16 +1382,6 @@ export default function ReviewsModerationPage() {
             ))}
         </div>
       </div>
-
-      {/* P1-3: Clear read-only notice for non-superadmin staff */}
-      {readOnlyAll && (
-        <Alert variant="warning" data-testid="reviews-readonly-alert">
-          <Lock className="h-4 w-4" />
-          <AlertDescription>
-            {t('仅只读查看，审核与改策略需超管权限。', 'Read-only; moderation requires superadmin.')}
-          </AlertDescription>
-        </Alert>
-      )}
 
       {/* P0-4: Explicit conflict banner when stale snapshot or 409 detected */}
       {conflictBanner && (
@@ -1636,6 +1680,7 @@ export default function ReviewsModerationPage() {
             </CardContent>
           </Card>
 
+          {canWriteStore && importReviews('reviews', storeTabSnap)}
           {storeTabSnap.status === 'error' ? (
             <Alert variant="destructive" data-testid="store-reviews-error">
               <AlertTriangle className="h-4 w-4" />
@@ -1691,6 +1736,31 @@ export default function ReviewsModerationPage() {
                           {r.content}
                         </p>
                         <MediaAttachments media={r.media} />
+                        {r.store_reply && <p className="whitespace-pre-wrap break-words border-l-2 pl-3 text-sm">
+                          {t('店铺回复', 'Store reply')} · {r.store_reply}
+                        </p>}
+                        {canWriteStore && (
+                          <details key={storeTabSnap.revision} className="pt-1 text-sm">
+                            <summary className="cursor-pointer font-medium">{t('编辑评价与回复', 'Edit review and reply')}</summary>
+                            <form className="mt-2 space-y-2" onSubmit={event => {
+                              event.preventDefault()
+                              const data = new FormData(event.currentTarget)
+                              void handleModerate('reviews', r, r.status, storeTabSnap.revision, storeTabSnap.stale, {
+                                title: String(data.get('title') ?? '').trim(),
+                                content: String(data.get('content') ?? '').trim(),
+                                store_reply: String(data.get('store_reply') ?? '').trim(),
+                              })
+                            }}>
+                              <Input name="title" defaultValue={r.title} maxLength={200} aria-label={t('标题', 'Title')} />
+                              <Textarea name="content" defaultValue={r.content} required maxLength={5000} aria-label={t('评价正文', 'Review')} />
+                              <Textarea name="store_reply" defaultValue={r.store_reply} maxLength={5000}
+                                aria-label={t('店铺回复', 'Store reply')} placeholder={t('输入店铺回复', 'Write a reply')} />
+                              <Button type="submit" size="sm" disabled={locked || storeTabSnap.stale}>
+                                {t('保存评价与回复', 'Save review and reply')}
+                              </Button>
+                            </form>
+                          </details>
+                        )}
                       </div>
 
                       {canWriteStore && (
@@ -1869,6 +1939,7 @@ export default function ReviewsModerationPage() {
             </CardContent>
           </Card>
 
+          {canWriteProduct && importReviews('product-reviews', prodTabSnap)}
           {prodTabSnap.status === 'error' ? (
             <Alert variant="destructive" data-testid="product-qa-error">
               <AlertTriangle className="h-4 w-4" />
@@ -1955,6 +2026,7 @@ export default function ReviewsModerationPage() {
                             {root.content}
                           </p>
                           <MediaAttachments media={root.media} />
+                          {editComment(root, rootLocked)}
                         </div>
 
                         {canWriteProduct && (
@@ -2147,6 +2219,7 @@ export default function ReviewsModerationPage() {
                                 <p className="text-xs text-foreground/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
                                   {reply.content}
                                 </p>
+                                {editComment(reply, repLocked)}
                               </div>
                             )
                           })}
@@ -2390,11 +2463,11 @@ export default function ReviewsModerationPage() {
             </Alert>
           )}
 
-          {!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (
+          {!canWritePolicy && (
             <Alert variant="warning">
               <Lock className="h-4 w-4" />
               <AlertDescription>
-                {t('仅只读查看，修改需超管权限。', 'Read-only; saving requires superadmin.')}
+                {t('修改需相应的评价管理权限。', 'Review management access required.')}
               </AlertDescription>
             </Alert>
           )}
@@ -2407,7 +2480,7 @@ export default function ReviewsModerationPage() {
               <Switch
                 id="settings-require-approval"
                 data-testid="settings-require-approval-switch"
-                disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
+                disabled={!canWritePolicy || savingSettings}
                 checked={settingsRequireApproval}
                 onCheckedChange={val => {
                   setSettingsRequireApproval(val)
@@ -2425,7 +2498,7 @@ export default function ReviewsModerationPage() {
                 data-testid="settings-blocked-words-input"
                 rows={5}
                 className="font-mono text-xs"
-                disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
+                disabled={!canWritePolicy || savingSettings}
                 value={blockedWordsText}
                 onChange={e => {
                   setBlockedWordsText(e.target.value)
@@ -2439,7 +2512,7 @@ export default function ReviewsModerationPage() {
             <Button type="button" variant="outline" onClick={closeSettingsDialog}>
               {t('关闭', 'Close')}
             </Button>
-            {(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (
+            {canWritePolicy && (
               <Button
                 type="button"
                 disabled={savingSettings}

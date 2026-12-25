@@ -260,6 +260,11 @@ export const STAFF_PAGE_IDS = [
   'contact-channels-edit',
   'invoices',
   'custom-orders',
+  'short-links',
+  'promotions',
+  'email-manage',
+  'store-settings-edit',
+  'tracking-manage',
   'orders',
   'products',
   'products-publish',
@@ -1726,15 +1731,15 @@ export function getAttributionLockState(
 // ============================================================================
 
 const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
-  tracking: { zh: '流量与归因监控', en: 'Traffic & Attribution' },
-  'email-log': { zh: '邮件发送日志与模板', en: 'Email Log & Templates' },
+  tracking: { zh: '流量与归因', en: 'Traffic & Attribution' },
+  'email-log': { zh: '邮件日志', en: 'Email Log' },
   reviews: { zh: '店铺评价管理', en: 'Store Reviews' },
-  'product-reviews': { zh: '商品问答与评论', en: 'Product Comments' },
-  'store-settings': { zh: '店铺与支付配置', en: 'Store Settings' },
+  'product-reviews': { zh: '商品评价与问答', en: 'Product Comments' },
+  'store-settings': { zh: '店铺设置查看', en: 'Store Settings' },
   'contact-channels-edit': { zh: '编辑联系渠道', en: 'Edit Contact Channels' },
-  invoices: { zh: '支付账单', en: 'Payment Bills' },
-  'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
-  orders: { zh: '全部订单与履约', en: 'Orders' },
+  invoices: { zh: '交易与账单查看', en: 'Payment Bills' },
+  'custom-orders': { zh: '定制履约与推进', en: 'Custom Orders' },
+  orders: { zh: '产品订单与推进', en: 'Orders' },
   products: { zh: '商品与分类管理', en: 'Products' },
   'products-publish': { zh: '商品上架/下架', en: 'Product Publish / Unpublish' },
   'catalog-read': { zh: '商品目录只读', en: 'Catalog Read-Only' },
@@ -1744,14 +1749,19 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   'landing-edit': { zh: '落地页草稿编辑', en: 'Landing Draft Edit' },
   'landing-preview': { zh: '落地页草稿预览', en: 'Landing Draft Preview' },
   customers: { zh: '客户档案管理', en: 'Customers' },
-  inventory: { zh: '库存与仓库', en: 'Inventory' },
+  'short-links': { zh: '短链管理', en: 'Short Links' },
+  'store-settings-edit': { zh: '编辑店铺与网站设置', en: 'Edit Store & Website' },
+  'email-manage': { zh: '管理邮件模板与发信设置', en: 'Manage Email Templates' },
+  'tracking-manage': { zh: '派发与重放归因事件', en: 'Dispatch & Replay' },
+  promotions: { zh: '促销与价目表', en: 'Promotions & Price Lists' },
+  inventory: { zh: '库存调整', en: 'Inventory' },
 }
 
 const CUSTOM_ORDER_ROLE_LABELS: Record<StaffRole, { zh: string; en: string }> = {
   staff: { zh: '普通客服 / 跟单', en: 'Staff' },
   supervisor: { zh: '跟单主管（S1-S3 特批）', en: 'Supervisor' },
   finance: { zh: '财务（对账 / 退款 / 通道）', en: 'Finance' },
-  admin: { zh: '定制管理员（全项管理）', en: 'Admin' },
+  admin: { zh: '定制管理员', en: 'Admin' },
 }
 
 export function translateStaffPage(

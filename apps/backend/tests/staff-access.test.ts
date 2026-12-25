@@ -11,7 +11,8 @@ test('product publication grants exactly one write and no native or CLI editor p
  for(const grant of [null,{...publisher,enabled:false},{...publisher,super_admin:true,enabled:false},
   {...viewer,pages:['products']},{...viewer,pages:['catalog-read']},{...viewer,pages:['category-publish']}])
   assert.equal(allowsStaffRequest(grant,'POST',path),false)
- for(const grant of [publisher,{...publisher,pages:['products','products-publish']}]) {
+ assert.ok(allowsStaffRequest({...publisher,pages:['products','products-publish']},'POST',path))
+ for(const grant of [publisher]) {
   assert.equal(allowsStaffRequest(grant,'POST',path),true)
   for(const method of ['GET','DELETE','PATCH','PUT'])
    assert.equal(allowsStaffRequest(grant,method,path),false)
@@ -93,7 +94,7 @@ test('Product managers can access product-attributes and r2-video-upload while u
  assert.equal(allowsStaffRequest(productManager,'DELETE','/admin/store-management/product-attributes'),false)
  assert.equal(allowsStaffRequest(productManager,'POST','/admin/store-management/payment-connections'),false)
  assert.equal(allowsStaffRequest(productManager,'POST','/admin/store-management/payments'),false)
- assert.equal(allowsStaffRequest(productManager,'POST','/admin/products'),false)
+ assert.equal(allowsStaffRequest(productManager,'POST','/admin/products'),true)
  // Staff without products page permission are rejected
  for(const grant of [
   viewer,
@@ -146,4 +147,119 @@ test('Automatic staff access never grants administrator status based on a name o
   users=[{...ordinary,open_id:'ou_authorized'}];assert.equal((await currentStaffGrant('user_test'))?.super_admin,true)
   saved={enabled:false,super_admin:true};assert.equal((await currentStaffGrant('user_test'))?.enabled,false)
  }finally{for(const k of Object.keys(process.env))if(!(k in original))delete process.env[k];Object.assign(process.env,original)}
+})
+
+test('either order permission covers progress without granting customer identities or unrelated short links',()=>{
+ for(const page of ['orders','custom-orders']){
+  const grant={...viewer,pages:[page]}
+  for(const suffix of ['unified-orders','order-progress-queue','order-progress-links','order-progress-links/orders',
+    'order-progress-links/customers/search','short-links'])
+   assert.ok(allowsStaffRequest(grant,'GET','/admin/'+suffix),suffix)
+  for(const suffix of ['order-progress','order-progress-links','order-progress-links/OPL_1/revoke','order-progress-queue/ORD_1/dismiss'])
+   assert.ok(allowsStaffRequest(grant,'POST','/admin/'+suffix),suffix)
+  for(const suffix of ['short-links','short-links/p/abc/revoke','customer-tools/preview-codes','order-progress-links/anything'])
+   assert.equal(allowsStaffRequest(grant,'POST','/admin/'+suffix),false,suffix)
+  assert.ok(allowsStaffRequest({...grant,pages:[page,'customers']},'POST','/admin/customer-tools/preview-codes'))
+ }
+})
+
+test('delegated stock, promotion and price changes are scoped by path, method and payload',async t=>{
+ const original=process.env
+ process.env={...original,STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://stock-price-fixture'}
+ t.after(()=>{process.env=original})
+ let grant={...viewer,pages:['inventory']}
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async()=>({rows:[{payload:grant}]}))
+ const authorize=async(method:string,originalUrl:string,body:object={})=>{
+  let authorized=false
+  await requireStaffAccess({auth_context:{actor_type:'user',actor_id:'employee'},method,originalUrl,body},{},()=>{authorized=true})
+  assert.ok(authorized)
+ }
+ const levels='/admin/inventory-items/iitem_1/location-levels', level=levels+'/sloc_1'
+ await authorize('POST',levels,{location_id:'sloc_1',stocked_quantity:0})
+ await authorize('POST',level,{stocked_quantity:5})
+ for(const body of [{stocked_quantity:-1},{stocked_quantity:1.5},{stocked_quantity:1,incoming_quantity:2},
+    {stocked_quantity:1,location_id:'other'},{stocked_quantity:'10'},{stocked_quantity:1,metadata:{}}])
+  await assert.rejects(authorize('POST',level,body),{type:'forbidden'})
+ for(const path of ['/admin/inventory-items','/admin/inventory-items/iitem_1',levels+'/batch','/admin/stock-locations/sloc_1',
+   '/admin/reservations','/admin/promotions','/admin/price-lists'])
+  await assert.rejects(authorize('POST',path,{stocked_quantity:1}),{type:'forbidden'})
+ await assert.rejects(authorize('DELETE',level),{type:'forbidden'})
+ grant={...grant,pages:['promotions']}
+ for(const base of ['/admin/promotions','/admin/price-lists']){
+  for(const method of ['GET','POST']){
+   await authorize(method,base)
+   await authorize(method,base+'/id_1')
+  }
+  await authorize('DELETE',base+'/id_1')
+ }
+ const prices='/admin/price-lists/plist_1/prices'
+ await authorize('GET',prices)
+ await authorize('POST',prices+'/batch',{create:[],update:[],delete:[]})
+ await authorize('POST',prices+'/batch',{delete:['price_1']})
+ await authorize('GET','/admin/products?q=ring&fields=id%2Ctitle%2Cstatus%2C*variants%2C*variants.prices')
+ await assert.rejects(authorize('GET','/admin/products?fields=*'),{type:'forbidden'})
+ for(const path of [level,'/admin/products','/admin/products/prod_a/status','/admin/uploads'])
+  await assert.rejects(authorize('POST',path,{stocked_quantity:1}),{type:'forbidden'})
+})
+
+test('business operations have independent grants and read-only pages cannot mutate them',()=>{
+ const rows:[string,string,string][]=[
+  ['products','POST','products'],['products','POST','products/prod_a'],
+  ['products','POST','products/prod_a/variants'],['products','POST','products/prod_a/options/batch'],
+  ['products','POST','products/prod_a/variants/variant_a/inventory-items'],
+  ['products','DELETE','products/prod_a/variants/variant_a'],['products','POST','product-options/opt_a'],
+  ['products','POST','product-tags'],['products','DELETE','product-tags/ptag_a'],
+  ['products','POST','product-categories/pcat_x'],['products','POST','uploads'],
+  ['store-settings-edit','POST','store-management/website'],['store-settings-edit','GET','store-management/daily-sync'],
+  ['store-settings-edit','POST','store-management/daily-sync'],['email-manage','POST','email-management'],
+  ['tracking-manage','POST','tracking/dispatch'],['tracking-manage','POST','tracking/events/evt_a/replay'],
+  ['orders','POST','orders/order_a/fulfillments'],['orders','POST','orders/order_a/fulfillments/ful_1/shipments'],
+  ['orders','POST','orders/order_a/fulfillments/ful_1/mark-as-delivered'],['orders','POST','orders/order_a/cancel'],
+  ['customers','POST','customers/cus_1'],['customers','GET','sms-consent-submissions'],
+ ]
+ for(const [page,method,path] of rows){
+  const check=(pages:string[],enabled=true)=>allowsStaffRequest({...viewer,pages,enabled},method,'/admin/'+path)
+  assert.ok(check([page]),path)
+  assert.equal(check([page],false),false,path)
+  assert.equal(check(['tracking','email-log','store-settings','invoices']),false,path)
+ }
+ for(const role of ['staff','supervisor','admin','finance'] as const){
+  const grant={...viewer,pages:[],custom_order_role:role}
+  assert.equal(allowsStaffRequest(grant,'POST','/admin/order-center/events/replay'),role==='admin')
+  for(const path of ['payments','payment-connections'])for(const method of ['POST','GET'])
+   assert.equal(allowsStaffRequest(grant,method,'/admin/store-management/'+path),role==='finance'||role==='admin')
+  assert.equal(allowsStaffRequest(grant,'POST','/admin/store-management/website'),false)
+ }
+ const grant={...viewer,pages:['orders','customers','products','store-settings-edit','tracking-manage','email-manage']}
+ for(const path of ['payments/pay_a/refund','payments/pay_a/capture','orders/order_a/payment-sessions',
+  'products/batch','products/prod_a/status','inventory-items/i/location-levels/l','store-management/payment-policy',
+  'store-management/payment-connections','store-management/payments','tracking/events/replay','uploads/anything'])
+  assert.equal(allowsStaffRequest(grant,'POST','/admin/'+path),false,path)
+})
+
+test('native draft and variant edits cannot change publication, internal anchors, ownership or customer identity', async t=>{
+ const original=process.env
+ process.env={...original,STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://catalog-guard-fixture'}
+ t.after(()=>{process.env=original})
+ const grant={...viewer,pages:['products','customers']}
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async()=>({rows:[{payload:grant}]}))
+ const scope={resolve:()=>({
+  retrieveProduct:async(id:string)=>({id,metadata:{internal_only:id==='prod_system'},variants:[{id:'variant_a'}]}),
+  retrieveProductOption:async()=>({products:[{metadata:{internal_only:true}}]}),
+ })}
+ const save=(path:string,body:object,method='POST')=>requireStaffAccess({
+  auth_context:{actor_type:'user',actor_id:'employee'},method,originalUrl:'/admin/'+path,body,scope,
+ },{},()=>true)
+ await save('products',{title:'Ring',status:'draft'})
+ await save('products/prod_a',{title:'Pendant'})
+ await save('products/prod_a/variants/variant_a',{title:'Small'})
+ await save('customers/cus_a',{first_name:'Alex'})
+ for(const [path,body] of [
+  ['products',{status:'published'}],['products',{status:'draft',variants:[{sku:'CUSTOM-JEWELRY-GENERIC'}]}],
+  ['products/prod_a',{status:'draft'}],['products/prod_a',{status:'published'}],['products/prod_a',{sales_channels:[]}],
+  ['products/prod_a',{metadata:{legacy:{internal_only:true}}}],['products/prod_system',{metadata:{}}],
+  ['products/prod_a/variants/variant_other',{title:'Small'}],['products/prod_a/variants',{sku:'CUSTOM-JEWELRY-GENERIC'}],
+  ['product-options/opt_x',{title:'Other'}],['customers/cus_a',{email:'replacement@example.org'}],
+ ] as const) await assert.rejects(save(path,body),{type:'forbidden'},path)
+ await assert.rejects(save('products/prod_system/variants/variant_a',{},'DELETE'),{type:'forbidden'})
 })

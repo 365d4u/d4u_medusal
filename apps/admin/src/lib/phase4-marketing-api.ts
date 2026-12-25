@@ -1758,8 +1758,8 @@ export function formatMarketingError(
     }
     if (err.status === 403) {
       return isEn
-        ? 'Forbidden (403): Super Administrator permission required.'
-        : '权限不足（403）：仅超级管理员可操作。'
+        ? 'Forbidden (403): Check your promotions and price list permissions.'
+        : '权限不足（403）：请检查促销与价目表权限。'
     }
     if (err.message) return err.message
   }

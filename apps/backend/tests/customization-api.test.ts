@@ -181,7 +181,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.equal((await request('/store/carts/test-cart',409,'cus_a',{sales_channel_id:'sc_foreign'})).code,'CART_SALES_CHANNEL_MISMATCH')
   })
   await t.test('native payment initiation and completion reject quote, deposit and unavailable imported stock',async t=>{
-    await pg.exec(`CREATE TABLE product(id text,status text,metadata jsonb,deleted_at timestamptz);
+    await pg.exec(`CREATE TABLE product(id text,status text,metadata jsonb,deleted_at timestamptz,thumbnail text);
       CREATE TABLE product_variant(id text,title text,product_id text,metadata jsonb,deleted_at timestamptz,sku text,
         allow_backorder boolean DEFAULT false,manage_inventory boolean DEFAULT false);
       CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
@@ -310,7 +310,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       ['employee', 'staff', false, false, false, false, false, false],
       ['manager', 'supervisor', false, true, false, false, false, false],
       ['finance', 'finance', false, false, false, false, true, false],
-      ['order-admin', 'admin', false, true, false, false, true, true],
+      ['order-admin', 'admin', false, true, true, false, true, true],
       ['admin', 'admin', true, true, true, true, true, true],
       ['limit-manager', 'staff', false, false, false, true, false, false],
     ] as const) {
@@ -398,14 +398,14 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     if(number===2) await stage(3,'manager',{override_reason:'private-manager-override'})
   }
   await request(a + '/advance-stage',403,'manager',{target_stage:4,override_reason:'Final release',approval_ref:'private-approval',...forged})
-  await stage(4,'admin',{override_reason:'Final release',approval_ref:'private-approval'})
+  await stage(4,'order-admin',{override_reason:'Final release',approval_ref:'private-approval'})
   await request(a + '/quote-revisions',200,'employee',{ new_product_total_cents:160000, revision_reason:'New stone' })
   await request(a + '/payments',403,'employee',{ amount_cents:100,idempotency_key:'manual',note:'Cash',actor:forged })
   const payment = { amount_cents: 100, idempotency_key: 'manual', note: 'Cash' }
   const manual = await request(byNumber + '/payments', 200, 'finance', payment)
   assert.deepEqual(await request(a + '/payments', 200, 'finance', payment), manual)
   const detail = await request(a,200,'employee')
-  assert.equal(detail.stage_overrides[1].actor_staff_id,'admin')
+  assert.equal(detail.stage_overrides[1].actor_staff_id,'order-admin')
   assert.equal(detail.quote_revisions.length,1)
   assert.equal(detail.payments.length, 2)
   assert.equal(detail.payments[1].actor_id,'finance')

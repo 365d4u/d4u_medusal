@@ -23,10 +23,14 @@ async function settingsResponse(res:MedusaResponse,work:()=>Promise<unknown>){
  }
 }
 const baselineVideo=(value:unknown)=>typeof value==='string'?value.trim():''
+function canSync(req:MedusaRequest) {
+ const grant=(req as any).staff_grant
+ return grant?.enabled && (grant.super_admin || grant.pages.includes('store-settings-edit'))
+}
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
  if(section==='daily-sync'){
-  if(!(req as any).staff_grant?.super_admin)return res.status(403).json({code:'FORBIDDEN'})
+  if(!canSync(req))return res.status(403).json({code:'FORBIDDEN'})
   return settingsResponse(res,syncStatus)
  }
  if(section==='contact-channels')return settingsResponse(res,readAdminContactChannels)
@@ -67,7 +71,7 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section,body=req.body as any
  if(section==='daily-sync'){
   res.setHeader('Cache-Control','private, no-store')
-  if(!(req as any).staff_grant?.super_admin || !actor(req))return res.status(403).json({code:'FORBIDDEN'})
+  if(!canSync(req) || !actor(req))return res.status(403).json({code:'FORBIDDEN'})
   if(body?.mode!=='manual' && body?.mode!=='retry')return res.status(400).json({code:'INVALID_MODE'})
   const state=await startSync(body.mode,actor(req))
   return res.status(state==='started'?202:state==='busy'?409:503).json({state})
@@ -96,6 +100,9 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   return res.json({value:result})
  }
  if(['reviews','product-reviews'].includes(section)){
+  const grant=(req as any).staff_grant
+  if(!grant?.super_admin && (!grant?.enabled || !grant.pages.includes(section)))
+   return res.status(403).json({code:'FORBIDDEN'})
   if(body.action==='settings'){
    const settings=validateReviewOptions(body.settings)
    return res.json({settings:await editContent('settings:'+section,actor(req),old=>{if(Number(body.settings.revision)!==Number(old?.revision||0))throw bad('Settings changed. Reload first.');return {...settings,revision:Number(old?.revision||0)+1}})})
@@ -107,7 +114,12 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   const priorById=new Map<string,any>((Array.isArray(prior?.reviews)?prior.reviews:[]).map((r:any)=>[String(r.id),r]))
   const validated=input.map((r:any)=>{
    const id=String(r.id||randomUUID()), previous=priorById.get(id)?.media
-   return {...validateReview(r,section==='product-reviews',Array.isArray(previous)?previous:[]),id}
+   const validated=validateReview(r,section==='product-reviews',Array.isArray(previous)?previous:[])
+   if(section==='reviews' && r.store_reply!==undefined){
+    if(typeof r.store_reply!=='string' || r.store_reply.length>5000)throw bad('Invalid store reply.')
+    return {...validated,id,store_reply:r.store_reply.trim()}
+   }
+   return {...validated,id}
   })
   const emails=input.map((r:any)=>r.email===undefined?undefined:String(r.email).trim().toLowerCase())
   if(emails.some((email:any)=>email!==undefined&&email!==''&&(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))))throw bad('Invalid reviewer email.')

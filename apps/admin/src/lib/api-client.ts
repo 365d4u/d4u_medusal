@@ -1710,7 +1710,7 @@ export const adminApi = {
   },
   saveStoreReview(
     section: ReviewSection,
-    body: { review: Record<string, unknown>; revision: number }
+    body: { review: Record<string, unknown>; revision: number } | { action: 'import'; reviews: unknown[]; revision: number; kind?: string }
   ): Promise<{ success: boolean; revision: number }> {
     return requestJson(`/api/admin/store-management/${section}`, {
       method: 'POST',
