@@ -119,6 +119,22 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
       assert.deepEqual(await get('b','/'+id,404),{code:'ORDER_NOT_FOUND'})
     await get('c','/piece',404)
   })
+  await t.test('formal family controls list and detail despite a held Flow source',async()=>{
+    for (const bucket of ['C3_MULTI_EMAIL','C1_MULTI_CUS']) {
+      await pg.query(`UPDATE d4u_flow_order_staging SET audit_bucket=$1,link_source='hold',
+        flow_email_normalized='b@example.test' WHERE source_key='flow'`,[bucket])
+      assert.equal((await get('b')).count,2)
+      assert.equal((await get('b','/piece')).order.id,'piece')
+    }
+    await pg.query("UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus' WHERE customer_no='CUS2'")
+    await get('b','',403)
+    await get('a','/piece',403)
+    await pg.query("UPDATE d4u_customer_profile SET audit_status='clean' WHERE customer_no='CUS2'")
+    await pg.query("UPDATE d4u_flow_order_staging SET audit_bucket='BAD_ORDER_NO' WHERE source_key='flow'")
+    assert.equal((await get('b')).count,1)
+    await get('b','/piece',404)
+    await pg.query("UPDATE d4u_flow_order_staging SET audit_bucket='A1_LINKED',link_source='unlinked',flow_email_normalized=NULL WHERE source_key='flow'")
+  })
   await t.test('reference B, milestones, isolated payments and authorized four gallery buckets',async()=>{
     const {order}=await get('d','/piece')
     assert.deepEqual(order.thresholds.stages.map((s:any)=>s.threshold_cents),['10000','40000','85000','153500'])

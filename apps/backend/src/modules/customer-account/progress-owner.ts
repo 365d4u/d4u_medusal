@@ -1,29 +1,18 @@
 import { validInvoiceEmail } from '../../lib/invoice-note'
 import { CustomizationError, type Connection } from '../customization/store'
-import { resolveRootCustomer, type CustomerRoot } from './customer-root'
-import { progressOrderVisibility } from './order-visibility'
+import { resolveOrderRoot, type CustomerRoot } from './customer-root'
+import { assignedOrder, progressOrderVisibility } from './order-visibility'
 import type { AdminProgressOwner, StudioOrderDetail, UnifiedFulfillmentMode } from '../../shared/contracts'
-
-// Only the formal order owns the piece. A source number is a search alias,
-// never an authorization grant or the target of a payment.
-const safeProgressSource = `NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
-      LEFT JOIN public.d4u_flow_order_staging f ON f.id=s.source_key
-      WHERE s.order_id=o.id AND s.source_system='flow_staging'
-        AND (f.id IS NULL OR f.audit_bucket IN ('C1_MULTI_CUS','BAD_ORDER_NO')))`
 
 // The automatic queue retains its stricter audience and production filters.
 export const progressEligible = `${progressOrderVisibility}
-    AND o.fulfillment_mode IN ('bespoke','standard') AND o.customer_no IS NOT NULL
-    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
-    AND ${safeProgressSource}`
+    AND o.fulfillment_mode IN ('bespoke','standard')
+    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`
 
 // A completed order stays readable through an existing link. The caller also
 // checks every formal order against the current customer family.
-const readableProgress = `o.deleted_at IS NULL AND nullif(btrim(o.customer_no),'') IS NOT NULL
-    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
-    AND ${safeProgressSource}
-    AND NOT EXISTS (SELECT 1 FROM public.d4u_order_source s JOIN public.d4u_flow_order_staging f
-      ON f.id=s.source_key WHERE s.order_id=o.id AND s.source_system='flow_staging' AND f.link_source='hold')`
+const readableProgress = `${assignedOrder}
+    AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`
 
 const orderProjection = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
   o.legacy_order_no,o.title,o.fulfillment_mode,o.status,o.shipping_carrier,o.tracking_number,
@@ -108,7 +97,7 @@ export async function billingOwner(db:Connection,root:CustomerRoot):Promise<Admi
 }
 
 export async function progressOwner(db:Connection,orders:ProgressOrder[],issued=false):Promise<AdminProgressOwner> {
-  const root=orders.length && await resolveRootCustomer(db,{customer_no:orders[0].customer_no})
+  const root=orders.length && await resolveOrderRoot(db,{customer_no:orders[0].customer_no})
   const sameFamily=root && orders.every(o=>root.all_customer_nos.includes(o.customer_no))
   if (!issued && root && !sameFamily)
     throw new CustomizationError(400,'CROSS_CUSTOMER_NOT_ALLOWED','Select orders belonging to the same customer')

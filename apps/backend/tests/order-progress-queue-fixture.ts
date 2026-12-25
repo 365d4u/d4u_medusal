@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { promisify } from 'node:util'
 import type { Pool } from 'pg'
 import { DIRECT_UPLOAD_CACHE_CONTROL, type AdminOrderProgressQueueResponse } from '../src/shared/contracts'
+import { readStoreOrders } from '../src/modules/customer-account/store-orders'
 import { accountDatabase } from '../src/modules/customer-account/database'
 import { getUnifiedOrderDetail, updateUnifiedOrderMilestones } from '../src/modules/customer-account/order-master'
 import { commitOrderStageMedia, createOrderStageMediaVersion, presignOrderStageMediaUpload } from '../src/modules/customer-account/order-stage-media-actions'
@@ -188,4 +189,47 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.equal((await row('ORD_Q4')).latest_link_id,pending.id)
   assert.equal((await row('ORD_Q1')).status,'dismissed')
   assert.equal((await row('ORD_Q5')).status,'confirmed')
+
+  process.env.ACCOUNT_ORDER_MASTER_ENABLED='true'
+  // The formal directory has already split or reconciled these old imports.
+  for (const [customer,number,bucket,flags] of [
+    ['CUS010814','CD26DEC0887','C3_MULTI_EMAIL',['bad_email','multi_email_in_field']],
+    ['CUS013555','CD26JAN0923','C1_MULTI_CUS',['multi_cus_same_email']],
+  ] as const) {
+    const id='ORD_'+number,email=customer.toLowerCase()+'@example.test'
+    await db.query("INSERT INTO d4u_customer_profile(customer_no,audit_status) VALUES ($1,'conflict_multi_cus')",[customer])
+    for (const address of bucket==='C3_MULTI_EMAIL'?[email,'secondary@example.test']:[email]) {
+      await db.query("INSERT INTO customer(id,email,has_account) VALUES (md5($1),$1,true)",[address])
+      await db.query(`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,is_primary)
+        VALUES ('CID_'||upper(md5($1)),$2,$1,md5($1),$1=$3)`,[address,customer,email])
+    }
+    await db.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,title,status,current_stage)
+      VALUES ($1,$2,$3,'legacy_flow','bespoke','Ring','active','sketch')`,[id,number,customer])
+    await db.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,
+        flow_email_normalized,order_no,status,audit_bucket,link_source,issue_flags)
+      VALUES ('FS_'||upper(md5($1)),$1,$1,$2,$3,$1,'old',$4,'hold',$5)`,
+      [number,customer,email,bucket,JSON.stringify(flags)])
+    await db.query(`INSERT INTO d4u_order_source(id,order_id,source_system,source_key)
+      VALUES ($1,$1,'flow_staging','FS_'||upper(md5($2)))`,[id,number])
+    await upload(id,1,true,'sketch')
+    assert.equal(await row(id),undefined)
+    await issue(id,0,400)
+    const account=()=>accounts.run(async work=>{
+      const {rows:[owner]}=await work.query('SELECT id FROM customer WHERE email=$1',[email])
+      return readStoreOrders(work,owner.id,email,{preview:false},{query:{}})
+    })
+    await assert.rejects(account(),{code:'ORDER_ACCESS_DENIED'})
+    await db.query("UPDATE d4u_customer_profile SET audit_status='ok' WHERE customer_no=$1",[customer])
+    await upload(id,1,true,'sketch')
+    assert.equal((await row(id)).status,'pending')
+    assert.equal((await list('?q='+number)).groups[0].customer_email,email)
+    const page=await account()
+    assert.ok('orders' in page)
+    assert.deepEqual(page.orders.map(o=>o.order_no),[number])
+    const notice=await request(links,{items:[{order_id:id,amount_cents:0}],create_short_link:true},201)
+    assert.ok(notice.short_url)
+    const [piece]=(await request('/store/track/resolve',{token:token(notice)})).items
+    assert.equal(piece.order_no,number)
+    assert.equal(piece.media_groups.find((g:{kind:string})=>g.kind==='sketch').media.length,2)
+  }
 }

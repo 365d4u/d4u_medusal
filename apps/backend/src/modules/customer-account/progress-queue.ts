@@ -1,3 +1,4 @@
+import { safeOrderProfile } from './order-visibility'
 import { CustomizationError, type Connection } from '../customization/store'
 import type { LatestProgressStatus, OrderProgressNotifyBucket } from '../../shared/contracts'
 import { progressEligible } from './progress-owner'
@@ -8,10 +9,10 @@ export const queueRoots = `lineage AS (
     UNION ALL
     SELECT l.member,p.merged_into_customer_no,l.depth+1
     FROM lineage l JOIN public.d4u_customer_profile p USING(customer_no)
-    WHERE p.status='merged' AND l.depth<64
+    WHERE p.status='merged' AND l.depth<64 AND ${safeOrderProfile}
   ), roots AS (
     SELECT l.member,p.customer_no,p.display_name FROM lineage l
-    JOIN public.d4u_customer_profile p USING(customer_no) WHERE p.status='active'
+    JOIN public.d4u_customer_profile p USING(customer_no) WHERE p.status='active' AND ${safeOrderProfile}
   )`
 
 export const inProgress = `${progressEligible}
