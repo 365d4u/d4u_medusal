@@ -56,6 +56,7 @@ module.exports = defineConfig({
     { resolve: "./src/modules/stories" },
     { resolve: "./src/modules/customer-account" },
     { resolve: "./src/modules/storefront-checkout" },
+    { resolve: "./src/modules/unified-payment" },
     { resolve: "@medusajs/medusa/auth", options: { providers: [
       { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
       { resolve: "./src/modules/customer-emailpass", id: "customer-emailpass" },

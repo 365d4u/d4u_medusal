@@ -1,3 +1,4 @@
+import { installmentFacts } from '../modules/unified-payment/payment-fact'
 import { createHash } from 'node:crypto'
 import type { Connection, Row } from '../modules/customization/store'
 import { installmentProvider, plans } from '../modules/oceanpayment/installments'
@@ -112,7 +113,8 @@ export async function enqueueInstallmentNotices(db: Connection, session?: string
     AND NOT EXISTS (SELECT 1 FROM d4u_content_record n WHERE n.deleted_at IS NULL
       AND n.key='paid-notification:'||$1||':'||c.target_id||':'||c.channel||':'||c.session_id)
     ORDER BY c.created_at LIMIT 100`,params(targets.environment,session))
-  for (const row of rows) {
+  const additional=await installmentFacts(db,targets.environment,process.env.PAID_NOTIFICATIONS_START_AT!,session)
+  for (const row of [...rows,...additional]) {
     const email=row.channel.endsWith('_failed_email') ? failureEmail(row) : await approvalEmail(row)
     await saveInternalNotification(db,targets,row.target_id,{channel:row.channel,order_no:row.order_no,
       session_id:row.session_id,email_body:email})
@@ -124,6 +126,8 @@ export async function enqueueInstallmentNotices(db: Connection, session?: string
       AND n.key='paid-notification:'||$1||':'||c.target_id||':${retryChannel}:'||c.session_id)
     ORDER BY c.created_at LIMIT 100`,[...params(targets.environment,session),new Date(start).toISOString()])
   for (const row of failures.rows) await saveCustomerRetry(db,row)
+  for (const row of additional) if (row.retry_candidate && new Date(row.created_at).getTime()>=start)
+    await saveCustomerRetry(db,row)
 }
 
 // A payment attempt can be closed while the order is already paid by
@@ -159,11 +163,14 @@ async function canRetryCart(db:Connection,row:Row) {
 export async function prepareCustomerRetry(db:Connection,p:Row) {
   if (!p.session_id || !p.recipient || p.message_id!==createHash('sha256')
     .update(retryKey(p.environment,p.order_id,p.session_id)).digest('hex')) return 'INVALID_INSTALLMENT_RETRY'
-  const {rows}=await db.query(customerFailures+' AND c.target_id=$4 AND c.order_no=$5',
+  const unified=/^d4u_(pi|ci)_/.test(p.session_id)
+  const {rows}=unified ? {rows:(await installmentFacts(db,p.environment,process.env.PAID_NOTIFICATIONS_START_AT!,p.session_id,true))
+    .filter(r=>r.target_id===p.order_id && r.order_no===p.order_no && r.retry_candidate)}
+    : await db.query(customerFailures+' AND c.target_id=$4 AND c.order_no=$5',
     [...params(p.environment,p.session_id),p.order_id,p.order_no])
   const row=rows[0]
   if (rows.length!==1 || row.provider_id!==p.provider_id || row.payment_version!==p.payment_version ||
-      row.payer!==p.recipient || (row.target_type==='cart' && !await canRetryCart(db,row))) return 'RETRY_NO_LONGER_VALID'
+      row.payer!==p.recipient || (!unified && row.target_type==='cart' && !await canRetryCart(db,row))) return 'RETRY_NO_LONGER_VALID'
   p.email_body=retryMessage(row,retryLink(row))
   return null
 }
@@ -175,6 +182,10 @@ export async function notifyInstallmentChange(db: Connection, session: string) {
 
 export async function installmentNoticeCurrent(db: Connection, p: Row) {
   if (!p.session_id) return false
+  if (/^d4u_(pi|ci)_/.test(p.session_id)) {
+    const facts=await installmentFacts(db,p.environment,process.env.PAID_NOTIFICATIONS_START_AT!,p.session_id,true)
+    return facts.length===1 && facts[0].target_id===p.order_id && facts[0].order_no===p.order_no && facts[0].channel===p.channel
+  }
   const {rows}=await db.query(candidates+' SELECT 1 FROM candidates WHERE target_id=$4 AND order_no=$5 AND channel=$6',
     [...params(p.environment,p.session_id),p.order_id,p.order_no,p.channel])
   return rows.length===1

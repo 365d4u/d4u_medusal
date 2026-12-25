@@ -1,6 +1,8 @@
+import { notifyInstallmentChange } from '../../lib/klarna-notifications'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { isOceanAdjustment, isPayPalAdjustment, recordExternalNotice } from '../../modules/payment-shared/external-notices'
 import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
+import { blockedByUnified, customKeys, lockTarget } from '../../modules/payment-shared/target'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
 import { assertCardOceanMode, assertCardPaymentContact } from '../../shared/contracts'
@@ -109,7 +111,7 @@ function billingAddress(input: unknown, hostedOcean: boolean) {
     return [k, value.trim()]
   }))
 }
-async function validateSingle(rt: CustomizationRuntime, db: Connection, order: Awaited<ReturnType<typeof getOrder>>,
+export async function validateSingle(rt: CustomizationRuntime, db: Connection, order: Awaited<ReturnType<typeof getOrder>>,
   fields: Row) {
   assertMutable(order)
   const p = paymentInput(order, fields)
@@ -120,7 +122,7 @@ async function validateSingle(rt: CustomizationRuntime, db: Connection, order: A
 
 // Called only after locking the bearer card and its sole draft, resolving pending
 // checkouts and checking the current balance. Never edit or claim a native account.
-async function correctGuestContact(tx: Transaction, card: PaymentCard, orders: CustomOrder[], email: string) {
+export async function correctGuestContact(tx: Connection, card: PaymentCard, orders: CustomOrder[], email: string) {
   if (email === card.customer_email.trim().toLowerCase()) return
   const [draft] = orders
   if (card.status !== 'open' || card.source !== 'storefront_self_serve' || card.paid_at ||
@@ -199,6 +201,11 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       conflict('Saved payment contact differs')
     return saved
   }
+  const guard=async (tx:Connection)=>{
+    if (await blockedByUnified(tx,customKeys(card?.id??null,selected),undefined,true))
+      throw new CustomizationError(409,'PAYMENT_PENDING','Please check the previous payment first.')
+  }
+  await rt.transaction(guard)
   let intent = await prior(rt.reader)
   if (!intent) {
     if (order) assertMutable(order)
@@ -208,6 +215,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     // switch payment methods or update contact details without hitting a deadlock.
     if (card && cardInput) {
       const rawExisting = await pendingIntent(rt.reader, card.id, selected)
+      if (rawExisting && 'unified' in rawExisting) conflict('Payment pending')
       const existing = rawExisting ? normalized(rawExisting) : undefined
       if (existing && existing.payment_card_id === card.id &&
           ['pending_gateway', 'expired'].includes(existing.status) &&
@@ -228,6 +236,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     }
     const config = await gateway.lockConfig(provider)
     intent = await rt.transaction(async tx => {
+      await guard(tx)
       const locked = card ? await getCard(tx, card.id, false, true) : await getOrder(tx, target.id, true)
       if (card && locked.access_token !== card.access_token) notFound()
       const previous = await prior(tx)
@@ -284,6 +293,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   }
   if (intent.failure_code==='SESSION_LOCAL_FAILED') {
     intent = await rt.transaction(async tx=>{
+      await guard(tx)
       if (card) await getCard(tx,card.id,false,true)
       if (card) await assertNoPending(tx,card.id,selected,intent!.id)
       await tx.query(`UPDATE d4u_custom_payment_intent SET status='created',failure_code=NULL,updated_at=now()
@@ -397,7 +407,7 @@ function financialException(): never {
   throw new CustomizationError(409, 'UNALLOCATED_NEEDS_REFUND', 'Payment was captured and requires refund review')
 }
 
-async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent, capturedAt?: string) {
+export async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent, capturedAt?: string) {
   const at = capturedAt ?? new Date().toISOString()
   const fields = { amount_cents: i.amount_cents, currency_code: i.currency_code, payment_provider: i.payment_provider, payment_mode: i.payment_mode,
     idempotency_key: i.idempotency_key, installment_metadata: i.verified_capture_json?.installment_metadata }
@@ -418,15 +428,21 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
   }
   const order = await getOrder(tx, i.custom_order_id!, true)
   requireDirectPaymentAccess(order, actor)
+  if (i.order_versions_json?.[order.id]!==order.version) conflict('Payment allocation changed')
   await tx.checkOrder?.(order,capturedAt?'post_capture':'capture',i.amount_cents,i.id)
   await validateSingle(rt, tx, order, fields)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
 }
 
-async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent) {
+export async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentIntent) {
   const capture = i.verified_capture_json!
   if (!i.captured_at) throw new Error('Capture time unavailable')
   const target = await prepareAllocation(rt, tx, i, new Date(i.captured_at).toISOString())
+  if (i.id.startsWith('upi_')) {
+    const orders=target.kind==='card'?target.prepared.orders:[target.order]
+    if (orders.some(o=>i.selected_order_ids_json.includes(o.id) && i.order_versions_json[o.id]!==o.version))
+      conflict('Payment allocation changed')
+  }
   await claimCapture(tx, i.payment_provider, capture.provider_payment_id, i.id)
   if (target.kind === 'card') {
     return postCard(tx, target.card, { type: 'card', id: target.card.id }, target.req, target.prepared,
@@ -453,12 +469,14 @@ async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) 
   return normalized(failed)
 }
 
-// Commit evidence before attempting any native promotion. A second debit owns its own refund reservation and outbox event.
+// Commit evidence before promotion. An extra debit remains unallocated and generates a review event.
 async function rememberCapture(rt: CustomizationRuntime, id: string, capture: VerifiedCapture) {
   const observed = Date.now()
   const providerTime = Date.parse(capture.captured_at ?? '')
   const capturedAt = new Date(Number.isFinite(providerTime) && providerTime<=observed+300_000 ? providerTime : observed).toISOString()
   return rt.transaction(async tx => {
+    const source=await getIntent(tx,id)
+    await lockTarget(tx,customKeys(source.payment_card_id,source.selected_order_ids_json))
     const i = await getIntent(tx, id, true)
     if (!capture.provider_payment_id || capture.captured_amount_cents !== i.amount_cents || capture.currency_code !== i.currency_code)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Payment differs from the saved intent')
@@ -466,6 +484,7 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       family:isOcean(i.payment_provider)?'ocean':'paypal', id:capture.provider_payment_id, targetType:'custom_order',
       targetRef:i.custom_order_id ?? i.payment_card_id!, session:i.intent_no, amount:BigInt(i.amount_cents),
       currency:i.currency_code, extra,
+      custom:{id:i.id,card:i.payment_card_id,selected:i.selected_order_ids_json,versions:i.order_versions_json,started:i.created_at},
     })
     if (i.provider_payment_id === capture.provider_payment_id) {
       await record(false)
@@ -493,11 +512,12 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       return markUnallocated(tx, exception, 'ADDITIONAL_CAPTURE')
     }
     await claimCapture(tx, i.payment_provider, capture.provider_payment_id)
-    await record(false)
+    const allocation=await record(false)
     const saved = normalized(await update<PaymentIntent>(tx, 'payment_intent', i.id, { ...evidence,
       ...(i.gateway_session_json?.recovery && {gateway_session_json:{...i.gateway_session_json,
         recovery:{...recovery(i),classification:'captured',manual_review:false,next_recovery_at:null,rounds:0}}}),
       status: 'captured_pending_allocation', capture_lease_until: null }))
+    if (allocation==='unallocated_extra_capture') return markUnallocated(tx,saved,'ADDITIONAL_CAPTURE')
     return (i.status === 'expired' && !i.payment_card_id) || closed(i) ? markUnallocated(tx, saved, 'INTENT_CLOSED') : saved
   })
 }
@@ -548,6 +568,9 @@ async function finishAllocation(rt: CustomizationRuntime, i: PaymentIntent): Pro
 
 async function reserveCapture(rt: CustomizationRuntime, id: string, approvedSession?: string) {
   return rt.transaction(async tx => {
+    const source=await getIntent(tx,id)
+    if (await blockedByUnified(tx,customKeys(source.payment_card_id,source.selected_order_ids_json),undefined,true))
+      conflict('Payment pending')
     const i = await getIntent(tx, id, true)
     if (approvedSession && (i.provider_session_id !== approvedSession || recovery(i).retired ||
         (i.payment_card_id && await pendingIntent(tx,i.payment_card_id,i.selected_order_ids_json,i.id))))
@@ -584,6 +607,8 @@ async function observeCapture(rt: CustomizationRuntime, i: PaymentIntent, option
   } catch (error) {
     if (!(error instanceof CustomizationError) || error.code !== 'PAYMENT_FAILED') throw error
     await releaseDecline(rt,i)
+    if (i.payment_card_id && isOceanInstallment(i.payment_provider) && recovery(i).clearing_until)
+      await notifyInstallmentChange(rt.reader,i.intent_no)
     return null
   }
 }
@@ -780,6 +805,8 @@ export async function dispatchWallet(rt: CustomizationRuntime, command: Command)
   if (supplied.length !== expected.length || !timingSafeEqual(supplied,expected)) notFound()
   await checkoutIntent(rt,i)
   return rt.transaction(async tx => {
+    if (await blockedByUnified(tx,customKeys(i.payment_card_id,i.selected_order_ids_json),undefined,true))
+      conflict('Payment pending')
     await getCard(tx,i.payment_card_id!,false,true)
     const current = await getIntent(tx,i.id,true)
     if (current.status !== 'pending_gateway' || !recovery(current).prepared || paid(current) ||
@@ -872,16 +899,20 @@ export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'payp
       authorizeCapture: approval ? () => reserveCapture(rt,row.id,row.provider_session_id!) : undefined })
   } catch (error) {
     // Only verified, order-bound pending notices may fence cancellation.
-    if (error instanceof CustomizationError && error.code === 'PAYMENT_PENDING' && row.payment_card_id && !approval)
-      await rt.transaction(async tx => {
+    if (error instanceof CustomizationError && error.code === 'PAYMENT_PENDING' && row.payment_card_id && !approval) {
+      const approved=await rt.transaction(async tx => {
         const current = await getIntent(tx,row.id,true)
         const plan = isOceanInstallment(current.payment_provider)
-        const preauth = plan && ['1','3'].includes(notification.body.payment_authType) &&
+        const preauth = plan && current.provider_session_id===notification.body.payment_id &&
+          notification.body.payment_status==='-1' && ['1','3'].includes(notification.body.payment_authType) &&
           /^80000(?::|$)/.test(notification.body.payment_details)
         if (!paid(current) && !closed(current)) await saveRecovery(tx,current,{webhook_seen:true,
           authorized:!!(preauth || recovery(current).authorized),classification:'in_flight_or_authorized',
           ...(preauth && {authorized_trades:[notification.body.payment_id],clearing_until:recovery(current).clearing_until ?? new Date(Date.now()+6*3600_000).toISOString()})})
+        return preauth
       })
+      if (approved) await notifyInstallmentChange(rt.reader,row.intent_no)
+    }
     throw error
   }
   // The adapter verifies the notice against the original merchant revision.

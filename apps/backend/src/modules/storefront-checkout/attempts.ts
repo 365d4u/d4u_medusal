@@ -1,3 +1,4 @@
+import { blockedByUnified, cartKey } from '../payment-shared/target'
 import { MedusaError } from '@medusajs/framework/utils'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { installmentApproved, isOceanCustomerCancellation, oceanFinality } from '../payment-shared/ocean-finality'
@@ -338,8 +339,12 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   if (caller.capability !== undefined && !tokenPattern.test(caller.capability)) throw new CheckoutError(400,'INVALID_CAPABILITY')
   if (cart.customer?.has_account === true && !caller.actor) throw new CheckoutError(401,'AUTHENTICATION_REQUIRED')
   if (cartOwnerConflict(cart,caller.actor)) throw new CheckoutError(403,'CART_OWNERSHIP_CONFLICT')
-  // Even replay can consult PayPal or re-initialize a pending session.
   requirePaymentDetails(cart)
+  const fence=async(tx:Connection)=>{
+    if (await blockedByUnified(tx,[cartKey(cart.id)],undefined,true)) throw new CheckoutError(409,'PAYMENT_IN_PROGRESS')
+  }
+  await db.transaction(fence)
+  // Even replay can consult PayPal or re-initialize a pending session.
   const revision = cartRevision(cart)
   const fingerprint = sha256(JSON.stringify([cart.id,input.cart_revision,input.provider_id,'next_storefront',caller.actor ?? null]))
   const {rows} = await db.query(`SELECT * FROM ${table} WHERE cart_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC`,[cart.id])
@@ -413,6 +418,7 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
       throw new CheckoutError(409,'PAYMENT_SESSION_ALREADY_EXISTS')
   }
   const row = await db.transaction(async tx=>{
+    await fence(tx)
     const expires = new Date(Date.now()+15*60_000)
     const {rows:[a]} = await tx.query(`INSERT INTO ${table}(id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,cart_id,cart_revision,
       customer_id,provider_id,return_profile,payment_collection_id,amount_major,currency_code,state,order_id,expires_at,return_token_hash)

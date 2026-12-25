@@ -4,6 +4,7 @@ import { paymentFailure } from '../lib/payment-alerts'
 import { staffAudit } from '../lib/staff-audit'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
 import { database as paymentDatabase } from '../modules/payment-shared/security'
+import { paypalReference, unifiedWebhook } from '../modules/unified-payment/webhooks'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
@@ -219,6 +220,11 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/status', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/dispatch', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
+  { matcher: /^\/store\/payments(?:\/.*)?$/i, bodyParser:{sizeLimit:'24kb'}, middlewares:[privateStoreHeaders,validateCartBearer] },
+  { matcher: '/store/payments/intents/:ref/verify', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/intents/:ref/cancel', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/returns/confirm', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/intents', method:'POST', middlewares:[limitPaymentReturns] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
   { matcher: /^\/store\/guest-favorites(?:\/.*)?$/i, bodyParser: { sizeLimit: '2kb' }, middlewares: [privateAccountHeaders] },
@@ -252,6 +258,13 @@ export default defineMiddlewares({ routes: [
     middlewares: [limitSelfServeDeposits] },
   { matcher: '/hooks/payment/paypal_paypal', method: 'POST', bodyParser:{preserveRawBody:true,sizeLimit:'256kb'}, middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
+    try {
+      const unified=await paypalReference(event)
+      if (unified) {
+        await unifiedWebhook(req,res,'paypal',unified,event)
+        return
+      }
+    } catch { res.status(503).json({code:'CONFIRMATION_UNAVAILABLE'});return }
     if (event?.event_type === 'CHECKOUT.ORDER.APPROVED') {
       await approvedPayPalWebhook(req,res,event)
       return

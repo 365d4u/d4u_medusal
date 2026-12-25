@@ -33,6 +33,7 @@ export function retryLink(row:Row) {
   const origin=secureEmailUrl(process.env.STOREFRONT_URL)
   if(!origin || origin.port) throw new Error('A secure storefront URL is required')
   if(row.target_type==='cart') return origin.origin+'/checkout'
+  if(row.target_type==='payment_card' && /^[\w-]{43}$/.test(row.token)) return origin.origin+'/pay/'+row.token
   // This is the existing public payment page. No raw invoice token, gateway
   // session, user-provided return URL or auto-charge action goes in the mail.
   const {invoiceSharePath}:typeof import('./invoices')=require('./invoices')

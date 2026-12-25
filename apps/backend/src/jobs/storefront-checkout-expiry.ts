@@ -42,6 +42,7 @@ export default async function expireStorefrontCheckouts(container: MedusaContain
     FROM due WHERE a.id=due.id`,[rows.map(row=>row.id)])
   await db.query(`WITH due AS (
     SELECT h.id FROM d4u_catalog_sale_hold h WHERE h.status='held' AND h.expires_at<=now() AND h.deleted_at IS NULL
+      AND NOT starts_with(h.attempt_id,'upi_') AND NOT starts_with(h.attempt_id,'d4u_pi_')
       AND NOT EXISTS (SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE a.id=h.attempt_id AND a.deleted_at IS NULL
         AND (a.state IN ('captured_order_pending','completed') OR (${grace}) OR (${checkPayPal}) OR ${captured('a.payment_session_id')}))
       AND NOT (starts_with(h.attempt_id,'native:') AND (${captured('substr(h.attempt_id,8)')}))

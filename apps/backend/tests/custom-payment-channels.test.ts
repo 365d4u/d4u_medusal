@@ -247,7 +247,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(reverse(),disabledRefund)
   assert.ok(!routes.some(path=>/refund/i.test(path)))
   assert.deepEqual((await pg.query('SELECT gateway_family,allocation_status FROM d4u_payment_gateway_evidence WHERE session_id=$1',
-    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'manual_resolution_required' }])
+    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'unallocated_extra_capture' }])
   const query = { actor: finance, body: {} }
   const refunds = await listRefunds(rt, query)
   assert.deepEqual(refunds.refunds,[])

@@ -1,6 +1,7 @@
 import { legacyPaymentStatus } from './woo-payment-status'
 import { paymentAlert } from './payment-alerts'
 import type { TrackingClient } from '../modules/tracking/service'
+import { blockedByUnified, invoiceKey, withLegacyClaim } from '../modules/payment-shared/target'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
@@ -360,9 +361,14 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
   }
   await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
-export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
+function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>):Promise<T>{
   return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
-    record=await invoiceRecord(String(record.display_id))
+    const current=await invoiceRecord(String(record.display_id))
+    return withLegacyClaim(db(),invoiceKey(current.order_id),()=>{throw unconfirmed()},()=>write(current))
+  },{timeout:8})
+}
+export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
+  return legacyInvoiceWrite(scope,record,async record=>{
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
     if (await allocatedInvoice(record.order_id)) return completeInvoiceLocked(scope,record,'webhook')
@@ -380,7 +386,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     const settled=await retireInvoiceSelection(scope,record,order,next)
     if (settled) return settled
     return {invoice:invoiceView(next,await invoiceOrder(scope,next))}
-  },{timeout:8})
+  })
 }
 async function canSupersedeOceanSession(scope:any,record:any,order:any,session:any): Promise<boolean> {
   if (session.authorized_at!=null || session.deleted_at || session.data?.capture_id!=null ||
@@ -412,8 +418,7 @@ function reusableInvoiceReturn(record:InvoiceLink,data:any) {
   })
 }
 export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient,returnKey?:string){
-  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
-    record=await invoiceRecord(String(record.display_id))
+  return legacyInvoiceWrite(scope,record,async record=>{
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
     if (await allocatedInvoice(record.order_id)) {
@@ -481,7 +486,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     // A repaired older session above must never inherit the retrying device.
     await freeze(result.id,client)
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
-  },{timeout:8})
+  })
 }
 // A recovery may only finish the specific installment that supplied the
 // stored success. Never fall back to another session (especially PayPal).
@@ -517,6 +522,10 @@ async function postInvoice(scope:any,record:any,source:InvoiceSource){
     if(['canceled','cancelled'].includes(order.status))throw invalid('This invoice is canceled.')
     const view=invoiceView(record,order)
     if(view.status==='paid'||view.status==='refunded'||order.legacy_status==='canceled')return {invoice:view}
+    if (await blockedByUnified(db(),[invoiceKey(record.order_id)]) ||
+        (await db().query(`SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='invoice'
+          AND target_ref=$2 AND allocation_status='manual_resolution_required'`,[businessEnvironment(),record.order_id])).rows.length)
+      throw unconfirmed()
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     // A signed successful card receipt, including an earlier selection, wins before any new PayPal capture.
     const confirmed:any[]=[]
@@ -576,9 +585,9 @@ async function postInvoice(scope:any,record:any,source:InvoiceSource){
       throw new Error('Captured invoice awaiting posting')
     return {invoice}
 }
-async function allocatedInvoice(order:string) {
-  return (await db().query(`SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1
-    AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'`,[businessEnvironment(),order])).rows.length>0
+export async function allocatedInvoice(order:string) {
+  return await blockedByUnified(db(),[invoiceKey(order)]) || (await db().query(`SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1
+    AND target_type='invoice' AND target_ref=$2 AND allocation_status IN ('allocated','manual_resolution_required')`,[businessEnvironment(),order])).rows.length>0
 }
 export async function invoiceForSession(scope:any,sessionId:string){
   const session=await scope.resolve(Modules.PAYMENT).retrievePaymentSession(sessionId)

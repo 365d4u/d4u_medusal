@@ -691,7 +691,7 @@ test('Two verified single captures competing for the last balance produce one po
   assert.equal((await getOrder(pg, o.id)).paid_total_cents, 300)
 })
 
-test('Verified single and card payments survive review and repricing when their allocations fit the live balances', async t => {
+test('Direct tranches require the original order version while cards retain their allocation checks after review', async t => {
   const { rt, pg, draft, pay, card, session, psp } = await setup(t)
   for (const combined of [false, true]) {
     const o = await draft()
@@ -709,7 +709,13 @@ test('Verified single and card payments survive review and repricing when their 
     assert.equal(after.current_stage, before.current_stage)
     assert.equal(after.paid_total_cents, before.paid_total_cents)
     if (c) await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 151000, revision_reason: 'Stone upgrade' } })
-    await confirmCustomWebhook(rt, c ? 'ocean' : 'paypal', intent.intent_no, notice)
+    if (!c) {
+      await assert.rejects(confirmCustomWebhook(rt,'paypal',intent.intent_no,notice),{code:'UNALLOCATED_NEEDS_REFUND'})
+      assert.equal((await getIntent(pg,intent.id)).status,'unallocated_needs_refund')
+      assert.equal((await getOrder(pg,o.id)).paid_total_cents,10000)
+      continue
+    }
+    await confirmCustomWebhook(rt,'ocean',intent.intent_no,notice)
     assert.equal((await getIntent(pg, intent.id)).status, 'settled')
     assert.equal((await getOrder(pg, o.id)).paid_total_cents, 10300)
   }

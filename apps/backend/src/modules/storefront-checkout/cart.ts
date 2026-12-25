@@ -31,7 +31,7 @@ export function checkoutNative(scope: MedusaContainer) {
       if (row.metadata?.d4u_cart_merge_pending) throw new CheckoutError(409,'CART_REFRESH_REQUIRED')
       return row as any
     },
-    async validate(cart: any) {
+    async validate(cart: any, lockedVariants?:ReadonlySet<string>) {
       requirePaymentDetails(cart)
       if (!(Number(cart.total)>0) || !cart.items.length)
         throw new CheckoutError(409,'CART_INCOMPLETE')
@@ -45,7 +45,7 @@ export function checkoutNative(scope: MedusaContainer) {
           throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
         item.variant = v
         if (item.product) Object.assign(item.product,pricing.get(item.product_id))
-        checkStandardItem(item,cart.currency_code)
+        checkStandardItem(item,cart.currency_code,lockedVariants?.has(item.variant_id))
         const n = (quantity.get(v.id) ?? 0)+Number(item.quantity)
         quantity.set(v.id,n)
         if (managed.includes(v.id) && n > Number(stock[v.id]?.availability ?? 0)) throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')

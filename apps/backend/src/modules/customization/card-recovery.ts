@@ -1,5 +1,6 @@
 import type { PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { paymentTargetId } from '../../shared/contracts'
+import { blockedByUnified, customKeys } from '../payment-shared/target'
 import { sha256 } from '../payment-shared/security'
 import { CustomizationError, type Connection, type PaymentCard } from './store'
 import { isOceanInstallment } from './payment-provider'
@@ -57,6 +58,7 @@ export function recoveryView(i: PaymentIntent, safe = false) {
 // Readers project only the current card's opaque intent ID, never another card's credentials.
 // Writers hold the card and selected order/bill locks across this read and the insert.
 export async function pendingIntent(db: Connection, cardId: string | null, ids: string[], except?: string) {
+  if (await blockedByUnified(db,customKeys(cardId,ids),except)) return {unified:true as const,payment_card_id:null}
   return (await db.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent
     WHERE deleted_at IS NULL AND id IS DISTINCT FROM $3 AND
       (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR selected_order_ids_json ?| $2::text[])
@@ -79,7 +81,7 @@ export async function cardPendingView(db: Connection, card: PaymentCard) {
   if (card.status !== 'open') return
   const i = await pendingIntent(db,card.id,card.items_json.map(paymentTargetId))
   if (!i) return
-  if (i.payment_card_id !== card.id) return { intent_id:undefined,status:'pending', safe_to_retry:false, can_request_cancel:false,
+  if ('unified' in i || i.payment_card_id !== card.id) return { intent_id:undefined,status:'pending', safe_to_retry:false, can_request_cancel:false,
     retry_after_seconds:30, manual_review:true }
   return { ...recoveryView(i), status:i.status,
     ...(i.payment_provider.startsWith('paypal_') && {intent_id:probeId(i.id)}) }
