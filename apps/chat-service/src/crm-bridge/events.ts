@@ -10,7 +10,7 @@ import type { Streams } from '../stream'
 const mismatch = ()=>new ChatError(422,'CHAT_BINDING_CONFLICT')
 type MessageEvent = Extract<CrmSyncEvent,{type:'customer.visible_message.upserted'|'customer.visible_message.deleted'}>
 type Binding = {medusa_customer_id:string;merged_flow_crm_id:string|null;flow_crm_id:string|null;live_chat_crm_id:string|null;
-  external_conversation_id:string;display_name:string}
+  external_conversation_id:string;display_name:string;allow_crm_history:boolean}
 
 async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   const {rows:[match]} = await tx.query(`SELECT * FROM chat_messages WHERE external_message_id=$1 OR crm_message_id=$2 LIMIT 1`,
@@ -18,15 +18,22 @@ async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   const id = d.medusa_customer_id ?? match?.medusa_customer_id
   const crm = d.canonical_crm_id ?? match?.crm_id
   if (!crm || (id && match && id!==match.medusa_customer_id)) throw mismatch()
+  const conversation = 'channel' in d && d.channel==='web_live_chat' ? d.external_conversation_id : null
   const {rows} = await tx.query<Binding>(id ?
     'SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 FOR UPDATE' :
-    `SELECT * FROM chat_customer_bindings WHERE coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id)=$1
-      LIMIT 2 FOR UPDATE`,[id ?? crm])
+    conversation ? 'SELECT * FROM chat_customer_bindings WHERE external_conversation_id=$1 FOR UPDATE' :
+    `SELECT * FROM chat_customer_bindings WHERE allow_crm_history
+      AND coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id)=$1 LIMIT 2 FOR UPDATE`,[id ?? conversation ?? crm])
   if (rows.length>1) throw mismatch()
   const b = rows[0]
   if (!b) return
-  if (d.external_conversation_id && 'channel' in d && d.channel==='web_live_chat' &&
-      d.external_conversation_id!==b.external_conversation_id) throw mismatch()
+  if (conversation && conversation!==b.external_conversation_id) throw mismatch()
+  // Web-only replies must name this account, its conversation or a known local message.
+  // Never derive ownership from a previous CRM binding or attach a new one here.
+  if (!b.allow_crm_history) {
+    if ('channel' in d && (d.channel!=='web_live_chat' || match?.is_history)) return
+    return b
+  }
   const current = b.merged_flow_crm_id ?? b.flow_crm_id ?? b.live_chat_crm_id
   if (current && current!==crm) throw mismatch()
   if (!current) {
@@ -70,7 +77,7 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
       channel,direction,sender_role,sender_display_name,kind,delivery_status,is_deleted,occurred_at,crm_revision)
       VALUES($1,$2,$3,$4,$5,'web_live_chat','outbound','support','365D4U Support','text','sent',true,now(),$6)`,
       [randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.crm_message_id,d.external_message_id,d.revision ?? '0'])
-    return old?{deleted:old.id}:undefined
+    return old && (b.allow_crm_history || (old.channel==='web_live_chat' && !old.is_history)) ? {deleted:old.id} : undefined
   }
   const data = event.data
   if (!old) {
@@ -101,11 +108,11 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
 async function notify(pool:Pool,streams:Streams,b:Binding,change:Awaited<ReturnType<typeof apply>>) {
   if (!change) return
   const id = b.medusa_customer_id
-  await streams.publish(id,b.flow_crm_id,change.message?{type:'message.upserted',message:change.message}:
+  await streams.publish(id,b,change.message?{type:'message.upserted',message:change.message}:
     {type:'message.deleted',id:change.deleted})
   if (change.message?.deliveryStatus==='delivered')
-    await streams.publish(id,b.flow_crm_id,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
-  await streams.publish(id,b.flow_crm_id,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,flow_crm_id:b.flow_crm_id})})
+    await streams.publish(id,b,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
+  await streams.publish(id,b,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,...b})})
 }
 
 export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
@@ -113,10 +120,10 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
     const d = event.data
     // Only the CRM-owned link can change. Existing logs and uploads never move between Medusa users.
     const {rows} = await pool.query(`UPDATE chat_customer_bindings SET live_chat_crm_id=$2,
-      history_backfilled_at=NULL,updated_at=now() WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL
+      history_backfilled_at=NULL,updated_at=now() WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL AND allow_crm_history
       AND ($3::text IS NULL OR live_chat_crm_id IS NULL OR live_chat_crm_id=$3 OR live_chat_crm_id=$2) RETURNING *`,
       [d.medusa_customer_id,d.crm_id,d.from_crm_id])
-    for (const b of rows) await streams.publish(b.medusa_customer_id,null,{type:'resync.required'})
+    for (const b of rows) await streams.publish(b.medusa_customer_id,b,{type:'resync.required'})
     return true
   }
   if (event.type==='customer.merged') {
@@ -131,7 +138,7 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
         WHERE medusa_customer_id=$1 AND crm_id=$2`,[b.medusa_customer_id,from,to])
       return rows
     })
-    for (const b of owners) await streams.publish(b.medusa_customer_id,b.flow_crm_id,{type:'resync.required'})
+    for (const b of owners) await streams.publish(b.medusa_customer_id,b,{type:'resync.required'})
     return true
   }
   const result = await transaction(pool,async tx=>{

@@ -21,7 +21,6 @@ import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-history'
 import { issueChatSession } from './chat-session'
-import { flowCrmId } from '../../adapters/chat-sources'
 import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
@@ -30,7 +29,7 @@ import { mirrorDetail, mirrorProducts, mirrorRows, shadowProducts } from './flow
 import { claimFlowProducts } from './flow-products-write'
 import { scheduleFlowRefresh } from './flow-products-refresh'
 import { excludeLocalCustomOrders } from './studio-orders'
-import { accountEmail, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
+import { AccountInputError, accountEmail, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
 
 type Input<K extends keyof typeof accountInput> = ReturnType<typeof accountInput[K]>
 export interface AccountDependencies {
@@ -39,7 +38,6 @@ export interface AccountDependencies {
   secret: string
   mailer(): OtpSender
   google: typeof verifyGoogleToken
-  lookupChatCrm?: typeof flowCrmId
   readChats?: typeof chatHistory
   studioOrders?: typeof flowStudioOrders
   studioOrderDetail?: typeof flowStudioOrderDetail
@@ -47,7 +45,7 @@ export interface AccountDependencies {
 }
 
 export function accountService({ db, native, secret, mailer, google, onRegistered,
-  lookupChatCrm = flowCrmId, readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
+  readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
   function trackRegistration(id: string, method: RegistrationMethod, anonymousId?: string, client?: TrackingClient) {
     if (!onRegistered) return
     bestEffort(async ()=>{
@@ -135,6 +133,18 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       if (rows.length) throw verificationRequired()
       return email
     })
+  }
+  // A native Bearer without a storefront family is authenticated by validateAccountAccess.
+  // Never use that token, or an unverified mailbox, as proof of historical ownership.
+  async function chatMailbox(id:string, family:unknown) {
+    if (family===undefined) return null
+    if (typeof family!=='string' || !family) throw revoked()
+    try { return await verifiedMailbox(id,family,'CHAT_VERIFICATION_REQUIRED') }
+    catch (error) {
+      if (error instanceof AccountInputError || (error instanceof AccountError &&
+        ['CHAT_VERIFICATION_REQUIRED','IDENTITY_CONFLICT'].includes(error.code))) return null
+      throw error
+    }
   }
   async function readMirror<T>(id: string, family: unknown, load: (work: AccountWork, email: string) => Promise<T>) {
     const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
@@ -326,11 +336,11 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
     paymentRequests: (id: string, input: Input<'orders'>) => db.run(work => paymentRequests(work,id,input.limit,input.offset)),
     async chatSession(id:string, family:unknown) {
-      const email = await verifiedMailbox(id,family,'CHAT_VERIFICATION_REQUIRED')
+      const email = await chatMailbox(id,family)
       const customer = await native.get(id)
       const name = [customer.first_name,customer.last_name].filter(Boolean).join(' ').trim().slice(0,200)
-      const session = await issueChatSession(db,{id,email,name},lookupChatCrm)
-      if (await verifiedMailbox(id,family,'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+      const session = await issueChatSession(db,{id,email,name})
+      if (await chatMailbox(id,family) !== email) return issueChatSession(db,{id,email:null,name})
       return session
     },
     async chatMedia(id: string, family: unknown, key: string) {

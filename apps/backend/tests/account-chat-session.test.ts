@@ -11,14 +11,16 @@ import { Migration20261223052300 } from '../src/modules/customer-account/migrati
 import { liveChatClaims, chatSessionResponse } from '../src/shared/contracts/live-chat'
 
 test('POST /store/account/chat-session verifies the actor and keeps Flow decisions read-only',async t=>{
+  const env = {...process.env}
+  t.after(()=>{ process.env = env })
   const {pg} = await fixture()
   t.after(()=>pg.close())
   const f = await accountFixture(pg,'local-test')
-  Object.assign(f.users[0],{has_account:true,first_name:'Ali'})
+  Object.assign(f.users[0],{email:'demo.phase4@test.365d4u.com',has_account:true,first_name:'Ali'})
   const service = accountService(f.deps)
-  await service.requestOtp({email:'pre@account.test'},'local')
-  const login = await service.verifyOtp({email:'pre@account.test',code:f.messages.at(-1)!.code})
-  await pg.exec(`CREATE VIEW customer AS SELECT 'cus_account'::text id,'pre@account.test'::text email,
+  await service.requestOtp({email:'demo.phase4@test.365d4u.com'},'local')
+  const login = await service.verifyOtp({email:'demo.phase4@test.365d4u.com',code:f.messages.at(-1)!.code})
+  await pg.exec(`CREATE VIEW customer AS SELECT 'cus_account'::text id,'demo.phase4@test.365d4u.com'::text email,
     true has_account,NULL::timestamptz deleted_at,NULL::jsonb metadata`)
   for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300]) {
     const migration = new Migration(null!,null!)
@@ -28,10 +30,11 @@ test('POST /store/account/chat-session verifies the actor and keeps Flow decisio
   const secret = 'test-only'.repeat(6)
   process.env.LIVE_CHAT_JWT_SECRET = secret
   process.env.LIVE_CHAT_API_BASE_URL = 'https://example.test/chat'
-  let calls = 0
-  const deps = {...f.deps,lookupChatCrm:async()=>{ calls++; return null }}
+  delete process.env.FLOW_STUDIO_ORDERS_TOKEN
+  const http = t.mock.method(globalThis,'fetch',async()=>assert.fail('Unexpected HTTP request'))
+  const deps = f.deps
   const auth = decode(login.access_token)
-  async function request(expected:number,claims:unknown=auth) {
+  async function request(expected:number,claims:unknown=auth,enabled=true) {
     const req = {scope:{resolve:(key:string)=>key==='logger'?console:deps},auth_context:claims,body:{medusa_customer_id:'another'}}
     let status = 0
     let body:unknown
@@ -42,41 +45,89 @@ test('POST /store/account/chat-session verifies the actor and keeps Flow decisio
     assert.equal(status,expected,JSON.stringify(body))
     if (expected!==200) { assert.doesNotMatch(JSON.stringify(body),/token/); return }
     const session = chatSessionResponse.parse(body)
-    assert.ok(session.enabled)
+    assert.equal(session.enabled,enabled)
+    if (!session.enabled) return
     const decoded = liveChatClaims.parse(verify(session.token,secret,{algorithms:['HS256']}))
     assert.equal(decoded.exp-decoded.iat,600)
     assert.equal(decoded.sub,'cus_account')
-    assert.equal(decoded.verified_email,'pre@account.test')
+    assert.equal(decoded.verified_email,decoded.allow_crm_history?'demo.phase4@test.365d4u.com':null)
     return decoded
+  }
+  async function restricted(claims:unknown=auth) {
+    const result = await request(200,claims)
+    assert.equal(result?.allow_crm_history,false)
+    assert.equal(result?.flow_crm_id,null)
+    assert.equal(result?.cus_code,null)
+    assert.equal(result?.verified_email,null)
   }
   await t.test('guest and preview actors rejected',async()=>{
     await request(401,null)
     await request(401,{actor_type:'user',actor_id:'admin'})
-    await request(403,{actor_type:'customer',actor_id:'cus_account',app_metadata:{}})
+    await request(401,{actor_type:'customer',actor_id:'cus_account',app_metadata:{d4u_account_access:true}})
+    await restricted({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'native',app_metadata:{}})
+  })
+  await t.test('only a fully unconfigured service is disabled',async()=>{
+    delete process.env.LIVE_CHAT_JWT_SECRET
+    await request(503)
+    delete process.env.LIVE_CHAT_API_BASE_URL
+    await request(200,auth,false)
+    process.env.LIVE_CHAT_JWT_SECRET = secret
+    await request(503)
+    process.env.LIVE_CHAT_API_BASE_URL = 'http://example.test/chat'
+    await request(503)
+    process.env.LIVE_CHAT_API_BASE_URL = 'https://example.test/chat'
   })
   await t.test('verified web-only customer has null CRM',async()=>{
-    assert.equal((await request(200))?.flow_crm_id,null)
-    assert.equal(calls,1)
-  })
-  await pg.exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('CUS1','84001');
-    INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id)
-      VALUES ('CID_'||repeat('A',32),'CUS1','pre@account.test','cus_account')`)
-  await t.test('existing family signs its sole approved ID',async()=>{
     const claims = await request(200)
+    assert.equal(claims?.flow_crm_id,null)
+    assert.equal(claims?.cus_code,null)
+    assert.equal(claims?.allow_crm_history,true)
+    assert.equal(http.mock.callCount(),0)
+  })
+  await pg.exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('CUS1',NULL);
+    INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id)
+      VALUES ('CID_'||repeat('A',32),'CUS1','demo.phase4@test.365d4u.com','cus_account')`)
+  await t.test('unverified emailpass cannot grant history, verified new account needs no Flow token',async()=>{
+    await f.deps.native.writePassword('cus_account','demo.phase4@test.365d4u.com','Test-password-123')
+    await restricted()
+    await pg.exec(`INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source,password_verified_at)
+      VALUES ('cus_account','account_verified',now()) ON CONFLICT(customer_id)
+      DO UPDATE SET password_verified_source='account_verified',password_verified_at=now()`)
+    const claims = await request(200)
+    assert.equal(claims?.allow_crm_history,true)
+    assert.equal(claims?.flow_crm_id,null)
+    assert.equal(claims?.cus_code,null)
+    assert.equal(http.mock.callCount(),0)
+  })
+  await t.test('existing family signs its sole approved ID',async()=>{
+    await pg.exec("UPDATE d4u_customer_profile SET crm_id='84001'")
+    const claims = await request(200)
+    assert.equal(claims?.allow_crm_history,true)
     assert.equal(claims?.flow_crm_id,'84001')
     assert.equal(claims?.cus_code,'CUS1')
   })
-  await t.test('conflict, revoked identity and cleared staging ID never fall back to new customer',async()=>{
+  await t.test('an unverified linked mailbox with a valid local CRM id is web-only',async()=>{
+    await pg.exec(`INSERT INTO d4u_customer_auth_identity
+      (id,customer_id,provider,provider_subject,email_normalized,email_verified)
+      VALUES ('test','cus_account','google','subject','demo.phase4@test.365d4u.com',false)`)
+    await restricted()
+    await pg.exec("UPDATE d4u_customer_auth_identity SET email_verified=true WHERE id='test'")
+  })
+  await t.test('conflict, revoked identity and cleared staging ID only grant web chat',async()=>{
     await pg.exec("UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus'")
-    await request(409)
+    await restricted()
     await pg.exec("UPDATE d4u_customer_profile SET audit_status='ok'; UPDATE d4u_customer_identity SET status='revoked'")
-    await request(409)
+    await restricted()
     await pg.exec("UPDATE d4u_customer_identity SET status='active'; INSERT INTO d4u_flow_customer_staging(flow_cus_id) VALUES ('CUS1')")
-    await request(409)
+    await restricted()
     await pg.exec("UPDATE d4u_customer_profile SET crm_id=NULL")
-    await request(409)
+    await restricted()
     await pg.exec("UPDATE d4u_customer_profile SET crm_id='84001'")
-    assert.equal(calls,1)
+    assert.equal(http.mock.callCount(),0)
     assert.equal((await pg.query<{crm_id:string}>('SELECT crm_id FROM d4u_customer_profile')).rows[0].crm_id,'84001')
+  })
+  await t.test('revoked session remains unauthorized even for web-only chat',async()=>{
+    await pg.exec('UPDATE d4u_customer_refresh_session SET revoked_at=now()')
+    await request(401)
   })
 })

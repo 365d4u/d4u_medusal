@@ -52,3 +52,8 @@ ALTER TABLE chat_messages
   ADD COLUMN IF NOT EXISTS is_edited BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS cards_json JSONB NOT NULL DEFAULT '[]';
+
+-- Keep the authorization at enqueue time across retries and session changes.
+ALTER TABLE chat_customer_bindings ADD COLUMN IF NOT EXISTS allow_crm_history BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS allow_crm_history BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE chat_read_cursors ADD COLUMN IF NOT EXISTS web_read_sequence_id BIGINT NOT NULL DEFAULT 0;

@@ -6,7 +6,7 @@ import { visible, scope, publicMessage } from './db/messages'
 import { ChatError } from './config'
 
 const prefix = 'chat:customer:'
-type Listener = { send:(e:ChatStreamEvent,flow:string|null)=>void; close:()=>void }
+type Listener = { send:(e:ChatStreamEvent,flow:string|null,history:boolean)=>void; close:()=>void }
 
 export class Streams {
   readonly redis:Redis
@@ -21,10 +21,10 @@ export class Streams {
       const group = this.listeners.get(topic.slice(prefix.length))
       if (!group) return
       try {
-        const {event,flow,workspace} = JSON.parse(body)
+        const {event,flow,workspace,history=true} = JSON.parse(body)
         if (workspace!==this.workspace) return
         const validated = chatStreamEvent.parse(event)
-        for (const item of group) item.send(validated,flow)
+        for (const item of group) item.send(validated,flow,history)
       } catch { console.warn('Ignored invalid chat event') }
     })
   }
@@ -37,8 +37,8 @@ export class Streams {
     this.subscriber.disconnect()
     this.redis.disconnect()
   }
-  async publish(id:string,flow:string|null,event:ChatStreamEvent) {
-    try { await this.redis.publish(prefix+id,JSON.stringify({flow,event,workspace:this.workspace})) }
+  async publish(id:string,scope:Pick<LiveChatClaims,'flow_crm_id'|'allow_crm_history'>,event:ChatStreamEvent) {
+    try { await this.redis.publish(prefix+id,JSON.stringify({flow:scope.flow_crm_id,history:scope.allow_crm_history,event,workspace:this.workspace})) }
     catch { console.warn('Chat broadcast unavailable, clients must resync'); this.disconnect() }
   }
   async limit(id:string,action:string,max:number) {
@@ -70,7 +70,9 @@ export class Streams {
     }
     const item:Listener = {
       close:()=>res.end(),
-      send:(event,flow)=>{
+      send:(event,flow,history)=>{
+        if (history!==a.allow_crm_history) return item.close()
+        if (!history && event.type==='message.upserted' && event.message.channel!=='web_live_chat') return
         if (flow!==a.flow_crm_id || Date.now()>=a.exp*1000) return item.close()
         if (!pending) push(event)
         else if (pending.length<100) pending.push(event)
@@ -89,7 +91,7 @@ export class Streams {
     })
     try {
       if (since!==undefined) {
-        const {rows} = await pool.query(`SELECT m.* ${visible} AND m.sequence_id>$3 ORDER BY m.sequence_id LIMIT 101`,
+        const {rows} = await pool.query(`SELECT m.* ${visible} AND m.sequence_id>$4 ORDER BY m.sequence_id LIMIT 101`,
           [...scope(a),since])
         if (rows.length>100) push({type:'resync.required'})
         else for (const m of rows) push({type:'message.upserted',message:publicMessage(m)})

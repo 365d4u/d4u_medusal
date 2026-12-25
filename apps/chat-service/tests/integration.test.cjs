@@ -51,7 +51,11 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal(input.account_id,'wlc_testing')
     assert.equal(input.schema_version,1)
     assert.equal(input.event_type,'customer.message.created')
-    assert.equal(input.customer_profile.verified_email,input.medusa_customer_id+'@example.test')
+    if (input.medusa_customer_id==='limited') {
+      assert.equal(input.customer_profile.verified_email,null)
+      assert.equal(input.crm_id,null)
+      assert.equal(input.cus_code,null)
+    } else assert.equal(input.customer_profile.verified_email,input.medusa_customer_id+'@example.test')
     assert.equal(req.headers.authorization,undefined)
     assert.equal(req.headers.cookie,undefined)
     if (input.text==='early echo') await echo(input)
@@ -243,25 +247,29 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal(new URL(r.json().url).searchParams.get('X-Amz-Expires'),'1800')
     }
   })
+  const open = async(auth,seq)=>{
+    const controller = new AbortController()
+    const response = await fetch(base+'/v1/chat/stream',{headers:{authorization:auth,'Last-Event-ID':seq},signal:controller.signal})
+    assert.equal(response.headers.get('x-accel-buffering'),'no')
+    const reader = response.body.getReader()
+    let buffer = ''
+    return {abort:()=>controller.abort(),async next(){
+      const timer = setTimeout(()=>controller.abort(),4000)
+      try {
+        while (!buffer.includes('\n\n')) {
+          const {done,value} = await reader.read()
+          assert.equal(done,false,'stream closed unexpectedly')
+          buffer+=new TextDecoder().decode(value)
+        }
+        const i = buffer.indexOf('\n\n')
+        const data = buffer.slice(0,i)
+        buffer = buffer.slice(i+2)
+        return data
+      } finally { clearTimeout(timer) }
+    }}
+  }
   await t.test('SSE replay and Redis fan-out are isolated per customer and release listeners',async()=>{
     const replay = await send(alice,'catchup','catch up')
-    const open = async(auth,seq)=>{
-      const controller = new AbortController()
-      const response = await fetch(base+'/v1/chat/stream',{headers:{authorization:auth,'Last-Event-ID':seq},signal:controller.signal})
-      assert.equal(response.headers.get('x-accel-buffering'),'no')
-      const reader = response.body.getReader()
-      let buffer = ''
-      return {abort:()=>controller.abort(),async next(){
-        const timer = setTimeout(()=>controller.abort(),4000)
-        try {
-          while (!buffer.includes('\n\n')) buffer+=new TextDecoder().decode((await reader.read()).value)
-          const i = buffer.indexOf('\n\n')
-          const data = buffer.slice(0,i)
-          buffer = buffer.slice(i+2)
-          return data
-        } finally { clearTimeout(timer) }
-      }}
-    }
     const first = await open(alice,String(BigInt(replay.sequenceId)-1n))
     const second = await open(alice,replay.sequenceId)
     const other = await open(bob,replay.sequenceId)
@@ -358,6 +366,60 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     const [stored] = await sql("SELECT crm_revision FROM chat_messages WHERE crm_message_id='160'")
     assert.equal(stored.crm_revision,'5')
     await close()
+  })
+  await t.test('web-only scope isolates stale CRM links, replay, reads, uploads, pushes and queued delivery',async()=>{
+    const sub = 'limited'
+    const old = token(sub)
+    await req(old,'bootstrap')
+    await sync('customer.identity_reassigned',{medusa_customer_id:sub,crm_id:'84999'})
+    const record = {...event,canonical_crm_id:'84999',crm_message_id:'private',text:'hidden',kind:'image',
+      attachments:[{type:'image',url:'https://img.3654u.top/crm/message/a.jpg'}]}
+    await sync('customer.visible_message.upserted',record)
+    const [hidden] = (await req(old,'messages')).messages
+    assert.equal((await req(old,'bootstrap')).unreadCount,1)
+    const auth = 'Bearer '+jwt.sign({sub,flow_crm_id:null,cus_code:null,display_name:'Customer',
+      allow_crm_history:false,verified_email:null},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    const before = historyReads
+    const boot = await req(auth,'bootstrap')
+    assert.deepEqual(boot.channels,['web_live_chat'])
+    assert.equal(boot.unreadCount,0)
+    await req(old,'bootstrap',null,401)
+    assert.deepEqual((await req(auth,'messages')).messages,[])
+    await req(auth,'read',{last_read_sequence_id:hidden.sequenceId},400)
+    await req(auth,'media/'+hidden.attachments[0].uploadId,null,404)
+    const first = await send(auth,'first','web only')
+    await run()
+    const input = sent.find(x=>x.external_message_id && x.text==='web only')
+    assert.ok(input)
+    await echo(input)
+    const stream = await open(auth,'0')
+    try {
+      assert.match(await stream.next(),/web only/)
+      await sync('customer.visible_message.upserted',{...record,medusa_customer_id:sub,crm_message_id:'hidden2'})
+      await streams.publish(sub,{flow_crm_id:null,allow_crm_history:false},{type:'message.upserted',message:hidden})
+      const reply = await webhook({account_id:'wlc_testing',channel:'web_live_chat',medusa_customer_id:sub,
+        external_conversation_id:input.external_conversation_id,canonical_crm_id:'701',crm_message_id:'reply',
+        crm_conversation_id:'web',idempotency_key:'web-only',send_command_id:'cmd-web',kind:'text',
+        text:'own reply',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()})
+      assert.equal(reply.statusCode,200,reply.body)
+      assert.match(await stream.next(),/own reply/)
+      assert.match(await stream.next(),/"unreadCount":1/)
+    } finally { stream.abort() }
+    const page = await req(auth,'messages?after_seq='+first.sequenceId)
+    assert.deepEqual(page.messages.map(m=>m.text),['own reply'])
+    assert.deepEqual((await req(auth,'messages?channel=whatsapp')).messages,[])
+    assert.equal((await req(auth,'read',{last_read_sequence_id:page.messages[0].sequenceId})).unreadCount,0)
+    assert.equal(historyReads,before)
+    const [b] = await sql('SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1',[sub])
+    assert.equal(b.verified_email,null)
+    assert.equal(b.live_chat_crm_id,'84999')
+    await send(auth,'delayed','limited at enqueue')
+    const fresh = 'Bearer '+jwt.sign({sub,flow_crm_id:'84999',cus_code:'CUS1',display_name:'Customer',
+      iat:Number(b.session_iat)+1,verified_email:sub+'@example.test'},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    await req(fresh,'bootstrap')
+    await run()
+    assert.ok(sent.some(m=>m.text==='limited at enqueue'))
+    await req(auth,'bootstrap',null,401)
   })
   await t.test('per-customer quotas and stale-session protections',async()=>{
     const auth = token('quota')
