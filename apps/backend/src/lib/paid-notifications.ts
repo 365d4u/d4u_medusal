@@ -119,7 +119,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
       verifyNotification(receipt,creds.account,creds.terminal,creds.code)
       verifyPlanIdentity(plan.method,payment.data.binding,receipt)
     } else verifyNotification(receipt,account,terminal,secureCode)
-    if(oceanFinality('notification',receipt,payment.data?.binding)!=='captured'||receipt.order_number!==(payment.data.binding.order_number??sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
+    if(oceanFinality('notification',receipt,payment.data?.binding)!=='captured'||receipt.order_number!==(payment.data.binding.order_number || payment.data.binding.ocean_order_number || sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
   // Keep the scan cutoff and idempotency keys tied to the actual posting.

@@ -26,7 +26,7 @@ export function isOceanCustomerCancellation(receipt?: Record<string, unknown>) {
 export function installmentApproved(session: string, provider: string, binding?: Record<string,unknown>,
   receipt?: Record<string,unknown>) {
   if (!binding || !plans.some(p=>p.id===provider && p.method===binding.method) || !session || binding.session_id!==session ||
-      !receipt || !matchesPlanReceipt(binding,receipt) || receipt.order_number!==(binding.order_number??session) ||
+      !receipt || !matchesPlanReceipt(binding,receipt) || receipt.order_number!==(binding.order_number || binding.ocean_order_number || session) ||
       typeof binding.currency!=='string' || receipt.order_currency!==binding.currency ||
       !preauthTypes.includes(String(receipt.payment_authType)) || !['-1','1'].includes(String(receipt.payment_status)) ||
       !/^80000(?::|$)/.test(String(receipt.payment_details))) return false
@@ -38,7 +38,7 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
   binding?: Record<string,unknown> | null) {
   const result = source === 'notification' ? data?.payment_status : data?.payment_results
   const auth = source === 'notification' ? data?.payment_authType : data?.auth_status
-  if (source==='notification' && data && binding && binding.session_id && (binding.order_number??binding.session_id)===data.order_number &&
+  if (source==='notification' && data && binding && binding.session_id && (binding.order_number || binding.ocean_order_number || binding.session_id)===data.order_number &&
       (typeof auth==='string' || typeof auth==='number') && preauthTypes.includes(String(auth)) &&
       matchesPlanReceipt(binding,data)) {
     if (result==='1' || result===1) return 'captured'
@@ -55,7 +55,7 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
 export const boundInstallmentSql = (payload: string, row: string, session: string) => `(
   ${payload}->>'payment_authType' IN ('${preauthTypes.join("','")}')
   AND ${payload}->>'response_type'='1' AND ${payload}->>'notice_type'='transaction'
-  AND coalesce(${row}.data->'binding'->>'order_number',${session})=${payload}->>'order_number'
+  AND coalesce(nullif(${row}.data->'binding'->>'order_number',''),nullif(${row}.data->'binding'->>'ocean_order_number',''),${session})=${payload}->>'order_number'
   AND ${row}.data->'binding'->>'session_id'=${session}
   AND nullif(${row}.data->'binding'->>'trade_id','')=${payload}->>'payment_id'
   AND lower(${row}.data->'binding'->>'method')=lower(${payload}->>'methods')

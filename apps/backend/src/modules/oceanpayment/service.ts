@@ -43,7 +43,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (this.plan && !profile && !invoice) throw new Error('Managed invoice required')
     if (this.plan && options.environment!=='production') throw new Error('Live installment terminal not available')
     const orderNumber = invoice ? await oceanInvoiceReference(this.options.database_url,invoice,id) : id
-    const reference = invoice ? {order_number:orderNumber} : {}
+    const reference = {order_number:orderNumber}
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
     if (this.plan) {
       const credentials = this.credentials(options)
@@ -96,7 +96,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
       return {receipt,binding,state:'declined' as const}
     } else verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
     verifyPlanIdentity(this.method,binding,receipt)
-    if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number ?? binding.session_id)) throw new Error("Receipt does not match the signed session")
+    if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number || binding.ocean_order_number || binding.session_id)) throw new Error("Receipt does not match the signed session")
     return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
@@ -161,7 +161,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     verifyNotification(fields, credentials.account, credentials.terminal, credentials.code)
     const binding = this.binding(session.data)
     verifyPlanIdentity(this.method,binding,fields)
-    if (binding.session_id !== sessionId || (binding.order_number ?? binding.session_id) !== fields.order_number) throw new Error("Session mismatch")
+    if (binding.session_id !== sessionId || (binding.order_number || binding.ocean_order_number || binding.session_id) !== fields.order_number) throw new Error("Session mismatch")
     if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
       throw new Error('Receipt does not match the signed session')
     if (!await recordOceanNotice(this.options.database_url,binding,fields)) return {action:'not_supported'}

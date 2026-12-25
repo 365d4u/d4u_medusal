@@ -232,6 +232,9 @@ test('expired installments require the original capability and confirmed remote 
   await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
   assert.equal(calls,0)
   await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
+  // A subsequent retry must still perform both check and signed close when Medusa removes the session.
+  await pg.exec(`UPDATE d4u_storefront_checkout_attempt SET gateway_binding=(SELECT data FROM payment_session WHERE id='payses_1');
+    DELETE FROM payment_session WHERE id='payses_1'`)
   assert.equal((await cancel()).safe_to_retry,true)
   assert.equal((await cancel()).state,'cancelled')
   assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)

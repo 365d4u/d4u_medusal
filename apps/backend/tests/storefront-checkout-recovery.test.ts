@@ -16,7 +16,9 @@ import { POST as postCreate } from '../src/api/store/checkout/attempts/route'
 import expire from '../src/jobs/storefront-checkout-expiry'
 import PayPal from '../src/modules/paypal/service'
 import { database, saveStorefrontAction, seal, storefrontReturnToken, sha256 } from '../src/modules/payment-shared/security'
-import { completeAttempt, createAttempt, readAttempt } from '../src/modules/storefront-checkout/attempts'
+import { environmentConnections, encryptConnections } from '../src/lib/payment-connections'
+import { postingEvidence } from '../src/modules/storefront-checkout/posting'
+import { cancelCheckoutAttempt, completeAttempt, createAttempt, readAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { lostSaleHold, saleHoldUsage } from '../src/modules/storefront-checkout/holds'
 import { beginStorefrontCapture, recordCheckoutReceipt } from '../src/modules/storefront-checkout/receipts'
@@ -386,6 +388,104 @@ test('order validation requires all limited lines and rejects historical convers
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
   await f.pg.query('UPDATE d4u_catalog_sale_hold SET deleted_at=now()')
   await assert.rejects(validateCheckoutHolds(f.carts.cart,f.scope),/SALE_QUOTA_EXHAUSTED/)
+})
+
+async function detachedOcean(t:TestContext) {
+  const f=await checkout(t)
+  const attempt=await f.start(ocean,'old')
+  const collection=f.carts.cart.payment_collection
+  const session_id=collection.payment_sessions[0].id
+  const binding={amount:'10.00',method:'Credit Card',currency:'USD',session_id,attempt_ref:attempt.attempt_ref,config_revision:'3'}
+  const cfg=environmentConnections({OCEAN_ACCOUNT:'acc',OCEAN_TERMINAL:'term',OCEAN_SECURE_CODE:'fixture'} as NodeJS.ProcessEnv)
+  cfg.revision=3
+  await f.pg.query("INSERT INTO d4u_content_record(id,key,payload) VALUES('snap','settings:payment-connections:version:3',$1)",[encryptConnections(cfg,secret)])
+  await f.pg.query(`UPDATE d4u_storefront_checkout_attempt SET state='expired',expires_at=now()-interval '1 day',
+    created_at=now()-interval '1 day',failure_code=NULL,action_ciphertext=NULL,gateway_binding=$1`,[{binding,seal:seal(binding,secret)}])
+  await f.pg.exec(`DELETE FROM payment_session; UPDATE d4u_catalog_sale_hold SET status='expired';
+    ALTER TABLE payment_session ADD amount numeric DEFAULT 10, ADD currency_code text DEFAULT 'usd';
+    INSERT INTO cart_payment_collection VALUES ('cart','pc_cart',NULL)`)
+  collection.payment_sessions=[]
+  const caller={channels:['channel'],ip:'127.0.0.1',capability:attempt.capability_token}
+  const cancel=()=>cancelCheckoutAttempt(f.work,f.native,attempt.attempt_ref,caller,secret)
+  const calls:string[]=[]
+  const gateway={result:'2'}
+  const paypalFetch=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (String(url).includes('paypal.com')) return paypalFetch(url,init)
+    const params=new URLSearchParams(init.body)
+    calls.push([new URL(url).pathname,params.get('terminal'),params.get('order_number')].join(' '))
+    if (gateway.result==='timeout') throw Error('timeout')
+    const row={account:'acc',terminal:'term',order_number:session_id,order_currency:'USD',order_amount:'10.00',
+      order_sourceUrl:'',payment_id:gateway.result==='1'?'debit':'',payment_results:gateway.result,payment_dateTime:'',auth_status:'0'}
+    const signValue=sha256(Object.values(row).join('')+'fixture')
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  f.native.restoreCapturedSession=async row=>{
+    const posting={attempt_ref:row.attempt_ref,session_id:row.payment_session_id}
+    const data={session_id:'payses_post',posting,posting_proof:seal(posting,secret)}
+    await f.pg.query("INSERT INTO payment_session VALUES ('payses_post',$1,$2,'pending',$3,null)",[row.payment_collection_id,ocean,data])
+    const posted=await postingEvidence(f.url,secret,ocean,data,10,'usd')
+    assert.equal(posted.ocean_payment_id,'debit')
+    collection.payment_sessions=[{id:'payses_post',provider_id:ocean,data:posted}]
+  }
+  return {...f,attempt,cancel,collection,gatewayResult:gateway,calls,expected:'/service/check/normal term '+session_id}
+}
+
+test('expired Ocean with deleted session uses the original terminal and session number to release a signed miss',async t=>{
+  const f=await detachedOcean(t)
+  assert.equal((await f.cancel()).safe_to_retry,true)
+  const next=await f.start(paypal,'fresh')
+  assert.notEqual(next.attempt_ref,f.attempt.attempt_ref)
+  assert.equal(next.state,'awaiting_provider')
+  assert.deepEqual(f.calls,[f.expected])
+})
+
+test('a signed unpaid Ocean order without a trade permits direct PayPal switch on an old cart',async t=>{
+  const f=await detachedOcean(t)
+  f.gatewayResult.result='14'
+  assert.equal((await f.start(paypal,'fresh')).state,'awaiting_provider')
+  assert.deepEqual(f.calls,[f.expected])
+})
+
+test('deleted expired Ocean session with a paid query posts the original debit once, even after collection replacement',async t=>{
+  const f=await detachedOcean(t)
+  f.gatewayResult.result='1'
+  f.collection.id='pc_rebuilt'
+  await f.pg.exec("UPDATE cart_payment_collection SET payment_collection_id='pc_rebuilt'")
+  const result=await f.start(paypal,'fresh',f.carts.cart,f.attempt.capability_token)
+  assert.equal(result.attempt_ref,f.attempt.attempt_ref)
+  assert.equal(result.state,'completed')
+  assert.equal(result.safe_to_retry,false)
+  assert.equal((await f.cancel()).state,'completed')
+  assert.equal(f.workflow.calls,1)
+  assert.deepEqual(f.calls,[f.expected])
+  assert.deepEqual((await f.pg.query('SELECT provider_id FROM d4u_storefront_checkout_attempt')).rows,[{provider_id:ocean}])
+})
+
+test('deleted expired Ocean session stays protected on timeout or tampered binding; a later paid cancellation posts',async t=>{
+  const f=await detachedOcean(t)
+  f.gatewayResult.result='timeout'
+  await assert.rejects(f.start(paypal,'fresh'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  await assert.rejects(f.cancel(),{code:'CANCELLATION_UNCONFIRMED'})
+  const original=(await f.pg.query<any>('SELECT gateway_binding FROM d4u_storefront_checkout_attempt')).rows[0].gateway_binding
+  await f.pg.query('UPDATE d4u_storefront_checkout_attempt SET gateway_binding=$1',[{...original,seal:'invalid'}])
+  await assert.rejects(f.cancel(),{code:'CANCELLATION_UNCONFIRMED'})
+  assert.deepEqual(f.calls,[f.expected,f.expected])
+  await f.pg.query('UPDATE d4u_storefront_checkout_attempt SET gateway_binding=$1',[original])
+  f.gatewayResult.result='1'
+  assert.equal((await f.cancel()).state,'completed')
+  assert.equal(f.workflow.calls,1)
+})
+
+test('checkout poller recovers a paid Ocean attempt without a session or shopper return',async t=>{
+  const f=await detachedOcean(t)
+  f.gatewayResult.result='1'
+  await pollOceanSessions('checkout')
+  await pollOceanSessions('checkout')
+  assert.deepEqual(f.calls,[f.expected])
+  await recoverStorefrontCheckouts(f.work,f.native)
+  assert.equal(f.workflow.calls,1)
 })
 
 test('checkout check/normal recovers a missing Ocean debit after the original hold elapsed',async t=>{

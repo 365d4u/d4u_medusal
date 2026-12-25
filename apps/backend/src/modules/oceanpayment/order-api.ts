@@ -28,6 +28,17 @@ export function verifyOceanQuery(row:Fields, credentials:Credentials) {
     throw new Error('Unverified Oceanpayment query')
 }
 
+// Only for rows verified by oceanOrderRequest, including the exact merchant
+// order number. 14 with an issued trade still needs a confirmed close.
+// https://dev.oceanpayment.com/docs/response-code/order/
+export function signedOceanAbsence(rows:Fields[], currency:string, amount:string) {
+  const [row]=rows
+  if (rows.length!==1 || row.payment_id || (row.auth_status && row.auth_status!=='0')) return false
+  if (row.payment_results==='2') return true // no order, so no amount is required
+  return row.payment_results==='14' && (!row.order_currency || row.order_currency===currency) &&
+    (!row.order_amount || decimal(row.order_amount)===amount)
+}
+
 async function boundedXml(response:Response) {
   const reader=response.body?.getReader()
   if (!reader) throw new Error('Missing Oceanpayment response')

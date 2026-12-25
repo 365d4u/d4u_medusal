@@ -58,6 +58,7 @@ test('the three native providers bind the new return profile to a saved session,
       assert.equal(action.method,i===1?'Credit Card':'ApplePay');assert.equal(action.sandbox,true)
       assert.equal(action.fields.backUrl,callback);assert.equal(action.fields.noticeUrl,'https://backend.test/webhooks/oceanpayment')
       assert.equal(action.fields.order_number,id)
+      assert.equal(saved.gateway_binding.binding.order_number,action.fields.order_number)
     }
   }
 })

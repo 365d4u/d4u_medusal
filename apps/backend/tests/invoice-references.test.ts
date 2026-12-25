@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { checkoutFixture } from './storefront-fixture'
-import { database, sha256 } from '../src/modules/payment-shared/security'
+import { invoicePaymentState } from '../src/lib/invoice-payment-status'
+import { database, seal, sha256 } from '../src/modules/payment-shared/security'
 import { oceanInvoiceReference, oceanSessionId } from '../src/modules/payment-shared/invoice-reference'
 import { RESPONSE_FIELDS, signRequest, signOceanHostedRequest } from '../src/modules/oceanpayment/protocol'
 import { pollOceanSessions, retryInvoicePosting } from '../src/modules/oceanpayment/reconcile'
@@ -88,6 +89,43 @@ test('signed Ocean polling recovers a prior invoice version and replays its allo
   await retryInvoicePosting(async()=>{posts++})
   assert.equal(posts,2)
   assert.equal(calls,1)
+})
+
+test('a returned installment older than 48h can clear a signed miss by its legacy merchant reference',async t=>{
+  const {pg,create,save}=await setup(t)
+  Object.assign(process.env,{COOKIE_SECRET:secret,WOO_KLARNA_ACCOUNT:'acc',WOO_KLARNA_TERMINAL:'term',WOO_KLARNA_SECURE_CODE:secret})
+  const id='payses_legacy', provider_id='pp_oceanpayment-klarna_oceanpayment'
+  const binding={session_id:id,ocean_order_number:number,method:'Klarna',amount:'10.00',currency:'USD',trade_id:'trade'}
+  const data={mode:'installment',binding,seal:seal(binding,secret)}
+  await create(id,provider_id)
+  await save(id,data)
+  await pg.exec(`CREATE TABLE payment_collection(id text,deleted_at timestamptz,amount numeric,captured_amount numeric);
+    INSERT INTO payment_collection VALUES('pc200033',null,10,0);
+    CREATE TABLE "order"(id text,deleted_at timestamptz,canceled_at timestamptz);
+    INSERT INTO "order" VALUES ('ord200033',null,null);
+    UPDATE payment_session SET created_at=now()-interval '3 days';
+    UPDATE d4u_content_record SET payload=payload||'{"installment_return_session_id":"payses_legacy"}' WHERE key='invoice:200033'`)
+  const record={amount:10,installment_return_session_id:id}
+  const order={status:'pending',payment_collections:[{payment_sessions:[{id,provider_id,status:'pending',data}]}]}
+  assert.equal(invoicePaymentState(record,order).status,'on_hold')
+  const references:string[]=[]
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    references.push(init.body.get('order_number'))
+    const row={account:'acc',terminal:'term',order_number:number,order_currency:'',order_amount:'',
+      order_sourceUrl:'',payment_id:'',payment_results:'2',payment_dateTime:'',auth_status:''}
+    const signValue=sha256(Object.values(row).join('')+secret)
+    return new Response('<response><paymentInfo>'+Object.entries({...row,signValue})
+      .map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+'</paymentInfo></response>')
+  })
+  await pollOceanSessions('invoice')
+  assert.deepEqual(references,[number])
+  const key='ocean-receipt:'+id
+  const receipt=(await pg.query<any>('SELECT payload FROM d4u_content_record WHERE key=$1',[key])).rows[0].payload
+  assert.equal(receipt.query_closed,true)
+  assert.equal(invoicePaymentState(record,{...order,invoice_receipts:{[key]:receipt}}).status,'unpaid')
+  // A stale return marker or pending receipt cannot hold a deleted invoice session.
+  assert.equal(invoicePaymentState(record,{status:'pending',payment_collections:[{payment_sessions:[]}],
+    invoice_receipts:{[key]:{payment_status:'-1'}}}).status,'unpaid')
 })
 
 test('card sends the invoice, verifies callbacks, keeps raw receipts by session and isolates retries',async t=>{

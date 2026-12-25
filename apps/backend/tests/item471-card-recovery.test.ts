@@ -101,6 +101,9 @@ test('471 • Draft across devices, signed miss vs malformed, 3DS, confirmed clo
   const signedMiss = await query('2',{payment_id:''})
   assert.equal(signedMiss.status_classification,'signed_no_order')
   assert.equal(signedMiss.safe_to_retry,true)
+  const unpaid=await start('unpaid','ocean_card')
+  psp.oceanOrders.set(unpaid.intent_no,{...unpaid.session!.fields,payment_results:'14',auth_status:'0',payment_id:''})
+  assert.equal((await check(unpaid.id,{cancelled:true})).safe_to_retry,true)
   const active = await start('active-ocean','ocean_card')
   const activeRow = {...active.session!.fields,payment_id:'op2',auth_status:'0'}
   const queryActive = async (result:string,patch:Row={})=>{

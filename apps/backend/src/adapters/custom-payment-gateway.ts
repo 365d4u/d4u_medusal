@@ -8,7 +8,7 @@ import { PayPalCaptureDeclined, PayPalClient, PayPalOrderRequestError, PayPalRef
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
-import { oceanOrderRequest } from '../modules/oceanpayment/order-api'
+import { oceanOrderRequest, signedOceanAbsence } from '../modules/oceanpayment/order-api'
 import type { Observation, Recovery } from '../modules/customization/card-recovery'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
 import { CustomizationError, type Row } from '../modules/customization/store'
@@ -353,7 +353,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const rows = await oceanOrderRequest('check/normal',{order_number:i.intent_no},credentials,
           c.ocean.environment === 'production',transport,timeout,'card-recovery')
         if (!rows.length) { observe({classification:'incomplete_or_empty'}); return null }
-        if (rows.length === 1 && rows[0].payment_results === '2' && !rows[0].payment_id) {
+        if (signedOceanAbsence(rows,i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents)) &&
+            !(plan && i.provider_session_id && rows[0].payment_results==='14')) {
           observe({classification:'signed_no_order'})
           return null
         }

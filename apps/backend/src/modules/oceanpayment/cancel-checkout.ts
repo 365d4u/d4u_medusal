@@ -4,7 +4,7 @@ import { oceanFinality } from '../payment-shared/ocean-finality'
 import { recordOceanNotice } from '../payment-shared/native-receipts'
 import { closePendingTrade, planCredentials, plans } from './installments'
 import { verifyNotification } from './protocol'
-import { oceanOrderRequest } from './order-api'
+import { oceanOrderRequest, signedOceanAbsence } from './order-api'
 
 type Fields = Record<string,string>
 type Credentials = { account: string; terminal: string; code: string }
@@ -19,7 +19,10 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   try {
     rows = await oceanOrderRequest('check/normal',{order_number:order},credentials,production,send,options.timeout ?? 6500,'cancellation')
     if (!rows.length) return 'uncertain'
-    if (rows.length===1 && rows[0].payment_results==='2' && !rows[0].payment_id) return 'not_found'
+    if (signedOceanAbsence(rows,currency,amount)) {
+      if (rows[0].payment_results==='14' && (options.trade || options.pendingTrade)) return 'uncertain'
+      return 'not_found'
+    }
     if (rows.some(row=>!row.payment_id || row.order_currency!==currency || decimal(row.order_amount)!==amount ||
       (options.trade && options.trade!==row.payment_id))) return 'uncertain'
   } catch { return 'uncertain' }
@@ -58,7 +61,7 @@ export async function cancelOceanCheckout(data:Record<string,unknown>, secret:st
   const credentials=plan ? planCredentials(plan) : {account:options!.account,
     terminal:apple && options!.applepay_terminal || options!.terminal,
     code:apple && options!.applepay_secure_code || options!.secure_code}
-  const order=binding.order_number ?? binding.session_id
+  const order=binding.order_number || binding.ocean_order_number || binding.session_id
   if (receipt && receipt.payment_status==='-1') {
     try {
       verifyNotification(receipt,credentials.account,credentials.terminal,credentials.code)
