@@ -2630,7 +2630,7 @@ export function UnifiedOrderDetailSheet({
                   controls
                   autoPlay
                   playsInline
-                  className="max-h-[70vh] w-full"
+                  className="max-h-[70vh] w-full object-contain"
                 />
               ) : (
                 <img

@@ -782,7 +782,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                 <StudioMediaPreview
                   item={{ type: 'image', url: activeItem.thumbnail_url }}
                   label={`${activeItem.product_title} preview`}
-                  triggerClassName="relative h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] sm:h-20 sm:w-20"
+                  triggerClassName="group relative block h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F5F4F1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] sm:h-20 sm:w-20"
                 />
               ) : null}
               <div className="min-w-0 flex-1 space-y-1.5">
@@ -1053,7 +1053,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                                 item={mediaItem}
                                 label={`${group.label} · ${index + 1}`}
                                 videoLabel="Play video"
-                                triggerClassName="relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#111111] text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
+                                triggerClassName="group relative block aspect-[4/3] w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F5F4F1] text-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
                               />
                             ))}
                           </div>

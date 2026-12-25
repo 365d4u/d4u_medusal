@@ -26,11 +26,11 @@ export function StudioMediaPreview({
         aria-label={'Open ' + label}
         className={
           triggerClassName ??
-          'relative h-20 w-20 shrink-0 cursor-zoom-in overflow-hidden rounded-lg bg-[#171717] text-white focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-24 sm:w-24'
+          'group relative block h-24 w-24 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-[#E5E2DC] bg-[#F5F4F1] text-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] sm:h-28 sm:w-28'
         }
       >
         {item.type === 'video' ? (
-          <span className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-xs font-medium">
+          <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-xs font-medium text-white">
             <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white">
               <Play size={18} aria-hidden />
             </span>
@@ -38,8 +38,20 @@ export function StudioMediaPreview({
           </span>
         ) : (
           <>
-            <img decoding="async" src={item.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-            <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/70 p-1.5 text-white"><Expand size={12} aria-hidden /></span>
+            <span className="absolute inset-0 flex items-center justify-center p-1.5">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                decoding="async"
+                src={item.url}
+                alt=""
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="h-full w-full max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+              />
+            </span>
+            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-full bg-[#0B0B0B] p-1 text-white">
+              <Expand size={11} aria-hidden />
+            </span>
           </>
         )}
       </Dialog.Trigger>
@@ -54,7 +66,7 @@ export function StudioMediaPreview({
             </Dialog.Close>
           </div>
           {item.type === 'video' ? (
-            <video className="max-h-[80dvh] w-full" src={item.url} controls playsInline preload="none" />
+            <video className="max-h-[80dvh] w-full object-contain" src={item.url} controls playsInline preload="none" />
           ) : (
             <img loading="lazy" decoding="async" className="max-h-[80dvh] w-full object-contain" src={item.url} alt={label} referrerPolicy="no-referrer" />
           )}

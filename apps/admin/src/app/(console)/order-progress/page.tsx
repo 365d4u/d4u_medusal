@@ -1417,7 +1417,7 @@ function OrderProgressWorkbenchInner() {
                                 <img
                                   src={thumbUrl}
                                   alt={order.title}
-                                  className="h-12 w-12 shrink-0 rounded-lg border border-[#E5E2DC] object-cover bg-[#F7F6F3]"
+                                  className="h-12 w-12 shrink-0 rounded-lg border border-[#E5E2DC] bg-[#F5F4F1] p-0.5 object-contain"
                                 />
                               ) : (
                                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground">

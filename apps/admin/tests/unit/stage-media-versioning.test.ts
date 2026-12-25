@@ -835,4 +835,20 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact
   assert.equal(managerSrc.includes('stage-media-visibility-btn-'), true)
   assert.equal(managerSrc.includes('stage-new-version-dialog'), true)
   assert.equal(detailSrc.includes('<StageMediaManager'), true)
+
+  // Stage media thumbnails must render full uncropped images via object-contain inside definite absolute inset-0 boxes
+  assert.equal(managerSrc.includes('object-contain'), true)
+  assert.equal(managerSrc.includes('object-cover'), false)
+  assert.equal(managerSrc.includes('absolute inset-0'), true)
+  assert.equal(managerSrc.includes('max-h-full max-w-full'), true)
+  assert.equal(detailSrc.includes('max-h-[70vh] w-auto max-w-full object-contain'), true)
+  assert.equal(detailSrc.includes('max-h-[70vh] w-full object-contain'), true)
+
+  const orderProgressSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/order-progress/page.tsx'),
+    'utf8'
+  )
+  assert.equal(forbiddenBackdropRe.test(orderProgressSrc), false)
+  assert.equal(orderProgressSrc.includes('object-contain'), true)
+  assert.equal(orderProgressSrc.includes('object-cover'), false)
 })
