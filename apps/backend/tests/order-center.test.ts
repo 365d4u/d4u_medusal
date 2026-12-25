@@ -1,3 +1,4 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readOrderCenter } from '../src/modules/customization/order-center'
@@ -214,13 +215,13 @@ test('order center reconciles workflows and native ledgers without duplicating o
     await reviseCustomQuote(rt,{ actor:clerk,id:b.id,body:{ new_product_total_cents:6000,customer_acknowledged:true,reason:'Credit' } })
     const over = await detail(bId)
     assert.equal(over.payment_status,'overpaid')
-    assert.deepEqual(over.allowed_actions,['propose_quote','refund'])
+    assert.deepEqual(over.allowed_actions,['propose_quote'])
     assert.deepEqual((await detail(bId,{...staff,finance:false})).allowed_actions,['propose_quote'])
     assert.deepEqual((await detail(bId,buyer)).allowed_actions,[])
     const cmd = { id:b.id,actor:finance,body:{ amount_cents:4000,tranche_id:over.finance.allocations[0].allocation_id,
       idempotency_key:'return',reason:'Merchant adjustment',offline_reference:'portal' } }
-    await refundOrder(rt,cmd)
-    await refundOrder(rt,cmd)
+    await assert.rejects(refundOrder(rt,cmd),disabledRefund)
+    await historicalRefund(rt,4000,{order:b.id,tranche:cmd.body.tranche_id,key:'return'})
     const adjusted = await detail(bId)
     assert.equal(adjusted.refund_status,'partial')
     assert.equal(adjusted.amounts.net_minor,6000)
@@ -263,7 +264,7 @@ test('order center reconciles workflows and native ledgers without duplicating o
       } finally { await pg.exec('ROLLBACK') }
     }
     assert.equal((await detail(bId)).amounts.net_minor,6000)
-    await assert.rejects(refundOrder(rt,{ ...cmd,body:{...cmd.body,idempotency_key:'again',amount_cents:6001} }),{httpStatus:409})
+    await assert.rejects(refundOrder(rt,{ ...cmd,body:{...cmd.body,idempotency_key:'again',amount_cents:6001} }),disabledRefund)
     await pg.exec(`UPDATE d4u_custom_refund SET status='pending',failure_reason='Unknown' WHERE idempotency_key='return';
       UPDATE d4u_custom_order SET refunded_total_cents=0 WHERE refunded_total_cents=4000`)
     const unknown = await detail(bId)
@@ -320,11 +321,10 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(before.amounts.total_minor,10000)
     assert.equal(before.finance.refundable_minor,10000)
     assert.equal(before.finance.allocations[0].refundable_minor,10000)
-    assert.deepEqual(before.allowed_actions,['refund'])
+    assert.deepEqual(before.allowed_actions,[])
     assert.deepEqual((await detail(nativeId,buyer)).allowed_actions,[])
     assert.deepEqual((await detail(nativeId,{...staff,finance:false})).allowed_actions,[])
-    await refundOrder(rt,{ id:cancelled.id,actor:finance,body:{tranche_id:deposit.tranche_id,amount_cents:10000,
-      reason:'Approved cancellation',offline_reference:'cleared',idempotency_key:'cancelled'} })
+    await historicalRefund(rt,10000,{order:cancelled.id,tranche:deposit.tranche_id,key:'cancelled'})
     const after = await detail(nativeId)
     assert.equal(after.amounts.due_minor,0)
     assert.equal(after.finance.refundable_minor,0)
@@ -418,7 +418,7 @@ test('order center reconciles workflows and native ledgers without duplicating o
       await reviseCustomQuote(rt,{actor:clerk,id:custom.id,body:{
         new_product_total_cents:price,customer_acknowledged:true,reason:'Agreed'}})
       const row=await detail(key)
-      assert.deepEqual(row.allowed_actions,['propose_quote','refund'])
+      assert.deepEqual(row.allowed_actions,['propose_quote'])
       assert.equal(row.finance.approved_difference_minor,100000-price)
       assert.equal(row.finance.refundable_minor,100000)
       assert.deepEqual((await detail(key,{...staff,finance:false})).allowed_actions,['propose_quote'])

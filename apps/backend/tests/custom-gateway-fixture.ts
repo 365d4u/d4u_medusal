@@ -20,10 +20,10 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
     ocean: { enabled: true, environment: 'sandbox' as const, account: '100000', terminal: 'card-' + rev, secure_code: 'c-' + rev, public_key: 'embedded-card-key' },
     applepay: { enabled: true, terminal: 'apple-' + rev, secure_code: 'a-' + rev } })
   const versions = [0,1,2].map(v => encryptConnections(config(v), encryption))
-  const orders = new Map<string, Row>(), refunds = new Map<string, Row>()
+  const orders = new Map<string, Row>()
   const oceanOrders = new Map<string, Row | Row[]>()
   const operations: string[] = []
-  const calls = { paypal404:'', missingPaymentInfo:false, failSession: false, loseRefundResponse: false, pendingRefund: false, rejectRefund: false, refundHttpStatus: 0, oceanRefundCode: '02', forgedQuery: false }
+  const calls = { paypal404:'', missingPaymentInfo:false, failSession: false, forgedQuery: false }
   const signed = (fields: Row, keys: string[], secret: string) => sha(keys.map(k => fields[k] ?? '').join('') + secret)
   const capture = (order: Row, id = 'CAP-' + order.id) => {
     const unit = order.purchase_units[0]
@@ -53,6 +53,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
     assert.ok(init?.signal, 'Every remote operation requires a deadline')
     const path = new URL(String(url)).pathname
     operations.push(path)
+    assert.doesNotMatch(path,/refund/i)
     await probe(path)
     const headers = new Headers(init?.headers)
     if (String(url).startsWith('https://test-query.oceanpayment.com/')) {
@@ -65,18 +66,6 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
         const rows = found ? (Array.isArray(found) ? found : [found]) : []
         const keys = ['account','terminal','order_number','order_currency','order_amount','order_sourceUrl','payment_id','payment_results','payment_dateTime','auth_status']
         return xml(rows.map(row => ({ ...row, signValue: row.querySignature ?? (calls.forgedQuery ? 'unsigned' : signed(row, keys, code).toUpperCase()) })))
-      }
-      if (path.endsWith('applyRefund')) {
-        assert.equal(f.signValue, signed(f, ['account','terminal','payment_id','refund_number','refund_type','refund_amount','refund_description'], code))
-        const r = { account: f.account, terminal: f.terminal, payment_id: f.payment_id, refund_id: 'OR-' + f.refund_number,
-          refund_number: f.refund_number, refund_results: calls.oceanRefundCode, refund_description: 'Accepted' }
-        refunds.set(r.refund_number, r)
-        return xml({ ...r, signValue: signed(r, ['account','terminal','payment_id','refund_id','refund_number','refund_results','refund_description'], code) })
-      }
-      if (path.endsWith('queryRefund')) {
-        assert.equal(f.signValue, signed(f, ['account','terminal','refund_id','refund_number'], code))
-        const r = { ...refunds.get(f.refund_number), refund_check: '00', refund_description: 'Refunded' }
-        return xml({ ...r, signValue: calls.forgedQuery ? 'invalid' : signed(r, ['account','terminal','refund_id','refund_number','refund_check','refund_description'], code) })
       }
       throw new Error('Unexpected Oceanpayment route')
     }
@@ -111,20 +100,9 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       if (path.endsWith('/capture')) capture(order)
       return json(order)
     }
-    if (path.endsWith('/refund')) {
-      const id = 'PR-' + headers.get('PayPal-Request-Id')
-      assert.ok(data.custom_id)
-      if (calls.refundHttpStatus) return Response.json({ name: 'UNPROCESSABLE_ENTITY',
-        details: [{ issue: 'REFUND_TIME_LIMIT_EXCEEDED', description: 'private merchant note' }] }, { status: calls.refundHttpStatus })
-      const found = refunds.get(id) ?? { id, links: [{ rel: 'up', href: new URL(path.slice(0, -7), String(url)).href }], status: calls.rejectRefund ? 'FAILED' : calls.pendingRefund ? 'PENDING' : 'COMPLETED', ...data }
-      refunds.set(id, found)
-      if (calls.loseRefundResponse) { calls.loseRefundResponse = false; throw new Error('lost refund response') }
-      return json(found)
-    }
-    if (path.includes('/payments/refunds/')) return json(refunds.get(path.split('/').pop()!))
     throw new Error('Unexpected PayPal route')
   }
   const gateway = createCustomPaymentGateway({ transport, async assertEnabled() {}, connections: async v => decryptConnections(versions[v ?? revision], encryption),
     ...origins })
-  return { gateway, orders, oceanOrders, refunds, operations, calls, paypalNotice, oceanNotice, rotate: () => { revision = 2 } }
+  return { gateway, orders, oceanOrders, operations, calls, paypalNotice, oceanNotice, rotate: () => { revision = 2 } }
 }

@@ -156,9 +156,11 @@ async function findNativeOrder(db: Connection, order: CustomOrder) {
   return matches[0]
 }
 
-// The Medusa createOrders service commits independently. Link a new address on
-// the native order using the ledger connection so failed allocations leave no
-// address on an orphaned anchor. A new id also invalidates prior verification.
+// Atomic allocation exception (Medusa 2.23). updateOrders cannot enlist in
+// the ledger's pg savepoint. A separate connection would wait on our order
+// row lock and could commit customer PII even if allocation rolls back.
+// Limit writes to a fresh address and its FK under the checks below. A new
+// address ID invalidates any prior verification.
 export async function attachCardShipping(db:Connection, order:CustomOrder, nativeId:string, address:CardPaymentAddress) {
   if (order.shipped_at || !['draft','active'].includes(order.status)) return
   await contactSavepoint(db, async () => {

@@ -1,3 +1,4 @@
+import { disabledRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
@@ -122,10 +123,9 @@ test('only a signed sale for the pinned card, intent, amount and currency settle
   await confirmCustomWebhook(rt,'ocean',order_number,psp.oceanNotice(i.session!.fields,'approved',{payment_status:'0'}))
   assert.equal((await getIntent(pg,i.id)).status,'settled')
   assert.equal((await pg.query('SELECT 1 FROM d4u_custom_payment_tranche')).rows.length,1)
-  const refund = await refundOrder(rt,{actor:finance,id:order.id,body:{idempotency_key:'refund',reason:'Adjustment',
-    tranche_id:receipt.receipts[0].tranche_id,amount_cents:100}})
-  assert.equal(refund.status,'pending')
-  assert.equal(psp.refunds.get(refund.refund_no)?.payment_id,'approved')
+  await assert.rejects(refundOrder(rt,{actor:finance,id:order.id,body:{idempotency_key:'refund',reason:'Adjustment',
+    tranche_id:receipt.receipts[0].tranche_id,amount_cents:100}}),disabledRefund)
+  assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
 })
 
 test('embedded Apple Pay uses its own credentials on a stateless 3DS return and ignores a duplicate webhook',async t=>{

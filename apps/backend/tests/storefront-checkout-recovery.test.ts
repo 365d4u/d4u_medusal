@@ -1,3 +1,4 @@
+import { container } from '@medusajs/framework'
 import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { approvedPayPalWebhook } from '../src/lib/paypal-approval'
@@ -760,6 +761,14 @@ async function providerInitialization(t: TestContext, method=paypal) {
     INSERT INTO product_sales_channel VALUES ('prod','channel',null);
     INSERT INTO cart_line_item VALUES ('cart','prod','var',null,1,10);
     UPDATE cart_payment_collection SET payment_collection_id='pc_cart'`)
+  t.mock.method(container,'resolve',(key:string)=>{
+    assert.equal(key,Modules.CART)
+    return {updateCarts:async(selector,patch)=>{
+      assert.deepEqual(selector,{id:'cart',completed_at:null})
+      await f.pg.query(`UPDATE cart SET metadata=coalesce(metadata,'{}') || $2::jsonb,updated_at=now()
+        WHERE id=$1 AND completed_at IS NULL`,[selector.id,JSON.stringify(patch.metadata)])
+    }}
+  })
   const Provider=method===paypal ? PayPal : method===ocean ? Ocean : OceanApplePayProvider
   const provider=new Provider({}, {database_url:f.url,session_secret:secret,
     account:'fixture',terminal:'fixture',secure_code:'fixture',backend_url:'https://backend.example.test',storefront_url:'https://store.example.test',

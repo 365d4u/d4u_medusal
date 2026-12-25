@@ -1,3 +1,4 @@
+import { AUTOMATIC_PSP_REFUND_DISABLED } from '../modules/payment-shared/refund-guard'
 import { denyTransition, FlowTransitionError } from './flow-transition-guards'
 import { UnpaidShippingBills } from '../modules/customization/shipping-guard'
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
@@ -68,6 +69,8 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         : await readOrderCenter(reader, readAccess, query, id)
       return res.status(200).json(result)
     } catch (error) {
+      if (error instanceof CustomizationError && error.code===AUTOMATIC_PSP_REFUND_DISABLED)
+        return res.status(403).json({code:error.code,message:error.message})
       if (error instanceof FlowTransitionError) return denyTransition(req,res,error.reason)
       if (error instanceof UnpaidShippingBills) return res.status(409).json(error.response())
       // Never fall back to a second ledger or reveal driver errors, policy data or customer IDs.

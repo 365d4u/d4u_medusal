@@ -1,3 +1,4 @@
+import { POST as orderAction } from '../src/api/admin/order-center/orders/[id]/actions/route'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { billAccess, billRefs, parseBillQuery } from '../src/lib/payment-bills-query'
@@ -55,8 +56,14 @@ test('only deposit readers can resolve the custom reference and no read grant im
     if (page==='custom-orders') continue
     for (const path of ['custom-orders/drafts','payment-cards','payment-cards/card/cancel','payment-cards/card/payments',
       'custom-orders/co_abc/quote-revisions','custom-orders/co_abc/advance-stage','custom-orders/co_abc/refunds',
-      'custom-orders/payment-intents/id/refund','custom-orders/refunds/id/close','order-center/orders/id/actions'])
+      'custom-orders/payment-intents/id/refund','custom-orders/refunds/id/close'])
       assert.equal(allowsStaffRequest(staff_grant,'POST','/admin/'+path),false,path)
+    // Orders staff can reach the shared fulfillment endpoint. Check the
+    // actual refund permission at the action boundary as well.
+    assert.equal(allowsStaffRequest(staff_grant,'POST','/admin/order-center/orders/id/actions'),page==='orders')
+    const res:any={setHeader(){},status(n:number){this.code=n;return this},json(body){this.body=body}}
+    await orderAction({staff_grant,auth_context,body:{action:'refund'},query:{},params:{id:'id'}} as any,res)
+    assert.deepEqual([res.code,res.body.code],[403,'ORDER_ACCESS_DENIED'])
     assert.equal(allowsStaffRequest(staff_grant,'PATCH','/admin/custom-orders/co_abc'),false)
   }
 })

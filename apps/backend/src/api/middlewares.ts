@@ -1,3 +1,4 @@
+import { isPayPalAdjustment } from '../modules/payment-shared/external-notices'
 import { staffAudit } from '../lib/staff-audit'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
@@ -244,12 +245,13 @@ export default defineMiddlewares({ routes: [
       return
     }
     const no = event?.resource?.custom_id
-    if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
+    const adjustment = isPayPalAdjustment(event)
+    if (!adjustment && event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
     if (customIntentNumber(no)) {
       await customPaymentWebhook(req, res, 'paypal', no, event)
       return
     }
-    if (typeof no!=='string' || !no.startsWith('payses_')) return next()
+    if (!adjustment && (typeof no!=='string' || !no.startsWith('payses_'))) return next()
     try {
       await consumeNativeNotice(req,'paypal_paypal',event,req.rawBody ?? '')
       res.type('text/plain').send('OK')

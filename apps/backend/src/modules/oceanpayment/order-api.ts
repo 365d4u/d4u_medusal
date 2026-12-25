@@ -1,3 +1,4 @@
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
 import { oceanFinality } from '../payment-shared/ocean-finality'
 import { CustomizationError } from '../customization/store'
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
@@ -10,10 +11,6 @@ const operations = {
   'check/normal': {
     request: ['order_number'],
     response: ['order_number','order_currency','order_amount','order_sourceUrl','payment_id','payment_results','payment_dateTime','auth_status'],
-  },
-  applyRefund: {
-    request: ['payment_id','refund_number','refund_type','refund_amount','refund_description'],
-    response: ['payment_id','refund_id','refund_number','refund_results','refund_description'],
   },
   queryRefund: {
     request: ['refund_id','refund_number'],
@@ -28,9 +25,11 @@ export function oceanOrderRequest(operation: 'check/normal', ...args: RequestArg
 export function oceanOrderRequest(operation: 'check/normal', fields: Fields, credentials: Credentials, production: boolean,
   transport: typeof fetch, timeout: number, mode: 'cancellation' | 'card-recovery'): Promise<Fields[]>
 export function oceanOrderRequest(operation: 'applyRefund' | 'queryRefund', ...args: RequestArgs): Promise<Fields>
-export async function oceanOrderRequest(operation: keyof typeof operations, fields: Fields,
+export async function oceanOrderRequest(operation: keyof typeof operations | 'applyRefund', fields: Fields,
   credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline: boolean | 'cancellation' | 'card-recovery' = false,
   expected?: ExpectedPayment): Promise<Fields | Fields[] | null> {
+  // These are the only read operations, even though both use HTTP POST.
+  if (operation !== 'check/normal' && operation !== 'queryRefund') denyAutomaticRefund()
   if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code)) throw new Error('Oceanpayment terminal credentials are incomplete')
   const signature = (data: Fields, keys: string[]) =>
     sha256(['account','terminal', ...keys].map(key => data[key] ?? '').join('') + credentials.code)

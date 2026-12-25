@@ -1,3 +1,4 @@
+import { disabledRefund } from './historical-refund-fixture'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -7,7 +8,6 @@ import { decimal, minorUnits, paymentCurrency } from '../src/modules/payment-sha
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 import { recordEvidence } from '../src/modules/payment-shared/evidence'
 import { database, seal, sha256 } from '../src/modules/payment-shared/security'
-import { PayPalRefundDeclined, PayPalRequestError } from '../src/modules/paypal/client'
 import PayPal from '../src/modules/paypal/service'
 import Ocean from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
@@ -59,80 +59,22 @@ async function setup(t:TestContext) {
   return {url,pg,options}
 }
 
-async function refunds(t:TestContext) {
+test('native PayPal refund attempts never read the gateway or change historical reservations',async t=>{
   const {pg,options}=await setup(t)
   const provider=new PayPal({},options)
+  const request=t.mock.method(provider as any,'request',()=>assert.fail('Unexpected gateway call'))
   const binding={order_id:'o',session_id:'payses_1',currency:'USD',amount:'12.35'}
   const data={binding,seal:seal(binding,secret),capture_id:'capture'}
-  const amount={value:binding.amount,currency_code:'USD'}
-  const gateway={onPost:()=>{},pause:null as Promise<void>|null,posts:0,failure:null as any,status:'COMPLETED',currency:'USD',full:false}
-  t.mock.method(provider as any,'request',async(path,method,body)=>{
-    if(method==='GET')return {id:'o',purchase_units:[{amount,custom_id:binding.session_id,
-      payments:{captures:[{id:'capture',amount,status:gateway.full?'REFUNDED':'COMPLETED'}]}}]}
-    assert.equal(path,'/v2/payments/captures/capture/refund')
-    gateway.posts++
-    gateway.onPost()
-    if (gateway.pause) await gateway.pause
-    if(gateway.failure)throw gateway.failure
-    return {id:'r'+gateway.posts,status:gateway.status,amount:{...body.amount,currency_code:gateway.currency}}
-  })
-  const refund=(value:any,key:string)=>provider.refundPayment({data,amount:value,context:{idempotency_key:key}})
-  return {pg,gateway,refund}
-}
-
-test('native PayPal partial and full refunds preserve exact cents, idempotency and the captured ceiling',async t=>{
-  const {refund,gateway,pg}=await refunds(t)
-  await refund(new BigNumber('12.34').raw,'one')
-  assert.equal((await refund('12.34','one')).data?.last_refund_id,'r1')
-  await assert.rejects(refund('0.01','one'),/conflict/)
-  await assert.rejects(refund('0.02','over'),/exceeds/)
-  await refund(new BigNumber('0.01').raw,'two')
-  gateway.full=true
-  await refund(0.01,'two')
-  await assert.rejects(refund('0.01','three'))
-  await assert.rejects(refund('1.001','bad'))
-  assert.equal(gateway.posts,2)
-  assert.deepEqual((await pg.query('SELECT amount_minor,status FROM d4u_payment_refund_guard ORDER BY amount_minor')).rows,
-    [{amount_minor:1,status:'succeeded'},{amount_minor:1234,status:'succeeded'}])
-})
-
-test('a committed in-progress reservation fences concurrent submissions before the PSP answers',async t=>{
-  const {refund,gateway}=await refunds(t)
-  let release!: ()=>void
-  gateway.pause=new Promise<void>(resolve=>{release=resolve})
-  const posted=new Promise<void>(resolve=>{gateway.onPost=resolve})
-  const first=refund('0.01','partial')
-  await Promise.race([posted,first])
-  try {
-    await assert.rejects(refund('0.01','partial'),/reconciliation/)
-    await assert.rejects(refund('12.35','operator-two'),/reconciliation/)
-  } finally {
-    release()
-    await first
+  for (const status of ['succeeded','pending_reconciliation','in_progress','failed_confirmed']) {
+    await pg.query(`INSERT INTO d4u_payment_refund_guard
+      VALUES('test',$1,'capture','payses_1',1234,'USD',$2)`,[sha256(status),status])
   }
-  assert.equal(gateway.posts,1)
-})
-
-test('only a confirmed PayPal refusal frees the original capture for a new full refund',async t=>{
-  const {refund,gateway,pg}=await refunds(t)
-  gateway.failure=new PayPalRefundDeclined('TRANSACTION_REFUSED')
-  await assert.rejects(refund('12.35','denied'))
-  gateway.failure=null
-  await refund('12.35','full')
-  assert.deepEqual((await pg.query('SELECT status FROM d4u_payment_refund_guard ORDER BY created_at')).rows,
-    [{status:'failed_confirmed'},{status:'succeeded'}])
-})
-
-for(const failure of ['timeout','5xx','pending','mismatch']) test('PayPal '+failure+' freezes even a partial refund across keys',async t=>{
-  const {refund,gateway,pg}=await refunds(t)
-  if(failure==='timeout')gateway.failure=new Error('timeout')
-  if(failure==='5xx')gateway.failure=new PayPalRequestError(503)
-  if(failure==='pending')gateway.status='PENDING'
-  if(failure==='mismatch')gateway.currency='EUR'
-  await assert.rejects(refund('0.01','a'))
-  for (const key of ['a','b']) await assert.rejects(refund(0.01,key),/reconciliation/)
-  assert.equal(gateway.posts,1)
-  assert.deepEqual((await pg.query('SELECT status FROM d4u_payment_refund_guard')).rows,[{status:'pending_reconciliation'}])
+  const saved=async()=> (await pg.query('SELECT * FROM d4u_payment_refund_guard ORDER BY request_key')).rows
+  const before=await saved()
+  await Promise.all(['new','new','succeeded','pending_reconciliation','in_progress','failed_confirmed'].map(key=>
+    assert.rejects(provider.refundPayment({data,amount:new BigNumber('12.34').raw!,context:{idempotency_key:key}}),disabledRefund)))
+  assert.equal(request.mock.callCount(),0)
+  assert.deepEqual(await saved(),before)
 })
 
 test('Ocean notification and lookup terminal codes cannot substitute for each other',()=>{
@@ -192,6 +134,16 @@ test('signed Ocean receipts fence pre-authorization, retain first success and re
   assert.equal(res.code,403)
   req.staff_grant.custom_order_role='finance'
   assert.equal((await anomalies(req,res) as any).anomalies.length,2)
+  options.webhook_id='webhook'
+  const headers=Object.fromEntries(['auth-algo','cert-url','transmission-id','transmission-sig','transmission-time']
+    .map(name=>['paypal-'+name,'fixture']))
+  const adjustment={id:'WH-1',event_type:'PAYMENT.CAPTURE.REFUNDED',resource:{id:'RF-1',custom_id:'payses_pp',
+    supplementary_data:{related_ids:{capture_id:'pp3'}},amount:{currency_code:'USD',value:'2.50'}}}
+  await paypal.getWebhookActionAndData({headers,rawData:'',data:adjustment})
+  const {anomalies:records}=await anomalies(req,res) as any
+  const notice=records.find(row=>row.kind==='external_notice')
+  assert.deepEqual([notice.psp_transaction_id,notice.psp_refund_id,notice.target_ref,notice.session_id,
+    Number(notice.amount_minor),notice.status],['pp3','RF-1','WH-1','payses_pp',250,'pending_reconciliation'])
   assert.equal(res['Cache-Control'],'private, no-store')
 })
 

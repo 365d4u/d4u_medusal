@@ -1,8 +1,10 @@
+import { isPayPalAdjustment } from '../modules/payment-shared/external-notices'
+import { denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
 import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
-import { PayPalClient, PayPalOrderRequestError, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
+import { PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
@@ -31,7 +33,7 @@ export interface PaymentIntent extends Row {
 }
 export interface RefundRequest {
   refund_no: string; amount_cents: number; provider_refund_id: string | null; reason: string
-  // A retry may follow a lost acknowledgement. Query Ocean by merchant refund number first.
+  // Retained for compatibility with historical reservations.
   retry: boolean; created_at: string | Date
 }
 export type GatewayRefund = { id: string | null; failure_reason?: string; status: 'pending' | 'succeeded' | 'failed' }
@@ -110,6 +112,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         throw error
       }
       if (v.verification_status !== 'SUCCESS') invalid()
+      if (isPayPalAdjustment(body)) {
+        if (body.resource?.custom_id !== i.intent_no) invalid()
+        return null
+      }
       if (approval) {
         const unit = body.resource?.purchase_units?.[0]
         if (body.resource?.id !== i.provider_session_id || body.resource?.purchase_units?.length !== 1 ||
@@ -201,7 +207,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
       if (plan) {
         // Live plan terminals are environment-only, even with versioned store
-        // connections. Preserve just this terminal for callbacks and refunds.
+        // connections. Preserve just this terminal for callbacks.
         const { account, terminal, code } = planCredentials(plan)
         const pinned = environmentConnections({})
         pinned.revision = c.revision
@@ -365,62 +371,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         currency_code: i.currency_code, payment_method: plan ? i.payment_provider : i.payment_provider === 'ocean_applepay' ? 'apple_pay' : 'credit_card',
         ...(plan && { installment_metadata: { bnpl_provider: i.payment_provider } }) }
     },
-    async refund(i, r) {
-      const c = await pinnedConnections(i)
-      const amount = formatCentsToMajorString(r.amount_cents)
-      const capture = externalId(i.provider_payment_id)
-      if (isPaypal(i.payment_provider)) {
-        const options = { ...c.paypal, config_revision: String(c.revision) }
-        // Outside PayPal's default key-retention window a blind resubmit could refund twice.
-        if (r.retry && !r.provider_refund_id && Date.now() - new Date(r.created_at).getTime() >= 6 * 3600000)
-          throw new CustomizationError(409, 'REFUND_RECONCILIATION_REQUIRED', 'Reconcile the existing refund with the merchant')
-        const capturePath = '/v2/payments/captures/' + encodeURIComponent(capture)
-        let result: Row
-        try {
-          result = r.provider_refund_id
-            ? await client.request(options, '/v2/payments/refunds/' + encodeURIComponent(r.provider_refund_id))
-            : await client.request(options, capturePath + '/refund', 'POST', {
-              amount: { value: amount, currency_code: i.currency_code.toUpperCase() }, invoice_id: r.refund_no, custom_id: i.intent_no,
-            }, sha256(r.refund_no).slice(0,32))
-        } catch (error) {
-          if (error instanceof PayPalRefundDeclined)
-            return { id: null, status: 'failed', failure_reason: error.issue }
-          throw error
-        }
-        const id = externalId(result.id)
-        if (!amountMatches(result.amount?.value, result.amount?.currency_code, r.amount_cents, i.currency_code)) invalid()
-        if (r.provider_refund_id) {
-          const parents = Array.isArray(result.links) ? result.links.filter(link => link?.rel === 'up') : []
-          if (id !== r.provider_refund_id || result.invoice_id !== r.refund_no ||
-              (result.custom_id !== undefined && result.custom_id !== i.intent_no) ||
-              !parents.length || !parents.every(link => URL.canParse(link.href) && new URL(link.href).pathname === capturePath)) invalid()
-        }
-        return { id, status: result.status === 'COMPLETED' ? 'succeeded' : ['FAILED','CANCELLED'].includes(result.status) ? 'failed' : 'pending' }
-      }
-      const credentials = oceanCredentials(c, i.payment_provider)
-      const request = (op: 'applyRefund' | 'queryRefund', fields: Record<string,string>) =>
-        oceanOrderRequest(op, fields, credentials, c.ocean.environment === 'production', transport, timeout)
-      const query = async (): Promise<GatewayRefund | undefined> => {
-        const row = await request('queryRefund', { refund_number: r.refund_no })
-        if (row.refund_number !== r.refund_no) invalid()
-        if (['04','92','97'].includes(row.refund_check) && !r.provider_refund_id) return undefined
-        const id = externalId(row.refund_id)
-        if (r.provider_refund_id && id !== r.provider_refund_id) invalid()
-        if (!['00','01','02','03'].includes(row.refund_check)) invalid()
-        if (row.refund_check === '03') return { id, status: 'failed', failure_reason: 'OCEAN_REFUND_CHECK_03' }
-        return { id, status: row.refund_check === '00' ? 'succeeded' : 'pending' }
-      }
-      if (r.retry || r.provider_refund_id) {
-        const found = await query()
-        if (found) return found
-      }
-      const row = await request('applyRefund', { payment_id: capture, refund_number: r.refund_no,
-        refund_type: r.amount_cents === i.amount_cents ? '1' : '2', refund_amount: amount, refund_description: r.reason.slice(0,100) })
-      if (row.payment_id !== capture || row.refund_number !== r.refund_no) invalid()
-      if (row.refund_results === '42') return await query() ?? { id: null, status: 'pending' }
-      if (['09','13','18','19','20','25','41','44','45'].includes(row.refund_results)) return { id: null, status: 'failed', failure_reason: 'OCEAN_REFUND_' + row.refund_results }
-      if (!['00','02'].includes(row.refund_results)) invalid()
-      return { id: externalId(row.refund_id), status: 'pending' }
+    async refund() {
+      denyAutomaticRefund()
     },
   }
 }

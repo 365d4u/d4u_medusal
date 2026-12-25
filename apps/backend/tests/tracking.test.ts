@@ -1,10 +1,11 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import TrackingService, { attribution, mergeAttribution, enqueue, publicEvent, type TrackingDatabase } from '../src/modules/tracking/service'
-import { purchaseEventId, registration } from '../src/lib/tracking/authoritative'
+import { customReceipt, purchaseEventId, registration } from '../src/lib/tracking/authoritative'
 import { paidCardReceipt } from '../src/modules/customization/queries'
 import { getCard } from '../src/modules/customization/store'
 import { capturePublicIntent } from '../src/lib/customization-http'
@@ -70,8 +71,10 @@ test('custom workflows publish each posted allocation and refund once and preser
   await pay(order.id,118500,'last')
   const cmd = {actor:finance,id:order.id,body:{tranche_id:middle.tranche_id,amount_cents:1000,
     reason:'Adjustment',offline_reference:'audited',idempotency_key:'refund'}}
-  const refund = await refundOrder(rt,cmd)
-  await refundOrder(rt,cmd)
+  await assert.rejects(refundOrder(rt,cmd),disabledRefund)
+  const refund=await historicalRefund(rt,1000,{order:order.id,tranche:middle.tranche_id})
+  for(let n=0;n<2;n++) await customReceipt(pg,order,{payment_id:middle.tranche_id,refund_id:refund.id,
+    value_cents:1000,payment_stage:'refund',time:refund.completed_at})
   const failed = await draft()
   failOn(failed.id)
   await assert.rejects(pay(failed.id,500,'rollback'))
@@ -477,8 +480,9 @@ test('GA-only dispatch previews sign-up and custom card receipts, leaving manual
   const manual = await pay(order.id,25000,'manual')
   await registration(pg,'cus_test')
   for (const tranche_id of [deposit.receipts[0].tranche_id,manual.tranche_id]) {
-    await refundOrder(rt,{actor:finance,id:order.id,body:{tranche_id,amount_cents:1010,
-      reason:'Adjustment',offline_reference:'offline_'+tranche_id,idempotency_key:'refund_'+tranche_id}})
+    const r=await historicalRefund(rt,1010,{order:order.id,tranche:tranche_id})
+    await customReceipt(pg,order,{payment_id:tranche_id,refund_id:r.id,value_cents:1010,payment_stage:'refund',
+      card_id:tranche_id===manual.tranche_id?undefined:issued.id,time:r.completed_at})
   }
   const send = t.mock.method(globalThis,'fetch',async()=>{throw new Error('No network')})
   const scope = {resolve:(key:string)=>key==='tracking' ? {db:pg} : {graph:async()=>({data:[]})}} as any

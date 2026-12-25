@@ -1,3 +1,5 @@
+import { isOceanAdjustment, recordExternalNotice } from '../payment-shared/external-notices'
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
 import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
 import { managedInvoice, oceanInvoiceReference, oceanSessionId } from '../payment-shared/invoice-reference'
 import { oceanFinality } from '../payment-shared/ocean-finality'
@@ -7,7 +9,7 @@ import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medus
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { oceanHostedSessionFields, oceanSessionFields } from './session'
 import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
-import { oceanXml, verifyNotification } from "./protocol"
+import { oceanXml, verifyNotification, verifyNotificationSignature } from "./protocol"
 import { assertOceanSessionAllowed } from "../../lib/payment-policy"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 import { installmentRequest, planCredentials, plans, sendTrade, verifyPlanIdentity } from './installments'
@@ -113,7 +115,10 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (decimal(input.amount) !== binding.amount || input.currency_code.toUpperCase() !== binding.currency) throw new Error("Cart changed. Create a new payment session before paying."); return { data: input.data } }
   async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> { if ((await this.getPaymentStatus(input)).status === PaymentSessionStatus.CAPTURED) throw new Error("Captured payment requires a refund"); return { data: input.data } }
   async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
-  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> { throw new Error("Oceanpayment refund API is not enabled. Refund in the merchant portal and reconcile before marking the refund complete.") }
+  // Includes Medusa complete-cart compensation after a captured payment.
+  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
+    denyAutomaticRefund()
+  }
   async getWebhookActionAndData(payload: ProviderWebhookPayload["payload"]): Promise<WebhookActionResult> {
     let fields: any = payload.data
     if (typeof fields === "string" || Buffer.isBuffer(payload.rawData) && String(payload.rawData).trim().startsWith("<")) {
@@ -123,6 +128,14 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const sessionId = await oceanSessionId(this.options.database_url, fields.order_number)
     const session = await verifySession(this.options.database_url, sessionId, this.providerId, fields.order_amount, fields.order_currency)
     const credentials = this.credentials(await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, session.data))
+    if (isOceanAdjustment(fields)) {
+      verifyNotificationSignature(fields, credentials.account, credentials.terminal, credentials.code)
+      const binding = this.binding(session.data)
+      if (binding.session_id !== sessionId || (binding.order_number ?? sessionId) !== fields.order_number)
+        throw new Error('Session mismatch')
+      await recordExternalNotice(database(this.options.database_url),'ocean',fields)
+      return {action:'not_supported'}
+    }
     verifyNotification(fields, credentials.account, credentials.terminal, credentials.code)
     if (fields.notice_type && fields.notice_type !== "transaction") return { action: "not_supported" }
     const binding = this.binding(session.data)
