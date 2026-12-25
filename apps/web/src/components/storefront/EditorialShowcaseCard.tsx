@@ -6,9 +6,11 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
 } from 'react'
 import Link from 'next/link'
 import { Heart } from 'lucide-react'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -149,155 +151,243 @@ export function EditorialShowcaseCard({
   ) : null
   const microTag = deriveWhatsHotMicroTag(product, activeTab, fallbackMicroTag)
   const priceDisplay = resolveWhatsHotPriceDisplay(product)
+  const isCustomQuoteCard = priceDisplay.kind === 'custom_quote'
+
+  const handleCustomQuoteClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return
+      }
+      if (
+        openFloatingContactWidget({
+          source: 'catalog_quote',
+          returnFocusEl: event.currentTarget,
+          ...(event.detail > 0
+            ? { clientX: event.clientX, clientY: event.clientY }
+            : {}),
+        })
+      ) {
+        event.preventDefault()
+      }
+    },
+    []
+  )
+
+  const sharedCardInteractionProps = {
+    'data-editorial-card': sectionKey,
+    'data-whats-hot-card': sectionKey === 'whats-hot' ? 'true' : undefined,
+    'data-has-cover-video': hasCoverVideo ? 'true' : undefined,
+    'data-has-hover-image': hoverImageUrl ? 'true' : undefined,
+    onMouseEnter: activateHover,
+    onMouseMove: () => {
+      if (!isCardHovered) activateHover()
+    },
+    onMouseLeave: () => {
+      setHoveredProductId((prev) => (prev === product.id ? null : prev))
+      onHoverEnd()
+    },
+    onFocus: () => {
+      if (hoverImageUrl) {
+        setWarmedHoverSrc(hoverImageUrl)
+      }
+      onFocusPrefetch()
+    },
+  }
+
+  const mediaFrame = (
+    <div
+      data-editorial-media={sectionKey}
+      data-whats-hot-media={sectionKey === 'whats-hot' ? 'true' : undefined}
+      className="relative w-full aspect-square overflow-hidden bg-[#111113] isolate"
+    >
+      <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.03]">
+        {hasCoverVideo && coverVideoUrl ? (
+          <CardCoverVideo
+            productId={product.id}
+            coverVideoUrl={coverVideoUrl}
+            posterUrl={product.image}
+            alt={product.title}
+            order={order}
+            hovered={isCardHovered}
+          />
+        ) : (
+          <>
+            <SafeMediaImage
+              src={product.image}
+              sizes={EDITORIAL_SIZES}
+              alt={product.title}
+              loading="lazy"
+              className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
+            />
+
+            {shouldMountHover && hoverImageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                ref={hoverImgRef}
+                sizes={EDITORIAL_SIZES}
+                srcSet={thumbnailSrcSet(hoverImageUrl)}
+                src={hoverImageUrl}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+                data-hover-image="true"
+                onLoad={(event) => {
+                  markHoverReady(hoverImageUrl, event.currentTarget)
+                }}
+                onError={(event) => {
+                  if (retryOriginalImage(event.currentTarget)) return
+                  setFailedHoverSrc(hoverImageUrl)
+                }}
+                className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
+                  isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
+                }`}
+              />
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  )
+
+  const headerRows = (
+    <>
+      {microTag ? (
+        <div className="flex items-center justify-between gap-2 min-h-[14px]">
+          <span
+            data-editorial-micro-tag={microTag.tone}
+            data-whats-hot-micro-tag={sectionKey === 'whats-hot' ? microTag.tone : undefined}
+            className={`min-w-0 text-[10.5px] font-semibold uppercase tracking-[0.09em] leading-none truncate ${
+              microTag.tone === 'flash' ? 'text-[#B42318]' : 'text-[#737373]'
+            }`}
+          >
+            {microTag.label}
+          </span>
+          {favorites}
+        </div>
+      ) : null}
+
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="m-0 min-w-0 text-[14px] font-semibold text-[#111111] leading-snug line-clamp-1">
+          {product.title}
+        </h3>
+        {!microTag ? favorites : null}
+      </div>
+    </>
+  )
+
+  if (isCustomQuoteCard) {
+    return (
+      <div
+        {...sharedCardInteractionProps}
+        className={`group relative ${EDITORIAL_CARD_WIDTH_CLASSES} rounded-2xl bg-white border border-[#E5E2DC] overflow-hidden flex flex-col text-inherit transition-[color,border-color,transform] duration-200 hover:border-[#C9C4BA] active:scale-[0.992] motion-reduce:active:scale-100`}
+      >
+        <Link
+          href={product.href}
+          prefetch={false}
+          className="block text-inherit no-underline rounded-t-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+        >
+          <CardNavigationFeedback />
+          {mediaFrame}
+          <div className="px-4 pt-4 pb-1.5 flex flex-col gap-1.5 bg-white">
+            {headerRows}
+          </div>
+        </Link>
+
+        <div className="px-4 pb-4 bg-white flex-1">
+          <a
+            href="/contact"
+            aria-label={`Request a custom quote for ${product.title}`}
+            aria-haspopup="dialog"
+            data-floating-contact-external-trigger="true"
+            data-card-custom-quote-trigger="true"
+            onClick={handleCustomQuoteClick}
+            className="group/quote relative z-10 block w-full cursor-pointer text-inherit no-underline rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+          >
+            {priceDisplay.secondaryText ? (
+              <span
+                data-custom-pricing-kind={priceDisplay.customPricingKind}
+                className="flex flex-col gap-0.5 tabular-nums min-w-0 min-h-[20px]"
+              >
+                <span
+                  data-card-price-primary="true"
+                  className={
+                    priceDisplay.customPricingKind === 'quote_only' ||
+                    priceDisplay.customPricingKind === 'deposit_only'
+                      ? 'text-[12px] leading-[1.4] font-medium text-[#674d26] transition-colors duration-150 group-hover/quote:text-[#4e3819] group-hover/quote:underline decoration-[#674d26]/60 underline-offset-[3px]'
+                      : 'text-[13.5px] leading-[1.3] font-semibold text-[#111111] break-words group-hover/quote:underline decoration-[#111111]/45 underline-offset-[3px]'
+                  }
+                >
+                  {priceDisplay.primaryText}
+                </span>
+                <span
+                  data-card-price-secondary="true"
+                  className="text-[11.5px] leading-[1.3] font-normal text-[#595959] break-words transition-colors duration-150 group-hover/quote:text-[#111111]"
+                >
+                  {priceDisplay.customPricingKind === 'quote_only'
+                    ? 'Made to order'
+                    : priceDisplay.secondaryText}
+                </span>
+              </span>
+            ) : (
+              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13.5px] leading-snug tabular-nums min-w-0 min-h-[20px]">
+                <span
+                  data-card-price-primary="true"
+                  className="text-[12px] font-medium text-[#674d26] transition-colors duration-150 group-hover/quote:text-[#4e3819] group-hover/quote:underline decoration-[#674d26]/60 underline-offset-[3px]"
+                >
+                  {priceDisplay.primaryText}
+                </span>
+              </span>
+            )}
+          </a>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <Link
       href={product.href}
       prefetch={false}
-      data-editorial-card={sectionKey}
-      data-whats-hot-card={sectionKey === 'whats-hot' ? 'true' : undefined}
-      data-has-cover-video={hasCoverVideo ? 'true' : undefined}
-      data-has-hover-image={hoverImageUrl ? 'true' : undefined}
-      onMouseEnter={activateHover}
-      onMouseMove={() => {
-        if (!isCardHovered) activateHover()
-      }}
-      onMouseLeave={() => {
-        setHoveredProductId((prev) => (prev === product.id ? null : prev))
-        onHoverEnd()
-      }}
-      onFocus={() => {
-        if (hoverImageUrl) {
-          setWarmedHoverSrc(hoverImageUrl)
-        }
-        onFocusPrefetch()
-      }}
+      {...sharedCardInteractionProps}
       className={`group relative ${EDITORIAL_CARD_WIDTH_CLASSES} rounded-2xl bg-white border border-[#E5E2DC] overflow-hidden flex flex-col text-inherit no-underline transition-[color,border-color,transform] duration-200 hover:border-[#C9C4BA] active:scale-[0.992] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white`}
     >
       <CardNavigationFeedback />
-      <div
-        data-editorial-media={sectionKey}
-        data-whats-hot-media={sectionKey === 'whats-hot' ? 'true' : undefined}
-        className="relative w-full aspect-square overflow-hidden bg-[#111113] isolate"
-      >
-        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.03]">
-          {hasCoverVideo && coverVideoUrl ? (
-            <CardCoverVideo
-              productId={product.id}
-              coverVideoUrl={coverVideoUrl}
-              posterUrl={product.image}
-              alt={product.title}
-              order={order}
-              hovered={isCardHovered}
-            />
-          ) : (
-            <>
-              <SafeMediaImage
-                src={product.image}
-                sizes={EDITORIAL_SIZES}
-                alt={product.title}
-                loading="lazy"
-                className="w-full h-full object-cover object-center block opacity-100 backface-hidden"
-              />
-
-              {shouldMountHover && hoverImageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  ref={hoverImgRef}
-                  sizes={EDITORIAL_SIZES}
-                  srcSet={thumbnailSrcSet(hoverImageUrl)}
-                  src={hoverImageUrl}
-                  alt=""
-                  aria-hidden="true"
-                  loading="lazy"
-                  decoding="async"
-                  data-hover-image="true"
-                  onLoad={(event) => {
-                    markHoverReady(hoverImageUrl, event.currentTarget)
-                  }}
-                  onError={(event) => {
-                    if (retryOriginalImage(event.currentTarget)) return
-                    setFailedHoverSrc(hoverImageUrl)
-                  }}
-                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block backface-hidden transition-opacity duration-300 ease-out ${
-                    isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
-                  }`}
-                />
-              ) : null}
-            </>
-          )}
-        </div>
-      </div>
+      {mediaFrame}
 
       <div className="p-4 flex flex-col gap-1.5 bg-white">
-        {microTag ? (
-          <div className="flex items-center justify-between gap-2 min-h-[14px]">
-            <span
-              data-editorial-micro-tag={microTag.tone}
-              data-whats-hot-micro-tag={sectionKey === 'whats-hot' ? microTag.tone : undefined}
-              className={`min-w-0 text-[10.5px] font-semibold uppercase tracking-[0.09em] leading-none truncate ${
-                microTag.tone === 'flash' ? 'text-[#B42318]' : 'text-[#737373]'
-              }`}
-            >
-              {microTag.label}
-            </span>
-            {favorites}
-          </div>
-        ) : null}
+        {headerRows}
 
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="m-0 min-w-0 text-[14px] font-semibold text-[#111111] leading-snug line-clamp-1">
-            {product.title}
-          </h3>
-          {!microTag ? favorites : null}
-        </div>
-
-        {priceDisplay.kind === 'custom_quote' && priceDisplay.secondaryText ? (
-          <div
-            data-custom-pricing-kind={priceDisplay.customPricingKind}
-            className="flex flex-col gap-0.5 tabular-nums min-w-0 min-h-[20px]"
-          >
-            <span
-              data-card-price-primary="true"
-              className={priceDisplay.customPricingKind === 'quote_only' || priceDisplay.customPricingKind === 'deposit_only'
-                ? 'text-[12px] leading-[1.4] font-medium text-[#674d26]'
-                : 'text-[13.5px] leading-[1.3] font-semibold text-[#111111] break-words'}
-            >
-              {priceDisplay.primaryText}
-            </span>
-            <span
-              data-card-price-secondary="true"
-              className="text-[11.5px] leading-[1.3] font-normal text-[#595959] break-words"
-            >
-              {priceDisplay.customPricingKind === 'quote_only' ? 'Made to order' : priceDisplay.secondaryText}
-            </span>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13.5px] leading-snug tabular-nums min-w-0 min-h-[20px]">
-            {priceDisplay.kind === 'priced' ? (
-              <>
-                <span
-                  className={
-                    priceDisplay.isSale
-                      ? 'font-semibold text-[#111111]'
-                      : 'font-medium text-[#111111]'
-                  }
-                >
-                  {priceDisplay.primaryText}
-                </span>
-                {priceDisplay.compareAtText ? (
-                  <span className="text-[12.5px] text-[#8C8C8C] line-through">
-                    {priceDisplay.compareAtText}
-                  </span>
-                ) : null}
-              </>
-            ) : (
-              <span className={priceDisplay.kind === 'custom_quote' ? 'text-[12px] font-medium text-[#674d26]' : 'font-normal text-[#525252]'}>
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13.5px] leading-snug tabular-nums min-w-0 min-h-[20px]">
+          {priceDisplay.kind === 'priced' ? (
+            <>
+              <span
+                className={
+                  priceDisplay.isSale
+                    ? 'font-semibold text-[#111111]'
+                    : 'font-medium text-[#111111]'
+                }
+              >
                 {priceDisplay.primaryText}
               </span>
-            )}
-          </div>
-        )}
+              {priceDisplay.compareAtText ? (
+                <span className="text-[12.5px] text-[#8C8C8C] line-through">
+                  {priceDisplay.compareAtText}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <span className="font-normal text-[#525252]">
+              {priceDisplay.primaryText}
+            </span>
+          )}
+        </div>
       </div>
     </Link>
   )

@@ -832,6 +832,7 @@ describe('Item 636: Full-pipeline data projection, ProductCard grid, CategoryFea
         Heart: (props: Record<string, unknown>) => React.createElement('svg', props),
       },
       '@/lib/custom-product-pricing': customProductPricing,
+      '@/lib/floating-contact-bus': floatingContactBus,
       '@/lib/format': formatLib,
       '@/lib/media-url': mediaUrlLib,
       '@/lib/responsive-images': responsiveImagesLib,
