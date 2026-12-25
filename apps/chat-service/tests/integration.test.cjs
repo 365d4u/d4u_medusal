@@ -1,0 +1,371 @@
+const {test} = require('node:test')
+const assert = require('node:assert/strict')
+const jwt = require('jsonwebtoken')
+const {runOnce} = require('graphile-worker')
+const {local,server,pause} = require('./local.cjs')
+const {createApp} = require('../dist/apps/chat-service/src/app')
+const {config} = require('../dist/apps/chat-service/src/config')
+const {database,migrate} = require('../dist/apps/chat-service/src/db/migrate')
+const {tasks} = require('../dist/apps/chat-service/src/worker/deliver')
+const {signature} = require('../dist/apps/chat-service/src/crm-bridge/signature')
+const {ingest} = require('../dist/apps/chat-service/src/crm-bridge/events')
+const {decodeEvent,consume} = require('../dist/apps/chat-service/src/crm-bridge/mq-consumer')
+const {chatBootstrap,chatPage,chatUploadPrepared} = require('../dist/apps/chat-service/src/contracts')
+
+test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:90000},async t=>{
+  const db = await local(t)
+  const pool = database(db.pg)
+  const sql = async (s,args)=>(await pool.query(s,args)).rows
+  const secret = 'test-webhook-'.repeat(4)
+  const sent = []
+  let fail = false
+  let headSize = 13
+  let historyReads = 0
+  const mock = await server(async (req,res)=>{
+    if (req.method==='GET') {
+      const url = new URL(req.url,'http://localhost')
+      assert.equal(req.headers.authorization,'Bearer test-open-api')
+      assert.equal(url.searchParams.get('limit'),'50')
+      const crm = url.pathname.split('/')[4]
+      if (crm!=='84001') return res.end(JSON.stringify({messages:[]}))
+      historyReads++
+      const next = url.searchParams.has('cursor')
+      const record = {canonical_crm_id:crm,channel:'instagram',direction:'outbound',kind:'text',text:'history',
+        crm_conversation_id:'c1',status:'sent',occurred_at:'2025-01-01T01:00:00Z'}
+      return res.end(JSON.stringify({messages:next?[{...record,crm_message_id:'320',kind:'image',
+        attachments:[{type:'image',url:'https://img.3654u.top/crm/message/demo.jpg'}]}]:
+        [{...record,crm_message_id:'319'},{...record,canonical_crm_id:'999',crm_message_id:'900',text:'private'}],
+        next_cursor:next?null:'cursor2'}))
+    }
+    if (req.method==='HEAD') {
+      res.writeHead(200,{'content-type':'image/png','content-length':headSize})
+      return res.end()
+    }
+    let body = ''
+    for await (const chunk of req) body+=chunk
+    const input = JSON.parse(body)
+    assert.equal(req.headers['x-chat-signature'],signature(secret,req.headers['x-chat-timestamp'],body))
+    assert.equal(req.headers['idempotency-key'],input.external_message_id)
+    sent.push(input)
+    assert.equal(input.external_event_id,input.external_message_id)
+    assert.equal(input.account_id,'wlc_testing')
+    assert.equal(input.schema_version,1)
+    assert.equal(input.event_type,'customer.message.created')
+    assert.equal(input.customer_profile.verified_email,input.medusa_customer_id+'@example.test')
+    assert.equal(req.headers.authorization,undefined)
+    assert.equal(req.headers.cookie,undefined)
+    if (input.text==='early echo') await echo(input)
+    res.statusCode = fail?503:202
+    res.end(JSON.stringify({accepted:true,duplicate:false,disposition:'enqueued',eventId:'1',traceId:'2'}))
+  })
+  t.after(async()=>{ mock.http.close(); await pool.end() })
+  const c = config({
+    LIVE_CHAT_REDIS_URL:db.redis,LIVE_CHAT_JWT_SECRET:'test-jwt-'.repeat(5),
+    CRM_LIVE_CHAT_WEBHOOK_SECRET:secret,CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:mock.url,
+    LIVE_CHAT_MAX_ATTEMPTS:'2',CRM_OPEN_API_BASE_URL:mock.url,CRM_OPEN_API_BEARER_TOKEN:'test-open-api',
+    CRM_WORKSPACE_ID:'2',CRM_LIVE_CHAT_ACCOUNT_ID:'wlc_testing',
+    LIVE_CHAT_R2_ENDPOINT:mock.url,LIVE_CHAT_R2_PRIVATE_BUCKET:'private',LIVE_CHAT_R2_ACCESS_KEY_ID:'id',
+    LIVE_CHAT_R2_SECRET_ACCESS_KEY:'secret',
+  })
+  await migrate(pool)
+  await migrate(pool)
+  const {app,streams,media} = await createApp(pool,c)
+  t.after(async()=>app.close())
+  const base = await app.listen({host:'127.0.0.1',port:0})
+  const run = ()=>runOnce({pgPool:pool,taskList:tasks(pool,c,media,streams),noHandleSignals:true})
+  const token = (sub,flow_crm_id=null,expiresIn=600)=>'Bearer '+jwt.sign({
+    sub,flow_crm_id,cus_code:null,display_name:'Customer',verified_email:sub+'@example.test',
+  },c.LIVE_CHAT_JWT_SECRET,{expiresIn})
+  const alice = token('alice')
+  const bob = token('bob','802')
+  const req = async (auth,path,payload,status=200,headers={})=>{
+    const reply = await app.inject({url:'/v1/chat/'+path,method:payload?'POST':'GET',
+      payload,headers:{...(auth?{authorization:auth}:{}),...headers}})
+    assert.equal(reply.statusCode,status,path+' '+reply.body)
+    return status===302?reply.headers.location:reply.json()
+  }
+  const send = (auth,id,text)=>req(auth,'messages',{text,client_message_id:id},201)
+  const event = {canonical_crm_id:'701',crm_message_id:'101',crm_conversation_id:'100',channel:'whatsapp',
+    direction:'outbound',kind:'text',text:'Support reply',status:'sent',occurred_at:new Date().toISOString()}
+  const webhook = (data,ts=String(Math.floor(Date.now()/1000)),key=secret,path='outbound')=>{
+    const body = data?JSON.stringify(data,null,2):''
+    return app.inject({method:data?'POST':'GET',url:'/internal/webhooks/crm/'+path,payload:data?body:undefined,headers:{
+      ...(data?{'content-type':'application/json','idempotency-key':data.idempotency_key ?? 'unused'}:{}),
+      'x-chat-timestamp':ts,'x-chat-signature':signature(key,ts,body),
+    }})
+  }
+  const sync = (type,data)=>ingest(pool,streams,decodeEvent(c,'workspace.2.'+type,Buffer.from(JSON.stringify({type,data}))))
+  const echo = m=>sync('customer.visible_message.upserted',{...event,canonical_crm_id:m.crm_id ?? '701',
+    channel:'web_live_chat',account_id:m.account_id,direction:'inbound',status:'received',text:m.text,
+    crm_message_id:'crm_'+m.external_message_id,external_message_id:m.external_message_id,revision:1})
+  await t.test('health, Bearer-only JWT expiry, bootstrap and input bounds',async()=>{
+    assert.deepEqual((await app.inject('/health')).json(),{pg:true,redis:true})
+    await req(null,'bootstrap',null,401)
+    await req(token('a',null,-1),'bootstrap',null,401)
+    await req(null,'stream?token='+alice,null,401)
+    await req(alice,'messages?medusa_customer_id=bob',null,400)
+    await req(alice,'messages?limit=51',null,400)
+    assert.equal(chatBootstrap.parse(await req(alice,'bootstrap')).channels.length,7)
+    await Promise.all(Array.from({length:12},()=>req(bob,'bootstrap')))
+    assert.equal((await sql("SELECT * FROM chat_customer_bindings WHERE medusa_customer_id='bob'")).length,1)
+  })
+  await t.test('failed add_job rolls back, concurrent idempotent submissions commit once and delivery binds only web-only accounts',async()=>{
+    await sql('ALTER SCHEMA graphile_worker RENAME TO paused')
+    try { await req(alice,'messages',{text:'hey',client_message_id:'rollback'},503) }
+    finally { await sql('ALTER SCHEMA paused RENAME TO graphile_worker') }
+    assert.equal((await sql('SELECT * FROM chat_messages')).length,0)
+    const [a,b] = await Promise.all([send(alice,'same','hey'),send(alice,'same','hey')])
+    assert.equal(a.id,b.id)
+    assert.equal(a.deliveryStatus,'queued')
+    await req(alice,'messages',{text:'mismatch',client_message_id:'same'},409)
+    await req(bob,'messages',{text:'private Bob'},201,{'idempotency-key':'same'})
+    const jobs = await sql('SELECT j.key FROM graphile_worker.jobs j JOIN chat_messages m ON j.key=m.external_message_id')
+    assert.equal(jobs.length,2)
+    await run()
+    assert.equal((await sql("SELECT * FROM chat_messages WHERE delivery_status='sent' AND crm_message_id IS NULL")).length,2)
+    for (const m of sent) await echo(m)
+    const bindings = await sql('SELECT flow_crm_id,live_chat_crm_id FROM chat_customer_bindings ORDER BY medusa_customer_id')
+    assert.deepEqual(bindings,[{flow_crm_id:null,live_chat_crm_id:'701'},{flow_crm_id:'802',live_chat_crm_id:null}])
+    assert.equal((await sql("SELECT * FROM chat_messages WHERE delivery_status='delivered' AND crm_conversation_id='100'")).length,2)
+    assert.equal((await req(alice,'messages')).messages.length,1)
+    assert.equal((await req(bob,'messages')).messages[0].text,'private Bob')
+    assert.equal((await sql('SELECT live_chat_crm_id FROM chat_customer_bindings WHERE medusa_customer_id=\'alice\''))[0].live_chat_crm_id,'701')
+  })
+  await t.test('a matching MQ echo before HTTP acceptance never regresses delivered to sent',async()=>{
+    const message = await send(alice,'early','early echo')
+    await run()
+    const [row] = await sql('SELECT * FROM chat_messages WHERE id=$1',[message.id])
+    assert.equal(row.delivery_status,'delivered')
+    assert.equal(sent.at(-1).external_conversation_id,sent.find(m=>m.medusa_customer_id==='alice').external_conversation_id)
+    assert.equal(sent.at(-1).crm_id,'701')
+  })
+  await t.test('Graphile backoff, terminal failure and manual resend reuse the original external ID',async()=>{
+    fail = true
+    const m = await send(alice,'retry','please retry')
+    await run()
+    const [job] = await sql('SELECT *,run_at>created_at AS delayed FROM graphile_worker.jobs')
+    assert.equal(job.attempts,1)
+    assert.equal(job.delayed,true)
+    assert.equal((await sql('SELECT delivery_status FROM chat_messages WHERE id=$1',[m.id]))[0].delivery_status,'queued')
+    await sql('SELECT graphile_worker.reschedule_jobs(ARRAY[$1::bigint],run_at:=now())',[job.id])
+    await run()
+    assert.equal((await sql('SELECT delivery_status FROM chat_messages WHERE id=$1',[m.id]))[0].delivery_status,'failed')
+    fail = false
+    assert.equal((await send(alice,'retry','please retry')).id,m.id)
+    await run()
+    assert.equal((await sql('SELECT delivery_status FROM chat_messages WHERE id=$1',[m.id]))[0].delivery_status,'sent')
+    assert.deepEqual(sent.slice(-3).map(x=>x.external_message_id),[job.key,job.key,job.key])
+  })
+  await t.test('raw webhook signature, age, recipient checks, deduplication, read cursor and no staff fields',async()=>{
+    const data = {canonical_crm_id:'701',crm_message_id:'101',crm_conversation_id:'100',channel:'web_live_chat',
+      account_id:'wlc_testing',idempotency_key:'send-1',send_command_id:'cmd1',medusa_customer_id:'alice',
+      external_conversation_id:sent.find(m=>m.medusa_customer_id==='alice').external_conversation_id,
+      kind:'text',text:'Support reply',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()}
+    assert.equal((await webhook(data,'1000000000')).statusCode,401)
+    assert.equal((await webhook(data,undefined,'wrong')).statusCode,401)
+    assert.equal((await webhook({...data,account_id:'wlc_official'})).statusCode,403)
+    assert.equal((await webhook({...data,medusa_customer_id:'bob'})).statusCode,422)
+    const first = await webhook(data)
+    assert.equal(first.statusCode,200,first.body)
+    assert.equal(first.json().deduplicated,false)
+    assert.match(first.json().external_message_id,/^wlc_out_/)
+    const duplicate = await webhook(data)
+    assert.equal(duplicate.statusCode,200)
+    assert.deepEqual(duplicate.json(),{...first.json(),deduplicated:true})
+    assert.equal((await webhook({...data,text:'changed'})).statusCode,409)
+    const lookup = await webhook(null,undefined,secret,'outbound/send-1')
+    assert.equal(lookup.json().external_message_id,first.json().external_message_id)
+    assert.equal((await webhook(null,undefined,secret,'outbound/missing')).statusCode,404)
+    const page = chatPage.parse(await req(alice,'messages'))
+    assert.doesNotMatch(JSON.stringify(page),/Private/)
+    page.messages = page.messages.filter(m=>m.senderRole==='support')
+    assert.equal(page.messages.length,1)
+    const m = page.messages[0]
+    assert.equal(m.senderDisplayName,'365D4U Support')
+    assert.equal((await req(alice,'bootstrap')).unreadCount,1)
+    await req(bob,'read',{last_read_sequence_id:m.sequenceId},400)
+    assert.equal((await req(alice,'read',{last_read_sequence_id:m.sequenceId})).unreadCount,0)
+    assert.equal((await req(alice,'read',{last_read_sequence_id:'0'})).lastReadSequenceId,m.sequenceId)
+    assert.equal((await req(bob,'messages?channel=whatsapp')).messages.length,0)
+  })
+  await t.test('RabbitMQ wire events deduplicate CRM echoes and preserve tombstones across reordering',async()=>{
+    const input = sent.find(x=>x.text==='hey')
+    const id = input.external_message_id
+    const echo = {...event,channel:'web_live_chat',direction:'inbound',status:'received',text:'hey',
+      crm_message_id:'crm_'+id,external_message_id:id}
+    await sync('customer.visible_message.upserted',echo)
+    assert.throws(()=>decodeEvent(c,'workspace.1.customer.visible_message.upserted',Buffer.from(JSON.stringify(event))))
+    const image = {...event,crm_message_id:'103',kind:'image',revision:3,media_state:'pending',
+      attachments:[{type:'image'}]}
+    await sync('customer.visible_message.upserted',image)
+    await sync('customer.visible_message.upserted',{...image,revision:4,media_state:'ready',is_edited:true,
+      attachments:[{type:'image',url:'https://img.3654u.top/crm/message/a.jpg'}]})
+    await sync('customer.visible_message.upserted',{...image,revision:2,text:'old revision'})
+    const [media] = (await req(alice,'messages?channel=whatsapp')).messages
+    assert.equal(media.attachments[0].mediaState,'ready')
+    assert.equal(media.isEdited,true)
+    await sync('customer.visible_message.deleted',{crm_message_id:'103',revision:5})
+    assert.equal((await sql('SELECT * FROM chat_messages WHERE external_message_id=$1',[id])).length,1)
+    for (const key of ['101','102']) {
+      await sync('customer.visible_message.deleted',{canonical_crm_id:'701',crm_message_id:key})
+      await sync('customer.visible_message.upserted',{...event,crm_message_id:key})
+    }
+    assert.equal((await req(alice,'messages?channel=whatsapp')).messages.length,0)
+    assert.equal((await sql('SELECT * FROM chat_messages WHERE is_deleted')).length,3)
+  })
+  await t.test('private PUT signing, HEAD mismatches, attachment ownership and 300/1800 second grants',async()=>{
+    const body = {mime_type:'image/png',size_bytes:13,file_name:'pic.png'}
+    await req(alice,'uploads/prepare',{...body,mime_type:'text/html'},400)
+    const prep = chatUploadPrepared.parse(await req(alice,'uploads/prepare',body))
+    const url = new URL(prep.putUrl)
+    assert.match(url.pathname,/private\/live-chat-private\/alice\//)
+    assert.match(url.searchParams.get('X-Amz-SignedHeaders'),/content-length;content-type;host;if-none-match/)
+    const id = prep.uploadId
+    const msg = {client_message_id:'upload',upload_ids:[id]}
+    await req(alice,'messages',msg,404)
+    await req(bob,'uploads/complete',{upload_id:id},404)
+    headSize = 12
+    await req(alice,'uploads/complete',{upload_id:id},409)
+    headSize = 13
+    await req(alice,'uploads/complete',{upload_id:id})
+    await req(bob,'messages',msg,404)
+    await req(bob,'media/'+id,null,404)
+    await req(null,'media/'+id,null,401)
+    assert.equal(new URL(await req(alice,'media/'+id,null,302)).searchParams.get('X-Amz-Expires'),'300')
+    await req(alice,'messages',msg,201)
+    await run()
+    assert.equal(new URL(sent.at(-1).attachments[0].url).searchParams.get('X-Amz-Expires'),'1800')
+    assert.equal(sent.at(-1).kind,'image')
+    assert.ok(Date.parse(sent.at(-1).attachments[0].expires_at)>Date.now()+1790_000)
+    for (const query of [{upload_id:id},{external_message_id:sent.at(-1).external_message_id,attachment_index:0}]) {
+      const r = await webhook(query,undefined,secret,'media-refresh')
+      assert.equal(r.statusCode,200,r.body)
+      assert.equal(new URL(r.json().url).searchParams.get('X-Amz-Expires'),'1800')
+    }
+  })
+  await t.test('SSE replay and Redis fan-out are isolated per customer and release listeners',async()=>{
+    const replay = await send(alice,'catchup','catch up')
+    const open = async(auth,seq)=>{
+      const controller = new AbortController()
+      const response = await fetch(base+'/v1/chat/stream',{headers:{authorization:auth,'Last-Event-ID':seq},signal:controller.signal})
+      assert.equal(response.headers.get('x-accel-buffering'),'no')
+      const reader = response.body.getReader()
+      let buffer = ''
+      return {abort:()=>controller.abort(),async next(){
+        const timer = setTimeout(()=>controller.abort(),4000)
+        try {
+          while (!buffer.includes('\n\n')) buffer+=new TextDecoder().decode((await reader.read()).value)
+          const i = buffer.indexOf('\n\n')
+          const data = buffer.slice(0,i)
+          buffer = buffer.slice(i+2)
+          return data
+        } finally { clearTimeout(timer) }
+      }}
+    }
+    const first = await open(alice,String(BigInt(replay.sequenceId)-1n))
+    const second = await open(alice,replay.sequenceId)
+    const other = await open(bob,replay.sequenceId)
+    try {
+      assert.match(await first.next(),/catch up/)
+      await send(alice,'push','redis push')
+      await send(bob,'push','bob only')
+      assert.match(await first.next(),/redis push/)
+      assert.match(await second.next(),/redis push/)
+      assert.match(await other.next(),/bob only/)
+      await sync('customer.visible_message.upserted',{...event,crm_message_id:'105'})
+      assert.match(await first.next(),/message.upserted/)
+      assert.match(await first.next(),/unread.updated/)
+      await sync('customer.visible_message.deleted',{crm_message_id:'105'})
+      assert.match(await first.next(),/message.deleted/)
+    } finally { first.abort(); second.abort(); other.abort() }
+    for (let i=0;i<30 && streams.listeners.size;i++) await pause(50)
+    assert.equal(streams.listeners.size,0)
+  })
+  await t.test('a large gap triggers resync.required without replaying more than 100 messages',async()=>{
+    const auth = token('gap','84100')
+    await req(auth,'bootstrap')
+    await sql(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,
+      kind,text,delivery_status,occurred_at) SELECT 'gap_'||i,'gap','84100','email','outbound','support','support','text',
+      'body','sent',now() FROM generate_series(1,101) i`)
+    const control = new AbortController()
+    const timeout = setTimeout(()=>control.abort(),3000)
+    try {
+      const res = await fetch(base+'/v1/chat/stream?since_seq=0',{headers:{authorization:auth},signal:control.signal})
+      const first = new TextDecoder().decode((await res.body.getReader().read()).value)
+      assert.match(first,/resync.required/)
+      assert.doesNotMatch(first,/body/)
+    } finally {clearTimeout(timeout);control.abort()}
+  })
+  await t.test('single-customer Open API pagination filters other customers and protects media',async()=>{
+    const old = token('old','84001')
+    const [p,q] = await Promise.all([req(old,'messages?limit=50'),req(old,'messages?limit=50')])
+    assert.deepEqual(p,q)
+    assert.equal(p.messages.length,2)
+    assert.doesNotMatch(JSON.stringify(p),/private|originalUrl|https:/)
+    const media = p.messages.find(m=>m.kind==='media')
+    assert.equal(media.attachments.length,1)
+    await req(bob,'media/'+media.attachments[0].uploadId,null,404)
+    assert.equal((await req(old,'bootstrap')).unreadCount,0)
+    const page = await req(old,'messages?limit=1')
+    const previous = await req(old,'messages?limit=1&before_seq='+page.messages[0].sequenceId)
+    assert.notEqual(page.messages[0].id,previous.messages[0].id)
+    assert.equal((await req(old,'messages?after_seq='+previous.messages[0].sequenceId)).messages.length,1)
+    assert.equal((await sql("SELECT count(*)::int AS n FROM chat_messages WHERE medusa_customer_id='old'"))[0].n,2)
+    assert.equal(historyReads,2)
+  })
+  await t.test('customer merge updates local binding, never transfers messages to another Medusa account',async()=>{
+    await sync('customer.merged',{from_crm_id:'701',to_crm_id:'703'})
+    assert.equal((await sql("SELECT live_chat_crm_id FROM chat_customer_bindings WHERE medusa_customer_id='alice'"))[0].live_chat_crm_id,'703')
+    assert.doesNotMatch(JSON.stringify(await req(bob,'messages')),/redis push/)
+    await sync('customer.merged',{from_crm_id:'802',to_crm_id:'803'})
+    const [binding] = await sql("SELECT * FROM chat_customer_bindings WHERE medusa_customer_id='bob'")
+    assert.equal(binding.flow_crm_id,'802')
+    assert.equal(binding.merged_flow_crm_id,'803')
+    await sync('customer.visible_message.upserted',{...event,canonical_crm_id:'803',crm_message_id:'150'})
+    assert.equal((await req(bob,'messages?channel=whatsapp')).messages.length,1)
+    const guest = token('reassigned')
+    await req(guest,'bootstrap')
+    await sync('customer.identity_reassigned',{medusa_customer_id:'reassigned',crm_id:'882'})
+    await sync('customer.visible_message.upserted',{...event,canonical_crm_id:'882',crm_message_id:'151'})
+    assert.equal((await req(guest,'messages')).messages.length,1)
+    await sync('customer.identity_reassigned',{medusa_customer_id:'reassigned',from_crm_id:'882',crm_id:'883'})
+    assert.equal((await req(guest,'messages')).messages.length,0)
+  })
+  await t.test('consumer binds only its workspace and rejects mixed or invalid payloads before ack',async test=>{
+    const calls = []
+    let deliver
+    const channel = {
+      on(){},async assertExchange(...args){calls.push(args)},async assertQueue(...args){calls.push(args)},
+      async bindQueue(...args){calls.push(args)},async prefetch(n){assert.equal(n,1)},
+      async consume(queue,handler){deliver=handler},
+      ack(){calls.push('ack')},nack(msg,multiple,requeue){calls.push(['nack',multiple,requeue])},
+    }
+    test.mock.method(require('amqplib'),'connect',async()=>({
+      on(){},createChannel:async()=>channel,close:async()=>{},
+    }))
+    const close = await consume({...c,CRM_MQ_SYNC_ENABLED:true,CRM_MQ_URL:'amqps://test.invalid'},pool,streams,
+      ()=>assert.fail('unexpected disconnect'))
+    assert.deepEqual(calls[0],['365d.customer_events.v1','topic',{durable:true}])
+    assert.deepEqual(calls[2],['d4u.live-chat.2','365d.customer_events.v1','workspace.2.customer.#'])
+    const type = 'customer.visible_message.upserted'
+    const fields = {routingKey:'workspace.2.'+type}
+    for (const id of [1,2]) {
+      const payload = {schema_version:1,event_type:type,workspace_id:id,revision:5,
+        data:{...event,canonical_crm_id:'703',crm_message_id:'160'}}
+      await deliver({fields,content:Buffer.from(JSON.stringify(payload))})
+    }
+    assert.deepEqual(calls.slice(-2),[['nack',false,false],'ack'])
+    const [stored] = await sql("SELECT crm_revision FROM chat_messages WHERE crm_message_id='160'")
+    assert.equal(stored.crm_revision,'5')
+    await close()
+  })
+  await t.test('per-customer quotas and stale-session protections',async()=>{
+    const auth = token('quota')
+    for (let i=0;i<30;i++) await send(auth,'same','same body')
+    await req(auth,'messages',{text:'next',client_message_id:'too-many'},429)
+    const stale = 'Bearer '+jwt.sign({sub:'quota',flow_crm_id:'991',cus_code:null,display_name:'Q',
+      verified_email:'quota@example.test',iat:Math.floor(Date.now()/1000)-10},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    await req(stale,'bootstrap',null,401)
+    assert.equal((await req(auth,'messages')).messages.length,1)
+  })
+})

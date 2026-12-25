@@ -20,6 +20,8 @@ import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutb
 import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-history'
+import { issueChatSession } from './chat-session'
+import { flowCrmId } from '../../adapters/chat-sources'
 import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
@@ -37,6 +39,7 @@ export interface AccountDependencies {
   secret: string
   mailer(): OtpSender
   google: typeof verifyGoogleToken
+  lookupChatCrm?: typeof flowCrmId
   readChats?: typeof chatHistory
   studioOrders?: typeof flowStudioOrders
   studioOrderDetail?: typeof flowStudioOrderDetail
@@ -44,7 +47,7 @@ export interface AccountDependencies {
 }
 
 export function accountService({ db, native, secret, mailer, google, onRegistered,
-  readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
+  lookupChatCrm = flowCrmId, readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
   function trackRegistration(id: string, method: RegistrationMethod, anonymousId?: string, client?: TrackingClient) {
     if (!onRegistered) return
     bestEffort(async ()=>{
@@ -322,6 +325,14 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     deleteAddress: (id: string,addressId: string) => owner(id,async () => { await native.deleteAddress(id,addressId); return { ok: true } }),
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
     paymentRequests: (id: string, input: Input<'orders'>) => db.run(work => paymentRequests(work,id,input.limit,input.offset)),
+    async chatSession(id:string, family:unknown) {
+      const email = await verifiedMailbox(id,family,'CHAT_VERIFICATION_REQUIRED')
+      const customer = await native.get(id)
+      const name = [customer.first_name,customer.last_name].filter(Boolean).join(' ').trim().slice(0,200)
+      const session = await issueChatSession(db,{id,email,name},lookupChatCrm)
+      if (await verifiedMailbox(id,family,'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+      return session
+    },
     async chatMedia(id: string, family: unknown, key: string) {
       chatStep('verify_account')
       if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')

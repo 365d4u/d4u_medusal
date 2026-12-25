@@ -1,0 +1,122 @@
+import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
+import type { FastifyReply } from 'fastify'
+import type { Pool } from 'pg'
+import { S3Client, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import type { ChatUploadPrepare, LiveChatClaims } from './contracts'
+import { ChatError, type Config } from './config'
+import { scope, visible } from './db/messages'
+
+const missing = ()=>new ChatError(404,'MEDIA_UNAVAILABLE')
+const extensions = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'}
+export class Media {
+  private readonly client?:S3Client
+  constructor(private pool:Pool,private config:Config) {
+    const {LIVE_CHAT_R2_ENDPOINT:endpoint,LIVE_CHAT_R2_ACCESS_KEY_ID:accessKeyId,LIVE_CHAT_R2_SECRET_ACCESS_KEY:secretAccessKey} = config
+    if (endpoint && accessKeyId && secretAccessKey && config.LIVE_CHAT_R2_PRIVATE_BUCKET)
+      this.client = new S3Client({endpoint,credentials:{accessKeyId,secretAccessKey},region:'auto',forcePathStyle:true,
+        requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',maxAttempts:1})
+  }
+  close() { this.client?.destroy() }
+  private storage() {
+    if (!this.client) throw new ChatError(503,'UPLOAD_UNAVAILABLE')
+    return this.client
+  }
+  async prepare(owner:string,input:ChatUploadPrepare) {
+    const uploadId = randomUUID()
+    const key = 'live-chat-private/'+owner+'/'+uploadId+'.'+extensions[input.mime_type]
+    const putUrl = await getSignedUrl(this.storage(),new PutObjectCommand({
+      Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ContentType:input.mime_type,ContentLength:input.size_bytes,IfNoneMatch:'*',
+    }),{expiresIn:300,signableHeaders:new Set(['content-length','content-type','if-none-match'])})
+    await this.pool.query(`INSERT INTO chat_media_uploads(id,medusa_customer_id,object_key,mime_type,file_name,size_bytes,status)
+      VALUES($1,$2,$3,$4,$5,$6,'prepared')`,[uploadId,owner,key,input.mime_type,input.file_name,input.size_bytes])
+    return {uploadId,putUrl,headers:{'Content-Type':input.mime_type,'If-None-Match':'*'}}
+  }
+  async complete(owner:string,id:string) {
+    const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1 AND id=$2',[owner,id])
+    if (!m) throw missing()
+    if (m.status!=='completed') {
+      const head = await this.storage().send(new HeadObjectCommand({
+        Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:m.object_key,
+      }),{abortSignal:AbortSignal.timeout(5000)}).catch(()=>{throw new ChatError(409,'UPLOAD_NOT_READY')})
+      if (head.ContentLength!==m.size_bytes || head.ContentType!==m.mime_type) throw new ChatError(409,'UPLOAD_MISMATCH')
+      await this.pool.query(`UPDATE chat_media_uploads SET status='completed',completed_at=now()
+        WHERE medusa_customer_id=$1 AND id=$2 AND status='prepared'`,[owner,id])
+    }
+    return {uploadId:id,type:'image',mimeType:m.mime_type,sizeBytes:m.size_bytes}
+  }
+  async signed(key:string,expiresIn:300|1800) {
+    return getSignedUrl(this.storage(),new GetObjectCommand({
+      Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ResponseCacheControl:'private, no-store',
+    }),{expiresIn})
+  }
+  async forCrm(owner:string,id:string) {
+    const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[owner,id])
+    if (!m) throw missing()
+    const expires_at = new Date(Date.now()+1800_000).toISOString()
+    return {type:'image',url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
+  }
+  async refresh(input:{external_message_id:string;attachment_index:number}|{upload_id:string}) {
+    const byId = 'upload_id' in input
+    const {rows:[item]} = await this.pool.query(`SELECT m.medusa_customer_id,u.id
+      FROM chat_messages m JOIN chat_media_uploads u USING(medusa_customer_id)
+      WHERE m.is_local AND NOT m.is_deleted AND u.status='completed'
+      AND ${byId ? "u.id=$1 AND m.attachments_json @> jsonb_build_array(jsonb_build_object('uploadId',$1::text))"
+        : "m.external_message_id=$1 AND m.attachments_json->$2::int->>'uploadId'=u.id"} LIMIT 1`,
+      byId?[input.upload_id]:[input.external_message_id,input.attachment_index])
+    if (!item) throw missing()
+    const {url,expires_at} = await this.forCrm(item.medusa_customer_id,item.id)
+    return {url,expires_at}
+  }
+  async read(a:LiveChatClaims,id:string,reply:FastifyReply) {
+    const {rows:[m]} = await this.pool.query(`SELECT object_key FROM chat_media_uploads
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[a.sub,id])
+    reply.header('Referrer-Policy','no-referrer')
+    if (m) return reply.redirect(await this.signed(m.object_key,300),302)
+    const {rows:[history]} = await this.pool.query(`SELECT m.attachments_json ${visible}
+      AND NOT m.is_local AND m.attachments_json @> $3::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
+    const file = history?.attachments_json.find((v:{uploadId:string})=>v.uploadId===id)
+    if (!file || file.mediaState!=='ready' || !file.originalUrl) throw missing()
+    const target = new URL(file.originalUrl)
+    if (target.username || target.password || target.protocol!=='https:') throw missing()
+    if (!this.config.CRM_MEDIA_ORIGINS.includes(target.origin) && !allowedFile(file)) throw missing()
+    const response = await fetch(file.originalUrl,{redirect:'error',signal:AbortSignal.timeout(15000)})
+    const mime = response.headers.get('content-type')?.split(';')[0].trim() ?? ''
+    const size = Number(response.headers.get('content-length'))
+    const valid = file.type==='image'? /^image\/(jpeg|png|webp|gif|avif|bmp)$/ :
+      file.type==='video'? /^video\/(mp4|quicktime|webm|ogg)$/ :
+      file.type==='audio'? /^audio\/(mpeg|mp4|ogg|wav|webm)$/ : /^application\/(pdf|octet-stream)$/
+    if (file.type==='file') reply.header('Content-Disposition','attachment')
+    if (response.status!==200 || !response.body || !valid.test(mime) ||
+      !Number.isSafeInteger(size) || size<1 || size>(file.type==='image'?32:512)*1024*1024) {
+      await response.body?.cancel()
+      throw missing()
+    }
+    return reply.type(mime).header('X-Content-Type-Options','nosniff').send(Readable.fromWeb(response.body))
+  }
+}
+
+// Same originalUrl allowlist as backend/adapters/chat-media. The URL stays server-side.
+function allowedFile(item:{type:string;originalUrl:string}) {
+  const origin = 'https://img.3654u.top/'
+  const url = item?.originalUrl
+  if (!['image','video'].includes(item?.type) || typeof url!=='string' || !url.startsWith(origin) || url.length>3100) return false
+  try {
+    const path = decodeURIComponent(url.slice(origin.length))
+    const valid = item.type==='image'? /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i : /\.(?:mp4|m4v|mov|webm|ogg|ogv)$/i
+    return (valid.test(path) || /\/[a-f0-9]{64}$/.test(path)) &&
+      /^(?:crm\/(?:background\/)?message|crm-inbox|crm-inbox-video|respond_conv_img|message-attachments|auto_send_old|auto_send_media|ar_(?:3d_jinzhou|3d_respond|flat_respond|prod_respond)|cos_convert|order_att|c365)\//.test(path) &&
+      !path.split('/').some(p=>!p || p.startsWith('.')) && !/[\\%?#]/.test(path) &&
+      !Array.from(path).some(c=>c.charCodeAt(0)<32 || c.charCodeAt(0)===127) &&
+      origin+path.split('/').map(encodeURIComponent).join('/')===url
+  } catch { return false }
+}
+
+export function crmFiles(data:import('./contracts').CrmVisibleMessage) {
+  return data.attachments.map(f=>({
+    uploadId:randomUUID(),type:f.type,originalUrl:f.url ?? f.originalUrl,
+    mediaState:f.media_state ?? data.media_state ?? (f.url || f.originalUrl?'ready':'unavailable'),
+  }))
+}
