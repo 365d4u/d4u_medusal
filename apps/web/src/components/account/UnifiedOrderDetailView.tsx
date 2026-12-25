@@ -1,5 +1,6 @@
 'use client'
 
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { useState } from 'react'
 import Link from 'next/link'
 import { ArrowUpRight, CreditCard, Package, Truck, Wallet } from 'lucide-react'
@@ -38,6 +39,8 @@ export function UnifiedOrderDetailView({
 }: UnifiedOrderDetailViewProps) {
   const [selectedMediaVersions, setSelectedMediaVersions] = useState<Record<string, number>>({})
   const display = projectUnifiedOrderDisplay(order, { readOnlyPreview })
+  const carrier = formatStorefrontCarrier(order.shipping_carrier)
+  const hasShipping = Boolean(carrier || order.tracking_number || order.shipping_at || order.delivered_at)
   const statusBadge = formatUnifiedOrderStatusBadge(order.status)
 
   return (
@@ -378,7 +381,7 @@ export function UnifiedOrderDetailView({
       ) : null}
 
       {/* Payments / Order Summary + Shipping Grid */}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className={hasShipping ? 'grid gap-4 md:grid-cols-2' : 'grid gap-4'}>
         {order.fulfillment_mode === 'standard' ? (
           <section
             data-testid="unified-standard-order-summary"
@@ -645,24 +648,21 @@ export function UnifiedOrderDetailView({
           </section>
         )}
 
-        <section
-          data-testid="unified-order-shipping"
-          className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
-        >
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
-            <Truck size={16} aria-hidden />
-            Shipping &amp; Tracking
-          </h2>
-          {order.shipping_carrier ||
-          order.tracking_number ||
-          order.shipping_at ||
-          order.delivered_at ? (
+        {hasShipping ? (
+          <section
+            data-testid="unified-order-shipping"
+            className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B]">
+              <Truck size={16} aria-hidden />
+              Shipping &amp; Tracking
+            </h2>
             <dl className="space-y-2.5 text-sm">
-              {order.shipping_carrier ? (
+              {carrier ? (
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-[#595959]">Carrier</dt>
                   <dd className="font-medium text-[#0B0B0B]">
-                    {order.shipping_carrier}
+                    {carrier}
                   </dd>
                 </div>
               ) : null}
@@ -691,12 +691,8 @@ export function UnifiedOrderDetailView({
                 </div>
               ) : null}
             </dl>
-          ) : (
-            <p className="text-xs text-[#6E6A63]">
-              Tracking details will appear here once shipped.
-            </p>
-          )}
-        </section>
+          </section>
+        ) : null}
       </div>
     </div>
   )

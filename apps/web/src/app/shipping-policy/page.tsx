@@ -1,3 +1,4 @@
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
@@ -51,7 +52,9 @@ function ShippingRateTable({
               </td>
               <td className="px-4 py-3.5 align-top">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-[#0B0B0B]">{row.carrier}</span>
+                  <span className="font-semibold text-[#0B0B0B]">
+                    {row.carrier.split(' or ').map(formatStorefrontCarrier).filter(Boolean).join(' or ')}
+                  </span>
                   {row.recommended ? (
                     <span className="inline-flex items-center rounded-full bg-[#F2F2F2] px-2 py-0.5 text-[11px] font-medium text-[#111111]">
                       Recommended

@@ -1,5 +1,6 @@
 'use client'
 
+import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
@@ -263,6 +264,7 @@ export function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {filteredOrders.map((order) => {
+              const carrier = formatStorefrontCarrier(order.shipping_carrier)
               const grandTotal =
                 order.product_total_cents + order.shipping_fee_cents
               const netPaid = Math.max(
@@ -341,11 +343,11 @@ export function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
                     {(order.status === 'shipped' ||
                       order.status === 'completed') &&
-                    (order.shipping_carrier || order.tracking_number) ? (
+                    (carrier || order.tracking_number) ? (
                       <div className="rounded-lg border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-[#595959] truncate">
-                          {order.shipping_carrier || 'Insured Courier'}
-                        </span>
+                        {carrier ? (
+                          <span className="text-[#595959] truncate">{carrier}</span>
+                        ) : null}
                         {order.tracking_number ? (
                           <span className="font-mono font-medium text-[#0D0D0D] truncate">
                             {order.tracking_number}
