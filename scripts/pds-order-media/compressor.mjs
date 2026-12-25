@@ -89,7 +89,8 @@ export async function processFile(root, item, state, client, clean = false) {
     (revision_id != null && !/^[\w-]+$/.test(revision_id)) ||
     !order_no || orderNumber(order_no) !== order_no || !/^[\w-]+$/.test(file_id) ||
     !(pds_sha1 || revision_id) || safeName(original_name) !== original_name) throw new Error('Invalid manifest item')
-  const raw = join(root, 'raw', order_no, file_id + '_' + original_name)
+  const drive = item.drive_id || '1070'
+  const raw = join(root, 'raw', drive === '1070' ? '' : drive, order_no, file_id + '_' + original_name)
   const previous = state.get(item)
   if (previous && /^[a-f0-9]{64}$/.test(previous.r2_sha256)) {
     const { local } = paths(stage, previous.r2_sha256, type === 'image' ? 'webp' : 'mp4')
@@ -101,7 +102,7 @@ export async function processFile(root, item, state, client, clean = false) {
   if (!await matches(raw, pds_sha1, 'sha1')) {
     await atomic(raw, async tmp => {
       try {
-        await client.downloadToFile(file_id, tmp)
+        await client.downloadToFile(file_id, tmp, drive)
       } catch {
         throw new FileFailure('download_failed')
       }
@@ -113,7 +114,7 @@ export async function processFile(root, item, state, client, clean = false) {
   const size_raw = (await stat(raw)).size
   if (!size_raw) throw new FileFailure('zero_bytes')
   const output = await compress(root, raw, stage, type)
-  await state.commit({ file_id, revision_id, pds_sha1, order_no, stage, original_name,
+  await state.commit({ drive_id: drive, file_id, revision_id, pds_sha1, order_no, stage, original_name,
     size_raw, ...output, updated_at: new Date().toISOString() })
   if (clean) await rm(raw, { force: true })
   return 'processed'

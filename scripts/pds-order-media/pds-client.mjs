@@ -101,7 +101,7 @@ export function createClient({
   const listFiles = (parent_file_id, marker = '') => post('list', {
     parent_file_id, marker, limit: 200, order_by: 'name', order_direction: 'ASC',
   })
-  const getDownloadUrl = file_id => post('get_download_url', { file_id, expire_sec: 900 })
+  const getDownloadUrl = (file_id, drive_id = drive) => post('get_download_url', { drive_id, file_id, expire_sec: 900 })
   return {
     listFiles,
     async listAllFiles(parent) {
@@ -120,8 +120,8 @@ export function createClient({
     listDelta: cursor => post('list_delta', { cursor, limit: 200 }),
     searchFiles: (query, marker = '') => post('search', { query, marker, limit: 200, order_by: 'name' }),
     getDownloadUrl,
-    async downloadToFile(id, path) {
-      const { url } = await getDownloadUrl(id)
+    async downloadToFile(id, path, driveId) {
+      const { url } = await getDownloadUrl(id, driveId)
       await limited(() => atomic(path, async tmp => {
         for (let attempt = 0; ; attempt++) {
           try {

@@ -1,8 +1,8 @@
 import { join } from 'node:path'
-import { classify, isProtected, orderNumber, safeName, stages } from './classifier.mjs'
+import { classify, isProtected, orderNumber, safeName, skipFinishedFolder, stages } from './classifier.mjs'
 import { FileFailure, processFile } from './compressor.mjs'
 import { parallel, sourceUpdatedAt } from './pds-client.mjs'
-import { checkpoints, load, save } from './state.mjs'
+import { checkpoints, load, save, withDrive } from './state.mjs'
 
 export function summary(items) {
   const counts = { include: 0, blocked: 0, archived_subdir: 0, needs_review: 0, protected_admin_stage: 0 }
@@ -19,37 +19,45 @@ export function summary(items) {
   return { counts, included, samples, details }
 }
 
-export async function scan(client, { root, year, month, tag, limitOrders, concurrency, protectedSet }) {
-  async function folder(parent, name) {
-    const found = (await client.listAllFiles(parent)).find(row => row.type === 'folder' && row.name === name)
-    if (!found) throw new Error('Folder missing')
-    return found.file_id
+async function folder(client, parent, name) {
+  const found = (await client.listAllFiles(parent)).find(row => row.type === 'folder' && row.name === name)
+  if (!found) throw new Error('Folder missing')
+  return found.file_id
+}
+
+async function walk(client, parent, visit, skipFolder, prefix = '') {
+  for (const file of await client.listAllFiles(parent)) {
+    if (file.type === 'folder') {
+      if (!skipFolder?.(file.name)) await walk(client, file.file_id, visit, skipFolder, prefix + file.name + '/')
+    } else visit(file, prefix + file.name)
   }
-  const monthId = await folder(await folder('root', year), month)
+}
+
+function metadata(file) {
+  if (!/^[\w-]+$/.test(file.file_id) ||
+    (file.revision_id != null && !/^[\w-]+$/.test(file.revision_id)) ||
+    (file.size != null && !Number.isSafeInteger(file.size))) throw new Error('Invalid file metadata')
+  const hash = file.content_hash
+  return {
+    file_id: file.file_id, revision_id: file.revision_id ?? null,
+    source_updated_at: sourceUpdatedAt(file),
+    pds_sha1: /^[a-f\d]{40}$/i.test(hash) ? hash.toLowerCase() : null,
+    original_name: safeName(file.name), size_raw: file.size ?? null,
+  }
+}
+
+export async function scan(client, { root, year, month, tag, limitOrders, concurrency, protectedSet }) {
+  const monthId = await folder(client, await folder(client, 'root', year), month)
   const folders = (await client.listAllFiles(monthId)).filter(row => row.type === 'folder')
   const orders = folders.filter(row => orderNumber(row.name))
   const selected = orders.slice(0, limitOrders)
   const items = []
-  async function walk(parent, order_no, prefix = '') {
-    for (const file of await client.listAllFiles(parent)) {
-      if (file.type === 'folder') {
-        await walk(file.file_id, order_no, prefix + file.name + '/')
-        continue
-      }
-      if (!/^[\w-]+$/.test(file.file_id) ||
-        (file.revision_id != null && !/^[\w-]+$/.test(file.revision_id)) ||
-        (file.size != null && !Number.isSafeInteger(file.size))) throw new Error('Invalid file metadata')
-      const hash = file.content_hash
-      items.push({
-        order_no, file_id: file.file_id, revision_id: file.revision_id ?? null,
-        source_updated_at: sourceUpdatedAt(file),
-        pds_sha1: /^[a-f\d]{40}$/i.test(hash) ? hash.toLowerCase() : null,
-        original_name: safeName(file.name), size_raw: file.size ?? null,
-        ...classify(order_no, prefix + file.name, protectedSet),
-      })
-    }
-  }
-  await parallel(selected, concurrency, row => walk(row.file_id, orderNumber(row.name)))
+  await parallel(selected, concurrency, row => {
+    const order_no = orderNumber(row.name)
+    return walk(client, row.file_id, (file, path) => {
+      items.push({ order_no, ...metadata(file), ...classify(order_no, path, protectedSet) })
+    })
+  })
   items.sort((a, b) => a.order_no.localeCompare(b.order_no) || a.file_id.localeCompare(b.file_id))
   const { counts, included, samples, details } = summary(items)
   const stats = { orders: selected.length, unmatched_folders: folders.length - orders.length, counts, included, samples }
@@ -67,8 +75,71 @@ export async function scan(client, { root, year, month, tag, limitOrders, concur
   return stats
 }
 
+export async function scanFinished(client, { root, year, month, tag, drive = '1040',
+  rootName = 'B每日出货-Daily finished products', limitDays, limitOrders, concurrency = 4, protectedSet }) {
+  const yearId = await folder(client, await folder(client, 'root', rootName), year)
+  const days = []
+  for (const name of new Set(month.split(','))) {
+    const id = await folder(client, yearId, name)
+    // Batch labels can contain typos, including a different year.
+    days.push(...(await client.listAllFiles(id)).filter(row => row.type === 'folder'))
+  }
+  const orders = new Set(), selected = []
+  let unmatched_folders = 0
+  for (const day of days.slice(0, limitDays)) {
+    for (const row of await client.listAllFiles(day.file_id)) {
+      if (row.type !== 'folder') continue
+      const order_no = row.name.match(/^CD\d{2,4}[A-Z]{3}\d{3,6}(?!\d)/i)?.[0].toUpperCase()
+      if (!order_no) { unmatched_folders++; continue }
+      if (!orders.has(order_no) && orders.size >= limitOrders) continue
+      orders.add(order_no)
+      selected.push({ id: row.file_id, order_no, ship_date_folder: day.name,
+        rework: /返|重做|补发|rework/i.test(row.name.slice(order_no.length)) })
+    }
+  }
+
+  const unique = new Map()
+  const priority = { include: 0, needs_review: 1, protected_admin_stage: 2 }
+  await parallel(selected, concurrency, ({ id, order_no, ship_date_folder, rework }) =>
+    walk(client, id, (file, path) => {
+      if (!/\.(?:jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name)) return
+      const classification = classify(order_no, path)
+      if (['blocked', 'archived_subdir'].includes(classification.decision)) return
+      const [decision, reason] = isProtected(protectedSet, order_no, 'finished')
+        ? ['protected_admin_stage', 'website_admin']
+        : rework ? ['needs_review', 'rework_folder_review'] : ['include', 'finished']
+      // Prefer the safest decision, then a stable date regardless of worker completion order.
+      const prev = unique.get(file.file_id)
+      if (prev && (priority[prev.decision] > priority[decision] ||
+        (prev.decision === decision && prev.ship_date_folder <= ship_date_folder))) return
+      unique.set(file.file_id, { order_no, ...metadata(file), drive_id: drive, ship_date_folder,
+        stage: 'finished', decision, reason, version_hint: null })
+    }, skipFinishedFolder))
+  const items = [...unique.values()].sort((a, b) => a.order_no.localeCompare(b.order_no) ||
+    a.ship_date_folder.localeCompare(b.ship_date_folder) || a.file_id.localeCompare(b.file_id))
+  const { counts, included } = summary(items)
+  const order_months = {}, totals = new Map()
+  for (const order of orders) {
+    const group = order.replace(/\d+$/, '')
+    order_months[group] = (order_months[group] ?? 0) + 1
+  }
+  for (const row of items) if (row.decision === 'include')
+    totals.set(row.order_no, (totals.get(row.order_no) ?? 0) + 1)
+  const over_limit_orders = [...totals.values()].filter(n => n > 15).length
+  const stats = { kind: 'finished', drive_id: drive, orders: orders.size, unmatched_folders,
+    order_months, counts, included, over_limit_orders }
+  const lines = obj => Object.entries(obj).map(([key, n]) => '- ' + key + ' × ' + n)
+  const report = ['# 成品素材扫描', '', '订单 ' + orders.size + '，未匹配目录 ' + unmatched_folders,
+    '可同步文件超过 15 个的订单数 ' + over_limit_orders, '', '## 订单月份（去重订单数）',
+    ...lines(order_months), '', '## 分类（文件数）', ...lines(counts), '']
+  const prefix = join(root, 'reports', tag)
+  await save(prefix + '-manifest.json', { ...stats, items })
+  await save(prefix + '-summary.md', report.join('\n'))
+  return stats
+}
+
 export async function sync(client, { root, manifest, orders, limitFiles, concurrency, protectedSet, clean }) {
-  const { items } = await load(manifest)
+  const { items, drive_id } = await load(manifest)
   // Protect the entire pair even if a merged manifest also contains older include rows.
   const guarded = new Set(protectedSet)
   for (const row of items) {
@@ -80,7 +151,8 @@ export async function sync(client, { root, manifest, orders, limitFiles, concurr
   for (const row of items) {
     if (row.decision !== 'include' || isProtected(guarded, row.order_no, row.stage)) continue
     if (orders && !orders.includes(row.order_no)) continue
-    queue.set(row.file_id, row)
+    const item = withDrive(row, drive_id)
+    queue.set(item.drive_id + ':' + item.file_id, item)
   }
   const state = await checkpoints(root)
   const counts = { processed: 0, skipped: 0, failed: 0 }
