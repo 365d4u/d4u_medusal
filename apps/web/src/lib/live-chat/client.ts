@@ -37,8 +37,13 @@ export class LiveChatApiError extends Error {
 
 export async function requestChatSession(
   fetchImpl: typeof fetch = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: {
+    syncAuthHint?: boolean
+    storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+  }
 ): Promise<ChatSessionProbeResult> {
+  const syncAuthHint = options?.syncAuthHint ?? true
   try {
     const response = await fetchImpl('/account/api/chat-session', {
       method: 'POST',
@@ -49,9 +54,17 @@ export async function requestChatSession(
       signal,
     })
 
-    if (response.status === 401 || response.status === 403) {
-      setLiveChatAuthHint(false)
+    if (signal?.aborted) {
+      throw new DOMException('Session request aborted', 'AbortError')
+    }
+
+    if (response.status === 401) {
+      if (syncAuthHint) setLiveChatAuthHint(false, options?.storage)
       return { status: 'unauthenticated' }
+    }
+
+    if (response.status === 403) {
+      return { status: 'forbidden' }
     }
 
     if (!response.ok) {
@@ -59,6 +72,10 @@ export async function requestChatSession(
     }
 
     const raw = await response.json()
+    if (signal?.aborted) {
+      throw new DOMException('Session request aborted', 'AbortError')
+    }
+
     const parsed = chatSessionResponse.safeParse(raw)
     if (!parsed.success) {
       return { status: 'unavailable' }
@@ -80,7 +97,7 @@ export async function requestChatSession(
       return { status: 'unavailable' }
     }
 
-    setLiveChatAuthHint(true)
+    if (syncAuthHint) setLiveChatAuthHint(true, options?.storage)
     return {
       status: 'enabled',
       session: {
@@ -101,21 +118,40 @@ export async function requestChatSession(
 export class LiveChatTokenManager {
   private session: ActiveChatSession | null = null
   private inflightRefresh: Promise<ChatSessionProbeResult> | null = null
+  private inflightController: AbortController | null = null
+  private generation = 0
+  private clearGeneration = 0
   private readonly fetchImpl: typeof fetch
   private readonly nowMs: () => number
+  private readonly storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
 
-  constructor(options?: { fetchImpl?: typeof fetch; nowMs?: () => number }) {
+  constructor(options?: {
+    fetchImpl?: typeof fetch
+    nowMs?: () => number
+    storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+  }) {
     this.fetchImpl = options?.fetchImpl ?? ((...args) => fetch(...args))
     this.nowMs = options?.nowMs ?? (() => Date.now())
+    this.storage = options?.storage
   }
 
   get current(): ActiveChatSession | null {
     return this.session
   }
 
+  get currentGeneration(): number {
+    return this.generation
+  }
+
   clear(): void {
+    this.generation += 1
+    this.clearGeneration += 1
+    const controller = this.inflightController
+    this.inflightController = null
     this.session = null
     this.inflightRefresh = null
+    setLiveChatAuthHint(false, this.storage)
+    controller?.abort()
   }
 
   async ensureSession(forceRefresh = false): Promise<ChatSessionProbeResult> {
@@ -128,18 +164,58 @@ export class LiveChatTokenManager {
       return { status: 'enabled', session: this.session }
     }
 
+    if (forceRefresh && this.inflightRefresh) {
+      this.generation += 1
+      const prevController = this.inflightController
+      this.inflightController = null
+      this.inflightRefresh = null
+      prevController?.abort()
+    }
+
     if (this.inflightRefresh) {
       return this.inflightRefresh
     }
 
-    const pending = requestChatSession(this.fetchImpl).then((result) => {
-      if (result.status === 'enabled') {
-        this.session = result.session
-      } else if (result.status === 'unauthenticated' || result.status === 'disabled') {
-        this.session = null
-      }
-      return result
+    const requestGeneration = this.generation
+    const requestClearGen = this.clearGeneration
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null
+    this.inflightController = controller
+
+    const pending = requestChatSession(this.fetchImpl, controller?.signal, {
+      syncAuthHint: false,
+      storage: this.storage,
     })
+      .then((result): ChatSessionProbeResult => {
+        if (
+          requestGeneration !== this.generation ||
+          requestClearGen !== this.clearGeneration ||
+          controller?.signal.aborted
+        ) {
+          return { status: 'unauthenticated' }
+        }
+        if (result.status === 'enabled') {
+          this.session = result.session
+          setLiveChatAuthHint(true, this.storage)
+        } else if (result.status === 'unauthenticated') {
+          this.session = null
+          setLiveChatAuthHint(false, this.storage)
+        } else if (result.status === 'disabled' || result.status === 'forbidden') {
+          this.session = null
+        }
+        return result
+      })
+      .catch((err): ChatSessionProbeResult => {
+        if (
+          requestGeneration !== this.generation ||
+          requestClearGen !== this.clearGeneration ||
+          controller?.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return { status: 'unauthenticated' }
+        }
+        return { status: 'unavailable' }
+      })
 
     this.inflightRefresh = pending
     try {
@@ -147,6 +223,9 @@ export class LiveChatTokenManager {
     } finally {
       if (this.inflightRefresh === pending) {
         this.inflightRefresh = null
+      }
+      if (this.inflightController === controller) {
+        this.inflightController = null
       }
     }
   }
@@ -156,11 +235,20 @@ export class LiveChatTokenManager {
     init: RequestInit = {},
     allowRetry = true
   ): Promise<Response> {
+    const reqClearGen = this.clearGeneration
     const ensured = await this.ensureSession(false)
-    if (ensured.status !== 'enabled') {
+    if (ensured.status !== 'enabled' || this.clearGeneration !== reqClearGen) {
       throw new LiveChatApiError(
-        ensured.status === 'unauthenticated' ? 401 : 503,
-        ensured.status === 'unauthenticated' ? 'AUTH_REQUIRED' : 'CHAT_UNAVAILABLE'
+        ensured.status === 'unauthenticated' || this.clearGeneration !== reqClearGen
+          ? 401
+          : ensured.status === 'forbidden'
+            ? 403
+            : 503,
+        ensured.status === 'unauthenticated' || this.clearGeneration !== reqClearGen
+          ? 'AUTH_REQUIRED'
+          : ensured.status === 'forbidden'
+            ? 'CHAT_FORBIDDEN'
+            : 'CHAT_UNAVAILABLE'
       )
     }
 
@@ -175,9 +263,9 @@ export class LiveChatTokenManager {
       referrerPolicy: 'no-referrer',
     })
 
-    if (response.status === 401 && allowRetry) {
+    if (response.status === 401 && allowRetry && this.clearGeneration === reqClearGen) {
       const refreshed = await this.ensureSession(true)
-      if (refreshed.status === 'enabled') {
+      if (refreshed.status === 'enabled' && this.clearGeneration === reqClearGen) {
         const retryHeaders = new Headers(init.headers)
         retryHeaders.set('Authorization', `Bearer ${refreshed.session.token}`)
         return this.fetchImpl(`${refreshed.session.apiBaseUrl}/v1/chat${path}`, {

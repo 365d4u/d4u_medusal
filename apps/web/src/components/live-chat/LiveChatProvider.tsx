@@ -20,14 +20,15 @@ import {
   LiveChatTokenManager,
   buildMessagesUrlWithContext,
   consumeChatEventStream,
+  evaluateLiveChatAutoProbe,
   fetchChatBootstrap,
   isAccountProtectedLiveChatPath,
   isLiveChatPaymentRoute,
   isTrackOrIsolatedNoAuthProbePath,
+  normalizeLiveChatPathname,
   readLiveChatAuthHint,
   rememberProductContextMeta,
   sanitizeProductContext,
-  setLiveChatAuthHint,
   type LiveChatAvailability,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
@@ -82,6 +83,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
   const tokenManager = tokenManagerRef.current
 
   const [availability, setAvailability] = useState<LiveChatAvailability>('idle')
+  const [sessionVersion, setSessionVersion] = useState(0)
   const [unreadCount, setUnreadCountState] = useState(0)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [pendingProductContext, setPendingProductContext] =
@@ -90,6 +92,9 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
 
   const mountedRef = useRef(true)
   const probeEpochRef = useRef(0)
+  const availabilityRef = useRef<LiveChatAvailability>(availability)
+  availabilityRef.current = availability
+  const lastAutoProbedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -128,8 +133,8 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const markSessionExpired = useCallback(() => {
+    probeEpochRef.current += 1
     tokenManager.clear()
-    setLiveChatAuthHint(false)
     setAvailability('guest')
     setUnreadCountState(0)
     setDrawerOpen(false)
@@ -165,6 +170,12 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
           setDrawerOpen(false)
           return 'disabled'
         }
+        if (result.status === 'forbidden') {
+          setAvailability('forbidden')
+          setUnreadCountState(0)
+          setDrawerOpen(false)
+          return 'forbidden'
+        }
         if (result.status === 'unauthenticated') {
           setAvailability('guest')
           setUnreadCountState(0)
@@ -185,39 +196,50 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     [tokenManager]
   )
 
-  // Strictly zero requests for unauthenticated visitors:
-  // Only bootstrap when on an authenticated /account/* route or when local auth hint is set.
+  // Strictly zero requests for unauthenticated visitors and strictly single probe per
+  // (sessionVersion, pathname) so 401/403 on /account/* can never trigger a probe loop.
   useEffect(() => {
-    if (onIsolatedNoProbeRoute) return
-    const shouldProbe =
-      isAccountProtectedLiveChatPath(pathname) || readLiveChatAuthHint()
-    if (!shouldProbe) {
+    const decision = evaluateLiveChatAutoProbe({
+      pathname,
+      browserPathname,
+      sessionVersion,
+      hasAuthHint: readLiveChatAuthHint(),
+      availability: availabilityRef.current,
+      lastProbedKey: lastAutoProbedKeyRef.current,
+    })
+    if (decision.action === 'skip') return
+    if (decision.action === 'mark_guest') {
       setAvailability((prev) => (prev === 'idle' ? 'guest' : prev))
       return
     }
-    if (availability === 'idle' || availability === 'guest') {
-      void refreshAvailability({ force: false })
-    }
-  }, [availability, onIsolatedNoProbeRoute, pathname, refreshAvailability])
+    lastAutoProbedKeyRef.current = decision.probeKey
+    void refreshAvailability({ force: false })
+  }, [browserPathname, pathname, refreshAvailability, sessionVersion])
 
   // Keep synchronized with cross-tab and in-tab sign-in / sign-out events.
   useEffect(() => {
     return subscribeSessionChanges(() => {
       if (!mountedRef.current) return
+      const hasAuthHintAfterEvent = readLiveChatAuthHint()
+      probeEpochRef.current += 1
       tokenManager.clear()
+      lastAutoProbedKeyRef.current = null
       setDrawerOpen(false)
       setUnreadCountState(0)
+      setSessionVersion((v) => v + 1)
+
       if (isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)) {
         setAvailability('guest')
         return
       }
-      if (readLiveChatAuthHint() || isAccountProtectedLiveChatPath(pathname)) {
+      if (hasAuthHintAfterEvent || isAccountProtectedLiveChatPath(pathname)) {
+        lastAutoProbedKeyRef.current = `${sessionVersion + 1}:${normalizeLiveChatPathname(pathname)}`
         void refreshAvailability({ force: true })
       } else {
         setAvailability('guest')
       }
     })
-  }, [browserPathname, pathname, refreshAvailability, tokenManager])
+  }, [browserPathname, pathname, refreshAvailability, sessionVersion, tokenManager])
 
   // Mutual exclusion with other contact popovers.
   useEffect(() => {
@@ -373,7 +395,10 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     () => ({
       availability,
       enabled: availability === 'enabled',
-      isAuthenticated: availability === 'enabled' || availability === 'disabled',
+      isAuthenticated:
+        availability === 'enabled' ||
+        availability === 'disabled' ||
+        availability === 'forbidden',
       unreadCount,
       drawerOpen,
       pendingProductContext,

@@ -13,6 +13,7 @@ import {
   computeMaxSequenceId,
   consumeChatEventStream,
   createSseFrameParser,
+  evaluateLiveChatAutoProbe,
   formatExternalChannelBadge,
   isCopyFreeOfTechnicalJargon,
   isLiveChatPaymentRoute,
@@ -284,6 +285,220 @@ describe('Phase 1B Live Chat: SSE Stream Parser, Auth Renewal & Graceful Degrada
     assert.equal(readLiveChatAuthHint(fakeStorage), true)
     setLiveChatAuthHint(false, fakeStorage)
     assert.equal(readLiveChatAuthHint(fakeStorage), false)
+  })
+
+  it('P0-1: distinguishes 403 forbidden from 401 guest and probes /account/* strictly once with zero infinite loop', async () => {
+    const mem = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v)
+      },
+      removeItem: (k: string) => {
+        mem.delete(k)
+      },
+    }
+    setLiveChatAuthHint(true, fakeStorage)
+
+    // 403 (e.g. CHAT_VERIFICATION_REQUIRED) maps to forbidden, not guest, and does not clear auth hint
+    const forbidden = await requestChatSession(
+      async () => Response.json({ code: 'CHAT_VERIFICATION_REQUIRED' }, { status: 403 }),
+      undefined,
+      { storage: fakeStorage }
+    )
+    assert.deepEqual(forbidden, { status: 'forbidden' })
+    assert.equal(readLiveChatAuthHint(fakeStorage), true)
+
+    // 401 maps to unauthenticated and clears auth hint
+    const unauth = await requestChatSession(
+      async () => Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }),
+      undefined,
+      { storage: fakeStorage }
+    )
+    assert.deepEqual(unauth, { status: 'unauthenticated' })
+    assert.equal(readLiveChatAuthHint(fakeStorage), false)
+
+    // Simulate repeated render evaluations on /account/messages for BOTH 403 and 401 outcomes
+    for (const outcome of ['forbidden', 'guest'] as const) {
+      let probeCalls = 0
+      let availability: 'idle' | 'loading' | 'forbidden' | 'guest' = 'idle'
+      let lastProbedKey: string | null = null
+
+      for (let cycle = 0; cycle < 5; cycle++) {
+        const decision = evaluateLiveChatAutoProbe({
+          pathname: '/account/messages',
+          browserPathname: '/account/messages',
+          sessionVersion: 0,
+          hasAuthHint: outcome === 'forbidden',
+          availability,
+          lastProbedKey,
+        })
+        if (decision.action === 'probe') {
+          probeCalls += 1
+          lastProbedKey = decision.probeKey
+          availability = outcome
+        }
+      }
+      assert.equal(
+        probeCalls,
+        1,
+        `Expected strictly 1 probe on /account/messages when outcome=${outcome}`
+      )
+    }
+
+    // Re-probes only when sessionVersion changes (explicit login/session change)
+    const afterSessionChange = evaluateLiveChatAutoProbe({
+      pathname: '/account/messages',
+      browserPathname: '/account/messages',
+      sessionVersion: 1,
+      hasAuthHint: true,
+      availability: 'guest',
+      lastProbedKey: '0:/account/messages',
+    })
+    assert.equal(afterSessionChange.action, 'probe')
+    assert.equal(afterSessionChange.probeKey, '1:/account/messages')
+
+    // Source guard: LiveChatProvider effect must not depend on availability; AccountMessagesClient must not re-probe guest/forbidden
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const autoProbeEffectMatch = providerSrc.match(
+      /useEffect\(\(\)\s*=>\s*\{\s*const decision = evaluateLiveChatAutoProbe\([\s\S]*?\},\s*\[([^\]]*)\]\)/
+    )
+    assert.ok(
+      autoProbeEffectMatch,
+      'LiveChatProvider must gate auto-probing via evaluateLiveChatAutoProbe'
+    )
+    assert.equal(
+      /\bavailability\b/.test(autoProbeEffectMatch[1] ?? ''),
+      false,
+      'LiveChatProvider auto-probe effect must not depend on availability'
+    )
+    const messagesClientSrc = readFileSync(
+      path.join(WEB_SRC, 'components/account/AccountMessagesClient.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      messagesClientSrc.includes("liveChat.availability === 'guest'") &&
+        /if\s*\([^)]*availability === 'guest'[^)]*\)\s*\{\s*void liveChat\.refreshAvailability/.test(
+          messagesClientSrc
+        ),
+      false,
+      'AccountMessagesClient must not re-probe when availability is guest'
+    )
+  })
+
+  it('P0-2: discards slow Customer A chat-session response after clear() on logout and account switch to Customer B', async () => {
+    const mem = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v)
+      },
+      removeItem: (k: string) => {
+        mem.delete(k)
+      },
+    }
+
+    // Scenario 1: Logout while Customer A refresh is in-flight (even if fetch ignores AbortSignal)
+    let resolveCustomerA!: (res: Response) => void
+    let customerASignalAborted = false
+    const logoutManager = new LiveChatTokenManager({
+      storage: fakeStorage,
+      fetchImpl: async (_input, init) => {
+        init?.signal?.addEventListener('abort', () => {
+          customerASignalAborted = true
+        })
+        return new Promise<Response>((resolve) => {
+          resolveCustomerA = resolve
+        })
+      },
+    })
+
+    const customerAPromise = logoutManager.ensureSession()
+    assert.equal(logoutManager.currentGeneration, 0)
+
+    logoutManager.clear()
+    assert.equal(customerASignalAborted, true, 'clear() must abort in-flight refresh signal')
+    assert.equal(logoutManager.currentGeneration, 1)
+    assert.equal(logoutManager.current, null)
+    assert.equal(readLiveChatAuthHint(fakeStorage), false)
+
+    // Slow Customer A response arrives AFTER clear() — must be discarded completely
+    resolveCustomerA(
+      Response.json({
+        enabled: true,
+        token: 'jwt_customer_A_stale',
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        chat_api_base_url: 'https://chat.365d4u.com',
+      })
+    )
+    const staleResult = await customerAPromise
+    assert.equal(staleResult.status, 'unauthenticated')
+    assert.equal(logoutManager.current, null, 'Stale Customer A JWT must never be stored after clear()')
+    assert.equal(
+      readLiveChatAuthHint(fakeStorage),
+      false,
+      'Stale Customer A response must never re-enable auth hint after clear()'
+    )
+
+    // Scenario 2: Account switch Customer A -> clear() -> Customer B (A finishes AFTER B)
+    let resolveSwitchA!: (res: Response) => void
+    let sessionCallNum = 0
+    const seenAuthHeaders: string[] = []
+    const switchManager = new LiveChatTokenManager({
+      storage: fakeStorage,
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          sessionCallNum += 1
+          if (sessionCallNum === 1) {
+            // Slow Customer A fetch that intentionally resolves late
+            return new Promise<Response>((resolve) => {
+              resolveSwitchA = resolve
+            })
+          }
+          // Fast Customer B fetch
+          return Response.json({
+            enabled: true,
+            token: 'jwt_customer_B_fresh',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        seenAuthHeaders.push(new Headers(init?.headers).get('authorization') ?? '')
+        return Response.json({ ok: true })
+      },
+    })
+
+    const slowA = switchManager.ensureSession()
+    switchManager.clear()
+    const fastB = await switchManager.ensureSession()
+    assert.equal(fastB.status, 'enabled')
+    assert.equal(switchManager.current?.token, 'jwt_customer_B_fresh')
+
+    // Now Customer A's slow response finally resolves — must NOT clobber Customer B!
+    resolveSwitchA(
+      Response.json({
+        enabled: true,
+        token: 'jwt_customer_A_leak',
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        chat_api_base_url: 'https://chat.365d4u.com',
+      })
+    )
+    const resolvedA = await slowA
+    assert.equal(resolvedA.status, 'unauthenticated')
+    assert.equal(
+      switchManager.current?.token,
+      'jwt_customer_B_fresh',
+      'Customer A stale token must NEVER overwrite Customer B session'
+    )
+
+    // Subsequent authorized API call MUST carry Customer B's JWT, never Customer A's
+    const apiRes = await switchManager.fetchAuthorized('/bootstrap', { method: 'GET' })
+    assert.equal(apiRes.status, 200)
+    assert.deepEqual(seenAuthHeaders, ['Bearer jwt_customer_B_fresh'])
   })
 })
 

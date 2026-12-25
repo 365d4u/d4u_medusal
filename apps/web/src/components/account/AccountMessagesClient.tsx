@@ -1,7 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
@@ -28,19 +28,30 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
     [searchParams]
   )
   const [consumedProductContext, setConsumedProductContext] = useState(false)
+  const probedCustomerIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!liveChat) return
-    if (liveChat.availability === 'idle' || liveChat.availability === 'guest') {
+    if (probedCustomerIdRef.current === ctx.customer.id) return
+    if (liveChat.availability === 'idle') {
+      probedCustomerIdRef.current = ctx.customer.id
       void liveChat.refreshAvailability({ force: false })
+    } else if (liveChat.availability !== 'loading') {
+      probedCustomerIdRef.current = ctx.customer.id
     }
-  }, [liveChat])
+  }, [ctx.customer.id, liveChat])
 
   const initialProductContext = consumedProductContext
     ? null
     : queryProductContext ?? liveChat?.pendingProductContext ?? null
 
-  if (!liveChat || liveChat.availability === 'disabled' || liveChat.availability === 'unavailable') {
+  if (
+    !liveChat ||
+    liveChat.availability === 'disabled' ||
+    liveChat.availability === 'forbidden' ||
+    liveChat.availability === 'unavailable' ||
+    liveChat.availability === 'guest'
+  ) {
     return <AccountChatHistory ctx={ctx} />
   }
 
@@ -54,10 +65,6 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
         <span>Loading messages…</span>
       </div>
     )
-  }
-
-  if (liveChat.availability === 'guest') {
-    return <AccountChatHistory ctx={ctx} />
   }
 
   return (

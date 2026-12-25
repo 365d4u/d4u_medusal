@@ -99,6 +99,59 @@ export function isTrackOrIsolatedNoAuthProbePath(
   )
 }
 
+export interface LiveChatAutoProbeDecision {
+  action: 'skip' | 'mark_guest' | 'probe'
+  probeKey: string | null
+}
+
+/**
+ * Pure single-probe gate for `LiveChatProvider`:
+ * - Guarantees zero probes on isolated/payment routes and for guests with no auth hint.
+ * - Guarantees at most ONE auto-probe per `(sessionVersion, normalizedPathname)` even when
+ *   `/account/api/chat-session` returns `401` (`guest`) or `403` (`forbidden`).
+ * - Never re-probes when the current session is already `enabled`, `disabled`, `forbidden`, or `unavailable`.
+ */
+export function evaluateLiveChatAutoProbe(input: {
+  pathname: string | null | undefined
+  browserPathname?: string | null | undefined
+  sessionVersion: number
+  hasAuthHint: boolean
+  availability: import('./types').LiveChatAvailability
+  lastProbedKey: string | null
+}): LiveChatAutoProbeDecision {
+  if (isTrackOrIsolatedNoAuthProbePath(input.pathname, input.browserPathname)) {
+    return { action: 'skip', probeKey: null }
+  }
+
+  const normalizedPath = normalizeLiveChatPathname(input.pathname)
+  const shouldProbe =
+    isAccountProtectedLiveChatPath(normalizedPath) || input.hasAuthHint
+
+  if (!shouldProbe) {
+    return {
+      action: input.availability === 'idle' ? 'mark_guest' : 'skip',
+      probeKey: null,
+    }
+  }
+
+  if (
+    input.availability === 'enabled' ||
+    input.availability === 'disabled' ||
+    input.availability === 'forbidden' ||
+    input.availability === 'unavailable' ||
+    input.availability === 'loading'
+  ) {
+    return { action: 'skip', probeKey: null }
+  }
+
+  const probeKey = `${input.sessionVersion}:${normalizedPath}`
+  if (input.lastProbedKey === probeKey) {
+    return { action: 'skip', probeKey }
+  }
+
+  return { action: 'probe', probeKey }
+}
+
 /**
  * Sanitizes external or relative URLs for safe rendering in links and images.
  * Strictly blocks `javascript:`, `data:`, `vbscript:`, protocol-relative `//`,
