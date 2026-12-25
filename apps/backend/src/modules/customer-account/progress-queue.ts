@@ -1,5 +1,6 @@
 import { safeOrderProfile } from './order-visibility'
-import { CustomizationError, type Connection } from '../customization/store'
+import { customKeys, lockTarget } from '../payment-shared/target'
+import { assertCustomWritable, CustomizationError, type Connection } from '../customization/store'
 import type { LatestProgressStatus, OrderProgressNotifyBucket } from '../../shared/contracts'
 import { progressEligible } from './progress-owner'
 
@@ -57,8 +58,21 @@ export async function confirmProgressQueue(db:Connection,selection:{link:string;
     byCard?[selection.card]:[selection.link,selection.ids])
 }
 
+// Caller holds the parent link lock. Serialize re-pricing and revocation
+// against every open card before acquiring individual card / item row locks.
+export async function assertProgressWritable(tx:Connection,link:string) {
+  const linked=await tx.query(`SELECT c.id AS card,i.id FROM public.d4u_order_progress_link_item i
+    JOIN d4u_custom_payment_card c ON i.payment_card_id=c.id WHERE i.link_id=$1 AND c.paid_at IS NULL`,[link])
+  if (!linked.rows.length) return
+  await lockTarget(tx,linked.rows.flatMap(r=>customKeys(r.card,[r.id])))
+  for (const r of linked.rows) await assertCustomWritable(tx,r.card,[r.id])
+}
+
 // Both the progress history and the short-link manager can revoke a bearer.
 export async function revokeProgressNotice(db:Connection,key:'id'|'short_code',value:string) {
+  const link=await db.query(`SELECT id FROM public.d4u_order_progress_link WHERE ${key}=$1 FOR UPDATE`,[value])
+  if (!link.rows.length) return
+  await assertProgressWritable(db,link.rows[0].id)
   const {rows}=await db.query<{id:string;revoked_at:Date;short_code:string|null}>(`WITH revoked AS (
       UPDATE public.d4u_order_progress_link SET revoked_at=coalesce(revoked_at,now()),updated_at=now()
       WHERE ${key}=$1 RETURNING id,revoked_at,short_code

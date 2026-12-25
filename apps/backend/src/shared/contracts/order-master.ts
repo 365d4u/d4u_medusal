@@ -278,6 +278,8 @@ export interface ManualRefundResponse {
 
 /** Redacted allocation. Provider credentials, evidence and payer data stay private. */
 export interface OrderPaymentLink {
+  // The capture method is distinct from the settlement family (e.g. Klarna over Ocean).
+  channel?: 'paypal' | 'ocean_card' | 'apple_pay' | 'klarna' | 'afterpay' | null
   manual_refund?: {
     refund_channel: ManualRefundRequest['refund_channel']
     source_payment_link_id: string | null

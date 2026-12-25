@@ -98,6 +98,7 @@ import {
 
 export interface CustomProductDetailClientProps {
   product: ProductDetailView
+  unifiedDeposit?: boolean
   wishlistPending?: boolean
   children?: ReactNode
 }
@@ -283,6 +284,7 @@ function PeekFrame({
 
 export function CustomProductDetailClient({
   product,
+  unifiedDeposit = false,
   wishlistPending = false,
   children,
 }: CustomProductDetailClientProps) {
@@ -1403,6 +1405,12 @@ export function CustomProductDetailClient({
       closeCustomQuoteMenu(false)
       setDepositError(null)
 
+      // The unified checkout authenticates members on /account and only
+      // issues their card when they submit the payment form.
+      if (unifiedDeposit) {
+        openGuestDepositCheckout()
+        return
+      }
       const cached = readFeedbackSessionSnapshot()
       if (cached.status === 'authenticated') {
         const seq = ++depositActionSeqRef.current
@@ -1443,6 +1451,7 @@ export function CustomProductDetailClient({
     },
     [
       showSelfServeDeposit,
+      unifiedDeposit,
       depositAuthBusy,
       depositRateLimitSeconds,
       closeCustomQuoteMenu,

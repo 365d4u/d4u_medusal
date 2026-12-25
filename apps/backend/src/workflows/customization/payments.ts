@@ -1,3 +1,4 @@
+import { assertCustomWritable } from '../../modules/customization/store'
 import { customProviders } from '../../adapters/custom-payment-gateway'
 import { isOceanInstallment } from '../../modules/customization/payment-provider'
 import { confirmReferencedIntent } from './intents'
@@ -94,6 +95,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
     reference = await captureReference(rt, actor, snapshot.id, p.idempotency_key, p.amount_cents, snapshot.currency_code, p.payment_provider, details)
   }
   return rt.transaction(async tx => {
+    await assertCustomWritable(tx,null,[snapshot.id])
     const o = await getOrder(tx, snapshot.id, true)
     requireDirectPaymentAccess(o, actor)
     const prior = (await priorPayment(tx)).rows[0]

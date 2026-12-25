@@ -56,6 +56,7 @@ export class UnifiedPaymentCore {
     if (!enabled(r.target.kind)) absent()
     const q=await this.ctx.adapter(adapterType(r)).resolve(r)
     // A market hint only affects the preview. Creation uses the validated payer addresses.
+    if (isCustom(q.type)) q.market=r.market??{shipping_country:'us',billing_country:'us'}
     if (q.invoice) {
       const country=q.invoice.shipping_address?.country_code||'us'
       q.market=r.market??{shipping_country:country,billing_country:q.invoice.billing_address?.country_code||country}
@@ -64,14 +65,17 @@ export class UnifiedPaymentCore {
     if (row && !same(row,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
     return unifiedResolveResponseSchema.parse({version:1,target_type:q.type,target_revision:q.revision,display_ref:q.display,
       amount_cents:q.cents,currency_code:q.currency,channels:q.paid||row&&!retryable(row)?[]:await this.ctx.gateway.channels(q),
-      ...(q.invoice && {invoice:q.invoice}),current:row?this.view(row):null})
+      ...(q.card && {card:q.card}),...(q.invoice && {invoice:q.invoice}),current:row?this.view(row):null})
   }
   async create(r:UnifiedCreate,key:string):Promise<UnifiedPaymentIntentResponse> {
     if (!enabled(r.target.kind)) absent()
     if (!/^[\x21-\x7e]{1,200}$/.test(key)) throw new PaymentError('IDEMPOTENCY_KEY_REQUIRED',400)
     const {pool,gateway}=this.ctx
     const adapter=this.ctx.adapter(adapterType(r))
-    const q=await adapter.resolve(r,r)
+    let q=await adapter.resolve(r,r)
+    const issuedView=(i:Intent)=>({
+      ...this.view(i,true),...(q.depositCardToken && {deposit_card_token:q.depositCardToken}),
+    })
     const fingerprint=sha256(JSON.stringify(r))
     const replay=async(i:Intent)=>{
       if (!same(i,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
@@ -85,7 +89,7 @@ export class UnifiedPaymentCore {
           return live
         })
       }
-      return this.view(i,i.idempotency_key===key)
+      return i.idempotency_key===key?issuedView(i):this.view(i)
     }
     const prior=await current(pool,q,key)
     if (prior && (prior.idempotency_key===key || final(prior) || prior.status==='awaiting_clearing')) return replay(prior)
@@ -94,7 +98,7 @@ export class UnifiedPaymentCore {
     if (!(await gateway.channels(q)).includes(r.channel)) throw new PaymentError('CHANNEL_UNAVAILABLE',422)
     const config=await gateway.config(r.channel)
     for (let attempt=0;attempt<3;attempt++) {
-      const claim=await transaction(pool,async db=>{
+      const acquire=async(db:Connection):Promise<{old?:Intent;row?:Intent}>=>{
         await lockTarget(db,q.resources)
         const old=await current(db,q,key)
         if (old) return {old}
@@ -116,7 +120,10 @@ export class UnifiedPaymentCore {
         await adapter.reserve?.(db,q,row)
         await freeze(db,q,row,this.ctx.payerClient)
         return {row}
-      })
+      }
+      const claim=q.plan.unissued && adapter.claimDeposit
+        ?await adapter.claimDeposit(r,q,(tx,issued)=>{q=issued;return acquire(tx)})
+        :await transaction(pool,acquire)
       if (claim.old) {
         const old=claim.old
         if (!same(old,q)||old.idempotency_key===key || !retryable(old)) return replay(old)
@@ -138,11 +145,11 @@ export class UnifiedPaymentCore {
         const {rows:[updated]}=await pool.query<Intent>(`UPDATE d4u_payment_intent SET provider_session_id=$2,gateway_session_json=$3,
           action_ciphertext=$4,status='awaiting_customer',version=version+1,updated_at=now(),next_recovery_at=now()+interval '2 minutes'
           WHERE id=$1 AND status='created' RETURNING *`,[i.id,session.id,session,seal(this.ctx.secret,'unified:'+i.id,action)])
-        return this.view(updated??await intent(pool,i.id),true)
+        return issuedView(updated??await intent(pool,i.id))
       } catch {
         // A timeout is not proof of non-payment. No action is exposed until the
         // binding has committed. Recovery probes the merchant reference.
-        return this.view(await intent(pool,i.id),true)
+        return issuedView(await intent(pool,i.id))
       }
     }
     throw new PaymentError('PAYMENT_IN_PROGRESS')

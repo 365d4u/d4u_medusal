@@ -1,5 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
+import { orderProgressFocusStages, progressMilestoneLabels } from './studio-order'
 import { isUnifiedInvoiceToken } from './invoice-token'
 
 export const unifiedPaymentChannelSchema = z.enum(['paypal','ocean_card','applepay_hosted','klarna','afterpay'])
@@ -31,7 +32,10 @@ export const unifiedTargetLocatorSchema = z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('payment_card'),token:card,selected_order_ids:z.array(id).min(1).max(100).optional()}),
   z.strictObject({kind:z.literal('custom_order'),custom_order_id:id,amount_cents:paymentCentsSchema.optional()}),
   z.strictObject({kind:z.literal('self_serve_deposit'),handle:z.string().min(1).max(255),
-    existing_card_token:card.optional(),deposit_ref:z.string().regex(/^[\w-]{32,100}$/)}),
+    brief:z.strictObject({
+      metal_preference:z.string().max(100).optional(),size_note:z.string().max(100).optional(),
+      preferred_contact:z.string().max(160).optional(),notes:z.string().max(1000).optional(),
+    }).optional(),existing_card_token:card.optional(),deposit_ref:z.string().regex(/^[\w-]{32,100}$/)}),
 ])
 export type UnifiedTargetLocator = z.infer<typeof unifiedTargetLocatorSchema>
 const address = z.strictObject({
@@ -76,7 +80,7 @@ export const unifiedPaymentIntentResponseSchema = z.strictObject({
   amount_cents:paymentCentsSchema,currency_code:paymentCurrencySchema,safe_to_retry:z.boolean(),
   expires_at:z.string().datetime(),clearing_kind:z.enum(['ocean_80000','paypal_pending']).nullable(),
   next_action:unifiedPaymentNextActionSchema,platform,cancel_path:paymentCancelPathSchema.optional(),
-  capability_token:z.string().regex(/^upc_[\w-]{43}$/).optional(),return_token:unifiedConfirmSchema.shape.return_token.optional(),
+  deposit_card_token:card.optional(),capability_token:z.string().regex(/^upc_[\w-]{43}$/).optional(),return_token:unifiedConfirmSchema.shape.return_token.optional(),
   receipt:z.strictObject({order_id:z.string().optional(),display_ref:z.string(),paid_at:z.string().datetime()}).nullable(),
   error:z.strictObject({code:z.string()}).nullable(),
   verification:z.enum(['unpaid','unknown','declined','approved','adjustment','pending','captured']).optional(),
@@ -103,9 +107,47 @@ export const unifiedInvoiceSummarySchema = z.object({
     content_ids:z.array(z.string()),captured_at:z.string().optional()})).optional(),
 })
 export type UnifiedInvoiceSummary = z.infer<typeof unifiedInvoiceSummarySchema>
+// Allowlist checkout snapshots independently of the staff and allocation DTOs.
+const cardStatus=z.enum(['open','processing','paid','expired','cancelled'])
+const itemFields={
+  label:z.string(),amount_cents:paymentCentsSchema,suggested_amount_cents:paymentCentsSchema,
+  allow_amount_edit:z.literal(false),allow_customer_deselect:z.boolean(),
+}
+const shippingFields={
+  item_type:z.literal('shipping_fee_bill'),shipping_fee_bill_id:id,bill_no:z.string(),
+  source_order_type:z.enum(['custom_order','legacy_order','native_order']),source_order_id:z.string().nullable(),
+  source_order_no:z.string(),original_shipping_method:z.string().nullable(),requested_shipping_method:z.string(),
+}
+const milestoneFields={
+  item_type:z.literal('flow_order_milestone'),progress_link_item_id:id,order_id:id,order_no:z.string(),
+  focus_stage:z.enum(orderProgressFocusStages).nullable(),milestone_label:z.enum(progressMilestoneLabels).nullable(),
+}
+const receiptFields={order_no:z.string(),title:z.string(),amount_cents:paymentCentsSchema}
+export const unifiedCardSummarySchema=z.object({
+  card_no:z.string(),status:cardStatus,effective_status:cardStatus,masked_customer_email:z.string().optional(),
+  currency_code:paymentCurrencySchema,total_amount_cents:paymentCentsSchema,suggested_total_cents:paymentCentsSchema,
+  expires_at:z.string().datetime().nullable(),ocean_over_limit:z.literal(false),ocean_exempt:z.boolean(),
+  ocean_sandbox:z.boolean(),unissued:z.boolean().optional(),
+  items:z.array(z.union([
+    z.object({...itemFields,item_type:z.literal('custom_order').optional(),custom_order_id:id,custom_order_no:z.string(),
+      item_kind:z.enum(['new_draft_deposit','active_order_installment','active_order_balance']),
+      target_type:z.enum(['custom_order','custom_draft']),thumbnail:z.string().optional()}),
+    z.object({...itemFields,...shippingFields,item_kind:z.literal('shipping_fee_bill'),target_type:z.literal('shipping_fee_bill')}),
+    z.object({...itemFields,...milestoneFields,item_kind:z.literal('flow_order_milestone'),kind:z.literal('flow_order_milestone'),
+      target_type:z.literal('flow_order_milestone'),thumbnail_url:z.string().nullable(),allow_customer_deselect:z.literal(false)}),
+  ])).min(1),
+  receipt:z.object({
+    amount_cents:paymentCentsSchema,currency_code:paymentCurrencySchema,payment_method:z.string(),
+    masked_customer_email:z.string(),paid_at:z.string().datetime(),is_self_serve_deposit:z.boolean().optional(),
+    tracking_purchases:unifiedInvoiceSummarySchema.shape.tracking_purchases,
+    items:z.array(z.union([z.object({...receiptFields,item_type:z.literal('custom_order').optional()}),
+      z.object({...receiptFields,...shippingFields}),z.object({...receiptFields,...milestoneFields})])),
+  }).nullish(),
+})
+export type UnifiedCardSummary=z.infer<typeof unifiedCardSummarySchema>
 export const unifiedResolveResponseSchema = z.strictObject({
   version:z.literal(1),target_type:unifiedTargetTypeSchema,target_revision:z.string(),display_ref:z.string(),
   amount_cents:paymentCentsSchema,currency_code:paymentCurrencySchema,channels:z.array(unifiedPaymentChannelSchema),
-  current:unifiedPaymentIntentResponseSchema.nullable(),invoice:unifiedInvoiceSummarySchema.optional(),
+  current:unifiedPaymentIntentResponseSchema.nullable(),card:unifiedCardSummarySchema.optional(),invoice:unifiedInvoiceSummarySchema.optional(),
 })
 export type UnifiedResolveResponse = z.infer<typeof unifiedResolveResponseSchema>

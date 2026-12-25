@@ -1,8 +1,8 @@
-import { unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
+import { unifiedCardEnabled, unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
 import { handleCheckoutDraft } from '@/lib/checkout-draft-bff'
 
 export const dynamic = 'force-dynamic'
 
 export function POST(request: Request) {
-  return handleCheckoutDraft(request, { unifiedInvoiceEnabled })
+  return handleCheckoutDraft(request, { unifiedCardEnabled, unifiedInvoiceEnabled })
 }

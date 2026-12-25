@@ -1,6 +1,6 @@
 import { revokeProgressNotice } from '../modules/customer-account/progress-queue'
 import { z } from '@medusajs/framework/zod'
-import { CustomizationError, type Connection } from '../modules/customization/store'
+import { CustomizationError, type CustomizationRuntime } from '../modules/customization/store'
 import { sha256 } from '../modules/payment-shared/security'
 import { shortLinkCode, shortLinkNamespaces, shortLinkStatuses, type AdminShortLinkCreateResponse,
   type AdminShortLinkListResponse, type AdminShortLinkRevokeResponse } from '../shared/contracts'
@@ -57,10 +57,10 @@ export function createShortLink(raw:unknown,created_by:string) {
     idempotency_key:key && 'admin:'+namespace+':'+sha256(key)})
 }
 
-export async function revokeShortLink(db:Connection,namespace:string,code:string) {
+export async function revokeShortLink(rt:CustomizationRuntime,namespace:string,code:string) {
   if (!shortLinkNamespaces.some(n=>n===namespace) || !shortLinkCode.test(code))
     throw new CustomizationError(400,'INVALID_LINK','Check the namespace and code')
   // Revoke the bearer first. An unavailable shortener must never leave a usable track URL.
-  if (namespace==='p') await revokeProgressNotice(db,'short_code',code)
+  if (namespace==='p') await rt.transaction(tx=>revokeProgressNotice(tx,'short_code',code))
   return shortLinkRequest<AdminShortLinkRevokeResponse>('/'+namespace+'/'+code+'/revoke',{})
 }

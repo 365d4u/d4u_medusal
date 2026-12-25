@@ -3,7 +3,7 @@ import { installmentUrl } from './installments.ts'
 import { isAllowedPaypalEndpoint, resolveOceanCheckoutUrl, submitHostedApplePay } from './store-api.ts'
 import type { InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 
-export type PaymentView = Omit<UnifiedPaymentIntentResponse, 'capability_token' | 'return_token'> & { resume_path?: string }
+export type PaymentView = Omit<UnifiedPaymentIntentResponse, 'capability_token' | 'return_token' | 'deposit_card_token'> & { resume_path?: string }
 export class PaymentRequestError extends Error {}
 export const failedPayment = 'Your payment was unsuccessful. Check your details and try again or choose another payment method.'
 export const unavailable = 'We couldn’t confirm your payment. Please refresh to check its status.'
@@ -22,7 +22,9 @@ export function paymentMessage(code?: string) {
 }
 
 export async function paymentRequest<T>(path: string, body?: unknown, key?: string): Promise<T> {
-  const response = await fetch('/pay/api/unified/' + path, {
+  const kind = (body as {target?: {kind?:string}} | undefined)?.target?.kind
+  const scope = kind === 'self_serve_deposit' || kind === 'custom_order' ? '/account' : '/pay'
+  const response = await fetch(scope + '/api/unified/' + path, {
     method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
     redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(48_000),
     headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },

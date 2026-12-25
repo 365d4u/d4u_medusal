@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { unifiedInvoiceEnabled, proxyUnifiedPayment } from '../src/lib/unified-payment-bff.ts'
+import { unifiedInvoiceEnabled, unifiedCardEnabled, proxyUnifiedPayment } from '../src/lib/unified-payment-bff.ts'
 import { unifiedReturnLocation } from '../src/lib/unified-payment-return.ts'
 import { approved, dispatchPayment, paymentReturnParams, type PaymentView } from '../src/lib/unified-payment.ts'
 import { resolveLegacyInvoicePath } from '../src/lib/invoice-bff.ts'
@@ -191,4 +191,54 @@ test('the live hook ignores stale polls, prevents double submission and gates sw
   const rotated = run().submit({ channel: 'paypal' }, async () => run().invalidate())
   await rotated
   assert.deepEqual(dispatched, [ref])
+})
+
+test('card authority, cart isolation and account-only direct tranches', async () => {
+  for (const card of [false, true, undefined]) for (const web of ['true', 'false', undefined]) {
+    const on = await unifiedCardEnabled({ env: { ...env, UNIFIED_PAYMENT_CARD_ENABLED: web },
+      fetchImpl: async () => Response.json({ version: 1, invoice: true, card }) })
+    assert.equal(on, card === true && web !== 'false')
+  }
+  assert.equal(await unifiedCardEnabled({ env, fetchImpl: async () => { throw Error('offline') } }), false)
+  const options = { env, fetchImpl: async () => { throw Error('no upstream expected') } }
+  for (const account of [true, false]) {
+    const call = (target: unknown) => proxyUnifiedPayment(request({ version: 1, target }), ['resolve'], options, account)
+    assert.equal((await call({ kind: 'cart', cart_id: 'cart_709' })).status, 404)
+    assert.equal((await call({ kind: 'custom_order', custom_order_id: 'co_1' })).status, account ? 401 : 404)
+  }
+  const response = await proxyUnifiedPayment(request({ version: 1, target: { kind: 'custom_order', custom_order_id: 'co_1' } },
+    'd4u_cust_at=fixture'), ['resolve'], {env, fetchImpl: async (url, init) => {
+    if (String(url).endsWith('/capabilities')) return Response.json({version: 1, card: true})
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture')
+    return Response.json({code: 'PAYMENT_NOT_FOUND'}, {status: 404})
+  }}, true)
+  assert.equal(response.status, 404)
+})
+
+test('card and deposit issue scoped credentials and only resume the bound card on return', async () => {
+  const token = 'a'.repeat(43)
+  for (const target of [{ kind: 'payment_card', token },
+    { kind: 'self_serve_deposit', handle: 'ring', deposit_ref: 'b'.repeat(36) }]) {
+    const create = { version: 1, channel: 'paypal', amount_cents: 15000, currency_code: 'usd', target,
+      target_revision: 'a'.repeat(64) }
+    const options = { env, fetchImpl: async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/capabilities')) return Response.json({version: 1, card: true})
+      assert.equal(new Headers(init?.headers).get('authorization'), null)
+      assert.equal(new Headers(init?.headers).get('cookie'), null)
+      return Response.json({ ...view, target_type: 'payment_card', capability_token: cap, return_token: rt,
+        ...(target.kind === 'self_serve_deposit' && { deposit_card_token: token }) })
+    }}
+    const created = await proxyUnifiedPayment(request(create), ['intents'], options, target.kind === 'self_serve_deposit')
+    assert.equal(created.status, 200)
+    assert.doesNotMatch(await created.text(), /upc_|urt_|deposit_card_token|a{43}/)
+    const cookie = created.headers.get('set-cookie')!
+    assert.match(cookie, /Path=\/pay\/api\/unified; Max-Age=7200; HttpOnly; SameSite=Lax; Secure/)
+    const rollback = { ...options, env: { ...env, UNIFIED_PAYMENT_CARD_ENABLED: 'false' } }
+    const result = await proxyUnifiedPayment(request({version: 1, intent_id: ref}, cookie), ['returns', 'confirm'], rollback)
+    assert.equal((await result.json()).resume_path, '/pay/' + token)
+    const noCookie = await proxyUnifiedPayment(request({version: 1, return_token: rt}), ['returns', 'confirm'], rollback)
+    assert.equal((await noCookie.json()).resume_path, undefined)
+    assert.equal((await proxyUnifiedPayment(request(undefined, cookie), ['intents', 'upi_other'], rollback)).status, 404)
+    assert.equal((await proxyUnifiedPayment(request(create, '', 'https://other.test'), ['intents'], options)).status, 403)
+  }
 })

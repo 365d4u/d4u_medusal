@@ -52,7 +52,8 @@ export function expandHarnessElement(
 ): unknown {
   if (
     typeof type === 'function' &&
-    (type as { __expandInTestHarness?: boolean }).__expandInTestHarness
+    (type.name === 'LegacyCardCheckoutClient' ||
+      (type as { __expandInTestHarness?: boolean }).__expandInTestHarness)
   ) {
     return (type as (p: Record<string, unknown>) => unknown)({
       ...(props ?? {}),

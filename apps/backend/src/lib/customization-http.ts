@@ -10,6 +10,7 @@ import { oceanPolicy } from './payment-policy'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapabilities, type Actor, type CustomizationRuntime, type PaymentCard, type Row } from '../modules/customization/store'
 import { listOrders, orderDetail, checkoutCard, publicOrder, requirePaidReceipt } from '../modules/customization/queries'
+import { protectedCard } from '../modules/payment-shared/custom-protection'
 import { adminCard } from '../modules/customization/workbench-queries'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, purchaseSignals } from '../shared/contracts'
@@ -98,8 +99,8 @@ export const workbenchContext: Execute = async (rt, c) => {
     ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: resolveCustomStorefrontUrl(),
   }
 }
-function adminCardDetail(card: PaymentCard) {
-  const view = adminCard(card, resolveCustomStorefrontUrl())
+function adminCardDetail(card: PaymentCard,held=false) {
+  const view = adminCard(card, resolveCustomStorefrontUrl(),held?'processing':undefined)
   return { ...view, created_by_staff_id: card.created_by_staff_id,
     items_json: card.items_json.map(item => ({ ...item, allow_amount_edit: false })), version: card.version,
     updated_at: card.updated_at, deleted_at: card.deleted_at, raw_total_amount_cents: card.raw_total_amount_cents,
@@ -111,8 +112,10 @@ export const issueCard: Execute = async (rt, c) => adminCardDetail(await createC
 export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
 export const cardDetail = async (rt: CustomizationRuntime, c: Command) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
-  if (c.actor.type !== 'card') return adminCardDetail(card)
+  const held=card.status!=='paid' && await protectedCard(rt.reader,card.id)
+  if (c.actor.type !== 'card') return adminCardDetail(card,held)
   const view = await checkoutCard(rt.reader,card)
+  if (held) return {...view,status:'processing',effective_status:'processing'} as const
   const pending_attempt = await cardPendingView(rt.reader,card)
   return pending_attempt ? {...view,pending_attempt} : view
 }

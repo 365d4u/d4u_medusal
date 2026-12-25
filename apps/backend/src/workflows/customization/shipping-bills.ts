@@ -1,3 +1,4 @@
+import { assertCustomWritable } from '../../modules/customization/store'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { randomBytes } from 'node:crypto'
 import { assertCancelShippingFeeBillInput, assertCreateShippingFeeBillInput } from '../../shared/contracts'
@@ -49,6 +50,7 @@ export async function cancelShippingFeeBill(rt: CustomizationRuntime, { actor, i
   const employee = staff(actor)
   const { reason } = assertCancelShippingFeeBillInput(body)
   return rt.transaction(async tx => {
+    await assertCustomWritable(tx,null,[id!])
     const bill = await getBill(tx,id!,true)
     if (bill.status !== 'unpaid') conflict('Only unpaid bills can be cancelled')
     return { bill: await changeBill(tx,bill.id,{ status: 'cancelled', cancelled_at: new Date(),

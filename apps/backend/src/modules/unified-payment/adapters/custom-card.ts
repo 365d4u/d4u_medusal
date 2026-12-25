@@ -1,27 +1,41 @@
 import type { PaymentIntent } from '../../../adapters/custom-payment-gateway'
-import { assertCardPaymentContact, paymentTargetId, type UnifiedCreate, type UnifiedResolve } from '../../../shared/contracts'
+import { paymentCardPolicy } from '../../../lib/custom-payment-policy'
+import { assertCardPaymentContact, assertSelfServeDepositRequest, unifiedCardSummarySchema, paymentTargetId, type UnifiedCreate, type UnifiedResolve } from '../../../shared/contracts'
 import { allocate, correctGuestContact, prepareAllocation, validateSingle } from '../../../workflows/customization/intents'
 import { cardRequest, prepareCard } from '../../../workflows/customization/card-allocation'
 import { requestFingerprint } from '../../../workflows/customization/payment-allocation'
 import { issueSelfServeDeposit } from '../../../workflows/customization/self-serve-deposit'
 import { storedProvider } from '../../customization/payment-provider'
 import { getProductSpecByProductId } from '../../customization/product-specs'
-import { progress } from '../../customization/queries'
+import { checkoutCard, progress } from '../../customization/queries'
 import { getCard, getOrder, guestDepositCardPrefix, insert, isGuestDepositCard, ordersById, requireDirectPaymentAccess,
   update, type Connection, type CustomizationRuntime, type PaymentCard } from '../../customization/store'
 import { cardContactFingerprint } from '../../payment-shared/payment-contact'
-import { customKeys } from '../../payment-shared/target'
+import { customKeys, lockTarget } from '../../payment-shared/target'
 import { sha256 } from '../../payment-shared/security'
 import { gatewayInput } from '../gateway'
 import { intent } from '../store'
 import { absent, changed, isPlan, PaymentError, provider, type FulfillmentAdapter, type Intent, type Quote } from '../types'
 
 export class CustomCardAdapter implements FulfillmentAdapter {
-  constructor(private rt:CustomizationRuntime,private actor?:string,private channels:string[]=[]) {}
+  constructor(private rt:CustomizationRuntime,private actor?:string,private channels:string[]=[],private issuing=false) {}
+
+  // Only the first submission issues a draft. Bind all local writes (including
+  // the contact and intent) to one transaction, before any gateway request.
+  async claimDeposit<T>(r:UnifiedCreate,preview:Quote,claim:(db:Connection,q:Quote)=>Promise<T>) {
+    return this.rt.transaction(async tx=>{
+      await lockTarget(tx,preview.resources)
+      const bound:CustomizationRuntime={...this.rt,reader:{query:tx.query.bind(tx),snapshot:fn=>fn(tx)},transaction:fn=>fn(tx)}
+      const q=await new CustomCardAdapter(bound,this.actor,this.channels,true).resolve(r,r)
+      if (q.paid || q.id!==preview.id || q.revision!==preview.revision ||
+          q.cents!==preview.cents || q.currency!==preview.currency) changed()
+      return claim(tx,q)
+    })
+  }
 
   private async deposit(target:Extract<UnifiedResolve['target'],{kind:'self_serve_deposit'}>,create?:UnifiedCreate) {
     const {reader}=this.rt
-    const {rows:[product]}=await reader.query(`SELECT p.id FROM product p JOIN product_sales_channel sc ON sc.product_id=p.id
+    const {rows:[product]}=await reader.query(`SELECT p.id,p.title,p.thumbnail FROM product p JOIN product_sales_channel sc ON sc.product_id=p.id
       AND sc.deleted_at IS NULL JOIN sales_channel c ON c.id=sc.sales_channel_id AND NOT c.is_disabled AND c.deleted_at IS NULL
       WHERE p.handle=$1 AND p.deleted_at IS NULL AND p.status='published' AND c.id=ANY($2::text[]) LIMIT 1`,
       [target.handle,this.channels])
@@ -37,13 +51,13 @@ export class CustomCardAdapter implements FulfillmentAdapter {
       if (card.id!==id) absent()
     }
     const exists=(await reader.query('SELECT 1 FROM d4u_custom_payment_card WHERE id=$1',[id])).rows.length
-    if (!exists && create) {
+    if (!exists && create && this.issuing) {
       if (!create.contact || create.amount_cents!==spec.deposit_cents || create.currency_code!==spec.currency_code ||
           create.target_revision!==revision) changed()
-      await issueSelfServeDeposit(this.rt,{product_id:product.id,idempotency_key:ref},
+      await issueSelfServeDeposit(this.rt,assertSelfServeDepositRequest({...target.brief,product_id:product.id,idempotency_key:ref}),
         this.actor?{customer_id:this.actor}:{email:create.contact.email,session:ref},this.channels)
     }
-    if (exists || create) {
+    if (exists || (create && this.issuing)) {
       const card=await getCard(reader,id)
       const item=card.items_json[0]
       if (item?.item_kind!=='new_draft_deposit' || card.source!=='storefront_self_serve' ||
@@ -51,10 +65,11 @@ export class CustomCardAdapter implements FulfillmentAdapter {
             AND deleted_at IS NULL`,[item.custom_order_id,target.handle])).rows.length) absent()
       return {card,revision}
     }
-    return {id,revision,cents:spec.deposit_cents,currency:spec.currency_code}
+    return {id,revision,product,cents:spec.deposit_cents,currency:spec.currency_code}
   }
   async resolve({target,contact}:UnifiedResolve,create?:UnifiedCreate):Promise<Quote> {
     const {rt}=this
+    const sandbox=create?false:(await paymentCardPolicy()).ocean_embedded?.sandbox??false
     const method=create?provider(create.channel):'paypal_ppcp'
     const payer=contact && assertCardPaymentContact({...contact,contact_version:1,same_address:!contact.billing_address},method)
     const fields={payment_provider:method,payment_mode:create && isPlan(create.channel)?'installment':'partial',
@@ -75,15 +90,23 @@ export class CustomCardAdapter implements FulfillmentAdapter {
     if (target.kind==='self_serve_deposit') {
       const deposit=await this.deposit(target,create)
       if (!deposit.card) return {type:'payment_card',id:deposit.id,display:target.handle,cents:deposit.cents,
-        currency:deposit.currency,revision:deposit.revision,resources:customKeys(deposit.id,[]),plan:{},contact:payer}
+        currency:deposit.currency,revision:deposit.revision,resources:customKeys(deposit.id,[]),plan:{unissued:true},contact:payer,
+        card:unifiedCardSummarySchema.parse({unissued:true,card_no:'',status:'open',effective_status:'open',expires_at:null,
+          currency_code:deposit.currency,total_amount_cents:deposit.cents,suggested_total_cents:deposit.cents,
+          ocean_over_limit:false,ocean_exempt:false,ocean_sandbox:sandbox,
+          items:[{custom_order_id:'pending',custom_order_no:'',label:deposit.product.title,thumbnail:deposit.product.thumbnail??undefined,
+            amount_cents:deposit.cents,suggested_amount_cents:deposit.cents,item_kind:'new_draft_deposit',
+            target_type:'custom_draft',allow_amount_edit:false,allow_customer_deselect:false}]})}
       card=deposit.card
       depositRevision=deposit.revision
     } else if (target.kind==='payment_card') card=await getCard(rt.reader,target.token,true)
     else absent()
     const selected=[...(target.kind==='payment_card' && target.selected_order_ids || card.items_json.map(paymentTargetId))].sort()
     const base={type:'payment_card' as const,id:card.id,display:card.card_no,currency:card.currency_code,
-      resources:customKeys(card.id,selected),contact:payer}
-    if (card.status==='paid') return {...base,plan:{},paid:true,cents:card.total_amount_cents,revision:sha256(card.id)}
+      resources:customKeys(card.id,selected),contact:payer,
+      ...(!create && {card:unifiedCardSummarySchema.parse({...await checkoutCard(rt.reader,card),ocean_sandbox:sandbox})}),
+      ...(create && depositRevision && {depositCardToken:card.access_token})}
+    if (card.status==='paid'||base.card && base.card.effective_status!=='open') return {...base,plan:{},available:[],paid:card.status==='paid',cents:card.total_amount_cents,revision:sha256(card.id)}
     const {orders,plan}=await prepareCard(rt,rt.reader,card,cardRequest(card,{...fields,selected_order_ids:selected}),false)
     const versions=Object.fromEntries(orders.filter(o=>selected.includes(o.id)).map(o=>[o.id,o.version]))
     const revision=depositRevision??sha256(JSON.stringify([card.id,card.version,card.items_json,selected,versions,plan.total_charged_cents]))

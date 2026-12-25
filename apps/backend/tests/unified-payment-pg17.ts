@@ -8,6 +8,13 @@ import { beginStorefrontCapture } from '../src/modules/storefront-checkout/recei
 import { checkoutNative,cartRevision } from '../src/modules/storefront-checkout/cart'
 import { managedCheckoutError } from '../src/lib/storefront-cart-access'
 import { blockedByUnified } from '../src/modules/payment-shared/target'
+import { issueProgressLink, confirmProgressLinkItems, revokeProgressLink } from '../src/modules/customer-account/order-progress'
+import { cancelPaymentCard, createCombinedPaymentCard } from '../src/workflows/customization/cards'
+import { createShippingFeeBill, cancelShippingFeeBill } from '../src/workflows/customization/shipping-bills'
+import { cancelCustomOrder, createCustomDraft, reviseCustomQuote } from '../src/workflows/customization/orders'
+import { cardDetail } from '../src/lib/customization-http'
+import { listPaymentCards } from '../src/modules/customization/workbench-queries'
+import { customCaptureChannel, actualCardProvider } from '../src/modules/unified-payment/payment-fact'
 import { pendingIntent } from '../src/modules/customization/card-recovery'
 import { Modules,PaymentSessionStatus } from '@medusajs/framework/utils'
 import { cancelOrderWorkflow, capturePaymentWorkflow, addToCartWorkflow, updateProductVariantsWorkflow, createCartWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow,
@@ -28,6 +35,7 @@ import { storeInvoiceEndpoint } from '../src/lib/store-invoice-http'
 import { allocatedInvoice,updateInvoiceContact,invoiceStaffWrite,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceRecordByToken, invoiceCompatKey, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
+import { CustomCardAdapter } from '../src/modules/unified-payment/adapters/custom-card'
 import { paymentCore } from '../src/modules/unified-payment/runtime'
 import { Migration20261225070901 } from '../src/modules/unified-payment/migrations/Migration20261225070901'
 import { intent } from '../src/modules/unified-payment/store'
@@ -837,6 +845,140 @@ export default async function run(args:ExecArgs) {
     assert.equal((await one('SELECT count(*) n FROM d4u_order_payment_link WHERE external_tx_id=$1',[additional.provider_payment_id])).n,'1')
     console.info('PASS authenticated direct custom tranche after deposit and guest refusal')
     assert.match(JSON.stringify(psp.alerts),/重复扣款/)
+
+    async function wave3Cards() {
+      const staff={type:'staff' as const,id:'staff_admin',role:'admin' as const,is_superadmin:true}
+      const previewTarget=deposit()
+      const beforePreview=await one('SELECT count(*) FROM d4u_custom_payment_card')
+      const preview=await core.resolve({version:1,target:previewTarget})
+      assert.equal(preview.card?.unissued,true)
+      assert.equal(preview.channels.length,5)
+      assert.deepEqual(await one('SELECT count(*) FROM d4u_custom_payment_card'),beforePreview)
+      const adapter=new CustomCardAdapter(rt,undefined,[channel.id])
+      const initial={target:previewTarget,contact,version:1 as const,platform:'web' as const,channel:'klarna' as const,
+        target_revision:preview.target_revision,currency_code:preview.currency_code,amount_cents:preview.amount_cents}
+      const quote=await adapter.resolve(initial,initial)
+      const beforeDrafts=await one('SELECT count(*) FROM d4u_custom_order')
+      await assert.rejects(adapter.claimDeposit(initial,quote,async tx=>{
+        assert.equal((await tx.query('SELECT id FROM d4u_custom_payment_card WHERE id=$1',[quote.id])).rows.length,1)
+        throw new Error('simulated intent insert failure')
+      }),/simulated intent insert failure/)
+      assert.deepEqual(await one('SELECT count(*) FROM d4u_custom_order'),beforeDrafts)
+      assert.deepEqual(await one('SELECT count(*) FROM d4u_custom_payment_card'),beforePreview)
+      const depositHold=await create(previewTarget,'klarna')
+      assert.match(depositHold.deposit_card_token!,/^[\w-]{43}$/)
+      const blockedRow=await intent(db,depositHold.ref)
+      const command={actor:staff,id:blockedRow.target_id,body:{}}
+      process.env.UNIFIED_PAYMENT_CARD_ENABLED='false'
+      for (const status of ['created','awaiting_customer','capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
+        await db.query(`UPDATE d4u_payment_intent SET status=$1,captured_at=now(),provider_payment_id='mock-'||id,
+          verified_capture_json='{}' WHERE id=$2`,[status,depositHold.ref])
+        await assert.rejects(cancelPaymentCard(rt,command),{code:'PAYMENT_PENDING'})
+        await assert.rejects(cancelCustomOrder(rt,{...command,id:blockedRow.plan_json.selected[0]}),{code:'PAYMENT_PENDING'})
+        await assert.rejects(reviseCustomQuote(rt,{...command,id:blockedRow.plan_json.selected[0]}),{code:'PAYMENT_PENDING'})
+        const detail=await cardDetail(rt,command)
+        assert.equal(detail.status,'processing')
+        for (const key of ['payment_url','share_path','access_token']) assert.equal(key in detail,false)
+        const anonymous=await cardDetail(rt,{id:depositHold.deposit_card_token,actor:{type:'card',id:'holder'},body:{}})
+        assert.equal(anonymous.effective_status,'processing')
+        assert.doesNotMatch(JSON.stringify(anonymous),/intent_no|provider_session_id|plan_json|access_token|payer@example/)
+        const list=await listPaymentCards(rt,{actor:staff,body:{status:'processing'}})
+        assert.ok(list.payment_cards.some(c=>c.id===blockedRow.target_id && c.status==='processing' && !c.share_path))
+      }
+      await db.query("UPDATE d4u_payment_intent SET status='awaiting_customer',captured_at=NULL,provider_payment_id=NULL,verified_capture_json=NULL WHERE id=$1",[depositHold.ref])
+      assert.equal((await notice(depositHold.ref,'-1')).status,'awaiting_clearing')
+      assert.equal((await notice(depositHold.ref)).status,'settled')
+      process.env.UNIFIED_PAYMENT_CARD_ENABLED='true'
+      assert.equal((await core.resolve({version:1,target:previewTarget})).card?.receipt?.amount_cents,15000)
+      console.info('PASS Wave 3 read-only deposit preview, 6 staff fences, masked legacy reads and rollback settlement')
+
+      const retryTarget=deposit()
+      const planAttempt=await create(retryTarget,'afterpay')
+      const planIntent=await intent(db,planAttempt.ref)
+      const planJob=async(type:string)=>(await one('SELECT payload FROM d4u_content_record WHERE key=$1',
+        ['paid-notification:test:'+planIntent.target_id+':'+type+':'+planIntent.intent_no])).payload
+      assert.equal((await notice(planAttempt.ref,'-1')).status,'awaiting_clearing')
+      assert.ok(await planJob('afterpay_approved_email'))
+      assert.equal((await notice(planAttempt.ref,'0')).safe_to_retry,true)
+      const retryJob=await planJob('customer_installment_failed')
+      assert.equal(await prepareCustomerRetry(db,retryJob),null)
+      assert.ok(retryJob.email_body.text.includes('/pay/'+planAttempt.deposit_card_token))
+      const retryCommand={...command,id:planIntent.target_id}
+      assert.equal((await cardDetail(rt,retryCommand)).status,'open')
+      for (const status of ['allocated','manual_resolution_required']) {
+        await db.query(`INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,
+          target_ref,session_id,amount_minor,currency_code,allocation_status)
+          VALUES ('test','ocean',$1,'custom_order',$2,'external',15000,'usd',$3)`,[status,planIntent.target_id,status])
+        await assert.rejects(cancelPaymentCard(rt,retryCommand),{code:'PAYMENT_PENDING'})
+        await assert.rejects(cancelCustomOrder(rt,{...command,id:planIntent.plan_json.selected[0]}),{code:'PAYMENT_PENDING'})
+        assert.equal((await cardDetail(rt,retryCommand)).status,'processing')
+        await db.query(`UPDATE d4u_payment_gateway_evidence SET allocation_status='resolved' WHERE psp_transaction_id=$1`,[status])
+      }
+      assert.equal((await cancelPaymentCard(rt,retryCommand)).status,'cancelled')
+      console.info('PASS Wave 3 Afterpay approval and retry mail, allocation/manual evidence, terminal cancellation and atomic rollback')
+      process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
+      const modes=['paypal','ocean_card','applepay_hosted','klarna','afterpay'] as const
+      async function payCard(target:UnifiedTargetLocator,mode:UnifiedPaymentChannel,count=1) {
+        const started=await create(target,mode)
+        if (mode==='afterpay') assert.equal((await notice(started.ref,'-1')).status,'awaiting_clearing')
+        const result=mode==='paypal'?await confirm(started.return_token!):await notice(started.ref)
+        assert.equal(result.status,'settled',JSON.stringify(result))
+        const fact=await one(`SELECT ${actualCardProvider} AS provider,i.provider_payment_id AS tx FROM d4u_custom_payment_intent i WHERE id=$1`,[started.ref])
+        assert.equal(fact.provider,mode==='applepay_hosted'?'ocean_applepay':mode==='paypal'?'paypal_ppcp':mode)
+        assert.equal(Number((await one('SELECT count(*) n FROM d4u_order_payment_link WHERE external_tx_id=$1',[fact.tx])).n),count)
+        const links=await db.query(`SELECT ${customCaptureChannel} AS channel FROM d4u_order_payment_link l WHERE l.external_tx_id=$1`,[fact.tx])
+        assert.ok(links.rows.every(row=>row.channel===(mode==='applepay_hosted'?'apple_pay':mode)))
+        const settled=await core.resolve({version:1,target})
+        assert.equal(settled.card?.status,'paid')
+        assert.equal(settled.card?.receipt?.items.length,count)
+        return started
+      }
+      for (const [idx,mode] of modes.entries()) {
+        const email='buyer'+idx+'@example.test'
+        const draft=()=>createCustomDraft(rt,{actor:staff,body:{customer_email:email,title:'Custom ring',
+          product_total_cents:30000,shipping_fee_cents:0}})
+        const issue=async(items:Row[])=>{
+          const card=await createCombinedPaymentCard(rt,{actor:staff,body:{customer_email:email,items}})
+          return {kind:'payment_card' as const,token:card.access_token}
+        }
+        const first=await draft()
+        await payCard(await issue([{custom_order_id:first.id,amount_cents:15000}]),mode)
+        await payCard(await issue([{custom_order_id:first.id,amount_cents:15000}]),mode)
+        const combined=await issue([{custom_order_id:(await draft()).id,amount_cents:10000},
+          {custom_order_id:(await draft()).id,amount_cents:15000}])
+        await payCard(combined,mode,2)
+        const fee=(await createShippingFeeBill(rt,{actor:staff,body:{customer_email:email,source_order_type:'legacy_order',
+          source_order_no:'WC-190-'+idx,original_shipping_method:'Free',requested_shipping_method:'Insured',amount_cents:900}})).bill
+        const postage=await issue([{shipping_fee_bill_id:fee.id}])
+        if (!idx) {
+          const pending=await create(postage,'klarna')
+          await assert.rejects(cancelShippingFeeBill(rt,{actor:staff,id:fee.id,body:{reason:'Customer cancelled'}}),{code:'PAYMENT_PENDING'})
+          assert.equal((await confirm(pending.return_token!)).safe_to_retry,true)
+        }
+        await payCard(postage,mode)
+        const user=await container.resolve(Modules.CUSTOMER).createCustomers({email:'progress'+idx+'@example.test',has_account:true})
+        const uid=()=>randomUUID().replaceAll('-','').toUpperCase()
+        const cus='CUS'+uid(),progressId='ORD_'+uid()
+        await db.query('INSERT INTO d4u_customer_profile(customer_no) VALUES ($1)',[cus])
+        await db.query(`INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,is_primary)
+          VALUES ($1,$2,$3,$4,true)`,['CID_'+uid(),cus,user.email,user.id])
+        await db.query(`INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,title,status,
+          product_total_cents,grand_total_cents,total_paid_cents)
+          VALUES($1,$2,$3,'website_admin','bespoke','Ring','active',60000,60000,0)`,[progressId,'CD22AUG070'+idx,cus])
+        const link=await issueProgressLink(db,{create_short_link:false,items:[{order_id:progressId,next_amount_cents:12000}]})
+        const progress=await confirmProgressLinkItems(rt,{token:link.track_url.split('/').pop()!,mode:'all'})
+        const milestone={kind:'payment_card' as const,token:progress.payment_url!.slice(5)}
+        if (!idx) {
+          const pending=await create(milestone,'klarna')
+          await assert.rejects(revokeProgressLink(rt,link.id),{code:'PAYMENT_PENDING'})
+          assert.equal((await confirm(pending.return_token!)).safe_to_retry,true)
+        }
+        await payCard(milestone,mode)
+        await payCard(deposit(),mode)
+        console.info('PASS Wave 3 deposit, first, balance, aggregate, shipping and progress with actual allocation channels',mode)
+      }
+    }
+    await wave3Cards()
 
     const legacyCustom=async(id:string,card:boolean)=>{
       const actor=card?{type:'card' as const,id}:{type:'customer' as const,id:member.id}

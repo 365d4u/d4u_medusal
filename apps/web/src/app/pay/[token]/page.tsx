@@ -1,4 +1,4 @@
-import { unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
+import { unifiedCardEnabled, unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
 import { InvoiceCheckoutClient as UnifiedInvoiceCheckoutClient } from '@/components/checkout/InvoiceCheckoutClient'
 import type { Metadata } from 'next'
 import { isUnifiedInvoiceToken } from '@d4u/contracts'
@@ -50,5 +50,6 @@ export default async function PayTokenPage({
       />
     )
   }
+  if (await unifiedCardEnabled()) return <CardCheckoutClient key={token} token={token} unified />
   return <CardCheckoutClient key={token} token={token} />
 }

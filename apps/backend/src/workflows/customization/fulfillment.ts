@@ -1,3 +1,4 @@
+import { assertCustomWritable } from '../../modules/customization/store'
 import { recordShippingOverride, shippingGuard } from '../../modules/customization/shipping-guard'
 import { ContractValidationError, assertArtifactReviewBody, assertCompleteCustomOrderRequest, assertReviewArtifactRequest, assertShipCustomOrderRequest, type CustomOrderArtifactReviewEvent } from '../../shared/contracts'
 import { evaluateAutoReleases, shipmentStageBlock } from '../../shared/customization-core'
@@ -76,6 +77,10 @@ export async function reviewCustomArtifact(rt: CustomizationRuntime, { actor, id
   const channel = employee ? 'staff_proxy' : 'customer_self'
   return rt.transaction(async tx => {
     if (!employee && !id?.startsWith('co_')) notFound()
+    if (!employee) {
+      if (!(await tx.query('SELECT 1 FROM d4u_custom_order WHERE id=$1 AND customer_id=$2 AND deleted_at IS NULL',[id,actor.id])).rows.length) notFound()
+      await assertCustomWritable(tx,null,[id!])
+    }
     const order = employee ? await orderForChange(tx, id!) : (await tx.query<CustomOrder>(`SELECT * FROM d4u_custom_order
       WHERE id=$1 AND customer_id=$2 AND deleted_at IS NULL FOR UPDATE`, [id, actor.id])).rows[0] ?? notFound()
     const artifact = (await tx.query(`SELECT * FROM d4u_custom_artifact

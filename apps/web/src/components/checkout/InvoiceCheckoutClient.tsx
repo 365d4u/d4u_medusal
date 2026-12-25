@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchAccountSession } from '@/lib/account-api'
 import { restoreCheckoutDraft } from '@/lib/checkout-draft'
-import type { UnifiedPaymentChannel, UnifiedResolveResponse } from '@d4u/contracts/unified-payment'
+import { UnifiedCardSummary } from './unified/UnifiedCardSummary'
+import { CardPaidReceiptView } from './unified/CardPaidReceiptView'
+import { DepositOptionalBrief } from './unified/DepositOptionalBrief'
+import { EMPTY_SELF_SERVE_BRIEF, validateSelfServeDepositBrief, type SelfServeDepositBriefErrors } from '@/lib/self-serve-deposit'
+import type { UnifiedPaymentChannel, UnifiedResolveResponse, UnifiedTargetLocator } from '@d4u/contracts/unified-payment'
 import { failedPayment, rememberDeparture, unavailable } from '@/lib/unified-payment'
 import { PaymentProgress } from './unified/UnifiedPaymentReturnClient'
 import { useUnifiedPaymentFlow } from './unified/useUnifiedPaymentFlow'
@@ -37,7 +41,7 @@ import {
   buildOrderedAddressIds,
   pickAddressVisibleErrors,
 } from '@/lib/checkout-validation'
-import { subscribePaymentSessionChanges } from '@/lib/store-api'
+import { isShippingFeeBillItem, paymentTargetId, subscribePaymentSessionChanges, type PublicPaymentCard } from '@/lib/store-api'
 import { installmentMethod } from '@/lib/installments'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
@@ -72,7 +76,20 @@ function invoiceView(quote: UnifiedResolveResponse | undefined, token: string): 
   }
 }
 
-export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: string; receiptMode?: boolean }) {
+export function InvoiceCheckoutClient(props: { token: string; receiptMode?: boolean }) {
+  return <UnifiedCheckout {...props} />
+}
+
+type CardTarget = Extract<UnifiedTargetLocator, {kind:'payment_card' | 'self_serve_deposit'}>
+export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
+  token: string; receiptMode?: boolean; cardTarget?: CardTarget
+}) {
+  const deposit = cardTarget?.kind === 'self_serve_deposit'
+  const draftKind = deposit ? 'deposit' : cardTarget ? 'card' : 'invoice'
+  const [selectedIds, setSelectedIds] = useState<string[]>()
+  const [brief, setBrief] = useState(EMPTY_SELF_SERVE_BRIEF)
+  const [briefOpen, setBriefOpen] = useState(false)
+  const [briefErrors, setBriefErrors] = useState<SelfServeDepositBriefErrors>({})
   const [email, setEmail] = useState('')
   const [shipping, setShipping] = useState({ ...EMPTY_INVOICE_ADDRESS })
   const [billing, setBilling] = useState({ ...EMPTY_INVOICE_ADDRESS })
@@ -85,13 +102,18 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
   const emailEditedRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
   const payment = useUnifiedPaymentFlow({
-    version: 1, target: { kind: 'invoice', token },
+    version: 1, target: cardTarget?.kind === 'payment_card' && selectedIds?.length
+      ? { ...cardTarget, selected_order_ids: selectedIds } : cardTarget ?? { kind: 'invoice', token },
     ...(hydrated && { market: { shipping_country: shipping.country_code,
       billing_country: sameAddress ? shipping.country_code : billing.country_code } }),
   })
   const { current, quote, refresh, setError } = payment
   const invoice = useMemo(() => invoiceView(quote, token), [quote, token])
-  const payable = current?.safe_to_retry !== false && (invoice?.status === 'unpaid' || invoice?.status === 'failed')
+  const card: PublicPaymentCard | undefined = quote?.card
+  const payable = current?.safe_to_retry !== false && (cardTarget ? card?.effective_status === 'open'
+    : invoice?.status === 'unpaid' || invoice?.status === 'failed')
+  const draft = { email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: choice,
+    ...(deposit && { depositBrief: brief }) }
   const activeRef = useRef(current)
   activeRef.current = current
   const redirectCard = useCallback(() => {
@@ -99,8 +121,8 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
   }, [])
   const flow = useUnifiedCheckoutFlow<InvoiceProviderId>({
     disabled: !payable || receiptMode,
-    resolveDraftTarget: () => ({ kind: 'invoice', target: token }),
-    getDraftSnapshot: () => ({ email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: choice }),
+    resolveDraftTarget: () => ({ kind: draftKind, target: token }),
+    getDraftSnapshot: () => draft,
     canPersistDraft: () => hydrated && payable && !receiptMode,
     subscribeSessionChange: subscribePaymentSessionChanges,
     getEpoch: () => rotation.current,
@@ -115,9 +137,11 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
       setBilling({ ...EMPTY_INVOICE_ADDRESS })
       setSameAddress(true)
       setChoice(undefined)
+      setBrief(EMPTY_SELF_SERVE_BRIEF)
+      if (deposit) void payment.refresh()
       emailEditedRef.current = true
     },
-    draftWatchDeps: [email, shipping, billing, sameAddress, choice, hydrated],
+    draftWatchDeps: [email, shipping, billing, sameAddress, choice, hydrated, brief],
   })
 
   useEffect(() => {
@@ -132,23 +156,24 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
   }, [processing, refresh, setError])
 
   useEffect(() => {
-    if (!invoice || hydrated || !payable || receiptMode) return
+    if ((!invoice && !card) || hydrated || !payable || receiptMode) return
     let live = true
     const epoch = rotation.current
-    void restoreCheckoutDraft('invoice', token).catch(() => null).then(draft => {
+    void restoreCheckoutDraft(draftKind, token).catch(() => null).then(draft => {
       if (!live) return
       if (epoch !== rotation.current) { setHydrated(true); return }
-      const ship = toInvoiceAddressForm(invoice.shipping_address)
-      const bill = toInvoiceAddressForm(invoice.billing_address)
-      setEmail(draft?.email || invoice.email)
+      const ship = toInvoiceAddressForm(invoice?.shipping_address)
+      const bill = toInvoiceAddressForm(invoice?.billing_address)
+      setEmail(draft?.email || invoice?.email || '')
+      if (draft?.depositBrief) setBrief(draft.depositBrief)
       setShipping(draft ? mergeCheckoutAddressWithDraft(ship, draft.shipping) : ship)
       setBilling(draft ? mergeCheckoutAddressWithDraft(bill, draft.billing) : bill)
-      setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(invoice.shipping_address, invoice.billing_address))
+      setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(invoice?.shipping_address, invoice?.billing_address))
       setChoice(draft?.provider ?? (current && options[current.channel][0]) ?? undefined)
       setHydrated(true)
     })
     return () => { live = false }
-  }, [token, invoice, current, hydrated, payable, receiptMode])
+  }, [token, invoice, card, draftKind, current, hydrated, payable, receiptMode])
 
   useAccountEmailPrefill({
     scope: hydrated ? token : null, fetchSession: fetchAccountSession,
@@ -158,6 +183,18 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('payment_failed') === '1') setError(failedPayment)
   }, [setError])
+
+  useEffect(() => {
+    if (!card) return
+    if (card.status === 'paid') {
+      flow.draft.clear({ kind: draftKind, target: token })
+      if (card.receipt?.tracking_purchases?.length) trackConfirmedPurchases(card.receipt.tracking_purchases)
+    } else if (card.card_no && trackedInvoiceIdRef.current !== card.card_no) {
+      trackedInvoiceIdRef.current = card.card_no
+      trackPaymentCardViewed({ kind: 'custom', cardRef: card.card_no, cardNo: card.card_no,
+        amountCents: card.total_amount_cents, currency: card.currency_code })
+    }
+  }, [card, draftKind, token])
 
   const receiptPath = '/pay/' + token + '/thank-you'
   useEffect(() => {
@@ -193,7 +230,7 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
     availableMethods.find(method => method.available)
   const selectedProvider = selected?.id ?? null
   const oceanSelected = !!selected && selected.channel !== 'paypal'
-  const cardSandbox = quote?.invoice?.ocean_sandbox ?? false
+  const cardSandbox = quote?.card?.ocean_sandbox ?? quote?.invoice?.ocean_sandbox ?? false
   const actionBusy = payment.busy || processing
   const fieldsDisabled = actionBusy
 
@@ -263,26 +300,37 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
     payment.switchMethod()
   }
   async function handleSubmitPayment() {
-    if (!selected || actionBusy || !validation.validateOnSubmit().ok) return
+    if (!selected || actionBusy || !payment.ready || selectedIds?.length === 0 || !validation.validateOnSubmit().ok) return
+    const notes = deposit && quote?.card?.unissued ? validateSelfServeDepositBrief(brief) : undefined
+    if (notes && !notes.valid) {
+      setBriefErrors(notes.errors)
+      setBriefOpen(true)
+      return
+    }
     if (selected.channel === 'ocean_card' && !payment.inlineCard) {
       revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
       return
     }
-    trackAddPaymentInfo({ kind: 'invoice', amountCents: quote!.amount_cents, currency: quote!.currency_code })
+    trackAddPaymentInfo({ kind: cardTarget ? 'custom' : 'invoice', amountCents: quote!.amount_cents, currency: quote!.currency_code })
     await payment.submit({
+      ...(notes && { brief: notes.sanitized }),
       channel: selected.channel, contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
         ...(!sameAddress && { billing_address: normalizeInvoiceAddressForSubmit(billing) }) },
-    }, () => flow.draft.persistNow({ email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: selected.id }))
+    }, () => flow.draft.persistNow({ ...draft, provider: selected.id }))
   }
 
-  if (!invoice || (payable && !hydrated && !receiptMode)) {
+  if ((cardTarget ? !card : !invoice) || (payable && !hydrated && !receiptMode)) {
     return <PageContainer maskSensitiveContent className={checkoutUI.page}>
-      {payment.error && !invoice ? <UnifiedCheckoutStatusCard title="Unable to Load Order Details"
+      {payment.error && !invoice && !card ? <UnifiedCheckoutStatusCard title="Unable to Load Order Details"
         body={payment.error} actions={<Button variant="secondary" onClick={refresh}>Try Again</Button>} /> :
-        <UnifiedCheckoutLoadingState title="Loading Your Invoice…" subtitle="Preparing your secure payment." />}
+        <UnifiedCheckoutLoadingState title={cardTarget ? 'Loading Your Payment…' : 'Loading Your Invoice…'} subtitle="Preparing your secure payment." />}
     </PageContainer>
   }
-  if (invoice.status === 'paid' && !receiptMode) {
+  if (card?.status === 'paid') return <PageContainer maskSensitiveContent className={checkoutUI.page}>
+    <CardPaidReceiptView card={card} itemById={new Map(card.items.map(i => [paymentTargetId(i), i]))}
+      hasShipping={card.items.some(isShippingFeeBillItem)} />
+  </PageContainer>
+  if (invoice?.status === 'paid' && !receiptMode) {
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <InvoiceAlreadyPaid number={invoice.display_id} receiptPath={receiptPath} />
@@ -290,7 +338,7 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
     )
   }
 
-  if (invoice.status === 'paid') {
+  if (invoice?.status === 'paid') {
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <InvoiceReceipt invoice={invoice} />
@@ -298,16 +346,21 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
     )
   }
 
-  if (current && !current.safe_to_retry && !['refunded', 'canceled'].includes(invoice.status)) {
+  if (current && !current.safe_to_retry && !['refunded', 'canceled'].includes(invoice?.status ?? '')) {
     return <PageContainer maskSensitiveContent className={checkoutUI.page}>
       <PaymentProgress view={current} refresh={refresh} />
     </PageContainer>
   }
-  if (receiptMode && payable) return <PageContainer maskSensitiveContent className={checkoutUI.page}>
+  if (card && !payable) return <PageContainer maskSensitiveContent className={checkoutUI.page}>
+    <UnifiedCheckoutStatusCard title={card.effective_status === 'processing' ? 'Confirming Your Payment' : 'Payment Link Unavailable'}
+      body={card.effective_status === 'processing' ? 'We’re checking your payment. Please do not pay again.' :
+        'This link is no longer open for payment. Please contact your concierge.'} />
+  </PageContainer>
+  if (receiptMode && payable && invoice) return <PageContainer maskSensitiveContent className={checkoutUI.page}>
     <UnifiedCheckoutStatusCard title="Payment Not Completed" body="Return to your invoice to continue."
       actions={<ButtonLink href={invoice.payment_path}>Return to Invoice</ButtonLink>} />
   </PageContainer>
-  if (invoice.status === 'approved' || invoice.status === 'on_hold') {
+  if (invoice?.status === 'approved' || invoice?.status === 'on_hold') {
     return <PageContainer maskSensitiveContent className={checkoutUI.page}>
       <UnifiedCheckoutStatusCard title="Confirming Your Payment" body="We’re checking your payment. Please do not pay again."
         actions={<Button variant="secondary" onClick={refresh}>Refresh Status</Button>} />
@@ -316,7 +369,7 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
 
   const primaryButtonLabel = selected ? options[selected.channel][1] : 'Payment Unavailable'
   const submitAlert = payment.error ? <Alert variant="danger" title="Payment Update">{payment.error}</Alert> : null
-  if (invoice.status === 'refunded') {
+  if (invoice?.status === 'refunded') {
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <UnifiedCheckoutStatusCard
@@ -329,7 +382,7 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
     )
   }
 
-  if (invoice.status === 'canceled') {
+  if (invoice?.status === 'canceled') {
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <UnifiedCheckoutStatusCard
@@ -387,23 +440,24 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
 
   return (
     <UnifiedCheckoutLayout
-      testId="invoice-unpaid-checkout"
-      title="Invoice payment"
-      titleDetail={<>Order #{invoice.display_id}</>}
+      testId={card ? 'card-unpaid-checkout' : 'invoice-unpaid-checkout'}
+      title={deposit ? 'Custom Design Deposit' : card ? 'Secure Payment' : 'Invoice payment'}
+      titleDetail={invoice ? <>Order #{invoice.display_id}</> : card?.card_no || undefined}
       headSlot={
         availableMethods.some((method) => method.available && method.id === cardProvider) ? (
           <CardResources sandbox={cardSandbox} />
         ) : null
       }
       banners={
-        invoice.status === 'failed' && !payment.error ? (
+        invoice?.status === 'failed' && !payment.error ? (
           <Alert variant="danger" title="Payment Failed">
             Your last payment was unsuccessful. Check your details and try again or choose
             another payment method.
           </Alert>
         ) : null
       }
-      summary={<InvoiceOrder invoice={invoice} />}
+      summary={card ? <UnifiedCardSummary card={card} busy={actionBusy} selected={selectedIds}
+        toggle={ids => { payment.switchMethod(); setSelectedIds(ids) }} /> : <InvoiceOrder invoice={invoice!} />}
       summaryFirst
     >
       <form
@@ -462,6 +516,11 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
           emailMaxLength={254}
         />
 
+        {deposit && quote?.card?.unissued && <DepositOptionalBrief open={briefOpen} onToggle={setBriefOpen}
+          brief={brief} errors={briefErrors} disabled={actionBusy} onChange={(field, value) => {
+            flow.draft.markEdited()
+            setBrief(previous => ({ ...previous, [field]: value }))
+          }} />}
         <UnifiedPaymentMethodSection
           sectionId="invoice-payment-methods"
           variant="button-radio"
@@ -480,7 +539,7 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
             card: {
               enabled: true,
               panelKey: cardEpoch,
-              attemptRef: 'invoice-card-' + invoice.display_id + '-' + cardEpoch,
+              attemptRef: 'checkout-card-' + quote?.display_ref + '-' + cardEpoch,
               sandbox: cardSandbox,
               fields: emptyFields,
               onInlineCardChange: payment.setInlineCard,
@@ -506,10 +565,10 @@ export function InvoiceCheckoutClient({ token, receiptMode = false }: { token: s
               size="lg"
               fullWidth
               loading={actionBusy}
-              disabled={actionBusy || !selected}
+              disabled={actionBusy || !selected || !payment.ready || selectedIds?.length === 0}
               className={checkoutUI.action}
               data-checkout-submit="true"
-              data-testid="invoice-pay-button"
+              data-testid={card ? 'card-pay-button' : 'invoice-pay-button'}
             >
               {primaryButtonLabel}
             </Button>

@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { UnifiedCheckout } from './checkout/InvoiceCheckoutClient'
 import { fetchAccountSession } from '@/lib/account-api'
 import {
   clearCheckoutDraft,
@@ -144,6 +145,8 @@ import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 export type { DepositCheckoutProduct }
 
 interface CardCheckoutClientProps {
+  unified?: boolean
+  depositHandle?: string
   token?: string
   depositProduct?: DepositCheckoutProduct
 }
@@ -181,7 +184,29 @@ const CARD_CHANNEL_META: Record<
   },
 }
 
-export function CardCheckoutClient({
+export function CardCheckoutClient(props: CardCheckoutClientProps) {
+  if (!props.unified) return <LegacyCardCheckoutClient {...props} />
+  if (props.token) return <UnifiedCheckout token={props.token} cardTarget={{ kind: 'payment_card', token: props.token }} />
+  return <UnifiedDeposit handle={props.depositHandle!} />
+}
+
+function UnifiedDeposit({ handle }: { handle: string }) {
+  const [ref, setRef] = useState('')
+  useEffect(() => {
+    const key = 'd4u:deposit:' + handle
+    let value = crypto.randomUUID() as string
+    try {
+      const prior = sessionStorage.getItem(key)
+      if (prior && /^[a-f0-9-]{36}$/.test(prior)) value = prior
+      else sessionStorage.setItem(key, value)
+    } catch { /* The reference still lives through method changes in this tab. */ }
+    setRef(value)
+  }, [handle])
+  if (!ref) return <UnifiedCheckoutLoadingState title="Loading Your Deposit…" subtitle="Preparing your secure payment." />
+  return <UnifiedCheckout token={ref + '_' + handle} cardTarget={{ kind: 'self_serve_deposit', handle, deposit_ref: ref }} />
+}
+
+function LegacyCardCheckoutClient({
   token,
   depositProduct,
 }: CardCheckoutClientProps) {
@@ -2511,7 +2536,7 @@ export function CardCheckoutClient({
               ? `Card ${card.card_no} has reached its expiration window to ensure accurate balances. Please contact your 365D4U advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for a freshly issued link.`
               : effectiveStatus === 'cancelled'
                 ? `Card ${card.card_no} is no longer active. Your 365D4U advisor can send an updated link whenever you are ready.`
-                : `Card ${card.card_no} is currently being confirmed with the payment provider. Refresh in a moment to view your receipt.`
+                : `Card ${card.card_no} is currently being confirmed. Refresh in a moment to view your receipt.`
           }
           actions={
             <>

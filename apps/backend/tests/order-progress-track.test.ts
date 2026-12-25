@@ -186,7 +186,10 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
   assert.equal(route.bodyParser,false)
   app.post(trackPath,...route.middlewares as express.RequestHandler[],resolve as express.RequestHandler)
   app.post(issuePath,express.json(),issue as express.RequestHandler)
-  app.post(issuePath+'/:id/revoke',express.json(),revoke as express.RequestHandler)
+  app.post(issuePath+'/:id/revoke',express.json(),(req,_res,next)=>{
+    Object.assign(req,{scope:{resolve:()=>rt}})
+    next()
+  },revoke as express.RequestHandler)
   const adminPath='/admin/order-progress-links'
   const confirmPath='/store/track/confirm'
   app.use((req,_res,next)=>{

@@ -7,7 +7,9 @@ import {
 } from '@/lib/unified-payment'
 import type { InlineCardControl } from '../OceanEmbeddedPanel'
 
-type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path'>
+type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path'> & {
+  brief?: Extract<UnifiedCreate['target'], {kind:'self_serve_deposit'}>['brief']
+}
 const message = (error: unknown) => error instanceof PaymentRequestError ? error.message : unavailable
 
 // One authoritative view per target. A poll that began before a submit, switch or
@@ -15,6 +17,8 @@ const message = (error: unknown) => error instanceof PaymentRequestError ? error
 export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   const lookup = JSON.stringify(input)
   const [quote, setQuote] = useState<UnifiedResolveResponse>()
+  const [resolvedTarget, setResolvedTarget] = useState('')
+  const targetKey = JSON.stringify(input.target)
   const [current, setCurrent] = useState<PaymentView | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -47,11 +51,12 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       const next = await paymentRequest<UnifiedResolveResponse>('resolve', JSON.parse(lookup))
       if (seq !== sequence.current) return
       setQuote(next)
+      setResolvedTarget(targetKey)
       apply(next.current)
     } catch (e) {
       if (seq === sequence.current) setError(previous => previous || message(e))
     }
-  }, [lookup, apply])
+  }, [lookup, targetKey, apply])
 
   useEffect(() => {
     void refresh()
@@ -141,7 +146,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   }, [apply])
 
   async function submit(submission: Submission, beforeDispatch?: () => Promise<unknown>) {
-    if (!quote || submitting.current || active.current?.safe_to_retry === false) return
+    if (!quote || resolvedTarget !== targetKey || submitting.current || active.current?.safe_to_retry === false) return
     const started = generation.current
     submitting.current = true
     setBusy(true)
@@ -149,9 +154,11 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       await pendingCancel.current
       if (started !== generation.current || (active.current && !active.current.safe_to_retry)) return
       const seq = ++sequence.current
+      const { brief, ...fields } = submission
+      const target = input.target.kind === 'self_serve_deposit' && brief ? { ...input.target, brief } : input.target
       const request: UnifiedCreate = {
-        version: 1, platform: 'web', target: input.target, target_revision: quote.target_revision,
-        currency_code: quote.currency_code, amount_cents: quote.amount_cents, ...submission,
+        version: 1, platform: 'web', target, target_revision: quote.target_revision,
+        currency_code: quote.currency_code, amount_cents: quote.amount_cents, ...fields,
       }
       const body = JSON.stringify(request)
       if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() }
@@ -180,6 +187,6 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     void confirmRef.current()
   }, [])
 
-  return { quote, current, busy, error, inlineCard, setInlineCard, submit, switchMethod,
+  return { quote, current, ready: resolvedTarget === targetKey, busy, error, inlineCard, setInlineCard, submit, switchMethod,
     refresh, confirm, decline, invalidate, setError }
 }
