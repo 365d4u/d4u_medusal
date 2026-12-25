@@ -4,6 +4,7 @@ import { WaterfallVideoProvider } from '@/components/catalog/WaterfallVideoConte
 import { BrandScrollMarquee } from '@/components/storefront/BrandScrollMarquee'
 import { CategoryShowcase } from '@/components/storefront/CategoryShowcase'
 import { HeroBanner } from '@/components/storefront/HeroBanner'
+import { HomepageStoriesSection } from '@/components/storefront/HomepageStoriesSection'
 import { LiveSaleSection } from '@/components/storefront/LiveSaleSection'
 import { OurServiceSection } from '@/components/storefront/OurServiceSection'
 import {
@@ -15,6 +16,7 @@ import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSecti
 import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
 import { composeHomepageHeroSlides } from '@/lib/hero-slides'
 import { buildStorefrontPageMetadata } from '@/lib/seo-metadata'
+import { fetchStoreStories, resolveHomepageStories } from '@/lib/stories-api'
 import { fetchHomepageData } from '@/lib/storefront-api'
 
 export const dynamic = 'force-dynamic'
@@ -68,7 +70,11 @@ function ReviewsSkeleton() {
 }
 
 export default async function StorefrontHomePage() {
-  const data = await fetchHomepageData()
+  const [data, homepageStoriesResult] = await Promise.all([
+    fetchHomepageData(),
+    fetchStoreStories('homepage'),
+  ])
+  const homepageStories = resolveHomepageStories(homepageStoriesResult)
   const hasLiveSaleProducts = data.liveSaleProducts.length > 0
   const heroSlides = composeHomepageHeroSlides(data.slides, {
     hasLiveSaleProducts,
@@ -94,6 +100,10 @@ export default async function StorefrontHomePage() {
 
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}
+
+      {homepageStories.length > 0 ? (
+        <HomepageStoriesSection videos={homepageStories} />
+      ) : null}
 
       <WaterfallVideoProvider>
         {/* 3. Live Ad & Live Sale Picks (conditional when active) */}

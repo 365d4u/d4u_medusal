@@ -23,11 +23,11 @@ export interface HotStoryVideoItem {
   readonly id: string
   readonly name: string
   readonly shortTitle: string
-  readonly category: HotStoryCategory
+  readonly category: string
   readonly categoryUrl: string
-  readonly tones: readonly HotMetalTone[]
-  readonly primaryTone: HotMetalTone | 'Two-Tone' | 'Multi-Tone'
-  readonly note: string
+  readonly tones: readonly string[]
+  readonly primaryTone: string
+  readonly note?: string
   readonly videoUrl: string
   readonly posterUrl: string
   readonly width: number

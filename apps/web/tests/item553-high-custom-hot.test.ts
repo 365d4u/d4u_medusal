@@ -325,7 +325,9 @@ describe('Item 553: /product-category/high-custom Hot 53-card rail & For You vie
       path.join(WEB_ROOT, 'src/components/hot/HighCustomHotStoriesRail.tsx'),
       'utf8'
     )
-    assert.match(railSrc, /HOT_STORY_VIDEOS\.map/)
+    assert.match(railSrc, /videos\s*=\s*HOT_STORY_VIDEOS/)
+    assert.match(railSrc, /videos\.map/)
+    assert.match(railSrc, /if\s*\(videos\.length\s*===\s*0\)\s*\{\s*return null\s*\}/)
     assert.equal(railSrc.includes('HOT_STORIES'), false)
     assert.equal(railSrc.includes('hc-bars'), false)
     assert.match(railSrc, /EAGER_POSTER_COUNT\s*=\s*8/)

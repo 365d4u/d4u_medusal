@@ -2,6 +2,7 @@
    Strictly solid/opaque overlays only — zero blur-filter surfaces. */
 
 .hc-page,
+.hc-stories-scope,
 .hc-overlay-root {
   --hc-edge: 20px;
   --hc-g: 20px;
@@ -31,6 +32,8 @@
 
 .hc-page button,
 .hc-page a,
+.hc-stories-scope button,
+.hc-stories-scope a,
 .hc-overlay-root button,
 .hc-overlay-root a {
   cursor: pointer;
@@ -38,12 +41,15 @@
 }
 
 .hc-page button:disabled,
+.hc-stories-scope button:disabled,
 .hc-overlay-root button:disabled {
   cursor: default;
 }
 
 .hc-page button:focus-visible,
 .hc-page a:focus-visible,
+.hc-stories-scope button:focus-visible,
+.hc-stories-scope a:focus-visible,
 .hc-overlay-root button:focus-visible,
 .hc-overlay-root a:focus-visible {
   outline: 2px solid #835bc3;
@@ -52,6 +58,8 @@
 
 .hc-page img,
 .hc-page video,
+.hc-stories-scope img,
+.hc-stories-scope video,
 .hc-overlay-root img,
 .hc-overlay-root video {
   display: block;
@@ -295,6 +303,10 @@
 .hc-recommend {
   margin-top: 36px;
   scroll-margin-top: 24px;
+}
+
+.hc-recommend.hc-recommend-flush {
+  margin-top: 0;
 }
 
 .hc-filterline {
@@ -892,6 +904,7 @@
 
 @media (max-width: 1023px) {
   .hc-page,
+  .hc-stories-scope,
   .hc-overlay-root {
     --hc-edge: 20px;
     --hc-g: 16px;
@@ -941,6 +954,7 @@
 
 @media (max-width: 767px) {
   .hc-page,
+  .hc-stories-scope,
   .hc-overlay-root {
     --hc-edge: 16px;
     --hc-g: 12px;
@@ -997,6 +1011,9 @@
   }
   .hc-recommend {
     margin-top: 25px;
+  }
+  .hc-recommend.hc-recommend-flush {
+    margin-top: 0;
   }
   .hc-filterline {
     display: grid;
@@ -1110,6 +1127,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .hc-page *,
+  .hc-stories-scope *,
   .hc-overlay-root * {
     scroll-behavior: auto !important;
     transition: none !important;
