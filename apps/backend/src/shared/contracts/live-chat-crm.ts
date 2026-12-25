@@ -62,10 +62,11 @@ export const crmVisibleMessage = z.strictObject({
   .refine(m=>!m.sender_role || (m.direction==='inbound')===(m.sender_role==='customer'))
   .transform(m=>({...m,kind:kind.safeParse(m.kind).data ?? (m.attachments.length?'file':'text')}))
 export const crmOutbound = z.strictObject({
+  event_type:z.literal('operator.message.sent').optional(),schema_version:z.literal(1).optional(),
   ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
   external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
   account_id:account,channel:z.literal('live_chat'),
-  sender:z.strictObject({role:z.enum(['support','operator','agent']),display_name:z.string()}),
+  sender:z.object({role:z.enum(['support','operator','agent']),display_name:z.string().nullable()}),
 }).refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0)
 export const crmConfirmation = z.strictObject({
   ok:z.literal(true),external_message_id:crmReference,deduplicated:z.boolean(),occurred_at:instant,
