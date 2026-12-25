@@ -1,10 +1,15 @@
 import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
 import { normalizeFavoritesCount } from '@/lib/format'
-import type { CategoryNode } from '@/lib/catalog-api'
+import type { CategoryNode, ShopBrowseParams } from '@/lib/catalog-api'
+import type {
+  HighCustomPinItem,
+  HighCustomPinnedDailyStoryItem,
+} from '@/lib/high-custom-pins-api'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
   computeWaterfallAspectRatio,
   type WaterfallMeasuredRatioLookup,
+  type WaterfallMediaDimensions,
 } from '@/lib/waterfall-layout'
 
 export type HotStoryCategory =
@@ -1226,6 +1231,225 @@ export function distributeCatalogMasonryColumns(
       cssAspectRatio: aspect.cssAspectRatio,
     })
     heights[shortest] = heights[shortest]! + safeWidth / safeRatio + captionHeight
+  })
+
+  return buckets
+}
+
+export type HighCustomFeedItem =
+  | {
+      readonly kind: 'product'
+      readonly key: string
+      readonly pinned: boolean
+      readonly pinId?: string
+      readonly pinPosition?: number
+      readonly product: CatalogProductCard
+    }
+  | {
+      readonly kind: 'daily_story'
+      readonly key: string
+      readonly pinned: true
+      readonly pinId: string
+      readonly pinPosition: number
+      readonly story: HighCustomPinnedDailyStoryItem
+    }
+
+export interface HighCustomIndexedFeedItem {
+  readonly item: HighCustomFeedItem
+  readonly index: number
+  readonly ratio: number
+  readonly cssAspectRatio: string
+}
+
+export function isHighCustomPinsEligibleParams(
+  params: Pick<
+    ShopBrowseParams,
+    'sort' | 'q' | 'tag' | 'collection' | 'feed' | 'page'
+  >
+): boolean {
+  return (
+    params.sort === 'menu_order' &&
+    !params.q &&
+    !params.tag &&
+    !params.collection &&
+    !params.feed &&
+    params.page === 1
+  )
+}
+
+export function toDailyStoryWaterfallMediaDimensions(
+  story: HighCustomPinnedDailyStoryItem
+): WaterfallMediaDimensions {
+  return {
+    id: story.id,
+    image: story.cover_image_url,
+    image_width: story.cover_image_width,
+    image_height: story.cover_image_height,
+    cover_video_url: story.cover_video_url,
+    cover_video_width: story.cover_video_width,
+    cover_video_height: story.cover_video_height,
+    video_url: story.full_video_url,
+    video_width: story.full_video_width,
+    video_height: story.full_video_height,
+  }
+}
+
+function formatDurationLabel(durationSec: number | null): string {
+  if (
+    typeof durationSec !== 'number' ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0
+  ) {
+    return ''
+  }
+  const totalSec = Math.round(durationSec)
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+export function toDailyStoryPlayerItem(
+  story: HighCustomPinnedDailyStoryItem
+): HotStoryVideoItem {
+  const videoUrl = story.full_video_url ?? story.cover_video_url ?? ''
+  const posterUrl = story.cover_image_url ?? ''
+  const width =
+    story.full_video_width ??
+    story.cover_video_width ??
+    story.cover_image_width ??
+    720
+  const height =
+    story.full_video_height ??
+    story.cover_video_height ??
+    story.cover_image_height ??
+    1280
+  const safeRatio =
+    width > 0 && height > 0 ? Number((width / height).toFixed(3)) : 0.563
+  return {
+    id: story.id,
+    name: story.title,
+    shortTitle: story.title,
+    category: story.category ?? 'Custom',
+    categoryUrl: story.category
+      ? `/product-category/high-custom/${encodeURIComponent(story.category)}`
+      : '/product-category/high-custom',
+    tones: [],
+    primaryTone: '',
+    videoUrl,
+    posterUrl,
+    width,
+    height,
+    ratio: safeRatio,
+    durationSec: story.duration_sec ?? 0,
+    durationText: formatDurationLabel(story.duration_sec),
+  }
+}
+
+export function buildHighCustomFeedItems(
+  pins: readonly HighCustomPinItem[],
+  products: readonly CatalogProductCard[]
+): HighCustomFeedItem[] {
+  const feed: HighCustomFeedItem[] = []
+  const seenProductIds = new Set<string>()
+  const seenStoryIds = new Set<string>()
+
+  const orderedPins = pins
+    .map((pin, idx) => ({ pin, idx }))
+    .sort((a, b) =>
+      a.pin.position !== b.pin.position
+        ? a.pin.position - b.pin.position
+        : a.idx - b.idx
+    )
+
+  for (const { pin } of orderedPins) {
+    if (pin.kind === 'product') {
+      if (seenProductIds.has(pin.product.id)) continue
+      seenProductIds.add(pin.product.id)
+      feed.push({
+        kind: 'product',
+        key: `pin:${pin.pin_id}`,
+        pinned: true,
+        pinId: pin.pin_id,
+        pinPosition: pin.position,
+        product: pin.product,
+      })
+    } else {
+      if (seenStoryIds.has(pin.id)) continue
+      seenStoryIds.add(pin.id)
+      feed.push({
+        kind: 'daily_story',
+        key: `pin:${pin.pin_id}`,
+        pinned: true,
+        pinId: pin.pin_id,
+        pinPosition: pin.position,
+        story: pin,
+      })
+    }
+  }
+
+  for (const product of products) {
+    if (seenProductIds.has(product.id)) continue
+    seenProductIds.add(product.id)
+    feed.push({
+      kind: 'product',
+      key: product.id,
+      pinned: false,
+      product,
+    })
+  }
+
+  return feed
+}
+
+export function distributeHighCustomFeedColumns(
+  items: readonly HighCustomFeedItem[],
+  columnCount: number,
+  estimatedColumnWidth: number,
+  isMobile: boolean,
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
+): HighCustomIndexedFeedItem[][] {
+  const cols = Math.max(1, Math.floor(columnCount))
+  const safeWidth = estimatedColumnWidth > 0 ? estimatedColumnWidth : 280
+  const heights = Array.from({ length: cols }, () => 0)
+  const buckets: HighCustomIndexedFeedItem[][] = Array.from(
+    { length: cols },
+    () => []
+  )
+
+  items.forEach((item, index) => {
+    let shortest = 0
+    for (let c = 1; c < cols; c += 1) {
+      if (heights[c]! < heights[shortest]!) {
+        shortest = c
+      }
+    }
+    const mediaTarget: WaterfallMediaDimensions =
+      item.kind === 'product'
+        ? item.product
+        : toDailyStoryWaterfallMediaDimensions(item.story)
+    const aspect = computeWaterfallAspectRatio(
+      mediaTarget,
+      'natural',
+      measuredRatios
+    )
+    const safeRatio = aspect.ratio > 0 ? aspect.ratio : 1
+    const hasTitle =
+      item.kind === 'product' ? true : item.story.title.trim().length > 0
+    const captionHeight = hasTitle
+      ? isMobile
+        ? 64
+        : 78
+      : isMobile
+        ? 48
+        : 56
+    buckets[shortest]!.push({
+      item,
+      index,
+      ratio: safeRatio,
+      cssAspectRatio: aspect.cssAspectRatio,
+    })
+    heights[shortest] =
+      heights[shortest]! + safeWidth / safeRatio + captionHeight
   })
 
   return buckets

@@ -1,0 +1,1584 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
+import path from 'node:path'
+import { after, before, describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import zlib from 'node:zlib'
+import { chromium, type Browser } from 'playwright'
+import {
+  HOT_STORY_VIDEOS,
+  buildHighCustomFeedItems,
+  distributeHighCustomFeedColumns,
+  isHighCustomPinsEligibleParams,
+  toDailyStoryPlayerItem,
+  toDailyStoryWaterfallMediaDimensions,
+} from '../src/content/pages/hot.ts'
+import {
+  fetchCatalogBrowse,
+  fetchCatalogProductsPage,
+  parseExcludeProductIdsParam,
+} from '../src/lib/catalog-api.ts'
+import { handleCatalogProductsQuery } from '../src/lib/catalog-products-bff.ts'
+import {
+  DEFAULT_DAILY_STORY_DEPOSIT_HINT,
+  HIGH_CUSTOM_PINS_TIMEOUT_MS,
+  fetchHighCustomPins,
+  handleHighCustomPinsQuery,
+  parseHighCustomPinCategoryParam,
+  projectStoreHighCustomPinsResponse,
+  type HighCustomPinItem,
+  type HighCustomPinnedDailyStoryItem,
+} from '../src/lib/high-custom-pins-api.ts'
+import { projectProductCard, type CatalogProductCard } from '../src/lib/storefront-api.ts'
+import { computeWaterfallAspectRatio } from '../src/lib/waterfall-layout.ts'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const WEB_ROOT = path.resolve(__dirname, '..')
+
+const TEST_ENV: Record<string, string | undefined> = {
+  NODE_ENV: 'production',
+  APP_ORIGIN: 'https://www.365d4u.com',
+  MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+  MEDUSA_PUBLISHABLE_KEY: 'pk_test_item737',
+  STOREFRONT_COOKIE_SECRET: 'item737_test_secret_at_least_32_characters_long',
+}
+
+const COVER_9X16 = 'https://img.365d4u.com/c365/item737/cover-9x16.mp4'
+const FULL_9X16 = 'https://img.365d4u.com/c365/item737/full-9x16.mp4'
+const COVER_ONLY_VIDEO = 'https://img.365d4u.com/c365/item737/pure-video-cover.mp4'
+const FULL_ONLY_VIDEO = 'https://img.365d4u.com/c365/item737/pure-video-full.mp4'
+const IMG_1X1 = 'https://img.365d4u.com/c365/item737/img-1x1.png'
+const IMG_4X5 = 'https://img.365d4u.com/c365/item737/img-4x5.png'
+const IMG_UNSIZED_4X5 = 'https://img.365d4u.com/c365/item737/unsized-4x5.png'
+const IMG_RING_STORY = 'https://img.365d4u.com/c365/item737/ring-story-4x5.png'
+const IMG_WATCH_STORY = 'https://img.365d4u.com/c365/item737/watch-story-4x5.png'
+
+const INTERNAL_LEAK_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|c[dt]\d{2}[a-z]{3}\d+|\badme\b|daily_record_id|ai_prompt|ai_tags|ai_generated/iu
+
+function makeRawStoreProduct(
+  index: number,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const padded = String(index).padStart(3, '0')
+  return {
+    id: `prod_hc_${padded}`,
+    sales_channel_id: 'sc_default',
+    region_id: 'reg_usd',
+    handle: `custom-piece-${padded}`,
+    title: `Custom Diamond Piece ${padded}`,
+    subtitle: null,
+    thumbnail: IMG_1X1,
+    image_width: 1080,
+    image_height: 1080,
+    hover_image: null,
+    cover_video_url: null,
+    cover_video_width: null,
+    cover_video_height: null,
+    video_url: null,
+    video_width: null,
+    video_height: null,
+    detail_video_width: null,
+    detail_video_height: null,
+    currency_code: 'usd',
+    from_price: null,
+    compare_at_price: null,
+    has_price_range: false,
+    is_ready_to_ship: false,
+    requires_quote: true,
+    custom_pricing: {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_cents: 10000,
+      estimated_total_min_cents: null,
+      estimated_total_max_cents: null,
+      estimated_price_note: null,
+      self_serve_deposit_enabled: true,
+    },
+    in_stock: true,
+    sale: null,
+    rating_avg: 4.9,
+    review_count: 10 + (index % 7),
+    favorites_count: 20 + index,
+    category_handles: ['high-custom'],
+    created_at: `2026-12-${String(1 + (index % 25)).padStart(2, '0')}T00:00:00.000Z`,
+    ...overrides,
+  }
+}
+
+function makeDailyStory(
+  overrides: Partial<HighCustomPinnedDailyStoryItem> = {}
+): HighCustomPinnedDailyStoryItem {
+  return {
+    pin_id: 'pin_story_001',
+    position: 1,
+    kind: 'daily_story',
+    id: 'story_001',
+    category: 'pendant',
+    title: 'Hand-Set Iced Nameplate Bench Showcase',
+    cover_image_url: IMG_4X5,
+    cover_video_url: COVER_9X16,
+    full_video_url: FULL_9X16,
+    cover_video_width: 720,
+    cover_video_height: 1280,
+    cover_image_width: 800,
+    cover_image_height: 1000,
+    full_video_width: 1080,
+    full_video_height: 1920,
+    duration_sec: 18,
+    quote_cta: true,
+    deposit_hint: 'Start with $100 deposit',
+    ...overrides,
+  }
+}
+
+function buildSolidPng(width: number, height: number): Buffer {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n += 1) {
+    let c = n
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    }
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff]! ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const tag = Buffer.from(type, 'ascii')
+    const crcBuf = Buffer.alloc(4)
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
+    return Buffer.concat([len, tag, data, crcBuf])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc((width * 3 + 1) * height)
+  const idat = zlib.deflateSync(raw)
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+async function allocateFreePort(): Promise<number> {
+  const srv = createNetServer()
+  srv.listen(0, '127.0.0.1')
+  await once(srv, 'listening')
+  const addr = srv.address() as AddressInfo
+  const port = addr.port
+  srv.close()
+  await once(srv, 'close')
+  return port
+}
+
+async function waitForHttp(url: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.status > 0) return
+    } catch {
+      // Wait for server startup
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough & waterfall integration', () => {
+  it('fetches GET /store/catalog/high-custom-pins with publishable key, projects products & daily stories, and degrades safely on timeout/errors', async () => {
+    assert.equal(HIGH_CUSTOM_PINS_TIMEOUT_MS, 1200)
+    assert.deepEqual(parseHighCustomPinCategoryParam(null), { ok: true, category: null })
+    assert.deepEqual(parseHighCustomPinCategoryParam(''), { ok: true, category: null })
+    assert.deepEqual(parseHighCustomPinCategoryParam('all'), { ok: true, category: null })
+    assert.deepEqual(parseHighCustomPinCategoryParam('group-product'), {
+      ok: true,
+      category: 'group-product',
+    })
+    assert.deepEqual(parseHighCustomPinCategoryParam('Ring'), { ok: false })
+    assert.deepEqual(parseHighCustomPinCategoryParam('../secret'), { ok: false })
+    assert.deepEqual(parseHighCustomPinCategoryParam('adme'), { ok: false })
+
+    let capturedUrl = ''
+    let capturedKey = ''
+    const rawProduct = makeRawStoreProduct(1, {
+      cover_video_url: COVER_9X16,
+      cover_video_width: 720,
+      cover_video_height: 1280,
+      favorites_count: 88,
+    })
+    const unrenderableProduct = {
+      ...makeRawStoreProduct(99),
+      title: '中文非法标题',
+    }
+    const videoStory = makeDailyStory({ pin_id: 'pin_s1', position: 0, id: 'story_v1' })
+    const emptyTitleImageStory = makeDailyStory({
+      pin_id: 'pin_s2',
+      position: 2,
+      id: 'story_i2',
+      title: '',
+      cover_video_url: null,
+      cover_video_width: null,
+      cover_video_height: null,
+      full_video_url: null,
+      full_video_width: null,
+      full_video_height: null,
+      cover_image_url: IMG_4X5,
+      cover_image_width: 800,
+      cover_image_height: 1000,
+      deposit_hint: 'CT26APR0001 internal',
+    })
+
+    const res = await fetchHighCustomPins('ring', {
+      env: TEST_ENV,
+      fetchImpl: async (input, init) => {
+        capturedUrl = String(input)
+        capturedKey = new Headers(init?.headers).get('x-publishable-api-key') ?? ''
+        return Response.json({
+          enabled: true,
+          degraded: false,
+          category: 'ring',
+          pinned_product_ids: ['prod_hc_001', 'prod_hc_099'],
+          pinned_product_handles: ['custom-piece-001', 'custom-piece-099'],
+          items: [
+            emptyTitleImageStory,
+            { pin_id: 'pin_p1', position: 1, kind: 'product', product: rawProduct },
+            { pin_id: 'pin_p99', position: 3, kind: 'product', product: unrenderableProduct },
+            videoStory,
+          ],
+        })
+      },
+    })
+
+    assert.equal(
+      capturedUrl,
+      'http://127.0.0.1:9000/store/catalog/high-custom-pins?category=ring'
+    )
+    assert.equal(capturedKey, 'pk_test_item737')
+    assert.equal(res.enabled, true)
+    assert.equal(res.degraded, false)
+    assert.equal(res.category, 'ring')
+    // Strictly sorted by position ascending and excludes unrenderable product from both items and pinned_product_ids
+    assert.deepEqual(
+      res.items.map((item) => item.pin_id),
+      ['pin_s1', 'pin_p1', 'pin_s2']
+    )
+    assert.deepEqual(res.pinned_product_ids, ['prod_hc_001'])
+    assert.deepEqual(res.pinned_product_handles, ['custom-piece-001'])
+
+    const pinnedProduct = res.items[1]
+    assert.equal(pinnedProduct?.kind, 'product')
+    if (pinnedProduct?.kind === 'product') {
+      assert.equal(pinnedProduct.product.href, '/product/custom-piece-001')
+      assert.equal(pinnedProduct.product.cover_video_url, COVER_9X16)
+      assert.equal(pinnedProduct.product.cover_video_width, 720)
+      assert.equal(pinnedProduct.product.cover_video_height, 1280)
+      assert.equal(pinnedProduct.product.favoritesCount, 88)
+      assert.equal(pinnedProduct.product.customPricing?.deposit_cents, 10000)
+    }
+
+    const sanitizedStory = res.items[2]
+    assert.equal(sanitizedStory?.kind, 'daily_story')
+    if (sanitizedStory?.kind === 'daily_story') {
+      assert.equal(sanitizedStory.title, '')
+      assert.equal(sanitizedStory.deposit_hint, DEFAULT_DAILY_STORY_DEPOSIT_HINT)
+      assert.equal(sanitizedStory.cover_video_url, null)
+      assert.equal(sanitizedStory.full_video_url, null)
+      assert.equal(sanitizedStory.cover_image_url, IMG_4X5)
+    }
+
+    // Timeout degrades silently without throwing
+    const timedOut = await fetchHighCustomPins(null, {
+      env: TEST_ENV,
+      timeoutMs: 25,
+      fetchImpl: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        }),
+    })
+    assert.deepEqual(timedOut, {
+      enabled: false,
+      degraded: true,
+      category: null,
+      pinned_product_ids: [],
+      pinned_product_handles: [],
+      items: [],
+    })
+
+    // Upstream 500 degrades silently
+    const upstreamErr = await fetchHighCustomPins('pendant', {
+      env: TEST_ENV,
+      fetchImpl: async () => new Response('http://10.11.11.96:18788 bearer secret', { status: 500 }),
+    })
+    assert.deepEqual(upstreamErr, {
+      enabled: false,
+      degraded: true,
+      category: 'pendant',
+      pinned_product_ids: [],
+      pinned_product_handles: [],
+      items: [],
+    })
+
+    // Disabled response returns enabled: false, degraded: false
+    const disabledProjected = projectStoreHighCustomPinsResponse(
+      {
+        enabled: false,
+        degraded: false,
+        category: null,
+        pinned_product_ids: ['prod_should_not_appear'],
+        pinned_product_handles: [],
+        items: [videoStory],
+      },
+      null
+    )
+    assert.deepEqual(disabledProjected, {
+      enabled: false,
+      degraded: false,
+      category: null,
+      pinned_product_ids: [],
+      pinned_product_handles: [],
+      items: [],
+    })
+  })
+
+  it('handles same-origin /shop/api/high-custom-pins BFF validation and sanitization', async () => {
+    const badSlugRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?category=INVALID_SLUG'),
+      { env: TEST_ENV }
+    )
+    assert.equal(badSlugRes.status, 400)
+
+    const dupSlugRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?category=ring&category=chain'),
+      { env: TEST_ENV }
+    )
+    assert.equal(dupSlugRes.status, 400)
+
+    let seenPath = ''
+    const allRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?category=all'),
+      {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          seenPath = new URL(String(input)).pathname + new URL(String(input)).search
+          return Response.json({
+            enabled: true,
+            degraded: false,
+            category: null,
+            pinned_product_ids: [],
+            pinned_product_handles: [],
+            items: [makeDailyStory()],
+          })
+        },
+      }
+    )
+    assert.equal(allRes.status, 200)
+    assert.equal(seenPath, '/store/catalog/high-custom-pins')
+    assert.match(allRes.headers.get('cache-control') ?? '', /s-maxage=15/)
+    const bodyText = await allRes.text()
+    assert.equal(bodyText.includes('10.11.11.96'), false)
+    assert.equal(bodyText.includes('pk_test_item737'), false)
+  })
+
+  it('validates and forwards exclude_product_ids through BFF, fetchCatalogBrowse, and fetchCatalogProductsPage', async () => {
+    assert.deepEqual(parseExcludeProductIdsParam(null), { ok: true, value: undefined })
+    assert.deepEqual(parseExcludeProductIdsParam(''), { ok: true, value: undefined })
+    assert.deepEqual(parseExcludeProductIdsParam('prod_a,prod_b,prod_a'), {
+      ok: true,
+      value: ['prod_a', 'prod_b'],
+    })
+    assert.deepEqual(parseExcludeProductIdsParam('bad_id'), { ok: false })
+    assert.deepEqual(
+      parseExcludeProductIdsParam(
+        Array.from({ length: 61 }, (_, i) => `prod_${i}`).join(',')
+      ),
+      { ok: false }
+    )
+
+    // BFF rejects invalid or >60 exclude_product_ids
+    const badBff = await handleCatalogProductsQuery(
+      new Request(
+        'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&exclude_product_ids=not_a_prod'
+      ),
+      { env: TEST_ENV }
+    )
+    assert.equal(badBff.status, 400)
+
+    const tooManyBff = await handleCatalogProductsQuery(
+      new Request(
+        `https://www.365d4u.com/shop/api/catalog-products?exclude_product_ids=${Array.from(
+          { length: 61 },
+          (_, i) => `prod_${i}`
+        ).join(',')}`
+      ),
+      { env: TEST_ENV }
+    )
+    assert.equal(tooManyBff.status, 400)
+
+    // BFF forwards deduped exclude_product_ids cleanly
+    let seenBffExclude: string | null = null
+    const okBff = await handleCatalogProductsQuery(
+      new Request(
+        'https://www.365d4u.com/shop/api/catalog-products?category_id=pcat_hc&limit=24&offset=24&exclude_product_ids=prod_hc_001,prod_hc_002,prod_hc_001'
+      ),
+      {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          seenBffExclude = new URL(String(input)).searchParams.get('exclude_product_ids')
+          return Response.json({ products: [], count: 0, limit: 24, offset: 24 })
+        },
+      }
+    )
+    assert.equal(okBff.status, 200)
+    assert.equal(seenBffExclude, 'prod_hc_001,prod_hc_002')
+
+    // fetchCatalogBrowse & fetchCatalogProductsPage omit exclude_product_ids when empty and forward when non-empty
+    const seenUrls: string[] = []
+    await fetchCatalogBrowse(
+      {
+        category: 'pcat_hc',
+        sort: 'menu_order',
+        page: 1,
+        limit: 24,
+        excludeProductIds: ['prod_hc_001', 'prod_hc_002'],
+      },
+      {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          seenUrls.push(String(input))
+          return Response.json({ products: [], count: 0 })
+        },
+      }
+    )
+    await fetchCatalogProductsPage(
+      {
+        category_id: 'pcat_hc',
+        sort: 'menu_order',
+        limit: 24,
+        offset: 0,
+        exclude_product_ids: [],
+      },
+      {
+        env: TEST_ENV,
+        fetchImpl: async (input) => {
+          seenUrls.push(String(input))
+          return Response.json({ products: [], count: 0 })
+        },
+      }
+    )
+    assert.equal(
+      new URL(seenUrls[0]!).searchParams.get('exclude_product_ids'),
+      'prod_hc_001,prod_hc_002'
+    )
+    assert.equal(new URL(seenUrls[1]!).searchParams.has('exclude_product_ids'), false)
+  })
+
+  it('orders mixed pins ahead of normal products, deduplicates, computes natural ratios, and respects sort eligibility', () => {
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'menu_order', page: 1 }),
+      true
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'date', page: 1 }),
+      false
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'price', page: 1 }),
+      false
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'price-desc', page: 1 }),
+      false
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'popularity', page: 1 }),
+      false
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'rating', page: 1 }),
+      false
+    )
+    assert.equal(
+      isHighCustomPinsEligibleParams({ sort: 'menu_order', tag: 'iced', page: 1 }),
+      false
+    )
+
+    const p1 = projectProductCard(makeRawStoreProduct(1))!
+    const p2 = projectProductCard(makeRawStoreProduct(2))!
+    const p3 = projectProductCard(makeRawStoreProduct(3))!
+    const s1 = makeDailyStory({ pin_id: 'pin_s1', position: 0, id: 'story_1' })
+    const s2 = makeDailyStory({
+      pin_id: 'pin_s2',
+      position: 2,
+      id: 'story_2',
+      title: '',
+      cover_video_url: null,
+      cover_video_width: null,
+      cover_video_height: null,
+      full_video_url: null,
+      full_video_width: null,
+      full_video_height: null,
+      cover_image_url: IMG_4X5,
+      cover_image_width: 800,
+      cover_image_height: 1000,
+    })
+
+    const pins: HighCustomPinItem[] = [
+      s2,
+      { pin_id: 'pin_p2', position: 1, kind: 'product', product: p2 },
+      s1,
+    ]
+    const feed = buildHighCustomFeedItems(pins, [p1, p2, p3])
+    assert.deepEqual(
+      feed.map((entry) =>
+        entry.kind === 'daily_story' ? entry.story.id : entry.product.id
+      ),
+      ['story_1', 'prod_hc_002', 'story_2', 'prod_hc_001', 'prod_hc_003']
+    )
+
+    const cols = distributeHighCustomFeedColumns(feed, 4, 280, false)
+    assert.equal(cols.length, 4)
+    assert.equal(cols.flat().length, 5)
+    assert.ok(
+      Math.abs(
+        computeWaterfallAspectRatio(toDailyStoryWaterfallMediaDimensions(s1)).ratio -
+          720 / 1280
+      ) < 1e-4
+    )
+    assert.ok(
+      Math.abs(
+        computeWaterfallAspectRatio(toDailyStoryWaterfallMediaDimensions(s2)).ratio - 0.8
+      ) < 1e-4
+    )
+
+    // Pure-image daily story maps cleanly to empty videoUrl (never passed to <video>)
+    const playerImg = toDailyStoryPlayerItem(s2)
+    assert.equal(playerImg.videoUrl, '')
+    assert.equal(playerImg.posterUrl, IMG_4X5)
+    assert.equal(playerImg.name, '')
+
+    // Video daily story prefers full_video_url over cover_video_url for fullscreen playback
+    const playerVid = toDailyStoryPlayerItem(s1)
+    assert.equal(playerVid.videoUrl, FULL_9X16)
+    assert.equal(playerVid.posterUrl, IMG_4X5)
+  })
+
+  it('preserves solid-surface redlines, zero internal/AI/CDN copy in UI, and all 53 Hot Stories intact', () => {
+    assert.equal(HOT_STORY_VIDEOS.length, 53)
+    const filesToAudit = [
+      'src/lib/high-custom-pins-api.ts',
+      'src/app/shop/api/high-custom-pins/route.ts',
+      'src/components/hot/HighCustomDailyStoryCard.tsx',
+      'src/components/hot/HighCustomHotCatalogView.tsx',
+      'src/components/hot/HotStoryPlayer.tsx',
+      'src/components/hot/hot-stories.css',
+    ]
+    for (const rel of filesToAudit) {
+      const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
+      assert.equal(
+        /backdrop-blur|backdrop-filter/i.test(src),
+        false,
+        `${rel} must never use backdrop-blur or backdrop-filter`
+      )
+    }
+    for (const uiRel of [
+      'src/components/hot/HighCustomDailyStoryCard.tsx',
+      'src/components/hot/HighCustomHotCatalogView.tsx',
+      'src/components/hot/HotStoryPlayer.tsx',
+    ]) {
+      const src = readFileSync(path.join(WEB_ROOT, uiRel), 'utf8')
+      assert.equal(/\bR2\b|\bCDN\b/.test(src), false, `${uiRel} must not mention R2/CDN`)
+      assert.equal(/AI concept/i.test(src), false, `${uiRel} must not mention AI concept`)
+    }
+  })
+})
+
+describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, daily story player, 3-channel contact & pills/sort', () => {
+  const PNG_1X1 = buildSolidPng(640, 640)
+  const PNG_4X5 = buildSolidPng(640, 800)
+  const FIXTURE_MP4_PATH = path.join(
+    WEB_ROOT,
+    'public/videos/showcase/ct26novl019744.mp4'
+  )
+
+  const ALL_54_PRODUCTS = Array.from({ length: 54 }, (_, idx) =>
+    makeRawStoreProduct(idx + 1, {
+      ...(idx === 1
+        ? {
+            cover_video_url: COVER_9X16,
+            cover_video_width: 720,
+            cover_video_height: 1280,
+          }
+        : {}),
+      category_handles:
+        idx < 10
+          ? ['high-custom', 'ring']
+          : idx < 20
+            ? ['high-custom', 'pendant']
+            : ['high-custom'],
+    })
+  )
+
+  const RING_PRODUCTS = ALL_54_PRODUCTS.slice(0, 10)
+
+  const ALL_PINS_PAYLOAD = {
+    enabled: true,
+    degraded: false,
+    category: null,
+    pinned_product_ids: ['prod_hc_001', 'prod_hc_002'],
+    pinned_product_handles: ['custom-piece-001', 'custom-piece-002'],
+    items: [
+      {
+        pin_id: 'pin_all_0',
+        position: 0,
+        kind: 'product',
+        product: ALL_54_PRODUCTS[0],
+      },
+      {
+        pin_id: 'pin_all_1',
+        position: 1,
+        kind: 'daily_story',
+        id: 'story_all_video',
+        category: 'pendant',
+        title: 'Custom Iced Medallion Studio Video',
+        cover_image_url: IMG_4X5,
+        cover_video_url: COVER_9X16,
+        full_video_url: FULL_9X16,
+        cover_video_width: 720,
+        cover_video_height: 1280,
+        cover_image_width: 800,
+        cover_image_height: 1000,
+        full_video_width: 1080,
+        full_video_height: 1920,
+        duration_sec: 16,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+      {
+        pin_id: 'pin_all_2',
+        position: 2,
+        kind: 'daily_story',
+        id: 'story_all_image',
+        category: 'ring',
+        title: 'Bespoke Diamond Ring Photo Showcase',
+        cover_image_url: IMG_4X5,
+        cover_video_url: null,
+        full_video_url: null,
+        cover_video_width: null,
+        cover_video_height: null,
+        cover_image_width: 800,
+        cover_image_height: 1000,
+        full_video_width: null,
+        full_video_height: null,
+        duration_sec: null,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+      {
+        pin_id: 'pin_all_3',
+        position: 3,
+        kind: 'daily_story',
+        id: 'story_all_untitled_pure_video',
+        category: 'chain',
+        title: '',
+        cover_image_url: null,
+        cover_video_url: COVER_ONLY_VIDEO,
+        full_video_url: FULL_ONLY_VIDEO,
+        cover_video_width: 720,
+        cover_video_height: 1280,
+        cover_image_width: null,
+        cover_image_height: null,
+        full_video_width: 720,
+        full_video_height: 1280,
+        duration_sec: 12,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+      {
+        pin_id: 'pin_all_4',
+        position: 4,
+        kind: 'daily_story',
+        id: 'story_all_unsized_image',
+        category: 'bracelet',
+        title: 'Unsized Custom Bracelet Frame',
+        cover_image_url: IMG_UNSIZED_4X5,
+        cover_video_url: null,
+        full_video_url: null,
+        cover_video_width: null,
+        cover_video_height: null,
+        cover_image_width: null,
+        cover_image_height: null,
+        full_video_width: null,
+        full_video_height: null,
+        duration_sec: null,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+      {
+        pin_id: 'pin_all_5',
+        position: 5,
+        kind: 'product',
+        product: ALL_54_PRODUCTS[1],
+      },
+    ],
+  }
+
+  const RING_PINS_PAYLOAD = {
+    enabled: true,
+    degraded: false,
+    category: 'ring',
+    pinned_product_ids: ['prod_hc_003'],
+    pinned_product_handles: ['custom-piece-003'],
+    items: [
+      {
+        pin_id: 'pin_ring_0',
+        position: 0,
+        kind: 'daily_story',
+        id: 'story_ring_001',
+        category: 'ring',
+        title: 'Custom Championship Ring Craft',
+        cover_image_url: IMG_RING_STORY,
+        cover_video_url: null,
+        full_video_url: null,
+        cover_video_width: null,
+        cover_video_height: null,
+        cover_image_width: 800,
+        cover_image_height: 1000,
+        full_video_width: null,
+        full_video_height: null,
+        duration_sec: null,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+      {
+        pin_id: 'pin_ring_1',
+        position: 1,
+        kind: 'product',
+        product: ALL_54_PRODUCTS[2],
+      },
+    ],
+  }
+
+  const WATCH_PINS_PAYLOAD = {
+    enabled: true,
+    degraded: false,
+    category: 'watch',
+    pinned_product_ids: [],
+    pinned_product_handles: [],
+    items: [
+      {
+        pin_id: 'pin_watch_0',
+        position: 0,
+        kind: 'daily_story',
+        id: 'story_watch_001',
+        category: 'watch',
+        title: 'Full Iced Custom Watch Build',
+        cover_image_url: IMG_WATCH_STORY,
+        cover_video_url: null,
+        full_video_url: null,
+        cover_video_width: null,
+        cover_video_height: null,
+        cover_image_width: 800,
+        cover_image_height: 1000,
+        full_video_width: null,
+        full_video_height: null,
+        duration_sec: null,
+        quote_cta: true,
+        deposit_hint: 'Start with $100 deposit',
+      },
+    ],
+  }
+
+  const NINE_SUBCATEGORIES = [
+    { id: 'pcat_pendant', handle: 'pendant', name: 'Pendant', rank: 1 },
+    { id: 'pcat_chain', handle: 'chain', name: 'Chain', rank: 2 },
+    { id: 'pcat_ring', handle: 'ring', name: 'Ring', rank: 3 },
+    { id: 'pcat_bracelet', handle: 'bracelet', name: 'Bracelet', rank: 4 },
+    { id: 'pcat_earrings', handle: 'earrings', name: 'Earrings', rank: 5 },
+    { id: 'pcat_grillz', handle: 'grillz', name: 'Grillz', rank: 6 },
+    { id: 'pcat_watch', handle: 'watch', name: 'Watch', rank: 7 },
+    { id: 'pcat_glasses', handle: 'glasses', name: 'Glasses', rank: 8 },
+    { id: 'pcat_group_product', handle: 'group-product', name: 'Group Product', rank: 9 },
+  ]
+
+  let pinsEnabled = true
+  const pinsRequests: Array<{ category: string | null }> = []
+  const productRequests: Array<{
+    category_id: string | null
+    sort: string | null
+    limit: string | null
+    offset: string | null
+    exclude_product_ids: string | null
+  }> = []
+  const trackingEvents: Array<Record<string, unknown>> = []
+
+  let upstream: Server | null = null
+  let nextProc: ChildProcess | null = null
+  let browser: Browser | null = null
+  let webOrigin = ''
+
+  function clearRecordedRequests() {
+    pinsRequests.length = 0
+    productRequests.length = 0
+    trackingEvents.length = 0
+  }
+
+  before(async () => {
+    assert.ok(
+      existsSync(path.join(WEB_ROOT, '.next/BUILD_ID')),
+      'apps/web must be built before running Playwright E2E tests (run `npm run build` in apps/web)'
+    )
+
+    const nextPort = await allocateFreePort()
+    webOrigin = `http://127.0.0.1:${nextPort}`
+
+    upstream = createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      res.setHeader('Content-Type', 'application/json')
+
+      if (url.pathname === '/store/tracking/events' && req.method === 'POST') {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<
+              string,
+              unknown
+            >
+            trackingEvents.push(parsed)
+          } catch {
+            // ignore malformed
+          }
+          res.statusCode = 202
+          res.end(JSON.stringify({ accepted: true }))
+        })
+        return
+      }
+
+      if (url.pathname === '/store/catalog/context') {
+        res.end(
+          JSON.stringify({
+            region: { id: 'reg_usd', name: 'US', currency_code: 'usd', countries: [] },
+            sales_channel_ids: ['sc_default'],
+            default_sales_channel_id: 'sc_default',
+          })
+        )
+        return
+      }
+
+      if (url.pathname === '/store/product-categories') {
+        res.end(
+          JSON.stringify({
+            product_categories: [
+              {
+                id: 'pcat_high_custom',
+                handle: 'high-custom',
+                name: 'Custom',
+                description: null,
+                parent_category_id: null,
+                rank: 0,
+              },
+              ...NINE_SUBCATEGORIES.map((sub) => ({
+                ...sub,
+                description: null,
+                parent_category_id: 'pcat_high_custom',
+              })),
+            ],
+          })
+        )
+        return
+      }
+
+      if (url.pathname.startsWith('/store/category-pages/')) {
+        res.statusCode = 404
+        res.end(JSON.stringify({ message: 'Not configured' }))
+        return
+      }
+
+      if (url.pathname === '/store/stories/high-custom') {
+        res.end(
+          JSON.stringify({
+            placement: 'high-custom',
+            status: 'uninitialized',
+            version: null,
+            updated_at: null,
+            items: [],
+          })
+        )
+        return
+      }
+
+      if (url.pathname === '/store/catalog/high-custom-pins') {
+        const category = url.searchParams.get('category')
+        pinsRequests.push({ category })
+        if (!pinsEnabled) {
+          res.end(
+            JSON.stringify({
+              enabled: false,
+              degraded: false,
+              category: category ?? null,
+              pinned_product_ids: [],
+              pinned_product_handles: [],
+              items: [],
+            })
+          )
+          return
+        }
+        if (category === 'ring') {
+          res.end(JSON.stringify(RING_PINS_PAYLOAD))
+          return
+        }
+        if (category === 'watch') {
+          res.end(JSON.stringify(WATCH_PINS_PAYLOAD))
+          return
+        }
+        res.end(JSON.stringify(ALL_PINS_PAYLOAD))
+        return
+      }
+
+      if (url.pathname === '/store/catalog/products') {
+        const categoryId = url.searchParams.get('category_id')
+        const sort = url.searchParams.get('sort')
+        const limitRaw = url.searchParams.get('limit')
+        const offsetRaw = url.searchParams.get('offset')
+        const excludeRaw = url.searchParams.get('exclude_product_ids')
+
+        productRequests.push({
+          category_id: categoryId,
+          sort,
+          limit: limitRaw,
+          offset: offsetRaw,
+          exclude_product_ids: excludeRaw,
+        })
+
+        const limit = Number.parseInt(limitRaw || '24', 10) || 24
+        const offset = Number.parseInt(offsetRaw || '0', 10) || 0
+        const excluded = new Set(
+          excludeRaw ? excludeRaw.split(',').filter(Boolean) : []
+        )
+
+        let pool =
+          categoryId === 'pcat_ring'
+            ? [...RING_PRODUCTS]
+            : categoryId === 'pcat_watch'
+              ? []
+              : [...ALL_54_PRODUCTS]
+
+        if (sort === 'date') {
+          pool = pool.slice().reverse()
+        }
+
+        const filtered = pool.filter((p) => !excluded.has(String(p.id)))
+        const sliced = filtered.slice(offset, offset + limit)
+        res.end(
+          JSON.stringify({
+            products: sliced,
+            count: filtered.length,
+            limit,
+            offset,
+          })
+        )
+        return
+      }
+
+      if (url.pathname === '/store/legacy') {
+        const action = url.searchParams.get('action')
+        if (action === 'homepage_settings') {
+          res.end(
+            JSON.stringify({
+              data: {
+                hot_tags: [
+                  { id: 'tag_hot', name: 'Best Sellers', slug: 'best-sellers', count: 50 },
+                ],
+                collections: [{ id: 'col_cuban', name: 'Cuban', slug: 'cuban' }],
+                slides: [],
+                videos: [],
+              },
+            })
+          )
+          return
+        }
+        res.end(JSON.stringify({ data: {} }))
+        return
+      }
+
+      res.end(JSON.stringify({}))
+    })
+
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    const upstreamPort = (upstream.address() as AddressInfo).port
+
+    nextProc = spawn(
+      process.execPath,
+      [
+        path.join(WEB_ROOT, 'node_modules/next/dist/bin/next'),
+        'start',
+        '-H',
+        '127.0.0.1',
+        '-p',
+        String(nextPort),
+      ],
+      {
+        cwd: WEB_ROOT,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          APP_ORIGIN: webOrigin,
+          NEXT_PUBLIC_SITE_URL: webOrigin,
+          MEDUSA_BACKEND_URL: `http://127.0.0.1:${upstreamPort}`,
+          MEDUSA_PUBLISHABLE_KEY: 'pk_test_737_e2e',
+          STOREFRONT_COOKIE_SECRET: 'item737_e2e_secret_at_least_32_characters_long',
+        },
+        stdio: 'ignore',
+      }
+    )
+
+    await waitForHttp(`${webOrigin}/robots.txt`)
+    browser = await chromium.launch({ headless: true })
+  })
+
+  after(async () => {
+    await browser?.close()
+    if (nextProc && nextProc.exitCode === null) {
+      nextProc.kill('SIGTERM')
+    }
+    if (upstream) {
+      await new Promise<void>((resolve) => upstream!.close(() => resolve()))
+    }
+  })
+
+  async function installMediaMocks(page: import('playwright').Page): Promise<void> {
+    const mp4Bytes = readFileSync(FIXTURE_MP4_PATH)
+    await page.route(/\/_next\/image/, async (route) => {
+      const reqUrl = route.request().url()
+      const is4x5 = reqUrl.includes('4x5')
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'cache-control': 'public, max-age=3600' },
+        body: is4x5 ? PNG_4X5 : PNG_1X1,
+      })
+    })
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (url.endsWith('.mp4')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'video/mp4',
+          headers: { 'accept-ranges': 'bytes' },
+          body: mp4Bytes,
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: url.includes('4x5') ? PNG_4X5 : PNG_1X1,
+      })
+    })
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
+  }
+
+  it('keeps /product-category/high-custom 100% original without exclude_product_ids when pins switch is disabled', async () => {
+    pinsEnabled = false
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const browserTrackingEvents: Array<Record<string, unknown>> = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/tracking/events') {
+        const body = req.postData()
+        if (body) {
+          try {
+            browserTrackingEvents.push(JSON.parse(body) as Record<string, unknown>)
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })
+    await installMediaMocks(page)
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-testid="high-custom-masonry-feed"]')
+
+    const dailyCards = await page.locator('[data-testid="high-custom-daily-story-card"]').count()
+    const productCards = await page.locator('[data-testid="high-custom-product-card"]').count()
+    const hotRailCards = await page.locator('[data-testid="hot-story-card"]').count()
+
+    assert.equal(dailyCards, 0)
+    assert.equal(productCards, 24)
+    assert.equal(hotRailCards, 53)
+    assert.ok(productRequests.length >= 1)
+    for (const req of productRequests) {
+      assert.equal(req.exclude_product_ids, null, 'Must never send exclude_product_ids when disabled')
+    }
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('renders mixed pins in position order with natural ratios, zero overlap, zero leaks on desktop & mobile', async () => {
+    pinsEnabled = true
+
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      clearRecordedRequests()
+      const context = await browser!.newContext({ viewport })
+      const page = await context.newPage()
+      const pageErrors: string[] = []
+      page.on('pageerror', (err) => pageErrors.push(err.message))
+      await installMediaMocks(page)
+
+      await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+      await page.waitForSelector('[data-daily-story-id="story_all_video"] .hc-photo')
+
+      // Wait for unsized 4:5 daily story image to dynamically measure and reflow
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector(
+            '[data-daily-story-id="story_all_unsized_image"] .hc-photo'
+          )
+          const val = Number(el?.getAttribute('data-hc-aspect-ratio'))
+          return Number.isFinite(val) && Math.abs(val - 0.8) < 0.02
+        },
+        undefined,
+        { timeout: 10_000 }
+      )
+
+      const inspection = await page.evaluate(() => {
+        const cols = Array.from(document.querySelectorAll('.hc-col'))
+        const firstRowIds = cols.map((col) => {
+          const first = col.querySelector('.hc-tile')
+          return (
+            first?.getAttribute('data-daily-story-id') ??
+            first?.getAttribute('data-product-id') ??
+            null
+          )
+        })
+
+        const ratioOf = (selector: string) => {
+          const el = document.querySelector(`${selector} .hc-photo`) as HTMLElement | null
+          if (!el) return null
+          const r = el.getBoundingClientRect()
+          return r.height > 0 ? r.width / r.height : 0
+        }
+
+        let hasOverlap = false
+        for (const col of cols) {
+          const rects = Array.from(col.querySelectorAll('.hc-tile')).map((t) =>
+            t.getBoundingClientRect()
+          )
+          for (let i = 1; i < rects.length; i += 1) {
+            if (rects[i]!.top < rects[i - 1]!.bottom - 1) hasOverlap = true
+          }
+        }
+
+        const untitledCard = document.querySelector(
+          '[data-daily-story-id="story_all_untitled_pure_video"]'
+        )
+        const untitledHasTitleRow = Boolean(
+          untitledCard?.querySelector('[data-testid="daily-story-title-row"], .hc-item-name')
+        )
+        const untitledDepositText =
+          untitledCard?.querySelector('[data-testid="daily-story-deposit-hint"]')?.textContent?.trim() ??
+          ''
+        const untitledQuoteText =
+          untitledCard?.querySelector('[data-testid="daily-story-quote-cta"]')?.textContent?.trim() ??
+          ''
+        const untitledBrokenImgs = Array.from(
+          untitledCard?.querySelectorAll('img') ?? []
+        ).filter((img) => img.complete && img.naturalWidth === 0).length
+
+        const pinnedProductHref =
+          document
+            .querySelector('[data-product-id="prod_hc_001"] a.hc-tile-main')
+            ?.getAttribute('href') ?? ''
+
+        return {
+          colCount: cols.length,
+          firstRowIds,
+          ratioProduct1x1: ratioOf('[data-product-id="prod_hc_001"]'),
+          ratioVideoStory9x16: ratioOf('[data-daily-story-id="story_all_video"]'),
+          ratioImageStory4x5: ratioOf('[data-daily-story-id="story_all_image"]'),
+          ratioUnsized4x5: ratioOf('[data-daily-story-id="story_all_unsized_image"]'),
+          hasOverlap,
+          untitledHasTitleRow,
+          untitledDepositText,
+          untitledQuoteText,
+          untitledBrokenImgs,
+          pinnedProductHref,
+          hotRailCount: document.querySelectorAll('[data-testid="hot-story-card"]').length,
+          bodyText: document.body.innerText,
+        }
+      })
+
+      const expectedFirstRow =
+        viewport.width >= 1024
+          ? ['prod_hc_001', 'story_all_video', 'story_all_image', 'story_all_untitled_pure_video']
+          : ['prod_hc_001', 'story_all_video']
+      assert.deepEqual(inspection.firstRowIds, expectedFirstRow)
+      assert.ok(Math.abs((inspection.ratioProduct1x1 ?? 0) - 1.0) < 0.03)
+      assert.ok(Math.abs((inspection.ratioVideoStory9x16 ?? 0) - 0.5625) < 0.03)
+      assert.ok(Math.abs((inspection.ratioImageStory4x5 ?? 0) - 0.8) < 0.03)
+      assert.ok(Math.abs((inspection.ratioUnsized4x5 ?? 0) - 0.8) < 0.03)
+      assert.equal(inspection.hasOverlap, false)
+      assert.equal(inspection.untitledHasTitleRow, false)
+      assert.equal(inspection.untitledDepositText, 'Start with $100 deposit')
+      assert.equal(inspection.untitledQuoteText, 'Request a quote')
+      assert.equal(inspection.untitledBrokenImgs, 0)
+      assert.equal(inspection.pinnedProductHref, '/product/custom-piece-001')
+      assert.equal(inspection.hotRailCount, 53)
+      assert.equal(INTERNAL_LEAK_RE.test(inspection.bodyText), false)
+      if (viewport.width === 1440) {
+        assert.ok(
+          productRequests.some(
+            (r) =>
+              r.offset === '0' &&
+              r.exclude_product_ids === 'prod_hc_001,prod_hc_002'
+          ),
+          `Expected initial SSR offset=0 exclude_product_ids in ${JSON.stringify(productRequests)}`
+        )
+      }
+      assert.deepEqual(pageErrors, [])
+
+      await context.close()
+    }
+  })
+
+  it('paginates across batches with a fixed exclude_product_ids snapshot, zero duplicates, zero missing products, and zero pin refetches', async () => {
+    pinsEnabled = true
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const browserPinsBffCalls: string[] = []
+    const browserCatalogBffCalls: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      const u = new URL(req.url())
+      if (u.pathname === '/shop/api/high-custom-pins') {
+        browserPinsBffCalls.push(u.search)
+      } else if (u.pathname === '/shop/api/catalog-products') {
+        browserCatalogBffCalls.push(u.search)
+      }
+    })
+    await installMediaMocks(page)
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-testid="high-custom-load-more"]')
+
+    const pinsCountAfterInitial = pinsRequests.length
+    assert.ok(pinsCountAfterInitial >= 1)
+
+    // Page 2 (offset=24) -> 2 pinned + 24 + 24 = 50 product cards
+    await page.click('[data-testid="high-custom-load-more"]')
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="high-custom-product-card"]').length === 50,
+      undefined,
+      { timeout: 10_000 }
+    )
+
+    // Page 3 (offset=48) -> 2 pinned + 24 + 24 + 4 = 54 product cards
+    await page.click('[data-testid="high-custom-load-more"]')
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="high-custom-product-card"]').length === 54,
+      undefined,
+      { timeout: 10_000 }
+    )
+
+    // Assert pins were NOT re-fetched on pagination (neither backend nor browser BFF)
+    assert.equal(pinsRequests.length, pinsCountAfterInitial)
+    assert.equal(browserPinsBffCalls.length, 0)
+
+    // Assert every pagination request carried the exact same fixed exclude_product_ids snapshot and pure normal-product offsets (24, 48)
+    const parsedBffPages = browserCatalogBffCalls.map((search) => {
+      const sp = new URLSearchParams(search)
+      return {
+        offset: sp.get('offset'),
+        limit: sp.get('limit'),
+        exclude: sp.get('exclude_product_ids'),
+      }
+    })
+    assert.deepEqual(parsedBffPages, [
+      { offset: '24', limit: '24', exclude: 'prod_hc_001,prod_hc_002' },
+      { offset: '48', limit: '24', exclude: 'prod_hc_001,prod_hc_002' },
+    ])
+    assert.ok(
+      productRequests.some(
+        (r) => r.offset === '24' && r.exclude_product_ids === 'prod_hc_001,prod_hc_002'
+      )
+    )
+    assert.ok(
+      productRequests.some(
+        (r) => r.offset === '48' && r.exclude_product_ids === 'prod_hc_001,prod_hc_002'
+      )
+    )
+
+    // Assert all 54 catalog products appear once each (0 duplicates, 0 missing) + 4 daily stories
+    const renderedProductIds = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-testid="high-custom-product-card"]')).map(
+        (el) => el.getAttribute('data-product-id') ?? ''
+      )
+    )
+    const uniqueProductIds = new Set(renderedProductIds)
+    assert.equal(renderedProductIds.length, 54)
+    assert.equal(uniqueProductIds.size, 54)
+    for (let i = 1; i <= 54; i += 1) {
+      assert.ok(
+        uniqueProductIds.has(`prod_hc_${String(i).padStart(3, '0')}`),
+        `Missing prod_hc_${String(i).padStart(3, '0')}`
+      )
+    }
+    const dailyCount = await page.locator('[data-testid="high-custom-daily-story-card"]').count()
+    assert.equal(dailyCount, 4)
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('opens fullscreen Story player for video & pure-image daily stories, handles 3-channel contact & native tracking events without fake get_price_click', async () => {
+    pinsEnabled = true
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const browserTrackingEvents: Array<Record<string, unknown>> = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/tracking/events') {
+        const body = req.postData()
+        if (body) {
+          try {
+            browserTrackingEvents.push(JSON.parse(body) as Record<string, unknown>)
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })
+    await installMediaMocks(page)
+
+    // Prevent external navigation when clicking sms:/https://wa.me/tel: links while letting onClick trackers run
+    await page.addInitScript(() => {
+      document.addEventListener(
+        'click',
+        (event) => {
+          const anchor = (event.target as Element | null)?.closest('a[href]')
+          if (!anchor) return
+          const href = anchor.getAttribute('href') || ''
+          if (/^(sms:|tel:|https:\/\/wa\.me\/|mailto:)/i.test(href)) {
+            event.preventDefault()
+          }
+        },
+        false
+      )
+    })
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    // 1. Open video daily story -> plays full_video_url (not cover_video_url)
+    await page.click('[data-daily-story-id="story_all_video"] [data-testid="daily-story-media-trigger"]')
+    await page.waitForSelector('[data-testid="hot-story-player"]')
+
+    const videoPlayerState = await page.evaluate(() => {
+      const player = document.querySelector('[data-testid="hot-story-player"]')
+      const video = player?.querySelector('video') as HTMLVideoElement | null
+      const title = player?.querySelector('[data-testid="hot-story-player-title"]')?.textContent
+      const label = player?.querySelector('.hc-story-label')?.textContent
+      return {
+        videoSrc: video?.getAttribute('src') ?? '',
+        title,
+        label,
+      }
+    })
+    assert.equal(videoPlayerState.videoSrc, FULL_9X16)
+    assert.equal(videoPlayerState.title, 'Custom Iced Medallion Studio Video')
+    assert.equal(videoPlayerState.label, 'Design concept')
+
+    // Click Contact us inside Story player -> opens ContactChannelMenuPanel & fires open_contact_widget + contact
+    await page.click('[data-testid="hot-story-contact-trigger"]')
+    await page.waitForSelector('[data-testid="story-contact-panel"]')
+    const storyWhatsapp = page.locator('[data-testid="story-contact-channel-whatsapp"]')
+    await storyWhatsapp.waitFor({ state: 'visible' })
+    await page.locator('[data-testid="story-contact-channel-sms"]').waitFor({ state: 'visible' })
+    await page.locator('[data-testid="story-contact-channel-phone"]').waitFor({ state: 'visible' })
+    await storyWhatsapp.click()
+
+    await page.click('[data-testid="hot-story-close"]')
+    await page.waitForSelector('[data-testid="hot-story-player"]', { state: 'detached' })
+
+    // 2. Open pure-image daily story -> renders poster image with ZERO <video> element
+    await page.click('[data-daily-story-id="story_all_image"] [data-testid="daily-story-media-trigger"]')
+    await page.waitForSelector('[data-testid="hot-story-player"]')
+    const imagePlayerState = await page.evaluate(() => {
+      const player = document.querySelector('[data-testid="hot-story-player"]')
+      return {
+        videoCount: player?.querySelectorAll('video').length ?? 0,
+        posterSrc:
+          player?.querySelector('[data-testid="hot-story-poster-img"]')?.getAttribute('src') ?? '',
+        title: player?.querySelector('[data-testid="hot-story-player-title"]')?.textContent ?? '',
+      }
+    })
+    assert.equal(imagePlayerState.videoCount, 0)
+    assert.equal(imagePlayerState.posterSrc, IMG_4X5)
+    assert.equal(imagePlayerState.title, 'Bespoke Diamond Ring Photo Showcase')
+
+    await page.click('[data-testid="hot-story-close"]')
+    await page.waitForSelector('[data-testid="hot-story-player"]', { state: 'detached' })
+
+    // 3. Click Request a quote on daily story card -> opens FloatingContactWidget 3-channel panel & fires native tracking
+    await page.click('[data-daily-story-id="story_all_image"] [data-testid="daily-story-quote-cta"]')
+    await page.waitForSelector('[data-testid="floating-contact-panel"]')
+    const floatingSms = page.locator('[data-testid="floating-contact-channel-sms"]')
+    await floatingSms.waitFor({ state: 'visible' })
+    await page.locator('[data-testid="floating-contact-channel-whatsapp"]').waitFor({ state: 'visible' })
+    await page.locator('[data-testid="floating-contact-channel-phone"]').waitFor({ state: 'visible' })
+    await floatingSms.click()
+
+    // Wait briefly for tracking POSTs to flush
+    await page.waitForTimeout(400)
+
+    const recordedEvents =
+      browserTrackingEvents.length > 0 ? browserTrackingEvents : trackingEvents
+    const eventNames = recordedEvents.map((e) => String(e.event_name ?? ''))
+    assert.ok(
+      eventNames.includes('open_contact_widget'),
+      `Expected open_contact_widget in ${JSON.stringify(eventNames)}`
+    )
+    assert.ok(
+      eventNames.includes('contact'),
+      `Expected contact in ${JSON.stringify(eventNames)}`
+    )
+    assert.equal(
+      eventNames.includes('get_price_click'),
+      false,
+      'Must never fabricate get_price_click on daily story cards'
+    )
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('links subcategory pills with category pins, keeps pins visible when normal products are empty, and hides pins on non-Featured sort', async () => {
+    pinsEnabled = true
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const browserTrackingEvents: Array<Record<string, unknown>> = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/tracking/events') {
+        const body = req.postData()
+        if (body) {
+          try {
+            browserTrackingEvents.push(JSON.parse(body) as Record<string, unknown>)
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })
+    await installMediaMocks(page)
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    // 1. Switch to Ring pill -> fetches Ring pins & excludes prod_hc_003 from Ring catalog
+    clearRecordedRequests()
+    await page.click('[data-testid="high-custom-subcategory-pills"] button:has-text("Ring")')
+    await page.waitForSelector('[data-daily-story-id="story_ring_001"]')
+
+    assert.ok(pinsRequests.some((r) => r.category === 'ring'))
+    assert.ok(
+      productRequests.some(
+        (r) =>
+          r.category_id === 'pcat_ring' && r.exclude_product_ids === 'prod_hc_003'
+      )
+    )
+    const ringState = await page.evaluate(() => {
+      const cols = Array.from(document.querySelectorAll('.hc-col'))
+      const firstRowIds = cols.map((col) => {
+        const first = col.querySelector('.hc-tile')
+        return (
+          first?.getAttribute('data-daily-story-id') ??
+          first?.getAttribute('data-product-id') ??
+          null
+        )
+      })
+      const productIds = Array.from(
+        document.querySelectorAll('[data-testid="high-custom-product-card"]')
+      ).map((el) => el.getAttribute('data-product-id') ?? '')
+      return { firstRowIds, productIds }
+    })
+    assert.equal(ringState.productIds.length, 10)
+    assert.equal(new Set(ringState.productIds).size, 10)
+    assert.equal(ringState.firstRowIds[0], 'story_ring_001')
+    assert.equal(ringState.firstRowIds[1], 'prod_hc_003')
+
+    // 2. Switch to Watch pill (0 normal products, 1 pinned daily story) -> shows pinned card, no empty state
+    await page.click('[data-testid="high-custom-subcategory-pills"] button:has-text("Watch")')
+    await page.waitForSelector('[data-daily-story-id="story_watch_001"]')
+    assert.equal(await page.locator('.hc-empty').count(), 0)
+    assert.equal(await page.locator('[data-testid="high-custom-daily-story-card"]').count(), 1)
+
+    // 3. Switch back to All -> restores initial All pins cleanly
+    await page.click('[data-testid="high-custom-subcategory-pills"] button:has-text("All")')
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    // 4. Switch to sort=date -> hides pins, skips high-custom-pins fetch, omits exclude_product_ids
+    clearRecordedRequests()
+    await page.goto(`${webOrigin}/product-category/high-custom?sort=date`, {
+      waitUntil: 'load',
+    })
+    await page.waitForSelector('[data-testid="high-custom-masonry-feed"]')
+    assert.equal(await page.locator('[data-testid="high-custom-daily-story-card"]').count(), 0)
+    assert.equal(pinsRequests.length, 0)
+    assert.ok(productRequests.length >= 1)
+    for (const req of productRequests) {
+      assert.equal(req.exclude_product_ids, null)
+    }
+    const firstSortedProductId = await page
+      .locator('[data-testid="high-custom-product-card"]')
+      .first()
+      .getAttribute('data-product-id')
+    assert.equal(firstSortedProductId, 'prod_hc_054')
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+})

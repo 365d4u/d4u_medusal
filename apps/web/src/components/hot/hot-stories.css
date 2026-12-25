@@ -431,6 +431,21 @@
   border-radius: 14px;
 }
 
+.hc-daily-trigger {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.hc-daily-title-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
 .hc-photo {
   position: relative;
   display: block;
