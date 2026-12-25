@@ -432,6 +432,15 @@ async function detachedOcean(t:TestContext) {
   return {...f,attempt,cancel,collection,gatewayResult:gateway,calls,expected:'/service/check/normal term '+session_id}
 }
 
+test('Item 698 a live expired Ocean session also requires a signed lookup before switching',async t=>{
+  const f=await detachedOcean(t)
+  await f.pg.exec(`INSERT INTO payment_session(id,payment_collection_id,provider_id,status,data)
+    SELECT payment_session_id,payment_collection_id,provider_id,'pending',gateway_binding FROM d4u_storefront_checkout_attempt`)
+  assert.equal((await f.request(GET,f.attempt)).safe_to_retry,true)
+  assert.equal((await f.start(paypal,'new')).state,'awaiting_provider')
+  assert.deepEqual(f.calls,[f.expected,f.expected])
+})
+
 test('expired Ocean with deleted session uses the original terminal and session number to release a signed miss',async t=>{
   const f=await detachedOcean(t)
   assert.equal((await f.cancel()).safe_to_retry,true)
@@ -752,6 +761,127 @@ test('Item 499 COMPLETED evidence recovers an interrupted order without another 
     safe_to_retry:false,retry_after_seconds:3})
   assert.equal(await f.send(),200)
   assert.equal((await f.request(postReturn,{},'pk',{rt})).state,'completed')
+  assert.equal(f.gateway.captures,0)
+})
+
+async function expiredPayPal(t:TestContext) {
+  const f=await checkout(t), first=await f.start(paypal,'old')
+  const session=f.carts.cart.payment_collection.payment_sessions[0]
+  const binding={...session.data.binding,order_id:'ORDER698'}
+  const data={binding,seal:seal(binding,secret)}
+  await f.pg.query('UPDATE payment_session SET data=$1',[data])
+  await f.pg.query(`UPDATE d4u_storefront_checkout_attempt SET state='expired',expires_at=now()-interval '1 day',
+    action_ciphertext=NULL,gateway_binding=$1`,[data])
+  const replies={status:'CREATED',reads:0}
+  const original=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (!String(url).endsWith('/orders/ORDER698')) return original(url,init)
+    replies.reads++
+    assert.equal(init.method,'GET')
+    const status=replies.status
+    if (status==='TIMEOUT') throw new DOMException('private details','TimeoutError')
+    if (status==='RESOURCE_NOT_FOUND' || status==='NOT_AUTHORIZED') return Response.json({name:status},{status:404})
+    const amount={value:'10.00',currency_code:'USD'}
+    const captures=status==='COMPLETED' ? [{id:'CAP698',status,amount}] : []
+    return Response.json({id:'ORDER698',status,purchase_units:[{custom_id:session.id,amount,payments:{captures}}]})
+  })
+  const detach=async()=>{
+    await f.pg.exec('DELETE FROM payment_session')
+    f.carts.cart.payment_collection.payment_sessions=[]
+  }
+  return {...f,first,session,replies,detach}
+}
+
+for (const status of ['CREATED','PAYER_ACTION_REQUIRED','VOIDED','EXPIRED','RESOURCE_NOT_FOUND','UNISSUED']) {
+  test('Item 698 expired PayPal '+status+' allows a fresh order and fences stale capture',async t=>{
+    const f=await expiredPayPal(t)
+    f.replies.status=status
+    if (status==='UNISSUED') await f.pg.exec(`UPDATE payment_session SET data='{}';
+      UPDATE d4u_storefront_checkout_attempt SET gateway_binding=NULL`)
+    if (status==='PAYER_ACTION_REQUIRED' || status==='RESOURCE_NOT_FOUND') {
+      await f.detach()
+      f.carts.cart.shipping_address.address_1='New address'
+    }
+    assert.equal((await f.request(GET,f.first)).safe_to_retry,true)
+    const retry=await f.start(paypal,'fresh')
+    assert.equal(retry.state,'awaiting_provider')
+    assert.equal(retry.action?.kind,'paypal_redirect')
+    assert.notEqual(retry.attempt_ref,f.first.attempt_ref)
+    assert.equal(f.replies.reads,status==='UNISSUED'?0:2)
+    assert.equal((await f.start(paypal,'fresh',f.carts.cart,retry.capability_token)).attempt_ref,retry.attempt_ref)
+    await assert.rejects(beginStorefrontCapture(f.url,f.first.attempt_ref,f.session.id))
+    assert.equal(f.gateway.captures,0)
+  })
+}
+
+test('Item 698 detached PayPal lookup blocks timeout and ambiguous 404, then permits a verified switch with a changed amount',async t=>{
+  const f=await expiredPayPal(t)
+  await f.detach()
+  const caller={channels:['channel'],ip:'127.0.0.1',capability:f.first.capability_token}
+  for (const status of ['TIMEOUT','NOT_AUTHORIZED','UNRECOGNIZED']) {
+    f.replies.status=status
+    assert.deepEqual(await f.request(GET,f.first,'',{},503),{code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+    await assert.rejects(f.start(ocean,'switch'),{status:503,code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+    await assert.rejects(cancelCheckoutAttempt(f.work,f.native,f.first.attempt_ref,caller,secret),{status:503})
+  }
+  assert.deepEqual((await f.pg.query('SELECT state FROM d4u_storefront_checkout_attempt')).rows,[{state:'expired'}])
+  f.replies.status='CREATED'
+  f.carts.cart.total=11
+  f.carts.cart.payment_collection.amount=11
+  assert.equal((await f.start(ocean,'switch')).state,'awaiting_provider')
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 completed PayPal after expiry records the debit and blocks all replacement sessions',async t=>{
+  const f=await expiredPayPal(t)
+  f.replies.status='COMPLETED'
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.request(GET,f.first)).state,'captured_order_pending')
+  await assert.rejects(f.start(ocean,'switch'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.deepEqual((await f.pg.query('SELECT psp_transaction_id FROM d4u_payment_gateway_evidence')).rows,[{psp_transaction_id:'CAP698'}])
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 checkout reports a detached PayPal capture to the original capability without a new debit',async t=>{
+  const f=await expiredPayPal(t)
+  await f.detach()
+  f.replies.status='COMPLETED'
+  const result=await f.start(paypal,'retry',f.carts.cart,f.first.capability_token)
+  assert.equal(result.state,'captured_order_pending')
+  assert.equal(result.safe_to_retry,false)
+  assert.equal(result.attempt_ref,f.first.attempt_ref)
+  assert.equal(f.gateway.captures,0)
+})
+
+test('Item 698 a local debit arriving during the PayPal GET takes priority over an unpaid response',async t=>{
+  const f=await expiredPayPal(t)
+  f.native.paypalEvidence=async()=>{
+    await f.pg.query('INSERT INTO payment VALUES ($1,now(),null)',[f.session.id])
+    return 'pending'
+  }
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
+})
+
+test('Item 698 local capture or a bad seal cannot be overridden by a PayPal 404',async t=>{
+  const f=await expiredPayPal(t)
+  f.replies.status='RESOURCE_NOT_FOUND'
+  await f.detach()
+  await f.pg.exec("UPDATE d4u_storefront_checkout_attempt SET gateway_binding=gateway_binding || '{\"seal\":\"invalid\"}'")
+  await assert.rejects(f.start(paypal,'retry'),{code:'PAYPAL_EVIDENCE_UNAVAILABLE'})
+  await f.pg.query('INSERT INTO payment VALUES ($1,now(),null)',[f.session.id])
+  assert.equal((await f.request(GET,f.first)).state,'captured_order_pending')
+  await assert.rejects(f.start(paypal,'retry'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal(f.replies.reads,0)
+})
+
+test('Item 698 concurrent submission cannot replace a PayPal capture in progress',async t=>{
+  const f=await checkout(t),first=await f.start(paypal,'active')
+  f.gateway.status='APPROVED'
+  await beginStorefrontCapture(f.url,first.attempt_ref,f.carts.cart.payment_collection.payment_sessions[0].id)
+  await assert.rejects(f.start(ocean,'second-tab'),{code:'CHECKOUT_ALREADY_IN_PROGRESS'})
+  assert.equal((await f.pg.query('SELECT id FROM d4u_storefront_checkout_attempt')).rows.length,1)
   assert.equal(f.gateway.captures,0)
 })
 

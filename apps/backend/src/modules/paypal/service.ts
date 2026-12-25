@@ -87,21 +87,23 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   async checkoutEvidence(data: Record<string,unknown>, sessionId: string, source: 'checkout' | 'invoice' = 'checkout') {
     const {binding,order} = await this.order(data,source==='checkout')
     if (binding.session_id !== sessionId) throw new Error('Payment session mismatch')
-    const captures = order.purchase_units[0].payments?.captures ?? []
+    const payments = order.purchase_units[0].payments
+    if (payments !== undefined && (!payments || typeof payments !== 'object' || Array.isArray(payments) ||
+        (payments.captures !== undefined && !Array.isArray(payments.captures)) ||
+        (payments.authorizations !== undefined && !Array.isArray(payments.authorizations)))) return 'unknown' as const
+    const captures = payments?.captures ?? []
     if (captures.some(c=>c.status==='COMPLETED')) {
       const allocated = await this.confirmedCaptures(order,binding)
       return allocated.length ? 'captured' as const : source === 'checkout' ? 'processing' as const : 'unknown' as const
     }
-    // A failed capture alone cannot release an approved or completed invoice.
-    // Keep cart evidence and its cancellation policy unchanged.
-    if (captures.some(c=>c.status==='PENDING')) return 'processing' as const
+    // A contradictory or incomplete payment record cannot prove non-payment.
+    if (payments?.authorizations?.length || captures.some(c=>!failedCapture(c.status))) return 'processing' as const
     if (source === 'invoice' && order.status === 'APPROVED') return 'approved' as const
-    if (source === 'invoice' && order.status === 'COMPLETED') return 'completed' as const
-    if (order.status === 'VOIDED') return 'cancelled' as const
+    if (order.status === 'COMPLETED' || order.status === 'CAPTURED') return 'completed' as const
+    if (order.status === 'VOIDED' || order.status === 'EXPIRED') return 'cancelled' as const
     if (captures.length && captures.every(c=>c.status === 'DECLINED' || c.status === 'DENIED')) return 'declined' as const
     if (!captures.length && order.status === 'APPROVED') return 'approved' as const
-    if (order.status === 'COMPLETED' || order.status === 'APPROVED' || captures.some(c=>c.status==='PENDING'))
-      return 'processing' as const
+    if (order.status === 'APPROVED') return 'processing' as const
     if (!captures.length && ['CREATED','SAVED','PAYER_ACTION_REQUIRED'].includes(order.status)) return 'pending' as const
     return 'unknown' as const
   }

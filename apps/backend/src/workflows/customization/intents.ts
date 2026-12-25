@@ -217,7 +217,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
           const obs = await observePayment(rt, existing, false)
           if (obs.capture) {
             await finishAllocation(rt, await rememberCapture(rt, existing.id, obs.capture))
-          } else if (!obs.authorized && (['unapproved', 'signed_no_order', 'confirmed_failed_or_closed'].includes(obs.classification) || !!obs.closableTrade)) {
+          } else if (!obs.authorized && (['unapproved', 'paypal_not_found', 'signed_no_order', 'confirmed_failed_or_closed'].includes(obs.classification) || !!obs.closableTrade)) {
             await cancelReturnedIntent(rt, existing, obs, true)
           }
         } catch {
