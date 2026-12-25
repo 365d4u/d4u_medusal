@@ -9,11 +9,34 @@ import { insertSilentCustomers, lockAccountOwners, silentOwner, type SilentCusto
 
 export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers']) {
   if (!customers.length) return
-  const profiles=customers.map(c=>{
+  // Resolve ownership at source precision, including updates within one millisecond.
+  // Older workers omit updated_at. Break ties by customer number, never page order.
+  const {rows:owners}=await db.query<{pos:number,crm_id:string|null}>(`WITH latest AS (
+      SELECT DISTINCT ON (customer_no) customer_no,crm_id,updated_at,pos
+      FROM jsonb_to_recordset($1) AS c(customer_no text,crm_id text,updated_at timestamptz,pos int)
+      ORDER BY customer_no,updated_at DESC NULLS LAST,pos DESC)
+    SELECT pos,CASE WHEN row_number() OVER (
+        PARTITION BY crm_id ORDER BY updated_at DESC NULLS LAST,customer_no COLLATE "C"
+      )=1 THEN crm_id END AS crm_id
+    FROM latest ORDER BY pos`,
+    [JSON.stringify(customers.map(({customer_no,crm_id,updated_at},pos)=>({customer_no,crm_id,updated_at,pos})))])
+  const profiles=owners.map(({pos,crm_id})=>{
+    const c=customers[pos]
     const emails=[...new Set(c.emails.map(raw=>inspectFlowEmail(raw).email).filter((e):e is string=>!!e))]
     const status=c.merged_into_customer_no?'merged':c.is_deleted || c.deleted_at?'hold':'active'
-    return {...c,emails,status,display_name:emails.length?emailLocalPart(emails[0]):null}
+    return {...c,crm_id,emails,status,display_name:emails.length?emailLocalPart(emails[0]):null}
   })
+  // Release all old bindings before any insert. A previous owner can be in a
+  // later page, or can itself be claiming another customer's ID in a swap.
+  const unbound=profiles.filter(c=>c.crm_id===null).map(c=>c.customer_no)
+  if (unbound.length) await db.query(`UPDATE public.d4u_customer_profile
+    SET crm_id=NULL,updated_at=now(),version=version+1
+    WHERE customer_no=ANY($1::text[]) AND crm_id IS NOT NULL`,[unbound])
+  const bindings=profiles.filter(c=>c.crm_id!==null).map(({customer_no,crm_id})=>({customer_no,crm_id}))
+  if (bindings.length) await db.query(`UPDATE public.d4u_customer_profile p
+    SET crm_id=NULL,updated_at=now(),version=p.version+1
+    FROM jsonb_to_recordset($1) AS target(customer_no text,crm_id text)
+    WHERE p.crm_id=target.crm_id AND p.customer_no<>target.customer_no`,[JSON.stringify(bindings)])
   // A merge target can arrive in a later page. Hold it until its own snapshot arrives.
   await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,source,status)
     SELECT DISTINCT n,'legacy_flow_migration','hold' FROM unnest($1::text[]) n WHERE n IS NOT NULL

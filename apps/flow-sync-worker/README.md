@@ -43,6 +43,8 @@ node dist/index.js media --daemon
 
 dry-run 只读取水位和源快照。正式同步按客户、订单、发货素材和删单分批提交，最后一次请求提交全部流的水位。中途失败保留旧水位，下一轮可重放。单号重复、缺少归属或更新水位已过期时，后端拒绝有歧义的批次。每个环境运行一个同步 daemon。
 
+升级时先更新后端，再更新 worker。旧后端会拒绝新增的客户字段 `updated_at`，新后端兼容不带该字段的旧 worker。客户更新时间保留源库微秒精度，同一批的重复 `crm_id` 归更新时间最新的客户，时间相同或均缺失时按客户号升序取首位。其余客户保留档案并清空该绑定。后端在同一事务内先释放旧归属再写入新归属，水位按毫秒比较。
+
 - new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。主分类只接受定制品、高定品、半定品。订单、媒体、对账均关联 new_product_custom_type_compat，排除非空且与主分类不属于同一履约模式的记录和测试单。
 - 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
 - 取消和完成优先于普通制作阶段。结合英文状态映射、中文阶段、阶段子状态和物流签收证据解析终态。非终态售后和未知阶段保守置 hold。标题、电话及联络渠道清除控制字符和多余空白后分别限制在 500、128、128 个 UTF-16 单元内。
@@ -109,6 +111,8 @@ createdb base659
 createdb -T base659 worker_659
 createdb flow_659
 DATABASE_URL=postgresql://postgres@127.0.0.1:56590/worker_659 npm test
+createdb -T base659 crm_664
+(cd ../backend && DATABASE_URL=postgresql://postgres@127.0.0.1:56590/crm_664 node -r ts-node/register --test tests/flow-sync-crm.test.ts)
 ```
 
 确认全部测试通过、跳过数为零。联测经过真实 Medusa 路由与本地对象存储模拟服务，核对只读保护、时间重叠、实付、合并与删单、网站账号和素材、进度队列及摘要告警。验收结束后停止并删除本次创建的临时集群。

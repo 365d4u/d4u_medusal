@@ -8,6 +8,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const customer = z.strictObject({
   customer_no:key, emails:z.array(text(254)).max(100), conflict_emails:z.array(text(254)).max(100).default([]),
   is_deleted:z.boolean().default(false), deleted_at:timestamp.nullish(), merged_into_customer_no:key.nullish(),
+  updated_at:timestamp.nullish(),
   crm_id:text(128).nullish(), phone:text(128).nullish(), contact_channel:text(128).nullish(),
 })
 const order = z.strictObject({

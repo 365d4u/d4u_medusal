@@ -10,7 +10,7 @@ const {once}=require('node:events')
 const sharp=require('sharp')
 const {syncOnce}=require('../dist/index')
 const {mediaOnce}=require('../dist/media')
-const {readOnly}=require('../dist/source')
+const {readOnly,snapshot}=require('../dist/source')
 
 test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.env.FLOW_SYNC_TEST_PG_DIR},async t=>{
   const oldDir=process.cwd(),env={...process.env}
@@ -84,6 +84,9 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
       (SELECT md5(row_to_json(p)::text) FROM provider_identity p WHERE p.id='login') credential
     FROM d4u_customer_identity i CROSS JOIN d4u_order_stage_media m WHERE i.source='website_auth' AND m.id='self'`)
   const before=await protectedValues()
+  await flow.query("UPDATE new_customers SET updated_at=date_trunc('second',now())-interval '1.123456 seconds' WHERE customer_no='C1'")
+  const source=await readOnly(url.href,db=>snapshot(db,{},10))
+  assert.match(source.customers.find(c=>c.customer_no==='C1').updated_at,/\.876544(?:Z|[+-]\d\d:\d\d)$/)
   process.env.BATCH_SIZE='1'
   const dry=await syncOnce(true)
   assert.equal(dry.skipped.merges,3)

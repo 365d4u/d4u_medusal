@@ -78,7 +78,9 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
   // from another daemon even when a page carries no final checkpoint.
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('d4u:flow-sync',0))")
   if (batch.expected_watermark!==undefined) {
-    const {rows:[current]}=await db.query(`SELECT max(cursor_ts) IS NOT DISTINCT FROM $1::timestamptz ok
+    // The state endpoint serializes PostgreSQL timestamps through millisecond JS Dates.
+    const {rows:[current]}=await db.query(`SELECT date_trunc('milliseconds',max(cursor_ts))
+      IS NOT DISTINCT FROM date_trunc('milliseconds',$1::timestamptz) ok
       FROM public.d4u_flow_sync_state WHERE stream_key<>'reconcile'`,[batch.expected_watermark])
     if (!current.ok) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
@@ -95,10 +97,11 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
     const {rows}=await db.query(`INSERT INTO public.d4u_flow_sync_state AS s
       (stream_key,cursor_ts,cursor_text,cursor_bigint,last_run_at,last_success_at,last_stats)
       VALUES ($1,$2,$3,$4,now(),now(),$5)
-      ON CONFLICT(stream_key) DO UPDATE SET cursor_ts=excluded.cursor_ts,cursor_text=excluded.cursor_text,
+      ON CONFLICT(stream_key) DO UPDATE SET cursor_ts=greatest(s.cursor_ts,excluded.cursor_ts),cursor_text=excluded.cursor_text,
         cursor_bigint=excluded.cursor_bigint,last_run_at=now(),last_success_at=now(),last_stats=excluded.last_stats,
         last_error=NULL,consecutive_failures=0,updated_at=now()
-      WHERE s.cursor_ts IS NULL OR s.cursor_ts<=excluded.cursor_ts RETURNING stream_key`,
+      WHERE s.cursor_ts IS NULL OR date_trunc('milliseconds',s.cursor_ts)<=date_trunc('milliseconds',excluded.cursor_ts)
+      RETURNING stream_key`,
       [cursor.stream_key,cursor.cursor_ts,cursor.cursor_text,cursor.cursor_bigint,{rows:cursor.rows??0}])
     if (!rows.length) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }

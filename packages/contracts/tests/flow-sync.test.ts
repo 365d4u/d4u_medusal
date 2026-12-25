@@ -10,6 +10,9 @@ test('Flow wire contract is bounded and accepts only explicit ownership and comp
     {shipping_media:[{order_no:'A',source_url:'https://user@invalid.test/file'}]}])
     assert.equal(flowBatch.safeParse(invalid).success,false)
   assert.equal(flowBatch.parse({customers:[{customer_no:' a ',emails:[]}]}).customers[0].customer_no,'A')
+  const updated_at='2026-12-25T09:50:00.123456+08:00'
+  assert.equal(flowBatch.parse({customers:[{customer_no:'A',emails:[],updated_at}]}).customers[0].updated_at,updated_at)
+  assert.equal(flowBatch.safeParse({customers:[{customer_no:'A',emails:[],updated_at:'invalid'}]}).success,false)
   assert.equal(flowTransfer.safeParse({job_id:'job',status:'succeeded'}).success,false)
   assert.equal(flowTransfer.safeParse({job_id:'job',status:'failed'}).success,true)
 })

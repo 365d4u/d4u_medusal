@@ -3,6 +3,7 @@ export interface DirectoryRow {
   merged_into_customer_no:string|null
   is_deleted:boolean
   deleted_at:Date|null
+  updated_at:string|null
   emails:string[]
   conflict_emails:string[]
   phone:string|null
@@ -49,7 +50,7 @@ export function customer(row:DirectoryRow,merges:Map<string,string>) {
   // A partial snapshot could revoke previously valid grants.
   if (valid.length>100 || valid.length!==row.emails.length) return null
   return {customer_no,merged_into_customer_no:parent===customer_no?null:parent??null,
-    is_deleted:row.is_deleted,deleted_at:row.deleted_at,emails:valid,conflict_emails:emails(row.conflict_emails),
+    is_deleted:row.is_deleted,deleted_at:row.deleted_at,updated_at:row.updated_at,emails:valid,conflict_emails:emails(row.conflict_emails),
     phone:plain(row.phone,128),contact_channel:plain(row.contact_channel,128),crm_id:key(row.crm_id)}
 }
 

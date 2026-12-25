@@ -80,6 +80,7 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number) {
       WHERE NOT is_deleted AND deleted_at IS NULL AND merged_into_customer_no IS NULL GROUP BY e HAVING count(*)>1
     )
     SELECT customer_no,emails,is_deleted,deleted_at,merged_into_customer_no,crm_id,phone,contact_channel,
+      to_json(updated_at) AS updated_at,
       ARRAY(SELECT e FROM unnest(emails) e WHERE e IN (SELECT e FROM collisions)) conflict_emails
     FROM directory WHERE greatest(updated_at,deleted_at) BETWEEN $1 AND $2 OR customer_no=ANY($3::text[])
     ORDER BY customer_no`,[...bounds('new_customers'),[...mergeMap.keys(),...mergeMap.values()]])
