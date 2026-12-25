@@ -729,10 +729,11 @@ function validRev(rev: unknown): rev is number {
 
 // An anonymous status read only. Do not forward browser credentials, call
 // payment/complete, or allow a client-supplied status to unlock a draft.
+type DraftOptions = BffRuntimeOptions & { unifiedInvoiceEnabled?: () => Promise<boolean> }
 async function checkPayable(
   kind: CheckoutDraftKind,
   target: string,
-  options: BffRuntimeOptions,
+  options: DraftOptions,
   request: Request,
   secret: string,
   now: () => number
@@ -749,6 +750,7 @@ async function checkPayable(
   const upstream = resolveBffUpstreamConfig(options.env)
   if (!upstream.ok) return 'error'
   const { backendUrl, publishableKey } = upstream.config
+  const unified = kind === 'invoice' && await options.unifiedInvoiceEnabled?.()
   const signal = AbortSignal.timeout(2500)
   const path =
     kind === 'invoice'
@@ -758,14 +760,16 @@ async function checkPayable(
         : '/store/payment-cards/'
   try {
     const response = await (options.fetchImpl ?? fetch)(
-      backendUrl + path + encodeURIComponent(target),
+      backendUrl + (unified ? '/store/payments/resolve' : path + encodeURIComponent(target)),
       {
-        method: 'GET',
+        method: unified ? 'POST' : 'GET',
+        ...(unified && { body: JSON.stringify({ version: 1, target: { kind: 'invoice', token: target } }) }),
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
         signal,
-        headers: { 'x-publishable-api-key': publishableKey, Accept: 'application/json' },
+        headers: { 'x-publishable-api-key': publishableKey, Accept: 'application/json',
+          ...(unified && { 'Content-Type': 'application/json' }) },
       }
     )
     if (response.status === 404) return 'terminal'
@@ -786,6 +790,7 @@ async function checkPayable(
     }
     if (kind === 'invoice') {
       if (!record(data.invoice)) return 'error'
+      if (unified && data.current !== null && (!record(data.current) || data.current.safe_to_retry !== true)) return 'terminal'
       return (data.invoice.status === 'unpaid' || data.invoice.status === 'failed') &&
         !data.invoice.receipt_payment
         ? 'payable'
@@ -911,7 +916,7 @@ function hasExactTrustedHost(
   return hostMatchesOrLoopback
 }
 
-export async function handleCheckoutDraft(request: Request, options: BffRuntimeOptions = {}) {
+export async function handleCheckoutDraft(request: Request, options: DraftOptions = {}) {
   const origin = request.headers.get('origin')
   const site = request.headers.get('sec-fetch-site')
   if (

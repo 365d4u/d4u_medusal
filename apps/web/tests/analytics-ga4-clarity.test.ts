@@ -1489,6 +1489,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       '@/lib/site-assets': siteAssets,
       '@/lib/site-header-layout': siteHeaderLayout,
       '@/lib/payment-methods-registry': paymentMethodsRegistry,
+      '@/components/payments/PaymentBrandBadges': loadTsxModule('src/components/payments/PaymentBrandBadges.tsx'),
       '@/components/layout/NewsletterForm': { NewsletterForm },
       '@/components/tracking/TrackedContactLink': loadTsxModule('src/components/tracking/TrackedContactLink.tsx', {
         '@/lib/tracking': { trackContact },

@@ -1,3 +1,4 @@
+import { unifiedInvoiceEnabled } from './lib/unified-payment-bff'
 import { PDP_CAMPAIGN_HEADER, withCampaign } from '@/lib/custom-taxonomy-map'
 import { NextResponse, type NextRequest } from 'next/server'
 import { invoiceReturnToken } from '@/lib/invoice-return-redirect'
@@ -97,8 +98,14 @@ export async function middleware(request: NextRequest) {
     if (!payit || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return NextResponse.next({ request: { headers } })
     }
-    const paymentPath = await resolveLegacyInvoicePath({ number: payit[1], key: payit[2] })
+    const unified = await unifiedInvoiceEnabled()
+    const paymentPath = await resolveLegacyInvoicePath({ number: payit[1], key: payit[2] }, { unified })
     if (typeof paymentPath !== 'string') return paymentPath
+    // Short receipt links must stay short-lived. The existing inv_ rewrite
+    // intentionally accepts only permanent invoice tokens.
+    if (unified && paymentPath.startsWith('/pay/irt_')) {
+      return NextResponse.rewrite(new URL(paymentPath, request.url), { request: { headers } })
+    }
     // The relative beforeFiles rewrite stays local behind a TLS-terminating reverse proxy.
     headers.set('x-verified-invoice-token', paymentPath.slice('/pay/'.length))
     return NextResponse.next({ request: { headers } })

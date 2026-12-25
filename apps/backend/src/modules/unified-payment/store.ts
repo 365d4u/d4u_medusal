@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import type { TrackingClient } from '../tracking/service'
 import { accountDatabase } from '../customer-account/database'
 import { cartKey, invoiceKey, legacyClaimKey } from '../payment-shared/target'
 import type { Connection, Row } from '../customization/store'
@@ -96,11 +97,11 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
   }
 }
 
-export async function freeze(db:Connection,q:Quote,i:Intent) {
+export async function freeze(db:Connection,q:Quote,i:Intent,payerClient?:TrackingClient) {
   const contact=q.contact!
   await freezePaymentContact(db,{
     session_id:i.intent_no,collection_id:q.type==='payment_card'?'card/'+q.id:q.plan.collection??'intent/'+i.id,
-    ...((q.type==='cart'||q.type==='invoice')?{target_type:q.type}:
+    ...(q.type==='invoice'?{target_type:q.type,payerClient}:q.type==='cart'?{target_type:q.type}:
       {target_type:'payment_card',same_address:contact.same_address}),
     target_id:q.id,provider_id:q.type==='payment_card'?provider(i.channel):i.provider_id,
     payment_version:q.type==='payment_card'?'v1/'+i.id:String(q.plan.paymentVersion??q.revision),

@@ -1,3 +1,4 @@
+import { UnifiedPaymentReturnClient } from '@/components/checkout/unified/UnifiedPaymentReturnClient'
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
 import { PaymentReturnClient } from '@/components/PaymentReturnClient'
@@ -12,7 +13,12 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default function PayReturnPage() {
+export default async function PayReturnPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const query = await searchParams
+  const unified = query.target === 'unified' || String(query.rt ?? query.return_token).startsWith('urt_') ||
+    String(query.intent_id ?? query.ref).startsWith('upi_')
   return (
     <Suspense
       fallback={
@@ -26,7 +32,7 @@ export default function PayReturnPage() {
         </PageContainer>
       }
     >
-      <PaymentReturnClient />
+      {unified ? <UnifiedPaymentReturnClient /> : <PaymentReturnClient />}
     </Suspense>
   )
 }

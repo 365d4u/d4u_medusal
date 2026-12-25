@@ -1,3 +1,5 @@
+import { unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
+import { InvoiceCheckoutClient as UnifiedInvoiceCheckoutClient } from '@/components/checkout/InvoiceCheckoutClient'
 import type { Metadata } from 'next'
 import { isUnifiedInvoiceToken } from '@d4u/contracts'
 import { CardCheckoutClient } from '@/components/CardCheckoutClient'
@@ -34,6 +36,7 @@ export default async function PayTokenPage({
 }) {
   const { token } = await params
   if (isUnifiedInvoiceToken(token)) {
+    if (await unifiedInvoiceEnabled()) return <UnifiedInvoiceCheckoutClient key={token} token={token} />
     const resolvedQuery = await searchParams
     const rawReturn = resolvedQuery?.payment_return
     const initialPaymentReturn = Array.isArray(rawReturn)

@@ -626,6 +626,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     origin = `http://${HOST}:${port}`
     await new Promise<void>((resolveClose) => probe.close(() => resolveClose()))
 
+    // Use the actual loopback origin for same-origin payment mutations.
+    env.APP_ORIGIN = origin
+    env.ALLOW_LOCAL_HTTP_AUTH_COOKIES = '1'
     const server = spawn(
       process.execPath,
       [cli, 'start', '-H', HOST, '-p', String(port)],
@@ -1838,7 +1841,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       'card-payment-method-afterpay',
     ])
 
-    // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with native radio semantics (zero subtitles / Express / hosted checkout copy)
+    // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with button-radio semantics (zero subtitles / Express / hosted checkout copy)
     const expectedLabels: Array<[string, string]> = [
       ['card-payment-method-paypal_ppcp', 'PayPal'],
       ['card-payment-method-ocean_card', 'Debit or Credit Card Payment'],
@@ -1847,9 +1850,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       ['card-payment-method-afterpay', 'Afterpay'],
     ]
     for (const [testId, exactTitle] of expectedLabels) {
-      const label = page.locator('label').filter({ has: page.getByTestId(testId) })
+      const label = page.getByTestId(testId)
+      assert.equal(await label.getAttribute('role'), 'radio')
       const text = (await label.innerText()).trim()
-      assert.equal(text, exactTitle)
+      // Badge SVG text belongs to the same radio button, outside its title span.
+      assert.equal((await label.locator(':scope > span').nth(1).innerText()).trim(), exactTitle)
       assert.doesNotMatch(text, /hosted checkout/i)
       assert.doesNotMatch(text, /Fastest Checkout/i)
       assert.doesNotMatch(text, /\bExpress\b/i)
@@ -1861,7 +1866,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
 
     // 2. Hosted Apple Pay is enabled on a supported device
     const applePayRadio = page.getByTestId('card-payment-method-ocean_applepay')
-    const applePayLabel = page.locator('label').filter({ has: applePayRadio })
+    const applePayLabel = applePayRadio
     assert.equal(await applePayRadio.isDisabled(), false)
     assert.doesNotMatch(await applePayLabel.innerText(), /Safari \/ Apple Device Only/i)
     await applePayRadio.click()

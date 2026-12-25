@@ -37,6 +37,20 @@ async function lookup(number:string, key:string, unified:boolean) {
   return {link,bill,record:row.invoice}
 }
 
+// Read the existing Woo billing snapshot only after the exact link has been verified.
+function invoicePrefill(bill:any) {
+  const pick=(kind:'shipping'|'billing')=>{
+    const a=bill.woo_rest?.[kind]??bill.addresses?.find((row:any)=>row.address_type===kind)
+    if (!a) return null
+    return {first_name:a.first_name,last_name:a.last_name,address_1:a.address_1,address_2:a.address_2,
+      company:a.company,city:a.city,province:a.state??a.province,postal_code:a.postcode??a.postal_code,
+      country_code:a.country??a.country_code,phone:a.phone}
+  }
+  const billing=pick('billing')
+  return {email:String(bill.woo_rest?.billing?.email||bill.billing_email||''),
+    shipping_address:pick('shipping')??billing,billing_address:billing}
+}
+
 // A read only resolves an existing capability. Never allocate an order for a link preview.
 export async function resolveWooInvoice(scope:any,number:string|undefined,key:string,action:string) {
   if(process.env.WOO_INVOICE_LINKS_ENABLED!=='true' && !key.startsWith('irt_'))return null
@@ -48,13 +62,16 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
   const existing=await lookup(id,key,unified)
   const {link,bill,record}=existing
   const status=legacyPaymentStatus(bill)
+  const preview=action==='unified-view'
+  if(preview && record)return {record,prefill:status==='unpaid'?invoicePrefill(bill):undefined}
   if(record && status==='unpaid')return {record}
-  if(action==='view'||action==='complete'){
+  if(preview||action==='view'||action==='complete'){
     const amount=Number(bill.total_amount)
     const order={status:'pending',payment_collections:[],metadata:{no_ocean_limit:bill.no_ocean_limit===true},
       payment_settings:await checkoutPaymentSettings(),items:[{title:legacyTitle(bill),quantity:1,unit_price:amount}]}
     const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',created_by:'api:woo-bill',
       customer_note:bill.customer_note||'',created_at:String(bill.date_created_gmt).replace(' ','T')+'Z'},order)
+    if(preview && status==='unpaid')Object.assign(view,invoicePrefill(bill))
     view.status=status
     if(status!=='unpaid')view.payment_methods=[]
     return {view}

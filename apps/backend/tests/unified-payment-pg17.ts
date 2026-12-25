@@ -20,7 +20,7 @@ import { createPaymentIntent, confirmCustomWebhook } from '../src/workflows/cust
 import { drainPaidNotifications } from '../src/lib/paid-notifications'
 import { prepareCustomerRetry } from '../src/lib/klarna-notifications'
 import configure from '../src/scripts/configure-store'
-import { allocatedInvoice,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
+import { allocatedInvoice,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceCompatKey, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { paymentCore } from '../src/modules/unified-payment/runtime'
@@ -78,6 +78,7 @@ function transport(assertUnlocked:(ref:string)=>Promise<void>) {
     const match=/\/v2\/checkout\/orders\/(PAYPAL\d+)(\/capture)?$/.exec(url)
     if (match) {
       const order=orders.get(match[1])!
+      if (order.missing) return Response.json({name:'RESOURCE_NOT_FOUND'},{status:404})
       if (approved && order.status==='CREATED') order.status='APPROVED'
       if (match[2]) {
         await assertUnlocked(order.purchase_units[0].custom_id)
@@ -196,7 +197,7 @@ export default async function run(args:ExecArgs) {
         'test',randomUUID(),{suppressEmail:true})
       return {kind:'invoice',token:invoiceUnifiedToken(await invoiceRecord(String(view.display_id)))}
     }
-    const core=paymentCore(container,{headers:{},socket:{},publishable_key_context:{sales_channel_ids:[channel.id]},
+    const core=paymentCore(container,{headers:{'user-agent':'Browser/709','x-real-ip':'1.1.1.1'},socket:{},publishable_key_context:{sales_channel_ids:[channel.id]},
       method:'POST',body:{},originalUrl:'/store/payments/resolve'} as any)
     const create=async(target:UnifiedTargetLocator,channel:UnifiedPaymentChannel,key:string=randomUUID())=>{
       const r={version:1 as const,target,contact}
@@ -362,6 +363,9 @@ export default async function run(args:ExecArgs) {
     const record=await invoiceRecord(String(nativeBill.display_id))
     const oldRequest={version:1 as const,contact,target:{kind:'invoice' as const,token:invoiceReturnToken(record)}}
     const oldQuote=await core.resolve(oldRequest)
+    assert.equal(oldQuote.invoice?.payment_path,undefined,'short token never upgrades to a share link')
+    assert.equal(oldQuote.invoice?.items[0].title,'Ring')
+    assert.equal(oldQuote.invoice?.email,contact.email)
     const nativeSession=await payment.createPaymentSession(record.payment_collection_id,{
       provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}})
     await db.query("INSERT INTO d4u_content_record(id,key,payload) VALUES ('legacy-auth',$1,$2)",
@@ -374,6 +378,58 @@ export default async function run(args:ExecArgs) {
       {code:'LEGACY_PAYMENT_IN_PROGRESS'})
     console.info('PASS irt lookup, previous-generation approval and native authorization guard')
 
+    async function invoiceEntry() {
+      const native=await invoice()
+      const nativeQuote=await core.resolve({version:1,target:native})
+      assert.deepEqual(nativeQuote.channels.sort(),['afterpay','applepay_hosted','klarna','ocean_card','paypal'])
+      const foreign=await core.resolve({version:1,target:native,market:{shipping_country:'us',billing_country:'ca'}})
+      assert.deepEqual(foreign.channels.sort(),['applepay_hosted','ocean_card','paypal'])
+      const nativeRecord=await invoiceRecord(nativeQuote.display_ref)
+      const alias={kind:'legacy_invoice' as const,number:nativeQuote.display_ref,key:invoiceCompatKey(nativeRecord.token)}
+      const byKey=await core.resolve({version:1,target:alias})
+      assert.equal(byKey.invoice?.payment_path,'/pay/'+invoiceUnifiedToken(nativeRecord))
+      assert.equal(byKey.target_revision,nativeQuote.target_revision)
+      await assert.rejects(core.resolve({version:1,target:{...alias,number:String(record.display_id)}}))
+      const missingPaypal=await create(alias,'paypal')
+      const paypalOrder=psp.orders.get((await intent(db,missingPaypal.ref)).provider_session_id!)!
+      paypalOrder.missing=true
+      const missingResult=await confirm(missingPaypal.return_token!)
+      assert.equal(missingResult.status,'cancelled')
+      assert.equal(missingResult.safe_to_retry,true)
+      const edited={email:'new-payer@example.test',shipping_address:{...address,address_1:'2 Main St'},
+        billing_address:{...address,address_1:'3 Main St'}}
+      const {target_revision,amount_cents,currency_code}=nativeQuote
+      const editedCard=await core.create({version:1,target:native,channel:'ocean_card',contact:edited,platform:'web',
+        target_revision,amount_cents,currency_code},randomUUID())
+      assert.ok(editedCard.next_action.type==='ocean_embedded')
+      assert.equal(editedCard.next_action.fields.billing_email,edited.email)
+      assert.equal(editedCard.next_action.fields.billing_address,'3 Main St')
+      assert.equal(editedCard.next_action.fields.terminal,'card')
+      const frozen=await one('SELECT contact_json FROM d4u_payment_contact WHERE session_id=$1',
+        [editedCard.next_action.fields.order_number])
+      assert.equal(frozen.contact_json.payer_client.client_user_agent,'Browser/709')
+      const callback=new URL(editedCard.next_action.fields.backUrl)
+      assert.equal(callback.pathname,'/pay/callback')
+      assert.equal(callback.searchParams.get('ref'),editedCard.ref)
+      assert.equal(callback.searchParams.get('rt'),editedCard.return_token)
+      await assert.rejects(core.confirm({version:1,platform:'web',intent_id:missingPaypal.ref,
+        return_token:editedCard.return_token!}),{code:'PAYMENT_NOT_FOUND'})
+      process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='false'
+      await assert.rejects(core.resolve({version:1,target:alias}),{code:'PAYMENT_NOT_FOUND'})
+      assert.equal((await notice(editedCard.ref)).status,'settled')
+      assert.equal((await confirm(editedCard.return_token!)).status,'settled')
+      process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='true'
+      const receipt=await core.resolve({version:1,target:alias})
+      assert.equal(receipt.current?.status,'settled')
+      assert.equal(receipt.invoice?.status,'paid')
+      assert.equal(receipt.invoice?.email,edited.email)
+      assert.equal(receipt.invoice?.shipping_address?.address_1,'2 Main St')
+      assert.equal(receipt.invoice?.billing_address?.address_1,'3 Main St')
+      assert.ok(receipt.invoice?.receipt_payment?.paid_at)
+      assert.equal(receipt.channels.length,0)
+      console.info('PASS Wave 2 native + payit, regions, PayPal 404, edited addresses, return binding, rollback receipt')
+    }
+    await invoiceEntry()
     const woo={kind:'legacy_invoice' as const,number:'100709',key:'wc_order_1234567890123'}
     await db.query(`CREATE TABLE IF NOT EXISTS d4u_woo_payment_link
       (order_number bigint PRIMARY KEY,key_hash text,alias_hash text,token text,amount numeric)`)
@@ -381,15 +437,31 @@ export default async function run(args:ExecArgs) {
       [woo.number,sha256(woo.number+':'+woo.key),sha256('legacy-test')])
     await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
       ['legacy-woo','order:'+woo.number,{id:woo.number,total_amount:'150',status:'wc-pending',type:'shop_order',currency:'USD',
+        billing_email:'woo@example.test',addresses:[{address_type:'billing',address_1:'55 Test St',country:'US'}],
         date_created_gmt:'2026-01-01 00:00:00'}])
     process.env.WOO_INVOICE_LINKS_ENABLED='true'
     const wooQuote=await core.resolve({target:woo,contact,version:1})
     assert.equal(wooQuote.amount_cents,15000)
+    assert.equal(wooQuote.invoice?.items[0].unit_price,150)
+    assert.equal(wooQuote.invoice?.email,'woo@example.test')
+    assert.equal(wooQuote.invoice?.shipping_address?.address_1,'55 Test St')
+    assert.ok(wooQuote.invoice?.payment_path && wooQuote.invoice.payment_path.startsWith('/pay/inv_'))
+    const wooToken={kind:'invoice' as const,token:wooQuote.invoice.payment_path.slice(5)}
+    assert.equal((await core.resolve({version:1,target:wooToken})).target_revision,wooQuote.target_revision)
     assert.equal((await one('SELECT count(*) n FROM "order" WHERE display_id=100709')).n,'0')
-    const lazy=await create(woo,'ocean_card')
+    const lazy=await create(wooToken,'ocean_card')
     assert.equal((await notice(lazy.ref)).status,'settled')
     assert.equal((await one('SELECT count(*) n FROM "order" WHERE display_id=100709')).n,'1')
-    console.info('PASS legacy payit capability read and lazy Woo invoice posting')
+    assert.equal((await core.resolve({version:1,target:woo})).invoice?.status,'paid')
+    const wooPaid=await intent(db,lazy.ref)
+    assert.equal((await one('SELECT count(*) n FROM d4u_order_payment_link WHERE external_tx_id=$1',
+      [wooPaid.provider_payment_id])).n,'1')
+    await drainPaidNotifications(container)
+    const sentWoo=psp.queue.filter(job=>job.payload.transaction_id===wooPaid.provider_payment_id)
+    assert.equal(sentWoo.length,1)
+    assert.equal(String(sentWoo[0].payload.order_no),woo.number)
+    assert.equal(sentWoo[0].routing_key,'order_paid_test')
+    console.info('PASS legacy payit capability read, lazy Woo invoice posting, paid projection and order_paid')
     const legacy=await cart()
     const legacyRequest={version:1 as const,target:legacy,contact}
     const quote=await core.resolve(legacyRequest)
@@ -501,6 +573,11 @@ export default async function run(args:ExecArgs) {
       const declined=await create(target,'klarna')
       const approved=await notice(declined.ref,'-1')
       assert.equal(approved.status,'awaiting_clearing')
+      if (target.kind==='invoice') {
+        const clearing=await core.resolve({target,version:1})
+        assert.equal(clearing.current?.clearing_kind,'ocean_80000')
+        assert.deepEqual(clearing.channels,[])
+      }
       assert.equal(approved.safe_to_retry,false)
       assert.equal((await confirm(declined.return_token!)).safe_to_retry,false)
       const row=await intent(db,declined.ref)

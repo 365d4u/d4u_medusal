@@ -71,3 +71,16 @@ test('an alien session cannot enter posting or create a replacement after a debi
     await assert.rejects(postLocally(scope,null!,row,'pc',async()=>assert.fail('posted')),/POSTING_SESSION_CONFLICT/)
   }
 })
+
+test('invoice capability and market preview cannot bypass the disabled flag or verified checkout address',()=>{
+  for (const flag of [undefined,'false','TRUE','1','true']) {
+    const env={UNIFIED_PAYMENT_INVOICE_ENABLED:flag}
+    for (const kind of ['invoice','legacy_invoice'] as const) assert.equal(enabled(kind,env),flag==='true')
+    for (const kind of ['cart','payment_card'] as const) assert.equal(enabled(kind,env),false)
+  }
+  const preview={currency:'usd',market:{shipping_country:'us',billing_country:'us'}} as Quote
+  assert.equal(eligible(preview,'klarna'),true)
+  const contact={email:'test@example.test',same_address:false,shipping_address:{country_code:'us'},billing_address:{country_code:'gb'}}
+  assert.equal(eligible({...preview,contact} as Quote,'klarna'),false)
+  assert.equal(eligible({...preview,contact} as Quote,'afterpay'),false)
+})

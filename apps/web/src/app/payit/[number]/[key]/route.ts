@@ -1,3 +1,4 @@
+import { unifiedInvoiceEnabled } from '@/lib/unified-payment-bff'
 import type { NextRequest } from 'next/server'
 import { handleLegacyInvoiceRedirect } from '@/lib/invoice-bff'
 
@@ -9,5 +10,5 @@ export async function POST(
   context: { params: Promise<{ number: string; key: string }> }
 ): Promise<Response> {
   const { number, key } = await context.params
-  return handleLegacyInvoiceRedirect(request, { number, key })
+  return handleLegacyInvoiceRedirect(request, { number, key }, { unified: await unifiedInvoiceEnabled() })
 }

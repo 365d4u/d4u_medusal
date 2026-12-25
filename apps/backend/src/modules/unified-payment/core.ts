@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { GatewayNotification, VerifiedCapture } from '../../adapters/custom-payment-gateway'
+import type { TrackingClient } from '../tracking/service'
 import { checkoutProviderId } from '../../lib/custom-payment-policy'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { notifyInstallmentChange } from '../../lib/klarna-notifications'
@@ -18,7 +19,7 @@ import { lockTarget } from '../payment-shared/target'
 import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
-type Context={pool:Pool; secret:string; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
+type Context={pool:Pool; secret:string; payerClient?:TrackingClient; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
 const final=(i:Intent)=>['settled','captured_pending_fulfillment','manual_review_required'].includes(i.status)
 const same=(i:Intent,q:Quote)=>i.target_type===q.type && i.target_id===q.id
 const adapterType=(r:UnifiedResolve)=>r.target.kind==='legacy_invoice'?'invoice':
@@ -54,11 +55,16 @@ export class UnifiedPaymentCore {
   async resolve(r:UnifiedResolve) {
     if (!enabled(r.target.kind)) absent()
     const q=await this.ctx.adapter(adapterType(r)).resolve(r)
+    // A market hint only affects the preview. Creation uses the validated payer addresses.
+    if (q.invoice) {
+      const country=q.invoice.shipping_address?.country_code||'us'
+      q.market=r.market??{shipping_country:country,billing_country:q.invoice.billing_address?.country_code||country}
+    }
     const row=await current(this.ctx.pool,q)
     if (row && !same(row,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
     return unifiedResolveResponseSchema.parse({version:1,target_type:q.type,target_revision:q.revision,display_ref:q.display,
       amount_cents:q.cents,currency_code:q.currency,channels:q.paid||row&&!retryable(row)?[]:await this.ctx.gateway.channels(q),
-      current:row?this.view(row):null})
+      ...(q.invoice && {invoice:q.invoice}),current:row?this.view(row):null})
   }
   async create(r:UnifiedCreate,key:string):Promise<UnifiedPaymentIntentResponse> {
     if (!enabled(r.target.kind)) absent()
@@ -108,7 +114,7 @@ export class UnifiedPaymentCore {
            config.environmentSnapshot==null?null:JSON.stringify(config.environmentSnapshot),sha256(this.token(id,'urt')),
            sha256(this.token(id,'upc')),r.platform,r.cancel_path,expires])
         await adapter.reserve?.(db,q,row)
-        await freeze(db,q,row)
+        await freeze(db,q,row,this.ctx.payerClient)
         return {row}
       })
       if (claim.old) {
@@ -161,7 +167,7 @@ export class UnifiedPaymentCore {
   async confirm(r:UnifiedConfirm) {
     const {rows:[i]}=await this.ctx.pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE business_env=$1
       AND return_token_hash=$2 AND return_until>now()`,[this.env,sha256(r.return_token)])
-    if (!i || i.platform!==r.platform || (r.provider_order_id && r.provider_order_id!==i.provider_session_id)) absent()
+    if (!i || (r.intent_id && r.intent_id!==i.id) || i.platform!==r.platform || (r.provider_order_id && r.provider_order_id!==i.provider_session_id)) absent()
     const row=await this.advance(i,r.cancelled?'cancel':'return')
     return {...this.view(row),...(row.cancel_path && row.status==='cancelled' && {cancel_path:row.cancel_path})}
   }
