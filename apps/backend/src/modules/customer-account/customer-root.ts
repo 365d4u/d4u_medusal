@@ -17,11 +17,15 @@ export async function hasCustomerMaster(db: Connection) {
 // A profile lookup is for internal use only. Mailbox callers must also
 // establish ownership through account authentication or the preview guard.
 type Lookup = { customer_no: string } | { email: string, medusa_customer_id?: string } | { medusa_customer_id: string }
-// Only the single, historical duplicate-mailbox flag can be superseded by
-// newer live directory evidence. The held order itself never becomes a grant.
+// New directory evidence can supersede a mailbox collision alongside known
+// order-only warnings. Unknown flags still deny access and the order stays held.
 export const historicalMailboxCollision = `s.link_source='hold' AND s.linked_customer_id IS NULL
   AND s.flow_cus_id IS NOT NULL AND s.flow_cus_id ~ '^CUS[0-9]+$'
-  AND s.issue_flags='["multi_cus_same_email"]'::jsonb`
+  AND s.issue_flags @> '["multi_cus_same_email"]'::jsonb
+  AND s.issue_flags <@ '["multi_cus_same_email","paid_gt_total",
+    "missing_total","invalid_total","negative_total","missing_paid","invalid_paid","negative_paid",
+    "missing_title","missing_status","invalid_media_url","no_preview_image","invalid_source_updated_at",
+    "sample_yp","dev_kfj"]'::jsonb`
 
 const allowed = `i.status='active'
   AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity deny

@@ -1,4 +1,5 @@
 import { localSite } from './flow-sync-fixture'
+import { customerOrderAccess } from '../src/modules/customer-account/customer-root'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomBytes } from 'node:crypto'
@@ -112,7 +113,9 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
           ('CID_'||upper(md5('explicit')),'WIN','explicit@example.test','revoked','flow',NULL,NULL);
       INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
         SELECT 'CID_'||upper(md5('win'||n)),'WIN',n||'@example.test','conflict','flow'
-        FROM unnest(ARRAY['taken','occupied','guest','verified','manual','protected','shared','free','orphan','gone','denied']) n;
+        FROM unnest(ARRAY['taken','occupied','guest','verified','manual','protected','shared','free','orphan','gone','denied','held']) n;
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
+        VALUES ('CID_'||upper(md5('held')),'OTHER','held@example.test','hold','admin_manual');
       INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
         SELECT 'CID_'||upper(md5('old'||n)),'OLD',n||'@example.test','conflict','flow'
         FROM unnest(ARRAY['shared','gone','explicit']) n;
@@ -128,7 +131,7 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     assert.equal((await state()).conflict_emails,undefined)
     const inventory=async()=>(await request('state?conflicts=1')).conflict_emails as string[]
     const emails=await inventory()
-    assert.equal(emails.length,12)
+    assert.equal(emails.length,13)
     const expected_watermark=(await state()).streams[0].cursor_ts
     const owners=emails.map(email=>({email,customer_nos:email==='shared@example.test'?['WIN','OLD']:
       email==='gone@example.test'?[]:['WIN']}))
@@ -151,5 +154,44 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     await request('apply-batch',{expected_watermark,conflict_snapshot})
     assert.deepEqual(await ids(),first)
     assert.equal(await one('SELECT 1 FROM d4u_customer_auth_mail_outbox'),undefined)
+  })
+
+  await t.test('CUS013555 reuses its account despite a historical C1 payment warning',async()=>{
+    const email='survivor@example.test'
+    await db.query(`INSERT INTO customer(id,email,has_account) VALUES ('existing','survivor@example.test',true);
+      INSERT INTO d4u_customer_profile(customer_no,source,audit_status)
+        VALUES ('CUS013555','legacy_flow_migration','bad_email');
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,audit_status) VALUES ('CUS013555','conflict_multi_cus');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
+        VALUES ('CID_'||upper(md5('survivor')),'CUS013555','survivor@example.test','conflict','flow')`)
+    const expected_watermark=(await state()).streams[0].cursor_ts
+    const sync=()=>request('apply-batch',{expected_watermark,conflict_snapshot:{
+      snapshot_at:new Date().toISOString(),conflict_emails:[],owners:[{email,customer_nos:['CUS013555']}]}})
+    const identity=()=>one(`SELECT i.status,i.medusa_customer_id,p.audit_status,s.audit_status AS mirror
+      FROM d4u_customer_identity i JOIN d4u_customer_profile p USING(customer_no)
+      JOIN d4u_flow_customer_staging s ON s.flow_cus_id=p.customer_no WHERE p.customer_no='CUS013555'`)
+    await sync()
+    assert.equal((await identity()).status,'conflict')
+    await db.query(`UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus' WHERE customer_no='CUS013555';
+      UPDATE d4u_flow_customer_staging SET audit_status='multi_email_overflow' WHERE flow_cus_id='CUS013555'`)
+    await sync()
+    assert.equal((await identity()).status,'conflict')
+    await db.query(`UPDATE d4u_flow_customer_staging SET audit_status='conflict_multi_cus' WHERE flow_cus_id='CUS013555';
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,flow_email_normalized,
+          order_no,status,audit_bucket,link_source,issue_flags,updated_at)
+        VALUES ('FS_'||upper(md5('CD26JAN0923')),'CD26JAN0923','CD26JAN0923','CUS013555','survivor@example.test',
+          'CD26JAN0923','old','C1_MULTI_CUS','hold','["multi_cus_same_email","paid_gt_total","bad_email"]',now()-interval '1 day')`)
+    await sync()
+    assert.equal((await identity()).status,'conflict')
+    await db.query(`UPDATE d4u_flow_order_staging SET issue_flags='["multi_cus_same_email","paid_gt_total"]'
+      WHERE order_no='CD26JAN0923'`)
+    await sync()
+    assert.deepEqual(await identity(),{status:'active',medusa_customer_id:'existing',audit_status:'ok',mirror:'ok'})
+    assert.equal((await customerOrderAccess(db,'existing',email))?.root_customer_no,'CUS013555')
+    assert.deepEqual(await one("SELECT link_source,linked_customer_id FROM d4u_flow_order_staging WHERE order_no='CD26JAN0923'"),
+      {link_source:'hold',linked_customer_id:null})
+    await db.query(`UPDATE d4u_flow_order_staging SET issue_flags=issue_flags || '["multi_medusa_same_email"]'
+      WHERE order_no='CD26JAN0923'`)
+    assert.equal(await customerOrderAccess(db,'existing',email),null)
   })
 })
