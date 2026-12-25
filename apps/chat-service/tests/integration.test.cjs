@@ -21,6 +21,13 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   let fail = false
   let headSize = 13
   let historyReads = 0
+  const shares = [
+    {type:'unknown',url:null,mime_type:null,file_name:null,size_bytes:null,media_state:null,expires_at:null},
+    {type:'share'},
+  ]
+  const instagram = {canonical_crm_id:'237094',workspace_id:'2',crm_conversation_id:'9300',channel:'instagram',
+    direction:'inbound',kind:'share',text:null,media_state:null,occurred_at:'2026-01-01T00:00:00Z',
+    sender:{display_name:'Private Name'},cus_code:null,medusa_customer_id:null,external_message_id:null,revision:1}
   const mock = await server(async (req,res)=>{
     if (req.method==='GET') {
       const url = new URL(req.url,'http://localhost')
@@ -28,6 +35,15 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal(req.headers['x-workspace-id'],'2')
       assert.equal(url.searchParams.get('limit'),'50')
       const crm = url.pathname.split('/')[4]
+      if (crm==='237094') {
+        const data = Array.from({length:27},(_,i)=>{
+          const row = {...instagram,crm_message_id:'ig-'+i}
+          if (i===21 || i===26) return {...row,attachments:[shares[i===21?0:1]]}
+          return {...row,kind:'text',text:'hello',attachments:[]}
+        })
+        data.push({channel:'other-network',crm_message_id:'unsupported',kind:'share'})
+        return res.end(JSON.stringify({canonical_crm_id:crm,data,nextCursor:null}))
+      }
       if (crm!=='84001') return res.end(JSON.stringify({messages:[]}))
       historyReads++
       const next = url.searchParams.has('cursor')
@@ -322,6 +338,23 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal((await sql("SELECT count(*)::int AS n FROM chat_messages WHERE medusa_customer_id='old'"))[0].n,2)
     assert.equal(historyReads,2)
   })
+  await t.test('Open API stores all 27 Instagram rows including both shares and skips only the unsupported channel',async()=>{
+    const auth = token('ig','237094')
+    const page = chatPage.parse(await req(auth,'messages'))
+    assert.equal(page.messages.length,27)
+    const media = page.messages.filter(m=>m.kind==='media')
+    assert.equal(media.length,2)
+    for (const message of media) {
+      const [file] = message.attachments
+      assert.equal(file.type,'file')
+      assert.equal(file.mediaState,'unavailable')
+      await req(auth,'media/'+file.uploadId,null,404)
+    }
+    const rows = await sql(`SELECT crm_message_id FROM chat_messages WHERE medusa_customer_id='ig'
+      AND is_history AND kind='media' ORDER BY crm_message_id`)
+    assert.deepEqual(rows.map(row=>row.crm_message_id),['ig-21','ig-26'])
+    assert.doesNotMatch(JSON.stringify(page),/Private Name|originalUrl/)
+  })
   await t.test('OAuth history retries only the denied nextCursor and stores both CRM data pages once',async test=>{
     const requests = []
     let grants = 0
@@ -410,6 +443,19 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.deepEqual(calls.slice(-2),[['nack',false,false],'ack'])
     const [stored] = await sql("SELECT crm_revision FROM chat_messages WHERE crm_message_id='160'")
     assert.equal(stored.crm_revision,'5')
+    const updates = [...shares.map(file=>({attachments:[file]})),{kind:'story_reply',attachments:[]},
+      {channel:'other-network'}]
+    for (const [i,extra] of updates.entries()) {
+      const data = {...instagram,...extra,crm_message_id:'mq-ig-'+i}
+      await deliver({fields,content:Buffer.from(JSON.stringify({type,data}))})
+    }
+    assert.deepEqual(calls.slice(-4),['ack','ack','ack','ack'])
+    const received = await sql(`SELECT kind,attachments_json->0->>'type' AS file,attachments_json->0->>'mediaState' AS state
+      FROM chat_messages WHERE medusa_customer_id='ig' AND NOT is_history ORDER BY crm_message_id`)
+    assert.deepEqual(received,[
+      {kind:'media',file:'file',state:'unavailable'},{kind:'media',file:'file',state:'unavailable'},
+      {kind:'text',file:null,state:null},
+    ])
     await deliver({fields,content:Buffer.from('not-json')})
     assert.deepEqual(calls.at(-1),['nack',false,false])
     await deliver(null)

@@ -160,7 +160,7 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
       if (prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
       return {m:prior,deduplicated:true}
     }
-    const data:CrmVisibleMessage = {...input,direction:'outbound',status:'sent',revision:'0',is_edited:false}
+    const data:CrmVisibleMessage = {...input,sender:undefined,direction:'outbound',status:'sent',revision:'0',is_edited:false}
     const b = await resolve(tx,data)
     if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
     const change = await apply(tx,b,{type:'customer.visible_message.upserted',data})

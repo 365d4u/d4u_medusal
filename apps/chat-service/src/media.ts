@@ -115,8 +115,10 @@ function allowedFile(item:{type:string;originalUrl:string}) {
 }
 
 export function crmFiles(data:import('./contracts').CrmVisibleMessage) {
-  return data.attachments.map(f=>({
-    uploadId:randomUUID(),type:f.type,originalUrl:f.url ?? f.originalUrl,
-    mediaState:f.media_state ?? data.media_state ?? (f.url || f.originalUrl?'ready':'unavailable'),
-  }))
+  return data.attachments.map(f=>{
+    const originalUrl = f.url ?? f.originalUrl
+    const state = f.media_state ?? data.media_state
+    return {uploadId:randomUUID(),type:f.type,originalUrl,
+      mediaState:state==='pending'?'pending':originalUrl ? state ?? 'ready' : 'unavailable'}
+  })
 }
