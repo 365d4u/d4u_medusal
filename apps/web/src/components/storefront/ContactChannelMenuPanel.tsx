@@ -429,13 +429,13 @@ export function ContactChannelMenuPanel({
               tabIndex={tabIndex}
               onClick={() => onNavigateLinkClick?.()}
               data-testid={`${testIdPrefix}-signin-live-chat`}
-              className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-2.5 text-left text-[13px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
             >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <MessageCircle className="h-4 w-4 shrink-0 text-[#C5A059]" aria-hidden="true" />
-                <span className="truncate">Sign in to Live Chat &amp; View History</span>
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#C5A059]" aria-hidden="true" />
+                <span className="leading-snug">Sign in to Live Chat &amp; View History</span>
               </span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-white/80" aria-hidden="true" />
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
             </Link>
           </div>
         ) : null}
