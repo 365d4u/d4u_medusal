@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import {
   memo,
   useCallback,
@@ -39,10 +40,16 @@ import {
 import { StoreApiError } from '@/lib/store-api'
 import { trackOpenContactWidget } from '@/lib/tracking'
 import { ChannelGlyph, ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { useOrderReadContext } from './OrderReadContext'
+
+const OmniLiveChat = dynamic(
+  () => import('@/components/live-chat/OmniLiveChat').then((mod) => mod.OmniLiveChat),
+  { ssr: false }
+)
 
 const channels: Record<ChatChannel, string> = {
   instagram: 'Instagram',
@@ -1080,12 +1087,43 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
 }
 
 export function AccountChatHistory({ ctx }: { ctx?: AccountShellContext } = {}) {
+  const readCtx = useOrderReadContext()
+  const liveChat = useOptionalLiveChat()
+
+  // Strictly isolate read-only staff preview from Live Chat.
+  const renderLiveOrHistory = (shellCtx: AccountShellContext) => {
+    if (!readCtx.readOnlyPreview && liveChat?.enabled) {
+      return (
+        <div data-testid="account-chat-history-live" className="min-w-0 md:space-y-4">
+          <div className="hidden md:flex items-center justify-between gap-2">
+            <h1 className="m-0 font-serif-luxury text-4xl font-semibold text-[#0B0B0B]">
+              Messages
+            </h1>
+          </div>
+          <OmniLiveChat
+            variant="page"
+            tokenManager={liveChat.tokenManager}
+            enabled={liveChat.enabled}
+            initialProductContext={liveChat.pendingProductContext}
+            onProductContextConsumed={liveChat.clearPendingProductContext}
+            onUnreadCountChange={liveChat.setUnreadCount}
+            onSessionInvalid={() => {
+              liveChat.markSessionExpired()
+              shellCtx.redirectToLogin('expired')
+            }}
+          />
+        </div>
+      )
+    }
+    return <ChatContent ctx={shellCtx} />
+  }
+
   if (ctx) {
-    return <ChatContent ctx={ctx} />
+    return renderLiveOrHistory(ctx)
   }
   return (
     <AccountShell activeTab="chat-history" hideMobileChrome>
-      {(ctx) => <ChatContent ctx={ctx} />}
+      {(shellCtx) => renderLiveOrHistory(shellCtx)}
     </AccountShell>
   )
 }

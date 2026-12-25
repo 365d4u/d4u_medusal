@@ -1,3 +1,4 @@
+import { setLiveChatAuthHint } from './live-chat/guards.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
 import type { ChatHistoryPage, PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
@@ -341,8 +342,26 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
   '/account/products',
   '/account/wishlist',
   '/account/chat-history',
+  '/account/messages',
   '/account/checkout-resume',
 ])
+
+function isAllowedMessagesSearch(searchParams: URLSearchParams): boolean {
+  const entries = Array.from(searchParams.entries())
+  if (entries.length === 0) return true
+  const allowedKeys = new Set(['productId', 'orderId', 'handle'])
+  const seenKeys = new Set<string>()
+  for (const [key, value] of entries) {
+    if (!allowedKeys.has(key) || seenKeys.has(key)) return false
+    seenKeys.add(key)
+    if (key === 'handle') {
+      if (!/^[A-Za-z0-9._-]{1,160}$/.test(value)) return false
+    } else if (!/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+      return false
+    }
+  }
+  return true
+}
 
 const ALLOWED_EXACT_STOREFRONT_PATHS = new Set(['/cart', '/shop', '/customer-says'])
 const MAX_ACCOUNT_NEXT_PATH_LENGTH = 256
@@ -500,11 +519,12 @@ export function sanitizeAccountNextPath(
   }
 
   const isAllowedAccountPath =
-    parsed.search === '' &&
-    (ALLOWED_EXACT_ACCOUNT_PATHS.has(pathname) ||
-      /^\/account\/orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
-      /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
-      /^\/account\/custom-orders\/studio\/[A-Z0-9](?:[A-Z0-9_-]|%20|%2F){0,79}$/.test(pathname))
+    (parsed.search === '' &&
+      (ALLOWED_EXACT_ACCOUNT_PATHS.has(pathname) ||
+        /^\/account\/orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
+        /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
+        /^\/account\/custom-orders\/studio\/[A-Z0-9](?:[A-Z0-9_-]|%20|%2F){0,79}$/.test(pathname))) ||
+    (pathname === '/account/messages' && isAllowedMessagesSearch(parsed.searchParams))
 
   const isAllowedStorefrontPath =
     (parsed.search === '' && ALLOWED_EXACT_STOREFRONT_PATHS.has(pathname)) ||
@@ -816,6 +836,7 @@ export async function fetchAccountSession(
         ? res.customer.id.trim()
         : null
     if (res.authenticated && resolvedId) {
+      setLiveChatAuthHint(true)
       if (accountSessionCustomerId && accountSessionCustomerId !== resolvedId) {
         bumpAccountAuthEpoch(true, resolvedId)
       } else {
@@ -829,6 +850,7 @@ export async function fetchAccountSession(
         })
       }
     } else if (!res.authenticated) {
+      setLiveChatAuthHint(false)
       if (accountSessionActive === true || accountSessionCustomerId !== null) {
         bumpAccountAuthEpoch(false, null)
       } else {
@@ -866,6 +888,7 @@ function onAccountAuthSuccess(
     typeof result?.customer?.id === 'string' && result.customer.id.trim()
       ? result.customer.id.trim()
       : null
+  setLiveChatAuthHint(Boolean(customerId))
   bumpAccountAuthEpoch(true, customerId)
 
   emittingLocalAccountSessionChange = true
@@ -1064,6 +1087,7 @@ export async function logoutAccount(
 
   if (localCleared || ok) {
     ensureAccountAuthEpochSubscription()
+    setLiveChatAuthHint(false)
     bumpAccountAuthEpoch(false, null)
     clearLegacyCustomerSessionStorage()
     clearConfirmedWishlistState()

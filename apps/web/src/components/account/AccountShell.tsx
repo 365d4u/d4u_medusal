@@ -26,6 +26,7 @@ import {
 } from '@/lib/account-session-guard'
 import { subscribeSessionChanges } from '@/lib/store-api'
 import { useCart } from '@/components/cart/CartProvider'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
@@ -173,6 +174,8 @@ export function AccountShellFrame({
 }: AccountShellFrameProps) {
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
+  const liveChat = useOptionalLiveChat()
+  const unreadMessages = !previewMode && liveChat?.enabled ? liveChat.unreadCount : 0
   const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
   const visibleNavItems =
     previewMode && previewHiddenTabs
@@ -244,6 +247,10 @@ export function AccountShellFrame({
               item.key === activeTab ||
               (item.key === 'orders' &&
                 (activeTab === 'products' || activeTab === 'custom-orders'))
+            const itemLabel =
+              !previewMode && item.key === 'chat-history' ? 'Messages' : item.label
+            const itemHref =
+              !previewMode && item.key === 'chat-history' ? '/account/messages' : item.href
             const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
             const isBlockedInPreview = previewMode && !previewHref
             const ownedByMobileTabBar =
@@ -252,7 +259,7 @@ export function AccountShellFrame({
             return (
               <Link
                 key={item.key}
-                href={previewHref ?? item.href}
+                href={previewHref ?? itemHref}
                 prefetch={previewMode ? false : undefined}
                 aria-current={isActive ? 'page' : undefined}
                 title={isBlockedInPreview ? previewBlockedTitle : undefined}
@@ -261,7 +268,7 @@ export function AccountShellFrame({
                   isBlockedInPreview
                     ? (e) => {
                         e.preventDefault()
-                        onPreviewNavBlocked?.(item.label)
+                        onPreviewNavBlocked?.(itemLabel)
                       }
                     : undefined
                 }
@@ -278,11 +285,19 @@ export function AccountShellFrame({
                 {!previewMode && item.key === 'overview' ? (
                   <>
                     <span className="md:hidden">Account</span>
-                    <span className="hidden md:inline">{item.label}</span>
+                    <span className="hidden md:inline">{itemLabel}</span>
                   </>
                 ) : (
-                  <span>{item.label}</span>
+                  <span>{itemLabel}</span>
                 )}
+                {!previewMode && item.key === 'chat-history' && unreadMessages > 0 ? (
+                  <span
+                    data-testid="account-mobile-nav-unread"
+                    className="inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#C81E1E] px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+                  >
+                    {unreadMessages > 99 ? '99+' : unreadMessages}
+                  </span>
+                ) : null}
               </Link>
             )
           })}
@@ -318,12 +333,16 @@ export function AccountShellFrame({
                 item.key === activeTab ||
                 (item.key === 'orders' &&
                   (activeTab === 'products' || activeTab === 'custom-orders'))
+              const itemLabel =
+                !previewMode && item.key === 'chat-history' ? 'Messages' : item.label
+              const itemHref =
+                !previewMode && item.key === 'chat-history' ? '/account/messages' : item.href
               const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
               const isBlockedInPreview = previewMode && !previewHref
               return (
                 <Link
                   key={item.key}
-                  href={previewHref ?? item.href}
+                  href={previewHref ?? itemHref}
                   prefetch={previewMode ? false : undefined}
                   aria-current={isActive ? 'page' : undefined}
                   title={isBlockedInPreview ? previewBlockedTitle : undefined}
@@ -331,7 +350,7 @@ export function AccountShellFrame({
                     isBlockedInPreview
                       ? (e) => {
                           e.preventDefault()
-                          onPreviewNavBlocked?.(item.label)
+                          onPreviewNavBlocked?.(itemLabel)
                         }
                       : undefined
                   }
@@ -345,8 +364,16 @@ export function AccountShellFrame({
                     <span className={isActive ? 'text-[#C9A96E]' : 'text-[#737373]'}>
                       {item.icon}
                     </span>
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate">{itemLabel}</span>
                   </span>
+                  {!previewMode && item.key === 'chat-history' && unreadMessages > 0 ? (
+                    <span
+                      data-testid="account-sidebar-messages-unread"
+                      className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
+                    >
+                      {unreadMessages > 99 ? '99+' : unreadMessages}
+                    </span>
+                  ) : null}
                 </Link>
               )
             })}

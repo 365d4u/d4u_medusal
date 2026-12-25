@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import { useOptionalCart } from '@/components/cart/CartProvider'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { MobileMessageGuestSheet } from '@/components/layout/MobileMessageGuestSheet'
 import {
   fetchAccountSession,
@@ -36,6 +37,7 @@ import {
   MOBILE_TABBAR_HOME_HREF,
   MOBILE_TABBAR_ME_HREF,
   MOBILE_TABBAR_MESSAGE_HREF,
+  MOBILE_TABBAR_MESSAGES_LIVE_HREF,
   MOBILE_TABBAR_ORDERS_HREF,
   MOBILE_TABBAR_ORDERS_TOOLTIP_DELAY_MS,
   MOBILE_TABBAR_ORDERS_TOOLTIP_DURATION_MS,
@@ -103,6 +105,7 @@ export function MobileBottomTabBar() {
   const pathname = usePathname()
   const router = useRouter()
   const cart = useOptionalCart()
+  const liveChat = useOptionalLiveChat()
 
   const [mounted, setMounted] = useState(false)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
@@ -387,9 +390,9 @@ export function MobileBottomTabBar() {
     }
   }, [guestSheetOpen, visible])
 
-  const navigateToChatHistory = useCallback(
-    (refreshOnSpa = false) => {
-      navigateRespectingPrivacyBoundary(MOBILE_TABBAR_MESSAGE_HREF, (href) => {
+  const navigateToChatDestination = useCallback(
+    (destination: string, refreshOnSpa = false) => {
+      navigateRespectingPrivacyBoundary(destination, (href) => {
         router.push(href)
         if (refreshOnSpa) {
           router.refresh()
@@ -398,6 +401,15 @@ export function MobileBottomTabBar() {
     },
     [router]
   )
+
+  const resolveAuthenticatedMessageHref = useCallback(async (): Promise<string> => {
+    if (liveChat?.enabled) return MOBILE_TABBAR_MESSAGES_LIVE_HREF
+    if (liveChat) {
+      const status = await liveChat.refreshAvailability({ force: false })
+      if (status === 'enabled') return MOBILE_TABBAR_MESSAGES_LIVE_HREF
+    }
+    return MOBILE_TABBAR_MESSAGE_HREF
+  }, [liveChat])
 
   const closeGuestSheet = useCallback((restoreFocus = false) => {
     setGuestSheetOpen(false)
@@ -414,9 +426,10 @@ export function MobileBottomTabBar() {
       closeGuestSheet(true)
       return
     }
+    const currentNormalized = normalizeMobileTabPathname(effectivePathnameRef.current)
     if (
-      normalizeMobileTabPathname(effectivePathnameRef.current) ===
-      MOBILE_TABBAR_MESSAGE_HREF
+      currentNormalized === MOBILE_TABBAR_MESSAGE_HREF ||
+      currentNormalized === MOBILE_TABBAR_MESSAGES_LIVE_HREF
     ) {
       smoothScrollToTop()
       return
@@ -464,7 +477,9 @@ export function MobileBottomTabBar() {
       if (session.authenticated && session.customer) {
         setGuestSheetOpen(false)
         cart?.setDrawerOpen(false)
-        navigateToChatHistory(false)
+        const targetHref = await resolveAuthenticatedMessageHref()
+        if (!isOpStillActive()) return
+        navigateToChatDestination(targetHref, false)
         return
       }
 
@@ -490,7 +505,8 @@ export function MobileBottomTabBar() {
     closeGuestSheet,
     dismissOrdersTooltip,
     guestSheetOpen,
-    navigateToChatHistory,
+    navigateToChatDestination,
+    resolveAuthenticatedMessageHref,
   ])
 
   const handleGuestAuthenticated = useCallback(
@@ -531,18 +547,28 @@ export function MobileBottomTabBar() {
 
       if (sessionOrRouteChanged()) return
       setGuestSheetOpen(false)
-      navigateToChatHistory(true)
+      const targetHref = liveChat
+        ? (await liveChat.refreshAvailability({ force: true })) === 'enabled'
+          ? MOBILE_TABBAR_MESSAGES_LIVE_HREF
+          : MOBILE_TABBAR_MESSAGE_HREF
+        : MOBILE_TABBAR_MESSAGE_HREF
+      if (sessionOrRouteChanged()) return
+      navigateToChatDestination(targetHref, true)
     },
-    [cart, navigateToChatHistory]
+    [cart, liveChat, navigateToChatDestination]
   )
 
   if (!visible) return null
 
   const itemCount = cart?.itemCount ?? 0
   const bagOpen = Boolean(cart?.drawerOpen)
+  const normalizedEffective = normalizeMobileTabPathname(effectivePathname)
   const isOnChatHistoryRoute =
-    normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_MESSAGE_HREF
+    normalizedEffective === MOBILE_TABBAR_MESSAGE_HREF ||
+    normalizedEffective === MOBILE_TABBAR_MESSAGES_LIVE_HREF
   const isMessageCurrent = isOnChatHistoryRoute && !guestSheetOpen
+  const unreadMessagesCount =
+    liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
   const activeTab = getActiveMobileTabId(effectivePathname, {
     bagOpen,
     messageMenuOpen: guestSheetOpen,
@@ -819,13 +845,22 @@ export function MobileBottomTabBar() {
                     }`}
                     strokeWidth={isMessageCurrent ? 2.2 : 1.95}
                   />
-                  <span
-                    data-testid="mobile-tab-message-gold-dot"
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
-                      isMessageCurrent ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
-                    }`}
-                  />
+                  {unreadMessagesCount > 0 ? (
+                    <span
+                      data-testid="mobile-tab-message-unread-badge"
+                      className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full border-[1.5px] border-white bg-[#C81E1E] px-1 text-[9.5px] font-bold leading-none text-white tabular-nums"
+                    >
+                      {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="mobile-tab-message-gold-dot"
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
+                        isMessageCurrent ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
+                      }`}
+                    />
+                  )}
                 </>
               )}
             </span>

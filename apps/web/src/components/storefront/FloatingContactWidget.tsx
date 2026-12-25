@@ -15,6 +15,7 @@ import {
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
   ChatBubbleDotsGlyph,
@@ -190,6 +191,7 @@ function isElementFocusableAndVisible(
 export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
   const contactChannels = useContactChannels()
+  const liveChat = useOptionalLiveChat()
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
@@ -348,6 +350,11 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           : null
       setReferenceOrderNo(safeOrderNo)
       returnFocusElRef.current = detail?.returnFocusEl ?? triggerRef.current
+      if (liveChat?.enabled && liveChat.isAuthenticated && !isMobileViewport) {
+        setOpen(false)
+        liveChat.openLiveChat(safeOrderNo ? { orderId: safeOrderNo } : null)
+        return
+      }
       notifyContactMenuOpened('floating_contact_widget')
       setOpen(true)
       setFocusSeq((seq) => seq + 1)
@@ -356,7 +363,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     return () => {
       window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
     }
-  }, [layoutMode])
+  }, [isMobileViewport, layoutMode, liveChat])
 
   // Reset panel body scroll position to top and move focus to the first channel row inside the panel
   useEffect(() => {
@@ -669,11 +676,18 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         }
       : undefined
 
+  const liveChatActiveDesktop =
+    Boolean(liveChat?.enabled && liveChat.isAuthenticated && !isMobileViewport)
+  const liveChatUnread =
+    liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
+  const hideTriggerForLiveChatDrawer =
+    liveChatActiveDesktop && Boolean(liveChat?.drawerOpen)
+
   const contact = showContact && (
     <aside
       ref={rootRef}
       aria-label="365D4U direct contact concierge"
-      aria-hidden={hideForMobileProtectedZone || undefined}
+      aria-hidden={hideForMobileProtectedZone || hideTriggerForLiveChatDrawer || undefined}
       data-testid="floating-contact-widget"
       data-layout-mode={layoutMode}
       data-open={open ? 'true' : 'false'}
@@ -683,12 +697,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
       } ${
-        hideTriggerForMobileTabBar && !open ? 'hidden md:flex' : 'flex'
+        hideTriggerForLiveChatDrawer
+          ? 'hidden'
+          : hideTriggerForMobileTabBar && !open
+            ? 'hidden md:flex'
+            : 'flex'
       } flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${
         hideForMobileProtectedZone ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {open ? (
+      {open && !liveChatActiveDesktop ? (
         <ContactChannelMenuPanel
           id={panelId}
           panelRef={panelRef}
@@ -711,6 +729,11 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         type="button"
         tabIndex={hideForMobileProtectedZone ? -1 : 0}
         onClick={() => {
+          if (liveChatActiveDesktop) {
+            setOpen(false)
+            liveChat?.toggleLiveChatDrawer()
+            return
+          }
           if (open) {
             returnFocusElRef.current = triggerRef.current
             closePanel(true)
@@ -721,8 +744,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
             setOpen(true)
           }
         }}
-        aria-label={open ? 'Close contact concierge' : 'Contact us'}
-        aria-expanded={open}
+        aria-label={
+          liveChatActiveDesktop
+            ? liveChatUnread > 0
+              ? `Open Live Chat (${liveChatUnread} unread)`
+              : 'Open Live Chat'
+            : open
+              ? 'Close contact concierge'
+              : 'Contact us'
+        }
+        aria-expanded={liveChatActiveDesktop ? Boolean(liveChat?.drawerOpen) : open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
@@ -733,8 +764,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         <MobileMedallionGlyph open={open} />
         <BrandBadgeGlyph />
         <span className="hidden sm:inline text-[14.5px] font-bold leading-none tracking-[-0.01em] text-[#111111] whitespace-nowrap">
-          Contact us
+          {liveChatActiveDesktop ? 'Messages' : 'Contact us'}
         </span>
+        {liveChatActiveDesktop && liveChatUnread > 0 ? (
+          <span
+            data-testid="floating-contact-unread-badge"
+            className="hidden sm:inline-flex h-[19px] min-w-[19px] items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
+          >
+            {liveChatUnread > 99 ? '99+' : liveChatUnread}
+          </span>
+        ) : null}
         <ChevronUp
           aria-hidden="true"
           data-testid="floating-contact-trigger-chevron"

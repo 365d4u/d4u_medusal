@@ -1,0 +1,592 @@
+import {
+  chatBootstrap,
+  chatPage,
+  chatReadResponse,
+  chatSessionResponse,
+  chatStreamEvent,
+  chatUploadPrepared,
+  omniChatMessage,
+} from '@d4u/contracts/live-chat'
+import { sanitizeLiveChatUrl, setLiveChatAuthHint } from './guards'
+import type {
+  ActiveChatSession,
+  ChatBootstrap,
+  ChatPage,
+  ChatSend,
+  ChatSessionProbeResult,
+  ChatStreamEvent,
+  ChatUploadPrepare,
+  LiveChatChannelFilter,
+  OmniChatMessage,
+} from './types'
+
+const TOKEN_REFRESH_LEAD_MS = 60_000
+const CHAT_REQUEST_TIMEOUT_MS = 15_000
+
+export class LiveChatApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message?: string) {
+    super(message || code)
+    this.name = 'LiveChatApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export async function requestChatSession(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
+): Promise<ChatSessionProbeResult> {
+  try {
+    const response = await fetchImpl('/account/api/chat-session', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal,
+    })
+
+    if (response.status === 401 || response.status === 403) {
+      setLiveChatAuthHint(false)
+      return { status: 'unauthenticated' }
+    }
+
+    if (!response.ok) {
+      return { status: 'unavailable' }
+    }
+
+    const raw = await response.json()
+    const parsed = chatSessionResponse.safeParse(raw)
+    if (!parsed.success) {
+      return { status: 'unavailable' }
+    }
+
+    if (!parsed.data.enabled) {
+      return { status: 'disabled' }
+    }
+
+    const safeBase = sanitizeLiveChatUrl(parsed.data.chat_api_base_url, {
+      allowLoopbackHttp: true,
+    })
+    if (!safeBase) {
+      return { status: 'unavailable' }
+    }
+
+    const expiresAtMs = Date.parse(parsed.data.expires_at)
+    if (!Number.isFinite(expiresAtMs)) {
+      return { status: 'unavailable' }
+    }
+
+    setLiveChatAuthHint(true)
+    return {
+      status: 'enabled',
+      session: {
+        token: parsed.data.token,
+        expiresAt: parsed.data.expires_at,
+        expiresAtMs,
+        apiBaseUrl: safeBase.replace(/\/+$/, ''),
+      },
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err
+    }
+    return { status: 'unavailable' }
+  }
+}
+
+export class LiveChatTokenManager {
+  private session: ActiveChatSession | null = null
+  private inflightRefresh: Promise<ChatSessionProbeResult> | null = null
+  private readonly fetchImpl: typeof fetch
+  private readonly nowMs: () => number
+
+  constructor(options?: { fetchImpl?: typeof fetch; nowMs?: () => number }) {
+    this.fetchImpl = options?.fetchImpl ?? ((...args) => fetch(...args))
+    this.nowMs = options?.nowMs ?? (() => Date.now())
+  }
+
+  get current(): ActiveChatSession | null {
+    return this.session
+  }
+
+  clear(): void {
+    this.session = null
+    this.inflightRefresh = null
+  }
+
+  async ensureSession(forceRefresh = false): Promise<ChatSessionProbeResult> {
+    const now = this.nowMs()
+    if (
+      !forceRefresh &&
+      this.session &&
+      this.session.expiresAtMs - now > TOKEN_REFRESH_LEAD_MS
+    ) {
+      return { status: 'enabled', session: this.session }
+    }
+
+    if (this.inflightRefresh) {
+      return this.inflightRefresh
+    }
+
+    const pending = requestChatSession(this.fetchImpl).then((result) => {
+      if (result.status === 'enabled') {
+        this.session = result.session
+      } else if (result.status === 'unauthenticated' || result.status === 'disabled') {
+        this.session = null
+      }
+      return result
+    })
+
+    this.inflightRefresh = pending
+    try {
+      return await pending
+    } finally {
+      if (this.inflightRefresh === pending) {
+        this.inflightRefresh = null
+      }
+    }
+  }
+
+  async fetchAuthorized(
+    path: string,
+    init: RequestInit = {},
+    allowRetry = true
+  ): Promise<Response> {
+    const ensured = await this.ensureSession(false)
+    if (ensured.status !== 'enabled') {
+      throw new LiveChatApiError(
+        ensured.status === 'unauthenticated' ? 401 : 503,
+        ensured.status === 'unauthenticated' ? 'AUTH_REQUIRED' : 'CHAT_UNAVAILABLE'
+      )
+    }
+
+    const url = `${ensured.session.apiBaseUrl}/v1/chat${path}`
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${ensured.session.token}`)
+
+    const response = await this.fetchImpl(url, {
+      ...init,
+      headers,
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    })
+
+    if (response.status === 401 && allowRetry) {
+      const refreshed = await this.ensureSession(true)
+      if (refreshed.status === 'enabled') {
+        const retryHeaders = new Headers(init.headers)
+        retryHeaders.set('Authorization', `Bearer ${refreshed.session.token}`)
+        return this.fetchImpl(`${refreshed.session.apiBaseUrl}/v1/chat${path}`, {
+          ...init,
+          headers: retryHeaders,
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+        })
+      }
+    }
+
+    return response
+  }
+}
+
+async function parseErrorResponse(response: Response): Promise<LiveChatApiError> {
+  let code = `HTTP_${response.status}`
+  try {
+    const json = (await response.json()) as { code?: unknown }
+    if (typeof json?.code === 'string' && json.code.trim()) {
+      code = json.code.trim()
+    }
+  } catch {
+    // Ignore non-JSON error responses.
+  }
+  return new LiveChatApiError(response.status, code)
+}
+
+export async function fetchChatBootstrap(
+  manager: LiveChatTokenManager,
+  signal?: AbortSignal
+): Promise<ChatBootstrap> {
+  const response = await manager.fetchAuthorized('/bootstrap', {
+    method: 'GET',
+    signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatBootstrap.parse(await response.json())
+}
+
+export async function fetchChatMessages(
+  manager: LiveChatTokenManager,
+  options: {
+    channel?: LiveChatChannelFilter
+    beforeSeq?: string
+    afterSeq?: string
+    limit?: number
+    signal?: AbortSignal
+  } = {}
+): Promise<ChatPage> {
+  const params = new URLSearchParams()
+  if (options.channel && options.channel !== 'all') {
+    params.set('channel', options.channel)
+  }
+  if (options.beforeSeq) {
+    params.set('before_seq', options.beforeSeq)
+  }
+  if (options.afterSeq) {
+    params.set('after_seq', options.afterSeq)
+  }
+  if (options.limit) {
+    params.set('limit', String(options.limit))
+  }
+  const qs = params.toString()
+  const response = await manager.fetchAuthorized(
+    `/messages${qs ? `?${qs}` : ''}`,
+    { method: 'GET', signal: options.signal }
+  )
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatPage.parse(await response.json())
+}
+
+export async function sendChatMessage(
+  manager: LiveChatTokenManager,
+  payload: ChatSend,
+  signal?: AbortSignal
+): Promise<OmniChatMessage> {
+  const response = await manager.fetchAuthorized('/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': payload.client_message_id,
+    },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return omniChatMessage.parse(await response.json())
+}
+
+export async function markChatRead(
+  manager: LiveChatTokenManager,
+  lastReadSequenceId: string,
+  signal?: AbortSignal
+): Promise<{ lastReadSequenceId: string; unreadCount: number }> {
+  const response = await manager.fetchAuthorized('/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ last_read_sequence_id: lastReadSequenceId }),
+    signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatReadResponse.parse(await response.json())
+}
+
+export async function prepareChatUpload(
+  manager: LiveChatTokenManager,
+  input: ChatUploadPrepare,
+  signal?: AbortSignal
+): Promise<{
+  uploadId: string
+  putUrl: string
+  headers: { 'Content-Type': ChatUploadPrepare['mime_type']; 'If-None-Match': '*' }
+}> {
+  const response = await manager.fetchAuthorized('/uploads/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  const parsed = chatUploadPrepared.parse(await response.json())
+  const safePutUrl = sanitizeLiveChatUrl(parsed.putUrl, { allowLoopbackHttp: true })
+  if (!safePutUrl) {
+    throw new LiveChatApiError(502, 'UPLOAD_URL_INVALID')
+  }
+  return { ...parsed, putUrl: safePutUrl }
+}
+
+export function uploadBlobToPresignedUrl(
+  putUrl: string,
+  headers: Record<string, string>,
+  blob: Blob,
+  options?: {
+    onProgress?: (percent: number) => void
+    signal?: AbortSignal
+    fetchImpl?: typeof fetch
+  }
+): Promise<void> {
+  const safePutUrl = sanitizeLiveChatUrl(putUrl, { allowLoopbackHttp: true })
+  if (!safePutUrl) {
+    return Promise.reject(new LiveChatApiError(400, 'UPLOAD_URL_INVALID'))
+  }
+
+  if (typeof XMLHttpRequest !== 'undefined' && !options?.fetchImpl) {
+    return new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('PUT', safePutUrl, true)
+      xhr.timeout = 60_000
+
+      for (const [key, value] of Object.entries(headers)) {
+        xhr.setRequestHeader(key, value)
+      }
+
+      const onAbort = () => {
+        xhr.abort()
+        reject(new DOMException('Upload aborted', 'AbortError'))
+      }
+
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          reject(new DOMException('Upload aborted', 'AbortError'))
+          return
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      const cleanup = () => {
+        options?.signal?.removeEventListener('abort', onAbort)
+      }
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          options?.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)))
+        }
+      }
+
+      xhr.onload = () => {
+        cleanup()
+        if (xhr.status >= 200 && xhr.status < 300) {
+          options?.onProgress?.(100)
+          resolve()
+        } else {
+          reject(new LiveChatApiError(xhr.status || 500, 'UPLOAD_FAILED'))
+        }
+      }
+
+      xhr.onerror = () => {
+        cleanup()
+        reject(new LiveChatApiError(0, 'UPLOAD_NETWORK_ERROR'))
+      }
+
+      xhr.ontimeout = () => {
+        cleanup()
+        reject(new LiveChatApiError(408, 'UPLOAD_TIMEOUT'))
+      }
+
+      xhr.send(blob)
+    })
+  }
+
+  const impl = options?.fetchImpl ?? fetch
+  return impl(safePutUrl, {
+    method: 'PUT',
+    headers,
+    body: blob,
+    signal: options?.signal,
+    referrerPolicy: 'no-referrer',
+  }).then((res) => {
+    if (!res.ok) {
+      throw new LiveChatApiError(res.status, 'UPLOAD_FAILED')
+    }
+    options?.onProgress?.(100)
+  })
+}
+
+export async function completeChatUpload(
+  manager: LiveChatTokenManager,
+  uploadId: string,
+  signal?: AbortSignal
+): Promise<{ uploadId: string; type: string; mimeType: string; sizeBytes: number }> {
+  const response = await manager.fetchAuthorized('/uploads/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ upload_id: uploadId }),
+    signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return response.json() as Promise<{
+    uploadId: string
+    type: string
+    mimeType: string
+    sizeBytes: number
+  }>
+}
+
+export async function fetchPrivateMediaObjectUrl(
+  manager: LiveChatTokenManager,
+  uploadId: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer =
+    controller && typeof setTimeout === 'function'
+      ? setTimeout(() => controller.abort(), CHAT_REQUEST_TIMEOUT_MS)
+      : null
+  const onOuterAbort = () => controller?.abort()
+  signal?.addEventListener('abort', onOuterAbort, { once: true })
+
+  try {
+    const response = await manager.fetchAuthorized(
+      `/media/${encodeURIComponent(uploadId)}`,
+      {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller?.signal ?? signal,
+      }
+    )
+    if (!response.ok) throw await parseErrorResponse(response)
+    const blob = await response.blob()
+    if (!blob || blob.size === 0) {
+      throw new LiveChatApiError(404, 'MEDIA_UNAVAILABLE')
+    }
+    return URL.createObjectURL(blob)
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    signal?.removeEventListener('abort', onOuterAbort)
+  }
+}
+
+export interface ParsedSseFrame {
+  id?: string
+  event?: string
+  data: string
+}
+
+/**
+ * Pure incremental SSE frame parser for `fetch` ReadableStream chunks.
+ */
+export function createSseFrameParser(onFrame: (frame: ParsedSseFrame) => void) {
+  let buffer = ''
+  let currentId: string | undefined
+  let currentEvent: string | undefined
+  let dataLines: string[] = []
+
+  const flushFrame = () => {
+    if (dataLines.length > 0) {
+      onFrame({
+        ...(currentId !== undefined ? { id: currentId } : {}),
+        ...(currentEvent !== undefined ? { event: currentEvent } : {}),
+        data: dataLines.join('\n'),
+      })
+    }
+    currentId = undefined
+    currentEvent = undefined
+    dataLines = []
+  }
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (line === '') {
+      flushFrame()
+      return
+    }
+    if (line.startsWith(':')) {
+      return
+    }
+    const colonIdx = line.indexOf(':')
+    const field = colonIdx === -1 ? line : line.slice(0, colonIdx)
+    let value = colonIdx === -1 ? '' : line.slice(colonIdx + 1)
+    if (value.startsWith(' ')) value = value.slice(1)
+
+    if (field === 'id') {
+      currentId = value
+    } else if (field === 'event') {
+      currentEvent = value
+    } else if (field === 'data') {
+      dataLines.push(value)
+    }
+  }
+
+  return {
+    push(chunk: string) {
+      buffer += chunk
+      let newlineIdx = buffer.indexOf('\n')
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx)
+        buffer = buffer.slice(newlineIdx + 1)
+        processLine(line)
+        newlineIdx = buffer.indexOf('\n')
+      }
+    },
+    end() {
+      if (buffer.length > 0) {
+        processLine(buffer)
+        buffer = ''
+      }
+      flushFrame()
+    },
+  }
+}
+
+export async function consumeChatEventStream(
+  manager: LiveChatTokenManager,
+  options: {
+    sinceSeq?: string
+    lastEventId?: string
+    signal: AbortSignal
+    onOpen?: () => void
+    onEvent: (event: ChatStreamEvent, eventId?: string) => void
+  }
+): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: 'text/event-stream',
+  }
+  if (options.lastEventId) {
+    headers['Last-Event-ID'] = options.lastEventId
+  }
+
+  const query =
+    !options.lastEventId && options.sinceSeq
+      ? `?since_seq=${encodeURIComponent(options.sinceSeq)}`
+      : ''
+
+  const response = await manager.fetchAuthorized(`/stream${query}`, {
+    method: 'GET',
+    headers,
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  if (!response.body) {
+    throw new LiveChatApiError(502, 'STREAM_BODY_MISSING')
+  }
+
+  options.onOpen?.()
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const parser = createSseFrameParser((frame) => {
+    try {
+      const parsedJson = JSON.parse(frame.data)
+      const validated = chatStreamEvent.safeParse(parsedJson)
+      if (validated.success) {
+        options.onEvent(validated.data, frame.id)
+      }
+    } catch {
+      // Ignore malformed frames silently.
+    }
+  })
+
+  try {
+    while (!options.signal.aborted) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (value) {
+        parser.push(decoder.decode(value, { stream: true }))
+      }
+    }
+    parser.push(decoder.decode())
+    parser.end()
+  } finally {
+    try {
+      await reader.cancel()
+    } catch {
+      // Ignore stream cancellation errors.
+    }
+  }
+}
