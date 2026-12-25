@@ -334,7 +334,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       res.end(JSON.stringify({messages:[record],next_cursor:cursor?null:'next+page'}))
     })
     test.after(()=>api.http.close())
-    const oauth = await createApp(pool,{...c,CRM_OPEN_API_BASE_URL:api.url,CRM_OPEN_API_CLIENT_ID:'local-id',
+    const oauth = await createApp(pool,{...c,CRM_OPEN_API_BASE_URL:api.url,CRM_OPEN_API_RESOURCE:api.url+'/open-api',CRM_OPEN_API_CLIENT_ID:'local-id',
       CRM_OPEN_API_CLIENT_SECRET:'local-secret',CRM_OPEN_API_BEARER_TOKEN:undefined})
     test.after(()=>oauth.app.close())
     const auth = token('oauth','84002')

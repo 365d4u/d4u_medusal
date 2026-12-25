@@ -30,7 +30,7 @@ test('history exchanges form credentials once per concurrent batch and renews 60
     res.end(JSON.stringify({messages:[]}))
   })
   t.after(()=>mock.http.close())
-  const read = historyClient(config({...env,...oauth,CRM_OPEN_API_BASE_URL:mock.url,CRM_OPEN_API_BEARER_TOKEN:'unused'}))
+  const read = historyClient(config({...env,...oauth,CRM_OPEN_API_BASE_URL:mock.url+'///',CRM_OPEN_API_BEARER_TOKEN:'unused'}))
   const signal = new AbortController().signal
   await Promise.all([read('41',undefined,signal),read('42',undefined,signal)])
   now+=239999
@@ -44,6 +44,7 @@ test('history exchanges form credentials once per concurrent batch and renews 60
     assert.match(grant.type,/^application\/x-www-form-urlencoded/)
     assert.deepEqual(Object.fromEntries(new URL('/?'+grant.body,mock.url).searchParams),{
       grant_type:'client_credentials',client_id:'id+1',client_secret:'secret&=2',scope:'message:read',
+      resource:mock.url+'/open-api',
     })
   }
   assert.deepEqual(pages.map(p=>p.token),['Bearer token1','Bearer token1','Bearer token1','Bearer token2'])
@@ -52,25 +53,31 @@ test('history exchanges form credentials once per concurrent batch and renews 60
 })
 
 test('401 refreshes OAuth once per page, rejects a second 401 and never retries 403 or a fixed token',async t=>{
-  let grants = 0
+  const resources = []
+  const resource = 'https://crm.365d4u.com/open-api'
   const requests = []
   const statuses = [401,200,401,401,403,401]
-  const mock = await server((req,res)=>{
-    if (req.url==='/custom-token') return res.end(JSON.stringify({access_token:'g'+(++grants),expires_in:'3600'}))
+  const mock = await server(async(req,res)=>{
+    if (req.url==='/custom-token') {
+      let body = ''
+      for await (const chunk of req) body+=chunk
+      resources.push(new URL('/?'+body,mock.url).searchParams.get('resource'))
+      return res.end(JSON.stringify({access_token:'g'+resources.length,expires_in:'3600'}))
+    }
     requests.push([req.headers.authorization,req.headers['x-workspace-id']])
     res.statusCode = statuses.shift() ?? 500
     res.end(JSON.stringify({messages:[]}))
   })
   t.after(()=>mock.http.close())
   const settings = {...env,CRM_OPEN_API_BASE_URL:mock.url,CRM_WORKSPACE_ID:'1',CRM_LIVE_CHAT_ACCOUNT_ID:'live_chat_official'}
-  const read = historyClient(config({...settings,...oauth,CRM_OPEN_API_TOKEN_URL:mock.url+'/custom-token'}))
+  const read = historyClient(config({...settings,...oauth,CRM_OPEN_API_TOKEN_URL:mock.url+'/custom-token',CRM_OPEN_API_RESOURCE:resource}))
   const signal = new AbortController().signal
   assert.deepEqual((await read('11','cursor',signal)).messages,[])
   await assert.rejects(read('11',undefined,signal),/history unavailable/)
   await assert.rejects(read('11',undefined,signal),/history unavailable/)
   const fixed = historyClient(config({...settings,CRM_OPEN_API_BEARER_TOKEN:'fixed'}))
   await assert.rejects(fixed('11',undefined,signal),/history unavailable/)
-  assert.equal(grants,4)
+  assert.deepEqual(resources,Array(4).fill(resource))
   assert.deepEqual(requests,['g1','g2','g2','g3','g4','fixed'].map(token=>['Bearer '+token,'1']))
   assert.equal(historyClient(config(settings)),undefined)
 })
