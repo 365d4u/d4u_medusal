@@ -72,7 +72,7 @@ export class Streams {
       close:()=>res.end(),
       send:(event,flow,history)=>{
         if (history!==a.allow_crm_history) return item.close()
-        if (!history && event.type==='message.upserted' && event.message.channel!=='web_live_chat') return
+        if (!history && event.type==='message.upserted' && event.message.channel!=='live_chat') return
         if (flow!==a.flow_crm_id || Date.now()>=a.exp*1000) return item.close()
         if (!pending) push(event)
         else if (pending.length<100) pending.push(event)

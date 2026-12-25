@@ -36,7 +36,7 @@ export const visible = `FROM chat_messages m JOIN chat_customer_bindings b USING
   WHERE m.medusa_customer_id=$1 AND b.flow_crm_id IS NOT DISTINCT FROM $2 AND NOT m.is_deleted
   AND b.allow_crm_history=$3 AND CASE WHEN $3 THEN
     m.is_local OR m.crm_id=coalesce(b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id)
-    ELSE m.channel='web_live_chat' AND NOT m.is_history END`
+    ELSE m.channel='live_chat' AND NOT m.is_history END`
 type Scope = Pick<LiveChatClaims,'sub'|'flow_crm_id'|'allow_crm_history'>
 export const scope = (a:Scope)=>[a.sub,a.flow_crm_id,a.allow_crm_history]
 
@@ -54,7 +54,7 @@ export function publicMessage(m:QueryResultRow) {
 export async function unread(db:Database,a:Scope):Promise<number> {
   const {rows:[r]} = await db.query(`SELECT count(*)::int AS n ${visible}
     AND m.direction='outbound' AND NOT m.is_history AND m.sequence_id>
-    coalesce((SELECT CASE WHEN m.channel='web_live_chat' THEN greatest(last_read_sequence_id,web_read_sequence_id)
+    coalesce((SELECT CASE WHEN m.channel='live_chat' THEN greatest(last_read_sequence_id,web_read_sequence_id)
       ELSE last_read_sequence_id END FROM chat_read_cursors WHERE medusa_customer_id=$1),0)`,scope(a))
   return r.n
 }
@@ -85,7 +85,7 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
       message = (await tx.query(`INSERT INTO chat_messages
         (id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,kind,text,
           attachments_json,context_json,external_message_id,delivery_status,occurred_at,is_local,allow_crm_history)
-        VALUES($1,$2,$3,'web_live_chat','inbound','customer',$4,$5,$6,$7,$8,$9,'queued',clock_timestamp(),true,$10)
+        VALUES($1,$2,$3,'live_chat','inbound','customer',$4,$5,$6,$7,$8,$9,'queued',clock_timestamp(),true,$10)
         RETURNING *`,[randomUUID(),a.sub,crm,a.display_name,
         media.length?'media':'text',input.text,JSON.stringify(attachments),input.context,external,a.allow_crm_history])).rows[0]
     }

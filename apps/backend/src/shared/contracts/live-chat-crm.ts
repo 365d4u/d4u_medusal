@@ -8,7 +8,7 @@ const crmId = z.union([chatSequence,numeric]).refine(s => s !== '0')
 export const crmReference = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/)
 const reference = z.union([crmReference,numeric])
 const instant = z.iso.datetime({offset:true})
-const account = z.enum(['wlc_official','wlc_testing'])
+const account = z.enum(['live_chat_official','live_chat_testing'])
 const kind = z.enum(['text','image','video','audio','file'])
 const mediaState = z.enum(['pending','ready','unavailable'])
 const grant = z.object({url:z.url(),expires_at:instant})
@@ -53,7 +53,7 @@ export const crmVisibleMessage = z.strictObject({
 export const crmOutbound = z.strictObject({
   ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
   external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
-  account_id:account,channel:z.literal('web_live_chat'),
+  account_id:account,channel:z.literal('live_chat'),
   sender:z.strictObject({role:z.enum(['support','operator','agent']),display_name:z.string()}),
 }).refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0)
 export const crmConfirmation = z.strictObject({

@@ -19,7 +19,7 @@ export function decodeEvent(c:Config,routingKey:string,body:Buffer) {
   for (const field of ['type','event_type','event_id','schema_version','workspace_id']) delete data[field]
   if (raw.revision!==undefined && data.revision===undefined) data.revision=raw.revision
   const event = crmSyncEvent.parse({type,data})
-  if (event.type==='customer.visible_message.upserted' && event.data.channel==='web_live_chat' &&
+  if (event.type==='customer.visible_message.upserted' && event.data.channel==='live_chat' &&
       event.data.account_id && event.data.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)
     throw new ChatError(400,'ACCOUNT_MISMATCH')
   return event

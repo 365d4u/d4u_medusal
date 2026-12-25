@@ -48,7 +48,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal(req.headers['idempotency-key'],input.external_message_id)
     sent.push(input)
     assert.equal(input.external_event_id,input.external_message_id)
-    assert.equal(input.account_id,'wlc_testing')
+    assert.equal(input.account_id,'live_chat_testing')
     assert.equal(input.schema_version,1)
     assert.equal(input.event_type,'customer.message.created')
     if (input.medusa_customer_id==='limited') {
@@ -67,7 +67,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     LIVE_CHAT_REDIS_URL:db.redis,LIVE_CHAT_JWT_SECRET:'test-jwt-'.repeat(5),
     CRM_LIVE_CHAT_WEBHOOK_SECRET:secret,CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:mock.url,
     LIVE_CHAT_MAX_ATTEMPTS:'2',CRM_OPEN_API_BASE_URL:mock.url,CRM_OPEN_API_BEARER_TOKEN:'test-open-api',
-    CRM_WORKSPACE_ID:'2',CRM_LIVE_CHAT_ACCOUNT_ID:'wlc_testing',
+    CRM_WORKSPACE_ID:'2',CRM_LIVE_CHAT_ACCOUNT_ID:'live_chat_testing',
     LIVE_CHAT_R2_ENDPOINT:mock.url,LIVE_CHAT_R2_PRIVATE_BUCKET:'private',LIVE_CHAT_R2_ACCESS_KEY_ID:'id',
     LIVE_CHAT_R2_SECRET_ACCESS_KEY:'secret',
   })
@@ -100,7 +100,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   }
   const sync = (type,data)=>ingest(pool,streams,decodeEvent(c,'workspace.2.'+type,Buffer.from(JSON.stringify({type,data}))))
   const echo = m=>sync('customer.visible_message.upserted',{...event,canonical_crm_id:m.crm_id ?? '701',
-    channel:'web_live_chat',account_id:m.account_id,direction:'inbound',status:'received',text:m.text,
+    channel:'live_chat',account_id:m.account_id,direction:'inbound',status:'received',text:m.text,
     crm_message_id:'crm_'+m.external_message_id,external_message_id:m.external_message_id,revision:1})
   await t.test('health, Bearer-only JWT expiry, bootstrap and input bounds',async()=>{
     assert.deepEqual((await app.inject('/health')).json(),{pg:true,redis:true})
@@ -161,13 +161,13 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.deepEqual(sent.slice(-3).map(x=>x.external_message_id),[job.key,job.key,job.key])
   })
   await t.test('raw webhook signature, age, recipient checks, deduplication, read cursor and no staff fields',async()=>{
-    const data = {canonical_crm_id:'701',crm_message_id:'101',crm_conversation_id:'100',channel:'web_live_chat',
-      account_id:'wlc_testing',idempotency_key:'send-1',send_command_id:'cmd1',medusa_customer_id:'alice',
+    const data = {canonical_crm_id:'701',crm_message_id:'101',crm_conversation_id:'100',channel:'live_chat',
+      account_id:'live_chat_testing',idempotency_key:'send-1',send_command_id:'cmd1',medusa_customer_id:'alice',
       external_conversation_id:sent.find(m=>m.medusa_customer_id==='alice').external_conversation_id,
       kind:'text',text:'Support reply',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()}
     assert.equal((await webhook(data,'1000000000')).statusCode,401)
     assert.equal((await webhook(data,undefined,'wrong')).statusCode,401)
-    assert.equal((await webhook({...data,account_id:'wlc_official'})).statusCode,403)
+    assert.equal((await webhook({...data,account_id:'live_chat_official'})).statusCode,403)
     assert.equal((await webhook({...data,medusa_customer_id:'bob'})).statusCode,422)
     const first = await webhook(data)
     assert.equal(first.statusCode,200,first.body)
@@ -195,7 +195,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   await t.test('RabbitMQ wire events deduplicate CRM echoes and preserve tombstones across reordering',async()=>{
     const input = sent.find(x=>x.text==='hey')
     const id = input.external_message_id
-    const echo = {...event,channel:'web_live_chat',direction:'inbound',status:'received',text:'hey',
+    const echo = {...event,channel:'live_chat',direction:'inbound',status:'received',text:'hey',
       crm_message_id:'crm_'+id,external_message_id:id}
     await sync('customer.visible_message.upserted',echo)
     assert.throws(()=>decodeEvent(c,'workspace.1.customer.visible_message.upserted',Buffer.from(JSON.stringify(event))))
@@ -381,7 +381,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       allow_crm_history:false,verified_email:null},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
     const before = historyReads
     const boot = await req(auth,'bootstrap')
-    assert.deepEqual(boot.channels,['web_live_chat'])
+    assert.deepEqual(boot.channels,['live_chat'])
     assert.equal(boot.unreadCount,0)
     await req(old,'bootstrap',null,401)
     assert.deepEqual((await req(auth,'messages')).messages,[])
@@ -397,7 +397,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.match(await stream.next(),/web only/)
       await sync('customer.visible_message.upserted',{...record,medusa_customer_id:sub,crm_message_id:'hidden2'})
       await streams.publish(sub,{flow_crm_id:null,allow_crm_history:false},{type:'message.upserted',message:hidden})
-      const reply = await webhook({account_id:'wlc_testing',channel:'web_live_chat',medusa_customer_id:sub,
+      const reply = await webhook({account_id:'live_chat_testing',channel:'live_chat',medusa_customer_id:sub,
         external_conversation_id:input.external_conversation_id,canonical_crm_id:'701',crm_message_id:'reply',
         crm_conversation_id:'web',idempotency_key:'web-only',send_command_id:'cmd-web',kind:'text',
         text:'own reply',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()})
@@ -430,4 +430,31 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     await req(stale,'bootstrap',null,401)
     assert.equal((await req(auth,'messages')).messages.length,1)
   })
+})
+
+test('channel migration upgrades existing rows and CHECK once without changing external IDs',async t=>{
+  const db = await local(t)
+  const pool = database(db.pg)
+  t.after(()=>pool.end())
+  await migrate(pool)
+  const channel = 'live_chat'
+  const legacy = 'web_'+channel
+  await pool.query(`ALTER TABLE chat_messages DROP CONSTRAINT chat_messages_live_chat_channel_check,
+    ADD CONSTRAINT chat_messages_channel_check CHECK(channel IN ('${legacy}','email'));
+    INSERT INTO chat_customer_bindings(medusa_customer_id,external_conversation_id)
+      VALUES ('existing','wlc_conv_existing');
+    INSERT INTO chat_messages(id,medusa_customer_id,channel,direction,sender_role,sender_display_name,
+      kind,text,external_message_id,delivery_status,occurred_at)
+      VALUES ('a','existing','${legacy}','inbound','customer','Customer','text','Hi','web_existing','sent',now()),
+             ('b','existing','email','outbound','support','Support','text','Hello',NULL,'sent',now())`)
+  const snapshot = async()=> (await pool.query(`SELECT m.*,b.external_conversation_id FROM chat_messages m
+    JOIN chat_customer_bindings b USING(medusa_customer_id) ORDER BY m.sequence_id`)).rows
+  const expected = await snapshot()
+  expected[0].channel = channel
+  await migrate(pool)
+  assert.deepEqual(await snapshot(),expected)
+  await migrate(pool)
+  assert.deepEqual(await snapshot(),expected)
+  await assert.rejects(pool.query("UPDATE chat_messages SET channel=$1 WHERE id='a'",[legacy]),{code:'23514'})
+  await assert.rejects(pool.query("UPDATE chat_messages SET channel='invalid' WHERE id='a'"),{code:'23514'})
 })

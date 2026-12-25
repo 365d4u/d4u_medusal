@@ -833,7 +833,8 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
     assert.equal(/backdrop-blur|backdrop-filter/i.test(chatSrc), false)
     assert.equal(/HttpOnly|\bRedis\b|\bJWT\b|\bBFF\b/i.test(chatSrc), false)
     assert.equal(chatSrc.includes('/_next/image'), false)
-    assert.equal(chatSrc.includes('if (ctx) {\n    return <ChatContent ctx={ctx} />\n  }'), true)
+    assert.match(chatSrc, /if \(ctx\)\s*\{\s*return renderLiveOrHistory\(ctx\)/)
+    assert.match(chatSrc, /if \(!readCtx\.readOnlyPreview && liveChat\?\.enabled\)\s*\{[\s\S]*?<OmniLiveChat[\s\S]*?\}\s*return <ChatContent ctx=\{shellCtx\} \/>/)
     assert.equal(chatSrc.includes('if (isPreview) {\n        return previewBuildMediaUrl ? previewBuildMediaUrl(key) : null\n      }'), true)
 
     const previewViewSrc = readFileSync(

@@ -33,7 +33,7 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     await bind(pool,req.customer)
   })
   app.get('/bootstrap',async req=>({
-    unreadCount:await unread(pool,req.customer),channels:req.customer.allow_crm_history ? liveChatChannel.options : ['web_live_chat'],realtime:true,
+    unreadCount:await unread(pool,req.customer),channels:req.customer.allow_crm_history ? liveChatChannel.options : ['live_chat'],realtime:true,
     uploads:{mimeTypes:liveChatMime.options,maxBytes:liveChatMaxBytes,maxAttachments:5},
   }))
   app.get('/messages',async req=>{

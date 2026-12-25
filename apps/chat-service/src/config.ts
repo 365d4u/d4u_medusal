@@ -7,7 +7,7 @@ const settings = z.object({
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
-  CRM_LIVE_CHAT_ACCOUNT_ID:z.enum(['wlc_testing','wlc_official']),
+  CRM_LIVE_CHAT_ACCOUNT_ID:z.enum(['live_chat_testing','live_chat_official']),
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_OPEN_API_BEARER_TOKEN:z.string().min(1).optional(),
   CRM_MEDIA_ORIGINS:z.string().default('').transform(s=>s.split(',').filter(Boolean).map(v=>new URL(v).origin)),
@@ -28,7 +28,7 @@ export type Config = z.infer<typeof settings>
 export function config(env:NodeJS.ProcessEnv=process.env):Config {
   const c = settings.parse(env)
   if (c.CRM_LIVE_CHAT_WEBHOOK_SECRET===c.LIVE_CHAT_JWT_SECRET) throw Error('Provide independent secrets')
-  if ((c.CRM_WORKSPACE_ID==='1')!==(c.CRM_LIVE_CHAT_ACCOUNT_ID==='wlc_official')) throw Error('Workspace/account mismatch')
+  if ((c.CRM_WORKSPACE_ID==='1')!==(c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official')) throw Error('Workspace/account mismatch')
   if (env.NODE_ENV==='production' && c.CRM_OPEN_API_BASE_URL && !c.CRM_OPEN_API_BASE_URL.startsWith('https://'))
     throw Error('Open API requires HTTPS')
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_URL) throw Error('Missing RabbitMQ URL')

@@ -25,7 +25,7 @@ export async function backfill(pool:Pool,c:Config,a:LiveChatClaims) {
       const page = crmHistoryPage.parse(await response.json())
       for (const d of page.messages) {
         if (d.canonical_crm_id!==crm || (d.medusa_customer_id && d.medusa_customer_id!==a.sub) ||
-          (d.channel==='web_live_chat' && d.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)) continue
+          (d.channel==='live_chat' && d.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)) continue
         await insertVisible(tx,b,d,true)
       }
       if (!page.next_cursor) break

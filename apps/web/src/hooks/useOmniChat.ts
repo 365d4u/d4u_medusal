@@ -695,7 +695,7 @@ export function useOmniChat({
       const optimistic: ClientChatMessage = {
         id: clientMessageId,
         clientMessageId,
-        channel: 'web_live_chat',
+        channel: 'live_chat',
         direction: 'inbound',
         senderRole: 'customer',
         senderDisplayName: 'You',

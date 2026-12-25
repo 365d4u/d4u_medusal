@@ -30,7 +30,7 @@ test('signature binds exact bytes, timestamp and secret',()=>{
 
 test('production refuses mocks and migration refuses unrelated database names',()=>{
   assert.throws(()=>database('postgres://localhost/medusa'))
-  assert.throws(()=>config({NODE_ENV:'production',CRM_WORKSPACE_ID:'1',CRM_LIVE_CHAT_ACCOUNT_ID:'wlc_official',LIVE_CHAT_REDIS_URL:'redis://localhost',
+  assert.throws(()=>config({NODE_ENV:'production',CRM_WORKSPACE_ID:'1',CRM_LIVE_CHAT_ACCOUNT_ID:'live_chat_official',LIVE_CHAT_REDIS_URL:'redis://localhost',
     LIVE_CHAT_JWT_SECRET:'s'.repeat(32),CRM_LIVE_CHAT_WEBHOOK_SECRET:'t'.repeat(32),CRM_LIVE_CHAT_DRY_RUN:'true'}))
 })
 
@@ -42,4 +42,15 @@ test('legacy chat tokens default to history, web-only grants cannot carry CRM id
   assert.equal(liveChatClaims.parse(limited).allow_crm_history,false)
   for (const extra of [{verified_email:claims.verified_email},{flow_crm_id:'1'},{cus_code:'CUS1'}])
     assert.throws(()=>liveChatClaims.parse({...limited,...extra}))
+})
+
+test('CRM account and workspace must match for both inboxes',()=>{
+  const base = {LIVE_CHAT_JWT_SECRET:'s'.repeat(32),CRM_LIVE_CHAT_WEBHOOK_SECRET:'t'.repeat(32),
+    LIVE_CHAT_REDIS_URL:'redis://localhost'}
+  for (const [workspace,account,path] of [['1','live_chat_official','inbox'],['2','live_chat_testing','testing-inbox']]) {
+    const env = {...base,CRM_WORKSPACE_ID:workspace,CRM_LIVE_CHAT_ACCOUNT_ID:account,
+      CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:'https://crm-hooks.365d4u.com/webhooks/v1/live-chat/'+path}
+    assert.equal(config(env).CRM_LIVE_CHAT_ACCOUNT_ID,account)
+    assert.throws(()=>config({...env,CRM_WORKSPACE_ID:workspace==='1'?'2':'1'}),/Workspace\/account mismatch/)
+  }
 })
