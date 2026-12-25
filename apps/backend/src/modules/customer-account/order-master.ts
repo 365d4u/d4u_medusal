@@ -214,7 +214,8 @@ export async function updateUnifiedOrderMilestones(work:AccountWork,input:AdminU
     const {rows:[updated]} = await db.query<UnifiedOrder>('UPDATE public.d4u_order SET '+set.join(',')+
       ',version=version+1,updated_at=now() WHERE id=$1 RETURNING '+detail,[order.id,...keys.map(k=>input[k])])
     const stage=input.status==='cancelled'?'cancelled':delivered?'delivered':shipping?'shipping':null
-    if (stage || input.current_stage==='ready' || input.status==='ready' || input.ready_at)
+    if (stage==='cancelled' || stage==='delivered' || (order.fulfillment_mode==='bespoke' &&
+        (stage || input.current_stage==='ready' || input.status==='ready' || input.ready_at)))
       await closePendingProgress(db,order.id,stage==='cancelled')
     if (native && stage && order.fulfillment_mode==='standard' && order.medusa_order_id && order.origin!=='legacy_flow')
       await syncNativeMilestone(db,native.scope,native.actorId,updated,stage)

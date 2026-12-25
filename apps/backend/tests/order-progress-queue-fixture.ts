@@ -25,8 +25,8 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   const row=async(id:string)=>(await db.query('SELECT * FROM d4u_order_progress_queue WHERE order_id=$1',[id])).rows[0]
   const accounts=accountDatabase(db)
   const actor={actor_id:'staff_514'}
-  const upload=(id:string,version_no:number,is_visible=true)=>accounts.run(async work=>{
-    const input={stage_bucket:'cad',version_no,media_type:'image'}
+  const upload=(id:string,version_no:number,is_visible=true,stage_bucket='cad')=>accounts.run(async work=>{
+    const input={stage_bucket,version_no,media_type:'image'}
     const signed=await presignOrderStageMediaUpload(work,id,{...input,content_type:'image/webp',byte_size:99,
       content_sha256:randomBytes(32).toString('hex'),filename:'ring.webp'},actor)
     return commitOrderStageMedia(work,id,{...input,is_visible,r2_key:signed.r2_key,media_url:signed.media_url},actor,
@@ -170,6 +170,15 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.equal((await row('ORD_Q4')).status,'pending')
   const pending=await issue('ORD_Q4')
   assert.equal((await cli('--apply')).inserted,0)
+  delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
+  await upload('ORD_Q9',1,true,'finished')
+  const filtered=await list('?bucket=finished&q=CD6489')
+  assert.equal(filtered.total_orders,1)
+  const standard=filtered.groups[0].orders[0]
+  assert.deepEqual([standard.fulfillment_mode,standard.notify_bucket,standard.media_count,standard.suggested_amount_cents],
+    ['standard','finished',1,'0'])
+  assert.equal((await list('?bucket=cad&q=CD6489')).total_orders,0)
+  process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   const down=new Migration20261224064800(null!,null!)
   await down.down()
   assert.deepEqual(down.getQueries(),[])

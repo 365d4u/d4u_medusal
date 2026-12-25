@@ -631,7 +631,7 @@ test('Unified orders UI files enforce zero backdrop-blur, zero technical jargon,
   assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/customers/page.tsx')), true)
 })
 
-test('standard orders suppress progress bar, bespoke 4 stages, and stage media while bespoke retains full studio workflow', () => {
+test('standard orders expose media and suppress bespoke stages and progress bar', () => {
   const standardOrder = makeUnifiedOrder({
     order_no: '#4',
     fulfillment_mode: 'standard',
@@ -651,8 +651,7 @@ test('standard orders suppress progress bar, bespoke 4 stages, and stage media w
   assert.equal(shouldShowPaymentProgressBar('standard'), false)
   assert.equal(shouldShowPaymentProgressBar('bespoke'), true)
 
-  // Supplemental feedback 4: standard unconditionally hides stage media section
-  assert.equal(shouldShowStageMediaSection('standard'), false)
+  assert.equal(shouldShowStageMediaSection('standard'), true)
   assert.equal(shouldShowStageMediaSection('bespoke'), true)
 
   assert.deepEqual(getVisibleMilestonesForOrder('standard'), ['shipping', 'delivered'])
@@ -712,6 +711,9 @@ test('standard orders suppress progress bar, bespoke 4 stages, and stage media w
   assert.equal(detailSrc.includes('shouldShowStageMediaSection(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('getVisibleMilestonesForOrder(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('detail-standard-payment-status'), true)
+  assert.ok(detailSrc.includes('finishedOnly={isStandard}'))
+  assert.ok(detailSrc.includes('detail-toggle-quick-progress-btn'))
+  assert.match(detailSrc, /if \(isStandard\) \{\s*void handleSubmitQuickProgress\(\)/)
   assert.equal(detailSrc.includes('detail-bespoke-stage-thresholds'), true)
   assert.equal(detailSrc.includes('computeBespokeStageReferences(detail, locale)'), true)
   assert.equal(detailSrc.includes('{showStageMedia ? ('), true)

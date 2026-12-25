@@ -2,6 +2,7 @@ import {
   MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
+  orderMediaBuckets,
   evaluateOrderStageMediaAccess,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
@@ -60,6 +61,7 @@ export {
   MAX_STAGE_MEDIA_PER_VERSION,
   ORDER_STAGE_MEDIA_BUCKETS,
   computeUnifiedOrderStageThresholds,
+  orderMediaBuckets,
   evaluateOrderStageMediaAccess,
   evaluateUnifiedOrderStagePaymentGate,
   isDeliveryUnifiedOrderStage,
@@ -149,7 +151,7 @@ export function shouldShowPaymentProgressBar(mode: UnifiedFulfillmentMode): bool
 }
 
 export function shouldShowStageMediaSection(mode: UnifiedFulfillmentMode): boolean {
-  return mode === 'bespoke'
+  return orderMediaBuckets(mode).length > 0
 }
 
 export function getVisibleMilestonesForOrder(
@@ -1178,7 +1180,7 @@ export function translateStageMediaBucket(
 }
 
 /**
- * Resolves the 5 ordered bespoke stage-media groups directly from backend
+ * Resolves permitted stage-media groups directly from backend
  * `stage_media_groups` without re-implementing or overriding server gates.
  * Falls back to `@d4u/contracts` `evaluateOrderStageMediaAccess` only when
  * `stage_media_groups` is absent on legacy payloads.
@@ -1197,7 +1199,7 @@ export function resolveAdminStageMediaGroups(
       }
     }
     const ordered: OrderStageMediaGroup[] = []
-    for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
+    for (const bucket of orderMediaBuckets(order.fulfillment_mode)) {
       const existing = byBucket.get(bucket)
       if (existing) ordered.push(existing)
     }
@@ -2440,6 +2442,9 @@ export const unifiedOrdersApi = {
     signal?: AbortSignal
   ): Promise<OrderStageMediaResponse> {
     return adminApi.commitUnifiedOrderStageMedia(id, body, signal)
+  },
+  deleteStageMedia(id: string, mediaId: string): Promise<OrderStageMediaResponse> {
+    return adminApi.deleteUnifiedOrderStageMedia(id, mediaId)
   },
   updateStageMediaVisibility(
     id: string,

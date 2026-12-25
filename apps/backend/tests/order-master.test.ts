@@ -508,13 +508,16 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     assert.equal((await post({items:[{...item,source_report_id:'linked',product_no:'PIECE1'}]})).inserted,1)
     assert.equal((await api('/'+orderId,200)).order.stage_media.length,2)
     assert.equal(await scalar("SELECT order_no n FROM d4u_order_stage_media WHERE source_report_id='linked'"),'CT-old')
-    // An unambiguous live association must disappear when new evidence conflicts.
-    const late = {...item,source_report_id:'late',product_no:first.order_no}
-    await post({items:[late]})
-    assert.equal((await api('/'+first.id,200)).order.stage_media.length,1)
-    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,title) VALUES ('duplicate',lower($1),'legacy_flow','second')`,
-      [first.order_no])
+    await post({items:[{...item,source_report_id:'standard-flat',product_no:first.order_no}]})
+    assert.equal(await scalar("SELECT order_id n FROM d4u_order_stage_media WHERE source_report_id='standard-flat'"),null)
     assert.equal((await api('/'+first.id,200)).order.stage_media.length,0)
+    // An unambiguous live association must disappear when new evidence conflicts.
+    const late = {...item,source_report_id:'late',product_no:generic.order_no}
+    await post({items:[late]})
+    assert.equal((await api('/'+generic.id,200)).order.stage_media.length,1)
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,title) VALUES ('duplicate',lower($1),'legacy_flow','second')`,
+      [generic.order_no])
+    assert.equal((await api('/'+generic.id,200)).order.stage_media.length,0)
     await pg.query(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,audit_bucket)
       VALUES ('FS_'||repeat('F',32),'pending','PENDING','CT-old','old','NO_CUSTOMER_NO');
       UPDATE d4u_flow_order_staging SET detail_json='{"stage_updates":{"classification":{"fulfillment_mode":"bespoke","pending":false}}}'

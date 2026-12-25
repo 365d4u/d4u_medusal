@@ -15,13 +15,17 @@ export const queueRoots = `lineage AS (
   )`
 
 export const inProgress = `${progressEligible}
-    AND lower(btrim(o.status)) NOT IN ('ready','shipping','shipped','delivered','completed')
-    AND coalesce(o.current_stage,'') NOT IN ('ready','shipping','delivered','completed')`
+    AND lower(btrim(o.status)) NOT IN ('delivered','completed')
+    AND lower(btrim(coalesce(o.current_stage,''))) NOT IN ('delivered','completed')
+    AND (o.fulfillment_mode='standard' OR (
+      lower(btrim(o.status)) NOT IN ('ready','shipping','shipped')
+      AND coalesce(o.current_stage,'') NOT IN ('ready','shipping')))`
 
 export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderProgressNotifyBucket,
   versionId:string|null,version:number,preserveNotice=false) {
   await db.query(`WITH RECURSIVE candidates AS (
       SELECT o.customer_no FROM public.d4u_order o WHERE o.id=$1 AND ${inProgress}
+        AND (o.fulfillment_mode='bespoke' OR $2='finished')
     ), ${queueRoots}
     INSERT INTO public.d4u_order_progress_queue
       (order_id,customer_no,notify_bucket,stage_version_id,version_no,trigger_source,latest_media_at)

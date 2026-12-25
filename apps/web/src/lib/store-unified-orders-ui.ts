@@ -1,5 +1,6 @@
 import {
   ORDER_STAGE_MEDIA_BUCKETS,
+  orderMediaBuckets,
   type OrderStageMediaBucket,
 } from '../../../../packages/contracts/src/order-master.ts'
 import { studioStages, type StudioMedia, type StudioStage } from '../../../../packages/contracts/src/studio-order.ts'
@@ -461,26 +462,6 @@ export function sanitizeUnifiedOrderForPreview(
         product_thumbnail: toSafePreviewMediaUrl(item.product_thumbnail),
       }))
     : order.line_items
-  if (order.fulfillment_mode === 'standard') {
-    return {
-      ...order,
-      preview_url: previewUrl,
-      product_thumbnail: productThumbnail,
-      product_public_url: productPublicUrl,
-      line_items: lineItems,
-      pending_payments: [],
-    }
-  }
-  const stageMedia = {} as Record<StoreMediaStage, StudioMedia[]>
-  for (const stage of storeMediaStages) {
-    const items = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
-    stageMedia[stage] = items
-      .map((item) => {
-        const safeUrl = toSafePreviewMediaUrl(item.url)
-        return safeUrl ? { type: item.type, url: safeUrl } : null
-      })
-      .filter((item): item is StudioMedia => item !== null)
-  }
   let stageMediaGroups: StoreStageMediaGroup[] | undefined
   if (Array.isArray(order.stage_media_groups)) {
     const byBucket = new Map<OrderStageMediaBucket, StoreStageMediaGroup['versions']>()
@@ -522,6 +503,29 @@ export function sanitizeUnifiedOrderForPreview(
       bucket,
       versions: byBucket.get(bucket) ?? [],
     }))
+  }
+  if (order.fulfillment_mode === 'standard') {
+    return {
+      ...order,
+      preview_url: previewUrl,
+      product_thumbnail: productThumbnail,
+      product_public_url: productPublicUrl,
+      line_items: lineItems,
+      pending_payments: [],
+      stage_media_groups: stageMediaGroups?.filter(
+        (group): group is StoreStageMediaGroup & { bucket: 'finished' } => group.bucket === 'finished'
+      ),
+    }
+  }
+  const stageMedia = {} as Record<StoreMediaStage, StudioMedia[]>
+  for (const stage of storeMediaStages) {
+    const items = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
+    stageMedia[stage] = items
+      .map((item) => {
+        const safeUrl = toSafePreviewMediaUrl(item.url)
+        return safeUrl ? { type: item.type, url: safeUrl } : null
+      })
+      .filter((item): item is StudioMedia => item !== null)
   }
   return {
     ...order,
@@ -589,74 +593,6 @@ export function projectUnifiedOrderDisplay(
   const standardPayment = formatStandardOrderPaymentLabel(order)
   const standardPriceSummary = formatStandardOrderPriceSummary(order)
 
-  if (order.fulfillment_mode === 'standard') {
-    return {
-      fulfillmentMode: 'standard',
-      coverUrl,
-      productPublicUrl,
-      isGenericCustomProduct,
-      displayItems,
-      refundedTotalText,
-      refundPayments,
-      standardPaymentLabel: standardPayment.label,
-      standardPaymentVariant: standardPayment.variant,
-      standardPriceSummary,
-      bespokeProgressPercentLabel: null,
-      bespokePaymentSummaryLine: null,
-      showBespokeProgress: false,
-      showThresholds: false,
-      showMilestones: false,
-      showStageMedia: false,
-      paidProgressHeadline: null,
-      barFillPercent: 0,
-      thresholds: [],
-      milestones: [],
-      stageMediaGroups: [],
-      paymentSummary,
-      payments: order.payments,
-      pendingPayments,
-    }
-  }
-
-  // Bespoke projections (4-stage decimal reference thresholds are Admin-only and omitted on storefront)
-  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
-  const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
-
-  const bespokeProgressPercentLabel = formatBespokeProgressPercent(order)
-  const bespokePaymentSummaryLine = formatBespokePaymentSummaryLine(order)
-  const paidProgressHeadline = bespokeProgressPercentLabel
-
-  let barFillPercent = 0
-  if (grandTotal !== null && grandTotal > 0n && netPaid > 0n) {
-    if (netPaid >= grandTotal) {
-      barFillPercent = 100
-    } else {
-      const bps = (netPaid * 10_000n + grandTotal / 2n) / grandTotal
-      barFillPercent = Math.max(0, Math.min(100, Number(bps) / 100))
-    }
-  } else if (order.paid_ratio_bps !== null && order.paid_ratio_bps > 0) {
-    barFillPercent = Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
-  }
-
-  const currentIdx = order.current_stage
-    ? studioStages.indexOf(order.current_stage)
-    : -1
-  const milestones: UnifiedOrderMilestoneStep[] = studioStages.map((stage, idx) => {
-    const timestamp = order.milestones?.[stage] ?? null
-    const state: UnifiedOrderMilestoneStep['state'] =
-      currentIdx === idx
-        ? 'current'
-        : currentIdx > idx || (currentIdx === -1 && Boolean(timestamp))
-          ? 'completed'
-          : 'upcoming'
-    return {
-      stage,
-      label: UNIFIED_STAGE_LABELS[stage],
-      timestamp,
-      state,
-    }
-  })
-
   const stageMediaGroups: UnifiedOrderStageMediaGroup[] = []
 
   // Prefer versioned 5-bucket stage_media_groups when present; strip any non-public fields.
@@ -701,7 +637,7 @@ export function projectUnifiedOrderDisplay(
       }
     }
 
-    for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
+    for (const bucket of orderMediaBuckets(order.fulfillment_mode)) {
       const versions = byBucket.get(bucket)
       if (versions && versions.length > 0) {
         stageMediaGroups.push({
@@ -713,6 +649,74 @@ export function projectUnifiedOrderDisplay(
       }
     }
   }
+
+  if (order.fulfillment_mode === 'standard') {
+    return {
+      fulfillmentMode: 'standard',
+      coverUrl,
+      productPublicUrl,
+      isGenericCustomProduct,
+      displayItems,
+      refundedTotalText,
+      refundPayments,
+      standardPaymentLabel: standardPayment.label,
+      standardPaymentVariant: standardPayment.variant,
+      standardPriceSummary,
+      bespokeProgressPercentLabel: null,
+      bespokePaymentSummaryLine: null,
+      showBespokeProgress: false,
+      showThresholds: false,
+      showMilestones: false,
+      showStageMedia: stageMediaGroups.length > 0,
+      paidProgressHeadline: null,
+      barFillPercent: 0,
+      thresholds: [],
+      milestones: [],
+      stageMediaGroups,
+      paymentSummary,
+      payments: order.payments,
+      pendingPayments,
+    }
+  }
+
+  // Bespoke projections (4-stage decimal reference thresholds are Admin-only and omitted on storefront)
+  const grandTotal = parseMinorCentsBigInt(order.grand_total_cents)
+  const netPaid = parseMinorCentsBigInt(order.total_paid_cents) ?? 0n
+
+  const bespokeProgressPercentLabel = formatBespokeProgressPercent(order)
+  const bespokePaymentSummaryLine = formatBespokePaymentSummaryLine(order)
+  const paidProgressHeadline = bespokeProgressPercentLabel
+
+  let barFillPercent = 0
+  if (grandTotal !== null && grandTotal > 0n && netPaid > 0n) {
+    if (netPaid >= grandTotal) {
+      barFillPercent = 100
+    } else {
+      const bps = (netPaid * 10_000n + grandTotal / 2n) / grandTotal
+      barFillPercent = Math.max(0, Math.min(100, Number(bps) / 100))
+    }
+  } else if (order.paid_ratio_bps !== null && order.paid_ratio_bps > 0) {
+    barFillPercent = Math.max(0, Math.min(100, Math.round(order.paid_ratio_bps / 100)))
+  }
+
+  const currentIdx = order.current_stage
+    ? studioStages.indexOf(order.current_stage)
+    : -1
+  const milestones: UnifiedOrderMilestoneStep[] = studioStages.map((stage, idx) => {
+    const timestamp = order.milestones?.[stage] ?? null
+    const state: UnifiedOrderMilestoneStep['state'] =
+      currentIdx === idx
+        ? 'current'
+        : currentIdx > idx || (currentIdx === -1 && Boolean(timestamp))
+          ? 'completed'
+          : 'upcoming'
+    return {
+      stage,
+      label: UNIFIED_STAGE_LABELS[stage],
+      timestamp,
+      state,
+    }
+  })
 
   // Fallback to legacy flat 4-stage stage_media when stage_media_groups is absent or empty.
   if (stageMediaGroups.length === 0) {

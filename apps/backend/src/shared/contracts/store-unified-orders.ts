@@ -94,7 +94,7 @@ export type StoreUnifiedOrderDetail = StoreUnifiedOrderSummary & {
   /** Always empty in read-only staff preview. */
   pending_payments: StorePendingPayment[]
 } & (
-  | { fulfillment_mode:'standard' }
+  | { fulfillment_mode:'standard', stage_media_groups?: (StoreStageMediaGroup & {bucket:'finished'})[] }
   | { fulfillment_mode:'bespoke', stage_media: Record<StoreMediaStage,(StudioMedia & {version_no?:number})[]>,
       stage_media_groups?: StoreStageMediaGroup[] }
 )

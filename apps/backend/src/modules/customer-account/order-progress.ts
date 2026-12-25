@@ -2,7 +2,7 @@ import { requireProgressPayment } from '../../lib/flow-transition-guards'
 import { checkedOrigin, shortLinkRequest } from '../../lib/short-links'
 import { randomBytes } from 'node:crypto'
 import { z } from '@medusajs/framework/zod'
-import { defaultProgressMilestoneLabels, orderProgressFocusStages, progressMilestoneLabels, studioOrderNumber, type AdminOrderProgressCreateResponse,
+import { defaultProgressMilestoneLabels, orderProgressFocusStages, progressMilestoneLabels, isProgressOrderNumber, type AdminOrderProgressCreateResponse,
   type AdminOrderProgressRevokeResponse, type OrderProgressConfirmRequest, type OrderProgressConfirmResponse } from '../../shared/contracts'
 import { CustomizationError, newId, type Connection, type CustomizationRuntime } from '../customization/store'
 import { assertNoPending } from '../customization/card-recovery'
@@ -69,7 +69,9 @@ export async function issueProgressLink(db:Connection,raw:unknown,
     const found = rows.filter(r=>i.order_id?r.order_id===i.order_id:orderNumbers(r).includes(i.order_no))
     if (!found.length) fail(404,'PRODUCT_NOT_FOUND','Order unavailable')
     if (found.length!==1) fail(409,'AMBIGUOUS_PRODUCT','Select by order ID')
-    if (!studioOrderNumber.test(found[0].order_no)) fail(400,'INVALID_PRODUCT_NO','Check the order number')
+    if (found[0].fulfillment_mode==='standard' && i.focus_stage && i.focus_stage!=='finished')
+      fail(400,'INVALID_STAGE_MEDIA_BUCKET','Standard orders only support finished pieces')
+    if (!isProgressOrderNumber(found[0].order_no,found[0].fulfillment_mode)) fail(400,'INVALID_PRODUCT_NO','Check the order number')
     return found[0]
   })
   if (new Set(orders.map(o=>o.order_id)).size!==orders.length) fail(400,'DUPLICATE_PRODUCT','Select each product once')
@@ -104,7 +106,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
       assertSameOwner(owner,await progressOwner(tx,fresh.rows,true),collecting)
       for (const [n,order] of orders.entries()) {
         const current=fresh.rows.find(o=>o.order_id===order.order_id)!
-        if (current.order_no!==order.order_no) fail(409,'OWNER_CHANGED','Refresh the selected orders')
+        if (current.order_no!==order.order_no || current.fulfillment_mode!==order.fulfillment_mode) fail(409,'OWNER_CHANGED','Refresh the selected orders')
         checkCharge(current,entries[n].next_amount_cents)
         orders[n]=current
       }
@@ -112,7 +114,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
     const {latest,stages}=await mediaGroups(tx,orders)
     const items = orders.map((o,n)=>{
       const entry=entries[n]
-      const focus_stage=entry.focus_stage??latest.get(o.order_id)?.kind??null
+      const focus_stage=o.fulfillment_mode==='standard'?'finished':entry.focus_stage??latest.get(o.order_id)?.kind??null
       const bucket=focus_stage??(o.current_stage==='cad'?'cad':o.current_stage==='production'?'wax':
         o.current_stage && o.current_stage!=='sketch'?'finished':'sketch')
       const media=stages.get(o.order_id+':'+bucket)

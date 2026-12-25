@@ -13,7 +13,7 @@ const safeProgressSource = `NOT EXISTS (SELECT 1 FROM public.d4u_order_source s
 
 // The automatic queue retains its stricter audience and production filters.
 export const progressEligible = `${progressOrderVisibility}
-    AND o.fulfillment_mode='bespoke' AND o.customer_no IS NOT NULL
+    AND o.fulfillment_mode IN ('bespoke','standard') AND o.customer_no IS NOT NULL
     AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')
     AND ${safeProgressSource}`
 
@@ -26,11 +26,13 @@ const readableProgress = `o.deleted_at IS NULL AND nullif(btrim(o.customer_no),'
       ON f.id=s.source_key WHERE s.order_id=o.id AND s.source_system='flow_staging' AND f.link_source='hold')`
 
 const orderProjection = `SELECT o.id order_id,o.customer_no,upper(btrim(o.order_no)) order_no,
-  o.legacy_order_no,o.title,o.fulfillment_mode,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
+  o.legacy_order_no,o.title,o.fulfillment_mode,o.status,o.shipping_carrier,o.tracking_number,
+  o.line_items->0->>'product_title' product_title,o.threshold_policy_code,o.threshold_policy_snapshot_json,o.current_stage,o.currency_code,o.minor_digits,
   o.product_total_cents::text,o.shipping_fee_cents::text,o.adjustment_cents::text,
   o.grand_total_cents::text,o.total_paid_cents::text,o.paid_ratio_bps,
   CASE WHEN NOT EXISTS (SELECT 1 FROM public.d4u_order_stage_media m
-    WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible) THEN o.preview_url END preview_url,
+    WHERE m.order_id=o.id AND m.media_url=o.preview_url AND
+      (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))) THEN o.preview_url END preview_url,
   o.sketch_at,o.cad_at,o.production_at,o.ready_at,o.shipping_at,o.delivered_at,
   ARRAY(SELECT DISTINCT upper(btrim(n)) FROM public.d4u_order_source s
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key
@@ -50,6 +52,10 @@ export interface ProgressOrder extends Pick<StudioOrderDetail,'order_no'|'title'
   legacy_order_no:string|null
   aliases:string[]
   fulfillment_mode:UnifiedFulfillmentMode
+  status:string
+  product_title:string|null
+  shipping_carrier:string|null
+  tracking_number:string|null
   threshold_policy_code:string|null
   threshold_policy_snapshot_json:Record<string,unknown>|null
   currency_code:string

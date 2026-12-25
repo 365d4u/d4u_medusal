@@ -80,7 +80,8 @@ const fields=`${paymentStatusSql},${productFields},
   CASE WHEN o.grand_total_cents IS NOT NULL THEN greatest(o.grand_total_cents-o.total_paid_cents,0)::text END balance_cents,
   o.current_stage,o.sketch_at,o.cad_at,o.production_at,o.ready_at,o.shipping_at,o.delivered_at,
   o.shipping_carrier,o.tracking_number,CASE WHEN NOT EXISTS (
-    SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible
+    SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url
+      AND (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))
   ) THEN coalesce(o.preview_url,(
     SELECT l.thumbnail FROM public."order" n JOIN public.order_item i ON i.order_id=n.id AND i.version=n.version
     JOIN public.order_line_item l ON l.id=i.item_id AND l.deleted_at IS NULL
@@ -186,7 +187,6 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
   if (!items.length) items.push({title:r.title,sku:typeof r.sku==='string'?r.sku:null,quantity:'1'})
   const extras={items,payments:rows.map(p=>({kind:p.kind,amount_cents:p.amount,occurred_at:p.occurred_at.toISOString()})),
     pending_payments:preview?[]:await pending(db,r,root)}
-  if (base.fulfillment_mode==='standard') return {...base,...extras}
   const stage_media:Record<StoreMediaStage,StoreStageMedia[]>={
     sketch:[],cad:[],production:[],finished:[],
   }
@@ -207,12 +207,16 @@ async function detail(db:Connection,r:Row,root:CustomerRoot,preview:boolean):Pro
       case 'finished': case 'additional': stage_media.finished.push(media)
     }
   }
-  const stage_media_groups=ORDER_STAGE_MEDIA_BUCKETS.map<StoreStageMediaGroup>(bucket=>({
+  const group=<T extends StoreStageMediaGroup['bucket']>(bucket:T):StoreStageMediaGroup & {bucket:T}=>({
     bucket,max_items_per_version:MAX_STAGE_MEDIA_PER_VERSION,
     versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
       .sort((a,b)=>b.version_no-a.version_no),
-  }))
-  return {...base,...extras,stage_media,stage_media_groups}
+  })
+  if (base.fulfillment_mode==='standard') {
+    const finished=group('finished')
+    return {...base,...extras,...(finished.versions.length ? {stage_media_groups:[finished]} : {})}
+  }
+  return {...base,...extras,stage_media,stage_media_groups:ORDER_STAGE_MEDIA_BUCKETS.map(group)}
 }
 
 export async function readStoreOrders(work:AccountWork,id:string,email:string|null,audience:Audience,

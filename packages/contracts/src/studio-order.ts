@@ -25,6 +25,9 @@ export interface NativeProductOrder {
 
 export const studioDetailKey = /^FS_[A-F0-9]{32}$/
 export const studioOrderNumber = /^[A-Z0-9][A-Z0-9 _/-]{0,79}$/
+export function isProgressOrderNumber(value:string,mode?:string) {
+  return studioOrderNumber.test(value) || (mode==='standard' && /^#[0-9]{1,20}$/.test(value))
+}
 export const studioStages = ['sketch', 'cad', 'production', 'ready', 'shipping', 'delivered'] as const
 export type StudioStage = typeof studioStages[number]
 
@@ -69,6 +72,7 @@ export interface LatestProgressStatus {
 
 /** Money uses exact decimal cents strings, as in unified orders. */
 export interface AdminOrderProgressQueueItem extends LatestProgressStatus {
+  fulfillment_mode?: import('./order-master').UnifiedFulfillmentMode
   order_id: string
   order_no: string
   title: string
@@ -146,6 +150,10 @@ export interface OrderProgressItem extends OrderProgressTerms {
   paid_at: string | null
 }
 export interface OrderProgressTrackItem extends OrderProgressItem {
+  fulfillment_mode?: import('./order-master').UnifiedFulfillmentMode
+  shipping_carrier?: string | null
+  tracking_number?: string | null
+  order_status?: 'processing' | 'ready' | 'shipping' | 'delivered'
   payment_url: string | null
   timeline: { stage: StudioStage; updated_at: string | null }[]
   media_groups: OrderProgressTrackOrder['galleries']

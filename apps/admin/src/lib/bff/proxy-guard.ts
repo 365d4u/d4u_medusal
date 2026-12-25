@@ -406,7 +406,7 @@ export function validateAdminProxySegments(
       isValidOrderId &&
       normalized[2] === 'stage-media' &&
       normalized[3] === 'presign'
-    const isStageMediaVisibility =
+    const isStageMediaItem =
       len === 4 &&
       isValidOrderId &&
       normalized[2] === 'stage-media' &&
@@ -424,7 +424,7 @@ export function validateAdminProxySegments(
       !isStageMediaCommit &&
       !isStageMediaVersions &&
       !isStageMediaPresign &&
-      !isStageMediaVisibility &&
+      !isStageMediaItem &&
       !isPaymentLinkClaim
     ) {
       return {
@@ -568,7 +568,7 @@ export function validateAdminProxyMethod(
     const isStageMediaPost =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media(?:\/(?:versions|presign))?$/.test(rest) &&
       !hasReservedOrderId
-    const isStageMediaVisibility =
+    const isStageMediaItem =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(
         rest
       ) &&
@@ -623,7 +623,17 @@ export function validateAdminProxyMethod(
       }
       return { ok: true }
     }
-    if (isPatchAction || isStageMediaVisibility) {
+    if (isStageMediaItem) {
+      if (method === 'PATCH' || method === 'DELETE') return { ok: true }
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'PATCH, DELETE',
+        message: 'Only PATCH or DELETE is allowed.',
+      }
+    }
+    if (isPatchAction) {
       if (method !== 'PATCH') {
         return {
           ok: false,

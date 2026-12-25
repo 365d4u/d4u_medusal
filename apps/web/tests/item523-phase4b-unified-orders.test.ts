@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+import * as orderUi from '../src/lib/store-unified-orders-ui.ts'
+import * as carrier from '../src/lib/storefront-carrier.ts'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -400,6 +406,59 @@ test('Client unified orders fetchers work with preview scoped fetch and validate
   assert.equal(isSafeStorePaymentPath('/pay/inv_token_123'), true)
   assert.equal(isSafeStorePaymentPath('https://evil.com/pay/inv_1'), false)
   assert.equal(isSafeStorePaymentPath('/pay/../admin'), false)
+})
+
+function renderDetail(order: StoreUnifiedOrderDetail) {
+  const require = createRequire(import.meta.url)
+  const imports: Record<string, unknown> = {
+    '@/lib/store-unified-orders-ui': orderUi,
+    '@/lib/storefront-carrier': carrier,
+    '@/components/ui/Badge': { Badge: 'span' },
+    'next/link': { default: 'a' },
+  }
+  const load = (file: string) => {
+    const source = readFileSync(path.join(WEB_SRC, 'components/account', file), 'utf8')
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+    })
+    const exports = {}
+    new Function('require', 'exports', outputText)((id: string) => imports[id] ?? require(id), exports)
+    return exports
+  }
+  imports['./StudioOrderMedia'] = load('StudioOrderMedia.tsx')
+  const { UnifiedOrderDetailView } = load('UnifiedOrderDetailView.tsx') as {
+    UnifiedOrderDetailView: React.FC<{ order: StoreUnifiedOrderDetail }>
+  }
+  return renderToStaticMarkup(React.createElement(UnifiedOrderDetailView, { order }))
+}
+
+test('standard orders show only published finished versions without bespoke steps or payments', () => {
+  const order = makeStandardDetail({
+    stage_media_groups: [{
+      bucket: 'finished',
+      versions: [1, 2].map(version_no => ({
+        version_no,
+        media: [{ type: 'image', url: `https://img.3654u.top/finished-v${version_no}.jpg`, version_no }],
+      })),
+    }],
+  })
+  // A stale upstream response must not reintroduce studio galleries.
+  const extra = { ...order.stage_media_groups![0], bucket: 'cad' }
+  const mixed = { ...order, stage_media_groups: [extra, ...order.stage_media_groups!] } as typeof order
+  const html = renderDetail(mixed)
+  assert.match(html, /unified-standard-stage-media/)
+  assert.match(html, /Finished Piece/)
+  assert.match(html, /finished-v2.jpg/)
+  assert.match(html, /unified-media-version-tab-finished-v1/)
+  assert.doesNotMatch(html, /unified-bespoke|unified-media-group-(sketch|cad|wax|casting)|Deposit/)
+  assert.doesNotMatch(renderDetail(makeStandardDetail()), /unified-standard-stage-media/)
+  for (const readOnlyPreview of [true, false]) {
+    const display = projectUnifiedOrderDisplay(mixed, { readOnlyPreview })
+    assert.equal(display.showStageMedia, true)
+    assert.deepEqual(display.stageMediaGroups.map(g => g.label), ['Finished Piece'])
+    assert.deepEqual(display.stageMediaGroups[0].versions.map(v => v.versionNo), [2, 1])
+    assert.equal(display.showMilestones || display.showThresholds || display.showBespokeProgress, false)
+  }
 })
 
 test('Standard orders use minimalist e-commerce summary; bespoke keeps progress/milestones/media without 4-cell thresholds; preview hides payment links; zero double-counting', () => {

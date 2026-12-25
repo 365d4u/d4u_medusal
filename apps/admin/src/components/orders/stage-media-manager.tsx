@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Play,
   Plus,
+  Trash2,
   Upload,
 } from 'lucide-react'
 import {
@@ -50,6 +51,7 @@ type StageMediaItem = OrderStageMediaResponse['media']
 
 export interface StageMediaManagerProps {
   orderId: string
+  finishedOnly: boolean
   groups: OrderStageMediaGroup[]
   onRefreshOrder: () => Promise<void>
   onOpenLightbox: (media: UnifiedOrderStageMedia) => void
@@ -65,6 +67,7 @@ const MAX_REVISION_NOTE_LENGTH = 2000
 
 export function StageMediaManager({
   orderId,
+  finishedOnly,
   groups,
   onRefreshOrder,
   onOpenLightbox,
@@ -287,6 +290,19 @@ export function StageMediaManager({
     }
   }
 
+  const handleDelete = async (media: StageMediaItem) => {
+    if (togglingMediaId || !window.confirm(t('删除这份成品素材？', 'Delete this finished piece file?'))) return
+    setTogglingMediaId(media.id)
+    try {
+      await unifiedOrdersApi.deleteStageMedia(orderId, media.id)
+      await onRefreshOrder()
+    } catch (err) {
+      toast.error(formatUnifiedOrderError(err, locale))
+    } finally {
+      setTogglingMediaId(null)
+    }
+  }
+
   const handleToggleVisibility = async (
     bucket: OrderStageMediaBucket,
     media: StageMediaItem
@@ -325,7 +341,7 @@ export function StageMediaManager({
       >
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">
-            {t('阶段素材', 'Stage Media')}
+            {finishedOnly ? t('成品素材', 'Finished Piece Media') : t('阶段素材', 'Stage Media')}
           </h3>
           <Badge variant="muted" className="tabular-nums" data-testid="stage-media-total-count">
             {totalVisibleCount}
@@ -360,7 +376,7 @@ export function StageMediaManager({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-xs font-semibold text-foreground">
-                      {idx + 1}. {stageLabel}
+                      {finishedOnly ? stageLabel : `${idx + 1}. ${stageLabel}`}
                     </span>
                     {group.unlocked ? (
                       <Badge variant="muted" className="px-1.5 py-0 text-[10px] tabular-nums">
@@ -670,6 +686,18 @@ export function StageMediaManager({
                                     ? t('公开', 'Visible')
                                     : t('已隐藏', 'Hidden')}
                                 </span>
+                                {finishedOnly ? (
+                                  <button
+                                    type="button"
+                                    aria-label={t('删除素材', 'Delete media')}
+                                    disabled={Boolean(togglingMediaId) || isUploading}
+                                    onClick={() => void handleDelete(media)}
+                                    data-testid={`stage-media-delete-btn-${media.id}`}
+                                    className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                ) : null}
                                 {canToggle ? (
                                   <button
                                     type="button"

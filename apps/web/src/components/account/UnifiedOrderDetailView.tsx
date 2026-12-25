@@ -243,15 +243,17 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Bespoke Multi-Version Stage Media Gallery (Direct URLs, Zero Proxy; NEVER shown for standard) */}
+      {/* Published media, newest version first */}
       {display.showStageMedia ? (
         <section
-          data-testid="unified-bespoke-stage-media"
+          data-testid={order.fulfillment_mode === 'standard' ? 'unified-standard-stage-media' : 'unified-bespoke-stage-media'}
           className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6"
         >
-          <h2 className="text-base font-semibold text-[#0B0B0B]">
-            Studio Photos &amp; Videos
-          </h2>
+          {order.fulfillment_mode === 'bespoke' ? (
+            <h2 className="text-base font-semibold text-[#0B0B0B]">
+              Studio Photos &amp; Videos
+            </h2>
+          ) : null}
           {display.stageMediaGroups.map((group) => {
             const selectionKey = `${order.id}:${group.stage}`
             const activeVersion = resolveSelectedStageMediaVersion(

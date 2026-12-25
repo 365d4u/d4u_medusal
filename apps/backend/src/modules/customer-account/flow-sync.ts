@@ -71,7 +71,7 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
   for (const media of batch.shipping_media) {
     const order=await findOrder(db,media.order_no)
     if (!order) throw new AccountError(409,'FLOW_MEDIA_ORDER_MISSING')
-    if (order.fulfillment_mode==='bespoke') await acceptShippingMedia(db,order.id,media)
+    await acceptShippingMedia(db,order.id,media)
   }
 }
 
