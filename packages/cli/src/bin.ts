@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { storiesCommand, storiesFlags } from './commands/stories'
 import { categoryCommand, categoryFlags } from './commands/category'
 import { parseArgs } from 'node:util'
 import { ApiError, setCommand, asJson, configure, logout, output, showConfig } from './runtime'
@@ -13,6 +14,14 @@ import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
 
 const usage = [
+  'd4u stories list',
+  'd4u stories get --placement high-custom|homepage [--draft]',
+  'd4u stories media upload --video <file> --poster <file> [--id <id>] [--no-compress] [--placement <p>]',
+  'd4u stories validate <items.json> [--placement <p>]',
+  'd4u stories prepend <items.json> --placement <p> [--dry-run] [--publish] [--idempotency-key <key>]',
+  'd4u stories draft <items.json> --placement <p>',
+  'd4u stories revoke|diff|publish|history --placement <p>',
+  'd4u stories rollback --placement <p> --version <n>',
   'd4u storefront config',
   'd4u catalog list [--ids <csv> | --handles <csv>] [--q <keyword>] [--category-id <id>] [--category-handle <handle>] [--tag-ids <csv>] [--collection-id <id>] [--new-arrivals] [--sort featured|date|price_asc|price_desc] [--limit <1..100>] [--offset <n>]',
   'd4u catalog get <handle>',
@@ -80,9 +89,12 @@ async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
-    args: raw.slice(0,3).join(' ') === 'category page rollback'
+    args: raw.slice(0,3).join(' ') === 'category page rollback' || raw.slice(0,2).join(' ') === 'stories rollback'
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
+      placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
+      id:{type:'string'}, 'no-compress':{type:'boolean'}, publish:{type:'boolean'}, 'idempotency-key':{type:'string'},
+      'expected-revision':{type:'string'},
       name: { type: 'string' }, 'seo-description': { type: 'string' }, active: { type: 'string' },
       'confirm-publish': { type: 'boolean' }, 'expected-live-version': { type: 'string' },
       'restore-entity': { type: 'boolean' }, 'release-version': { type: 'string' }, summary: { type: 'string' },
@@ -109,7 +121,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...storiesFlags, ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -124,7 +136,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['storefront','landing',...Object.keys(readFilters)]
+  const domains = ['stories','storefront','landing',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -136,7 +148,8 @@ async function main() {
     allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
     allowed[domain + ' get'] = extra
   }
-  const key = command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
+  const key = command === 'stories' && args[0] === 'media' ? 'stories '+args.slice(0,2).join(' ')
+    : command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
     : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
   landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
@@ -155,6 +168,7 @@ async function main() {
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
   if (command === 'skill') return skillSync(values.target)
@@ -182,7 +196,7 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson && raw[0] === 'category' && error instanceof ApiError)
+  if (asJson && ['category','stories'].includes(raw[0]) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

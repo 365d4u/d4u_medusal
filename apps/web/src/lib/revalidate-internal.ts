@@ -9,7 +9,12 @@ export const REVALIDATE_INTERNAL_HEADERS = {
 const MAX_REVALIDATE_BODY_BYTES = 16 * 1024
 const MAX_REVALIDATE_ITEMS = 50
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
+const ALLOWED_EXACT_TAGS = new Set<string>([
+  'stories:high-custom',
+  'stories:homepage',
+])
 const ALLOWED_TAG_PATTERN = /^(?:category-index|category-page:[A-Za-z0-9_-]{1,128})$/
+const ALLOWED_EXACT_PATHS = new Set<string>(['/'])
 const ALLOWED_PATH_PATTERN = /^\/product-category\/[a-z0-9][a-z0-9_-]{0,120}(?:\/[a-z0-9][a-z0-9_-]{0,120}){0,5}$/i
 const HEX_SHA256_PATTERN = /^[a-f0-9]{64}$/i
 
@@ -37,7 +42,10 @@ export function constantTimeStringEqual(a: string, b: string): boolean {
 }
 
 export function isAllowedRevalidateTag(value: unknown): value is string {
-  return typeof value === 'string' && ALLOWED_TAG_PATTERN.test(value)
+  return (
+    typeof value === 'string' &&
+    (ALLOWED_EXACT_TAGS.has(value) || ALLOWED_TAG_PATTERN.test(value))
+  )
 }
 
 export function isAllowedRevalidatePath(value: unknown): value is string {
@@ -54,7 +62,7 @@ export function isAllowedRevalidatePath(value: unknown): value is string {
   ) {
     return false
   }
-  return ALLOWED_PATH_PATTERN.test(value)
+  return ALLOWED_EXACT_PATHS.has(value) || ALLOWED_PATH_PATTERN.test(value)
 }
 
 export interface InternalRevalidateOptions {

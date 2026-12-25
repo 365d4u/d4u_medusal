@@ -1,8 +1,9 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gateway'
 import { environmentConnections, encryptConnections } from '../src/lib/payment-connections'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { clerk, finance, admin, fixture } from './customization-fixture'
 import { verifyInterruptedRecovery, verifyConcurrentCapture } from './custom-recovery-cases'
 import { billing, protocolFixture } from './custom-gateway-fixture'
@@ -67,7 +68,30 @@ test('a pending card notification followed by a verified cancellation immediatel
   }
 })
 
-test('Single PayPal Intent pins revision, verifies payee and captured amount, allocates and refunds the captured tranche exactly once', async t => {
+test('Custom refund notices verify with pinned credentials and never allocate or clear an intent',async t=>{
+  const {rt,pg,draft,session,psp}=await setup(t)
+  await pg.exec(`CREATE TABLE d4u_content_record(id text,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
+    CREATE UNIQUE INDEX live_notices ON d4u_content_record(key) WHERE deleted_at IS NULL`)
+  const paypal=await session((await draft()).id,'paypal')
+  const ocean=await session((await draft()).id,'ocean',{payment_provider:'ocean_card',billing_address:billing})
+  const body={id:'event',event_type:'PAYMENT.CAPTURE.REFUNDED',resource:{custom_id:paypal.intent_no,id:'partial',
+    amount:{currency_code:'USD',value:'1.00'}}}
+  const headers=psp.paypalNotice(paypal.session!.order_id).headers
+  headers['paypal-transmission-sig']=createHmac('sha256','fixture-callback').update(JSON.stringify(body)).digest('hex')
+  const notice=psp.oceanNotice(ocean.session!.fields,'sale',{notice_type:'refund'})
+  psp.rotate()
+  for (const [kind,intent,message] of [['paypal',paypal,{body,headers}],['ocean',ocean,notice]] as const) {
+    await assert.rejects(confirmCustomWebhook(rt,kind,intent.intent_no,{
+      ...message,body:{...message.body,id:'forged',signValue:'invalid'}}),{code:'UNVERIFIED_PAYMENT'})
+    for(let n=0;n<2;n++) await confirmCustomWebhook(rt,kind,intent.intent_no,message)
+    assert.equal((await getIntent(pg,intent.id)).status,'pending_gateway')
+  }
+  assert.equal((await pg.query('SELECT id FROM d4u_content_record')).rows.length,2)
+  assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_tranche')).rows.length,0)
+  assert.equal((await pg.query('SELECT id FROM d4u_custom_refund')).rows.length,0)
+})
+
+test('Single PayPal Intent pins revision, verifies payee and captured amount, allocates once and refuses refunds', async t => {
   const { rt, draft, session, capture, psp, pg } = await setup(t)
   const o = await draft()
   const key = 'first'
@@ -109,28 +133,19 @@ test('Single PayPal Intent pins revision, verifies payee and captured amount, al
   const postRefund = (key: string, amount: number, actor: Actor = finance) => refundOrder(rt,{ id:o.id,actor,
     body:{ idempotency_key:key, amount_cents:amount, tranche_id:receipt.tranche_id, reason:'Adjustment' } })
   await assert.rejects(postRefund('fake',4500,clerk),{httpStatus:403})
-  psp.calls.loseRefundResponse = true
-  const pending = await postRefund('refund-one',4500)
-  assert.equal(pending.status,'pending')
+  await assert.rejects(postRefund('refund-one',4500),disabledRefund)
+  await assert.rejects(postRefund('refund-one',4500),disabledRefund)
+  assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
   assert.equal((await getOrder(pg,o.id)).refunded_total_cents,0)
-  await assert.rejects(postRefund('over',150000),{httpStatus:409})
-  const completed = await postRefund('refund-one',4500)
-  assert.equal(completed.status,'succeeded')
-  assert.deepEqual(await postRefund('refund-one',4500),completed)
-  assert.equal(psp.refunds.size,1)
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,4500)
   await cancelCustomOrder(rt,{id:o.id,actor:finance,body:{reason:'Customer request',approved_refund_cents:2000,refund_decision_note:'Approved'}})
   assert.equal((await session(o.id, key, fields)).status, 'settled')
   const limits = await orderDetail(pg, o.id, finance)
   assert.ok('payments' in limits && limits.payments)
   assert.equal(limits.order_refundable_cents, 2000)
-  assert.equal(limits.payments[0].refundable_cents, 149000)
+  assert.equal(limits.payments[0].refundable_cents, 153500)
   assert.equal(limits.payments[0].effective_refundable_cents, 2000)
-  await assert.rejects(postRefund('outside-approval',2001),{httpStatus:409})
-  psp.calls.rejectRefund = true
-  assert.equal((await postRefund('decline',1000)).status,'failed')
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,4500)
-  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_order.refund_recorded'")).rows.length,1)
+  await assert.rejects(postRefund('outside-approval',2001),disabledRefund)
+  assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE event_type='custom_order.refund_recorded'")).rows.length,0)
 })
 
 for (const scenario of ['order A and card B', 'workbench order and card B', 'order A without card']) {
@@ -144,14 +159,13 @@ for (const scenario of ['order A and card B', 'workbench order and card B', 'ord
     const intent = await session(c?.access_token ?? order.id, 'payment', {}, actor)
     await capture(intent.id, actor, c?.access_token)
     const tranche = (await pg.query<Row>('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [order.id])).rows[0]
-    const refund = await refundOrder(rt, { id: order.id, actor: finance, body: { idempotency_key: 'refund', reason: 'Adjustment',
-      tranche_id: tranche.id, amount_cents: 100 } })
-    assert.equal(refund.status, 'succeeded')
+    await assert.rejects(refundOrder(rt, { id: order.id, actor: finance, body: { idempotency_key: 'refund', reason: 'Adjustment',
+      tranche_id: tranche.id, amount_cents: 100 } }),disabledRefund)
     const events = (await pg.query<Row>(`SELECT delivery_channel, event_type, payload_json FROM d4u_custom_outbox_event
       WHERE aggregate_id=$1 AND delivery_channel IN ('webhook','amqp') AND event_type IN ('custom_order.payment_recorded','custom_order.refund_recorded')
       ORDER BY delivery_channel, event_type`, [order.id])).rows
     assert.deepEqual(events.map(e => [e.delivery_channel, e.event_type]), ['amqp','webhook'].flatMap(channel =>
-      ['custom_order.payment_recorded','custom_order.refund_recorded'].map(type => [channel, type])))
+      ['custom_order.payment_recorded'].map(type => [channel, type])))
     for (const e of events) {
       const routing = Object.fromEntries(Object.entries(e.payload_json.payload).filter(([field]) => field.startsWith('crm_')))
       assert.deepEqual(routing, c ? cardRouting : route('A'))
@@ -289,7 +303,7 @@ test('Pre-upgrade edited intents cannot start a debit but verified historical re
   assert.equal((await getOrder(pg,order.id)).paid_total_cents,125)
 })
 
-test('PayPal card allocations use token ownership, survive session timeout, and a second real capture goes through exception refund', async t => {
+test('PayPal card allocations use token ownership, survive session timeout, and a second real capture remains in exception review', async t => {
   const { rt, pg, draft, card, session, capture, psp } = await setup(t)
   const a = await draft(), b = await draft()
   const items = [a,b].map(o=>({custom_order_id:o.id,amount_cents:o===a?20:100}))
@@ -322,19 +336,15 @@ test('PayPal card allocations use token ownership, survive session timeout, and 
   assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_tranche')).rows.length,2)
   const refund = (actor:Actor) => refundUnallocatedIntent(rt,{id:second.id,actor,body:{amount_cents:120,idempotency_key:'return',reason:'Duplicate checkout'}})
   await assert.rejects(refund(clerk),{httpStatus:403})
-  assert.equal((await refund(finance)).status,'succeeded')
-  assert.equal((await refund(finance)).status,'succeeded')
-  const resolved = await getIntent(pg,second.id)
-  assert.equal(resolved.failure_code,'CAPTURE_REFUNDED')
-  assert.deepEqual((await pg.query(`SELECT allocation_status FROM d4u_payment_gateway_evidence
-    WHERE target_type='custom_order' AND session_id=$1`,[second.intent_no])).rows,[{allocation_status:'resolved'}])
-  assert.equal(resolved.status,'cancelled')
+  await assert.rejects(refund(finance),disabledRefund)
+  assert.equal((await getIntent(pg,second.id)).status,'unallocated_needs_refund')
+  assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
   assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_payment_intent.unallocated_needs_refund'")).rows.length,1)
   assert.equal((await pg.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND event_type='custom_payment_card.settled'")).rows.length,1)
 })
 
-test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, signed results, safe return URLs and refund query', async t => {
+test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, signed results, safe return URLs and reject refunds', async t => {
   const { rt, pg, draft, session, capture, psp } = await setup(t)
   const a = await draft(), b = await draft()
   const ocean = {payment_provider:'ocean_card',billing_address:billing}
@@ -383,16 +393,11 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   assert.equal((await getIntent(pg,apple.id)).payment_method,'apple_pay')
   const r = await capture(card.id)
   const refund = () => refundOrder(rt,{actor:finance,id:a.id,body:{idempotency_key:'OP-r',reason:'Adjustment',tranche_id:r.tranche_id,amount_cents:100}})
-  assert.equal((await refund()).status,'pending')
-  assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
-  psp.calls.forgedQuery = true
-  assert.equal((await refund()).status,'pending')
-  psp.calls.forgedQuery = false
-  await pg.query("UPDATE d4u_custom_refund SET updated_at=now()-interval '2 minutes' WHERE idempotency_key='OP-r'")
+  await assert.rejects(refund(),disabledRefund)
   await recoverPendingRefunds(rt)
-  assert.equal((await refund()).status,'succeeded')
-  assert.equal((await getOrder(pg,a.id)).refunded_total_cents,100)
-  assert.equal(psp.operations.filter(p=>p.endsWith('applyRefund')).length,1)
+  await assert.rejects(refund(),disabledRefund)
+  assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
+  assert.equal(psp.operations.filter(p=>/refund/i.test(p)).length,0)
 })
 
 test('Ocean Apple Pay hosted forms use the WooCommerce redirect protocol for both return paths', () => {
@@ -488,38 +493,20 @@ test('Revision zero encrypts only this channel on the intent and survives an env
   assert.equal((await capture(i.id)).order.paid_total_cents,300)
 })
 
-test('Finance can reconcile a lost PayPal refund after its request-key window by verified refund ID', async t => {
+test('A lost PayPal refund stays pending even when retried by refund ID', async t => {
   const { rt, pg, draft, session, capture, psp } = await setup(t)
   const o = await draft(), i = await session(o.id,'approved')
   const r = await capture(i.id)
   const command = { actor:finance,id:o.id,body:{ idempotency_key:'lost',amount_cents:100,reason:'Adjustment',tranche_id:r.tranche_id } }
-  psp.calls.loseRefundResponse = true
-  const pending = await refundOrder(rt,command)
+  const pending=await historicalRefund(rt,100,{order:o.id,tranche:r.tranche_id,key:'lost',intent:i.id,status:'pending'})
   await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '8 hours' WHERE id=$1",[pending.id])
-  assert.equal((await refundOrder(rt,command)).status,'pending')
-  assert.equal(psp.operations.filter(p=>p.endsWith('/refund')).length,1)
-  const providerId = [...psp.refunds.keys()][0]
-  const proof = { ...command,body:{...command.body,provider_refund_id:providerId} }
-  psp.refunds.get(providerId)!.invoice_id = 'other-refund'
-  const result = psp.refunds.get(providerId)!
-  assert.equal(result.custom_id, i.intent_no)
-  await assert.rejects(refundOrder(rt,proof), {code:'UNVERIFIED_PAYMENT'})
-  result.invoice_id = pending.refund_no
-  const links = result.links
-  for (const parents of [[], [{rel:'up',href:'https://api.paypal.com/v2/payments/captures/OTHER'}],
-      [{rel:'up',href:links[0].href+'/extra'}]]) {
-    result.links = parents
-    await assert.rejects(refundOrder(rt,proof), {code:'UNVERIFIED_PAYMENT'})
-  }
-  result.links = links
-  result.custom_id = 'another-intent'
-  await assert.rejects(refundOrder(rt,proof), {code:'UNVERIFIED_PAYMENT'})
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,0)
-  assert.equal((await pg.query<Row>('SELECT status FROM d4u_custom_refund WHERE id=$1',[pending.id])).rows[0].status,'pending')
-  result.custom_id = i.intent_no
-  assert.equal((await refundOrder(rt,proof)).status,'succeeded')
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,100)
-  assert.equal(psp.operations.filter(p=>p.endsWith('/refund')).length,1)
+  const saved=async()=> (await pg.query('SELECT * FROM d4u_custom_refund')).rows
+  const before=await saved()
+  await assert.rejects(refundOrder(rt,command),disabledRefund)
+  await assert.rejects(refundOrder(rt,{...command,body:{...command.body,provider_refund_id:'external'}}),disabledRefund)
+  assert.deepEqual(await recoverPendingRefunds(rt),[{id:pending.id,review:'reconciliation_required'}])
+  assert.deepEqual(await saved(),before)
+  assert.equal(psp.operations.filter(p=>/refund/i.test(p)).length,0)
 })
 
 test('Phase 2A historical online receipts still replay after enabling the intent gateway; used financial keys cannot open a new checkout', async t => {
@@ -537,9 +524,8 @@ test('Phase 2A historical online receipts still replay after enabling the intent
   assert.deepEqual(await settle(batch.access_token,'old-card'),oldCard)
   await assert.rejects(createPaymentIntent(rt,{id:a.id,actor:buyer,body}),{httpStatus:409})
   const manual = { amount_cents:100, tranche_id:saved.tranche_id, idempotency_key:'portal', reason:'Merchant portal adjustment', offline_reference:'bank-ref' }
-  assert.equal((await refundOrder(rt,{id:a.id,actor:finance,body:manual})).status,'succeeded')
-  await assert.rejects(refundOrder(rt,{id:a.id,actor:finance,body:{...manual,idempotency_key:'duplicate'}}),{code:'PAYMENT_CONFLICT',httpStatus:409})
-  assert.equal((await getOrder(pg,a.id)).refunded_total_cents,100)
+  await assert.rejects(refundOrder(rt,{id:a.id,actor:finance,body:manual}),disabledRefund)
+  assert.equal((await getOrder(pg,a.id)).refunded_total_cents,0)
 })
 
 test('Ocean server-side lookup requires a signed final sale for the pinned card terminal, amount and currency', async t => {
@@ -735,8 +721,7 @@ test('A Stage 4 approval can be audited and renewed but cannot waive the final b
   const receipt = await pay(o.id, 153500, 'full')
   for (const stage of [1,2,3]) await addCustomArtifact(rt, { ...cmd, body: { stage, kind: 'other', url: 'https://example.test/a',
     review: { decision: 'approved', crm_message_ref: 'accepted' } } })
-  const refund = (amount: number, key: string) => refundOrder(rt, { id: o.id, actor: finance, body: { amount_cents: amount,
-    reason: 'Adjustment', offline_reference: key, tranche_id: receipt.tranche_id, idempotency_key: key } })
+  const refund = (amount: number, key: string) => historicalRefund(rt,amount,{order:o.id,tranche:receipt.tranche_id,key})
   const ship = () => shipCustomOrder(rt, { ...cmd, body: { shipping_carrier: 'Courier', tracking_number: 'TRACK' } })
   const approve = (actor: Actor, ref: string) => advanceCustomStage(rt, { id: o.id, actor,
     body: { target_stage: 4, override_reason: 'Authorized final shipment', approval_ref: ref, is_superadmin: true } })
@@ -744,7 +729,7 @@ test('A Stage 4 approval can be audited and renewed but cannot waive the final b
   assert.equal((await orderDetail(pg, o.id, clerk)).can_ship, false) // no address review
   await refund(500, 'refund-1')
   await blocked(500)
-  await assert.rejects(approve({ ...admin, is_superadmin: false } as Actor, 'forged'), { httpStatus: 403 })
+  await assert.rejects(approve({ ...admin, role: 'supervisor', is_superadmin: false } as Actor, 'forged'), { httpStatus: 403 })
   await assert.rejects(approve(admin, ' '), { httpStatus: 422 })
   await approve(admin, 'approval-1')
   // A pre-upgrade authenticated approval is identified by its release mode, reference and audit snapshot.
@@ -866,7 +851,7 @@ test('Ocean card and Apple Pay reject missing credentials at lock and on every u
         await assert.rejects(gateway.capture(i,{notification:{body:{},headers:{}}}),error)
         await assert.rejects(gateway.createSession(i,billing,'192.0.2.1'),error)
         await assert.rejects(gateway.refund({...i,provider_payment_id:'capture'},{refund_no:'R',amount_cents:100,provider_refund_id:null,
-          reason:'Adjustment',retry:false,created_at:new Date()}),error)
+          reason:'Adjustment',retry:false,created_at:new Date()}),disabledRefund)
       }
       credentials[field] = original
     }
@@ -874,35 +859,17 @@ test('Ocean card and Apple Pay reject missing credentials at lock and on every u
   assert.equal(environmentConnections({OCEAN_SECURE_CODE:'card-only'}).applepay.secure_code,'')
 })
 
-test('PayPal 422 releases the reservation; 5xx keeps it until an administrator records merchant evidence', async t => {
+test('An expired PayPal lease cannot be released or replaced through legacy commands', async t => {
   const {rt,pg,draft,session,capture,psp} = await setup(t)
   const o = await draft(), i = await session(o.id,'pay'), receipt = await capture(i.id)
   const refund = (key:string) => refundOrder(rt,{actor:finance,id:o.id,body:{idempotency_key:key,amount_cents:300,
     tranche_id:receipt.tranche_id,reason:'Adjustment'}})
-  psp.calls.refundHttpStatus = 422
-  const failed = await refund('declined')
-  assert.equal(failed.status,'failed')
-  assert.equal(failed.failure_reason,'REFUND_TIME_LIMIT_EXCEEDED')
-  psp.calls.refundHttpStatus = 503
-  const unknown = await refund('unconfirmed')
-  assert.equal(unknown.status,'pending')
-  await assert.rejects(refund('over'),{httpStatus:409})
-  const close = (actor:Actor,reason:string) => closePendingRefund(rt,{actor,id:unknown.id,body:{reason}})
-  await assert.rejects(close(admin,'Portal shows no refund'),{httpStatus:409})
-  await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '8 hours' WHERE id=$1",[unknown.id])
-  await assert.rejects(close(finance,'Portal checked'),{httpStatus:403})
-  await assert.rejects(close(admin,' '))
-  const reason = 'Merchant history shows no refund for this capture'
-  assert.equal((await close(admin,reason)).status,'failed')
-  assert.equal((await close(admin,reason)).status,'failed')
-  const audit = (await pg.query<Row>('SELECT metadata_json FROM d4u_custom_refund WHERE id=$1',[unknown.id])).rows[0].metadata_json
-  assert.equal(audit.closed_by,admin.id)
-  assert.equal(audit.closure_reason,reason)
-  assert.ok(Date.parse(audit.closed_at))
-  psp.calls.refundHttpStatus = 0
-  assert.equal((await refund('replacement')).status,'succeeded')
-  await assert.rejects(close(admin,'Already refunded'),{httpStatus:409})
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,300)
+  const held=await historicalRefund(rt,300,{order:o.id,tranche:receipt.tranche_id,status:'pending'})
+  await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '8 hours' WHERE id=$1",[held.id])
+  await assert.rejects(closePendingRefund(rt,{actor:admin,id:held.id,body:{reason:'No provider ID'}}),disabledRefund)
+  await assert.rejects(refund('replacement'),disabledRefund)
+  assert.deepEqual((await pg.query('SELECT status FROM d4u_custom_refund')).rows,[{status:'pending'}])
+  assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
 })
 
 test('An ordinary wallet capture from the Pay Later button stays ordinary, including a one-cent repayment at the order cap', async t => {
@@ -914,7 +881,7 @@ test('An ordinary wallet capture from the Pay Later button stays ordinary, inclu
   const tranche = (await pg.query<Row>('SELECT * FROM d4u_custom_payment_tranche WHERE id=$1',[full.tranche_id])).rows[0]
   assert.equal(tranche.payment_method,'paypal_ppcp')
   assert.equal(tranche.metadata_json.details.installment,undefined)
-  await refundOrder(rt,{id:order.id,actor:finance,body:{idempotency_key:'one',amount_cents:1,tranche_id:full.tranche_id,reason:'Adjustment'}})
+  await historicalRefund(rt,1,{order:order.id,tranche:full.tranche_id})
   const last = await capture((await session(order.id,'repay',{amount_cents:1})).id)
   assert.equal(last.progress.is_fully_paid,true)
   assert.equal(last.progress.total_paid_cents,100_000_000)
@@ -945,18 +912,15 @@ test('Finance records unsupported BNPL gateway tranches and cards with external 
   }
 })
 
-test('Refund evidence is unique within a provider family across buttons and independent across PSP and offline channels',async t=>{
+test('No payment button or offline reference can post a new custom refund',async t=>{
   const {rt,pg,draft,pay} = await fixture()
   t.after(()=>pg.close())
-  for (const [provider,expected] of [['paypal_ppcp','paypal'],['ocean_card','ocean'],['manual_recorded','manual_recorded'],
-      ['paypal_pay_in_4',null],['ocean_applepay',null]] as const) {
+  for (const provider of ['paypal_ppcp','ocean_card','manual_recorded','paypal_pay_in_4','ocean_applepay'] as const) {
     const order = await draft(), tranche = await pay(order.id,100,provider,{payment_provider:provider,provider_transaction_id:'tx-'+provider})
     const refund = refundOrder(rt,{id:order.id,actor:finance,body:{idempotency_key:'refund',amount_cents:100,
       tranche_id:tranche.tranche_id,offline_reference:'duplicate-number',reason:'Merchant receipt'}})
-    if (!expected) { await assert.rejects(refund,{code:'PAYMENT_CONFLICT',httpStatus:409}); continue }
-    const r = await refund
-    assert.equal(r.status,'succeeded')
-    assert.equal((await pg.query<Row>('SELECT provider_family FROM d4u_custom_refund WHERE id=$1',[r.id])).rows[0].provider_family,expected)
+    await assert.rejects(refund,disabledRefund)
+    assert.equal((await pg.query('SELECT 1 FROM d4u_custom_refund')).rows.length,0)
   }
 })
 
@@ -976,18 +940,14 @@ test('Before-upgrade allocation retries with ambiguous dates recover the origina
   assert.equal(psp.operations.filter(p=>p.endsWith('/capture')).length,1)
 })
 
-test('A signed Ocean refund rejection preserves its business code and releases the amount',async t=>{
+test('Ocean refund retries cannot reach the order API',async t=>{
   const {rt,pg,draft,session,capture,psp} = await setup(t)
   const o = await draft(), i = await session(o.id,'ocean',{payment_provider:'ocean_card',billing_address:billing})
   await confirmCustomWebhook(rt,'ocean',i.intent_no,psp.oceanNotice(i.session!.fields,'OP-declined-refund'))
   const paid = await capture(i.id)
   const refund = (key:string) => refundOrder(rt,{actor:finance,id:o.id,body:{idempotency_key:key,reason:'Adjustment',amount_cents:300,tranche_id:paid.tranche_id}})
-  psp.calls.oceanRefundCode = '41'
-  const declined = await refund('decline')
-  assert.equal(declined.status,'failed')
-  assert.equal(declined.failure_reason,'OCEAN_REFUND_41')
-  psp.calls.oceanRefundCode = '02'
-  assert.equal((await refund('retry')).status,'pending')
-  assert.equal((await refund('retry')).status,'succeeded')
-  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,300)
+  await assert.rejects(refund('decline'),disabledRefund)
+  await assert.rejects(refund('retry'),disabledRefund)
+  assert.equal(psp.operations.filter(p=>/refund/i.test(p)).length,0)
+  assert.equal((await getOrder(pg,o.id)).refunded_total_cents,0)
 })

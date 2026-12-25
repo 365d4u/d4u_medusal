@@ -6,6 +6,9 @@ import { recoverPendingRefunds } from '../workflows/customization/refunds'
 export default async function run(container: MedusaContainer) {
   const runtime = customizationRuntime(container)
   await recoverCapturedIntents(runtime)
-  await recoverPendingRefunds(runtime)
+  // Never lease, retry or release old refund reservations.
+  const pending = await recoverPendingRefunds(runtime)
+  if (pending.length) container.resolve('logger').warn('Custom refunds require manual reconciliation: ' +
+    pending.map(row => row.id).join(', '))
 }
 export const config = { name: 'd4u-custom-payment-recovery', schedule: '* * * * *' }

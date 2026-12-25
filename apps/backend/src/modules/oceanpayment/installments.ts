@@ -14,7 +14,11 @@ export const installmentProvider = (id:string) => plans.find(p => p.id === id)
 // These are the original live terminals, also needed for pre-migration notices.
 // Turning off checkout must not disable verification of an outstanding payment.
 export function planCredentials(plan:Plan, env = process.env): Credentials {
-  const account = env[plan.prefix+'_ACCOUNT'], terminal = env[plan.prefix+'_TERMINAL'], code = env[plan.prefix+'_SECURE_CODE']
+  const read = (suffix:string) => {
+    const value = env['OCEAN_'+plan.method.toUpperCase()+'_'+suffix]
+    return value?.trim() ? value : env[plan.prefix+'_'+suffix]
+  }
+  const account = read('ACCOUNT'), terminal = read('TERMINAL'), code = read('SECURE_CODE')
   if (!account?.trim() || !terminal?.trim() || !code?.trim()) throw new Error('Missing installment terminal')
   return {account, terminal, code}
 }

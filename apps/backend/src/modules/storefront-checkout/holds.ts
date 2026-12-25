@@ -74,11 +74,11 @@ export function checkStandardItem(item: any, currency: string) {
   if (!p || p.status !== 'published' || !v || !standardVariant(v,p) || price == null || current == null ||
       !Number.isSafeInteger(Number(item.quantity)) || Number(item.quantity) < 1)
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
+  if (current !== price) throw new CheckoutError(409,'CART_CHANGED')
   const offer = catalogOffer(p,v,price,currency)
   if (offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
   if (offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
-  if (current !== price) throw new CheckoutError(409,'CART_CHANGED')
-  if (!importedStockAvailable(v.metadata,v.allow_backorder))
+  if (!importedStockAvailable(v))
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
   return offer
 }
@@ -99,7 +99,7 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
     const {rows:[product]} = await db.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[item.product_id])
     const {rows:[variant]} = await db.query('SELECT metadata FROM product_variant WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[item.variant_id])
     if (!product || !variant) throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
-    const offer = catalogOffer(product,variant,Number(item.unit_price),cart.currency_code)
+    const offer = catalogOffer(product,{...variant,calculated_price:item.variant.calculated_price},Number(item.unit_price),cart.currency_code)
     if (!offer || offer.expired) throw new CheckoutError(409,'SALE_EXPIRED')
     if (!standard) {
       // The native workflow deletes the previous session before replacing it.

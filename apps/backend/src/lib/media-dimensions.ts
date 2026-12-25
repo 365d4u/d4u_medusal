@@ -20,9 +20,11 @@ export function trustedMediaUrl(value: unknown): string | null {
 
 // Both transports must prove they honored Range before reading a body.
 // Keep one deadline and, across multiple requests, pin the original ETag.
-async function probe(target: string, storage?: Storage) {
+export async function probe(target: string, storage?: Storage, expected?:{
+  tag:string; bytes:number; contentType:string
+}) {
   const signal = AbortSignal.timeout(6000)
-  let tag: string | undefined
+  let tag = expected?.tag
   return probeDisplaySize(async (offset,length) => {
     const range = 'bytes=' + offset + '-' + (offset+length-1)
     const headers = { Range:range, ...(tag && {'If-Match':tag}) }
@@ -34,10 +36,11 @@ async function probe(target: string, storage?: Storage) {
     const contentRange = object?.ContentRange ?? response?.headers.get('content-range')
     const count = Number(object?.ContentLength ?? response?.headers.get('content-length'))
     const total = Number(contentRange?.split('/')[1])
-    const expected = Math.min(length,total-offset)
+    const expectedLength = Math.min(length,total-offset)
     const etag = object?.ETag ?? response?.headers.get('etag')
-    if (!body || (response && response.status !== 206) || !Number.isSafeInteger(total) || expected <= 0 ||
-        count !== expected || contentRange !== 'bytes '+offset+'-'+(offset+expected-1)+'/'+total ||
+    if (!body || (response && response.status !== 206) || !Number.isSafeInteger(total) || expectedLength <= 0 ||
+        (expected && (total !== expected.bytes || object?.ContentType !== expected.contentType)) ||
+        count !== expectedLength || contentRange !== 'bytes '+offset+'-'+(offset+expectedLength-1)+'/'+total ||
         (tag && tag !== etag)) {
       await response?.body?.cancel()
       if (object?.Body && 'destroy' in object.Body) object.Body.destroy()
@@ -49,10 +52,17 @@ async function probe(target: string, storage?: Storage) {
     for await (const chunk of body as AsyncIterable<Uint8Array>) {
       signal.throwIfAborted()
       size += chunk.length
-      if (size > expected) throw Error('Oversized media range')
+      if (size > expectedLength) throw Error('Oversized media range')
       chunks.push(Buffer.from(chunk))
     }
-    return { bytes:Buffer.concat(chunks),total }
+    const bytes = Buffer.concat(chunks)
+    if (expected && offset === 0) {
+      const magic = (start:number) => bytes.toString('latin1',start,start+4)
+      const valid = expected.contentType === 'video/mp4' ? magic(4) === 'ftyp'
+        : magic(0) === 'RIFF' && magic(8) === 'WEBP' && bytes.readUInt32LE(4)+8 === total
+      if (!valid) throw Error('Media type mismatch')
+    }
+    return { bytes,total }
   })
 }
 

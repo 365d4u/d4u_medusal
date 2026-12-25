@@ -3,7 +3,7 @@ import { Modules, PriceListStatus } from '@medusajs/framework/utils'
 import { updatePriceListsWorkflow } from '@medusajs/medusa/core-flows'
 import type { PoolClient } from 'pg'
 import { database } from '../modules/payment-shared/security'
-import { saleVersion } from '../lib/storefront-pricing'
+import { catalogOffer, saleVersion } from '../lib/storefront-pricing'
 import { activeSale } from '../lib/catalog-pricing'
 import { invoiceOrder } from '../lib/invoices'
 
@@ -91,11 +91,9 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
     const captured = (order.payment_collections || []).reduce((sum: number, c: any) => sum + Number(c.captured_amount || 0), 0)
     if (Date.parse(order.created_at) < Date.parse(settings?.activated_at) || Number(order.total) <= 0 || captured < Number(order.total)) continue
 
-    const quantities = new Map<string, number>()
-    for (const item of order.items || []) {
-      if (item.product_id) quantities.set(item.product_id, (quantities.get(item.product_id) || 0) + Number(item.quantity))
-    }
-    if (!quantities.size) continue
+    const productIds = new Set<string>()
+    for (const item of order.items || []) if (item.product_id) productIds.add(item.product_id)
+    if (!productIds.size) continue
     const client = await db.connect()
     try {
       await client.query('BEGIN')
@@ -114,21 +112,40 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
         'SELECT * FROM d4u_catalog_sale_hold WHERE attempt_id=ANY($1::text[]) AND deleted_at IS NULL',[holdOwners])).rows : []
       const managed = !!(attemptIds.length || holds.length)
       if (!managed && !settings?.enabled) { await client.query('ROLLBACK'); continue }
-      for (const [productId, orderQuantity] of [...quantities].sort((a, b) => a[0].localeCompare(b[0]))) {
+      for (const productId of [...productIds].sort()) {
+        // Native media edits read and write metadata in separate Medusa queries.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['catalog-metadata:'+productId])
         const row = (await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [productId])).rows[0]
         const legacy = row?.metadata?.legacy
         if (!legacy || (!managed && !legacy.parity_version)) continue
         const version = saleVersion(legacy,legacy.seckill)
-        const quantity = managed ? holds.filter(h=>h.product_id===productId && h.sale_version===version).reduce((n,h)=>n+h.quantity,0) : orderQuantity
-        if (!quantity) continue
-        const sale = { ...legacy.seckill, sold: Number(legacy.seckill?.sold || 0) + quantity }
-        if (sale.enabled && sale.total != null) sale.total = Math.max(0, Number(sale.total) - quantity)
-        if (sale.total === 0) sale.enabled = false
-        await client.query('UPDATE product SET metadata=$2, updated_at=now() WHERE id=$1', [
-          productId, JSON.stringify({ ...row.metadata, legacy: { ...legacy, seckill: sale } }),
-        ])
+        let quantity = 0
+        if (managed) {
+          quantity = holds.filter(h=>h.product_id===productId && h.sale_version===version).reduce((n,h)=>n+Number(h.quantity),0)
+          if (!quantity) continue
+        } else if (activeSale(legacy.seckill) && order.currency_code?.toLowerCase()==='usd') {
+          const lines = order.items.filter(item=>item.product_id===productId)
+          const ids = lines.map(item=>item.variant_id).filter(Boolean)
+          const variants = ids.length ? (await client.query(
+            'SELECT id,metadata FROM product_variant WHERE product_id=$1 AND id=ANY($2::text[]) AND deleted_at IS NULL',
+            [productId,ids])).rows : []
+          for (const line of lines) {
+            const variant = variants.find(v=>v.id===line.variant_id)
+            if (line.variant_id && !variant) continue
+            if (Number(line.unit_price)>0 && catalogOffer(row,variant ?? {},Number(line.unit_price),order.currency_code)?.active)
+              quantity += Number(line.quantity)
+          }
+        }
+        const sale = { ...legacy.seckill }
+        if (quantity) {
+          sale.sold = Number(sale.sold || 0) + quantity
+          if (sale.enabled && sale.total != null) sale.total = Math.max(0, Number(sale.total) - quantity)
+          if (sale.total === 0) sale.enabled = false
+          await client.query(`UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill}',$2::jsonb),
+            updated_at=now() WHERE id=$1`, [productId,JSON.stringify(sale)])
+        }
         // Also reconcile older disabled campaigns whose active list predates the pending ledger.
-        if (!sale.enabled && legacy.sale_price_list_id) {
+        if (legacy.seckill && !sale.enabled && legacy.sale_price_list_id) {
           const pendingKey = pendingPrefix + legacy.sale_price_list_id
           await client.query(
             `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$1,$2,now(),now())

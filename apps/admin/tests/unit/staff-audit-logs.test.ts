@@ -34,6 +34,7 @@ import {
   formatAuditOutcomeLabel,
   formatAuditResource,
   formatAuditSourceLabel,
+  formatStoriesAudit,
   formatAuditTimestamp,
   formatSafeSummary,
   formatStaffAuditError,
@@ -307,9 +308,9 @@ test('Step 1 contract parity, query builder, formatters, empty/error states, and
   )
 
   // Source channel formatting (CLI with version, admin_web, crm, unknown)
-  assert.equal(formatAuditSourceLabel('cli', '0.7.0', 'zh-CN'), 'CLI v0.7.0')
-  assert.equal(formatAuditSourceLabel('cli', 'v0.7.0', 'zh-CN'), 'CLI v0.7.0')
-  assert.equal(formatAuditSourceLabel('cli', null, 'zh-CN'), 'CLI')
+  assert.equal(formatAuditSourceLabel('cli', '0.7.0', 'zh-CN'), '发布工具 v0.7.0')
+  assert.equal(formatAuditSourceLabel('cli', 'v0.7.0', 'zh-CN'), '发布工具 v0.7.0')
+  assert.equal(formatAuditSourceLabel('cli', null, 'zh-CN'), '发布工具')
   assert.equal(formatAuditSourceLabel('admin_web', null, 'zh-CN'), '后台')
   assert.equal(formatAuditSourceLabel('admin_web', null, 'en'), 'Admin')
   assert.equal(formatAuditSourceLabel('crm', null, 'zh-CN'), 'CRM')
@@ -481,4 +482,45 @@ test('Static UI guardrails: zero backdrop-blur, zero redundant prose/jargon, lef
   assert.match(tabSrc, /data-testid="staff-audit-pagination"/)
   assert.match(tabSrc, /data-testid="staff-audit-detail-drawer"/)
   assert.match(tabSrc, /data-testid="staff-audit-summary-json"/)
+})
+
+test('Stories audit translates routes and placements without exposing commands, filenames or summary keys', () => {
+  const log = {
+    resource_type: 'stories', resource_id: 'high-custom', http_method: 'POST',
+    route_template: '/admin/catalog-cli/stories/:id/draft', action: 'POST /admin/catalog-cli/stories/:id/draft',
+    cli_command: null, safe_summary_json: { body_keys: ['upload_ticket'], query_keys: [] },
+  }
+  for (const [route, method, zh, en] of [
+    [':placement/draft', 'PUT', '保存草稿', 'Save draft'],
+    [':id/draft', 'DELETE', '撤销草稿', 'Discard draft'],
+    [':id/prepend', 'POST', '置顶短视频', 'Add videos at the top'],
+    [':id/publish', 'POST', '发布短视频', 'Publish videos'],
+    [':id/rollback', 'POST', '恢复历史版本', 'Restore a previous version'],
+    ['media/prepare', 'POST', '准备上传素材', 'Prepare media upload'],
+    ['media/complete', 'POST', '完成素材上传', 'Complete media upload'],
+    [':id/diff', 'GET', '对比变更', 'Compare changes'],
+    [':id/history', 'GET', '查看历史版本', 'View version history'],
+    [':id/validate', 'POST', '检查短视频', 'Check videos'],
+    [':id', 'GET', '查看短视频', 'View videos'],
+    ['', 'GET', '查看展示位置', 'View placements'],
+  ]) {
+    const row = { ...log, http_method: method, route_template: '/admin/catalog-cli/stories/' + route }
+    assert.deepEqual(formatStoriesAudit(row, 'zh-CN'), { action: zh, resource: '故事短视频 / 高级定制', summary: '—' })
+    assert.deepEqual(formatStoriesAudit(row, 'en'), { action: en, resource: 'Story Videos / High Custom', summary: '—' })
+  }
+  const upload = { ...log, resource_id: 'homepage', route_template: '/admin/catalog-cli/stories/media/complete',
+    cli_command: 'stories media upload', safe_summary_json: { ...log.safe_summary_json, summary: 'Complete poster private.webp', count: 1 } }
+  assert.deepEqual(formatStoriesAudit(upload, 'zh-CN'), { action: '上传封面', resource: '故事短视频 / 首页', summary: '数量 1' })
+  const published = { ...log, route_template: '/admin/catalog-cli/stories/:id/prepend', cli_command: 'stories prepend',
+    safe_summary_json: { ...log.safe_summary_json, summary: 'Prepend 2 and publish', previous_version: 1, version: 2, revision: 3, count: 55 } }
+  assert.deepEqual(formatStoriesAudit(published, 'zh-CN'), {
+    action: '置顶并发布短视频', resource: '故事短视频 / 高级定制', summary: '线上版本 1 → 2 · 草稿版本 3 · 数量 55',
+  })
+  assert.equal(formatStoriesAudit({ ...log, route_template: '/', cli_command: 'stories revoke' }, 'en')?.action, 'Discard draft')
+  const restored = { ...log, route_template: '/admin/catalog-cli/stories/:placement/rollback',
+    safe_summary_json: { ...log.safe_summary_json, summary: 'Rollback to version 1', previous_version: 2, version: 3, count: 0 } }
+  assert.equal(formatStoriesAudit(restored, 'en')?.summary, 'Restored version 1 · Live version 2 → 3 · Count 0')
+  const unknown = { ...log, route_template: '/unknown', action: 'unknown_action', resource_id: 'unknown_placement' }
+  assert.deepEqual(formatStoriesAudit(unknown, 'zh-CN'), { action: '管理故事短视频', resource: '故事短视频', summary: '—' })
+  assert.equal(formatStoriesAudit({ ...log, resource_type: 'products' }, 'en'), null)
 })

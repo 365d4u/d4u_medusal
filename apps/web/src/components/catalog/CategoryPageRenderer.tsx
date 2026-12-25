@@ -1,11 +1,13 @@
 'use client'
 
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import Link from 'next/link'
 import { X } from 'lucide-react'
 import type { CategoryPageConfigV1 } from '@d4u/contracts/category-page'
+import { HighCustomHotStoriesRail } from '@/components/hot/HighCustomHotStoriesRail'
 import { StorefrontMediaPlaybackProvider } from '@/components/storefront/StorefrontMediaPlaybackProvider'
 import { CatalogSearchTracker } from '@/components/tracking/CatalogSearchTracker'
+import type { HotStoryVideoItem } from '@/content/pages/hot'
 import {
   buildCatalogHref,
   pruneFacetsForFilterDrawer,
@@ -37,6 +39,7 @@ export interface CategoryPageRendererProps {
   activeCategoryHandle?: string | null
   categoryId?: string | null
   featuredCarousels?: Record<string, CatalogProductCard[]>
+  stories?: readonly HotStoryVideoItem[]
   previewMode?: boolean
 }
 
@@ -81,6 +84,7 @@ export function CategoryPageRenderer({
   activeCategoryHandle = null,
   categoryId = null,
   featuredCarousels = {},
+  stories,
   previewMode = false,
 }: CategoryPageRendererProps) {
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false)
@@ -154,6 +158,19 @@ export function CategoryPageRenderer({
       config.filters.entry_mode === 'both')
 
   const firstHeroIndex = config.sections.findIndex((s) => s.type === 'hero_banner')
+  const hasStories = Array.isArray(stories) && stories.length > 0
+  const storiesRailBlock = hasStories ? (
+    <div
+      data-category-stories-rail="true"
+      className="mx-auto max-w-[1340px] px-4 sm:px-5"
+    >
+      <HighCustomHotStoriesRail
+        videos={stories}
+        heading="Hot"
+        headingLevel="h2"
+      />
+    </div>
+  ) : null
 
   return (
     <StorefrontMediaPlaybackProvider>
@@ -189,6 +206,8 @@ export function CategoryPageRenderer({
             </header>
           ) : null}
 
+          {firstHeroIndex !== 0 ? storiesRailBlock : null}
+
           {config.sections.map((section, idx) => {
             if (section.type === 'hero_banner') {
               const bannerEl = (
@@ -198,15 +217,23 @@ export function CategoryPageRenderer({
                   previewMode={previewMode}
                 />
               )
-              return section.width_mode === 'full_bleed' ? (
-                <div key={section.id} className="w-full">
-                  {bannerEl}
-                </div>
-              ) : (
-                <div key={section.id} className="mx-auto max-w-[1340px] px-4 sm:px-5">
-                  {bannerEl}
-                </div>
-              )
+              const wrappedBanner =
+                section.width_mode === 'full_bleed' ? (
+                  <div className="w-full">{bannerEl}</div>
+                ) : (
+                  <div className="mx-auto max-w-[1340px] px-4 sm:px-5">
+                    {bannerEl}
+                  </div>
+                )
+              if (idx === 0 && storiesRailBlock) {
+                return (
+                  <Fragment key={section.id}>
+                    {wrappedBanner}
+                    {storiesRailBlock}
+                  </Fragment>
+                )
+              }
+              return <Fragment key={section.id}>{wrappedBanner}</Fragment>
             }
 
             if (section.type === 'sub_category_pills') {

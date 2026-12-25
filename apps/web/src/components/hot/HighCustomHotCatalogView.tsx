@@ -5,9 +5,11 @@ import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { Loader2, RotateCcw, X } from 'lucide-react'
 import {
+  HOT_STORY_VIDEOS,
   distributeCatalogMasonryColumns,
   filterVisibleSubcategories,
   resolveHotColumnCount,
+  type HotStoryVideoItem,
 } from '@/content/pages/hot'
 import type { BreadcrumbItem } from '@/components/catalog/CatalogBrowseView'
 import {
@@ -51,6 +53,7 @@ export interface HighCustomHotCatalogViewProps {
   facets: ShopFacets
   subcategories: CategoryNode[]
   initialSubcategoryHandle?: string | null
+  stories?: readonly HotStoryVideoItem[]
 }
 
 function buildCatalogQueryString(input: {
@@ -82,7 +85,10 @@ export function HighCustomHotCatalogView({
   facets,
   subcategories,
   initialSubcategoryHandle = null,
+  stories,
 }: HighCustomHotCatalogViewProps) {
+  const resolvedStories = stories ?? HOT_STORY_VIDEOS
+  const hasStories = resolvedStories.length > 0
   const visibleSubcategories = useMemo(
     () => filterVisibleSubcategories(subcategories),
     [subcategories]
@@ -533,11 +539,20 @@ export function HighCustomHotCatalogView({
       ) : null}
 
       <div className="hc-wrap">
-        <HighCustomHotStoriesRail onStoryOpenChange={setStoryOpen} />
+        {hasStories ? (
+          <HighCustomHotStoriesRail
+            videos={resolvedStories}
+            onStoryOpenChange={setStoryOpen}
+          />
+        ) : (
+          <h1 className="sr-only">
+            {breadcrumbs[breadcrumbs.length - 1]?.label || 'Custom'}
+          </h1>
+        )}
 
         <section
           id="recommend"
-          className="hc-recommend"
+          className={hasStories ? 'hc-recommend' : 'hc-recommend hc-recommend-flush'}
           aria-labelledby="hc-foryou-title"
         >
           <div className="hc-filterline">

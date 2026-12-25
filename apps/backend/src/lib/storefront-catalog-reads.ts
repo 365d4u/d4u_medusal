@@ -29,7 +29,7 @@ const cardColumns = `p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,v
       'legacy',to_jsonb(l) || jsonb_build_object('gallery_images',CASE WHEN jsonb_typeof(m.legacy->'gallery_images')='array'
         THEN jsonb_path_query_array(m.legacy->'gallery_images','$[*] ? (@.type == "video" || @.url == $thumb)',
           jsonb_build_object('thumb',p.thumbnail)) END)) AS metadata,
-    coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom`
+    categories.has_native_categories,coalesce(categories.handles,'{}') AS category_handles,coalesce(categories.is_high_custom,false) AS is_high_custom`
 
 const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
       requires_quote jsonb,menu_order jsonb,total_sales jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
@@ -50,7 +50,7 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     p.metadata->'catalog_cover_video' AS catalog_cover_video
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
-      bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
+      bool_or(c.is_active) AS has_native_categories,bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
       JOIN product_category c ON c.id=pc.product_category_id WHERE pc.product_id=p.id AND c.deleted_at IS NULL) categories ON true
     ${cardMetadata}
   WHERE ${publicProductSql}
@@ -112,7 +112,7 @@ export async function productDetail(db: Pool, channels: string[], handle: string
       UNION SELECT c.id,c.parent_category_id,c.handle FROM product_category c JOIN ancestors a ON c.id=a.parent_category_id
       WHERE c.deleted_at IS NULL AND c.is_active
     )
-    SELECT EXISTS(SELECT 1 FROM ancestors WHERE handle='high-custom') AS is_high_custom,
+    SELECT EXISTS(SELECT 1 FROM direct) AS has_native_categories, EXISTS(SELECT 1 FROM ancestors WHERE handle='high-custom') AS is_high_custom,
       array_agg(handle) AS handles,
       ARRAY(SELECT jsonb_build_object('id',id,'name',name,'handle',handle) FROM direct WHERE NOT is_internal ORDER BY rank,id) AS items
     FROM direct WHERE NOT is_internal
@@ -155,7 +155,7 @@ const feedFields = `'product_classification',v.metadata->'product_classification
 
 export async function productVariants(db: Pool, productIds: string[], projection:'store'|'feed'='store') {
   const { rows } = await db.query(`SELECT v.product_id,v.id,v.title,v.sku,v.allow_backorder,v.manage_inventory,
-    jsonb_build_object('requires_quote',m.requires_quote,'source_stock_status',m.source_stock_status,
+    jsonb_build_object('requires_quote',m.requires_quote,'is_deposit',m.is_deposit,'source_stock_status',m.source_stock_status,
       ${projection==='feed' ? feedFields : ''}
       'sale',m.sale,'catalog_pricing',to_jsonb(cp)) AS metadata,
     ps.id AS price_set_id, ARRAY(
@@ -167,9 +167,9 @@ export async function productVariants(db: Pool, productIds: string[], projection
     FROM product_variant v LEFT JOIN product_variant_price_set link ON link.variant_id=v.id AND link.deleted_at IS NULL
     LEFT JOIN price_set ps ON ps.id=link.price_set_id AND ps.deleted_at IS NULL
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(v.metadata)='object' THEN v.metadata END)
-      m(requires_quote jsonb,source_stock_status text,sale jsonb,catalog_pricing jsonb) ON true
+      m(requires_quote jsonb,is_deposit jsonb,source_stock_status text,sale jsonb,catalog_pricing jsonb) ON true
     LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.catalog_pricing)='object' THEN m.catalog_pricing END)
-      cp(title text,options jsonb,regular_price jsonb,sale jsonb) ON true
+      cp(title text,options jsonb,sale jsonb) ON true
     WHERE v.product_id=ANY($1::text[]) AND v.deleted_at IS NULL ORDER BY v.variant_rank,v.id`,[productIds])
   return rows
 }

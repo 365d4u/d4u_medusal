@@ -7,7 +7,7 @@ import importlib.util
 spec = importlib.util.spec_from_file_location('wp_export', Path(__file__).with_name('export-wordpress.py'))
 wp = importlib.util.module_from_spec(spec); spec.loader.exec_module(wp)
 queries = {
-  'customers': "SELECT JSON_OBJECT('id',ID,'email',user_email,'display_name',display_name,'registered_at',user_registered,'password_hash',user_pass) FROM wp_users",
+  'customers': "SELECT JSON_OBJECT('id',ID,'email',user_email,'display_name',display_name,'registered_at',user_registered) FROM wp_users",
   'customer_meta': "SELECT JSON_OBJECT('user_id',user_id,'key',meta_key,'value',meta_value) FROM wp_usermeta WHERE meta_key IN ('first_name','last_name','billing_first_name','billing_last_name','billing_phone','billing_country','billing_address_1','billing_address_2','billing_city','billing_state','billing_postcode','shipping_first_name','shipping_last_name','shipping_phone','shipping_country','shipping_address_1','shipping_address_2','shipping_city','shipping_state','shipping_postcode','_wishlist')",
   'orders': "SELECT JSON_OBJECT('id',id,'status',status,'currency',currency,'type',type,'total_amount',total_amount,'tax_amount',tax_amount,'customer_id',customer_id,'billing_email',billing_email,'date_created_gmt',date_created_gmt,'date_updated_gmt',date_updated_gmt,'parent_order_id',parent_order_id,'payment_method',payment_method,'transaction_id',transaction_id,'customer_note',customer_note) FROM wp_wc_orders",
   'order_addresses': "SELECT JSON_OBJECT('order_id',order_id,'address_type',address_type,'first_name',first_name,'last_name',last_name,'company',company,'address_1',address_1,'address_2',address_2,'city',city,'state',state,'postcode',postcode,'country',country,'email',email,'phone',phone) FROM wp_wc_order_addresses",

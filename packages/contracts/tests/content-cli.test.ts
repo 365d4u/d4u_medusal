@@ -10,9 +10,9 @@ const review = { reviewer_name: 'Test', rating: 5, content: 'Example', review_da
 const daily = { source_id: 'shipment-4', product_code: 'Order #A / B+7',
   completed_at: '2026-12-21T10:00:00+08:00', media: [image] }
 
-test('0.9.0 requires dimension-aware uploads', () => {
-  assert.equal(DEFAULT_CLI_LATEST_VERSION, '0.9.0')
-  assert.equal(DEFAULT_CLI_MIN_VERSION, '0.9.0')
+test('0.10.0 requires dimension-aware uploads', () => {
+  assert.equal(DEFAULT_CLI_LATEST_VERSION, '0.10.0')
+  assert.equal(DEFAULT_CLI_MIN_VERSION, '0.10.0')
   assert.ok(compareSemver('0.2.0', DEFAULT_CLI_MIN_VERSION) < 0)
 })
 

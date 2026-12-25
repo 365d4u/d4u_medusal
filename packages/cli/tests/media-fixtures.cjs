@@ -65,8 +65,8 @@ async function mock(t) {
       return send({})
     }
     const body = raw.length ? JSON.parse(raw) : undefined
-    assert.equal(req.headers['x-d4u-cli-version'], '0.9.0')
-    assert.equal(req.headers['user-agent'], 'd4u-cli/0.9.0')
+    assert.equal(req.headers['x-d4u-cli-version'], '0.10.0')
+    assert.equal(req.headers['user-agent'], 'd4u-cli/0.10.0')
     const action = path.pathname.replace('/admin/catalog-cli/', '').replace('/auth/staff/iam/cli/', '')
     calls.push({ action, body })
     if (action === 'start' || action === 'poll') {

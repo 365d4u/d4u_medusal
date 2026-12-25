@@ -56,12 +56,15 @@ test('only explicit ready-to-ship products can enter, never quote, mixed, hidden
     {product_spec:{pricing_mode:'custom_quote'}},{metadata:{}},{metadata:{is_ready_to_ship:false,legacy:{is_ready_to_ship:true}}},
     {metadata:{is_ready_to_ship:true,requires_quote:true},product_spec:{pricing_mode:'standard'}},
     {metadata:{is_ready_to_ship:true,legacy:{is_semi:true}}},{metadata:{is_ready_to_ship:true,semi_deposit:true}},
-    {metadata:{is_ready_to_ship:true,legacy:{category_slugs:['high-custom']}}},
+    {categories:[],category_handles:[],metadata:{is_ready_to_ship:true,legacy:{category_slugs:['high-custom']}}},
     {metadata:{is_ready_to_ship:true,product_classification:'physical_custom_jewelry'}},
     {category_handles:['ready-to-ship','high-custom']},{category_handles:['semi-custom']},
   ]) assert.deepEqual(read(patch),[],JSON.stringify(patch))
   assert.equal(read({metadata:{},category_handles:['chains','ready-to-ship']}).length,1)
-  assert.equal(read({metadata:{legacy:{category_slugs:['ready-to-ship']}}}).length,1)
+  assert.equal(read({categories:[],category_handles:[],metadata:{legacy:{category_slugs:['ready-to-ship']}}}).length,1)
+  assert.equal(read({metadata:{is_ready_to_ship:true,legacy:{category_slugs:['high-custom']}}}).length,1)
+  assert.equal(read({categories:[],category_handles:[],product_spec:{pricing_mode:'standard'},
+    metadata:{is_ready_to_ship:true,legacy:{category_slugs:['high-custom']}}}).length,1)
 })
 
 test('deposit fragments, dirty variants and non-standard SKUs cannot masquerade as retail offers',()=>{
@@ -116,6 +119,8 @@ test('inventory, source stock, backorders and a single selected channel mirror t
   const metadata = {source_stock_status:'outofstock'}
   assert.equal(read({},{metadata})[0].availability,'out of stock')
   assert.equal(read({},{metadata,allow_backorder:true})[0].availability,'in stock')
+  assert.equal(read({},{metadata,manage_inventory:true,inventory_quantity:2})[0].availability,'in stock')
+  assert.equal(read({},{metadata,manage_inventory:true,inventory_quantity:0})[0].availability,'out of stock')
   const managed = {...variant,manage_inventory:true}
   for (const sales_channel_id of [undefined,'b']) {
     const allOut = pricedVariants({...product,channel_ids:['a','b'],sales_channel_id},[managed],[],'usd',now,new Set())

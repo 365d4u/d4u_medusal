@@ -23,7 +23,6 @@ export interface NavPermissions {
   canAccessPaymentWorkbench: boolean
   canAccessLegacyWp: boolean
   canAccessLegacyInvoices: boolean
-  canAccessLegacyOrders: boolean
   canAccessPromotions: boolean
   canAdjustInventory: boolean
   canAccessProducts: boolean
@@ -112,8 +111,18 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   )
 }
 
+const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish'])
+
+export function hasConsoleAccess(grant: StaffGrant | null | undefined): grant is StaffGrant {
+  if (grant?.enabled !== true) return false
+  if (grant.super_admin === true || grant.create_invoices === true || grant.manage_payment_limit === true ||
+      grant.can_supervise === true || grant.custom_order_role === 'supervisor' ||
+      grant.custom_order_role === 'finance' || grant.custom_order_role === 'admin') return true
+  return Array.isArray(grant.pages) && grant.pages.some(page => !nonConsolePages.has(page))
+}
+
 export function resolveNavPermissions(grant: StaffGrant | null | undefined): NavPermissions {
-  if (!grant || grant.enabled !== true) {
+  if (!hasConsoleAccess(grant)) {
     return {
       hasActiveGrant: false,
       isSuperAdmin: false,
@@ -133,7 +142,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessPaymentWorkbench: false,
       canAccessLegacyWp: false,
       canAccessLegacyInvoices: false,
-      canAccessLegacyOrders: false,
       canAccessPromotions: false,
       canAdjustInventory: false,
       canAccessProducts: false,
@@ -214,7 +222,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessPaymentWorkbench: paymentWorkbench,
     canAccessLegacyWp: legacyWp,
     canAccessLegacyInvoices: legacyInvoices,
-    canAccessLegacyOrders: legacyWp || legacyInvoices,
     canAccessPromotions: superAdmin || pages.has('promotions'),
     canAdjustInventory: superAdmin || pages.has('inventory'),
     canAccessProducts: products,

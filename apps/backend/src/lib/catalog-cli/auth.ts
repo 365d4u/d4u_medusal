@@ -17,7 +17,7 @@ export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
-  // Old release overrides must not accidentally readmit dimension-less writers.
+  // Old release overrides cannot lower the compiled floor.
   const minVersion = isCatalogCliVersion(minimum) && compareSemver(minimum,CATALOG_CLI_DEFAULT_MIN_VERSION) > 0
     ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
@@ -133,9 +133,22 @@ export function canPublishCatalog(actor: CliStaffUser) {
   return actor.is_super_admin || (actor.permissions.includes('products') && actor.permissions.includes('products-publish'))
 }
 
+export function storiesPermissions(key:string, body:unknown):StaffPermission[] | undefined {
+  const route = key.replace(/^(GET|POST|PUT|DELETE) \/admin\/catalog-cli\/stories(?=\/|$)/,'$1 ')
+  if (route === key) return
+  if (/^GET (?:\/(?:high-custom|homepage)(?:\/(?:diff|history))?)?$/.test(route) ||
+      /^POST \/(?:high-custom|homepage)\/validate$/.test(route))
+    return ['stories-read','stories-edit','stories-publish']
+  if (/^(?:PUT|DELETE) \/(?:high-custom|homepage)\/draft$/.test(route) || /^POST \/media\/(?:prepare|complete)$/.test(route))
+    return ['stories-edit']
+  if (/^POST \/(?:high-custom|homepage)\/prepend$/.test(route))
+    return [(body as {publish?:unknown})?.publish === true ? 'stories-publish' : 'stories-edit']
+  if (/^POST \/(?:high-custom|homepage)\/(?:publish|rollback)$/.test(route)) return ['stories-publish']
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
-  const required = categoryPermissions(key) ?? landingPermissions(key)
+  const required = storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)
     if (!actor) return unauthorized(res)

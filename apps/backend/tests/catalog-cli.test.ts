@@ -144,7 +144,7 @@ function response() {
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.9.0') {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.10.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
     method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
@@ -159,24 +159,24 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
 
 test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
   setup(t)
-  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', 'v0.9.0', '1.0.0-pre']) {
+  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', '0.9.0', 'v0.10.0', '1.0.0-pre']) {
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.9.0', latest_version: '0.9.0',
-      message: '当前 d4u CLI 版本过低（需 >= 0.9.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.10.0', latest_version: '0.10.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.10.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
   process.env.D4U_CLI_MIN_VERSION = '0.7.0'
   assert.equal((await call('whoami',{}, {},one,'0.8.0')).code,426)
-  process.env.D4U_CLI_LATEST_VERSION = '0.10.0'
+  process.env.D4U_CLI_LATEST_VERSION = '0.11.0'
   const allowed = await call('whoami')
   assert.equal(allowed.code, 200)
-  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.9.0')
-  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.10.0')
-  process.env.D4U_CLI_MIN_VERSION = '0.10.0'
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.10.0')
+  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.11.0')
+  process.env.D4U_CLI_MIN_VERSION = '0.11.0'
   assert.equal((await call('products/upsert')).code, 426)
-  assert.equal((await call('whoami', {}, {}, one, '0.10.0')).code, 200)
+  assert.equal((await call('whoami', {}, {}, one, '0.11.0')).code, 200)
 })
 
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
@@ -618,7 +618,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.9.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.10.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -833,7 +833,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')
-    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.9.0' }
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.10.0' }
     await requireCliStaffAuth(req,response() as any,()=>{})
     if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
     for (const [key,permissions] of Object.entries(rules)) {
@@ -864,7 +864,7 @@ async function productTables(t: TestContext) {
   t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
 }
 
-test('content-read role allows only the eight CLI reads with d4u 0.9.0', async t => {
+test('content-read role allows only the eight CLI reads with d4u 0.10.0', async t => {
   const { scope } = catalog(t)
   await productTables(t)
   await grant([])
@@ -887,7 +887,7 @@ test('content-read role allows only the eight CLI reads with d4u 0.9.0', async t
     ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
   ])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
-    const res = await call(path, reads.get(path), scope, one, '0.9.0')
+    const res = await call(path, reads.get(path), scope, one, '0.10.0')
     assert.equal(res.code, reads.has(path) ? 200 : 403, path)
     if (path === 'whoami') {
       assert.deepEqual(res.data.permissions, ['content-read'])
@@ -930,4 +930,30 @@ test('catalog upsert clears dimensions on replacement or removal, and preserves 
   assert.deepEqual([m.image_width,m.image_height,m.catalog_cover_video_width,m.catalog_cover_video_height,
     m.legacy.video_width,m.legacy.video_height],Array(6).fill(null))
   assert.deepEqual(m.legacy.gallery_images,[])
+})
+
+test('Stories IAM separates review, edits and publication including atomic prepend',async t=>{
+  setup(t)
+  t.after(()=>grant(['products']))
+  for (const role of ['stories-read','stories-edit','stories-publish','super_admin','products']) {
+    await grant(role==='super_admin' ? [] : [role],role==='super_admin')
+    const read = role !== 'products', edit = role === 'stories-edit', publish = role === 'stories-publish'
+    for (const [method,path,expected,body] of [
+      ['GET','',read],['GET','/homepage',read],['GET','/high-custom/diff',read],
+      ['GET','/homepage/history',read],['POST','/homepage/validate',read],
+      ['PUT','/homepage/draft',edit],['DELETE','/homepage/draft',edit],
+      ['POST','/media/prepare',edit],['POST','/media/complete',edit],
+      ['POST','/homepage/prepend',edit,{}],['POST','/homepage/prepend',publish,{publish:true}],
+      ['POST','/homepage/publish',publish],['POST','/homepage/rollback',publish],
+    ] as const) {
+      const req:any = {method,body,originalUrl:'/admin/catalog-cli/stories'+path,
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.10.0'}
+      const res = response()
+      let allowed = false
+      await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
+      assert.equal(allowed,expected || role === 'super_admin',role+' '+method+' '+path)
+      if (!allowed) assert.equal(res.code,403)
+      if (read) assert.ok(cliActor(req)?.permissions.includes('stories-read'))
+    }
+  }
 })

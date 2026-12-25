@@ -902,6 +902,7 @@ test('stock from product channels, kits, same-SKU comparison, ranked images and 
     INSERT INTO sales_channel_stock_location VALUES('A','A1',null),('A','A2',null),('B','B1',null);
     INSERT INTO inventory_item SELECT 'item'||id,null FROM product;
     INSERT INTO product_variant_inventory_item SELECT 'link'||id,'v'||id,'item'||id,2,NULL FROM product;
+    UPDATE product_variant SET metadata='{"source_stock_status":"outofstock"}' WHERE id IN ('vp1','vp4');
     INSERT INTO inventory_item VALUES('kit-part',null);
     INSERT INTO product_variant_inventory_item VALUES('kit-link','vp3','kit-part',1,null);
     INSERT INTO inventory_level VALUES('itemp1','B1',10,0,null),('itemp2','A1',2,1,null),('itemp2','A2',1,0,null),

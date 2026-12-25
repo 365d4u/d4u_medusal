@@ -2,7 +2,7 @@ import { checkoutInitialization, type CheckoutInitialization } from './initializ
 import { businessEnvironment } from '../payment-shared/environment'
 import { postingEvidence } from '../storefront-checkout/posting'
 import { paypalEventCapture, paypalException, recordPaypalException } from './events'
-import { guardedPayPalRefund } from '../payment-shared/refund-guard'
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
 import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { managedInvoice } from '../payment-shared/invoice-reference'
 import { paymentCurrency } from '../payment-shared/money-amount'
@@ -232,24 +232,9 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     return { data: input.data }
   }
   async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
-  async refundPayment(input: RefundPaymentInput): Promise<RefundPaymentOutput> {
-    const amount = decimal(input.amount)
-    if ('currency_code' in input) paymentCurrency(input.currency_code)
-    const key = input.context?.idempotency_key
-    if (!key?.trim()) throw new Error('Refund requires an idempotency key')
-    const { order, binding, options } = await this.order(input.data)
-    const payments = order.purchase_units[0].payments
-    const captures = (payments?.captures ?? []).filter(c=>['COMPLETED','PARTIALLY_REFUNDED','REFUNDED'].includes(c.status)
-      && (!input.data?.capture_id || c.id===input.data.capture_id))
-    const capture = captures[0]
-    if (captures.length!==1 || !capture.id || decimal(capture.amount.value)!==binding.amount ||
-        paymentCurrency(capture.amount.currency_code)!==binding.currency) throw new Error('Refund requires a matching capture')
-    const id = await guardedPayPalRefund(this.options.database_url, {
-      key, amount, total:binding.amount, session:binding.session_id, currency:binding.currency, capture:capture.id,
-      fullyRefunded:capture.status==='REFUNDED', previous:payments.refunds ?? [],
-    }, requestId=>this.request(`/v2/payments/captures/${encodeURIComponent(capture.id)}/refund`, 'POST',
-      { amount: { value: amount, currency_code: binding.currency } }, requestId, options))
-    return { data: { ...input.data, last_refund_id: id } }
+  // Includes Medusa complete-cart compensation after a captured payment.
+  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
+    denyAutomaticRefund()
   }
   async getWebhookActionAndData(payload: ProviderWebhookPayload["payload"]): Promise<WebhookActionResult> {
     const headers = payload.headers as Record<string,string>, event: any = payload.data
@@ -299,6 +284,10 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
         UNION ALL SELECT gateway_binding AS data FROM d4u_storefront_checkout_attempt WHERE payment_session_id=$1
         AND provider_id=$2 AND deleted_at IS NULL LIMIT 1`,[sessionId ?? null,'pp_paypal_paypal'])
       const config = await configuredPaymentOptions('paypal',this.options,saved?.data)
+      if (!config.webhook_id ||
+          !['paypal-auth-algo','paypal-cert-url','paypal-transmission-id','paypal-transmission-sig','paypal-transmission-time']
+            .every(key=>typeof headers[key]==='string' && headers[key].trim()))
+        throw new Error('Invalid PayPal adjustment')
       const verified = await this.request('/v1/notifications/verify-webhook-signature','POST',
         webhookVerification(config.webhook_id,headers,event,payload.rawData),undefined,config)
       if (verified.verification_status!=='SUCCESS') throw new Error('Invalid PayPal webhook signature')

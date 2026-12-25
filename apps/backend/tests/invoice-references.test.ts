@@ -222,6 +222,8 @@ test('signed non-transaction notices do not require a transaction amount or stat
   assert.equal((await provider.getWebhookActionAndData(payload)).action,'not_supported')
   const external=notice('external-ref',{notice_type:'refund',payment_status:'',order_amount:'',payment_id:''})
   assert.equal((await provider.getWebhookActionAndData(external)).action,'not_supported')
+  const externalWithAmount=notice('external-ref',{notice_type:'chargeback'})
+  assert.equal((await provider.getWebhookActionAndData(externalWithAmount)).action,'not_supported')
   payload.data.signValue='bad'
   await assert.rejects(provider.getWebhookActionAndData(payload),/signature/)
 })
@@ -253,7 +255,9 @@ test('PayPal sends invoice_id independently of custom_id and capture callbacks s
     ['PAYMENT.CAPTURE.REVERSED',{id:'cap'}],
     ['CUSTOMER.DISPUTE.CREATED',{dispute_id:'dispute',disputed_transactions:[{seller_transaction_id:'cap'}]}],
   ] as const) {
-    const event={headers:{},rawData:'',data:{event_type:type,id:'id-'+type,resource:{...resource,reason:'private'}}}
+    const event={headers:{'paypal-auth-algo':'SHA256withRSA','paypal-cert-url':'https://example.test/cert',
+      'paypal-transmission-id':'fixture','paypal-transmission-time':'2026-12-25T00:00:00Z',
+      'paypal-transmission-sig':'fixture'},rawData:'',data:{event_type:type,id:'id-'+type,resource:{...resource,reason:'private'}}}
     for (let i=0;i<2;i++) assert.equal((await pp.getWebhookActionAndData(event)).action,'not_supported')
   }
   const records=await pg.query<any>("SELECT payload FROM d4u_content_record WHERE key LIKE 'paypal-exception:%'")

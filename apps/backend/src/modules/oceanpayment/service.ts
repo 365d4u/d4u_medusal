@@ -1,4 +1,6 @@
 import { postingEvidence } from '../storefront-checkout/posting'
+import { isOceanAdjustment, recordExternalNotice } from '../payment-shared/external-notices'
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
 import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
 import { managedInvoice, oceanInvoiceReference, oceanSessionId } from '../payment-shared/invoice-reference'
 import { oceanFinality } from '../payment-shared/ocean-finality'
@@ -131,7 +133,10 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (decimal(input.amount) !== binding.amount || input.currency_code.toUpperCase() !== binding.currency) throw new Error("Cart changed. Create a new payment session before paying."); return { data: input.data } }
   async cancelPayment(input: CancelPaymentInput): Promise<CancelPaymentOutput> { if ((await this.getPaymentStatus(input)).status === PaymentSessionStatus.CAPTURED) throw new Error("Captured payment requires a refund"); return { data: input.data } }
   async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
-  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> { throw new Error("Oceanpayment refund API is not enabled. Refund in the merchant portal and reconcile before marking the refund complete.") }
+  // Includes Medusa complete-cart compensation after a captured payment.
+  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
+    denyAutomaticRefund()
+  }
   async getWebhookActionAndData(payload: ProviderWebhookPayload["payload"]): Promise<WebhookActionResult> {
     let fields: any = payload.data
     if (typeof fields === "string" || Buffer.isBuffer(payload.rawData) && String(payload.rawData).trim().startsWith("<")) {
@@ -140,13 +145,14 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     }
     if (!fields || typeof fields!=='object' || Array.isArray(fields) || 'query_evidence' in fields || 'query_closed' in fields ||
         Object.values(fields).some(value=>!['string','number'].includes(typeof value))) throw new Error('Invalid Oceanpayment field')
-    if (fields.notice_type && fields.notice_type!=='transaction') {
-      // Refunds and other non-sale notices can reference a gateway-only order.
-      // Prefer its pinned merchant when the original session is available.
-      const sessionId=await oceanSessionId(this.options.database_url,fields.order_number).catch(error=>{
-        if (error instanceof Error && ['Invalid merchant order number','Unknown merchant order number'].includes(error.message)) return
-        throw error
-      })
+    const nonSale = fields.notice_type && fields.notice_type!=='transaction'
+    const sessionId = await oceanSessionId(this.options.database_url,fields.order_number).catch(error=>{
+      if (nonSale && error instanceof Error && ['Invalid merchant order number','Unknown merchant order number'].includes(error.message)) return
+      throw error
+    })
+    // Non-sale messages can omit the original amount or refer to a gateway-only order.
+    // Verify them with pinned credentials where possible, without treating them as sales.
+    if (!sessionId || (nonSale && (!isOceanAdjustment(fields) || !fields.order_amount || !fields.order_currency))) {
       const saved=sessionId && (await database(this.options.database_url).query(
         `SELECT data FROM payment_session WHERE id=$1 UNION ALL SELECT gateway_binding AS data
           FROM d4u_storefront_checkout_attempt WHERE payment_session_id=$1 AND deleted_at IS NULL LIMIT 1`,[sessionId])).rows[0]
@@ -154,16 +160,20 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
       verifyNotificationSignature(fields,original.account,original.terminal,original.code)
       return {action:'not_supported'}
     }
-    const sessionId = await oceanSessionId(this.options.database_url, fields.order_number)
     if (typeof fields.order_currency!=='string') throw new Error('Invalid Oceanpayment field')
     const session = await verifySession(this.options.database_url, sessionId, this.providerId, fields.order_amount, fields.order_currency)
     const credentials = this.credentials(await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, session.data))
-    verifyNotification(fields, credentials.account, credentials.terminal, credentials.code)
+    const verify = nonSale ? verifyNotificationSignature : verifyNotification
+    verify(fields, credentials.account, credentials.terminal, credentials.code)
     const binding = this.binding(session.data)
-    verifyPlanIdentity(this.method,binding,fields)
     if (binding.session_id !== sessionId || (binding.order_number || binding.ocean_order_number || binding.session_id) !== fields.order_number) throw new Error("Session mismatch")
     if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
       throw new Error('Receipt does not match the signed session')
+    if (nonSale) {
+      await recordExternalNotice(database(this.options.database_url),'ocean',fields)
+      return {action:'not_supported'}
+    }
+    verifyPlanIdentity(this.method,binding,fields)
     if (!await recordOceanNotice(this.options.database_url,binding,fields,credentials.code)) return {action:'not_supported'}
     return { action: "captured", data: { session_id: sessionId, amount: new BigNumber(fields.order_amount) } }
   }

@@ -1,6 +1,7 @@
 import { cache } from 'react'
 import type { Metadata } from 'next'
 import { notFound, permanentRedirect } from 'next/navigation'
+import type { StoryPlacement } from '@d4u/contracts/stories'
 import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
 import { CategoryPageRenderer } from '@/components/catalog/CategoryPageRenderer'
 import { HighCustomHotCatalogView } from '@/components/hot/HighCustomHotCatalogView'
@@ -20,6 +21,10 @@ import {
   selectCategoryOgImage,
   toPublicSeoImageUrl,
 } from '@/lib/seo-metadata'
+import {
+  fetchStoreStories,
+  resolveHighCustomStories,
+} from '@/lib/stories-api'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,12 +36,8 @@ interface CategoryPageProps {
 const CATEGORY_DESCRIPTIONS: Record<string, string> = {
   'high-custom':
     'One-of-a-kind bespoke commissions designed from scratch with 2D sketches, 3D CAD mockups, and direct bench previews. Request a custom quote for tailored pricing.',
-  'semi-custom':
-    'Signature 365D4U fine jewelry silhouettes ready to personalize by metal, finish, and size with transparent full-payment pricing.',
   'ready-to-ship':
     'In-stock diamond-tested pieces crafted and ready for express insured dispatch.',
-  fullsemi:
-    'Bespoke and signature signets, iced bands, and statement rings engineered for crisp fit and maximum brilliance.',
 }
 
 /**
@@ -49,6 +50,10 @@ const loadCachedCategoryIndex = cache(() => fetchCategoryIndex())
 
 const loadCachedCategoryPageConfig = cache((categoryId: string) =>
   fetchCategoryPageConfig(categoryId)
+)
+
+const loadCachedStoreStories = cache((placement: StoryPlacement) =>
+  fetchStoreStories(placement)
 )
 
 const loadCachedDefaultCategoryBrowse = cache((categoryId: string) =>
@@ -139,8 +144,8 @@ export default async function ProductCategoryPage({
   )
   const hasExplicitSort = rawSearchParams.sort !== undefined
   const hasExplicitLimit = rawSearchParams.limit !== undefined
-  const isHighCustomHotView =
-    !liveConfig && isHighCustomRootCategory(slug, node.handle)
+  const isHighCustomRoot = isHighCustomRootCategory(slug, node.handle)
+  const isHighCustomHotView = !liveConfig && isHighCustomRoot
   const rawSubParam = Array.isArray(rawSearchParams.sub)
     ? rawSearchParams.sub[0]
     : rawSearchParams.sub
@@ -176,12 +181,19 @@ export default async function ProductCategoryPage({
     effectiveParams.page === 1 &&
     effectiveParams.limit === DEFAULT_SHOP_PAGE_SIZE
 
-  const [result, facets] = await Promise.all([
+  const [result, facets, highCustomStoriesResult] = await Promise.all([
     isDefaultCategoryBrowse
       ? loadCachedDefaultCategoryBrowse(node.id)
       : fetchCatalogBrowse(effectiveParams, { categoryIndex }),
     fetchShopFacets({ categoryIndex }),
+    isHighCustomRoot
+      ? loadCachedStoreStories('high-custom')
+      : Promise.resolve(null),
   ])
+
+  const highCustomStories = highCustomStoriesResult
+    ? resolveHighCustomStories(highCustomStoriesResult)
+    : undefined
 
   const crumbItems = [
     { label: 'Home', href: '/' },
@@ -206,6 +218,7 @@ export default async function ProductCategoryPage({
         activeCategoryHandle={node.handle}
         categoryId={node.id}
         featuredCarousels={livePage?.featured_carousels ?? {}}
+        stories={highCustomStories}
       />
     )
   }
@@ -221,6 +234,7 @@ export default async function ProductCategoryPage({
         facets={facets}
         subcategories={node.children}
         initialSubcategoryHandle={matchedInitialSub?.handle ?? null}
+        stories={highCustomStories}
       />
     )
   }

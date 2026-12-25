@@ -196,7 +196,7 @@ test('verified PayPal exception alerts never serialize a dispute narrative',asyn
   const calls=alerts(t)
   process.env.PAYMENT_ALERT_FEISHU_WEBHOOK_URL='https://example.invalid/hook'
   const url='postgres://mock-wave3'
-  t.mock.method(database(url),'query',async()=>({rowCount:1,rows:[]}))
+  t.mock.method(database(url),'query',async()=>({rowCount:1,rows:[{id:'saved'}]}))
   for(const event_type of ['CUSTOMER.DISPUTE.CREATED','PAYMENT.CAPTURE.REFUNDED','PAYMENT.CAPTURE.REVERSED']) {
     await recordPaypalException({id:'id_'+event_type,event_type,resource:{id:'REF',reason:'private-narrative',
       supplementary_data:{related_ids:{capture_id:'PAYPAL42'}}}},url)
