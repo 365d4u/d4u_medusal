@@ -4,7 +4,7 @@ import { customOrderCapabilities, STAFF_PERMISSION_CODES, type StaffChange, type
 
 test('staff permission codes are unique and super administration is a separate direct flag', () => {
   assert.equal(new Set(STAFF_PERMISSION_CODES).size,STAFF_PERMISSION_CODES.length)
-  assert.equal(STAFF_PERMISSION_CODES.length,30)
+  assert.equal(STAFF_PERMISSION_CODES.length,33)
   assert(STAFF_PERMISSION_CODES.includes('promotions'))
   assert(STAFF_PERMISSION_CODES.includes('products-publish'))
   assert(!STAFF_PERMISSION_CODES.some(code => /super_admin|deny/.test(code)))

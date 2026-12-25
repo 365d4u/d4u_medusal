@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { revalidateStorefront } from './revalidate'
 import { isDeepStrictEqual } from 'node:util'
 import type { MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { Modules } from '@medusajs/framework/utils'
@@ -41,21 +41,8 @@ async function upload(action: 'prepare'|'complete', req: MedusaRequest, res: Med
 }
 
 export async function revalidateCategory({id,handle}: Entity) {
-  const url = process.env.STOREFRONT_REVALIDATE_URL?.trim()
-  const secret = process.env.STOREFRONT_REVALIDATE_INTERNAL_SECRET?.trim()
-  const start = Date.now()
-  const body = JSON.stringify({ tags:['category-page:'+id,'category-index'], paths:['/product-category/'+encodeURIComponent(handle)] })
-  if (url && secret) for (let attempt=0; attempt<2; attempt++) {
-    try {
-      const timestamp = String(Date.now())
-      const signature = createHmac('sha256',secret).update(timestamp+'.'+body).digest('hex')
-      const response = await fetch(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(3000),headers:{
-        'Content-Type':'application/json','X-D4U-Revalidate-Internal-Secret':secret,
-        'X-D4U-Revalidate-Timestamp':timestamp,'X-D4U-Revalidate-Signature':signature,
-      }})
-      if (response.ok) return { status:'succeeded',elapsed_ms:Date.now()-start }
-    } catch { /* A committed release must remain successful even when the storefront is down. */ }
-  }
+  const result = await revalidateStorefront({ tags:['category-page:'+id,'category-index'], paths:['/product-category/'+encodeURIComponent(handle)] })
+  if (result.status === 'succeeded') return result
   return { status:'degraded',hint:'Run d4u category page revalidate '+handle+' or wait for cache expiry' }
 }
 

@@ -151,6 +151,9 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
   }
   if (sources.products && !isSuperAdmin)
     sources['catalog-read'] = [...(sources['catalog-read'] ?? []), ...sources.products]
+  if (!isSuperAdmin && (sources['stories-edit'] || sources['stories-publish']))
+    sources['stories-read'] = [...(sources['stories-read'] ?? []), ...(sources['stories-edit'] ?? []),
+      ...(sources['stories-publish'] ?? [])]
   const permissions = STAFF_PERMISSION_CODES.filter(code => sources[code])
   return { enabled:!!permissions.length,isSuperAdmin,permissions,sources }
 }

@@ -21,6 +21,8 @@ export interface StaffAuditLog {
   duration_ms: number
   safe_summary_json: {
     body_keys: string[], query_keys: string[], error_code?: string
+    placement?:string, previous_version?:number|null, version?:number|null, revision?:number
+    count?:number, summary?:string
     product_id?: string, before_status?: string, after_status?: string
   }
   ip_hash: string | null

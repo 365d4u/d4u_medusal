@@ -11,7 +11,7 @@ const ring = example('standard-ring')
 const pendant = example('custom-pendant')
 
 test('catalog version floor accepts stable releases and compares components numerically', () => {
-  assert.equal(CATALOG_CLI_DEFAULT_MIN_VERSION, '0.9.0')
+  assert.equal(CATALOG_CLI_DEFAULT_MIN_VERSION, '0.10.0')
   assert.equal(CATALOG_CLI_VERSION_HEADER, 'x-d4u-cli-version')
   for (const value of [null, undefined, '', 'v0.3.0', '0.03.0', '0.3', '1.0.0-rc.1', '1.0.0+dev', ' 3.0.0', '0.2.99'])
     assert.equal(compareSemver(value, CATALOG_CLI_DEFAULT_MIN_VERSION), -1)

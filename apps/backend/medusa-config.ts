@@ -53,6 +53,7 @@ module.exports = defineConfig({
     { resolve: "./src/modules/tracking" },
     { resolve: "./src/modules/landing" },
     { resolve: "./src/modules/category-page" },
+    { resolve: "./src/modules/stories" },
     { resolve: "./src/modules/customer-account" },
     { resolve: "./src/modules/storefront-checkout" },
     { resolve: "@medusajs/medusa/auth", options: { providers: [

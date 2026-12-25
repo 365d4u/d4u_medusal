@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -11,8 +11,8 @@ const root = dirname(scripts)
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
-  'min-version': { type: 'string', default: '0.9.0' },
-  'upgrade-message': { type: 'string', default: 'v0.9.0 商品媒体上传自动记录旋转校正后的显示宽高。' },
+  'min-version': { type: 'string', default: '0.10.0' },
+  'upgrade-message': { type: 'string', default: 'v0.10.0 支持 Stories 媒体直传、草稿、批量置顶、发布与回滚。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -41,7 +41,16 @@ mkdirSync(releases, { recursive: true })
 const stage = mkdtempSync(join(releases, '.pack-'))
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 try {
-  npm('pack', '--ignore-scripts', '--pack-destination', stage)
+  // Ship the quick start and all operational Skills. Keep contributor and backend setup in the repo.
+  const pkg = join(stage, 'package')
+  mkdirSync(pkg)
+  for (const entry of ['dist', 'skills', 'examples', 'package.json'])
+    cpSync(join(root, entry), join(pkg, entry), { recursive: true })
+  if (!existsSync(join(pkg, 'skills/d4u-stories/SKILL.md'))) throw new Error('Missing d4u-stories Skill')
+  const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
+  writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
+    !i || /^(Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
+  npm('pack', pkg, '--ignore-scripts', '--pack-destination', stage)
   const packed = join(stage, '365d4u-cli-' + version + '.tgz')
   const sha256 = hash(packed)
   const dest = join(out, tarball)
