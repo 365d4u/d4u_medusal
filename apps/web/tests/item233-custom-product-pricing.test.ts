@@ -1134,7 +1134,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     })
     await page.route('**/*', (route) => {
       const url = route.request().url()
-      if (url.startsWith(origin)) {
+      if (url.startsWith(origin) && !url.startsWith(origin + '/_next/image?')) {
         void route.continue()
         return
       }
@@ -1183,7 +1183,9 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
   it('opens the floating contact menu from waterfall quote labels without navigating the card', async () => {
     const p = page!
     const panel = p.getByTestId('floating-contact-panel')
-    const card = p.locator('[data-waterfall-card="prod_item233_quote_only"]')
+    const card = p.locator(
+      '[data-waterfall-card="prod_item233_quote_only"], [data-testid="high-custom-product-card"][data-product-id="prod_item233_quote_only"]'
+    )
     const trigger = card.getByRole('link', { name: /Request a quote for Atelier/ })
     for (const [path, width] of [['/shop', 1440], ['/product-category/high-custom', 390], ['/search?q=custom', 390]] as const) {
       await p.setViewportSize({ width, height: 900 })
@@ -1384,14 +1386,14 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       await assertLayoutHygiene(p, vp.name)
     }
 
-    // 4. /search & /product-category/high-custom (WaterfallProductCard)
+    // 4. Search uses waterfall cards and High Custom uses its own product cards.
     await p.setViewportSize({ width: 1440, height: 900 })
     await p.goto('/search?q=custom', { waitUntil: 'networkidle' })
     await p.locator('[data-waterfall-card="prod_item233_range_deposit"]').first().waitFor({ state: 'visible' })
     await assertLayoutHygiene(p, '/search 1440x900')
 
     await p.goto('/product-category/high-custom', { waitUntil: 'networkidle' })
-    await p.locator('[data-waterfall-card="prod_item233_deposit_only"]').first().waitFor({ state: 'visible' })
+    await p.locator('[data-testid="high-custom-product-card"][data-product-id="prod_item233_deposit_only"]').first().waitFor({ state: 'visible' })
     await assertLayoutHygiene(p, '/product-category/high-custom 1440x900')
 
     // 5. Homepage / (EditorialShowcaseCard shelves)
