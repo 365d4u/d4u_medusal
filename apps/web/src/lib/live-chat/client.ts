@@ -1,5 +1,6 @@
 import {
   chatBootstrap,
+  chatMediaUrlResponse,
   chatPage,
   chatPresenceResponse,
   chatReactionResponse,
@@ -329,12 +330,17 @@ async function parseErrorResponse(response: Response): Promise<LiveChatApiError>
 
 export async function fetchChatBootstrap(
   manager: LiveChatTokenManager,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { video?: boolean }
 ): Promise<ChatBootstrap> {
-  const response = await manager.fetchAuthorized('/bootstrap', {
-    method: 'GET',
-    signal,
-  })
+  const includeVideo = options?.video ?? true
+  const response = await manager.fetchAuthorized(
+    includeVideo ? '/bootstrap?video=1' : '/bootstrap',
+    {
+      method: 'GET',
+      signal,
+    }
+  )
   if (!response.ok) throw await parseErrorResponse(response)
   return chatBootstrap.parse(await response.json())
 }
@@ -469,7 +475,7 @@ export async function prepareChatUpload(
   putUrl: string
   headers: { 'Content-Type': ChatUploadPrepare['mime_type']; 'If-None-Match': '*' }
 }> {
-  const response = await manager.fetchAuthorized('/uploads/prepare', {
+  const response = await manager.fetchAuthorized('/media/presign', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -492,6 +498,7 @@ export function uploadBlobToPresignedUrl(
     onProgress?: (percent: number) => void
     signal?: AbortSignal
     fetchImpl?: typeof fetch
+    timeoutMs?: number
   }
 ): Promise<void> {
   const safePutUrl = sanitizeLiveChatUrl(putUrl, { allowLoopbackHttp: true })
@@ -503,7 +510,7 @@ export function uploadBlobToPresignedUrl(
     return new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhr.open('PUT', safePutUrl, true)
-      xhr.timeout = 60_000
+      xhr.timeout = options?.timeoutMs ?? 60_000
 
       for (const [key, value] of Object.entries(headers)) {
         xhr.setRequestHeader(key, value)
@@ -576,12 +583,15 @@ export async function completeChatUpload(
   uploadId: string,
   signal?: AbortSignal
 ): Promise<{ uploadId: string; type: string; mimeType: string; sizeBytes: number }> {
-  const response = await manager.fetchAuthorized('/uploads/complete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ upload_id: uploadId }),
-    signal,
-  })
+  const response = await manager.fetchAuthorized(
+    `/media/${encodeURIComponent(uploadId)}/complete`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal,
+    }
+  )
   if (!response.ok) throw await parseErrorResponse(response)
   return response.json() as Promise<{
     uploadId: string
@@ -589,6 +599,46 @@ export async function completeChatUpload(
     mimeType: string
     sizeBytes: number
   }>
+}
+
+export interface ChatMediaPlaybackUrlResult {
+  url: string
+  expiresAt: string
+  expiresAtMs: number
+  mimeType: string
+  type: 'image' | 'video' | 'file'
+}
+
+/**
+ * Fetches a short-lived (300s) streaming URL for a private customer or external video/media item.
+ * Never appends JWTs to the returned URL and never buffers video into a full Blob.
+ */
+export async function fetchChatMediaPlaybackUrl(
+  manager: LiveChatTokenManager,
+  uploadId: string,
+  signal?: AbortSignal
+): Promise<ChatMediaPlaybackUrlResult> {
+  const response = await manager.fetchAuthorized(
+    `/media/${encodeURIComponent(uploadId)}/url`,
+    {
+      method: 'GET',
+      signal,
+    }
+  )
+  if (!response.ok) throw await parseErrorResponse(response)
+  const parsed = chatMediaUrlResponse.parse(await response.json())
+  const safeUrl = sanitizeLiveChatUrl(parsed.url, { allowLoopbackHttp: true })
+  if (!safeUrl) {
+    throw new LiveChatApiError(502, 'MEDIA_URL_INVALID')
+  }
+  const expiresAtMs = Date.parse(parsed.expires_at)
+  return {
+    url: safeUrl,
+    expiresAt: parsed.expires_at,
+    expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : Date.now() + 240_000,
+    mimeType: parsed.mime_type,
+    type: parsed.type,
+  }
 }
 
 export async function fetchPrivateMediaObjectUrl(

@@ -1,7 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { liveChatKey, liveChatMaxBytes, liveChatMime } from '@d4u/contracts/live-chat'
+import {
+  liveChatKey,
+  liveChatMaxBytes,
+  liveChatMaxVideoBytes,
+  liveChatMime,
+} from '@d4u/contracts/live-chat'
 import {
   ImagePreprocessError,
   preprocessImageForDirectUpload,
@@ -13,6 +18,7 @@ import {
   applyStreamEvent,
   buildApiMessageContext,
   clearChatMediaUrlCache,
+  clearChatPlaybackUrlCache,
   completeChatUpload,
   computeEarliestSequenceId,
   computeMaxSequenceId,
@@ -20,9 +26,12 @@ import {
   createClientMessageId,
   createPresenceReporter,
   fetchChatBootstrap,
+  fetchChatMediaPlaybackUrl,
   fetchChatMessages,
   fetchPrivateMediaObjectUrl,
   getCachedChatMediaUrl,
+  getCachedChatPlaybackUrl,
+  invalidateCachedChatPlaybackUrl,
   isIncomingSupportMessage,
   markChatRead,
   markOptimisticFailed,
@@ -35,9 +44,11 @@ import {
   sanitizeProductContext,
   sendChatMessage,
   setCachedChatMediaUrl,
+  setCachedChatPlaybackUrl,
   updateChatMessageReaction,
   uploadBlobToPresignedUrl,
   upsertOptimisticMessage,
+  validateChatUploadBatch,
   type ChatBootstrap,
   type ChatReplyTo,
   type ClientChatMessage,
@@ -51,6 +62,7 @@ import {
 
 const PAGE_LIMIT = 30
 const POLL_FALLBACK_INTERVAL_MS = 5_000
+const VIDEO_UPLOAD_TIMEOUT_MS = 240_000
 const BACKOFF_SCHEDULE_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 
 export type LiveChatConnectionState = 'connecting' | 'live' | 'reconnecting'
@@ -79,6 +91,8 @@ export interface UseOmniChatResult {
   pendingUploads: LiveChatPendingUpload[]
   maxAttachments: number
   maxUploadBytes: number
+  maxVideoBytes: number
+  maxVideos: number
   sendMessage: (input: {
     text?: string
     productContext?: LiveChatProductContext | null
@@ -93,10 +107,15 @@ export interface UseOmniChatResult {
   refresh: () => Promise<void>
   markReadToLatest: () => Promise<void>
   addUploadFiles: (files: FileList | File[]) => Promise<void>
+  retryPendingUpload: (localId: string) => Promise<void>
   removePendingUpload: (localId: string) => void
   clearUploadError: () => void
   uploadError: string | null
   resolveMediaUrl: (uploadId: string) => Promise<string>
+  resolveVideoPlaybackUrl: (
+    uploadId: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<{ url: string; mimeType: string }>
 }
 
 interface FailedSendRecord {
@@ -151,6 +170,8 @@ export function useOmniChat({
     mimeTypes: [...liveChatMime.options],
     maxBytes: liveChatMaxBytes,
     maxAttachments: 5,
+    maxVideoBytes: liveChatMaxVideoBytes,
+    maxVideos: 1,
   })
 
   const mountedRef = useRef(true)
@@ -167,8 +188,14 @@ export function useOmniChat({
   const reactionSeqRef = useRef<Map<string, number>>(new Map())
   const reactionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failedSendsRef = useRef<Map<string, FailedSendRecord>>(new Map())
+  const failedUploadFilesRef = useRef<
+    Map<string, { file: File; mimeType: LiveChatMimeType; mediaType: 'image' | 'video' }>
+  >(new Map())
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map())
   const mediaInflightRef = useRef<Map<string, Promise<string>>>(new Map())
+  const videoUrlInflightRef = useRef<Map<string, Promise<{ url: string; mimeType: string }>>>(
+    new Map()
+  )
   const previewUrlsRef = useRef<Set<string>>(new Set())
 
   const onUnreadChangeRef = useRef(onUnreadCountChange)
@@ -200,6 +227,8 @@ export function useOmniChat({
     mountedRef.current = true
     const uploadControllers = uploadControllersRef.current
     const mediaInflight = mediaInflightRef.current
+    const videoUrlInflight = videoUrlInflightRef.current
+    const failedUploadFiles = failedUploadFilesRef.current
     const previewUrls = previewUrlsRef.current
     return () => {
       mountedRef.current = false
@@ -208,6 +237,8 @@ export function useOmniChat({
       }
       uploadControllers.clear()
       mediaInflight.clear()
+      videoUrlInflight.clear()
+      failedUploadFiles.clear()
       for (const previewUrl of previewUrls) {
         try {
           URL.revokeObjectURL(previewUrl)
@@ -570,6 +601,152 @@ export function useOmniChat({
     }
   }, [enabled, tokenManager, unreadCount, updateUnread])
 
+  const runSingleUpload = useCallback(
+    async (
+      localId: string,
+      file: File,
+      resolvedMime: LiveChatMimeType,
+      mediaType: 'image' | 'video',
+      previewUrl: string
+    ) => {
+      const controller = new AbortController()
+      uploadControllersRef.current.set(localId, controller)
+      failedUploadFilesRef.current.set(localId, {
+        file,
+        mimeType: resolvedMime,
+        mediaType,
+      })
+
+      try {
+        let uploadBlob: Blob = file
+        let uploadFileName = file.name || (mediaType === 'video' ? 'video.mp4' : 'photo.jpg')
+        let uploadMime: LiveChatMimeType = resolvedMime
+        let uploadSize = file.size
+
+        if (mediaType === 'image') {
+          const processed = await preprocessImageForDirectUpload(file)
+          if (controller.signal.aborted || !mountedRef.current) return
+          uploadBlob = processed.blob
+          uploadFileName = processed.filename
+          uploadMime = processed.contentType as LiveChatMimeType
+          uploadSize = processed.sizeBytes
+        }
+
+        setPendingUploads((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? {
+                  ...item,
+                  fileName: uploadFileName,
+                  mimeType: uploadMime,
+                  sizeBytes: uploadSize,
+                  status: 'preparing',
+                  progress: 12,
+                  error: undefined,
+                }
+              : item
+          )
+        )
+
+        const prepared = await prepareChatUpload(
+          tokenManager,
+          {
+            file_name: uploadFileName,
+            mime_type: uploadMime,
+            size_bytes: uploadSize,
+          },
+          controller.signal
+        )
+        if (controller.signal.aborted || !mountedRef.current) return
+
+        setPendingUploads((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? { ...item, uploadId: prepared.uploadId, status: 'uploading', progress: 20 }
+              : item
+          )
+        )
+
+        await uploadBlobToPresignedUrl(
+          prepared.putUrl,
+          prepared.headers,
+          uploadBlob,
+          {
+            signal: controller.signal,
+            timeoutMs: mediaType === 'video' ? VIDEO_UPLOAD_TIMEOUT_MS : 60_000,
+            onProgress: (pct) => {
+              if (!mountedRef.current) return
+              const mapped = Math.min(92, 20 + Math.round(pct * 0.72))
+              setPendingUploads((prev) =>
+                prev.map((item) =>
+                  item.localId === localId ? { ...item, progress: mapped } : item
+                )
+              )
+            },
+          }
+        )
+        if (controller.signal.aborted || !mountedRef.current) return
+
+        setPendingUploads((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? { ...item, status: 'completing', progress: 96 }
+              : item
+          )
+        )
+
+        await completeChatUpload(tokenManager, prepared.uploadId, controller.signal)
+        if (controller.signal.aborted || !mountedRef.current) return
+
+        failedUploadFilesRef.current.delete(localId)
+
+        if (mediaType === 'image') {
+          // Transfer photo blob URL ownership to the session-scoped module cache so drawer
+          // unmount never revokes an uploaded photo that is already cached for reuse.
+          previewUrlsRef.current.delete(previewUrl)
+          setCachedChatMediaUrl(prepared.uploadId, previewUrl)
+        }
+
+        setPendingUploads((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? {
+                  ...item,
+                  uploadId: prepared.uploadId,
+                  status: 'ready',
+                  progress: 100,
+                  error: undefined,
+                }
+              : item
+          )
+        )
+      } catch (err) {
+        if (controller.signal.aborted || !mountedRef.current) return
+        const friendly =
+          err instanceof ImagePreprocessError
+            ? err.message
+            : err instanceof LiveChatApiError && err.status === 429
+              ? 'Too many uploads right now. Please wait a moment.'
+              : err instanceof LiveChatApiError && err.code === 'UPLOAD_TIMEOUT'
+                ? 'Upload timed out. Please try again on a steadier connection.'
+                : mediaType === 'video'
+                  ? 'Could not upload this video. Please try an MP4, MOV, or WebM under 50 MB.'
+                  : 'Could not upload this photo. Please try another JPG, PNG, WebP, or GIF under 10 MB.'
+        setUploadError(friendly)
+        setPendingUploads((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? { ...item, status: 'error', error: friendly }
+              : item
+          )
+        )
+      } finally {
+        uploadControllersRef.current.delete(localId)
+      }
+    },
+    [tokenManager]
+  )
+
   const addUploadFiles = useCallback(
     async (filesInput: FileList | File[]) => {
       if (!enabled) return
@@ -577,166 +754,92 @@ export function useOmniChat({
       const incomingFiles = Array.from(filesInput)
       if (incomingFiles.length === 0) return
 
-      const currentCount = pendingUploadsRef.current.filter(
-        (item) => item.status !== 'error'
-      ).length
-      const remainingSlots = Math.max(0, uploadLimits.maxAttachments - currentCount)
-      if (remainingSlots <= 0) {
-        setUploadError(`You can attach up to ${uploadLimits.maxAttachments} photos per message.`)
+      const validated = validateChatUploadBatch({
+        incomingFiles,
+        existingUploads: pendingUploadsRef.current,
+        maxImages: uploadLimits.maxAttachments,
+        maxVideoBytes: uploadLimits.maxVideoBytes ?? liveChatMaxVideoBytes,
+        maxVideos: uploadLimits.maxVideos ?? 1,
+      })
+
+      if (validated.error) {
+        setUploadError(validated.error)
+      }
+      if (validated.accepted.length === 0) {
         return
       }
 
-      const filesToProcess = incomingFiles.slice(0, remainingSlots)
-      if (incomingFiles.length > remainingSlots) {
-        setUploadError(
-          `Only the first ${remainingSlots} photo${remainingSlots === 1 ? '' : 's'} were added (limit ${uploadLimits.maxAttachments}).`
-        )
-      }
-
-      for (const file of filesToProcess) {
+      for (const item of validated.accepted) {
         const localId = createClientMessageId()
-        const previewUrl = URL.createObjectURL(file)
+        const previewUrl = URL.createObjectURL(item.file)
         previewUrlsRef.current.add(previewUrl)
-
-        const controller = new AbortController()
-        uploadControllersRef.current.set(localId, controller)
-
-        const initialMime: LiveChatMimeType =
-          file.type === 'image/png' ||
-          file.type === 'image/webp' ||
-          file.type === 'image/gif'
-            ? file.type
-            : 'image/jpeg'
 
         setPendingUploads((prev) => [
           ...prev,
           {
             localId,
-            fileName: file.name || 'photo.jpg',
-            mimeType: initialMime,
-            sizeBytes: file.size,
+            fileName:
+              item.file.name ||
+              (item.mediaType === 'video' ? 'video.mp4' : 'photo.jpg'),
+            mimeType: item.mimeType,
+            mediaType: item.mediaType,
+            sizeBytes: item.file.size,
             previewUrl,
             status: 'preparing',
             progress: 5,
           },
         ])
 
-        try {
-          const processed = await preprocessImageForDirectUpload(file)
-          if (controller.signal.aborted || !mountedRef.current) continue
-
-          const mime = processed.contentType as LiveChatMimeType
-          setPendingUploads((prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? {
-                    ...item,
-                    fileName: processed.filename,
-                    mimeType: mime,
-                    sizeBytes: processed.sizeBytes,
-                    status: 'preparing',
-                    progress: 15,
-                  }
-                : item
-            )
-          )
-
-          const prepared = await prepareChatUpload(
-            tokenManager,
-            {
-              file_name: processed.filename,
-              mime_type: mime,
-              size_bytes: processed.sizeBytes,
-            },
-            controller.signal
-          )
-          if (controller.signal.aborted || !mountedRef.current) continue
-
-          setPendingUploads((prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? { ...item, uploadId: prepared.uploadId, status: 'uploading', progress: 25 }
-                : item
-            )
-          )
-
-          await uploadBlobToPresignedUrl(
-            prepared.putUrl,
-            prepared.headers,
-            processed.blob,
-            {
-              signal: controller.signal,
-              onProgress: (pct) => {
-                if (!mountedRef.current) return
-                const mapped = Math.min(92, 25 + Math.round(pct * 0.67))
-                setPendingUploads((prev) =>
-                  prev.map((item) =>
-                    item.localId === localId ? { ...item, progress: mapped } : item
-                  )
-                )
-              },
-            }
-          )
-          if (controller.signal.aborted || !mountedRef.current) continue
-
-          setPendingUploads((prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? { ...item, status: 'completing', progress: 96 }
-                : item
-            )
-          )
-
-          await completeChatUpload(tokenManager, prepared.uploadId, controller.signal)
-          if (controller.signal.aborted || !mountedRef.current) continue
-
-          // Transfer blob URL ownership to the session-scoped module cache so drawer
-          // unmount never revokes an uploaded photo that is already cached for reuse.
-          previewUrlsRef.current.delete(previewUrl)
-          setCachedChatMediaUrl(prepared.uploadId, previewUrl)
-
-          setPendingUploads((prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? {
-                    ...item,
-                    uploadId: prepared.uploadId,
-                    status: 'ready',
-                    progress: 100,
-                  }
-                : item
-            )
-          )
-        } catch (err) {
-          if (controller.signal.aborted || !mountedRef.current) continue
-          const friendly =
-            err instanceof ImagePreprocessError
-              ? err.message
-              : err instanceof LiveChatApiError && err.status === 429
-                ? 'Too many uploads right now. Please wait a moment.'
-                : 'Could not upload this photo. Please try another JPG, PNG, WebP, or GIF under 10 MB.'
-          setUploadError(friendly)
-          setPendingUploads((prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? { ...item, status: 'error', error: friendly }
-                : item
-            )
-          )
-        } finally {
-          uploadControllersRef.current.delete(localId)
-        }
+        await runSingleUpload(
+          localId,
+          item.file,
+          item.mimeType,
+          item.mediaType,
+          previewUrl
+        )
       }
     },
-    [enabled, tokenManager, uploadLimits.maxAttachments]
+    [
+      enabled,
+      runSingleUpload,
+      uploadLimits.maxAttachments,
+      uploadLimits.maxVideoBytes,
+      uploadLimits.maxVideos,
+    ]
+  )
+
+  const retryPendingUpload = useCallback(
+    async (localId: string) => {
+      if (!enabled) return
+      const stored = failedUploadFilesRef.current.get(localId)
+      const existing = pendingUploadsRef.current.find((u) => u.localId === localId)
+      if (!stored || !existing) return
+      setUploadError(null)
+      setPendingUploads((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? { ...item, status: 'preparing', progress: 5, error: undefined }
+            : item
+        )
+      )
+      await runSingleUpload(
+        localId,
+        stored.file,
+        stored.mimeType,
+        stored.mediaType,
+        existing.previewUrl
+      )
+    },
+    [enabled, runSingleUpload]
   )
 
   const removePendingUpload = useCallback((localId: string) => {
     uploadControllersRef.current.get(localId)?.abort()
     uploadControllersRef.current.delete(localId)
+    failedUploadFilesRef.current.delete(localId)
     setPendingUploads((prev) => {
       const target = prev.find((item) => item.localId === localId)
-      if (target && !target.uploadId) {
+      if (target && (!target.uploadId || target.mediaType === 'video')) {
         try {
           URL.revokeObjectURL(target.previewUrl)
         } catch {
@@ -767,7 +870,7 @@ export function useOmniChat({
           item.status === 'completing'
       )
       if (inProgressUploads) {
-        setUploadError('Please wait for your photo upload to finish.')
+        setUploadError('Please wait for your upload to finish.')
         return false
       }
 
@@ -809,7 +912,7 @@ export function useOmniChat({
         text: trimmedText || null,
         attachments: readyUploads.map((u) => ({
           uploadId: u.uploadId!,
-          type: 'image',
+          type: u.mediaType,
           mediaState: 'ready',
           mimeType: u.mimeType,
           sizeBytes: u.sizeBytes,
@@ -938,6 +1041,7 @@ export function useOmniChat({
         .catch((err) => {
           if (err instanceof LiveChatApiError && err.status === 401) {
             clearChatMediaUrlCache()
+            clearChatPlaybackUrlCache()
           }
           throw err
         })
@@ -946,6 +1050,53 @@ export function useOmniChat({
         })
 
       mediaInflightRef.current.set(uploadId, pending)
+      return pending
+    },
+    [tokenManager]
+  )
+
+  const resolveVideoPlaybackUrl = useCallback(
+    async (
+      uploadId: string,
+      options?: { forceRefresh?: boolean }
+    ): Promise<{ url: string; mimeType: string }> => {
+      if (options?.forceRefresh) {
+        invalidateCachedChatPlaybackUrl(uploadId)
+      } else {
+        const cached = getCachedChatPlaybackUrl(uploadId)
+        if (cached) {
+          return { url: cached.url, mimeType: cached.mimeType }
+        }
+      }
+
+      if (!options?.forceRefresh) {
+        const inflight = videoUrlInflightRef.current.get(uploadId)
+        if (inflight) return inflight
+      }
+
+      const pending = fetchChatMediaPlaybackUrl(tokenManager, uploadId)
+        .then((res) => {
+          setCachedChatPlaybackUrl(uploadId, {
+            url: res.url,
+            mimeType: res.mimeType,
+            expiresAtMs: res.expiresAtMs,
+          })
+          return { url: res.url, mimeType: res.mimeType }
+        })
+        .catch((err) => {
+          if (err instanceof LiveChatApiError && err.status === 401) {
+            clearChatMediaUrlCache()
+            clearChatPlaybackUrlCache()
+          }
+          throw err
+        })
+        .finally(() => {
+          if (videoUrlInflightRef.current.get(uploadId) === pending) {
+            videoUrlInflightRef.current.delete(uploadId)
+          }
+        })
+
+      videoUrlInflightRef.current.set(uploadId, pending)
       return pending
     },
     [tokenManager]
@@ -1035,6 +1186,8 @@ export function useOmniChat({
     pendingUploads,
     maxAttachments: uploadLimits.maxAttachments,
     maxUploadBytes: uploadLimits.maxBytes,
+    maxVideoBytes: uploadLimits.maxVideoBytes ?? liveChatMaxVideoBytes,
+    maxVideos: uploadLimits.maxVideos ?? 1,
     sendMessage,
     retryMessage,
     toggleReaction,
@@ -1044,9 +1197,11 @@ export function useOmniChat({
     refresh,
     markReadToLatest,
     addUploadFiles,
+    retryPendingUpload,
     removePendingUpload,
     clearUploadError: () => setUploadError(null),
     uploadError,
     resolveMediaUrl,
+    resolveVideoPlaybackUrl,
   }
 }

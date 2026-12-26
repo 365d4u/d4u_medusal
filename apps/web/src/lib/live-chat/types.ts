@@ -1,5 +1,6 @@
 import type {
   ChatBootstrap,
+  ChatMediaUrlResponse,
   ChatPage,
   ChatPresenceRequest,
   ChatPresenceResponse,
@@ -21,6 +22,7 @@ import type {
 
 export type {
   ChatBootstrap,
+  ChatMediaUrlResponse,
   ChatPage,
   ChatPresenceRequest,
   ChatPresenceResponse,
@@ -82,6 +84,7 @@ export interface LiveChatPendingUpload {
   localId: string
   fileName: string
   mimeType: LiveChatMimeType
+  mediaType: 'image' | 'video'
   sizeBytes: number
   previewUrl: string
   status: 'preparing' | 'uploading' | 'completing' | 'ready' | 'error'
