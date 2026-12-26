@@ -30,8 +30,8 @@ test('long installment descriptions use bounded summary fields and preserve the 
   assert.equal(f.productNum,'1')
   assert.equal(f.productPrice,'19.99')
   const rows=JSON.parse(f.itemList)
-  assert.ok(Array.isArray(rows))
-  assert.equal(rows.reduce((sum,row)=>sum+Math.round(Number(row.total_amount)*100),0),1999)
+  assert.equal(Array.isArray(rows),false)
+  assert.equal(Object.values<any>(rows).reduce((sum,row)=>sum+Math.round(Number(row.total_amount)*100),0),1999)
 })
 
 const credentials={account:'acc',terminal:'term',code:'fixture'}

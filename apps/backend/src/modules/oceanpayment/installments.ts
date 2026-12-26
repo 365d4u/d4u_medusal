@@ -1,3 +1,4 @@
+import { StartRejected, type StartTrace } from '../payment-shared/start-trace'
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { oceanXml } from './protocol'
 import { decimal, equal, sha256 } from '../payment-shared/security'
@@ -94,7 +95,7 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
   }
   if (!products.length || sum!==target) throw new Error('Invalid installment items')
   if (rows.length>100) return installmentLines([{type:'1',title:'Jewelry order',sku:'bundle',quantity:1,cents:target,tax:0}],total,method)
-  const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify(rows)}
+  const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify({...rows})}
   for (const [i,key] of ['productName','productSku','productNum','productPrice'].entries()) {
     fields[key] = products.map(p=>p[i]).join(',')
     if (Array.from(fields[key]).length > (i===2 ? 50 : 500))
@@ -105,7 +106,12 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
 
 export function installmentRequest(credentials:Credentials, input:Parameters<typeof oceanHostedSessionFields>[1],
   method:Plan['method'], shipping:Record<string,string>, items:Item[]) {
-  const base = oceanHostedSessionFields(credentials, {...input,method,shipping:undefined})
+  // Signed fields must be normalized before the hosted signature is calculated.
+  const clean=(value:unknown)=>String(value??'').replace(/["'<>]/g,'').trim()
+  const email=String(input.email??'').trim()
+  if (clean(email)!==email || Array.from(email).length>50) throw new Error('Invalid installment email')
+  const address={...input.address,first_name:clean(input.address.first_name),last_name:clean(input.address.last_name)}
+  const base = oceanHostedSessionFields(credentials, {...input,address,email,method,shipping:undefined})
   if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')
   const s = shipping?.country_code ? shipping : input.address
   return {...base,...installmentLines(items,base.order_amount,method),pay_website:new URL(input.storefront).origin+'/',
@@ -115,26 +121,92 @@ export function installmentRequest(credentials:Credentials, input:Parameters<typ
 const redirectKeys = ['account','terminal','order_number','order_currency','order_amount','order_notes','payment_id','pay_url','pay_results','pay_details']
 const gatewayOrigin = (environment:Environment) => environment === 'production'
   ? 'https://secure.oceanpayment.com' : 'https://test-secure.oceanpayment.com'
-export function verifyRedirect(xml:string, request:Record<string,string>, code:string, environment:Environment = 'production') {
-  const reply = oceanXml(xml)
-  if (![...redirectKeys,'signValue'].every(k=>typeof reply[k]==='string') ||
-      !/^[a-f0-9]{64}$/i.test(reply.signValue) ||
-      !equal(sha256(redirectKeys.map(k=>reply[k]).join('')+code),reply.signValue.toLowerCase()))
-    throw new Error('Invalid installment signature')
-  for (const k of ['account','terminal','order_number','order_currency','order_notes'])
-    if (request[k]!==reply[k]) throw new Error('Installment session mismatch')
-  if (decimal(reply.order_amount)!==request.order_amount || reply.pay_results!=='1' || !reply.payment_id.trim())
-    throw new Error('Installment session unavailable')
+// https://dev.oceanpayment.com/en/docs/response-code/payment/
+// Only allow documented request-validation codes to establish a pre-trade
+// failure. In particular, 20061/20062 indicate a possible existing payment.
+function validationCode(n:number) {
+  return (n>=20001 && n<=20025) || (n>=20044 && n<=20060) || (n>=20063 && n<=20072) ||
+    (n>=20081 && n<=20090) || n===20092 || n===20316 || (n>=20260 && n<=20280) ||
+    n===20300 || (n>=10000 && n<=10005) || (n>=30001 && n<=30012) || (n>=30014 && n<=30018)
+}
+
+function responseCode(reply:Record<string,string>) {
+  // Discard all free text, including error_info. Only accept a numeric
+  // prefix there when it follows the gateway's "code:description" format.
+  const values=[reply.error_code,reply.pay_details,reply.payment_details]
+  if (reply.error_info?.includes(':')) values.push(reply.error_info)
+  const codes=values.map(v=>/^(\d{4,5})(?=:|$)/.exec(v?.trim())?.[1]).filter(Boolean)
+  if (new Set(codes).size!==1) return
+  const code=codes[0]
+  if (!code) return
+  if (validationCode(Number(code)) || ['0000','20061','20062','29999','30013','80000','80003','80014'].includes(code)) return code
+}
+
+export function verifyRedirect(xml:string, request:Record<string,string>, code:string, environment:Environment = 'production',
+  trace?:StartTrace) {
+  if (trace) trace.reason='invalid_xml'
+  const reply=oceanXml(xml)
+  const fail=(reason:StartTrace['reason'],message:string):never=>{
+    if (trace) trace.reason=reason
+    throw new Error(message)
+  }
+  const status=trace?.httpStatus??200
+  const issue=responseCode(reply)
+  if (trace) {
+    trace.reason='invalid_response'
+    trace.upstreamCode=issue
+    trace.hasPaymentId=!!reply.payment_id?.trim()
+  }
+  const noTrade=!reply.payment_id?.trim() && !reply.pay_url?.trim() && !reply.payment_status &&
+    !reply.payment_results && (!reply.pay_results || reply.pay_results==='0')
+  // Validation errors can precede the signed redirect envelope. A duplicate
+  // (20061/20062), unknown response or a contradictory binding is not proof of absence.
+  const validation=validationCode(Number(issue))
+  const bound=['account','terminal','order_number','order_currency','order_notes']
+  if (bound.some(k=>reply[k]!==undefined && request[k]!==reply[k]) ||
+      (reply.order_amount!==undefined && decimal(reply.order_amount)!==request.order_amount))
+    fail('binding_mismatch','Installment session mismatch')
+  if (reply.signValue || !noTrade) {
+    if (![...redirectKeys,'signValue'].every(k=>typeof reply[k]==='string') ||
+        !/^[a-f0-9]{64}$/i.test(reply.signValue) ||
+        !equal(sha256(redirectKeys.map(k=>reply[k]).join('')+code),reply.signValue.toLowerCase()))
+      fail('invalid_signature','Invalid installment signature')
+  }
+  const signedFailure=reply.signValue && reply.pay_results==='0' && !reply.error_code &&
+    !reply.payment_details && !reply.error_info && !/^\d/.test(reply.pay_details.trim())
+  if (noTrade && (validation || signedFailure)) {
+    if (trace) trace.reason='rejected'
+    throw new StartRejected()
+  }
+  if (status!==200 || validation || reply.pay_results!=='1' || !reply.payment_id?.trim())
+    fail('invalid_response','Installment session unavailable')
+  if (trace) trace.reason='invalid_destination'
   const url = new URL(reply.pay_url)
   if (url.protocol!=='https:' || url.origin!==gatewayOrigin(environment) || url.username || url.password)
     throw new Error('Invalid installment destination')
+  if (trace) trace.reason=undefined
   return {paymentId:String(reply.payment_id),approval_url:String(reply.pay_url)}
 }
 
-async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch, environment:Environment) {
+const rejectedHttp=(status:number)=>[400,401,403,404,405,413,414,415,422].includes(status)
+async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch,
+  environment:Environment,trace?:StartTrace) {
   const response = await gatewayFetch('ocean',send,gatewayOrigin(environment)+'/gateway/service/'+operation, {method:'POST',redirect:'error',
-    body:new URLSearchParams(fields),signal:AbortSignal.timeout(operation==='auth'?8000:20000)})
-  if (response.status!==200 || !response.body) throw new Error('Installment gateway unavailable')
+    ...(operation==='sendTrade' && {headers:{'Content-Type':'application/x-www-form-urlencoded'}}),
+    body:new URLSearchParams(fields),
+    signal:AbortSignal.timeout(operation==='auth'?8000:20000)})
+  if (trace) {
+    if (response.status!==200) trace.reason='http_error'
+    trace.httpStatus=response.status
+    trace.stage='response'
+  }
+  if (response.status!==200 && (operation!=='sendTrade' || !rejectedHttp(response.status))) {
+    throw new Error('Installment gateway unavailable')
+  }
+  if (!response.body) {
+    if (rejectedHttp(response.status)) throw new StartRejected()
+    throw new Error('Installment gateway unavailable')
+  }
   const reader = response.body.getReader(), chunks:Buffer[] = []
   let size = 0
   for (;;) {
@@ -144,11 +216,16 @@ async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string
     if (size>65536) { await reader.cancel(); throw new Error('Oversized installment response') }
     chunks.push(Buffer.from(value))
   }
-  return Buffer.concat(chunks).toString('utf8')
+  const body=Buffer.concat(chunks).toString('utf8')
+  if (rejectedHttp(response.status) && /^(?:bad request|unauthorized|forbidden|not found|method not allowed|unsupported media type|unprocessable entity)?$/i.test(body.trim()))
+    throw new StartRejected()
+  return body
 }
 
-export async function sendTrade(fields:Record<string,string>, code:string, send = fetch, environment:Environment = 'production') {
-  return verifyRedirect(await gatewayRequest('sendTrade',fields,send,environment),fields,code,environment)
+export async function sendTrade(fields:Record<string,string>, code:string, send = fetch, environment:Environment = 'production',
+  trace:StartTrace={stage:'sendTrade'}) {
+  trace.stage='sendTrade'
+  return verifyRedirect(await gatewayRequest('sendTrade',fields,send,environment,trace),fields,code,environment,trace)
 }
 
 // Only the exact pending trade from the signed checkout binding can be closed.

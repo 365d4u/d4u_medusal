@@ -1,3 +1,4 @@
+import type { StartTrace } from '../payment-shared/start-trace'
 import { createCustomPaymentGateway, type PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { checkoutProviderId, paymentCardPolicy } from '../../lib/custom-payment-policy'
 import { formatCentsToMajorString, unifiedPaymentChannelSchema, unifiedPaymentNextActionSchema,
@@ -41,7 +42,7 @@ export class UnifiedPspGateway implements Psp {
       (ch!=='ocean_card'||policy.ocean_embedded?.enabled))
   }
   config(ch:UnifiedPaymentChannel) {return this.client.lockConfig(provider(ch))}
-  async start(i:Intent,q:Quote,token:string) {
+  async start(i:Intent,q:Quote,token:string,trace?:StartTrace) {
     const request=gatewayInput(i)
     // Hosted and embedded fields reach the browser. Web carts resume these
     // through the per-intent HttpOnly cookie, never a token inside backUrl.
@@ -50,7 +51,8 @@ export class UnifiedPspGateway implements Psp {
       (clientFields?'&cart=1':'&rt='+token)+'&platform='+i.platform
     const c=q.contact!
     const raw=await this.client.createSession(request,{...c.billing_address,email:c.email},this.ip,q.items,
-      c.shipping_address,{mode:i.channel==='ocean_card'?'embedded':'hosted',defaultReturn:false})
+      c.shipping_address,{mode:i.channel==='ocean_card'?'embedded':'hosted',defaultReturn:false,trace})
+    if (trace) trace.stage='action'
     const a=raw.checkout
     const action=unifiedPaymentNextActionSchema.parse(a.mode==='embedded'
       ? {type:'ocean_embedded',environment:a.sandbox?'sandbox':'live',fields:a.fields}
