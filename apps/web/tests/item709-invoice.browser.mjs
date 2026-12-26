@@ -182,14 +182,16 @@ test('invoice, payit, payment card, deposit and cart SSR, five methods, safe ret
     assert.equal(await pay.innerText(), 'Pay Securely')
     await pay.click()
     await page.waitForFunction(() => window.testCard === 'd4u_pi_test')
-    const failed = page.getByText(/Your payment was unsuccessful/).first()
-    await failed.waitFor()
+    const cardDeclined = page.getByText(/Your card could not be authorized/).first()
+    await cardDeclined.waitFor()
     await method('paypal_paypal').click()
-    assert.equal(await failed.isVisible(), true)
+    assert.equal(await cardDeclined.isVisible(), false)
     fail = true
     await Promise.all([page.waitForResponse(r => r.url().endsWith('/intents')), pay.click()])
+    const failed = page.getByText(/Your payment was unsuccessful/).first()
+    await failed.waitFor()
     await method('oceanpayment-klarna_oceanpayment').click()
-    assert.equal(await failed.isVisible(), true)
+    assert.equal(await failed.isVisible(), false)
     fail = false
     await Promise.all([page.waitForRequest('https://secure.oceanpayment.com/klarna'), pay.click()])
     clear = true
@@ -260,9 +262,9 @@ test('invoice, payit, payment card, deposit and cart SSR, five methods, safe ret
       await page.getByText('Loading secure card form…').waitFor({ state: 'hidden' })
       assert.equal(await submit.innerText(), 'Pay Securely')
       await submit.click()
-      await failed.waitFor()
+      await cardDeclined.waitFor()
       await method('paypal_paypal').click()
-      assert.equal(await failed.isVisible(), true)
+      assert.equal(await cardDeclined.isVisible(), false)
       await navigate('oceanpayment-klarna_oceanpayment', 'Continue to Klarna', 'https://secure.oceanpayment.com/klarna')
       clear = true
       enabled = false
@@ -360,11 +362,12 @@ test('invoice, payit, payment card, deposit and cart SSR, five methods, safe ret
     await follow(2,'https://secure.oceanpayment.com/gateway/service/pay')
     await choose(1)
     await page.locator('#oceanpayment-iframe-card').waitFor()
+    await page.getByText('Loading secure card form…').waitFor({ state: 'hidden' })
     await button.click()
-    const declined = page.getByText(/Your payment was unsuccessful/).first()
+    const declined = page.getByText(/Your card could not be authorized/).first()
     await declined.waitFor()
     await choose(3)
-    assert.equal(await declined.isVisible(),true)
+    assert.equal(await declined.isVisible(),false)
     await follow(3,'https://secure.oceanpayment.com/klarna')
     assert.deepEqual(legacy,[])
     clear = true

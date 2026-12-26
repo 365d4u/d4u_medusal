@@ -116,6 +116,7 @@ export interface OceanEmbeddedPanelProps {
   onGatewayRedirect?: () => void
   submitLabel?: string
   onInlineCardChange?: (control: InlineCardControl | null) => void
+  onSdkErrorChange?: (hasError: boolean) => void
 }
 
 /**
@@ -136,15 +137,26 @@ export function OceanEmbeddedPanel({
   onGatewayRedirect,
   submitLabel,
   onInlineCardChange,
+  onSdkErrorChange,
 }: OceanEmbeddedPanelProps) {
   const signatureRef = useRef(walletSignature)
   signatureRef.current = walletSignature
   const validationRef = useRef(onBeforeDispatchError)
   validationRef.current = onBeforeDispatchError
+  const onSdkErrorChangeRef = useRef(onSdkErrorChange)
+  onSdkErrorChangeRef.current = onSdkErrorChange
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [sdkError, setSdkError] = useState<string | null>(null)
   const [loadAttempt, setLoadAttempt] = useState(0)
+
+  useEffect(() => {
+    onSdkErrorChangeRef.current?.(Boolean(sdkError))
+  }, [sdkError])
+
+  useEffect(() => () => {
+    onSdkErrorChangeRef.current?.(false)
+  }, [])
   const containerRef = useRef<HTMLDivElement | null>(null)
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
@@ -160,6 +172,10 @@ export function OceanEmbeddedPanel({
     onProcessingChangeRef.current?.(processing)
   }, [])
 
+  const onDeclinedOrErrorRef = useRef(onDeclinedOrError)
+  onDeclinedOrErrorRef.current = onDeclinedOrError
+  const onGatewayRedirectRef = useRef(onGatewayRedirect)
+  onGatewayRedirectRef.current = onGatewayRedirect
   const submit = useCallback((checkout: () => void) => {
     if (processingRef.current) return
     setProcessing(true)
@@ -167,9 +183,9 @@ export function OceanEmbeddedPanel({
       checkout()
     } catch {
       setProcessing(false)
-      onDeclinedOrError('Unable to start secure payment. Please try again.')
+      onDeclinedOrErrorRef.current('Unable to start secure payment. Please try again.')
     }
-  }, [setProcessing, onDeclinedOrError])
+  }, [setProcessing])
 
   const onPaymentCompleteRef = useRef(onPaymentComplete)
   onPaymentCompleteRef.current = onPaymentComplete
@@ -257,7 +273,7 @@ export function OceanEmbeddedPanel({
           ? (result as Record<string, unknown>)
           : null
       if (rec && typeof rec.msg === 'string' && rec.msg.trim()) {
-        onDeclinedOrError(rec.msg.trim())
+        onDeclinedOrErrorRef.current(rec.msg.trim())
         return
       }
       const raw =
@@ -272,14 +288,14 @@ export function OceanEmbeddedPanel({
           const redirect = parsed.querySelector('pay_url')?.textContent?.trim()
           if (redirect && isAllowedOceanRedirectUrl(redirect, sandbox)) {
             window.location.assign(new URL(redirect).href)
-            onGatewayRedirect?.()
+            onGatewayRedirectRef.current?.()
             return
           }
           if (parsed.querySelector('payment_status')?.textContent === '0') {
             const details =
               parsed.querySelector('payment_details')?.textContent?.trim() ||
               'Card payment was declined. Please check your details or try another payment method.'
-            onDeclinedOrError(details, { clearAttempt: true })
+            onDeclinedOrErrorRef.current(details, { clearAttempt: true })
             return
           }
         } catch {
@@ -305,7 +321,7 @@ export function OceanEmbeddedPanel({
         win.opApplepay?.()
       } else if (rec?.code === 3) {
         setProcessing(false)
-        onDeclinedOrError(
+        onDeclinedOrErrorRef.current(
           'Apple Pay sheet was closed. Choose a payment method to try again.'
         )
       } else {
@@ -352,7 +368,7 @@ export function OceanEmbeddedPanel({
             }).catch(() => {
               if (isStale()) return
               setProcessing(false)
-              onDeclinedOrError('Unable to start Apple Pay.')
+              onDeclinedOrErrorRef.current('Unable to start Apple Pay.')
             })
           }
           win.opApplepay = registeredOpApplepay
@@ -418,7 +434,7 @@ export function OceanEmbeddedPanel({
       const appleEl = document.getElementById('oceanpayment-applepayelement')
       if (appleEl) appleEl.replaceChildren()
     }
-  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt, onInlineCardChange, canSubmitApplePay, onGatewayRedirect])
+  }, [attemptRef, method, sandbox, setProcessing, submit, loadAttempt, onInlineCardChange, canSubmitApplePay])
 
   const handleCardSubmit = () => {
     const win = window as unknown as OceanWindow
@@ -446,7 +462,14 @@ export function OceanEmbeddedPanel({
       {sdkError ? (
         <p role="alert" className="m-0 text-xs text-[#b91c1c]">
           {sdkError}{' '}
-          <button type="button" className="underline" onClick={() => setLoadAttempt(n => n + 1)}>Reload form</button>
+          <button
+            type="button"
+            data-ocean-reload="true"
+            className="underline"
+            onClick={() => setLoadAttempt(n => n + 1)}
+          >
+            Reload form
+          </button>
         </p>
       ) : null}
 

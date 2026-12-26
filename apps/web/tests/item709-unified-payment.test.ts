@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { unifiedInvoiceEnabled, unifiedCardEnabled, proxyUnifiedPayment } from '../src/lib/unified-payment-bff.ts'
 import { unifiedReturnLocation } from '../src/lib/unified-payment-return.ts'
-import { approved, dispatchPayment, paymentReturnParams, type PaymentView } from '../src/lib/unified-payment.ts'
+import { approved, dispatchPayment, failedPayment, paymentMessage, paymentReturnParams, PaymentRequestError, unavailable, type PaymentView } from '../src/lib/unified-payment.ts'
+import { installmentMarket } from '../src/lib/installments.ts'
 import { resolveLegacyInvoicePath } from '../src/lib/invoice-bff.ts'
 
 const env = { NODE_ENV: 'production', MEDUSA_BACKEND_URL: 'https://api.test',
@@ -112,13 +113,13 @@ test('payit verifies both parts, and callback ignores browser approval and redir
     url: 'https://evil.test/', provider_order_id: 'unknown' } }))
 })
 
-test('invoice uses the common checkout, preserves Item 686 and keeps errors across payment changes', () => {
+test('invoice uses the common checkout, preserves Item 686 and avoids forbidden UI tokens', () => {
   const ui = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
   const hook = readFileSync(new URL('../src/components/checkout/unified/useUnifiedPaymentFlow.ts', import.meta.url), 'utf8')
   for (const text of ['useUnifiedPaymentFlow', 'UnifiedPaymentMethodSection', 'variant="button-radio"',
     'Proceed to PayPal', 'Pay Securely', 'Continue with Apple Pay', 'Continue to Klarna', 'Continue to Afterpay'])
     assert.ok(ui.includes(text), text)
-  assert.doesNotMatch(ui + hook, /backdrop-blur|fixed bottom-0|pay in 4|setError\((?:null|'')\)/i)
+  assert.doesNotMatch(ui + hook, /backdrop-blur|fixed bottom-0|pay in 4/i)
 })
 
 test('the live hook ignores stale polls, prevents double submission and gates switching on server results', async () => {
@@ -168,6 +169,9 @@ test('the live hook ignores stale polls, prevents double submission and gates sw
   }
   await run().refresh()
   run().setError('Keep this message')
+  // Background refresh must preserve existing error without clearing it.
+  await run().refresh()
+  assert.equal(run().error, 'Keep this message')
   const original = resolveQuote
   resolveQuote = async () => { await wait; return original() }
   const poll = run().refresh()
@@ -178,12 +182,15 @@ test('the live hook ignores stale polls, prevents double submission and gates sw
   await Promise.all([poll, first, duplicate])
   assert.deepEqual(dispatched, [ref])
   assert.equal(actions.filter(path => path === 'intents').length, 1)
+  // OD-11: switching method clears stale error immediately.
+  run().setError('Previous method failed')
   run().switchMethod()
+  assert.equal(run().error, '')
   state = { ...view, channel: 'klarna', status: 'awaiting_clearing', safe_to_retry: false, clearing_kind: 'ocean_80000' }
   await run().submit({ channel: 'klarna' })
   assert.deepEqual(actions.slice(-2), ['intents/' + ref + '/cancel', 'intents'])
   assert.equal(approved(run().current), true)
-  assert.equal(run().error, 'Keep this message')
+  assert.equal(run().error, '')
   const count = actions.length
   await run().submit({ channel: 'paypal' })
   assert.equal(actions.length, count)
@@ -324,4 +331,355 @@ test('cart issuance, member/guest isolation, rollback guards and cookie-free sea
     assert.ok(cookies.some(c => c.startsWith(RECEIPT_COOKIE_NAME+'=')))
     assert.equal(cookies.some(c => c.startsWith(CART_COOKIE_NAME+'=')),same)
   }
+})
+
+
+async function createLiveHookHarness(options: {
+  paymentRequest: (path: string, body?: unknown, key?: string, cart?: boolean) => Promise<unknown>
+  confirmPayment?: (body: unknown) => Promise<PaymentView>
+  dispatchPayment?: (view: PaymentView, card?: unknown, sandbox?: boolean) => void
+}) {
+  const { default: ts } = await import('typescript')
+  const transport = await import('../src/lib/unified-payment.ts')
+  const source = readFileSync(new URL('../src/components/checkout/unified/useUnifiedPaymentFlow.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  let index = 0
+  const slots: { value: unknown }[] = []
+  const react = {
+    useState(value: unknown) {
+      const slot = slots[index++] ??= { value }
+      return [slot.value, (next: unknown) => { slot.value = typeof next === 'function' ? next(slot.value) : next }]
+    },
+    useRef(current: unknown) {
+      return (slots[index++] ??= { value: { current } }).value
+    },
+    useCallback: (fn: unknown) => fn,
+    useEffect: () => {},
+  }
+  const api = {
+    ...transport,
+    paymentRequest: options.paymentRequest,
+    ...(options.confirmPayment && { confirmPayment: options.confirmPayment }),
+    ...(options.dispatchPayment && { dispatchPayment: options.dispatchPayment }),
+  }
+  const mod = {} as typeof import('../src/components/checkout/unified/useUnifiedPaymentFlow.ts')
+  new Function('require', 'exports', outputText)((name: string) => name === 'react' ? react : api, mod)
+  return (input: Parameters<typeof mod.useUnifiedPaymentFlow>[0] = { version: 1, target: { kind: 'invoice', token } }) => {
+    index = 0
+    return mod.useUnifiedPaymentFlow(input)
+  }
+}
+
+test('OD-06: dispatchPayment allows test-secure.oceanpayment.com only in sandbox and strictly pins secure.oceanpayment.com in production', () => {
+  const assigned: string[] = []
+  const storage = new Map<string, string>()
+  const prevWindow = globalThis.window
+  const prevSessionStorage = globalThis.sessionStorage
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { location: { assign: (href: string) => assigned.push(href) } },
+  })
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { storage.set(k, v) },
+      removeItem: (k: string) => { storage.delete(k) },
+    },
+  })
+  try {
+    for (const channel of ['klarna', 'afterpay'] as const) {
+      const sandboxView: PaymentView = {
+        ...view,
+        channel,
+        next_action: { type: 'redirect_url', url: 'https://test-secure.oceanpayment.com/pay?k=1', provider_order_id: 'ORD1' },
+      }
+      const prodView: PaymentView = {
+        ...view,
+        channel,
+        next_action: { type: 'redirect_url', url: 'https://secure.oceanpayment.com/pay?k=1', provider_order_id: 'ORD2' },
+      }
+      // Production (default & explicit false) rejects sandbox host and allows prod host.
+      assert.throws(() => dispatchPayment(sandboxView))
+      assert.throws(() => dispatchPayment(sandboxView, null, false))
+      dispatchPayment(prodView, null, false)
+      assert.equal(assigned.at(-1), 'https://secure.oceanpayment.com/pay?k=1')
+
+      // Sandbox allows test-secure host, rejects prod host and arbitrary evil hosts.
+      dispatchPayment(sandboxView, null, true)
+      assert.equal(assigned.at(-1), 'https://test-secure.oceanpayment.com/pay?k=1')
+      assert.throws(() => dispatchPayment(prodView, null, true))
+      assert.throws(() => dispatchPayment({
+        ...sandboxView,
+        next_action: { type: 'redirect_url', url: 'https://test-secure.oceanpayment.com.evil.test/pay', provider_order_id: 'ORD3' },
+      }, null, true))
+      assert.throws(() => dispatchPayment({
+        ...sandboxView,
+        next_action: { type: 'redirect_url', url: 'https://user@test-secure.oceanpayment.com/pay', provider_order_id: 'ORD4' },
+      }, null, true))
+    }
+  } finally {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow })
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: prevSessionStorage })
+  }
+})
+
+test('OD-06 hook: submit forwards real sandbox flag to dispatchPayment and strips it from strict create payload', async () => {
+  const dispatched: Array<{ ref: string; sandbox?: boolean }> = []
+  let createBody: Record<string, unknown> | undefined
+  const run = await createLiveHookHarness({
+    paymentRequest: async (path, body) => {
+      if (path === 'resolve') {
+        return {
+          channels: ['klarna'],
+          target_revision: 'a'.repeat(64),
+          currency_code: 'usd',
+          amount_cents: 15000,
+          current: null,
+          invoice: { ocean_sandbox: true },
+        }
+      }
+      if (path === 'intents') {
+        createBody = body as Record<string, unknown>
+        return {
+          ...view,
+          channel: 'klarna',
+          next_action: { type: 'redirect_url', url: 'https://test-secure.oceanpayment.com/pay', provider_order_id: 'K1' },
+        }
+      }
+      return view
+    },
+    dispatchPayment: (response, _card, sandbox) => dispatched.push({ ref: response.ref, sandbox }),
+  })
+  await run().refresh()
+  await run().submit({ channel: 'klarna', sandbox: true })
+  assert.deepEqual(dispatched, [{ ref, sandbox: true }])
+  assert.equal('sandbox' in (createBody ?? {}), false, 'sandbox flag must not leak into strict UnifiedCreate payload')
+})
+
+test('OD-07: paymentMessage returns calm, non-scary copy for local/rejected/unavailable/rate-limited errors', () => {
+  for (const code of ['SESSION_LOCAL_FAILED', 'PAYMENT_START_REJECTED', 'CHANNEL_UNAVAILABLE', 'RATE_LIMITED']) {
+    const text = paymentMessage(code)
+    assert.notEqual(text, unavailable, `${code} must not fall back to ambiguous unavailable copy`)
+    assert.ok(text.length >= 20, `${code} must return helpful guidance`)
+    assert.doesNotMatch(text, /\b(?:session|gateway|api|429|rate[_ -]?limit|provider)\b/i, `${code} must avoid technical jargon`)
+  }
+})
+
+test('OD-09: decline(msg) sanitizes Ocean card validation errors without scaring customer with failedPayment', async () => {
+  let confirmCalls = 0
+  const run = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') return { channels: ['ocean_card'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      if (path === 'intents') return { ...view, channel: 'ocean_card' }
+      return view
+    },
+    confirmPayment: async () => {
+      confirmCalls++
+      return { ...view, channel: 'ocean_card', status: 'cancelled', error: null }
+    },
+    dispatchPayment: () => {},
+  })
+  await run().refresh()
+  await run().submit({ channel: 'ocean_card' })
+  run().decline('Please enter CVV security code')
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(confirmCalls, 1)
+  assert.equal(run().error, 'Please complete your card number, expiry date, and security code.')
+  assert.notEqual(run().error, failedPayment)
+
+  run().decline('80102: Do not honor')
+  await Promise.resolve()
+  assert.equal(run().error, 'Your card could not be authorized. Check your card details or try another payment method.')
+  assert.doesNotMatch(run().error, /80102/)
+
+  run().decline()
+  await Promise.resolve()
+  assert.equal(run().error, failedPayment)
+})
+
+test('OD-04 & OD-11 & OD-12: billing-US-only installments, empty country skips market, non-disabled CTA, error clearing and auto-refresh on 409 TARGET_AMOUNT_CHANGED', async () => {
+  // OD-04: CheckoutPageClient only gates Klarna/Afterpay on billingCountry + USD (never shipping_country === US).
+  const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
+  assert.match(checkoutSrc, /if\s*\(installmentMethod\(method\.id\)\)\s*\{\s*return installmentMarket\(billingCountry,\s*cart\?\.currency_code\)\s*\}/)
+  assert.doesNotMatch(checkoutSrc, /installmentMarket\(shipping\.country_code/)
+  assert.equal(installmentMarket('US', 'usd'), true)
+  assert.equal(installmentMarket('CA', 'usd'), false)
+  assert.equal(installmentMarket('US', 'cad'), false)
+
+  // OD-11: CheckoutPageClient always clears paymentError on method switch (even in unified mode).
+  assert.doesNotMatch(checkoutSrc, /if\s*\(!unified\)\s*setPaymentError\(null\)/)
+
+  // OD-12: /checkout primary button is never disabled by !inlineCard; clicking focuses and triggers reload.
+  const payDisabledBlock = checkoutSrc.match(/const payButtonDisabled\s*=[\s\S]*?const showInlinePayButton/)?.[0] ?? ''
+  assert.ok(payDisabledBlock.length > 0)
+  assert.doesNotMatch(payDisabledBlock, /!inlineCard/)
+  assert.match(checkoutSrc, /data-ocean-reload="true"/)
+  const panelSrc = readFileSync(new URL('../src/components/checkout/OceanEmbeddedPanel.tsx', import.meta.url), 'utf8')
+  assert.match(panelSrc, /data-ocean-reload="true"/)
+  assert.match(panelSrc, /onSdkErrorChange/)
+
+  // OD-11: buildUnifiedResolveMarket omits market when country is cleared/invalid so /resolve never gets "" (422).
+  const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
+  const { default: ts } = await import('typescript')
+  const marketFnMatch = invoiceSrc.match(/const COUNTRY_CODE_RE[\s\S]*?export function buildUnifiedResolveMarket[\s\S]*?\n\}/)
+  assert.ok(marketFnMatch, 'buildUnifiedResolveMarket helper must exist')
+  const marketMod = {} as { buildUnifiedResolveMarket: (h: boolean, s: string, b: string, same: boolean) => unknown }
+  new Function('exports', ts.transpileModule(marketFnMatch[0], { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(marketMod)
+  assert.equal(marketMod.buildUnifiedResolveMarket(false, 'US', 'US', true), undefined)
+  assert.equal(marketMod.buildUnifiedResolveMarket(true, '', '', true), undefined)
+  assert.equal(marketMod.buildUnifiedResolveMarket(true, 'U', 'US', false), undefined)
+  assert.equal(marketMod.buildUnifiedResolveMarket(true, 'GB', '', false), undefined)
+  assert.deepEqual(marketMod.buildUnifiedResolveMarket(true, 'GB', 'US', false), { shipping_country: 'GB', billing_country: 'US' })
+  assert.deepEqual(marketMod.buildUnifiedResolveMarket(true, 'US', 'CA', true), { shipping_country: 'US', billing_country: 'US' })
+
+  // OD-11: Invoice/Card button is not disabled by !payment.ready, and clicking when !payment.ready triggers refresh().
+  assert.doesNotMatch(invoiceSrc, /disabled=\{[^}]*!payment\.ready/)
+  assert.match(invoiceSrc, /if\s*\(!payment\.ready\)\s*\{\s*setError\(''\)\s*await payment\.refresh\(\)/)
+
+  // OD-11 hook: 409 TARGET_AMOUNT_CHANGED on invoice/card auto-refreshes to pull latest target_revision.
+  let resolveCount = 0
+  let latestRevision = 'a'.repeat(64)
+  const sentRevisions: string[] = []
+  const run = await createLiveHookHarness({
+    paymentRequest: async (path, body) => {
+      if (path === 'resolve') {
+        resolveCount++
+        return {
+          channels: ['paypal'],
+          target_revision: latestRevision,
+          currency_code: 'usd',
+          amount_cents: resolveCount === 1 ? 15000 : 18000,
+          current: null,
+        }
+      }
+      if (path === 'intents') {
+        const rev = (body as { target_revision: string }).target_revision
+        sentRevisions.push(rev)
+        if (rev === 'a'.repeat(64)) {
+          latestRevision = 'b'.repeat(64)
+          throw new PaymentRequestError(paymentMessage('TARGET_AMOUNT_CHANGED'), { code: 'TARGET_AMOUNT_CHANGED', status: 409 })
+        }
+        return { ...view, next_action: { type: 'redirect_url', url: 'https://www.paypal.com/checkoutnow', provider_order_id: 'PP1' } }
+      }
+      return view
+    },
+    dispatchPayment: () => {},
+  })
+  await run().refresh()
+  assert.equal(resolveCount, 1)
+  await run().submit({ channel: 'paypal' })
+  // Allow finally's void refresh() microtask to complete.
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(resolveCount, 2, '409 TARGET_AMOUNT_CHANGED must trigger automatic refresh()')
+  assert.equal(run().quote?.target_revision, 'b'.repeat(64))
+  assert.equal(run().error, paymentMessage('TARGET_AMOUNT_CHANGED'))
+  // Next submit clears old error and uses refreshed target_revision.
+  await run().submit({ channel: 'paypal' })
+  assert.deepEqual(sentRevisions, ['a'.repeat(64), 'b'.repeat(64)])
+  assert.equal(run().error, '')
+})
+
+test('OD-13: submit auto-rotates idempotency key and retries strictly once on expired/cancelled with no action and no error', async () => {
+  // Case 1: first call returns expired (no action, error=null) -> auto-rotates key and dispatches on 2nd call in one click.
+  const keys1: string[] = []
+  const dispatched: string[] = []
+  const run1 = await createLiveHookHarness({
+    paymentRequest: async (path, _body, key) => {
+      if (path === 'resolve') return { channels: ['paypal'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      if (path === 'intents') {
+        keys1.push(key ?? '')
+        if (keys1.length === 1) {
+          return { ...view, ref: 'upi_old', status: 'expired', safe_to_retry: true, error: null, next_action: { type: 'none' } }
+        }
+        return { ...view, ref: 'upi_fresh', status: 'awaiting_customer', safe_to_retry: true, error: null,
+          next_action: { type: 'redirect_url', url: 'https://www.paypal.com/checkoutnow', provider_order_id: 'PP2' } }
+      }
+      return view
+    },
+    dispatchPayment: (response) => dispatched.push(response.ref),
+  })
+  await run1().refresh()
+  await run1().submit({ channel: 'paypal' })
+  assert.equal(keys1.length, 2, 'expired replay must auto-retry once')
+  assert.notEqual(keys1[0], keys1[1], 'auto-retry must rotate Idempotency-Key')
+  assert.deepEqual(dispatched, ['upi_fresh'])
+  assert.equal(run1().error, '')
+
+  // Case 2: both calls return cancelled (no action, error=null) -> strictly capped at 1 retry (2 total calls) + clear error.
+  const keys2: string[] = []
+  const run2 = await createLiveHookHarness({
+    paymentRequest: async (path, _body, key) => {
+      if (path === 'resolve') return { channels: ['paypal'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      if (path === 'intents') {
+        keys2.push(key ?? '')
+        return { ...view, ref: 'upi_cancel_' + keys2.length, status: 'cancelled', safe_to_retry: true, error: null, next_action: { type: 'none' } }
+      }
+      return view
+    },
+    dispatchPayment: () => {},
+  })
+  await run2().refresh()
+  await run2().submit({ channel: 'paypal' })
+  assert.equal(keys2.length, 2, 'must never loop past strictly 1 automatic retry')
+  assert.notEqual(keys2[0], keys2[1])
+  assert.ok(run2().error.length > 0, 'exhausted retry must display a clear prompt instead of silent no-op')
+})
+
+test('OD-14: /pay/return 404 renders safe Return to Checkout or validated payment_path fallback button', async () => {
+  const { default: ts } = await import('typescript')
+  const React = (await import('react')).default
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { isSafeInvoicePaymentPath } = await import('../src/lib/invoice-return-redirect.ts')
+  const source = readFileSync(new URL('../src/components/checkout/unified/UnifiedPaymentReturnClient.tsx', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  })
+  const stateValues: unknown[] = [undefined, 'not_found', 0]
+  let idx = 0
+  const fakeReact = {
+    ...React,
+    useState: (initial: unknown) => [stateValues[idx++] ?? initial, () => {}],
+    useEffect: () => {},
+  }
+  const mod = {} as {
+    resolveReturnFallback: (paymentPath?: string | null) => { href: string; label: string }
+    UnifiedPaymentReturnClient: React.FC<{ fallbackPath?: string }>
+  }
+  const mocks: Record<string, unknown> = {
+    react: fakeReact,
+    '@/components/layout/PageContainer': { PageContainer: ({ children }: { children: React.ReactNode }) => React.createElement('main', null, children) },
+    '@/components/ui/Button': {
+      Button: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => React.createElement('button', { onClick }, children),
+      ButtonLink: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => React.createElement('a', { href, ...rest }, children),
+    },
+    '@/lib/unified-payment': await import('../src/lib/unified-payment.ts'),
+    '@/lib/invoice-return-redirect': { isSafeInvoicePaymentPath },
+    './UnifiedCheckoutLayout': {
+      UnifiedCheckoutLoadingState: () => React.createElement('div', null, 'loading'),
+      UnifiedCheckoutStatusCard: ({ title, body, actions, testId }: { title: string; body: string; actions?: React.ReactNode; testId?: string }) =>
+        React.createElement('section', { 'data-testid': testId }, React.createElement('h1', null, title), React.createElement('p', null, body), actions),
+    },
+  }
+  new Function('require', 'exports', 'React', outputText)((name: string) => mocks[name], mod, React)
+
+  // Validate safe vs unsafe fallback paths.
+  assert.deepEqual(mod.resolveReturnFallback(), { href: '/checkout', label: 'Return to Checkout' })
+  assert.deepEqual(mod.resolveReturnFallback('/pay/' + token), { href: '/pay/' + token, label: 'Return to Payment Page' })
+  assert.deepEqual(mod.resolveReturnFallback('/pay/' + 'a'.repeat(43)), { href: '/pay/' + 'a'.repeat(43), label: 'Return to Payment Page' })
+  for (const unsafe of ['//evil.test', 'https://evil.test/checkout', '/pay/inv_bad?x=1', '/admin', 'javascript:alert(1)']) {
+    assert.deepEqual(mod.resolveReturnFallback(unsafe), { href: '/checkout', label: 'Return to Checkout' })
+  }
+
+  // Render 404 state -> shows safe Return to Checkout link + Try Again button.
+  idx = 0
+  const html = renderToStaticMarkup(React.createElement(mod.UnifiedPaymentReturnClient))
+  assert.match(html, /data-testid="payment-return-not-found"/)
+  assert.match(html, /href="\/checkout"/)
+  assert.match(html, /Return to Checkout/)
+  assert.match(html, /Try Again/)
 })

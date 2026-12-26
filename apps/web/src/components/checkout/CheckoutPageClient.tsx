@@ -319,6 +319,8 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
   const [legacyInline, setLegacyInline] = useState<InlineCardControl | null>(null)
   const inlineCard = unified ? unified.inlineCard : legacyInline
   const setInlineCard = unified?.setInlineCard ?? setLegacyInline
+  const [cardSdkFailed, setCardSdkFailed] = useState(false)
+  const [returnNoticeDismissed, setReturnNoticeDismissed] = useState(false)
   const [sdkSubmitting, setSdkSubmitting] = useState(false)
   const sentCardRef = useRef<string | null>(null)
 
@@ -568,9 +570,10 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
 
   const paymentSubmitting = flow.isSubmitting || !!unified?.busy
   const setPaymentSubmitting = flow.setIsSubmitting
-  const paymentError = unified?.error || flow.errorMessage || (searchParams.get('payment_changed') === '1'
-    ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
-    : searchParams.get('payment_failed') === '1' ? failedPayment : null)
+  const paymentError = unified?.error || flow.errorMessage || (returnNoticeDismissed ? null
+    : searchParams.get('payment_changed') === '1'
+      ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
+      : searchParams.get('payment_failed') === '1' ? failedPayment : null)
   const setPaymentError = flow.setErrorMessage
   const applePaySupported = flow.applePaySupported
 
@@ -1093,8 +1096,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       .filter((method) => {
         if (!method.enabled) return false
         if (installmentMethod(method.id)) {
-          return installmentMarket(billingCountry, cart?.currency_code) &&
-            (!unified || installmentMarket(shipping.country_code, cart?.currency_code))
+          return installmentMarket(billingCountry, cart?.currency_code)
         }
         if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
           return paymentPolicy.applepay_enabled && applePaySupported
@@ -1102,7 +1104,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
         return true
       })
       .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
-  }, [paymentPolicy, applePaySupported, billingCountry, shipping.country_code, cart?.currency_code, !!unified])
+  }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code])
 
   useEffect(() => {
     if (enabledPaymentMethods.length === 0) return
@@ -1801,6 +1803,16 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       return
     }
     if (provider === 'pp_oceanpayment_oceanpayment' && !inlineCard) {
+      const panel = document.getElementById('checkout-secure-form')
+      const reloadBtn = panel?.querySelector<HTMLButtonElement>('[data-ocean-reload="true"]')
+      reloadBtn?.click()
+      unified?.setError('')
+      setReturnNoticeDismissed(true)
+      setPaymentError(
+        reloadBtn
+          ? 'Reloading the secure card form. Please try again in a moment or choose another payment method.'
+          : 'The secure card form is still loading. Please wait a moment or choose another payment method.'
+      )
       scrollAndFocusField('checkout-secure-form')
       return
     }
@@ -1813,6 +1825,8 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     setAddressError(null)
     setAddressSavedMessage(null)
     setShippingError(null)
+    setReturnNoticeDismissed(true)
+    unified?.setError('')
     setPaymentError(null)
     setActiveAttempt(null)
 
@@ -1987,7 +2001,11 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
           setPaymentError('Your shopping bag changed. Review the delivery address and total before continuing.')
           return
         }
-        await unified.submit({ channel: channels[selectedProvider], cancel_path: '/checkout' }, undefined, {
+        await unified.submit({
+          channel: channels[selectedProvider],
+          cancel_path: '/checkout',
+          sandbox: Boolean(paymentPolicy?.ocean_sandbox),
+        }, undefined, {
           id: confirmedCart.id, cart_revision: activeCartRevision, currency_code: confirmedCart.currency_code, refresh: async () => refreshCart(),
           amount_cents: parseMajorToCents(confirmedCart.total, { allowZero: true }) ?? -1,
           valid: () => !sessionChanged(epoch, identityVersion) && submitOpSeqRef.current === opSeq &&
@@ -2124,6 +2142,15 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     }
   }
 
+  const unifiedDecline = unified?.decline
+  const handleUnifiedCardDecline = useCallback(
+    (msg: string) => {
+      unifiedDecline?.(msg)
+      scrollAndFocusField('checkout-secure-form')
+    },
+    [unifiedDecline]
+  )
+
   const handleOceanError = useCallback(
     (msg: string, options?: { clearAttempt?: boolean }) => {
       setPaymentError(sanitizeCardFrameMessage(msg))
@@ -2237,7 +2264,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     buildShippingAddressKey(billing) === buildShippingAddressKey(cart.billing_address)
   const price = formatMajorDecimalCurrency(cart.total, cart.currency_code)
   const primaryButtonLabel = cardSelected
-    ? formReady && !inlineCard
+    ? formReady && !inlineCard && !cardSdkFailed
       ? 'Loading card form…'
       : 'Pay Securely'
     : selectedProvider === 'pp_paypal_paypal'
@@ -2252,8 +2279,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     paymentMethodsLoading ||
     hardLockedPending ||
     !!ownershipConflictError ||
-    !enabledPaymentMethods.some((m) => m.id === selectedProvider) ||
-    (cardSelected && formReady && !inlineCard)
+    !enabledPaymentMethods.some((m) => m.id === selectedProvider)
   const showInlinePayButton = !activeApplePay && !hardLockedPending
 
   const unifiedMethods: UnifiedPaymentOptionItem[] = enabledPaymentMethods.map((method) => {
@@ -2619,7 +2645,8 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
               setPendingAttempt(null)
               if (unified && nextProvider !== selectedProvider) unified.switchMethod()
               setSelectedProvider(nextProvider)
-              if (!unified) setPaymentError(null)
+              setReturnNoticeDismissed(true)
+              setPaymentError(null)
             }}
             topNotice={
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
@@ -2669,8 +2696,9 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
                       ? 'Your payment has been approved. No further card entry is needed.'
                       : 'Resolve the account notice above before entering your card.',
                 onInlineCardChange: setInlineCard,
+                onSdkErrorChange: setCardSdkFailed,
                 onProcessingChange: setSdkSubmitting,
-                onDeclinedOrError: unified?.decline ?? handleOceanError,
+                onDeclinedOrError: unified ? handleUnifiedCardDecline : handleOceanError,
                 onPaymentComplete: () => {
                   if (unified) { void unified.confirm(); return }
                   if (sentCardRef.current) {
