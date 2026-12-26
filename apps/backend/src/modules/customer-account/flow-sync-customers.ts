@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { generateEntityId } from '@medusajs/framework/utils'
 import type { FlowBatch } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
+import { attachFlowOrders } from './flow-order-owners'
 import { blockedFlowProfiles } from './flow-profile-guard'
 import { resolveOrderRoot } from './customer-root'
 import { nativeWebsiteOrder } from './native-order-owner'
@@ -24,6 +25,7 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     const {affected,preferred}=await reconcileFlowConflicts(db,snapshot)
     await lockNativeOwners(db,preferred)
     await refreshPrimary(db,affected,preferred)
+    await attachFlowOrders(db,affected)
     return attachWebsiteOrders(db,preferred)
   }
   customers=customers.filter(c=>!blocked.numbers.has(c.customer_no) &&
@@ -141,7 +143,9 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     if (rows.length && !owner.member) create.push({id,email,cus})
   }
   await insertSilentCustomers(db,create,randomUUID(),'flow-sync-v1')
-  await refreshPrimary(db,[...new Set([...profiles.map(p=>p.customer_no),...claims.map(c=>c.flow_cus_id)])])
+  const affected=[...new Set([...profiles.map(p=>p.customer_no),...claims.map(c=>c.flow_cus_id)])]
+  await refreshPrimary(db,affected)
+  await attachFlowOrders(db,[...affected,...profiles.flatMap(p=>p.merged_into_customer_no?[p.merged_into_customer_no]:[])])
   await attachWebsiteOrders(db,ownersToAttach)
 }
 

@@ -4,6 +4,7 @@ import type { Connection } from '../customization/store'
 import { AccountError } from './errors'
 import { genericLine } from './order-products'
 import { closePendingProgress } from './progress-queue'
+import { flowOrderOwners } from './flow-order-owners'
 import { blockedFlowProfiles } from './flow-profile-guard'
 import { syncFlowCustomers } from './flow-sync-customers'
 import { acceptShippingMedia,pendingTransfers } from './flow-sync-media'
@@ -12,7 +13,7 @@ async function orderSummary(db:Connection) {
   return (await db.query<NonNullable<FlowSyncState['summary']>>(`SELECT count(*)::int order_count,
       encode(sha256(convert_to(coalesce(string_agg(no,chr(10) ORDER BY no COLLATE "C"),''),'UTF8')),'hex') order_digest
     FROM (SELECT upper(btrim(order_no)) no FROM public.d4u_order
-      WHERE fulfillment_mode='bespoke' AND deleted_at IS NULL AND NOT is_test AND status NOT IN ('cancelled','canceled')) o`)).rows[0]
+      WHERE origin='legacy_flow' AND deleted_at IS NULL AND NOT is_test AND status NOT IN ('cancelled','canceled')) o`)).rows[0]
 }
 
 export async function syncState(db:Connection,limit:number,claim:boolean,reconcile:boolean,conflicts=false):Promise<FlowSyncState> {
@@ -30,7 +31,7 @@ export async function syncState(db:Connection,limit:number,claim:boolean,reconci
 
 const terminal=new Set(['ready','shipping','shipped','delivered','completed','cancelled','canceled'])
 async function findOrder(db:Connection,no:string) {
-  const {rows}=await db.query<{id:string,fulfillment_mode:string,origin:string}>(`SELECT id,fulfillment_mode,origin FROM public.d4u_order
+  const {rows}=await db.query<{id:string,customer_no:string|null,origin:string}>(`SELECT id,customer_no,origin FROM public.d4u_order
     WHERE upper(btrim(order_no))=$1 AND deleted_at IS NULL FOR UPDATE`,[no])
   if (rows.length>1) throw new AccountError(409,'FLOW_ORDER_AMBIGUOUS')
   return rows[0]
@@ -39,52 +40,54 @@ async function findOrder(db:Connection,no:string) {
 async function syncOrders(db:Connection,batch:FlowBatch) {
   const numbers=batch.orders.flatMap(o=>o.customer_no?[o.customer_no]:[])
   const blocked=numbers.length ? (await blockedFlowProfiles(db,numbers)).numbers : new Set<string>()
-  const skipped=new Set<string>()
+  const owners=await flowOrderOwners(db,numbers)
   let line:string|undefined
   for (const order of batch.orders) {
-    if (order.fulfillment_mode!=='bespoke') continue
     const existing=await findOrder(db,order.order_no)
-    // Quarantine both new and previously misassigned Flow rows. Never attach
-    // incoming data to a local bespoke order just because its number matches.
-    const collision=order.customer_no!==null && blocked.has(order.customer_no)
-    if (collision && existing && existing.origin!=='legacy_flow') {
-      skipped.add(order.order_no)
-      continue
-    }
-    if (existing?.fulfillment_mode==='standard') continue
-    line??=JSON.stringify([await genericLine(db)])
+    if (existing && existing.origin!=='legacy_flow') continue
+    // Preserve an existing Flow assignment during review, but never grant a
+    // new one or retain a number quarantined by the non-Flow lineage guard.
+    const no=order.customer_no
+    const owner=no && !blocked.has(no) && (owners.has(no) || existing?.customer_no===no)?no:null
+    const bespoke=order.fulfillment_mode==='bespoke'
+    if (bespoke) line??=JSON.stringify([await genericLine(db)])
     const id=existing?.id??'ORD_'+randomBytes(16).toString('hex').toUpperCase()
     const stage=order.current_stage
     const cancelled=['cancelled','canceled'].some(s=>s===order.status || s===stage)
     await db.query(`INSERT INTO public.d4u_order AS o
         (id,order_no,origin,fulfillment_mode,customer_no,title,current_stage,status,
-          product_total_cents,shipping_fee_cents,grand_total_cents,total_paid_cents,line_items)
-      VALUES ($1,$2,'legacy_flow','bespoke',$3,$4,$5,$6,$7,$8,$9,$10,$11)
-      ON CONFLICT(id) DO UPDATE SET customer_no=excluded.customer_no,title=excluded.title,
-        current_stage=excluded.current_stage,status=excluded.status,product_total_cents=excluded.product_total_cents,
-        shipping_fee_cents=excluded.shipping_fee_cents,grand_total_cents=excluded.grand_total_cents,
-        total_paid_cents=excluded.total_paid_cents,line_items=coalesce(o.line_items,excluded.line_items),
+          product_total_cents,shipping_fee_cents,grand_total_cents,total_paid_cents,line_items,detail_json)
+      VALUES ($1,$2,'legacy_flow',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+        CASE WHEN $4::text IS NULL THEN jsonb_build_object('flow_customer_no',$13::text) END)
+      ON CONFLICT(id) DO UPDATE SET fulfillment_mode=excluded.fulfillment_mode,
+        customer_no=excluded.customer_no,title=excluded.title,current_stage=excluded.current_stage,status=excluded.status,
+        product_total_cents=excluded.product_total_cents,shipping_fee_cents=excluded.shipping_fee_cents,
+        grand_total_cents=excluded.grand_total_cents,total_paid_cents=excluded.total_paid_cents,
+        line_items=CASE WHEN o.fulfillment_mode<>excluded.fulfillment_mode THEN excluded.line_items
+          ELSE coalesce(o.line_items,excluded.line_items) END,
+        detail_json=CASE WHEN excluded.customer_no IS NULL THEN coalesce(o.detail_json,'{}')||excluded.detail_json
+          ELSE o.detail_json-'flow_customer_no' END,
         version=o.version+1,updated_at=now()
-      WHERE o.fulfillment_mode='bespoke' AND (o.line_items IS NULL OR
-        (o.customer_no,o.title,o.current_stage,o.status,o.product_total_cents,o.shipping_fee_cents,o.grand_total_cents,o.total_paid_cents)
-        IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9,$10))`,
-      [id,order.order_no,collision?null:order.customer_no,order.title,stage,cancelled?'cancelled':order.status,order.product_total_cents,
-        order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,line])
+      WHERE o.origin='legacy_flow' AND o.deleted_at IS NULL AND (
+        (o.line_items IS NULL AND excluded.line_items IS NOT NULL) OR
+        (o.detail_json->'flow_customer_no' IS DISTINCT FROM excluded.detail_json->'flow_customer_no') OR
+        (o.fulfillment_mode,o.customer_no,o.title,o.current_stage,o.status,o.product_total_cents,o.shipping_fee_cents,
+          o.grand_total_cents,o.total_paid_cents) IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9,$10,$11))`,
+      [id,order.order_no,order.fulfillment_mode,owner,order.title,stage,cancelled?'cancelled':order.status,
+        order.product_total_cents,order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,bespoke?line:null,no])
     if (terminal.has(order.status) || terminal.has(stage??'')) await closePendingProgress(db,id,cancelled)
   }
   for (const no of batch.deleted_order_nos) {
-    if (skipped.has(no)) continue
     const order=await findOrder(db,no)
-    if (order?.fulfillment_mode!=='bespoke') continue
+    if (order?.origin!=='legacy_flow') continue
     await db.query(`UPDATE public.d4u_order SET status='cancelled',updated_at=now(),version=version+1
-      WHERE id=$1 AND status<>'cancelled'`,[order.id])
+      WHERE id=$1 AND origin='legacy_flow' AND deleted_at IS NULL AND status<>'cancelled'`,[order.id])
     await closePendingProgress(db,order.id,true)
   }
   for (const media of batch.shipping_media) {
-    if (skipped.has(media.order_no)) continue
     const order=await findOrder(db,media.order_no)
     if (!order) throw new AccountError(409,'FLOW_MEDIA_ORDER_MISSING')
-    await acceptShippingMedia(db,order.id,media)
+    if (order.origin==='legacy_flow') await acceptShippingMedia(db,order.id,media)
   }
 }
 

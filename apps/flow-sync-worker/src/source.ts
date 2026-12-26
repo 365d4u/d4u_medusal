@@ -8,12 +8,8 @@ export const streams=['new_customers','respond_merge','new_products','new_produc
 type Stream=typeof streams[number]
 export type Watermarks=Partial<Record<Stream,string|null>>
 
-// Plan A requires a classified primary type. A nonempty compatibility
-// classification must independently resolve to the same mode.
-const types="'定制品','高定品','半定品'"
 const compat='LEFT JOIN public.new_product_custom_type_compat c USING(product_no)'
-const bespoke=`btrim(p.custom_type) IN (${types})
-  AND (nullif(btrim(c.custom_type),'') IS NULL OR btrim(c.custom_type) IN (${types}))
+const validProduct=`nullif(btrim(p.product_no),'') IS NOT NULL
   AND btrim(p.product_no) !~* '^TEST_WEB_' AND coalesce(btrim(p.product_name),'') !~* '^\\[Test\\]'`
 const statusJoin=`LEFT JOIN public.new_product_after_sale_status_cache a USING(product_no)
   LEFT JOIN LATERAL (
@@ -41,6 +37,27 @@ export async function readOnly<T>(url:string,read:(client:Client)=>Promise<T>) {
     await client.query('ROLLBACK').catch(()=>{})
     throw err
   } finally { await client.end() }
+}
+
+export async function replayOrders(db:Client,since:Date) {
+  const end:Date=(await db.query('SELECT transaction_timestamp() cutoff')).rows[0].cutoff
+  if (!Number.isFinite(since.getTime()) || since>end) throw new Error('Invalid replay window')
+  return productOrders(db,[since,end],[])
+}
+
+async function productOrders(db:Client,bounds:(string|Date)[],invalidated:string[]) {
+  // Detail changes invalidate a whole product. Only the Flow work-fields view
+  // knows the authoritative net amount, including non-allocation receipts.
+  const {rows:products}=await db.query<ProductRow>(`SELECT p.product_no,p.customer_no,p.custom_type,c.custom_type compat_type,
+      p.product_name title,${statusFields},
+      round(p.total_price_amount*100) product,round(p.shipping_fee*100) shipping,
+      round(p.total_received_amount*100) paid
+    FROM public.new_products_with_work_fields p ${compat} ${statusJoin}
+    WHERE ${validProduct} AND ((p.updated_at AT TIME ZONE 'Asia/Shanghai') BETWEEN $1 AND $2
+      OR c.migrated_at BETWEEN $1 AND $2 OR p.product_no=ANY($3::text[]))
+    ORDER BY p.product_no`,[...bounds,invalidated])
+  const orders=products.map(order).filter(r=>r!==null)
+  return {orders,skipped:products.length-orders.length}
 }
 
 export async function snapshot(db:Client,marks:Watermarks,overlap:number,inventory:string[]=[]) {
@@ -107,21 +124,13 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number,invento
   const {rows:payments}=await db.query(`SELECT DISTINCT product_no FROM public.new_product_payment_detail_allocations
     WHERE greatest(updated_at,synced_at) BETWEEN $1 AND $2`,bounds('new_product_payment_detail_allocations'))
   const {rows:media}=await db.query<MediaRow>(`SELECT p.product_no order_no,m.id::text source_media_id,btrim(m.url) source_url
-    FROM public.new_product_media m JOIN public.new_products p USING(product_no) ${compat}
-    WHERE m.category='发货拍照' AND nullif(btrim(m.url),'') IS NOT NULL AND ${bespoke}
+    FROM public.new_product_media m JOIN public.new_products p USING(product_no)
+    WHERE m.category='发货拍照' AND nullif(btrim(m.url),'') IS NOT NULL AND ${validProduct}
       AND (coalesce(m.updated_at,m.created_at) AT TIME ZONE 'Asia/Shanghai') BETWEEN $1 AND $2
     ORDER BY m.id`,bounds('new_product_media'))
   const shipping_media=media.map(shippingMedia).filter(r=>r!==null)
-  // Detail changes invalidate a whole product. Only the Flow work-fields view
-  // knows the authoritative net amount, including non-allocation receipts.
-  const {rows:products}=await db.query<ProductRow>(`SELECT p.product_no,p.customer_no,p.product_name title,${statusFields},
-      round(p.total_price_amount*100) product,round(p.shipping_fee*100) shipping,
-      round(p.total_received_amount*100) paid
-    FROM public.new_products_with_work_fields p ${compat} ${statusJoin}
-    WHERE ${bespoke} AND ((p.updated_at AT TIME ZONE 'Asia/Shanghai') BETWEEN $1 AND $2
-      OR c.migrated_at BETWEEN $1 AND $2 OR p.product_no=ANY($3::text[]))
-    ORDER BY p.product_no`,[...bounds('new_products'),[...payments.map(r=>r.product_no),...media.map(r=>r.order_no)]])
-  const orders=products.map(order).filter(r=>r!==null)
+  const {orders,skipped:skippedOrders}=await productOrders(db,bounds('new_products'),
+    [...payments.map(r=>r.product_no),...media.map(r=>r.order_no)])
   const {rows:events}=await db.query(`SELECT DISTINCT btrim(n) no FROM public.new_business_action_events e
     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.after_data->'deleted_product_nos')='array'
       THEN e.after_data->'deleted_product_nos' ELSE '[]'::jsonb END) n
@@ -133,13 +142,13 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number,invento
   const counts=[customers.length,merges.filter(m=>m.changed).length,orders.length,payments.length,shipping_media.length,events.length]
   const stream_cursors=streams.map((stream_key,i)=>({stream_key,cursor_ts:end.toISOString(),rows:counts[i]}))
   const skipped={merges:skipped_merges,customers:directory.length-customers.length,
-    orders:products.length-orders.length,shipping_media:media.length-shipping_media.length}
+    orders:skippedOrders,shipping_media:media.length-shipping_media.length}
   return {conflict_snapshot,customers,orders,shipping_media,deleted_order_nos,stream_cursors,skipped}
 }
 
 export async function summary(db:Client) {
   const {rows}=await db.query<ProgressRow & {no:string}>(`SELECT upper(btrim(p.product_no)) no,${statusFields}
-    FROM public.new_products p ${compat} ${statusJoin} WHERE ${bespoke} ORDER BY upper(btrim(p.product_no)) COLLATE "C"`)
+    FROM public.new_products p ${statusJoin} WHERE ${validProduct} ORDER BY upper(btrim(p.product_no)) COLLATE "C"`)
   const nos=rows.filter(p=>progress(p).status!=='cancelled').map(p=>p.no)
   return {order_count:nos.length,order_digest:createHash('sha256').update(nos.join('\n')).digest('hex')}
 }

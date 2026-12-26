@@ -1,4 +1,5 @@
 import { generateEntityId } from '@medusajs/framework/utils'
+import { attachFlowOrders } from './flow-order-owners'
 import { emailLocalPart } from './customer-name'
 import { insertSilentCustomers, lockAccountOwners, silentOwner } from './silent-accounts'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -335,6 +336,7 @@ export async function mergeCustomerProfiles(work:AccountWork,input:Merge): Promi
       primary_medusa_customer_id=NULL,crm_id=NULL,version=version+1,updated_at=now() WHERE customer_no=$1`,[from,to])
     await db.query('UPDATE public.d4u_customer_profile SET crm_id=$2 WHERE customer_no=$1',[to,target.crm_id || source.crm_id])
     await promote(db,to,moving.find(i=>i.status==='active' && i.is_primary)?.id)
+    await attachFlowOrders(db,[to])
     for (const id of ids) await revokeCustomer(db,id,'customer_merged')
     const result:AdminCustomerMergeResponse = {
       merge_id:randomUUID(),request_id,from_customer_no:from,to_customer_no:to,

@@ -85,15 +85,16 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     for (const sql of migration.getQueries()) await db.query(String(sql))
   }
   await request('apply-batch',{orders:[{...order,order_no:'RETAIL',fulfillment_mode:'standard'}]})
-  assert.equal(await one("SELECT 1 FROM d4u_order WHERE order_no='RETAIL'"),undefined)
+  const retail=await one("SELECT id,origin,fulfillment_mode,line_items FROM d4u_order WHERE order_no='RETAIL'")
+  assert.deepEqual(retail,{id:retail.id,origin:'legacy_flow',fulfillment_mode:'standard',line_items:null})
   await request('apply-batch',{orders:[{...order,title:'Stale'}],stream_cursors:[
     {stream_key:'new_products',cursor_ts:'2025-12-01T00:00:00Z'}]},409)
-  assert.equal((await one('SELECT title FROM d4u_order')).title,'Ring')
-  await db.query(`INSERT INTO d4u_order(id,order_no,origin,customer_no,fulfillment_mode,title,status)
-    VALUES ('retail','RETAIL','website_checkout','CUS1','standard','Band','active')`)
+  assert.equal((await one("SELECT title FROM d4u_order WHERE order_no='CD1'")).title,'Ring')
   await request('apply-batch',{shipping_media:[{...direct,order_no:'RETAIL'}]})
-  assert.deepEqual(await one("SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id='retail'"),
+  assert.deepEqual((await db.query('SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id=$1',[retail.id])).rows[0],
     {notify_bucket:'finished',status:'pending'})
+  await request('apply-batch',{deleted_order_nos:['RETAIL']})
+  assert.equal((await one("SELECT status FROM d4u_order WHERE order_no='RETAIL'")).status,'cancelled')
   await request('apply-batch',{customers:[{customer_no:'CUS1',emails:['next@example.test','other@example.test']}]})
   assert.equal((await one("SELECT status FROM d4u_customer_identity WHERE email_normalized='sample@example.test'")).status,'revoked')
   await db.query("UPDATE d4u_customer_identity SET verified_at=now() WHERE email_normalized='next@example.test'")
@@ -198,5 +199,81 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     await db.query(`UPDATE d4u_flow_order_staging SET issue_flags=issue_flags || '["multi_medusa_same_email"]'
       WHERE order_no='CD26JAN0923'`)
     assert.equal(await customerOrderAccess(db,'existing',email),null)
+  })
+
+  await t.test('CD26DEC1566 refreshes both ways, even when only the mode changes, without mutating native orders',async()=>{
+    await db.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,title,current_stage,status) VALUES
+      ('case770','CD26DEC1566','legacy_flow','standard','Old','sketch','Flat Design in Progress'),
+      ('local770','LOCAL770','website_admin','bespoke','Local','sketch','active'),
+      ('native770','NATIVE770','website_checkout','standard','Native','ready','ready')`)
+    const local=async()=>(await db.query("SELECT * FROM d4u_order WHERE id IN ('local770','native770') ORDER BY id")).rows
+    const before=await local()
+    const watch={...order,order_no:'CD26DEC1566',title:'watch',current_stage:'sketch',customer_no:null}
+    const nos=['LOCAL770','NATIVE770']
+    await request('apply-batch',{orders:[watch,...nos.map(order_no=>({...watch,order_no}))]})
+    await request('apply-batch',{deleted_order_nos:nos,shipping_media:nos.map(order_no=>({...direct,order_no}))})
+    assert.deepEqual(await local(),before)
+    assert.equal(await one("SELECT 1 FROM d4u_order_stage_media WHERE order_id IN ('local770','native770')"),undefined)
+    const read=()=>one(`SELECT fulfillment_mode,title,status,current_stage,product_total_cents,shipping_fee_cents,
+      grand_total_cents,total_paid_cents,line_items->0->>'sku' sku,version FROM d4u_order WHERE id='case770'`)
+    const expected={fulfillment_mode:'bespoke',title:'watch',status:'active',current_stage:'sketch',
+      product_total_cents:'1200',shipping_fee_cents:'200',grand_total_cents:'1400',total_paid_cents:'100',
+      sku:'CUSTOM-JEWELRY-GENERIC',version:2}
+    assert.deepEqual(await read(),expected)
+    const stock={...watch,fulfillment_mode:'standard'}
+    await request('apply-batch',{orders:[stock]})
+    await request('apply-batch',{orders:[stock]})
+    assert.deepEqual(await read(),{...expected,fulfillment_mode:'standard',sku:null,version:3})
+    await request('apply-batch',{orders:[watch]})
+    assert.deepEqual(await read(),{...expected,version:4})
+    await request('apply-batch',{orders:[{...watch,current_stage:'cad',total_paid_cents:200}]})
+    assert.deepEqual(await read(),{...expected,current_stage:'cad',total_paid_cents:'200',version:5})
+  })
+
+  await t.test('CUS002634 attaches only unique unowned Flow orders when the final conflict clears atomically',async()=>{
+    const customer_no='CUS002634',email='item770@example.test'
+    await db.query(`INSERT INTO d4u_customer_profile(customer_no,source,audit_status) VALUES
+        ('CUS002634','legacy_flow_migration','conflict_multi_cus'),('CUS770','legacy_flow_migration','clean'),
+        ('CUS771','website','ok'),('CUS772','legacy_flow_migration','ok'),('CUS773','legacy_flow_migration','ok');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status,source)
+        VALUES ('CID_'||upper(md5('770')),'CUS002634','item770@example.test','conflict','flow');
+      INSERT INTO d4u_order(id,order_no,origin,title,status,customer_no,deleted_at,is_test)
+        SELECT n,n,CASE WHEN n='LOCAL' THEN 'website_admin' ELSE 'legacy_flow' END,'Initial','active',
+          CASE WHEN n='OWNED' THEN 'CUS1' END,CASE WHEN n='DELETED' THEN now() END,n='TEST'
+        FROM unnest(ARRAY['CD26NOV1482','CD26NOV1483','OWNED','DELETED','LOCAL','TEST','AMBIG','CLEAN',
+          'QUARANTINED','MERGED','TARGET','REMOVED','REPLAY']) n;
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,order_no,status,audit_bucket,link_source)
+        SELECT 'FS_'||upper(md5(id)),id,id,CASE id WHEN 'CLEAN' THEN 'CUS770' WHEN 'QUARANTINED' THEN 'CUS771'
+          WHEN 'MERGED' THEN 'CUS772' WHEN 'TARGET' THEN 'CUS773' ELSE ' cus002634 ' END,
+          lower(order_no),'old',CASE WHEN id='CD26NOV1483' THEN 'C3_MULTI_EMAIL' ELSE 'C1_MULTI_CUS' END,'hold'
+        FROM d4u_order WHERE id IN ('CD26NOV1482','CD26NOV1483','OWNED','DELETED','LOCAL','TEST','AMBIG','CLEAN',
+          'QUARANTINED','MERGED','TARGET','REMOVED','REPLAY');
+      INSERT INTO d4u_order_source(id,source_system,source_key,order_id)
+        VALUES ('src770','flow_staging','FS_'||upper(md5('CD26NOV1482')),'CD26NOV1482');
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,order_no,status,audit_bucket)
+        VALUES ('FS_'||upper(md5('ambig2')),'ambig2','AMBIG','CUS771','AMBIG','old','C1_MULTI_CUS')`)
+    const attached=async()=>(await db.query(`SELECT id,customer_no,version FROM d4u_order
+      WHERE id IN ('CD26NOV1482','CD26NOV1483','OWNED','DELETED','LOCAL','TEST','AMBIG','CLEAN','QUARANTINED',
+        'MERGED','TARGET','REMOVED','REPLAY') AND customer_no IS NOT NULL ORDER BY id`)).rows
+    const owned={id:'OWNED',customer_no:'CUS1',version:1}
+    const directory={customers:[{customer_no,emails:[email]},{customer_no:'CUS770',emails:[]},
+      {customer_no:'CUS771',emails:[]},{customer_no:'CUS772',emails:[],merged_into_customer_no:'CUS773'}]}
+    await request('apply-batch',{...directory,orders:[{...order,order_no:'REMOVED',customer_no:null},
+      {...order,order_no:'REPLAY',customer_no}]})
+    const target={id:'TARGET',customer_no:'CUS773',version:2}
+    assert.deepEqual(await attached(),[owned,target])
+    const expected_watermark=(await state()).streams[0].cursor_ts
+    const evidence={expected_watermark,conflict_snapshot:{snapshot_at:new Date().toISOString(),conflict_emails:[],
+      owners:[{email,customer_nos:[customer_no]}]}}
+    await request('apply-batch',{...evidence,shipping_media:[{...direct,order_no:'ABSENT'}]},409)
+    assert.deepEqual(await attached(),[owned,target])
+    await request('apply-batch',evidence)
+    assert.equal((await one("SELECT audit_status FROM d4u_customer_profile WHERE customer_no='CUS002634'")).audit_status,'ok')
+    const expected=[{id:'CD26NOV1482',customer_no,version:2},{id:'CD26NOV1483',customer_no,version:2},
+      owned,{id:'REPLAY',customer_no,version:3},target]
+    assert.deepEqual(await attached(),expected)
+    await request('apply-batch',evidence)
+    await request('apply-batch',{customers:[{customer_no,emails:[email]}]})
+    assert.deepEqual(await attached(),expected)
   })
 })

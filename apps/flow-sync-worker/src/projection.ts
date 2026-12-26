@@ -21,6 +21,8 @@ export interface ProgressRow {
 
 export interface ProductRow extends ProgressRow {
   product_no:string
+  custom_type:string|null
+  compat_type:string|null
   customer_no:string|null
   title:string|null
   product:string|null
@@ -84,7 +86,11 @@ export function order(row:ProductRow) {
   const paid=Math.max(0,Number(row.paid??0))
   const grand=product===null?null:product+shipping
   if (![product,shipping,grand,paid].every(n=>n===null || Number.isSafeInteger(n))) return null
-  return {order_no,customer_no:key(row.customer_no),fulfillment_mode:'bespoke',title:plain(row.title,500)??'Custom jewelry',
+  // The live classification wins over the migration snapshot. Keep unclassified
+  // orders as standard until Flow supplies a more specific type.
+  const type=row.custom_type?.trim() || row.compat_type?.trim() || ''
+  const fulfillment_mode=['定制品','高定品','半定品'].includes(type)?'bespoke':'standard'
+  return {order_no,customer_no:key(row.customer_no),fulfillment_mode,title:plain(row.title,500)??'Custom jewelry',
     ...progress(row),product_total_cents:product,shipping_total_cents:shipping,grand_total_cents:grand,total_paid_cents:paid}
 }
 
