@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { liveChatMaxBytes, liveChatMime } from '@d4u/contracts/live-chat'
+import { liveChatKey, liveChatMaxBytes, liveChatMime } from '@d4u/contracts/live-chat'
 import {
   ImagePreprocessError,
   preprocessImageForDirectUpload,
@@ -31,6 +31,7 @@ import {
   uploadBlobToPresignedUrl,
   upsertOptimisticMessage,
   type ChatBootstrap,
+  type ChatReplyTo,
   type ClientChatMessage,
   type LiveChatChannel,
   type LiveChatChannelFilter,
@@ -70,6 +71,8 @@ export interface UseOmniChatResult {
   sendMessage: (input: {
     text?: string
     productContext?: LiveChatProductContext | null
+    replyTo?: ChatReplyTo | null
+    replyToMessageId?: string
   }) => Promise<boolean>
   retryMessage: (clientMessageId: string) => Promise<boolean>
   loadOlder: () => Promise<number>
@@ -87,6 +90,8 @@ interface FailedSendRecord {
   uploadIds: string[]
   context: { orderId?: string; productId?: string } | null
   productCard?: LiveChatProductContext
+  replyToMessageId?: string
+  replyTo?: ChatReplyTo
 }
 
 function getFriendlyChatError(err: unknown): string {
@@ -658,6 +663,8 @@ export function useOmniChat({
     async (input: {
       text?: string
       productContext?: LiveChatProductContext | null
+      replyTo?: ChatReplyTo | null
+      replyToMessageId?: string
     }): Promise<boolean> => {
       if (!enabled) return false
 
@@ -679,6 +686,16 @@ export function useOmniChat({
       if (safeProduct) {
         rememberProductContextMeta(safeProduct)
       }
+
+      const rawReplyId = input.replyToMessageId ?? input.replyTo?.id
+      const replyToMessageId =
+        typeof rawReplyId === 'string' && liveChatKey.safeParse(rawReplyId).success
+          ? rawReplyId
+          : undefined
+      const replyToPreview =
+        replyToMessageId && input.replyTo && input.replyTo.id === replyToMessageId
+          ? input.replyTo
+          : undefined
 
       let trimmedText = (input.text ?? '').trim()
       if (!trimmedText && readyUploads.length === 0 && safeProduct?.title) {
@@ -709,6 +726,7 @@ export function useOmniChat({
           sizeBytes: u.sizeBytes,
         })),
         context: apiContext,
+        ...(replyToPreview ? { replyTo: replyToPreview } : {}),
         deliveryStatus: 'queued',
         occurredAt: new Date().toISOString(),
         sequenceId: '0',
@@ -725,6 +743,8 @@ export function useOmniChat({
         uploadIds,
         context: apiContext,
         ...(safeProduct ? { productCard: safeProduct } : {}),
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        ...(replyToPreview ? { replyTo: replyToPreview } : {}),
       })
 
       setMessages((prev) => upsertOptimisticMessage(prev, optimistic))
@@ -735,6 +755,7 @@ export function useOmniChat({
       try {
         const confirmed = await sendChatMessage(tokenManager, {
           client_message_id: clientMessageId,
+          ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(trimmedText ? { text: trimmedText } : {}),
           upload_ids: uploadIds,
           context: apiContext,
@@ -775,6 +796,7 @@ export function useOmniChat({
                 deliveryStatus: 'queued',
                 localStatus: 'sending',
                 localError: undefined,
+                ...(record.replyTo ? { replyTo: record.replyTo } : {}),
               }
             : msg
         )
@@ -783,6 +805,7 @@ export function useOmniChat({
       try {
         const confirmed = await sendChatMessage(tokenManager, {
           client_message_id: clientMessageId,
+          ...(record.replyToMessageId ? { replyToMessageId: record.replyToMessageId } : {}),
           ...(record.text ? { text: record.text } : {}),
           upload_ids: record.uploadIds,
           context: record.context,
