@@ -31,20 +31,21 @@ export async function customPaymentBlocked(db:Connection,card:string|null,ids:st
   const keys=customKeys(card,ids)
   if (!keys.length) return false
   await lockTarget(db,keys)
-  if (await blockedByUnified(db,keys)) return true
+  if (await blockedByUnified(db,keys,undefined,false,false)) return true
   if (!await hasEvidence(db)) return false
   return (await db.query(`SELECT ${evidence('$2::text','$3::text[]')} AS held`,[businessEnvironment(),card,ids])).rows[0]?.held===true
 }
 
 // Both staff list filtering/counts and the anonymous read use this predicate.
 // Only a boolean leaves the database. No intent IDs, contacts or gateway data.
-export async function protectedCardSQL(db:Connection,bind=1,includeRetryable=true) {
+export async function protectedCardSQL(db:Connection,bind=1,includeRetryable=false) {
   const ids=`(ARRAY(SELECT coalesce(item->>'custom_order_id',item->>'shipping_fee_bill_id',item->>'progress_link_item_id')
     FROM jsonb_array_elements(c.items_json) item))`
   const predicates:string[]=[]
   if (await hasUnifiedPayments(db)) predicates.push(`EXISTS (SELECT 1 FROM d4u_payment_intent u
     WHERE u.business_env=$1 AND ((u.status='settled' AND u.target_type='payment_card' AND u.target_id=c.id)
-      OR (u.status IN (${includeRetryable?"'created','awaiting_customer',":''}'capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required')
+      OR ((u.status IN (${includeRetryable?"'created','awaiting_customer',":''}'awaiting_clearing','captured_pending_fulfillment','manual_review_required')
+          OR (u.status='capturing' AND (u.capture_lease_until IS NULL OR u.capture_lease_until>now())))
         AND u.resource_keys && (ARRAY['card:'||c.id] || ARRAY(SELECT 'custom:'||id FROM unnest(${ids}) AS ids(id))))))`)
   if (await hasEvidence(db)) predicates.push(evidence('c.id',ids))
   if (!predicates.length) return {sql:'false',params:[]}

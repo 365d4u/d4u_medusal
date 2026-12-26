@@ -66,12 +66,12 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     adapter:()=>({resolve:async()=>q,validate:async()=>{}} as any)})
   const create=(key:string)=>core.create({version:1,platform:'web',channel,target:{kind:'cart',cart_id:q.id},
     target_revision:q.revision,currency_code:q.currency,amount_cents:q.cents} as any,key)
-  const age=async(key:string,expired=true)=>{
+  const age=async(key:string,expired=true,ageSeconds=1560)=>{
     const view=await create(key)
     assert.equal(view.status,'created')
-    const sql="UPDATE d4u_payment_intent SET created_at=now()-interval '26 minutes'"+
+    const sql="UPDATE d4u_payment_intent SET created_at=now()-($2 || ' seconds')::interval"+
       (expired?",expires_at=now()-interval '11 minutes'":"")+" WHERE id=$1 AND provider_session_id IS NULL AND action_ciphertext IS NULL"
-    assert.equal((await db.query(sql,[view.ref])).affectedRows,1)
+    assert.equal((await db.query(sql,[view.ref,String(ageSeconds)])).affectedRows,1)
     await db.query("INSERT INTO d4u_catalog_sale_hold VALUES ($1,'held',NULL,NULL)",[view.ref])
     requests.length=logs.length=0
     return view.ref
@@ -86,15 +86,21 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     assert.equal(fields.signValue,sha256(account+terminal+fields.order_number+code))
     assert.equal(requests.filter(r=>r.url.endsWith('/check/normal')).length,1)
   }
-  const replay=await age('same',false)
+  // Within the 15s initial probe grace window, created stays created without hitting check/normal.
+  const young=await age('young',false,5)
+  assert.equal((await create('young')).status,'created')
+  assert.equal(requests.length,0)
+  // After 15s (before 60s), signed absence ('2') immediately releases even before 15m expires_at.
+  await db.query("UPDATE d4u_payment_intent SET created_at=now()-interval '20 seconds' WHERE id=$1",[young])
   process.env.OCEAN_ENVIRONMENT='production'
   process.env[prefix+'_TERMINAL']='rotated'
-  assert.equal((await create('same')).status,'expired')
-  await released(replay)
+  assert.equal((await create('young')).status,'expired')
+  await released(young)
   assert.equal(requests.length,1)
   process.env.OCEAN_ENVIRONMENT='sandbox'
   process.env[prefix+'_TERMINAL']=terminal
-  const sweep=await age('sweep',false)
+  // Between 15s and 60s, inconclusive checks log redacted diagnostics and keep created.
+  const sweep=await age('sweep',false,20)
   for (scenario of ['timeout','empty','http','forged','trade','authorized','7']) {
     logs.length=0
     assert.equal((await create('sweep')).status,'created')
@@ -109,6 +115,10 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     if (scenario==='http') assert.equal(log.http_status,503)
     if (scenario==='7') assert.equal(log.upstream_code,'7')
   }
+  // At 65s (still well before 15m expires_at!), observed trades / issued rows / evidence still block,
+  // while unissued rows with inconclusive checks safely release to expired.
+  await db.query("UPDATE d4u_payment_intent SET created_at=now()-interval '65 seconds' WHERE id=$1",[sweep])
+  for (scenario of ['trade','authorized']) assert.equal((await create('sweep')).status,'created')
   await db.query("UPDATE d4u_payment_intent SET expires_at=now()-interval '1 minute' WHERE id=$1",[sweep])
   for (scenario of ['trade','authorized']) await assert.rejects(create('sweep'),{code:'PAYMENT_IN_PROGRESS'})
   scenario='timeout'
@@ -129,21 +139,22 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     await core.sweep(true)
     await released(ref)
   }
+  // Even BEFORE expires_at (unexpired, 65s old), inconclusive checks release unissued plan intents safely.
   scenario='timeout'
-  const abandoned=await age('abandoned')
+  const abandoned=await age('abandoned',false,65)
   const expired=await create('abandoned')
   assert.equal(expired.status,'expired')
   assert.equal(expired.safe_to_retry,true)
   assert.equal(JSON.parse(logs[0]).error_name,'TimeoutError')
   await released(abandoned)
   scenario='empty'
-  const empty=await age('empty')
+  const empty=await age('empty',false,65)
   await core.sweep(true)
   await released(empty)
   assert.equal(JSON.parse(logs[0]).event,'unified_payment_inspect_uncertain')
   if (channel==='klarna') {
     // Simulate a start committing while the expiry worker is outside the lock.
-    const racing=await age('race')
+    const racing=await age('race',false,65)
     const probe=t.mock.method(gateway,'inspect',async()=>{
       await db.query("UPDATE d4u_payment_intent SET action_ciphertext='issued',version=version+1 WHERE id=$1",[racing])
       return {kind:'unknown'}
@@ -152,8 +163,12 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     assert.deepEqual((await db.query('SELECT status FROM d4u_payment_intent WHERE id=$1',[racing])).rows,[{status:'created'}])
     await db.query('UPDATE d4u_payment_intent SET action_ciphertext=NULL WHERE id=$1',[racing])
     probe.mock.mockImplementation(async()=>({kind:'unknown'}))
+    // Non-plan channels (PayPal/Ocean Card/Apple Pay) stay created under 30s, then release at 35s without waiting 15m.
     for (const method of ['paypal','ocean_card','applepay_hosted']) {
-      await db.query('UPDATE d4u_payment_intent SET channel=$1 WHERE id=$2',[method,racing])
+      await db.query("UPDATE d4u_payment_intent SET channel=$1,created_at=now()-interval '10 seconds' WHERE id=$2",[method,racing])
+      await core.sweep(true)
+      assert.deepEqual((await db.query('SELECT status FROM d4u_payment_intent WHERE id=$1',[racing])).rows,[{status:'created'}])
+      await db.query("UPDATE d4u_payment_intent SET created_at=now()-interval '35 seconds' WHERE id=$1",[racing])
       const before=probe.mock.callCount()
       await core.sweep(true)
       assert.equal(probe.mock.callCount()-before,method==='paypal'?0:1)
@@ -162,7 +177,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     }
     probe.mock.restore()
   }
-  const oldRef=await age('old')
+  const oldRef=await age('old',false,65)
   scenario='7'
   issue=true
   const next=await create('new')

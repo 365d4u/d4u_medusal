@@ -378,7 +378,7 @@ function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise
     // spans the Medusa workflow, never an open PostgreSQL transaction.
     return withLegacyClaim(db(),invoiceKey(current.order_id),busy,()=>write(current),staff?async tx=>{
       if (await invoiceEvidence(tx,current.order_id)) busy()
-    }:undefined)
+    }:undefined,!staff)
   },{timeout:staff?30:8})
 }
 export function invoiceStaffWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>) {

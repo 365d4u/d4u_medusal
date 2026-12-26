@@ -342,7 +342,14 @@ for (const plan of plans) {
     const cleaned=installmentRequest(credentials,{...input,method,address:{...address,first_name:" T'es<t> "}},method,address,cart)
     assert.equal(cleaned.billing_firstName,'Test')
     assert.equal(cleaned.signValue,fields.signValue)
-    assert.throws(()=>installmentRequest(credentials,{...input,method,email:'a'.repeat(45)+'@test.io'},method,address,cart),/email/)
+    const longEmail="o'neil"+'a'.repeat(82)+'@example.io'
+    assert.equal(longEmail.length,99)
+    const longFields:Record<string,string>=installmentRequest(credentials,{...input,method,email:longEmail},method,address,cart)
+    assert.equal(longFields.billing_email,longEmail)
+    assert.equal(longFields.ship_email,undefined)
+    assert.throws(()=>installmentRequest(credentials,{...input,method,email:'a'.repeat(94)+'@test.io'},method,address,cart),/email/)
+    assert.throws(()=>installmentRequest(credentials,{...input,method,email:'bad\n@test.io'},method,address,cart),/email/)
+    assert.throws(()=>installmentRequest(credentials,{...input,method,email:'bad<tag>@test.io'},method,address,cart),/email/)
     const approval='https://test-secure.oceanpayment.com:443/gateway/service/redirect?pay_id=test'
     const xml=response({pay_url:approval}).replaceAll('response>','respon>')
     assert.equal(verifyRedirect(xml,fields,credentials.code,'sandbox').approval_url,approval)

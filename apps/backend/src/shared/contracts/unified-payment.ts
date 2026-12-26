@@ -38,20 +38,22 @@ export const unifiedTargetLocatorSchema = z.discriminatedUnion('kind',[
     }).optional(),existing_card_token:card.optional(),deposit_ref:z.string().regex(/^[\w-]{32,100}$/)}),
 ])
 export type UnifiedTargetLocator = z.infer<typeof unifiedTargetLocatorSchema>
+const countryCode = z.string().regex(/^[a-z]{2}$/i).toLowerCase()
 const address = z.strictObject({
-  first_name:z.string().trim().min(1).max(50),last_name:z.string().trim().min(1).max(50),
+  first_name:z.string().trim().min(1).max(200),last_name:z.string().trim().min(1).max(200),
+  company:z.string().max(200).optional(),
   address_1:z.string().trim().min(1).max(500),address_2:z.string().max(250).optional(),
-  city:z.string().trim().min(1).max(500),province:z.string().max(100).optional(),
-  postal_code:z.string().max(50).optional(),country_code:z.string().regex(/^[a-z]{2}$/i).toLowerCase(),
-  phone:z.string().trim().min(1).max(50),
-})
+  city:z.string().trim().min(1).max(500),province:z.string().max(200).optional(),
+  postal_code:z.string().max(200).optional(),country_code:countryCode,
+  phone:z.string().trim().min(1).max(200),
+}).transform(({company:_company,...rest})=>rest)
 export const unifiedContactSchema = z.strictObject({
   email:z.string().trim().email().max(254).toLowerCase(),shipping_address:address,billing_address:address.optional(),
 })
 const platform = z.enum(['web','ios','android'])
 export const unifiedResolveSchema = z.strictObject({
   version:z.literal(1),target:unifiedTargetLocatorSchema,contact:unifiedContactSchema.optional(),
-  market:z.strictObject({shipping_country:address.shape.country_code,billing_country:address.shape.country_code}).optional(),
+  market:z.strictObject({shipping_country:countryCode,billing_country:countryCode}).optional(),
 })
 export const unifiedCreateSchema = unifiedResolveSchema.omit({market:true}).extend({
   channel:unifiedPaymentChannelSchema,platform:platform.default('web'),cancel_path:paymentCancelPathSchema.optional(),

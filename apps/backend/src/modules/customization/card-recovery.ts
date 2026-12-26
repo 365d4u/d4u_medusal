@@ -59,13 +59,24 @@ export function recoveryView(i: PaymentIntent, safe = false) {
 // Writers hold the card and selected order/bill locks across this read and the insert.
 export async function pendingIntent(db: Connection, cardId: string | null, ids: string[], except?: string) {
   if (await blockedByUnified(db,customKeys(cardId,ids),except)) return {unified:true as const,payment_card_id:null}
-  return (await db.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent
-    WHERE deleted_at IS NULL AND id IS DISTINCT FROM $3 AND
-      (payment_card_id=$1 OR custom_order_id=ANY($2::text[]) OR selected_order_ids_json ?| $2::text[])
-      AND (status IN ('created','pending_gateway','captured_pending_allocation','unallocated_needs_refund')
-        OR (status='failed' AND failure_code IS DISTINCT FROM 'PAYMENT_FAILED' AND failure_code IS DISTINCT FROM 'SESSION_LOCAL_FAILED')
-        OR (status='expired' AND provider_session_id IS NOT NULL AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))
-    ORDER BY (payment_card_id=$1) DESC NULLS LAST, provider_payment_id IS NOT NULL DESC, created_at DESC LIMIT 1`,
+  return (await db.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent i
+    WHERE i.deleted_at IS NULL AND i.id IS DISTINCT FROM $3 AND
+      (i.payment_card_id=$1 OR i.custom_order_id=ANY($2::text[]) OR i.selected_order_ids_json ?| $2::text[])
+      AND (i.status IN ('created','pending_gateway','captured_pending_allocation','unallocated_needs_refund')
+        OR (i.status='failed' AND i.failure_code IS DISTINCT FROM 'PAYMENT_FAILED' AND i.failure_code IS DISTINCT FROM 'SESSION_LOCAL_FAILED')
+        OR (i.status='expired' AND i.provider_session_id IS NOT NULL AND i.gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))
+      AND NOT (
+        i.payment_card_id IS NOT NULL AND i.payment_card_id IS DISTINCT FROM $1
+        AND i.status IN ('expired','failed','cancelled')
+        AND i.provider_payment_id IS NULL AND i.capture_lease_until IS NULL AND i.captured_at IS NULL
+        AND i.verified_capture_json IS NULL AND i.settlement_receipt_json IS NULL
+        AND i.gateway_session_json#>>'{recovery,authorized}' IS DISTINCT FROM 'true'
+        AND i.gateway_session_json#>>'{recovery,manual_review}' IS DISTINCT FROM 'true'
+        AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=i.intent_no)
+        AND NOT EXISTS (SELECT 1 FROM d4u_custom_refund r WHERE r.payment_intent_id=i.id)
+        AND EXISTS (SELECT 1 FROM d4u_custom_payment_card paid_card WHERE paid_card.id=i.payment_card_id AND paid_card.status='paid')
+      )
+    ORDER BY (i.payment_card_id=$1) DESC NULLS LAST, i.provider_payment_id IS NOT NULL DESC, i.created_at DESC LIMIT 1`,
   [cardId,ids,except ?? null])).rows[0]
 }
 

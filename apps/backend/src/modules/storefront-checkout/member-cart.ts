@@ -4,7 +4,8 @@ import { Modules } from '@medusajs/framework/utils'
 import { defaultStoreCartFields } from '@medusajs/medusa/api/store/carts/query-config'
 import { refreshCartItemsWorkflowId, transferCartCustomerWorkflowId } from '@medusajs/medusa/core-flows'
 import type { ActiveCartResponse, AttributionV1, CartBindResponse } from '../../shared/contracts'
-import { hasNativeSession, mergeCartAttribution } from '../../lib/storefront-cart-access'
+import { hasActiveNativeSession, hasNativeSession, mergeCartAttribution } from '../../lib/storefront-cart-access'
+import { retireTerminalCartSessions } from '../unified-payment/cart-edit'
 import type { AccountWork } from '../customer-account/database'
 import type { Connection } from '../customization/store'
 import { CheckoutError, lockCart } from './database'
@@ -73,15 +74,25 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
   if (!channels.length) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
 
   // A legacy session may have appeared after the source preflight, or be
-  // attached to a different candidate. Never invoke its provider on refresh.
-  const linkedSession = async (id:string) =>
-    process.env.UNIFIED_PAYMENT_CART_ENABLED==='true' && await hasNativeSession(db,id)
+  // attached to a different candidate. Never invoke its provider on refresh,
+  // but safely clear leftover terminal (canceled/error) sessions offline.
+  const ensureNoNativeSession = async (id:string) => {
+    if (process.env.UNIFIED_PAYMENT_CART_ENABLED!=='true') return true
+    if (await hasActiveNativeSession(db,id)) return false
+    if (!await hasNativeSession(db,id)) return true
+    try {
+      await retireTerminalCartSessions(db,scope,id)
+      return !await hasNativeSession(db,id)
+    } catch {
+      return false
+    }
+  }
 
   // The native force-refresh runs on independent connections. A durable marker
   // fences checkout until prices, tax, promotions, shipping and payment totals
   // are current. A crash or timeout retries only the refresh, never the union.
   async function refresh(id: string, codes: string[]) {
-    if (await linkedSession(id)) throw new CheckoutError(409,'LEGACY_PAYMENT_IN_PROGRESS')
+    if (!await ensureNoNativeSession(id)) throw new CheckoutError(409,'LEGACY_PAYMENT_IN_PROGRESS')
     const {data} = codes.length ? await query.graph({entity:'promotion',fields:['code'],filters:{code:codes}}) : {data:[]}
     const promo_codes = codes.filter(code=>data.some(p=>p.code===code))
     await scope.resolve(Modules.WORKFLOW_ENGINE).run(refreshCartItemsWorkflowId,{
@@ -119,7 +130,7 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
   async function merge(guest: CartHeader, id: string) {
     await lockCart(db,id)
     const member = await cartHeader(db,id,[guest.sales_channel_id])
-    if (!member || member.deleted_at || member.customer_id!==actor || member.in_checkout || await linkedSession(id)) return
+    if (!member || member.deleted_at || member.customer_id!==actor || member.in_checkout || !await ensureNoNativeSession(id)) return
     if (member.pending) await refresh(id,member.pending)
     return db.transaction(async tx=>{
       const source = await cartHeader(tx,guest.id,channels,true)
@@ -180,7 +191,7 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
       return {...await project(current.id,fields),merged:false}
     }
     if (cart.deleted_at) throw new CheckoutError(404,'CART_NOT_FOUND')
-    if (cart.in_checkout || await linkedSession(id)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
+    if (cart.in_checkout || !await ensureNoNativeSession(id)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     for (const candidate of await candidates(db,actor,channels,cart)) {
       const result = await merge(cart,candidate.id)
       if (!result) continue

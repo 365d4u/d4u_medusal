@@ -325,11 +325,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         cancelUrl.searchParams.set('cancelled', '1')
         const invoice = i.paypalInvoiceNumber
         if (invoice !== undefined && !/^[1-9]\d{0,12}$/.test(invoice)) throw new Error('Invalid invoice number')
-        if (trace) trace.stage='paypal_create'
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
           intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...(invoice && {invoice_id:invoice}), amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
           payment_source: { paypal: { experience_context: { brand_name:'365D4U', user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
-        }, sha256(i.intent_no).slice(0,32))
+        }, sha256(i.intent_no).slice(0,32), undefined, trace)
         if (trace) trace.stage='paypal_verify'
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(

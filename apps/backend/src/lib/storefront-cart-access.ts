@@ -177,6 +177,12 @@ export async function hasNativeSession(db:Connection,id:string) {
     WHERE c.cart_id=$1 AND c.deleted_at IS NULL LIMIT 1`,[id])).rows.length
 }
 
+export async function hasActiveNativeSession(db:Connection,id:string) {
+  return !!(await db.query(`SELECT 1 FROM cart_payment_collection c JOIN payment_session s
+    ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
+    WHERE c.cart_id=$1 AND c.deleted_at IS NULL AND s.status NOT IN ('canceled','error') LIMIT 1`,[id])).rows.length
+}
+
 // Both account transfer and Store edits can refresh a collection. Run
 // retirement before either the customer lock or the cart edit barrier.
 export async function prepareCartEdit(req:MedusaRequest,id:string) {

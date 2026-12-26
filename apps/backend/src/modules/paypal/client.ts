@@ -1,4 +1,5 @@
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
+import type { StartTrace } from '../payment-shared/start-trace'
 import { checkoutInitialization } from './initialization'
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { isDeepStrictEqual } from 'node:util'
@@ -45,7 +46,7 @@ export class PayPalClient {
   constructor(private transport: typeof fetch = (url, init) => fetch(url, init), private oauthTimeoutMs = 20_000,
     private requestTimeoutMs = 30_000) {}
 
-  async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string, signal?: AbortSignal) {
+  async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string, signal?: AbortSignal, startTrace?: StartTrace) {
     // Fail closed before OAuth, including for encoded or noncanonical write paths.
     // Read-only refund lookups remain available for reconciliation.
     if (method.toUpperCase() !== 'GET' && !(method === 'POST' && (
@@ -56,10 +57,12 @@ export class PayPalClient {
     const base = options.environment === 'production' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
     const key = [base, options.client_id, options.config_revision ?? 'environment'].join(':')
     const current=checkoutInitialization.getStore()
-    const trace=current && requestId && current.session===requestId && method==='POST' && route==='/v2/checkout/orders' ? current : undefined
+    const orderCreate = method==='POST' && route==='/v2/checkout/orders'
+    const trace=current && requestId && current.session===requestId && orderCreate ? current : undefined
     let token = this.tokens.get(key)
     if (!token || token.expires <= Date.now()) {
       if (trace) trace.stage='oauth'
+      if (startTrace && orderCreate) startTrace.stage='paypal_oauth'
       const response = await gatewayFetch('paypal',this.transport,base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: signal ?? AbortSignal.timeout(this.oauthTimeoutMs) })
@@ -73,6 +76,7 @@ export class PayPalClient {
     }
     // The shared request deadline may expire before the transport runs.
     if (trace) { trace.stage='prepare_order'; trace.status=undefined }
+    if (startTrace && orderCreate) startTrace.stage='paypal_create'
     const transport: typeof fetch = trace ? (url,init)=>{
       trace.stage='create_order'
       return this.transport(url,init)

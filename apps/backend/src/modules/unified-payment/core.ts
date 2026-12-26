@@ -134,7 +134,7 @@ export class UnifiedPaymentCore {
            payment_config_version,environment_config_json,return_token_hash,return_until,capability_hash,platform,cancel_path,
            expires_at,next_recovery_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now()+interval '2 hours',
-            $22,$23,$24,$25,now()+interval '60 seconds') RETURNING *`,
+            $22,$23,$24,$25,now()+interval '30 seconds') RETURNING *`,
           [id,this.env,no,q.type,q.id,q.display,q.revision,q.resources,q.plan,q.customer,q.owner,q.contact!.email,r.channel,
            checkoutProviderId(provider(r.channel)),q.cents,q.currency,key,fingerprint,config.version,
            config.environmentSnapshot==null?null:JSON.stringify(config.environmentSnapshot),sha256(this.token(id,'urt')),
@@ -180,7 +180,7 @@ export class UnifiedPaymentCore {
       } catch (error) {
         const paypal=error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError
         const duplicate=error instanceof PayPalDuplicateInvoice && i.target_type==='invoice'
-        const local=trace.stage==='configuration' || trace.stage==='prepare'
+        const local=trace.stage==='configuration' || trace.stage==='prepare' || trace.stage==='paypal_oauth'
         const rejected=error instanceof StartRejected || (trace.stage==='paypal_create' && paypal &&
           [400,401,403,404,405,415,422].includes(error.status))
         const failure=duplicate?'DUPLICATE_INVOICE_ID':local?'SESSION_LOCAL_FAILED':rejected?'PAYMENT_START_REJECTED':null
@@ -291,16 +291,23 @@ export class UnifiedPaymentCore {
     const retiring=['return','cancel','expiry'].includes(mode)
     if (!notice && (final(i) || ['failed','expired','cancelled'].includes(i.status))) return i
     if (!notice && i.status==='capturing' && !retryable(i)) return i
+    const createdAge=i.created_at?Date.now()-i.created_at.getTime():0
+    const expired=i.expires_at.getTime()<=Date.now()
     if (!notice && i.status==='created') {
-      if (Date.now()-i.created_at.getTime()<60000 && i.expires_at.getTime()>Date.now()) return i
-      // PayPal has no check/normal equivalent without an order ID. Ocean
-      // hosted/embedded fields are generated locally. Probe Ocean at expiry.
-      if (!isPlan(i.channel) && i.expires_at.getTime()>Date.now()) return i
-      if (i.channel==='paypal') return this.expireUnissued(i)
+      if (isPlan(i.channel)) {
+        if (createdAge<15000 && !expired) return i
+      } else {
+        // PayPal has no check/normal equivalent without an order ID. Ocean
+        // hosted/embedded fields are generated locally. Allow release after a
+        // short grace window once the row is verified unissued under lock.
+        if (createdAge<30000 && !expired) return i
+        if (i.channel==='paypal') return this.expireUnissued(i,false)
+      }
     }
     let tradeObserved=false
-    const uncertain=()=>!notice && !tradeObserved && i.status==='created' && i.expires_at.getTime()<=Date.now()
-      ? this.expireUnissued(i) : intent(pool,i.id)
+    const uncertain=()=>!notice && !tradeObserved && i.status==='created' &&
+      (expired || createdAge>=(isPlan(i.channel)?60000:30000))
+      ? this.expireUnissued(i,false) : intent(pool,i.id)
     let observation:Observation
     try {
       const allowCapture=i.channel==='paypal' && (mode==='return'||mode==='recover'||
@@ -454,7 +461,7 @@ export class UnifiedPaymentCore {
     const due=await pool.query<Intent>(`WITH batch AS (
       SELECT id FROM d4u_payment_intent WHERE business_env=$1 AND
       (recovery_lease_until IS NULL OR recovery_lease_until<=now()) AND
-      ${expiry?"status IN ('created','awaiting_customer') AND expires_at<=now()":
+      ${expiry?"((status='awaiting_customer' AND expires_at<=now()) OR (status='created' AND (expires_at<=now() OR (provider_session_id IS NULL AND action_ciphertext IS NULL AND created_at<=now()-interval '30 seconds'))))":
         "status IN ('capturing','created','awaiting_customer','awaiting_clearing','captured_pending_fulfillment') AND next_recovery_at<=now()"}
       ORDER BY ${expiry?'coalesce(next_recovery_at,expires_at),expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
       UPDATE d4u_payment_intent i SET next_recovery_at=CASE WHEN status='captured_pending_fulfillment' THEN next_recovery_at

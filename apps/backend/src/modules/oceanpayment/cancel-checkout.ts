@@ -27,10 +27,11 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
     if (rows.some(row=>!row.payment_id || row.order_currency!==currency || decimal(row.order_amount)!==amount ||
       (options.trade && options.trade!==row.payment_id))) return 'uncertain'
   } catch { return 'uncertain' }
-  // Cutover cannot discard a pending payment or a preauthorization. Only
-  // a signed, unapproved 14 with a trade ID can be closed in this path.
+  // Cutover cannot discard a preauthorization or paid/approved trade. Only a
+  // signed, unapproved 14 or non-80000 pending -1 with auth_status=0 can be
+  // closed via closePendingTrade in this path.
   if (options.retirement && rows.some(row=>row.auth_status!=='0' ||
-      !['0','15','14'].includes(row.payment_results))) return 'uncertain'
+      !['0','15','14','-1'].includes(row.payment_results))) return 'uncertain'
   const sales=rows.filter(row=>oceanFinality('query',row)==='captured')
   if (sales.length) {
     for (const row of sales) await options.onPaid?.(row)

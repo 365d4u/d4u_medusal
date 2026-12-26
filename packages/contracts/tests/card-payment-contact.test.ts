@@ -82,6 +82,13 @@ test('v1 PayPal requires US and Canadian postal codes on both addresses and keep
     }
     const hk = {...address,country_code:'HK',province:'',postal_code:''}
     assert.equal(assertCardPaymentContact({...input,shipping_address:hk},provider)?.billing_address.postal_code,'')
+    const intl = {...address,country_code:'DE',province:'',postal_code:'S-111.22/3',company:'Studio GmbH',
+      first_name:'A'.repeat(120),last_name:'B'.repeat(120),phone:'1'.repeat(80)}
+    const parsed = assertCardPaymentContact({...input,shipping_address:intl},provider)!
+    assert.equal(parsed.shipping_address.postal_code,'S-111.22/3')
+    assert.equal(parsed.shipping_address.first_name.length,120)
+    assert.equal('company' in parsed.shipping_address,false)
+    assert.throws(()=>assertCardPaymentContact({...input,shipping_address:{...intl,postal_code:'100\n01'}},provider),ContractValidationError)
     assert.equal(assertCardPaymentContact({billing_address:{...address,postal_code:''}},provider),undefined)
   }
 })

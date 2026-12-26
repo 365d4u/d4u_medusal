@@ -60,3 +60,20 @@ test('card preview strips staff, capability and allocation data and accepts only
   assert.doesNotMatch(JSON.stringify(card),/hidden|private|plan_json|receipt_json|access_token/)
   assert.equal(card.currency_code,'usd')
 })
+
+test('unified contact accepts PayPal 200-char names/phones, strips optional company, and allows international postal punctuation',()=>{
+  const base={version:1,amount_cents:500,target:{kind:'invoice',token:'inv_1.'+'a'.repeat(24)},
+    currency_code:'usd',target_revision:'1'.repeat(64),channel:'paypal'}
+  const parsed=unifiedCreateSchema.parse({...base,contact:{
+    email:"o'neil@example.test",
+    shipping_address:{first_name:'A'.repeat(120),last_name:'B'.repeat(120),company:'Acme Jewelry LLC',
+      address_1:'10 High St',city:'Zurich',postal_code:'S-111.22/3',country_code:'CH',phone:'1'.repeat(80)},
+  }})
+  assert.equal(parsed.contact?.shipping_address.first_name.length,120)
+  assert.equal(parsed.contact?.shipping_address.postal_code,'S-111.22/3')
+  assert.equal('company' in (parsed.contact?.shipping_address ?? {}),false)
+  assert.equal(unifiedCreateSchema.safeParse({...base,contact:{
+    email:'a@example.test',
+    shipping_address:{first_name:'A',last_name:'B',address_1:'1 Rd',city:'NY',country_code:'US',phone:'1234567',ip:'1.2.3.4'},
+  }}).success,false)
+})

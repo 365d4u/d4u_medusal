@@ -29,15 +29,17 @@ export async function hasUnifiedPayments(db:Connection) {
   }
 }
 
-export async function blockedByUnified(db:Connection,keys:string[],except?:string,lock=false) {
+export async function blockedByUnified(db:Connection,keys:string[],except?:string,lock=false,includeUnpaid=true) {
   if (!await hasUnifiedPayments(db)) return false
   if (lock) await lockTarget(db,keys)
   // A settled order tranche only consumes its original order version. A
   // settled card, invoice or cart cannot be paid a second time.
+  const activeStatuses=includeUnpaid
+    ? "status IN ('created','awaiting_customer','capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required')"
+    : "(status IN ('awaiting_clearing','captured_pending_fulfillment','manual_review_required') OR (status='capturing' AND (capture_lease_until IS NULL OR capture_lease_until>now())))"
   return (await db.query(`SELECT 1 FROM d4u_payment_intent u WHERE business_env=$1
     AND resource_keys && $2::text[] AND id IS DISTINCT FROM $3 AND (
-      status IN ('created','awaiting_customer','capturing','awaiting_clearing',
-        'captured_pending_fulfillment','manual_review_required')
+      ${activeStatuses}
       OR (status='settled' AND (target_type IN ('cart','invoice')
         OR (target_type='payment_card' AND ('card:'||target_id)=ANY($2::text[]))
         OR (target_type='custom_order' AND NOT EXISTS (
@@ -66,13 +68,13 @@ export async function claimLegacy(db:Connection,key:string) {
 // interval before Medusa persists the session. Publish an expiring claim,
 // release the transaction, then run the workflow (which can contact the PSP).
 export async function withLegacyClaim<T>(pool:Pool,key:string,busy:()=>never,work:()=>Promise<T>,
-  check?:(db:Connection)=>Promise<void>) {
+  check?:(db:Connection)=>Promise<void>,includeUnpaid=true) {
   if (!await hasUnifiedPayments(pool)) {
     await check?.(pool)
     return work()
   }
   const release=await accountDatabase(pool).run(w=>w.transaction(async db=>{
-    if (await blockedByUnified(db,[key],undefined,true)) busy()
+    if (await blockedByUnified(db,[key],undefined,true,includeUnpaid)) busy()
     await check?.(db)
     return await claimLegacy(db,key)??busy()
   }))

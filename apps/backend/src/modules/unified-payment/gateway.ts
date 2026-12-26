@@ -13,9 +13,10 @@ import { isPlan, provider, type Intent, type Observation, type Psp, type Quote }
 
 export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
   const us=(side:string|undefined)=>side?.toUpperCase()==='US'
+  const billing=q.contact?.billing_address?.country_code??q.contact?.shipping_address?.country_code??
+    q.market?.billing_country??q.market?.shipping_country
   return (!q.available || q.available.includes(checkoutProviderId(provider(ch)))) &&
-    (!isPlan(ch) || (q.currency.toLowerCase()==='usd' && us(q.contact?.billing_address.country_code??q.market?.billing_country) &&
-      us(q.contact?.shipping_address.country_code??q.market?.shipping_country)))
+    (!isPlan(ch) || (q.currency.toLowerCase()==='usd' && us(billing)))
 }
 
 // Translate the frozen inputs into the protocol client's existing request shape.
@@ -103,6 +104,20 @@ export class UnifiedPspGateway implements Psp {
       if (close && observed?.closableTrade && !observed.authorized) {
         inspectTrace.stage='close'
         if (await this.client.closeTrade(req,observed.closableTrade)) return {kind:'unpaid'}
+        // A concurrent natural closure or alternate close code can leave the
+        // trade closed on Ocean. Confirm once via read-only check/normal.
+        let recheck:LegacyObservation|undefined
+        try {
+          const followUp=await this.client.capture(req,{
+            inspectTrace:{stage:'configuration'},reportMismatchedCapture:true,observe:o=>{recheck=o},
+          })
+          if (followUp) return {kind:'captured',capture:followUp}
+          if (recheck?.classification==='signed_no_order') return {kind:'unpaid'}
+          if (recheck?.classification==='confirmed_failed_or_closed')
+            return {kind:recheck.declined?'declined':'unpaid'}
+        } catch {
+          // Stay fail-closed on follow-up transport/verification failure.
+        }
       }
     } catch (error) {
       if (!(error instanceof CustomizationError)) throw error

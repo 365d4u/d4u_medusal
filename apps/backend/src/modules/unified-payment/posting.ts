@@ -8,7 +8,7 @@ import { formatCentsToMajorString } from '../../shared/contracts'
 import { minorUnits } from '../payment-shared/money-amount'
 import { businessEnvironment } from '../payment-shared/environment'
 import { PaymentError, type Intent } from './types'
-import { intent, transaction } from './store'
+import { blockingLegacyReceiptSql, intent, transaction } from './store'
 
 // The Payment Module calls deletePayment before deleting its session. A
 // server-only scope permits precisely the prechecked provider/data pair,
@@ -98,8 +98,7 @@ export async function postLocally<T>(scope:MedusaContainer,pool:Pool,row:Intent,
           s.data?.capture_id || s.data?.ocean_payment_id || s.data?.authorization_id || s.data?.unified_posting) ||
         (foreign.length && (await pool.query(`SELECT 1 FROM unnest($1::text[]) AS other(id)
           WHERE EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$2 AND session_id=other.id)
-          OR EXISTS (SELECT 1 FROM d4u_content_record WHERE deleted_at IS NULL AND
-            key IN ('ocean-receipt:'||other.id,'paypal-receipt:'||other.id,'klarna-approval:'||other.id,'afterpay-approval:'||other.id))
+          OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND ${blockingLegacyReceiptSql('other.id','r')})
           LIMIT 1`,[foreign.map(s=>s.id),row.business_env])).rows.length))
       throw new PaymentError('POSTING_SESSION_CONFLICT')
     // Unlike createPaymentSessionsWorkflow, this service call never deletes a
