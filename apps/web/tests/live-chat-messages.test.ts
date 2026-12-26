@@ -57,6 +57,9 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
     '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
     '@/lib/live-chat': {
+      clearChatMediaUrlCache: () => {},
+      computeChatImageBox: () => ({ width: 216, height: 162 }),
+      getCachedChatMediaUrl: () => null,
       sanitizeProductContext: () => null,
       formatChannelFilterLabel: String,
       formatChannelHeaderTag: () => null,

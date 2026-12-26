@@ -9,6 +9,12 @@ import ts from 'typescript'
 import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
 import {
   CHAT_EMOJI_CATEGORIES,
+  CHAT_IMAGE_DEFAULT_HEIGHT,
+  CHAT_IMAGE_DEFAULT_WIDTH,
+  CHAT_IMAGE_MAX_HEIGHT,
+  CHAT_IMAGE_MAX_WIDTH,
+  CHAT_IMAGE_MIN_HEIGHT,
+  CHAT_IMAGE_MIN_WIDTH,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
@@ -18,6 +24,8 @@ import {
   buildMessagesUrlWithContext,
   buildReplyToPreview,
   canReactToMessage,
+  clearChatMediaUrlCache,
+  computeChatImageBox,
   computeMaxSequenceId,
   computeReactionToggle,
   consumeChatEventStream,
@@ -29,6 +37,7 @@ import {
   formatReplyChannelBadge,
   formatReplyPreviewText,
   formatReplySenderLabel,
+  getCachedChatMediaUrl,
   getCustomerReactionEmoji,
   isCopyFreeOfTechnicalJargon,
   isLiveChatPaymentRoute,
@@ -43,6 +52,7 @@ import {
   sanitizeLiveChatUrl,
   sanitizeProductContext,
   sendChatMessage,
+  setCachedChatMediaUrl,
   setLiveChatAuthHint,
   shouldGroupChatMessages,
   updateChatMessageReaction,
@@ -1286,6 +1296,8 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         aggregateMessageReactions,
         buildReplyToPreview,
         canReactToMessage,
+        clearChatMediaUrlCache,
+        computeChatImageBox,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
         formatDateDivider: () => 'Today',
@@ -1294,6 +1306,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         formatReplyChannelBadge,
         formatReplyPreviewText,
         formatReplySenderLabel,
+        getCachedChatMediaUrl,
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
         lookupCachedProductContext: () => null,
@@ -1503,5 +1516,65 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     assert.ok(tabBarSrc.includes("liveChat.availability === 'disabled'"))
     assert.ok(tabBarSrc.includes('MOBILE_TABBAR_MESSAGE_HREF'))
     assert.ok(tabBarSrc.includes('MobileMessageGuestSheet'))
+  })
+
+  it('locks deterministic chat image container dimensions (0px layout shift), caches private media URLs safely, and floats Other ways to reach us outside message flow', () => {
+    // Missing or invalid dimensions lock a deterministic 4:3 (216x162) fixed box
+    for (const [w, h] of [
+      [undefined, undefined],
+      [null, null],
+      [0, 100],
+      [100, -5],
+      [Number.NaN, 200],
+    ] as const) {
+      assert.deepEqual(computeChatImageBox(w, h), {
+        width: CHAT_IMAGE_DEFAULT_WIDTH,
+        height: CHAT_IMAGE_DEFAULT_HEIGHT,
+      })
+    }
+
+    // Valid dimensions preserve aspect ratio within [120..224] x [96..240]
+    assert.deepEqual(computeChatImageBox(1600, 1200), { width: 224, height: 168 })
+    assert.deepEqual(computeChatImageBox(1000, 2000), { width: 120, height: 240 })
+    assert.deepEqual(computeChatImageBox(1000, 1000), { width: 224, height: 224 })
+    assert.deepEqual(computeChatImageBox(160, 120), { width: 160, height: 120 })
+
+    // Extreme aspect ratios clamp strictly inside min/max bounds (never collapse or overflow)
+    const ultraWide = computeChatImageBox(4000, 400)
+    assert.equal(ultraWide.width, CHAT_IMAGE_MAX_WIDTH)
+    assert.equal(ultraWide.height, CHAT_IMAGE_MIN_HEIGHT)
+
+    const ultraTall = computeChatImageBox(400, 4000)
+    assert.equal(ultraTall.width, CHAT_IMAGE_MIN_WIDTH)
+    assert.equal(ultraTall.height, CHAT_IMAGE_MAX_HEIGHT)
+
+    // Module-level private media URL cache persists across re-renders and clears cleanly on session reset
+    clearChatMediaUrlCache()
+    assert.equal(getCachedChatMediaUrl('up_img_1'), null)
+    setCachedChatMediaUrl('up_img_1', 'blob:https://www.365d4u.com/img-1')
+    assert.equal(getCachedChatMediaUrl('up_img_1'), 'blob:https://www.365d4u.com/img-1')
+    clearChatMediaUrlCache()
+    assert.equal(getCachedChatMediaUrl('up_img_1'), null)
+
+    // Source guards in OmniLiveChat.tsx:
+    // 1) PrivateChatMediaItem locks exact inline pixel box (width & height) for loading/ready/failed/unavailable states
+    // 2) QuickChannelsPopover ("Other ways to reach us") renders as an absolute floating popover anchored to header,
+    //    never inserted in-flow above the transcript scroller, and dismisses on outside click + Escape
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    assert.ok(omniSrc.includes('computeChatImageBox('))
+    assert.ok(omniSrc.includes('width: `${box.width}px`'))
+    assert.ok(omniSrc.includes('height: `${box.height}px`'))
+    assert.ok(
+      omniSrc.includes(
+        'className="absolute right-3 top-full z-30 mt-1.5 w-[296px] max-w-[calc(100%-24px)] rounded-[14px] border border-[#dfd9cf] bg-white p-3 shadow-[0_14px_34px_rgba(11,11,11,0.12)]"'
+      ),
+      'Other ways to reach us must be an absolute floating solid white popover'
+    )
+    assert.ok(omniSrc.includes('externalChannelsPopoverRef.current?.contains(target)'))
+    assert.ok(omniSrc.includes('if (showExternalChannels) {'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
   })
 })

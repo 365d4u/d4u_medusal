@@ -11,6 +11,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type RefObject,
 } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -57,12 +58,15 @@ import {
   aggregateMessageReactions,
   buildReplyToPreview,
   canReactToMessage,
+  clearChatMediaUrlCache,
+  computeChatImageBox,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
   formatDateDivider,
   formatMessageTime,
   formatReplyPreviewText,
   formatReplySenderLabel,
+  getCachedChatMediaUrl,
   getCustomerReactionEmoji,
   getDateKey,
   lookupCachedProductContext,
@@ -93,9 +97,11 @@ export interface OmniLiveChatProps {
 
 function QuickChannelsPopover({
   open,
+  popoverRef,
   onClose,
 }: {
   open: boolean
+  popoverRef: RefObject<HTMLDivElement | null>
   onClose: () => void
 }) {
   const contactChannels = useContactChannels()
@@ -123,8 +129,11 @@ function QuickChannelsPopover({
 
   return (
     <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label="Other ways to reach us"
       data-testid="live-chat-external-channels"
-      className="border-b border-[#ebe6de] bg-[#fcfbf9] px-4 py-2.5"
+      className="absolute right-3 top-full z-30 mt-1.5 w-[296px] max-w-[calc(100%-24px)] rounded-[14px] border border-[#dfd9cf] bg-white p-3 shadow-[0_14px_34px_rgba(11,11,11,0.12)]"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#8a8278]">
@@ -139,7 +148,7 @@ function QuickChannelsPopover({
           <CloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-1 gap-1.5">
         {entries.map(({ id, def }) => (
           <TrackedContactLink
             key={id}
@@ -150,7 +159,7 @@ function QuickChannelsPopover({
             target={def.external ? '_blank' : undefined}
             rel={def.external ? 'noopener noreferrer' : undefined}
             onClick={onClose}
-            className="flex items-center gap-2 rounded-[12px] border border-[#ebe6de] bg-white px-2.5 py-2 text-left no-underline transition-colors hover:border-[#dfd9cf] hover:bg-[#faf9f6]"
+            className="flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] bg-[#fcfbf9] px-2.5 py-2 text-left no-underline transition-colors hover:border-[#dfd9cf] hover:bg-[#f4f2ee]"
           >
             <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white">
               <ChannelGlyph id={id} />
@@ -171,6 +180,11 @@ function QuickChannelsPopover({
   )
 }
 
+type AttachmentWithOptionalDimensions = LiveChatAttachment & {
+  width?: number | null
+  height?: number | null
+}
+
 function PrivateChatMediaItem({
   attachment,
   localPreviewUrl,
@@ -180,25 +194,49 @@ function PrivateChatMediaItem({
   localPreviewUrl?: string
   resolveMediaUrl: (uploadId: string) => Promise<string>
 }) {
-  const [src, setSrc] = useState<string | null>(
-    localPreviewUrl ? sanitizeLiveChatUrl(localPreviewUrl, { allowBlob: true }) : null
-  )
-  const [loading, setLoading] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [nearView, setNearView] = useState(Boolean(localPreviewUrl))
-  const [expanded, setExpanded] = useState(false)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const dialogRef = useRef<HTMLDialogElement | null>(null)
-
-  useEffect(() => {
+  const initialSrc = useMemo(() => {
     if (localPreviewUrl) {
-      const safe = sanitizeLiveChatUrl(localPreviewUrl, { allowBlob: true })
-      if (safe) {
-        setSrc(safe)
-        setNearView(true)
+      return sanitizeLiveChatUrl(localPreviewUrl, { allowBlob: true })
+    }
+    if (attachment.type === 'image' && attachment.mediaState !== 'unavailable') {
+      const cached = getCachedChatMediaUrl(attachment.uploadId)
+      if (cached) {
+        return sanitizeLiveChatUrl(cached, { allowBlob: true })
       }
     }
-  }, [localPreviewUrl])
+    return null
+  }, [attachment.mediaState, attachment.type, attachment.uploadId, localPreviewUrl])
+
+  const [src, setSrc] = useState<string | null>(initialSrc)
+  const [imageLoaded, setImageLoaded] = useState<boolean>(Boolean(initialSrc))
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [nearView, setNearView] = useState(Boolean(initialSrc))
+  const [expanded, setExpanded] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const dialogRef = useRef<HTMLDialogElement | null>(null)
+
+  const dims = attachment as AttachmentWithOptionalDimensions
+  const box = useMemo(
+    () => computeChatImageBox(dims.width, dims.height),
+    [dims.width, dims.height]
+  )
+
+  useEffect(() => {
+    if (initialSrc && initialSrc !== src) {
+      setSrc(initialSrc)
+      setImageLoaded(true)
+      setFailed(false)
+      setNearView(true)
+    }
+  }, [initialSrc, src])
+
+  useEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setImageLoaded(true)
+    }
+  }, [src])
 
   useEffect(() => {
     const node = buttonRef.current
@@ -266,9 +304,19 @@ function PrivateChatMediaItem({
     )
   }
 
+  const fixedBoxStyle = {
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+    maxWidth: '100%',
+  } as const
+
   if (attachment.mediaState === 'unavailable') {
     return (
-      <div className="flex items-center gap-2 text-xs font-medium opacity-80">
+      <div
+        data-testid="live-chat-media-frame"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-[10px] bg-[#f4f2ee] px-3 text-center text-xs font-medium text-[#7c756b]"
+      >
         <PhotoIcon className="h-4 w-4 shrink-0" />
         <span>Photo unavailable</span>
       </div>
@@ -277,14 +325,20 @@ function PrivateChatMediaItem({
 
   if (failed) {
     return (
-      <button
-        type="button"
-        onClick={() => void loadPhoto()}
-        className="inline-flex items-center gap-1.5 text-xs underline underline-offset-2 cursor-pointer"
+      <div
+        data-testid="live-chat-media-frame"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-[10px] bg-[#f4f2ee] px-3 text-center text-[#5c564e]"
       >
-        <RetryIcon className="h-3.5 w-3.5" />
-        Retry photo
-      </button>
+        <button
+          type="button"
+          onClick={() => void loadPhoto()}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#dfd9cf] bg-white px-3 py-1 text-xs font-medium text-[#0b0b0b] transition-colors hover:bg-[#faf9f6] cursor-pointer"
+        >
+          <RetryIcon className="h-3.5 w-3.5" />
+          Retry photo
+        </button>
+      </div>
     )
   }
 
@@ -295,28 +349,38 @@ function PrivateChatMediaItem({
         type="button"
         aria-label="View photo"
         data-testid="live-chat-media-photo-btn"
+        style={fixedBoxStyle}
         onClick={() => {
           if (!src) return
           setExpanded(true)
           dialogRef.current?.showModal()
         }}
-        className="block overflow-hidden rounded-[10px] bg-black/5 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b89b67]"
+        className="relative block overflow-hidden rounded-[10px] bg-[#f4f2ee] cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b89b67]"
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
+            ref={imgRef}
             src={src}
             alt="Chat photo"
+            width={box.width}
+            height={box.height}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
             data-testid="live-chat-media-photo"
+            onLoad={() => setImageLoaded(true)}
             onError={() => setFailed(true)}
-            className="block max-h-56 w-52 max-w-full rounded-[10px] object-cover"
+            className={`block h-full w-full object-cover transition-opacity duration-200 ${
+              imageLoaded ? 'opacity-100' : 'opacity-0'
+            }`}
           />
         ) : (
-          <span className="flex h-36 w-52 max-w-full items-center justify-center rounded-[10px] bg-[#ebe6de]/70 text-[#7c756b]">
-            <SpinnerIcon className="h-5 w-5 animate-spin" />
+          <span
+            aria-hidden="true"
+            className="flex h-full w-full items-center justify-center bg-[#f4f2ee] text-[#8a8278]"
+          >
+            <PhotoIcon className="h-5 w-5 opacity-55" />
           </span>
         )}
       </button>
@@ -988,6 +1052,8 @@ export function OmniLiveChat({
   const composerEmojiTriggerRef = useRef<HTMLButtonElement | null>(null)
   const channelMenuPopoverRef = useRef<HTMLDivElement | null>(null)
   const channelMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const externalChannelsPopoverRef = useRef<HTMLDivElement | null>(null)
+  const externalChannelsTriggerRef = useRef<HTMLButtonElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevScrollHeightRef = useRef<number | null>(null)
   const prevMessageCountRef = useRef(0)
@@ -1009,22 +1075,26 @@ export function OmniLiveChat({
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
       setChannelMenuOpen(false)
+      setShowExternalChannels(false)
     }
   }, [enabled])
 
   useEffect(() => {
     return subscribeSessionChanges(() => {
+      clearChatMediaUrlCache()
       setReplyingTo(null)
       setComposerEmojiOpen(false)
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
       setChannelMenuOpen(false)
+      setShowExternalChannels(false)
     })
   }, [])
 
   // Close open overlays on Escape (before desktop drawer's Escape listener).
   useEffect(() => {
     const hasOpenOverlay =
+      showExternalChannels ||
       channelMenuOpen ||
       composerEmojiOpen ||
       activeActionMessageId !== null ||
@@ -1034,7 +1104,9 @@ export function OmniLiveChat({
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
       event.stopPropagation()
-      if (channelMenuOpen) {
+      if (showExternalChannels) {
+        setShowExternalChannels(false)
+      } else if (channelMenuOpen) {
         setChannelMenuOpen(false)
       } else if (composerEmojiOpen) {
         setComposerEmojiOpen(false)
@@ -1047,12 +1119,15 @@ export function OmniLiveChat({
     }
     window.addEventListener('keydown', handleEscape, true)
     return () => window.removeEventListener('keydown', handleEscape, true)
-  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, replyingTo])
+  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, replyingTo, showExternalChannels])
 
   // Close popovers when clicking outside.
   useEffect(() => {
     if (
-      (!channelMenuOpen && !composerEmojiOpen && activeActionMessageId === null) ||
+      (!showExternalChannels &&
+        !channelMenuOpen &&
+        !composerEmojiOpen &&
+        activeActionMessageId === null) ||
       typeof document === 'undefined'
     ) {
       return
@@ -1060,6 +1135,13 @@ export function OmniLiveChat({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
+      if (showExternalChannels) {
+        const inMenu = externalChannelsPopoverRef.current?.contains(target) ?? false
+        const inTrigger = externalChannelsTriggerRef.current?.contains(target) ?? false
+        if (!inMenu && !inTrigger) {
+          setShowExternalChannels(false)
+        }
+      }
       if (channelMenuOpen) {
         const inMenu = channelMenuPopoverRef.current?.contains(target) ?? false
         const inTrigger = channelMenuTriggerRef.current?.contains(target) ?? false
@@ -1084,7 +1166,7 @@ export function OmniLiveChat({
     }
     document.addEventListener('pointerdown', handlePointerDown)
     return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen])
+  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, showExternalChannels])
 
   const computePlacementForAnchor = useCallback((anchorEl: HTMLElement | null) => {
     const scroller = scrollerRef.current
@@ -1394,9 +1476,9 @@ export function OmniLiveChat({
           : 'flex h-[max(340px,calc(100dvh-var(--d4u-header-height,57px)-82px-env(safe-area-inset-bottom,0px)))] md:h-[min(74dvh,720px)] w-full flex-col overflow-hidden bg-white text-[#0b0b0b] md:rounded-[18px] md:border md:border-[#dfd9cf]'
       }
     >
-      {/* Haute Atelier Header */}
+      {/* Haute Atelier Header (relative anchor for floating QuickChannelsPopover) */}
       <div
-        className={`shrink-0 border-b border-[#ebe6de] bg-white px-4 pb-3 ${
+        className={`relative shrink-0 border-b border-[#ebe6de] bg-white px-4 pb-3 ${
           isDrawer ? 'pt-[max(0.75rem,env(safe-area-inset-top,0px))]' : 'pt-3'
         }`}
       >
@@ -1440,13 +1522,18 @@ export function OmniLiveChat({
 
           <div className="flex shrink-0 items-center gap-0.5">
             <button
+              ref={externalChannelsTriggerRef}
               type="button"
               onClick={() => {
                 setChannelMenuOpen(false)
+                setComposerEmojiOpen(false)
+                setActiveActionMessageId(null)
+                setReactionPickerExpanded(false)
                 setShowExternalChannels((v) => !v)
               }}
               aria-label="Other contact channels"
               aria-expanded={showExternalChannels}
+              aria-haspopup="dialog"
               data-testid="live-chat-external-toggle"
               className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
                 showExternalChannels
@@ -1499,6 +1586,12 @@ export function OmniLiveChat({
             ) : null}
           </div>
         </div>
+        {/* Floating External Quick Contact Channels Popover (zero layout shift on transcript) */}
+        <QuickChannelsPopover
+          open={showExternalChannels}
+          popoverRef={externalChannelsPopoverRef}
+          onClose={() => setShowExternalChannels(false)}
+        />
       </div>
 
       {/* Minimalist Slim Channel Filter Sub-Bar */}
@@ -1520,6 +1613,7 @@ export function OmniLiveChat({
               aria-label="Filter messages by channel"
               data-testid="live-chat-channel-filter-trigger"
               onClick={() => {
+                setShowExternalChannels(false)
                 setComposerEmojiOpen(false)
                 setActiveActionMessageId(null)
                 setReactionPickerExpanded(false)
@@ -1582,12 +1676,6 @@ export function OmniLiveChat({
           </div>
         </div>
       </div>
-
-      {/* Collapsible External Quick Contact Channels */}
-      <QuickChannelsPopover
-        open={showExternalChannels}
-        onClose={() => setShowExternalChannels(false)}
-      />
 
       {/* Message Stream */}
       <div className="relative min-h-0 flex-1 bg-white">

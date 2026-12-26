@@ -12,6 +12,7 @@ import {
   LiveChatTokenManager,
   applyStreamEvent,
   buildApiMessageContext,
+  clearChatMediaUrlCache,
   completeChatUpload,
   computeEarliestSequenceId,
   computeMaxSequenceId,
@@ -20,6 +21,7 @@ import {
   fetchChatBootstrap,
   fetchChatMessages,
   fetchPrivateMediaObjectUrl,
+  getCachedChatMediaUrl,
   markChatRead,
   markOptimisticFailed,
   mergeMessages,
@@ -29,6 +31,7 @@ import {
   runOptimisticReactionToggle,
   sanitizeProductContext,
   sendChatMessage,
+  setCachedChatMediaUrl,
   updateChatMessageReaction,
   uploadBlobToPresignedUrl,
   upsertOptimisticMessage,
@@ -157,7 +160,6 @@ export function useOmniChat({
   const reactionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failedSendsRef = useRef<Map<string, FailedSendRecord>>(new Map())
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map())
-  const mediaCacheRef = useRef<Map<string, string>>(new Map())
   const mediaInflightRef = useRef<Map<string, Promise<string>>>(new Map())
   const previewUrlsRef = useRef<Set<string>>(new Set())
 
@@ -179,11 +181,12 @@ export function useOmniChat({
     }
   }, [])
 
-  // Cleanup blob URLs and abort pending uploads on unmount
+  // Cleanup local preview blob URLs and abort pending uploads on unmount.
+  // Private media object URLs stay in the bounded session-scoped cache across drawer reopen/re-render
+  // and are revoked on session invalidation/change.
   useEffect(() => {
     mountedRef.current = true
     const uploadControllers = uploadControllersRef.current
-    const mediaCache = mediaCacheRef.current
     const mediaInflight = mediaInflightRef.current
     const previewUrls = previewUrlsRef.current
     return () => {
@@ -192,14 +195,6 @@ export function useOmniChat({
         controller.abort()
       }
       uploadControllers.clear()
-      for (const objectUrl of mediaCache.values()) {
-        try {
-          URL.revokeObjectURL(objectUrl)
-        } catch {
-          // Ignore revoke errors.
-        }
-      }
-      mediaCache.clear()
       mediaInflight.clear()
       for (const previewUrl of previewUrls) {
         try {
@@ -617,7 +612,10 @@ export function useOmniChat({
           await completeChatUpload(tokenManager, prepared.uploadId, controller.signal)
           if (controller.signal.aborted || !mountedRef.current) continue
 
-          mediaCacheRef.current.set(prepared.uploadId, previewUrl)
+          // Transfer blob URL ownership to the session-scoped module cache so drawer
+          // unmount never revokes an uploaded photo that is already cached for reuse.
+          previewUrlsRef.current.delete(previewUrl)
+          setCachedChatMediaUrl(prepared.uploadId, previewUrl)
 
           setPendingUploads((prev) =>
             prev.map((item) =>
@@ -848,7 +846,7 @@ export function useOmniChat({
 
   const resolveMediaUrl = useCallback(
     async (uploadId: string): Promise<string> => {
-      const cached = mediaCacheRef.current.get(uploadId)
+      const cached = getCachedChatMediaUrl(uploadId)
       if (cached) return cached
 
       const inflight = mediaInflightRef.current.get(uploadId)
@@ -856,12 +854,14 @@ export function useOmniChat({
 
       const pending = fetchPrivateMediaObjectUrl(tokenManager, uploadId)
         .then((objectUrl) => {
-          if (mountedRef.current) {
-            mediaCacheRef.current.set(uploadId, objectUrl)
-          } else {
-            URL.revokeObjectURL(objectUrl)
-          }
+          setCachedChatMediaUrl(uploadId, objectUrl)
           return objectUrl
+        })
+        .catch((err) => {
+          if (err instanceof LiveChatApiError && err.status === 401) {
+            clearChatMediaUrlCache()
+          }
+          throw err
         })
         .finally(() => {
           mediaInflightRef.current.delete(uploadId)
