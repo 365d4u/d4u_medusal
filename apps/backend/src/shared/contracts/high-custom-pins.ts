@@ -8,7 +8,7 @@ const mediaHosts: ReadonlySet<string> = new Set(['img.3654u.top','img.365d4u.com
 export function highCustomPinMediaUrl(value: unknown, hosts = mediaHosts): string | null {
   if (typeof value !== 'string' || value.length > 2048 || /[?#]/.test(value)) return null
   const url = storefrontHttpsUrl(value)
-  if (!url || !hosts.has(url.hostname) || url.hostname === 'adme.365d4u.com' || url.port ||
+  if (!url || !hosts.has(url.hostname) || !mediaHosts.has(url.hostname) || url.port ||
       /^[\d.]+$/.test(url.hostname) || url.hostname.includes(':') || !value.startsWith(url.origin + '/')) return null
   try {
     for (const raw of value.slice(url.origin.length + 1).split('/')) {
@@ -34,48 +34,96 @@ export function highCustomPinProductMedia(product: Record<string,unknown> | Cata
 
 export type StorefrontCatalogProductCard = CatalogProductCard
 
-interface AdmePin {
-  pin_id: string | number
-  position: number
-  category?: string | null
-  categories?: string[]
-  title?: string | null
-  updated_at?: string
+export const highCustomPinScopes = [
+  'all','pendant','chain','ring','bracelet','earrings','grillz','watch','glasses','group-product',
+] as const
+export type PinScope = typeof highCustomPinScopes[number]
+export function pinScope(category:unknown = 'all'):PinScope | null {
+  return highCustomPinScopes.find(scope => scope === category) ?? null
 }
+export const maxHighCustomPins = 60
 
-export type AdmeProductPin = AdmePin & {
-  kind: 'product'
-  product_url?: string
-} & (
-  | { product_id: string; product_handle?: string | null }
-  | { product_id?: string | null; product_handle: string }
+export type PinProductInput = { kind:'product'; pin_id?:string } & (
+  | { product_id:string; product_handle?:string|null }
+  | { product_handle:string; product_id?:string|null }
 )
-
-export type AdmeDailyStoryPin = AdmePin & {
-  kind: 'daily_story'
-  daily_record_id: string | number
-  cover_image_url?: string | null
-  cover_video_url?: string | null
-  full_video_url?: string | null
-  cover_video_width?: number | null
-  cover_video_height?: number | null
-  cover_image_width?: number | null
-  cover_image_height?: number | null
-  full_video_width?: number | null
-  full_video_height?: number | null
-  duration_sec?: number | null
-  quote_cta?: boolean
-  deposit_hint?: string | null
-} & ({cover_image_url:string} | {cover_video_url:string} | {full_video_url:string})
-
-export type AdmeHighCustomPin = AdmeProductPin | AdmeDailyStoryPin
-export type AdmeHighCustomPinsResponse = AdmeHighCustomPin[] | {
-  version?: string | number
-  generated_at?: string
-  category?: string | null
-  skipped_non_cdn_count?: number
-  items: AdmeHighCustomPin[]
+export interface PinDailyInput {
+  kind:'daily_story'
+  pin_id?:string
+  daily_record_id?:string|number|null
+  media_index?:number|null
+  title?:string|null
+  cover_image_url?:string|null
+  cover_video_url?:string|null
+  full_video_url?:string|null
+  cover_image_width?:number|null
+  cover_image_height?:number|null
+  cover_video_width?:number|null
+  cover_video_height?:number|null
+  full_video_width?:number|null
+  full_video_height?:number|null
+  duration_sec?:number|null
+  deposit_hint?:string|null
 }
+export type PinInput = PinProductInput | PinDailyInput
+export type PinItem = { pin_id:string; position:number } & (
+  | { kind:'product'; product_id:string; product_handle:string }
+  | (PinDailyInput & { from_daily?:true })
+)
+export interface PinsLocks { expected_revision?:number; expected_live_version?:number|null }
+export interface PinsValidateRequest { items:PinInput[] }
+export interface PinsValidateResponse { valid:true; items:PinItem[]; count:number }
+export type PinsDraftRequest = PinsValidateRequest & PinsLocks
+export interface PinsPrependRequest extends PinsDraftRequest {
+  dry_run?:boolean
+  publish?:boolean
+  idempotency_key?:string
+}
+export interface PinsRemoveRequest extends PinsLocks { id:string; publish?:boolean }
+export type PinsPublishRequest = PinsLocks
+export type PinsResetRequest = PinsLocks
+export type PinsRevokeRequest = PinsLocks
+export interface PinsRollbackRequest extends PinsLocks { version:number }
+export type PinsListRequest = Record<string,never>
+export interface PinsGetRequest { scope:PinScope }
+export type PinsDiffRequest = PinsGetRequest
+export type PinsHistoryRequest = PinsGetRequest
+export interface PinsState { scope:PinScope; version:number|null; revision:number }
+export interface PinsDetailResponse extends PinsState {
+  items:PinItem[]
+  draft:{items:PinItem[]; updated_at:string; updated_by:string}|null
+  updated_at:string|null
+}
+export interface PinsListResponse {
+  scopes:Array<PinsState & {count:number; draft_count:number|null; updated_at:string|null}>
+}
+export interface PinsDiffResponse extends PinsState {
+  has_draft:boolean
+  before:string[]
+  after:string[]
+  added:string[]
+  removed:string[]
+  changed:string[]
+}
+export interface PinsHistoryResponse {
+  scope:PinScope
+  versions:Array<{version:number; summary:string; count:number; published_at:string; published_by:string}>
+}
+export interface PinsMutationResponse extends PinsState {
+  count:number
+  summary:string
+  publish:boolean
+  dry_run:boolean
+  replayed:boolean
+  revalidation?:'succeeded'|'disabled'|'degraded'
+}
+export type PinsDraftResponse = PinsMutationResponse
+export type PinsPrependResponse = PinsMutationResponse
+export type PinsRemoveResponse = PinsMutationResponse
+export type PinsPublishResponse = PinsMutationResponse
+export type PinsResetResponse = PinsMutationResponse
+export type PinsRevokeResponse = PinsMutationResponse
+export type PinsRollbackResponse = PinsMutationResponse
 
 export interface HighCustomPinnedProductEntry {
   pin_id: string

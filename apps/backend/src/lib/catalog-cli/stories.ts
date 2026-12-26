@@ -5,7 +5,7 @@ import {
   StoriesValidateRequestSchema, type StoryPlacement,
 } from '../../shared/contracts/stories'
 import StoriesService, { StoriesError, type Audit, type Change } from '../../modules/stories/service'
-import { markAuditCommitted, storiesAudit } from '../staff-audit'
+import { markAuditCommitted, contentAudit } from '../staff-audit'
 import { UploadError } from '../r2-direct-upload'
 import { storyUpload } from '../r2-story-upload'
 import { cliActor } from './auth'
@@ -31,7 +31,7 @@ export function storiesRoute(action:Action) {
     if (!actor) return res.status(401).json({ message:'CLI authentication required' })
     const service = req.scope.resolve<StoriesService>('stories')
     const audit:Audit = async (db,{ placement,version,revision,count,summary },previous_version) => {
-      const row = storiesAudit(req,start,{placement,version,revision,count,summary,previous_version})
+      const row = contentAudit(req,start,{placement,version,revision,count,summary,previous_version})
       await db.query(`INSERT INTO public.d4u_staff_audit_log
         SELECT * FROM jsonb_populate_record(NULL::public.d4u_staff_audit_log,$1::jsonb)`,[JSON.stringify(row)])
     }

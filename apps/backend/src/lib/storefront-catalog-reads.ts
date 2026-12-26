@@ -40,7 +40,7 @@ const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p
 // products assigned to leaves below the requested capsule.
 export type HighCustomSelection = { category:string | null; ids:string[]; handles:string[] }
 
-export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection) {
+export async function productHeaders(db: Pick<Pool,'query'>, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection) {
   const args = [channels,pins ? pins.category ?? 'high-custom' : input.category_id ?? null,
     input.collection_id ?? null,input.legacy_collection ?? null,input.tag ?? null,input.q ?? null,pins?.ids ?? input.ids ?? null]
   const selection = pins ? `p.handle=ANY($${args.push(pins.handles)}::text[])` : '$7::text[] IS NULL'

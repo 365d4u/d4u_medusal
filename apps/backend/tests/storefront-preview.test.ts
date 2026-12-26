@@ -970,7 +970,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
       })
       t.mock.method(landingCache,'revoke',async ()=>{ store.clear() })
     }
-    const cli = { authorization:'Bearer '+cliBearer(config,sid),'x-d4u-cli-version':'0.10.0' }
+    const cli = { authorization:'Bearer '+cliBearer(config,sid),'x-d4u-cli-version':'0.11.0' }
     const path='/admin/catalog-cli/landing/'
     const internalRoot='/store/internal/landing-preview/'
     const auth = { 'x-publishable-api-key':'pk_test',[LANDING_PREVIEW_HEADERS.internal]:secret }

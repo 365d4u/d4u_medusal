@@ -21,7 +21,7 @@ export function fieldText(value: any): string {
   return String(value ?? '').trim()
 }
 
-function hidden(value: any): boolean {
+export function hidden(value: any): boolean {
   if (Array.isArray(value)) return value.some(hidden) || hidden(fieldText(value))
   if (value && typeof value === 'object') {
     if ('value' in value) return hidden(value.value)

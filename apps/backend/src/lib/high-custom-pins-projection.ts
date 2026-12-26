@@ -1,24 +1,20 @@
-import { createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { catalogVideoDimensions, highCustomPinMediaUrl, highCustomPinProductMedia } from '../shared/contracts'
-import type { AdmeHighCustomPin, CatalogProductCard, HighCustomPinnedDailyStoryEntry } from '../shared/contracts'
+import type { PinItem, CatalogProductCard, HighCustomPinnedDailyStoryEntry } from '../shared/contracts'
 
 type ProductRef = { pin_id:string; position:number; kind:'product'; product_id?:string; product_handle?:string }
 export type Pin = ProductRef | HighCustomPinnedDailyStoryEntry
 
-const sensitive = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Cc}\p{Cf}]|c[dt]\d{2}[a-z]{3}\d+|(?:^|[^a-z0-9])(?:ai(?:generated|prompt|tags?|labels?|score|title|caption)?|daily[_ -]?record[_ -]?id|internal|prompt|adme)(?![a-z0-9])/iu
+const sensitive = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Cc}\p{Cf}]|c[dt]\d{2}|(?:^|[^a-z0-9])c[dt][ _-]+\d{2}|(?:^|[^a-z0-9])(?:ai(?:generated|prompt|tags?|labels?|score|title|caption)?|daily[_ -]?record[_ -]?id|internal|prompt|adme)(?![a-z0-9])/iu
 
-export function publicSlug(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && !sensitive.test(value)
-}
-
-function publicText(value: unknown) {
+export function publicText(value: unknown) {
   if (typeof value !== 'string' || value.length > 240 || sensitive.test(value.normalize('NFKC')) ||
       /[<>]|%[\da-f]{2}|&#/i.test(value)) return ''
   return value.trim()
 }
 
 // The Web card adapter rejects empty titles. Never exclude an unrenderable
-// product from the normal catalog, even if adme has pinned it.
+// product from the normal catalog, even if it was pinned.
 export function publicCard(product: CatalogProductCard, hosts: ReadonlySet<string>) {
   const title = publicText(product.title)
   if (!title || !/^prod_[A-Za-z0-9_-]{1,120}$/.test(product.id) ||
@@ -36,16 +32,16 @@ export function publicCard(product: CatalogProductCard, hosts: ReadonlySet<strin
   return card
 }
 
-function opaqueId(prefix: string, value: unknown, key: string) {
+function opaqueId(prefix: string, value: unknown) {
   if (typeof value !== 'string' && !Number.isSafeInteger(value)) return null
   const id = String(value).trim()
   if (!id || id.length > 256) return null
-  return prefix + '_' + createHmac('sha256',key).update(prefix + ':' + id).digest('hex').slice(0,32)
+  return prefix + '_' + createHash('sha256').update(prefix + ':' + id).digest('hex').slice(0,32)
 }
 
-function project(row: AdmeHighCustomPin, category: string | null, hosts: Set<string>, key: string): Pin | null {
+function project(row: PinItem, category: string | null, hosts: Set<string>): Pin | null {
   if (!row || !Number.isSafeInteger(row.position) || row.position < 0) return null
-  const pin_id = opaqueId('pin',row.pin_id,key)
+  const pin_id = opaqueId('pin',row.pin_id)
   if (!pin_id) return null
   const {position} = row
   if (row.kind === 'product') {
@@ -54,10 +50,8 @@ function project(row: AdmeHighCustomPin, category: string | null, hosts: Set<str
     return product_id || product_handle ? {pin_id,position,kind:'product',product_id,product_handle} : null
   }
   if (row.kind !== 'daily_story') return null
-  const id = opaqueId('story',row.daily_record_id,key)
+  const id = opaqueId('story',row.pin_id)
   if (!id) return null
-  const categories = [row.category,...(Array.isArray(row.categories) ? row.categories : [])].filter(publicSlug)
-  if (category && categories.length && !categories.includes(category)) return null
   const cover_image_url = highCustomPinMediaUrl(row.cover_image_url,hosts)
   const cover_video_url = highCustomPinMediaUrl(row.cover_video_url,hosts)
   const full_video_url = highCustomPinMediaUrl(row.full_video_url,hosts)
@@ -67,7 +61,7 @@ function project(row: AdmeHighCustomPin, category: string | null, hosts: Set<str
   const full = catalogVideoDimensions(full_video_url && row.full_video_width,row.full_video_height)
   const duration = row.duration_sec
   return {
-    pin_id,position,kind:'daily_story',id,category:category ?? categories[0] ?? null,
+    pin_id,position,kind:'daily_story',id,category,
     title:publicText(row.title),cover_image_url,cover_video_url,full_video_url,
     cover_video_width:cover.video_width,cover_video_height:cover.video_height,
     cover_image_width:image.video_width,cover_image_height:image.video_height,
@@ -77,15 +71,14 @@ function project(row: AdmeHighCustomPin, category: string | null, hosts: Set<str
   }
 }
 
-export function projectPins(payload: unknown, category: string | null, hosts: Set<string>, key: string) {
-  const rows = Array.isArray(payload) ? payload : (payload as {items?:unknown} | null)?.items
+export function projectPins(rows: PinItem[], category: string | null, hosts: Set<string>) {
   if (!Array.isArray(rows)) throw new Error('INVALID_PINS')
   const result: Pin[] = []
   const seen = new Set<string>()
   const products = new Set<string>()
   const ordered = rows.filter(row=>Number.isSafeInteger(row?.position)).sort((a,b)=>a.position-b.position)
   for (const row of ordered) {
-    const pin = project(row,category,hosts,key)
+    const pin = project(row,category,hosts)
     if (!pin || seen.has(pin.pin_id)) continue
     if (pin.kind === 'product') {
       const ref = pin.product_id ? 'id:'+pin.product_id : 'handle:'+pin.product_handle

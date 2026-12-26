@@ -459,6 +459,8 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
       '@/lib/waterfall-floating-filter': waterfallFloatingFilter,
       '@/lib/waterfall-layout': waterfallLayout,
       '@/lib/waterfall-virtualizer': waterfallVirtualizer,
+      './HighCustomDailyStoryCard': { HighCustomDailyStoryCard: () => null },
+      './HotStoryPlayer': { HotStoryPlayer: () => null },
       './HighCustomHotStoriesRail': { HighCustomHotStoriesRail },
       './HighCustomProductCard': {
         HighCustomProductCard: ({ product }: { product: { title: string } }) =>

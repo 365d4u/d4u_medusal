@@ -35,6 +35,7 @@ import {
   formatAuditResource,
   formatAuditSourceLabel,
   formatStoriesAudit,
+  formatContentAudit,
   formatAuditTimestamp,
   formatSafeSummary,
   formatStaffAuditError,
@@ -523,4 +524,14 @@ test('Stories audit translates routes and placements without exposing commands, 
   const unknown = { ...log, route_template: '/unknown', action: 'unknown_action', resource_id: 'unknown_placement' }
   assert.deepEqual(formatStoriesAudit(unknown, 'zh-CN'), { action: '管理故事短视频', resource: '故事短视频', summary: '—' })
   assert.equal(formatStoriesAudit({ ...log, resource_type: 'products' }, 'en'), null)
+})
+
+test('pin audit labels use the route and known categories without exposing request data', () => {
+  const log = { resource_type: 'high-custom-pins', resource_id: 'ring', http_method: 'POST',
+    route_template: '/admin/catalog-cli/high-custom-pins/:scope/prepend', action: '', cli_command: 'pins reset',
+    safe_summary_json: { body_keys: [], query_keys: [], count: 3, summary: 'Prepend 2 and publish' } }
+  assert.deepEqual(formatContentAudit(log, 'zh-CN'), {
+    action: '置顶并发布', resource: '高级定制置顶 / 戒指', summary: '数量 3',
+  })
+  assert.equal(formatContentAudit({ ...log, route_template: '/admin/catalog-cli/high-custom-pins/:id/reset' }, 'en')?.action, 'Restore default order')
 })

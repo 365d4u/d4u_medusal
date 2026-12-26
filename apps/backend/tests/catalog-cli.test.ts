@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test, type TestContext } from 'node:test'
-import { createHash } from 'node:crypto'
+import HighCustomPinsService from '../src/modules/high-custom-pins/service'
+import { Migration20261226077300 } from '../src/modules/high-custom-pins/migrations/Migration20261226077300'
+import { Migration20261223054600 } from '../src/modules/staff-iam/migrations/Migration20261223054600'
+import { pinsRoute } from '../src/lib/catalog-cli/high-custom-pins'
+import { createHmac, createHash } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261214150000 as Initial } from '../src/modules/staff-iam/migrations/Migration20261214150000'
 import { Migration20261214210000 as Lifetime } from '../src/modules/staff-iam/migrations/Migration20261214210000'
@@ -129,7 +133,7 @@ function setup(t: TestContext, active: { id: string; name: string }[] = []) {
   t.mock.method(db, 'query', async (sql: string, params: any[]) => {
     if (sql.includes('FROM sales_channel')) return { rows: active }
     if (sql.includes('FROM region ')) return { rows: [{ id: 'reg', currency_code: 'usd' }] }
-    if (sql.includes('high_custom')) return { rows: [] }
+    if (sql.includes('high_custom') && !sql.includes('d4u_high_custom_pin_')) return { rows: [] }
     return pg.query(sql, params)
   })
   t.mock.method(db, 'connect', async () => ({ query: pg.query.bind(pg), release() {} }))
@@ -144,7 +148,7 @@ function response() {
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.10.0') {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.11.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
     method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
@@ -159,24 +163,24 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
 
 test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
   setup(t)
-  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', '0.9.0', 'v0.10.0', '1.0.0-pre']) {
+  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', '0.9.0', '0.10.0', 'v0.11.0', '1.0.0-pre']) {
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.10.0', latest_version: '0.10.0',
-      message: '当前 d4u CLI 版本过低（需 >= 0.10.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.11.0', latest_version: '0.11.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.11.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
   process.env.D4U_CLI_MIN_VERSION = '0.7.0'
   assert.equal((await call('whoami',{}, {},one,'0.8.0')).code,426)
-  process.env.D4U_CLI_LATEST_VERSION = '0.11.0'
+  process.env.D4U_CLI_LATEST_VERSION = '0.12.0'
   const allowed = await call('whoami')
   assert.equal(allowed.code, 200)
-  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.10.0')
-  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.11.0')
-  process.env.D4U_CLI_MIN_VERSION = '0.11.0'
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.11.0')
+  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.12.0')
+  process.env.D4U_CLI_MIN_VERSION = '0.12.0'
   assert.equal((await call('products/upsert')).code, 426)
-  assert.equal((await call('whoami', {}, {}, one, '0.11.0')).code, 200)
+  assert.equal((await call('whoami', {}, {}, one, '0.12.0')).code, 200)
 })
 
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
@@ -314,7 +318,7 @@ test('login expires after five minutes, callback failure is consumable for only 
 
 test('catalog principal stays isolated and other admin routes retain both staff guards', () => {
   const config = middlewares.routes!
-  const staff = config.find(r => r.middlewares?.includes(authenticateStaffIam))!
+  const staff = config.find(r => r.matcher instanceof RegExp && r.matcher.test('/admin/orders/123') && r.middlewares?.includes(authenticateStaffIam))!
   assert.deepEqual(staff.middlewares, [authenticateStaffIam, adminIntegrationAccess])
   assert.deepEqual(config.filter(r => r.middlewares?.includes(catalogAccess)).map(r => r.matcher), ['/admin/catalog-cli/*'])
   assert.deepEqual(config.filter(r => r.middlewares?.includes(requireCliStaffAuth)).map(r => r.matcher), ['/admin/catalog-cli/*'])
@@ -618,7 +622,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.10.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.11.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -833,7 +837,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')
-    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.10.0' }
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.11.0' }
     await requireCliStaffAuth(req,response() as any,()=>{})
     if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
     for (const [key,permissions] of Object.entries(rules)) {
@@ -864,7 +868,7 @@ async function productTables(t: TestContext) {
   t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
 }
 
-test('content-read role allows only the eight CLI reads with d4u 0.10.0', async t => {
+test('content-read role allows only the eight CLI reads with d4u 0.11.0', async t => {
   const { scope } = catalog(t)
   await productTables(t)
   await grant([])
@@ -887,7 +891,7 @@ test('content-read role allows only the eight CLI reads with d4u 0.10.0', async 
     ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
   ])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
-    const res = await call(path, reads.get(path), scope, one, '0.10.0')
+    const res = await call(path, reads.get(path), scope, one, '0.11.0')
     assert.equal(res.code, reads.has(path) ? 200 : 403, path)
     if (path === 'whoami') {
       assert.deepEqual(res.data.permissions, ['content-read'])
@@ -947,7 +951,7 @@ test('Stories IAM separates review, edits and publication including atomic prepe
       ['POST','/homepage/publish',publish],['POST','/homepage/rollback',publish],
     ] as const) {
       const req:any = {method,body,originalUrl:'/admin/catalog-cli/stories'+path,
-        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.10.0'}
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
       const res = response()
       let allowed = false
       await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
@@ -956,4 +960,99 @@ test('Stories IAM separates review, edits and publication including atomic prepe
       if (read) assert.ok(cliActor(req)?.permissions.includes('stories-read'))
     }
   }
+})
+
+test('Pin IAM separates review, edits and publication including atomic prepend',async t=>{
+  setup(t)
+  t.after(()=>grant(['products']))
+  for (const role of ['content-read','category-edit','category-publish','super_admin','products']) {
+    await grant(role==='super_admin' ? [] : [role],role==='super_admin')
+    const read = role !== 'products', edit = role === 'category-edit', publish = role === 'category-publish'
+    for (const [method,path,expected,body] of [
+      ['GET','',read],['GET','/ring',read],['GET','/all/diff',read],
+      ['GET','/ring/history',read],['POST','/ring/validate',read],
+      ['PUT','/ring/draft',edit],['DELETE','/ring/draft',edit],
+      ['POST','/ring/reset',publish],
+      ['POST','/ring/prepend',edit,{}],['POST','/ring/prepend',publish,{publish:true}],
+      ['POST','/ring/publish',publish],['POST','/ring/rollback',publish],
+    ] as const) {
+      const req:any = {method,body,originalUrl:'/admin/catalog-cli/high-custom-pins'+path,
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
+      const res = response()
+      let allowed = false
+      await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
+      assert.equal(allowed,expected || role === 'super_admin',role+' '+method+' '+path)
+      if (!allowed) assert.equal(res.code,403)
+    }
+  }
+})
+
+test('pin API validates, returns current locks, audits and signs only committed publications',async t=>{
+  setup(t)
+  for (const Migration of [Migration20261226077300,Migration20261223054600]) {
+    const migration = new Migration(null!,null!)
+    await migration.up()
+    for (const sql of migration.getQueries()) await pg.query(String(sql))
+  }
+  await grant(['category-edit','category-publish'])
+  t.after(()=>grant(['products']))
+  const service = new HighCustomPinsService()
+  const secret = 'local-hmac'
+  process.env.STOREFRONT_REVALIDATE_URL = 'https://mock.invalid/refresh'
+  process.env.STOREFRONT_REVALIDATE_INTERNAL_SECRET = secret
+  const calls:RequestInit[] = []
+  let offline = false
+  t.mock.method(globalThis,'fetch',async (_,init:RequestInit)=>{
+    calls.push(init)
+    return new Response('',{status:offline ? 503 : 200})
+  })
+  const send = async (action:Parameters<typeof pinsRoute>[0],body:object={},version='0.11.0')=>{
+    const method = action === 'draft' ? 'PUT' : action === 'revoke' ? 'DELETE'
+      : ['list','get','diff','history'].includes(action) ? 'GET' : 'POST'
+    const suffix = action === 'list' ? '' : '/ring'+(action === 'get' ? '' : '/'+(action === 'revoke' ? 'draft' : action))
+    const req:any = {method,body,originalUrl:'/admin/catalog-cli/high-custom-pins'+suffix,params:{scope:'ring'},
+      scope:{resolve:()=>service},get:(name:string)=>name==='Authorization'?'Bearer '+one:
+        name.toLowerCase() === 'x-d4u-cli-command' ? 'pins '+action : version}
+    const res = response()
+    let allowed = false
+    await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{allowed=true}))
+    if (allowed) await pinsRoute(action)(req,res as any)
+    return res
+  }
+  const items = [{kind:'daily_story',title:'Studio',cover_image_url:'https://img.3654u.top/CD26ABC987.jpg'}]
+  assert.equal((await send('get',{},'0.10.0')).code,426)
+  assert.equal((await send('list')).data.scopes.length,10)
+  assert.equal((await send('get')).data.version,null)
+  assert.equal((await send('validate',{items})).data.valid,true)
+  assert.equal((await send('validate',{items:[{...items[0],title:'中文'}]})).code,400)
+  assert.equal((await send('prepend',{items,publish:'true'})).code,400)
+  assert.equal((await send('draft',{items})).data.revision,1)
+  assert.equal((await send('diff')).data.added.length,1)
+  const conflict = await send('publish',{expected_revision:0})
+  assert.equal(conflict.code,409)
+  assert.deepEqual([conflict.data.current_revision,conflict.data.current_live_version],[1,null])
+  assert.equal(calls.length,0)
+  assert.equal((await send('publish')).data.revalidation,'succeeded')
+  assert.equal((await send('reset')).data.version,2)
+  assert.equal((await send('rollback',{version:1})).data.version,3)
+  const prepend = {items,publish:true,idempotency_key:'private-retry-key'}
+  assert.equal((await send('prepend',prepend)).data.version,4)
+  assert.equal((await send('prepend',prepend)).data.replayed,true)
+  assert.equal(calls.length,4)
+  for (const call of calls) {
+    const headers = new Headers(call.headers)
+    const body = JSON.stringify({tags:['high-custom-pins'],paths:['/product-category/high-custom']})
+    assert.equal(call.body,body)
+    const timestamp = headers.get('x-d4u-revalidate-timestamp')
+    assert.equal(headers.get('x-d4u-revalidate-signature'),createHmac('sha256',secret).update(timestamp+'.'+body).digest('hex'))
+  }
+  offline = true
+  assert.equal((await send('reset')).data.revalidation,'degraded')
+  assert.equal((await send('history')).data.versions.length,5)
+  const {rows} = await pg.query<any>("SELECT * FROM d4u_staff_audit_log WHERE resource_type='high-custom-pins' ORDER BY occurred_at")
+  assert.equal(rows.length,6)
+  assert.ok(rows.every(r=>r.actor_id === 'alice' && r.resource_id === 'ring' && r.source_channel === 'cli'))
+  const details = rows.find(r=>r.cli_command === 'pins publish').safe_summary_json
+  assert.deepEqual([details.previous_version,details.version,details.previous_revision,details.revision,details.count],[null,1,1,2,1])
+  assert.doesNotMatch(JSON.stringify(rows),/private-retry-key|CD26ABC987|Studio|local-hmac/)
 })

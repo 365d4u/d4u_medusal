@@ -3,6 +3,7 @@ import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
   type CliStaffUser, type CliDomain, type StaffPermission, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
+import { pinScope } from '../../shared/contracts/high-custom-pins'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
 import { audit, pool } from '../../modules/staff-iam/store'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
@@ -133,6 +134,19 @@ export function canPublishCatalog(actor: CliStaffUser) {
   return actor.is_super_admin || (actor.permissions.includes('products') && actor.permissions.includes('products-publish'))
 }
 
+export function pinsPermissions(key:string, body:unknown):StaffPermission[] | undefined {
+  const match = /^(GET|POST|PUT|DELETE) \/admin\/catalog-cli\/high-custom-pins(?:\/([\w-]+)(?:\/([\w-]+))?)?\/?$/.exec(key)
+  if (!match || !pinScope(match[2])) return
+  const [,method,scope,action] = match
+  if ((method === 'GET' && (!action || action === 'diff' || action === 'history')) ||
+      (method === 'POST' && action === 'validate')) return ['category-edit','category-publish','content-read']
+  if (!scope) return
+  if (action === 'draft' && (method === 'PUT' || method === 'DELETE')) return ['category-edit']
+  if (method !== 'POST') return
+  if (action === 'prepend') return [(body as {publish?:unknown})?.publish === true ? 'category-publish' : 'category-edit']
+  if (['publish','reset','rollback'].includes(action)) return ['category-publish']
+}
+
 export function storiesPermissions(key:string, body:unknown):StaffPermission[] | undefined {
   const route = key.replace(/^(GET|POST|PUT|DELETE) \/admin\/catalog-cli\/stories(?=\/|$)/,'$1 ')
   if (route === key) return
@@ -148,7 +162,7 @@ export function storiesPermissions(key:string, body:unknown):StaffPermission[] |
 
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
-  const required = storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
+  const required = pinsPermissions(key,req.body) ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)
     if (!actor) return unauthorized(res)

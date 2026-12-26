@@ -8,11 +8,12 @@ import { buildSync } from 'esbuild'
 
 const scripts = dirname(fileURLToPath(import.meta.url))
 const root = dirname(scripts)
+const { version, min_version: defaultMinimum } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
-  'min-version': { type: 'string', default: '0.10.0' },
-  'upgrade-message': { type: 'string', default: 'v0.10.0 支持 Stories 媒体直传、草稿、批量置顶、发布与回滚。' },
+  'min-version': { type: 'string', default: defaultMinimum },
+  'upgrade-message': { type: 'string', default: 'v0.11.0 支持高级定制置顶、发布与回滚。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -22,7 +23,6 @@ if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
 const base = url.href.replace(/\/+$/, '').replaceAll("'", '%27')
 const out = resolve(values['out-dir'])
 const releases = join(out, 'releases')
-const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const min_version = values['min-version']
 if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(min_version) ||
     min_version.localeCompare(version, 'en', { numeric: true }) > 0)
@@ -47,9 +47,10 @@ try {
   for (const entry of ['dist', 'skills', 'examples', 'package.json'])
     cpSync(join(root, entry), join(pkg, entry), { recursive: true })
   if (!existsSync(join(pkg, 'skills/d4u-stories/SKILL.md'))) throw new Error('Missing d4u-stories Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-pins/SKILL.md'))) throw new Error('Missing d4u-pins Skill')
   const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
   writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
-    !i || /^(Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
+    !i || /^(Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
   npm('pack', pkg, '--ignore-scripts', '--pack-destination', stage)
   const packed = join(stage, '365d4u-cli-' + version + '.tgz')
   const sha256 = hash(packed)

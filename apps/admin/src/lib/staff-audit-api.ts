@@ -406,3 +406,38 @@ export function formatStoriesAudit(
   if (Number.isInteger(details?.count)) parts.push((en ? 'Count ' : '数量 ') + details.count)
   return { action, resource, summary: parts.join(' · ') || '—' }
 }
+
+const pinActions: Record<string, [string, string]> = {
+  list: ['查看置顶分类', 'View pinned categories'], get: ['查看置顶内容', 'View pinned items'],
+  validate: ['检查置顶内容', 'Check pinned items'], draft: ['保存置顶草稿', 'Save draft'],
+  revoke: ['撤销置顶草稿', 'Discard draft'], prepend: ['添加置顶内容', 'Pin items'],
+  diff: ['对比置顶变更', 'Compare changes'], history: ['查看置顶历史', 'View version history'],
+  publish: ['发布置顶内容', 'Publish pinned items'], reset: ['清空置顶并恢复默认排序', 'Restore default order'],
+  rollback: ['恢复历史版本', 'Restore a previous version'],
+}
+const pinCategories: Record<string, [string, string]> = {
+  all: ['全部', 'All'], pendant: ['吊坠', 'Pendants'], chain: ['项链', 'Chains'],
+  ring: ['戒指', 'Rings'], bracelet: ['手链', 'Bracelets'], earrings: ['耳饰', 'Earrings'],
+  grillz: ['牙饰', 'Grillz'], watch: ['手表', 'Watches'], glasses: ['眼镜', 'Glasses'],
+  'group-product': ['组合商品', 'Sets'],
+}
+
+export function formatContentAudit(log: Parameters<typeof formatStoriesAudit>[0], locale: AdminLocale) {
+  if (log.resource_type !== 'high-custom-pins') return formatStoriesAudit(log, locale)
+  const en = locale === 'en'
+  const lang = en ? 1 : 0
+  const details = log.safe_summary_json
+  const last = log.route_template.replace(/\/+$/, '').split('/').pop() ?? ''
+  const key = last === 'draft' && log.http_method === 'DELETE' ? 'revoke'
+    : last === 'high-custom-pins' ? 'list' : Object.hasOwn(pinActions, last) ? last : 'get'
+  const action = key === 'prepend' && details.summary?.endsWith('and publish')
+    ? (en ? 'Pin and publish items' : '置顶并发布') : pinActions[key][lang]
+  const scope = log.resource_id ?? ''
+  const category = Object.hasOwn(pinCategories, scope) ? pinCategories[scope][lang] : ''
+  const resource = [en ? 'High Custom pins' : '高级定制置顶', category].filter(Boolean).join(' / ')
+  const parts: string[] = []
+  if (Number.isInteger(details.version)) parts.push((en ? 'Live version ' : '线上版本 ') + details.version)
+  if (Number.isInteger(details.revision)) parts.push((en ? 'Draft revision ' : '草稿版本 ') + details.revision)
+  if (Number.isInteger(details.count)) parts.push((en ? 'Count ' : '数量 ') + details.count)
+  return { action, resource, summary: parts.join(' · ') || '—' }
+}

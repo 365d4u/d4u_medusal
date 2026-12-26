@@ -10,6 +10,7 @@ const MAX_REVALIDATE_BODY_BYTES = 16 * 1024
 const MAX_REVALIDATE_ITEMS = 50
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 const ALLOWED_EXACT_TAGS = new Set<string>([
+  'high-custom-pins',
   'stories:high-custom',
   'stories:homepage',
 ])

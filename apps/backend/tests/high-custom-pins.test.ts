@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { createServer, type RequestListener } from 'node:http'
+import HighCustomPinsService from '../src/modules/high-custom-pins/service'
+import { Migration20261226077300 } from '../src/modules/high-custom-pins/migrations/Migration20261226077300'
 import { test, type TestContext } from 'node:test'
 import { GET as pinsRoute } from '../src/api/store/catalog/high-custom-pins/route'
 import { GET as catalogRoute } from '../src/api/store/catalog/products/route'
@@ -12,17 +12,11 @@ const story = {kind:'daily_story',pin_id:'CD26ABC754',position:1,daily_record_id
   cover_video_url:'https://img.3654u.top/clips/a.mp4',cover_video_width:720,cover_video_height:1280}
 const emptyScope = {} as any
 
-async function adme(t:TestContext, handler:RequestListener) {
-  const server = createServer(handler)
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  t.after(()=>{server.closeAllConnections(); server.close()})
-  const address = server.address()
-  assert.ok(address && typeof address === 'object')
-  return {
-    HIGH_CUSTOM_PINS_ENABLED:'true', HIGH_CUSTOM_PIN_TOKEN:'test-private-token',
-    HIGH_CUSTOM_PINS_ENDPOINT:'http://127.0.0.1:'+address.port+'/api/internal/high-custom-pins',
-  }
+function native(rows:unknown[],env:NodeJS.ProcessEnv = {}) {
+  const reader = createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_SOURCE:'native'})
+  return (scope:any,channels:string[],category:string|null)=>reader({
+    resolve:(key:string)=>key === 'highCustomPins' ? {store:async()=>rows} : scope.resolve(key),
+  } as any,channels,category)
 }
 
 async function route(get:typeof catalogRoute, query:object, scope=emptyScope, channels=['A']) {
@@ -35,14 +29,14 @@ async function route(get:typeof catalogRoute, query:object, scope=emptyScope, ch
 
 test('literal opt-in only, disabled route, key grants and slug validation',async t=>{
   let requests = 0
-  const env = await adme(t,(_,res)=>{requests++;res.end('[]')})
+  const scope:any = {resolve(){ requests++; throw Error('unexpected DB access') }}
   const disabled = {enabled:false,degraded:false,category:'ring',items:[],pinned_product_ids:[],pinned_product_handles:[]}
-  for (const flag of [undefined,'1','TRUE',' true','false']) {
-    const read = createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_ENABLED:flag})
-    assert.deepEqual(await read(emptyScope,['A'],'ring'),disabled)
+  for (const flag of [undefined,'1','TRUE',' true','true','off','Native',' native','false']) {
+    const read = createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:flag})
+    assert.deepEqual(await read(scope,['A'],'ring'),disabled)
   }
   assert.equal((await route(pinsRoute,{},emptyScope,[])).code,403)
-  for (const category of ['','../ring','Ring','cd26abc123','ai-tag','a'.repeat(81),['ring']]) {
+  for (const category of ['','../ring','other','Ring','cd26abc123','ai-tag','a'.repeat(81),['ring']]) {
     assert.equal((await route(pinsRoute,{category})).code,400)
   }
   const response = await route(pinsRoute,{category:'ring'})
@@ -52,124 +46,11 @@ test('literal opt-in only, disabled route, key grants and slug validation',async
   assert.equal(requests,0)
 })
 
-test('single flight per category, bearer, 20s TTL and ETag revalidation',async t=>{
-  let clock = 0
-  const requests:any[] = []
-  const env = await adme(t,(req,res)=>{
-    requests.push([req.url,req.headersDistinct.authorization,req.headers['x-adme-pin-token'],req.headers['if-none-match']])
-    if (req.headers['if-none-match']) { res.writeHead(304); res.end(); return }
-    res.setHeader('ETag','W/"v1"')
-    res.setHeader('Cache-Control','private, max-age=15')
-    res.end(JSON.stringify({version:1,generated_at:new Date().toISOString(),category:'ring',skipped_non_cdn_count:2,
-      items:[{...story,daily_record_id:514,title:'',cover_image_url:null,full_video_url:null}]}))
+test('native read failure degrades without hiding products',async()=>{
+  const reader = createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})
+  assert.deepEqual(await reader(emptyScope,['A'],null),{
+    enabled:true,degraded:true,category:null,items:[],pinned_product_ids:[],pinned_product_handles:[],
   })
-  const read = createHighCustomPinsReader(env,()=>clock)
-  const get = (category:string | null='ring')=>read(emptyScope,['A'],category)
-  const results = await Promise.all(Array.from({length:20},()=>get()))
-  assert.equal(results[0].items.length,1)
-  for (const r of results) assert.deepEqual(r,results[0])
-  clock = 19999
-  await get()
-  assert.equal(requests.length,1)
-  await get(null)
-  clock = 20000
-  assert.deepEqual(await get(),results[0])
-  await get()
-  assert.deepEqual(requests,[
-    ['/api/internal/high-custom-pins?category=ring&limit=60',['Bearer test-private-token'],undefined,undefined],
-    ['/api/internal/high-custom-pins?limit=60',['Bearer test-private-token'],undefined,undefined],
-    ['/api/internal/high-custom-pins?category=ring&limit=60',['Bearer test-private-token'],undefined,'W/"v1"'],
-  ])
-})
-
-test('upstream errors never return adme error bodies or exclude any catalog product',async t=>{
-  let status = 500
-  const env = await adme(t,(_,res)=>{
-    res.writeHead(status)
-    res.end(JSON.stringify({items:[story],error:'private'}))
-  })
-  for (status of [400,401,403,404,405,500,503]) {
-    const read = createHighCustomPinsReader(env)
-    assert.deepEqual(await read(emptyScope,['A'],null),{
-      enabled:true,degraded:true,category:null,items:[],pinned_product_ids:[],pinned_product_handles:[],
-    })
-  }
-})
-
-test('TTL is clamped and missing authentication fails closed without a request',async t=>{
-  let calls = 0
-  const env = await adme(t,(_,res)=>{calls++;res.end('[]')})
-  const unconfigured = createHighCustomPinsReader({...env,HIGH_CUSTOM_PIN_TOKEN:''})
-  assert.equal((await unconfigured(emptyScope,['A'],null)).degraded,true)
-  assert.equal(calls,0)
-  for (const [configured,ttl] of [[0,5000],[90000,60000]]) {
-    let clock = 0
-    const initial = calls
-    const read = createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_CACHE_TTL_MS:String(configured)},()=>clock)
-    await read(emptyScope,['A'],null)
-    clock = ttl - 1
-    await read(emptyScope,['A'],null)
-    assert.equal(calls,initial+1)
-    clock++
-    await read(emptyScope,['A'],null)
-    assert.equal(calls,initial+2)
-  }
-})
-
-test('three failures open a 30s circuit across categories, then one successful probe resets it',async t=>{
-  let calls=0, clock=0
-  const env=await adme(t,(_,res)=>{
-    res.statusCode = ++calls===4 ? 200 : 503
-    res.end('[]')
-  })
-  const read=createHighCustomPinsReader(env,()=>clock)
-  const get=(c:string|null=null)=>read(emptyScope,['A'],c)
-  for(let i=0;i<3;i++) assert.equal((await get()).degraded,true)
-  clock=29999
-  assert.equal((await get('ring')).degraded,true)
-  assert.equal(calls,3)
-  clock++
-  const [a,b]=await Promise.all([get(),get('chain')])
-  assert.equal(a.degraded,false)
-  assert.equal(b.degraded,true)
-  assert.equal(calls,4)
-  await get('chain')
-  await get('ring')
-  assert.equal(calls,6)
-})
-
-test('300ms ceiling applies after headers, even with a larger configured timeout',async t=>{
-  const env=await adme(t,(_,res)=>{
-    res.write('[')
-    const timer=setTimeout(()=>res.end(']'),1000)
-    res.once('close',()=>clearTimeout(timer))
-  })
-  const read=createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_TIMEOUT_MS:'6000'})
-  const start=performance.now()
-  const response=await read(emptyScope,['A'],null)
-  const elapsed=performance.now()-start
-  assert.equal(response.degraded,true)
-  assert.deepEqual(response.items,[])
-  // Allow scheduler jitter on the local test host.
-  assert.ok(elapsed>=260 && elapsed<500,String(elapsed))
-})
-
-test('refuses redirects, oversized chunked bodies, invalid envelopes and unbacked 304',async t=>{
-  let calls=0
-  const env=await adme(t,(_,res)=>{
-    switch(++calls) {
-      case 1: res.writeHead(302,{location:'/leak'});break
-      case 2: res.write('['+' '.repeat(512*1024));res.write(']');break
-      case 3: res.write('{}');break
-      case 4: res.writeHead(304);break
-    }
-    res.end()
-  })
-  for(let i=1;i<=4;i++) {
-    const read=createHighCustomPinsReader(env)
-    assert.equal((await read(emptyScope,['A'],null)).degraded,true)
-    assert.equal(calls,i)
-  }
 })
 
 test('daily media is restricted to clean CDN paths, IDs are opaque and presentation fields are allowlisted',async t=>{
@@ -183,10 +64,8 @@ test('daily media is restricted to clean CDN paths, IDs are opaque and presentat
     {...story,pin_id:'b',title:'CD26ZZZ2001',deposit_hint:'AI_generated',position:2},
     {...story,pin_id:'c',title:'AI prompt',deposit_hint:'定金',position:3},
     {...story,pin_id:'d',title:null,cover_video_url:null,cover_image_url:'https://img.365d4u.com/ok.webp',position:4},
-    {...story,pin_id:'e',categories:['chain'],position:5},
     {kind:'product',position:0,pin_id:'empty'},null]
-  const env=await adme(t,(_,res)=>res.end(JSON.stringify(rows)))
-  const result=await createHighCustomPinsReader(env)(emptyScope,['A'],'ring')
+  const result=await native(rows)(emptyScope,['A'],'ring')
   assert.equal(result.items.length,4)
   assert.doesNotMatch(JSON.stringify(result),/daily_record_id|CD26|ct26|ai_|secret|中文|定金|test-private-token/i)
   for (const item of result.items) {
@@ -210,8 +89,7 @@ test('daily story CDN filenames may contain SKUs or UTF-8 while visible labels a
   const full='https://img.3654u.top/clips/ct26jan2443-full.mp4'
   const row={...story,cover_image_url:photo,cover_video_url:cover,full_video_url:full,
     title:'中文 CD25JUL562',deposit_hint:'AI prompt',ai_tags:['secret']}
-  const env=await adme(t,(_,res)=>res.end(JSON.stringify([row])))
-  const {items}=await createHighCustomPinsReader(env)(emptyScope,['A'],null)
+  const {items}=await native([row])(emptyScope,['A'],null)
   assert.equal(items.length,1)
   const item=items[0]
   assert.equal(item.kind,'daily_story')
@@ -236,8 +114,7 @@ test('20 published high-custom handles and historic media hydrate without admitt
     INSERT INTO product_category_product SELECT id,'hc' FROM product;
     INSERT INTO image SELECT 'img_'||id,id,'${hover}',1,null FROM product`)
   const rows=Array.from({length:20},(_,i)=>({kind:'product',position:i,pin_id:i,product_handle:'pendant-'+(i+1)+'-ct26jan2443'}))
-  const env=await adme(t,(_,res)=>res.end(JSON.stringify({items:rows})))
-  const read=createHighCustomPinsReader(env)
+  const read=native(rows)
   const pins=await read(scope,['A'],null)
   assert.equal(pins.items.length,20)
   assert.deepEqual(pins.pinned_product_handles,rows.map(row=>row.product_handle))
@@ -263,16 +140,15 @@ test('20 published high-custom handles and historic media hydrate without admitt
 })
 
 test('position sort is stable before duplicate removal and cap, with an explicit CDN override',async t=>{
-  const rows=Array.from({length:65},(_,i)=>({...story,pin_id:i,position:65-i,title:String(i),cover_video_url:'https://cdn.example.org/a'}))
+  const rows=Array.from({length:65},(_,i)=>({...story,pin_id:i,position:65-i,title:String(i),cover_video_url:'https://img.3654u.top/a.mp4'}))
   rows.push({...rows[0],position:1,title:'tie'})
-  const env=await adme(t,(_,res)=>res.end(JSON.stringify([...rows,rows[64],story])))
-  const result=await createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_ALLOWED_MEDIA_HOSTS:'cdn.example.org'})(emptyScope,['A'],null)
+  const result=await native([...rows,rows[64],{...story,cover_video_url:'https://img.365d4u.com/blocked.mp4'}],{HIGH_CUSTOM_PINS_ALLOWED_MEDIA_HOSTS:'img.3654u.top'})(emptyScope,['A'],null)
   assert.equal(result.items.length,60)
   assert.deepEqual(result.items.slice(0,3).map(i=>i.kind==='daily_story' && i.title),['64','tie','63'])
   assert.equal(result.items[59].position,59)
 })
 
-test('published channel-scoped high-custom cards refresh on cache hits and exclusions precede page count and slicing',async t=>{
+test('published channel-scoped high-custom cards refresh on every read and exclusions precede page count and slicing',async t=>{
   const {pg,scope}=await catalogFixture(t,0)
   await pg.exec(`
     INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom'),('ring','hc',true,false,null,'ring'),('leaf','ring',true,false,null,'band-ring'),('chain','hc',true,false,null,'chain'),('other',null,true,false,null,'other');
@@ -290,14 +166,9 @@ test('published channel-scoped high-custom cards refresh on cache hits and exclu
       'video','https://img.3654u.top/detail.mp4','video_width',720,'video_height',1280) WHERE id='prod_45';
     INSERT INTO d4u_custom_product_spec(id,product_id,deposit_cents) VALUES ('spec','prod_45',10000);
     INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count) VALUES ('prod_45',10,2)`)
-  const refs=[{product_id:'prod_45',product_handle:'handle-1'},{product_id:'prod_missing',product_handle:'handle-10'},
+  const refs=[{product_id:'prod_45',product_handle:'handle-1'},{product_id:'prod_10',product_handle:'handle-10'},
     {product_handle:'handle-45'},...[51,52,53,54,55].map(id=>({product_id:'prod_'+id}))]
-  let requests=0
-  const env=await adme(t,(_,res)=>{
-    requests++
-    res.end(JSON.stringify(refs.map((ref,i)=>({...ref,kind:'product',pin_id:i,position:i,title:'禁止',product_url:'secret'}))))
-  })
-  const read=createHighCustomPinsReader(env)
+  const read=native(refs.map((ref,i)=>({...ref,kind:'product',pin_id:i,position:i,title:'禁止',product_url:'secret'})))
   const pins=await read(scope,['A'],'ring')
   assert.equal(pins.degraded,false)
   assert.deepEqual(pins.pinned_product_ids,['prod_45','prod_10'])
@@ -325,7 +196,6 @@ test('published channel-scoped high-custom cards refresh on cache hits and exclu
   await pg.exec("UPDATE product SET status='draft' WHERE id='prod_10'; UPDATE product SET subtitle='中文' WHERE id='prod_45'")
   assert.deepEqual((await read(scope,['A'],'ring')).pinned_product_ids,['prod_45'])
   assert.doesNotMatch(JSON.stringify(await read(scope,['A'],'ring')),/中文/)
-  assert.equal(requests,1)
   assert.deepEqual((await read(scope,['A'],null)).pinned_product_ids,['prod_45','prod_51'])
   await pg.exec("UPDATE product SET title='CD26abc987' WHERE id='prod_45'")
   assert.deepEqual((await read(scope,['A'],'ring')).pinned_product_ids,[])
@@ -340,4 +210,126 @@ test('catalog exclusions reject malformed lists and more than 60 IDs',async()=>{
   for (const value of [['prod_1'],'prod_1,','prod_1;','invalid',[...ids,'prod_extra'].join(',')]) {
     assert.equal((await route(catalogRoute,{exclude_product_ids:value})).code,400)
   }
+})
+
+async function fixture(t:TestContext) {
+  const {pg,scope} = await catalogFixture(t,0)
+  const migration = new Migration20261226077300(null!,null!)
+  await migration.up()
+  assert.equal(migration.getQueries().length,4)
+  for (const sql of migration.getQueries()) {
+    assert.match(String(sql),/^CREATE TABLE IF NOT EXISTS d4u_high_custom_pin_/)
+    await pg.query(String(sql))
+    await pg.query(String(sql))
+  }
+  const service = new HighCustomPinsService()
+  let ready = Promise.resolve()
+  t.mock.method(service.db,'connect',async()=>{
+    let release!:()=>void
+    const prior = ready
+    ready = new Promise<void>(done=>{release=done})
+    await prior
+    return {query:pg.query.bind(pg),release}
+  })
+  const events:object[] = []
+  const change = (action:Parameters<typeof service.change>[1],body:object = {})=>
+    service.change('ring',action,body,'alice',async (_,result)=>{events.push(result)})
+  const read = ()=>createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})({
+    resolve:(key:string)=>key === 'highCustomPins' ? service : scope.resolve(key),
+  } as any,['A'],'ring')
+  return {pg,service,change,read,events}
+}
+
+test('scope locks, receipts, audit rollback, independent revisions, history and reset',async t=>{
+  const {service,change,read,events} = await fixture(t)
+  assert.equal((await service.list()).scopes.length,10)
+  const prepend = {items:[story],idempotency_key:'batch',publish:true,expected_revision:0,expected_live_version:null}
+  assert.equal((await change('prepend',{...prepend,dry_run:true})).count,1)
+  assert.equal((await read()).items.length,0)
+  await assert.rejects(service.change('ring','prepend',prepend,'alice',async()=>{throw Error('audit failed')}),/audit failed/)
+  assert.equal((await service.detail('ring')).revision,0)
+  const [first,retry] = await Promise.all([change('prepend',prepend),change('prepend',prepend)])
+  assert.equal(first.version,1)
+  assert.deepEqual(retry,{...first,replayed:true})
+  assert.equal(events.length,1)
+  assert.equal((await read()).items.length,1)
+  await assert.rejects(change('prepend',{...prepend,publish:false}),{status:409,code:'IDEMPOTENCY_CONFLICT'})
+  for (const locks of [{expected_revision:0},{expected_live_version:null}])
+    await assert.rejects(change('reset',locks),{status:409,details:{current_revision:1,current_live_version:1}})
+  await assert.rejects(change('prepend',{items:[story]}),{status:409,code:'DUPLICATE_PIN_ID'})
+  const added = {...story,pin_id:'second'}
+  await change('prepend',{items:[added]})
+  assert.deepEqual((await service.diff('ring')).added,['second'])
+  const draft = await service.detail('ring')
+  assert.deepEqual(draft.draft?.items.map(p=>p.position),[1,2])
+  assert.equal((await change('publish',{expected_revision:2,expected_live_version:1})).version,2)
+  assert.equal((await read()).items.length,2)
+  assert.equal((await change('reset')).version,3)
+  assert.equal((await read()).items.length,0)
+  await change('draft',{items:[]})
+  assert.equal((await change('rollback',{version:2})).version,4)
+  assert.equal((await read()).items.length,2)
+  assert.deepEqual((await service.detail('ring')).draft?.items,[])
+  await change('revoke')
+  assert.equal((await service.detail('ring')).draft,null)
+  assert.deepEqual((await service.history('ring')).versions.map(v=>v.count),[2,0,2,1])
+  assert.equal((await service.detail('all')).revision,0)
+  assert.deepEqual(await change('prepend',prepend),retry)
+  await assert.rejects(change('rollback',{version:99}),{status:404})
+})
+
+test('native validation canonicalizes products against publication, grants and public category ancestry',async t=>{
+  const {pg,service,change,read} = await fixture(t)
+  await pg.exec(`UPDATE sales_channel SET name='365D4U Storefront' WHERE id='A';
+    INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom'),('r','hc',true,false,null,'ring');
+    INSERT INTO product VALUES ('prod_1','published',null,null,'Gold','gold-ct26jan2443',null,null,now(),'{}',null);
+    INSERT INTO product_sales_channel VALUES ('prod_1','A',null);
+    INSERT INTO product_category_product VALUES ('prod_1','r')`)
+  const item = {kind:'product',product_handle:'gold-ct26jan2443'}
+  const id = {kind:'product',product_id:'prod_1'}
+  const {items} = await service.validate('all',{items:[item]})
+  assert.deepEqual(items[0],{...item,...id,pin_id:items[0].pin_id,position:1})
+  await assert.rejects(service.validate('chain',{items:[id]}),{code:'PRODUCT_UNAVAILABLE'})
+  await assert.rejects(change('draft',{items:[item,id]}),{code:'DUPLICATE_PRODUCT'})
+  await assert.rejects(change('draft',{items:[{...id,product_handle:'mismatch'}]}),{code:'PRODUCT_UNAVAILABLE'})
+  await change('draft',{items:[id]})
+  await pg.exec("UPDATE product SET status='draft'")
+  await assert.rejects(change('publish'),{code:'PRODUCT_UNAVAILABLE'})
+  await pg.exec("UPDATE product SET status='published'")
+  await change('publish')
+  assert.deepEqual((await read()).pinned_product_handles,[item.product_handle])
+  await pg.exec("UPDATE product_sales_channel SET sales_channel_id='B'")
+  await assert.rejects(change('draft',{items:[item]}),{code:'PRODUCT_UNAVAILABLE'})
+  assert.deepEqual((await read()).pinned_product_ids,[])
+})
+
+test('Daily links use live media only, honor no post and withdrawal, and expose no raw fields',async t=>{
+  const {pg,service,change,read} = await fixture(t)
+  const photo = 'https://img.3654u.top/CD25AUG0337%E5%9B%BE%E7%89%87-2.jpg'
+  const fields = {'每日出货素材':[{media_url:photo,width:800,height:900},{media_url:story.cover_video_url,type:'video',width:720,height:1280}],
+    '邮箱':'private@example.com','产品编号':'CD26ABC987',ai_title:'secret'}
+  const records = [{record_id:'abc',fields},{record_id:42,fields},
+    {record_id:'no',fields:{...fields,'no post':[{text:'NO POST'}]}},{record_id:'withdrawn',withdrawn:true,fields}]
+  await pg.query("INSERT INTO d4u_content_record VALUES ('live','feishu_daily_shipments',$1,null)",[JSON.stringify({data:{data:{items:records}}})])
+  const ref = {kind:'daily_story',daily_record_id:'abc'}
+  for (const daily_record_id of ['no','withdrawn','missing'])
+    await assert.rejects(service.validate('ring',{items:[{...ref,daily_record_id}]}),{code:'DAILY_MEDIA_UNAVAILABLE'})
+  await assert.rejects(service.validate('ring',{items:[{...ref,media_index:2}]}),{code:'DAILY_MEDIA_UNAVAILABLE'})
+  const items = [ref,{...ref,media_index:1,daily_record_id:42},{kind:'daily_story',cover_image_url:photo}]
+  await change('prepend',{items,publish:true})
+  const result = await read()
+  const [image,video] = result.items
+  assert.equal(image.kind,'daily_story')
+  assert.equal(video.kind,'daily_story')
+  assert.deepEqual([image.cover_image_url,image.cover_image_height,video.full_video_url,video.full_video_width],[photo,900,story.cover_video_url,720])
+  assert.doesNotMatch(JSON.stringify(result),/daily_record|private|secret|CD26ABC987|邮箱|from_daily/)
+  await pg.exec("UPDATE d4u_content_record SET payload='[]'")
+  assert.equal((await read()).items.length,1)
+  await assert.rejects(change('rollback',{version:1}),{code:'DAILY_MEDIA_UNAVAILABLE'})
+  for (const patch of [{title:'AI prompt'},{deposit_hint:'中文'},{title:'CT2601'},{ai_tags:[]},
+    ...['http://img.3654u.top/a','https://other.org/a','https://img.3654u.top/%2e%2e/a',photo+'?key',photo+'/pending-a'].map(cover_image_url=>({cover_image_url}))])
+    await assert.rejects(change('draft',{items:[{...story,...patch}]}))
+  const batch = Array.from({length:60},(_,i)=>({...story,pin_id:String(i)}))
+  await change('draft',{items:batch})
+  await assert.rejects(change('prepend',{items:[story]}))
 })

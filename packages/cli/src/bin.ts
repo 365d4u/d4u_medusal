@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pinsCommand, pinsFlags } from './commands/pins'
 import { storiesCommand, storiesFlags } from './commands/stories'
 import { categoryCommand, categoryFlags } from './commands/category'
 import { parseArgs } from 'node:util'
@@ -14,6 +15,16 @@ import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
 
 const usage = [
+  'd4u pins list',
+  'd4u pins get [--draft] [--category <scope>]',
+  'd4u pins validate <file.json> [--category <scope>]',
+  'd4u pins set <file.json> [--category <scope>] [--publish]',
+  'd4u pins prepend <file.json> [--category <scope>] [--publish] [--dry-run] [--idempotency-key <key>]',
+  'd4u pins remove --id <id> [--category <scope>] [--publish]',
+  'd4u pins clear [--category <scope>] [--publish]',
+  'd4u pins diff|publish|revoke|history [--category <scope>]',
+  'd4u pins rollback --version <n> [--category <scope>]',
+  'Pins writes support --expected-revision <n> --expected-live-version <n|none>.',
   'd4u stories list',
   'd4u stories get --placement high-custom|homepage [--draft]',
   'd4u stories media upload --video <file> --poster <file> [--id <id>] [--no-compress] [--placement <p>]',
@@ -89,7 +100,7 @@ async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
-    args: raw.slice(0,3).join(' ') === 'category page rollback' || raw.slice(0,2).join(' ') === 'stories rollback'
+    args: raw.slice(0,3).join(' ') === 'category page rollback' || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
       placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
@@ -121,7 +132,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...storiesFlags, ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -136,7 +147,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['stories','storefront','landing',...Object.keys(readFilters)]
+  const domains = ['pins','stories','storefront','landing',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -168,6 +179,7 @@ async function main() {
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
@@ -196,7 +208,7 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson && ['category','stories'].includes(raw[0]) && error instanceof ApiError)
+  if (asJson && ['category','stories','pins'].includes(raw[0]) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

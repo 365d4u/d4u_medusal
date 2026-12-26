@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { highCustomPinMediaUrl, highCustomPinProductMedia } from '../src/high-custom-pins'
+import { pinScope, highCustomPinScopes, highCustomPinMediaUrl, highCustomPinProductMedia } from '../src/high-custom-pins'
 
 test('pin media checks original CDN path segments without treating filenames as display text',()=>{
   const origin = 'https://img.3654u.top/'
@@ -25,4 +25,12 @@ test('pin media removes invalid assets and their dimensions independently',()=>{
     image_width:null,image_height:null,cover_video_width:null,cover_video_height:null,
     video_width:null,video_height:null,detail_video_width:null,detail_video_height:null,
   })
+})
+
+test('only the default and nine named pin scopes are accepted',()=>{
+  assert.equal(pinScope(),'all')
+  assert.equal(highCustomPinScopes.length,10)
+  for (const slug of highCustomPinScopes) assert.equal(pinScope(slug),slug)
+  for (const value of [null,'','rings','high-custom','Ring',' all',['ring']]) assert.equal(pinScope(value),null)
+  assert.equal(highCustomPinMediaUrl('https://cdn.example/a',new Set(['cdn.example'])),null)
 })

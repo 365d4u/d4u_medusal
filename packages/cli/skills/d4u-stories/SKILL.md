@@ -3,7 +3,7 @@ name: d4u-stories
 description: 用 d4u CLI 上传 Stories、校验清单、置顶、审阅草稿、发布与回滚。
 ---
 
-使用 d4u 0.10.0 或以上版本，先执行 `d4u whoami`。所有命令均支持 `--json`。位置仅有 `high-custom` 和 `homepage`。校验和上传默认使用前者。
+使用 d4u 0.11.0 或以上版本，先执行 `d4u whoami`。所有命令均支持 `--json`。位置仅有 `high-custom` 和 `homepage`。校验和上传默认使用前者。
 
 1. 用 `d4u stories list` 与 `d4u stories get --placement high-custom` 核对版本。未初始化时参考 baseline_items。已发布空列表应保持为空。
 2. 用 `d4u stories media upload --video clip.mov --poster cover.jpg --id hot-54 --json` 取得媒体字段。需要 ffmpeg、ffprobe 和 sharp。默认居中裁切至 720×1280，输出 H.264 yuv420p faststart MP4 和 Q82 WebP。已有合规文件可加 `--no-compress`。视频上限 50 MiB，海报 10 MiB。

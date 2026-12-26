@@ -35,11 +35,11 @@ export function markAuditCommitted(req: MedusaRequest) {
   committed.add(req)
 }
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
-const command = /^(?:login|logout|whoami|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
+const command = /^(?:login|logout|whoami|pins (?:list|get|validate|set|prepend|remove|clear|diff|publish|revoke|history|rollback)|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
 const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin auth staff store api internal exchange catalog-cli stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli high-custom-pins stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
 const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
   if (/^\/admin\/short-links(?:\/|$)/i.test(path)) {
@@ -58,14 +58,16 @@ function target(req: MedusaRequest, path: string) {
     action:req.method+' '+template }
 }
 
-// Successful Stories writes insert this row on the mutation connection before COMMIT.
-export function storiesAudit(req:MedusaRequest, start:number, details:{
-  placement:string; version:number|null; previous_version:number|null; revision:number; count:number; summary:string
+// Successful publishing and draft writes insert this row on the mutation connection before COMMIT.
+export function contentAudit(req:MedusaRequest, start:number, details:(
+  {placement:string} | {scope:string;previous_revision:number}
+) & {
+  version:number|null; previous_version:number|null; revision:number; count:number; summary:string
 }):StaffAuditLog {
   const cmd = req.get('x-d4u-cli-command')
   return {
     id:randomUUID(),request_id:randomUUID(),occurred_at:new Date().toISOString(),
-    ...identity(req,true),...target(req,req.originalUrl.split('?')[0]),resource_id:details.placement,
+    ...identity(req,true),...target(req,req.originalUrl.split('?')[0]),resource_id:'scope' in details ? details.scope : details.placement,
     http_method:req.method,status_code:200,outcome:'success',cli_version:req.get('x-d4u-cli-version') ?? null,
     cli_command:cmd && command.test(cmd) ? cmd : null,ip_hash:null,user_agent:null,
     duration_ms:Math.round(performance.now()-start),
