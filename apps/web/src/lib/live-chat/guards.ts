@@ -3,6 +3,7 @@ import {
   liveChatImageMime,
   liveChatKey,
   liveChatMaxBytes,
+  liveChatMaxEditChars,
   liveChatMaxVideoBytes,
   liveChatVideoMime,
 } from '@d4u/contracts/live-chat'
@@ -15,6 +16,7 @@ import type {
   ChatStreamEvent,
   ClientChatMessage,
   LiveChatChannel,
+  LiveChatEditRecallConfig,
   LiveChatMimeType,
   LiveChatPendingUpload,
   LiveChatProductContext,
@@ -485,6 +487,7 @@ export function canReactToMessage(
   message: ClientChatMessage | null | undefined
 ): boolean {
   if (!message) return false
+  if (message.isDeleted) return false
   if (message.channel !== 'live_chat') return false
   if (message.localStatus) return false
   if (message.deliveryStatus === 'failed') return false
@@ -663,6 +666,8 @@ export async function runOptimisticReactionToggle(options: {
 /**
  * Idempotently merges server messages into existing timeline state:
  * - Deduplicates by `id`
+ * - Strictly ignores late non-deleted echoes for messages already recalled (`isDeleted === true`)
+ * - Synchronizes `replyTo` preview text across messages quoting an edited or recalled message
  * - Normalizes message reactions (`❤` -> `❤️`)
  * - Preserves client-side product card / preview metadata when reconciling an optimistic message
  * - Sorts chronologically by `(occurredAt, sequenceId)`
@@ -683,25 +688,98 @@ export function mergeMessages(
     byId.set(msg.id, msg)
   }
 
+  const updatedSummaries = new Map<
+    string,
+    { deleted: boolean; text: string | null }
+  >()
+
   for (const next of incoming) {
     const prev = byId.get(next.id)
+    // Strictly ignore stale/late non-deleted echoes after a message has been recalled.
+    if (prev?.isDeleted && !next.isDeleted) {
+      continue
+    }
+
     const carried =
       prev ??
       (optimisticCarry && next.direction === 'inbound' && next.channel === 'live_chat'
         ? optimisticCarry
         : undefined)
+
+    if (next.isDeleted) {
+      byId.set(next.id, {
+        ...next,
+        text: null,
+        attachments: [],
+        reactions: [],
+        cards: [],
+        context: null,
+        replyTo: null,
+        isEdited: false,
+        editedAt: null,
+        isDeleted: true,
+        recalledAt: next.recalledAt ?? prev?.recalledAt ?? new Date().toISOString(),
+        localStatus: undefined,
+        localError: undefined,
+        localPreviews: undefined,
+        localProductCard: undefined,
+      })
+      updatedSummaries.set(next.id, { deleted: true, text: null })
+      continue
+    }
+
     const resolvedReplyTo =
       next.replyTo !== undefined ? next.replyTo : carried?.replyTo
     byId.set(next.id, {
       ...next,
+      isEdited: Boolean(next.isEdited),
+      editedAt: next.editedAt ?? null,
+      isDeleted: false,
+      recalledAt: null,
       reactions: normalizeChatReactions(next.reactions),
       ...(resolvedReplyTo !== undefined ? { replyTo: resolvedReplyTo } : {}),
       ...(carried?.clientMessageId ? { clientMessageId: carried.clientMessageId } : {}),
       ...(carried?.localProductCard ? { localProductCard: carried.localProductCard } : {}),
     })
+
+    if (next.isEdited || (prev && prev.text !== next.text)) {
+      const trimmed =
+        typeof next.text === 'string' && next.text.trim()
+          ? next.text.trim().slice(0, 240)
+          : null
+      updatedSummaries.set(next.id, { deleted: false, text: trimmed })
+    }
   }
 
-  return Array.from(byId.values()).sort(compareChatMessages)
+  let merged = Array.from(byId.values())
+  if (updatedSummaries.size > 0) {
+    merged = merged.map((msg) => {
+      if (!msg.replyTo) return msg
+      const summary = updatedSummaries.get(msg.replyTo.id)
+      if (!summary) return msg
+      if (summary.deleted) {
+        return {
+          ...msg,
+          replyTo: {
+            ...msg.replyTo,
+            text: null,
+            deleted: true,
+            attachmentCount: 0,
+          },
+        }
+      }
+      return {
+        ...msg,
+        replyTo: {
+          ...msg.replyTo,
+          text: summary.text,
+          deleted: false,
+        },
+      }
+    })
+  }
+
+  return merged.sort(compareChatMessages)
 }
 
 export function upsertOptimisticMessage(
@@ -773,7 +851,7 @@ export function applyStreamEvent(
     }
     case 'message.status': {
       const nextMessages = state.messages.map((msg) =>
-        msg.id === event.id
+        msg.id === event.id && !msg.isDeleted
           ? { ...msg, deliveryStatus: event.deliveryStatus }
           : msg
       )
@@ -784,22 +862,48 @@ export function applyStreamEvent(
       }
     }
     case 'message.deleted': {
+      const recalledAt = event.recalledAt ?? new Date().toISOString()
+      const nextMessages: ClientChatMessage[] = []
+      for (const msg of state.messages) {
+        if (msg.id === event.id) {
+          if (msg.channel === 'live_chat') {
+            nextMessages.push({
+              ...msg,
+              text: null,
+              attachments: [],
+              reactions: [],
+              cards: [],
+              context: null,
+              replyTo: null,
+              isEdited: false,
+              editedAt: null,
+              isDeleted: true,
+              recalledAt,
+              localStatus: undefined,
+              localError: undefined,
+              localPreviews: undefined,
+              localProductCard: undefined,
+            })
+          }
+          // External channels (WhatsApp / Instagram / Email / etc.) remain hidden on deletion.
+          continue
+        }
+        if (msg.replyTo && msg.replyTo.id === event.id) {
+          nextMessages.push({
+            ...msg,
+            replyTo: {
+              ...msg.replyTo,
+              text: null,
+              deleted: true,
+              attachmentCount: 0,
+            },
+          })
+          continue
+        }
+        nextMessages.push(msg)
+      }
       return {
-        messages: state.messages
-          .filter((msg) => msg.id !== event.id)
-          .map((msg) =>
-            msg.replyTo && msg.replyTo.id === event.id
-              ? {
-                  ...msg,
-                  replyTo: {
-                    ...msg.replyTo,
-                    text: null,
-                    deleted: true,
-                    attachmentCount: 0,
-                  },
-                }
-              : msg
-          ),
+        messages: nextMessages,
         unreadCount: state.unreadCount,
         needsResync: state.needsResync,
       }
@@ -868,7 +972,7 @@ export function formatReplySenderLabel(
 export function buildReplyToPreview(
   message: ClientChatMessage | null | undefined
 ): ChatReplyTo | null {
-  if (!message || message.localStatus) return null
+  if (!message || message.localStatus || message.isDeleted) return null
   if (!liveChatKey.safeParse(message.id).success) return null
   const trimmedText =
     typeof message.text === 'string' && message.text.trim()
@@ -1293,6 +1397,17 @@ export function clearChatMediaUrlCache(): void {
   chatMediaBlobCache.clear()
 }
 
+export function revokeCachedChatMediaUrl(uploadId: string): void {
+  const existing = chatMediaBlobCache.get(uploadId)
+  if (!existing) return
+  chatMediaBlobCache.delete(uploadId)
+  try {
+    URL.revokeObjectURL(existing)
+  } catch {
+    // Ignore revoke errors.
+  }
+}
+
 export interface CachedChatPlaybackUrl {
   url: string
   mimeType: string
@@ -1342,6 +1457,234 @@ export function invalidateCachedChatPlaybackUrl(uploadId: string): void {
 
 export function clearChatPlaybackUrlCache(): void {
   chatPlaybackUrlCache.clear()
+}
+
+export const DEFAULT_EDIT_RECALL_CONFIG: LiveChatEditRecallConfig = {
+  enabled: false,
+  editWindowSeconds: 900,
+  recallWindowSeconds: 120,
+  maxEditChars: liveChatMaxEditChars,
+}
+
+export const EDIT_RECALL_HIDE_BUFFER_MS = 5_000
+
+/**
+ * Checks whether the signed-in customer may currently edit a `live_chat` text message.
+ * Hides 5 seconds before the backend deadline so users never race the cutoff.
+ */
+export function canEditChatMessage(
+  message: ClientChatMessage | null | undefined,
+  config: LiveChatEditRecallConfig | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!message || !config?.enabled) return false
+  if (message.localStatus || message.isDeleted) return false
+  if (
+    message.channel !== 'live_chat' ||
+    message.direction !== 'inbound' ||
+    message.senderRole !== 'customer'
+  ) {
+    return false
+  }
+  if (message.kind !== 'text' || message.attachments.length > 0) return false
+  if (message.cards && message.cards.length > 0) return false
+  if (message.context?.productId || message.context?.orderId) return false
+  const createdMs = Date.parse(message.occurredAt)
+  if (!Number.isFinite(createdMs)) return false
+  const allowedMs = Math.max(0, config.editWindowSeconds * 1000 - EDIT_RECALL_HIDE_BUFFER_MS)
+  if (allowedMs <= 0) return false
+  const elapsed = nowMs - createdMs
+  return elapsed <= allowedMs
+}
+
+/**
+ * Checks whether the signed-in customer may currently unsend/recall a `live_chat` message
+ * (all message kinds within the 2-minute window, hiding 5 seconds before the deadline).
+ */
+export function canRecallChatMessage(
+  message: ClientChatMessage | null | undefined,
+  config: LiveChatEditRecallConfig | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!message || !config?.enabled) return false
+  if (message.localStatus || message.isDeleted) return false
+  if (
+    message.channel !== 'live_chat' ||
+    message.direction !== 'inbound' ||
+    message.senderRole !== 'customer'
+  ) {
+    return false
+  }
+  const createdMs = Date.parse(message.occurredAt)
+  if (!Number.isFinite(createdMs)) return false
+  const allowedMs = Math.max(0, config.recallWindowSeconds * 1000 - EDIT_RECALL_HIDE_BUFFER_MS)
+  if (allowedMs <= 0) return false
+  const elapsed = nowMs - createdMs
+  return elapsed <= allowedMs
+}
+
+export function getFriendlyMutationError(err: unknown, action: 'edit' | 'recall'): string {
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : ''
+
+  if (status === 403 || code === 'FEATURE_DISABLED') {
+    return action === 'edit'
+      ? 'Editing messages is currently unavailable.'
+      : 'Unsending messages is currently unavailable.'
+  }
+  if (code === 'WINDOW_EXPIRED') {
+    return action === 'edit'
+      ? 'This message can no longer be edited.'
+      : 'This message can no longer be unsent.'
+  }
+  if (code === 'MESSAGE_RECALLED') {
+    return 'This message was already unsent.'
+  }
+  if (code === 'EDIT_NOT_SUPPORTED') {
+    return 'Only plain text messages can be edited.'
+  }
+  if (status === 404 || code === 'MESSAGE_UNAVAILABLE') {
+    return 'This message is no longer available.'
+  }
+  if (status === 429) {
+    return 'Please wait a moment and try again.'
+  }
+  return action === 'edit'
+    ? 'Could not update this message. Please try again.'
+    : 'Could not unsend this message. Please try again.'
+}
+
+export interface MonotonicUnreadTracker {
+  accept: (unreadCount: number, version?: string | null) => { accepted: boolean; unreadCount: number }
+  getVersion: () => string | null
+  reset: () => void
+}
+
+/**
+ * BigInt monotonic version guard for Item 839 (`read_version=1`).
+ * Rejects stale bootstrap/reconnect unread snapshots whose version is lower than the
+ * latest applied version for this customer session.
+ */
+export function createMonotonicUnreadTracker(): MonotonicUnreadTracker {
+  let latestVersion: bigint | null = null
+  let latestUnread = 0
+
+  return {
+    accept(unreadCount: number, version?: string | null) {
+      const normalizedCount = Math.max(0, Math.floor(unreadCount))
+      if (typeof version === 'string' && /^(0|[1-9]\d{0,18})$/.test(version)) {
+        const parsed = BigInt(version)
+        if (latestVersion !== null && parsed < latestVersion) {
+          return { accepted: false, unreadCount: latestUnread }
+        }
+        latestVersion = parsed
+        latestUnread = normalizedCount
+        return { accepted: true, unreadCount: normalizedCount }
+      }
+      // Legacy unversioned update only applies before any versioned snapshot has been observed.
+      if (latestVersion !== null) {
+        return { accepted: false, unreadCount: latestUnread }
+      }
+      latestUnread = normalizedCount
+      return { accepted: true, unreadCount: normalizedCount }
+    },
+    getVersion() {
+      return latestVersion !== null ? latestVersion.toString() : null
+    },
+    reset() {
+      latestVersion = null
+      latestUnread = 0
+    },
+  }
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Determines whether a rendered message is an eligible `live_chat` support message
+ * that can advance a customer read receipt toward CRM (Item 839).
+ */
+export function isEligibleLiveChatReadReceiptTarget(
+  message: ClientChatMessage | null | undefined
+): boolean {
+  if (!message) return false
+  if (message.localStatus || message.isDeleted) return false
+  if (
+    message.channel !== 'live_chat' ||
+    message.direction !== 'outbound' ||
+    message.senderRole !== 'support'
+  ) {
+    return false
+  }
+  if (message.sequenceId === '0') return false
+  return UUID_PATTERN.test(message.id)
+}
+
+export interface VisibleReadSubmission {
+  lastReadSequenceId: string
+  seenLiveChatMessageId?: string
+  seenLiveChatSequenceId?: string
+  clientPlatform: 'web'
+}
+
+/**
+ * Computes the exact `POST /v1/chat/read` payload from messages that are genuinely visible
+ * in the foreground viewport (Item 839):
+ * - Advances `lastReadSequenceId` to the max visible non-optimistic sequence ID.
+ * - Includes `seenLiveChatMessageId` ONLY when a newer eligible `live_chat` support message
+ *   has been genuinely seen (strictly omits it when only external-channel messages are seen).
+ * - Still allows submitting a newly seen `live_chat` support message even if the local
+ *   sequence cursor did not increase.
+ */
+export function selectVisibleReadPayload(options: {
+  visibleMessages: readonly ClientChatMessage[]
+  lastSubmittedSeq: string
+  lastSubmittedSeenSeq: string
+}): VisibleReadSubmission | null {
+  let maxVisibleSeq = 0n
+  let latestSeenLiveChat: { id: string; seq: bigint; seqStr: string } | null = null
+
+  for (const msg of options.visibleMessages) {
+    if (msg.localStatus || msg.sequenceId === '0') continue
+    const seq = parseSeqBigInt(msg.sequenceId)
+    if (seq > maxVisibleSeq) {
+      maxVisibleSeq = seq
+    }
+    if (isEligibleLiveChatReadReceiptTarget(msg)) {
+      if (!latestSeenLiveChat || seq > latestSeenLiveChat.seq) {
+        latestSeenLiveChat = { id: msg.id, seq, seqStr: msg.sequenceId }
+      }
+    }
+  }
+
+  if (maxVisibleSeq <= 0n) return null
+
+  const prevSeq = parseSeqBigInt(options.lastSubmittedSeq)
+  const prevSeenSeq = parseSeqBigInt(options.lastSubmittedSeenSeq)
+  const cursorAdvances = maxVisibleSeq > prevSeq
+  const seenAdvances =
+    latestSeenLiveChat !== null && latestSeenLiveChat.seq > prevSeenSeq
+
+  if (!cursorAdvances && !seenAdvances) return null
+
+  const targetSeq = cursorAdvances ? maxVisibleSeq : prevSeq
+  return {
+    lastReadSequenceId: targetSeq.toString(),
+    ...(seenAdvances && latestSeenLiveChat
+      ? {
+          seenLiveChatMessageId: latestSeenLiveChat.id,
+          seenLiveChatSequenceId: latestSeenLiveChat.seqStr,
+        }
+      : {}),
+    clientPlatform: 'web',
+  }
 }
 
 const GENERIC_CUSTOMER_NAMES = new Set(['you', 'customer', 'guest', 'client', 'user'])

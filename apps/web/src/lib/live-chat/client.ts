@@ -1,10 +1,12 @@
 import {
   chatBootstrap,
+  chatEditResponse,
   chatMediaUrlResponse,
   chatPage,
   chatPresenceResponse,
   chatReactionResponse,
   chatReadResponse,
+  chatRecallResponse,
   chatSessionResponse,
   chatStreamEvent,
   chatUploadPrepared,
@@ -14,10 +16,13 @@ import { sanitizeLiveChatUrl, setLiveChatAuthHint } from './guards'
 import type {
   ActiveChatSession,
   ChatBootstrap,
+  ChatEditRequest,
+  ChatEditResponse,
   ChatPage,
   ChatPresenceRequest,
   ChatReactionRequest,
   ChatReactionResponse,
+  ChatRecallResponse,
   ChatSend,
   ChatSessionProbeResult,
   ChatStreamEvent,
@@ -331,16 +336,16 @@ async function parseErrorResponse(response: Response): Promise<LiveChatApiError>
 export async function fetchChatBootstrap(
   manager: LiveChatTokenManager,
   signal?: AbortSignal,
-  options?: { video?: boolean }
+  options?: { video?: boolean; readVersion?: boolean }
 ): Promise<ChatBootstrap> {
-  const includeVideo = options?.video ?? true
-  const response = await manager.fetchAuthorized(
-    includeVideo ? '/bootstrap?video=1' : '/bootstrap',
-    {
-      method: 'GET',
-      signal,
-    }
-  )
+  const params = new URLSearchParams()
+  if (options?.video ?? true) params.set('video', '1')
+  if (options?.readVersion ?? true) params.set('read_version', '1')
+  const qs = params.toString()
+  const response = await manager.fetchAuthorized(`/bootstrap${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    signal,
+  })
   if (!response.ok) throw await parseErrorResponse(response)
   return chatBootstrap.parse(await response.json())
 }
@@ -422,15 +427,66 @@ export async function updateChatMessageReaction(
   return chatReactionResponse.parse(await response.json())
 }
 
+export async function editChatMessage(
+  manager: LiveChatTokenManager,
+  messageId: string,
+  payload: ChatEditRequest,
+  signal?: AbortSignal
+): Promise<ChatEditResponse> {
+  const response = await manager.fetchAuthorized(
+    `/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  )
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatEditResponse.parse(await response.json())
+}
+
+export async function recallChatMessage(
+  manager: LiveChatTokenManager,
+  messageId: string,
+  signal?: AbortSignal
+): Promise<ChatRecallResponse> {
+  const response = await manager.fetchAuthorized(
+    `/messages/${encodeURIComponent(messageId)}/recall`,
+    {
+      method: 'POST',
+      signal,
+    }
+  )
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatRecallResponse.parse(await response.json())
+}
+
 export async function markChatRead(
   manager: LiveChatTokenManager,
-  lastReadSequenceId: string,
+  input:
+    | string
+    | {
+        lastReadSequenceId: string
+        seenLiveChatMessageId?: string
+        clientPlatform?: LiveChatClientPlatform
+      },
   signal?: AbortSignal
-): Promise<{ lastReadSequenceId: string; unreadCount: number }> {
+): Promise<{ lastReadSequenceId: string; unreadCount: number; version?: string }> {
+  const body =
+    typeof input === 'string'
+      ? { last_read_sequence_id: input, client_platform: 'web' as const }
+      : {
+          last_read_sequence_id: input.lastReadSequenceId,
+          ...(input.seenLiveChatMessageId
+            ? { seen_live_chat_message_id: input.seenLiveChatMessageId }
+            : {}),
+          client_platform: input.clientPlatform ?? ('web' as const),
+        }
   const response = await manager.fetchAuthorized('/read', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ last_read_sequence_id: lastReadSequenceId }),
+    body: JSON.stringify(body),
     signal,
   })
   if (!response.ok) throw await parseErrorResponse(response)
@@ -755,6 +811,7 @@ export async function consumeChatEventStream(
     surface?: LiveChatPresenceSurface
     visibility?: LiveChatPresenceVisibility
     clientPlatform?: LiveChatClientPlatform
+    readVersion?: boolean
     signal: AbortSignal
     onOpen?: () => void
     onEvent: (event: ChatStreamEvent, eventId?: string) => void
@@ -768,6 +825,9 @@ export async function consumeChatEventStream(
   }
 
   const params = new URLSearchParams()
+  if (options.readVersion) {
+    params.set('read_version', '1')
+  }
   if (!options.lastEventId && options.sinceSeq) {
     params.set('since_seq', options.sinceSeq)
   }
