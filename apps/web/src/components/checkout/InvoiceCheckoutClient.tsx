@@ -114,7 +114,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const [cardEpoch, setCardEpoch] = useState(0)
   const rotation = useRef(0)
   const [hydrated, setHydrated] = useState(false)
-  const [legacyFailedDismissed, setLegacyFailedDismissed] = useState(false)
   const emailEditedRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
   const resolveMarket = buildUnifiedResolveMarket(hydrated, shipping.country_code, billing.country_code, sameAddress)
@@ -301,7 +300,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
     flow.draft.markEdited()
     setError('')
-    setLegacyFailedDismissed(true)
     const update = kind === 'shipping' ? setShipping : setBilling
     const currentAddr = kind === 'shipping' ? shipping : billing
     const nextAddr: InvoiceAddressFormState = {
@@ -322,7 +320,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
 
   function handleSelectMethod(id: InvoiceProviderId) {
     setError('')
-    setLegacyFailedDismissed(true)
     if (selectedProvider === id) return
     flow.draft.markEdited()
     setChoice(id)
@@ -515,14 +512,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           <CardResources sandbox={cardSandbox} />
         ) : null
       }
-      banners={
-        invoice?.status === 'failed' && !payment.error && !legacyFailedDismissed ? (
-          <Alert variant="danger" title="Payment Failed">
-            Your last payment was unsuccessful. Check your details and try again or choose
-            another payment method.
-          </Alert>
-        ) : null
-      }
       summary={card ? <UnifiedCardSummary card={card} busy={actionBusy} selected={selectedIds}
         toggle={ids => { payment.switchMethod(); setSelectedIds(ids) }} /> : <InvoiceOrder invoice={invoice!} />}
       summaryFirst
@@ -552,7 +541,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
             emailEditedRef.current = true
             flow.draft.markEdited()
             setError('')
-            setLegacyFailedDismissed(true)
             setEmail(value)
             validation.markChanged(
               'invoice-email',
@@ -570,7 +558,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           onSameAddressChange={(checked) => {
             flow.draft.markEdited()
             setError('')
-            setLegacyFailedDismissed(true)
             setSameAddress(checked)
             if (checked) {
               validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))

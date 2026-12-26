@@ -42,10 +42,16 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     setInlineCard(null)
   }, [])
 
-  const apply = useCallback((next: PaymentView | null, options?: { silent?: boolean }) => {
+  const apply = useCallback((next: PaymentView | null, options?: { silent?: boolean; fromSubmit?: boolean }) => {
     active.current = next
     setCurrent(next)
     if (options?.silent || !next) return
+    if (next.channel !== 'ocean_card') {
+      if (options?.fromSubmit && next.error && next.safe_to_retry && next.error.code !== 'PAYMENT_FAILED') {
+        setError(paymentMessage(next.error.code))
+      }
+      return
+    }
     if (next.error && next.safe_to_retry) setError(paymentMessage(next.error.code))
     else if (next.status === 'failed') setError(failedPayment)
   }, [])
@@ -227,7 +233,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
         if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
       }
       retry.current = null
-      apply(next)
+      apply(next, { fromSubmit: true })
       if (next.status === 'created') setError('We’re preparing your payment. Please try again in a moment.')
       if ((next.status === 'expired' || next.status === 'cancelled') && next.next_action.type === 'none' && !next.error) {
         setError('Your previous payment attempt expired. Please try again.')

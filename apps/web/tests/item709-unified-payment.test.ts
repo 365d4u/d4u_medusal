@@ -814,11 +814,16 @@ test('FP-4 & FP-5: specific error code priority, silent switch/Back/refresh, cle
   await (runBackFail().confirm as (cancelled?: boolean) => Promise<void>)(true)
   assert.equal(runBackFail().error, '', 'cancelled Back confirm must not flash Payment Notice even if old intent failed')
 
-  // FP-5: /pay/return only appends ?payment_failed=1 for explicit PAYMENT_FAILED on non-cancelled returns;
-  // CheckoutPageClient & InvoiceCheckoutClient strip payment_failed from URL via history.replaceState.
+  // FP-5 & Boss Silent External Return:
+  // /pay/return ONLY appends ?payment_failed=1 for ocean_card explicit PAYMENT_FAILED on non-cancelled returns;
+  // Afterpay / Klarna / PayPal / Apple Pay redirect cleanly without ?payment_failed=1.
+  // CheckoutPageClient & InvoiceCheckoutClient strip payment_failed from URL via history.replaceState,
+  // and InvoiceCheckoutClient never renders a permanent historical invoice.status === 'failed' red banner.
   const returnSrc = readFileSync(new URL('../src/components/checkout/unified/UnifiedPaymentReturnClient.tsx', import.meta.url), 'utf8')
-  assert.match(returnSrc, /const explicitFailure = result\.status === 'failed' && result\.error\?\.code === 'PAYMENT_FAILED' && !body\.cancelled/)
+  assert.match(returnSrc, /const explicitFailure = result\.channel === 'ocean_card' && result\.status === 'failed' &&\s*result\.error\?\.code === 'PAYMENT_FAILED' && !body\.cancelled/)
   assert.match(returnSrc, /explicitFailure \? '\/checkout\?payment_failed=1' : '\/checkout'/)
+  assert.match(returnSrc, /const suffix = !card && result\.status === 'settled' \? '\/thank-you' : explicitFailure \? '\?payment_failed=1' : ''/)
+  assert.match(returnSrc, /view\.channel === 'ocean_card' && view\.status === 'failed' \? failedPayment/)
 
   const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
   assert.match(checkoutSrc, /params\.delete\('payment_failed'\)/)
@@ -827,5 +832,92 @@ test('FP-4 & FP-5: specific error code priority, silent switch/Back/refresh, cle
   const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
   assert.match(invoiceSrc, /params\.delete\('payment_failed'\)/)
   assert.match(invoiceSrc, /window\.history\.replaceState\(/)
-  assert.match(invoiceSrc, /!legacyFailedDismissed/)
+  assert.doesNotMatch(invoiceSrc, /title="Payment Failed"/)
+  assert.doesNotMatch(invoiceSrc, /banners=\{/)
+})
+
+test('external redirect channels stay silent on failed return/refresh/poll while ocean_card and submit start errors still surface', async () => {
+  for (const channel of ['afterpay', 'klarna', 'paypal', 'applepay_hosted'] as const) {
+    const failedView: PaymentView = {
+      ...view,
+      channel,
+      status: 'failed',
+      safe_to_retry: true,
+      error: { code: 'PAYMENT_FAILED' },
+      next_action: { type: 'none' },
+    }
+    const runExt = await createLiveHookHarness({
+      paymentRequest: async (path) => {
+        if (path === 'cart-status') return { current: failedView }
+        if (path === 'resolve') {
+          return {
+            channels: [channel, 'ocean_card'],
+            target_revision: 'a'.repeat(64),
+            currency_code: 'usd',
+            amount_cents: 15000,
+            current: { ...view, channel, status: 'awaiting_customer', safe_to_retry: true },
+          }
+        }
+        return failedView
+      },
+      confirmPayment: async () => failedView,
+    })
+    await runExt({ version: 1, target: { kind: 'cart', cart_id: 'cart_1' } }).refresh()
+    assert.equal(runExt({ version: 1, target: { kind: 'cart', cart_id: 'cart_1' } }).error, '', `${channel} cart-status failed must stay silent`)
+    await runExt().refresh()
+    assert.equal(runExt().error, '', `${channel} resolve failed must stay silent`)
+    await (runExt().confirm as (cancelled?: boolean) => Promise<void>)(false)
+    assert.equal(runExt().error, '', `${channel} non-cancelled confirm failed must stay silent`)
+    await (runExt().confirm as (cancelled?: boolean) => Promise<void>)(true)
+    assert.equal(runExt().error, '', `${channel} cancelled confirm failed must stay silent`)
+  }
+
+  // On-site ocean_card failures MUST still surface failedPayment (or sanitized card decline message) without locking retry.
+  const cardFailed: PaymentView = {
+    ...view,
+    channel: 'ocean_card',
+    status: 'failed',
+    safe_to_retry: true,
+    error: { code: 'PAYMENT_FAILED' },
+    next_action: { type: 'none' },
+  }
+  const runCard = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') {
+        return {
+          channels: ['ocean_card', 'afterpay'],
+          target_revision: 'a'.repeat(64),
+          currency_code: 'usd',
+          amount_cents: 15000,
+          current: { ...view, channel: 'ocean_card', status: 'awaiting_customer', safe_to_retry: true },
+        }
+      }
+      return cardFailed
+    },
+    confirmPayment: async () => cardFailed,
+  })
+  await runCard().refresh()
+  await (runCard().confirm as (cancelled?: boolean) => Promise<void>)(false)
+  assert.equal(runCard().error, failedPayment, 'ocean_card confirm failure must still display failedPayment')
+  assert.equal(runCard().current?.safe_to_retry, true, 'ocean_card failure must remain retryable')
+
+  runCard().decline('Insufficient funds')
+  assert.notEqual(runCard().error, '', 'ocean_card inline decline must still display a customer-facing message')
+
+  // External channel submit() start error (e.g. PAYMENT_START_REJECTED) still surfaces calm copy on the active click.
+  const runStartErr = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') {
+        return { channels: ['afterpay'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      }
+      if (path === 'intents') {
+        return { ...view, channel: 'afterpay', status: 'failed', safe_to_retry: true, error: { code: 'PAYMENT_START_REJECTED' }, next_action: { type: 'none' } }
+      }
+      return view
+    },
+    dispatchPayment: () => {},
+  })
+  await runStartErr().refresh()
+  await runStartErr().submit({ channel: 'afterpay' })
+  assert.equal(runStartErr().error, paymentMessage('PAYMENT_START_REJECTED'))
 })
