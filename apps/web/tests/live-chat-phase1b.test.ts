@@ -24,6 +24,7 @@ import {
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
   formatChannelFilterLabel,
+  formatChannelHeaderTag,
   formatExternalChannelBadge,
   formatReplyChannelBadge,
   formatReplyPreviewText,
@@ -43,6 +44,7 @@ import {
   sanitizeProductContext,
   sendChatMessage,
   setLiveChatAuthHint,
+  shouldGroupChatMessages,
   updateChatMessageReaction,
   upsertOptimisticMessage,
   type ChatReplyTo,
@@ -230,7 +232,7 @@ describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream E
     assert.equal(preview.senderRole, 'support')
     assert.equal(preview.deleted, false)
     assert.equal(preview.text?.length, 240)
-    assert.equal(formatReplySenderLabel(preview), '365D4U Support')
+    assert.equal(formatReplySenderLabel(preview), 'Concierge')
     assert.equal(formatReplyChannelBadge(preview.channel), 'via WhatsApp')
     assert.equal(formatReplyChannelBadge('live_chat'), null)
 
@@ -835,6 +837,7 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       'components/live-chat/LiveChatDesktopDrawer.tsx',
       'components/live-chat/OmniLiveChat.tsx',
       'components/live-chat/ChatEmojiPicker.tsx',
+      'components/live-chat/ChatIcons.tsx',
       'components/account/AccountMessagesClient.tsx',
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
@@ -861,8 +864,10 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       'utf8'
     )
     const userVisibleLiterals = [
-      '365D4U Support',
-      'All your conversations in one place',
+      '365D4U Concierge',
+      'Private Client Messaging',
+      'Unified history across all channels',
+      'All Channels',
       'Reconnecting…',
       'Other ways to reach us',
       'Earlier messages',
@@ -1273,6 +1278,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
       },
       '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -1281,6 +1287,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         buildReplyToPreview,
         canReactToMessage,
         formatChannelFilterLabel,
+        formatChannelHeaderTag,
         formatDateDivider: () => 'Today',
         formatExternalChannelBadge,
         formatMessageTime: () => '10:00 AM',
@@ -1292,6 +1299,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         lookupCachedProductContext: () => null,
         sanitizeLiveChatUrl,
         sanitizeProductContext,
+        shouldGroupChatMessages,
       },
       '@/hooks/useOmniChat': {
         useOmniChat: () => ({
@@ -1338,17 +1346,115 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
     const liveHtml = html.slice(liveIdx, waIdx)
     const waHtml = html.slice(waIdx)
 
-    // live_chat message has React button and interactive <button> pill with count 2 and mine=true
+    // live_chat message has React button, quick reaction buttons, and interactive <button> pill with count 2 and mine=true
     assert.match(liveHtml, /data-testid="live-chat-react-btn"/)
-    assert.match(liveHtml, /data-testid="live-chat-react-btn-mobile"/)
+    assert.match(liveHtml, /data-testid="live-chat-quick-reaction-/)
     assert.match(liveHtml, /<button[^>]*data-testid="live-chat-reaction-pill"[^>]*data-mine="true"/)
     assert.match(liveHtml, />2<\/span>/)
 
-    // whatsapp message has NO React button, still has Reply button, and renders read-only <span> pill
+    // whatsapp message has NO React button or quick reactions, still has Reply button, and renders read-only <span> pill
     assert.doesNotMatch(waHtml, /data-testid="live-chat-react-btn"/)
-    assert.doesNotMatch(waHtml, /data-testid="live-chat-react-btn-mobile"/)
+    assert.doesNotMatch(waHtml, /data-testid="live-chat-quick-reaction-/)
     assert.match(waHtml, /data-testid="live-chat-reply-btn"/)
     assert.match(waHtml, /<span[^>]*data-testid="live-chat-reaction-pill"[^>]*data-readonly="true"/)
     assert.doesNotMatch(waHtml, /<button[^>]*data-testid="live-chat-reaction-pill"/)
+  })
+})
+
+describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Message Grouping', () => {
+  it('groups consecutive messages from the same sender and channel within 5 minutes and splits otherwise', () => {
+    const base = makeMessage({
+      id: 'g1',
+      senderRole: 'support',
+      channel: 'instagram',
+      occurredAt: '2026-12-26T15:15:00.000Z',
+    })
+    assert.equal(
+      shouldGroupChatMessages(base, makeMessage({
+        ...base,
+        id: 'g2',
+        occurredAt: '2026-12-26T15:19:59.000Z',
+      })),
+      true
+    )
+    assert.equal(
+      shouldGroupChatMessages(base, makeMessage({
+        ...base,
+        id: 'g3',
+        occurredAt: '2026-12-26T15:20:01.000Z',
+      })),
+      false
+    )
+    assert.equal(
+      shouldGroupChatMessages(base, makeMessage({
+        ...base,
+        id: 'g4',
+        senderRole: 'customer',
+        occurredAt: '2026-12-26T15:16:00.000Z',
+      })),
+      false
+    )
+    assert.equal(
+      shouldGroupChatMessages(base, makeMessage({
+        ...base,
+        id: 'g5',
+        channel: 'live_chat',
+        occurredAt: '2026-12-26T15:16:00.000Z',
+      })),
+      false
+    )
+    assert.equal(formatChannelHeaderTag('live_chat'), null)
+    assert.equal(formatChannelHeaderTag('instagram'), 'Instagram')
+  })
+
+  it('uses custom 1.5px SVG icons in ChatIcons.tsx with zero lucide dependency in OmniLiveChat and Haute Atelier layout', () => {
+    const iconsSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatIcons.tsx'),
+      'utf8'
+    )
+    assert.ok(iconsSrc.includes("viewBox: '0 0 20 20'"))
+    assert.ok(iconsSrc.includes('strokeWidth = 1.5'))
+    assert.ok(iconsSrc.includes('strokeWidth = 1.75'))
+    for (const exportName of [
+      'PhotoIcon',
+      'SpinnerIcon',
+      'EmojiIcon',
+      'SendArrowIcon',
+      'MoreHorizontalIcon',
+      'ExpandIcon',
+      'CloseIcon',
+      'ChevronDownIcon',
+      'ReplyIcon',
+      'ReactSmilePlusIcon',
+      'CheckIcon',
+    ]) {
+      assert.ok(
+        iconsSrc.includes(`export function ${exportName}`),
+        `ChatIcons.tsx must export ${exportName}`
+      )
+    }
+
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      omniSrc.includes("from 'lucide-react'"),
+      false,
+      'OmniLiveChat should use unified ChatIcons instead of lucide-react'
+    )
+    assert.ok(omniSrc.includes('data-testid="live-chat-composer-box"'))
+    assert.ok(omniSrc.includes('data-testid="live-chat-channel-filter-trigger"'))
+    assert.ok(omniSrc.includes('365D4U Concierge'))
+    assert.ok(omniSrc.includes('Private Client Messaging'))
+    assert.ok(omniSrc.includes('Unified history across all channels'))
+
+    const pickerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatEmojiPicker.tsx'),
+      'utf8'
+    )
+    for (const label of ['POPULAR', 'JEWELRY', 'HANDS', 'STATUS']) {
+      assert.ok(pickerSrc.includes(`'${label}'`), `ChatEmojiPicker must include tab ${label}`)
+    }
   })
 })
