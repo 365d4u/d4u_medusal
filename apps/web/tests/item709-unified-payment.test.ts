@@ -921,3 +921,52 @@ test('external redirect channels stay silent on failed return/refresh/poll while
   await runStartErr().submit({ channel: 'afterpay' })
   assert.equal(runStartErr().error, paymentMessage('PAYMENT_START_REJECTED'))
 })
+
+test('Hosted Apple Pay is enabled and submittable across /checkout, /pay, and /payit without ApplePaySession (aligned with origin/main)', async () => {
+  // 1. /checkout restores paymentPolicy.applepay_hosted || applePaySupported.
+  const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
+  assert.match(checkoutSrc, /return paymentPolicy\.applepay_enabled && \(paymentPolicy\.applepay_hosted \|\| applePaySupported\)/)
+
+  // 2. Unified /pay/[token], /pay/deposit/[handle], and /payit/[id]/[token] treat resolved applepay_hosted as available: true
+  // with no non-Safari disabling or "Use a compatible Apple device." grey-out reason.
+  const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
+  assert.match(invoiceSrc, /const availableMethods = \(quote\?\.channels \?\? \[\]\)\.map\(channel => \(\{\s*channel, id: options\[channel\]\[0\], available: true,\s*\}\)\)/)
+  assert.doesNotMatch(invoiceSrc, /Use a compatible Apple device\./)
+
+  // 3. Submitting applepay_hosted in useUnifiedPaymentFlow succeeds and dispatches without window.ApplePaySession.
+  const dispatched: string[] = []
+  const runApple = await createLiveHookHarness({
+    paymentRequest: async (path, body) => {
+      if (path === 'resolve') {
+        return {
+          channels: ['paypal', 'ocean_card', 'applepay_hosted'],
+          target_revision: 'a'.repeat(64),
+          currency_code: 'usd',
+          amount_cents: 15000,
+          current: null,
+        }
+      }
+      if (path === 'intents') {
+        assert.equal((body as { channel?: string }).channel, 'applepay_hosted')
+        return {
+          ...view,
+          ref: 'upi_apple_hosted',
+          channel: 'applepay_hosted',
+          status: 'awaiting_customer',
+          safe_to_retry: true,
+          next_action: {
+            type: 'ocean_hosted_post',
+            url: 'https://test-secure.oceanpayment.com/gateway/service/pay',
+            fields: { methods: 'ApplePay', order_number: 'AP123' },
+          },
+        }
+      }
+      return view
+    },
+    dispatchPayment: (v) => dispatched.push(v.ref + ':' + v.channel),
+  })
+  await runApple().refresh()
+  await runApple().submit({ channel: 'applepay_hosted', sandbox: true })
+  assert.deepEqual(dispatched, ['upi_apple_hosted:applepay_hosted'])
+  assert.equal(runApple().error, '')
+})

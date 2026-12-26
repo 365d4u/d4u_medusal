@@ -163,7 +163,7 @@ describe('Item 301 + Item 686 Unit: Footer vector badges and production checkout
       ...baseInvoice,
       payment_config: { ...baseInvoice.payment_config, applepay_hosted: true },
     }, false)
-    assert.ok(!hosted.some(m => m.id === 'pp_oceanpayment-applepay_oceanpayment' && m.available))
+    assert.ok(hosted.some(m => m.id === 'pp_oceanpayment-applepay_oceanpayment' && m.available))
     assert.equal(isInvoiceOceanProvider('pp_oceanpayment_oceanpayment'), true)
 
     // Backend eligibility, billing market and currency must all agree.

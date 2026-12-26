@@ -247,8 +247,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   }, [invoice, receiptMode])
 
   const availableMethods = (quote?.channels ?? []).map(channel => ({
-    channel, id: options[channel][0], available: channel !== 'applepay_hosted' || flow.applePaySupported,
-    unavailableReason: channel === 'applepay_hosted' ? 'Use a compatible Apple device.' : undefined,
+    channel, id: options[channel][0], available: true,
   }))
   const selected = availableMethods.find(method => method.id === choice && method.available) ??
     availableMethods.find(method => method.available)
@@ -496,7 +495,6 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       isCard,
       isApplePay: method.id === 'pp_oceanpayment-applepay_oceanpayment',
       available: method.available,
-      unavailableReason: method.unavailableReason,
       radioTestId: 'invoice-method-' + method.id,
       detailNote,
     }

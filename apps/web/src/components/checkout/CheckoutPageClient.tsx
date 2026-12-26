@@ -1120,7 +1120,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
           return installmentMarket(billingCountry, cart?.currency_code)
         }
         if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
-          return paymentPolicy.applepay_enabled && applePaySupported
+          return paymentPolicy.applepay_enabled && (paymentPolicy.applepay_hosted || applePaySupported)
         }
         return true
       })

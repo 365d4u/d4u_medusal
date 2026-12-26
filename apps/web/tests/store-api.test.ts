@@ -2043,12 +2043,12 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
       installment_countries: ['US'],
     }
 
-    // Hosted and embedded Apple Pay both require a compatible device.
+    // All 5 channels visible in canonical order on desktop Chrome (applePaySupported=false) when applepay_hosted=true
     const allFive = resolvePaymentCardChannels({
       policy: fullPolicy,
       currencyCode: 'usd',
       billingCountry: 'US',
-      applePaySupported: true,
+      applePaySupported: false,
     })
     assert.deepEqual(
       allFive.map((c) => c.id),
@@ -2117,7 +2117,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         billingCountry: 'US',
         applePaySupported: false,
       }).map((c) => c.id),
-      ['paypal_ppcp', 'ocean_card']
+      ['paypal_ppcp', 'ocean_card', 'ocean_applepay']
     )
 
     // requireCityAndPostal enforces city and postal_code for card checkout
