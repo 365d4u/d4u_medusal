@@ -125,7 +125,9 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
     kind=CASE WHEN is_local THEN kind ELSE $7 END,
     attachments_json=CASE WHEN is_local OR $8 THEN attachments_json ELSE $9 END,
     crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now(),
-    reply_to_message_id=coalesce(reply_to_message_id,$14),reply_to_external_message_id=$15,reply_to_crm_message_id=$16
+    reply_to_message_id=coalesce(reply_to_message_id,$14),
+    reply_to_external_message_id=coalesce($15,reply_to_external_message_id),
+    reply_to_crm_message_id=coalesce($16,reply_to_crm_message_id)
     WHERE id=$1 RETURNING *`,[old.id,data.canonical_crm_id,data.crm_message_id,data.crm_conversation_id,status,
     data.text,data.kind==='text'?'text':'media',sameFiles,JSON.stringify(files),data.revision,data.is_edited,
     data.edited_at,JSON.stringify(data.cards),target?.id,ref.reply_to_external_message_id,ref.reply_to_crm_message_id])
