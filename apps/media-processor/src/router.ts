@@ -10,7 +10,11 @@ export interface Settings {
 }
 const poc = 'c365/order-media-poc'
 const stages = ['sketch', 'cad', 'wax', 'casting', 'finished']
-const error = (status: number) => Response.json({ ok: false }, { status })
+const containerStatuses = [400, 401, 403, 404, 413, 422, 429, 500, 502, 503, 504] as const
+type ErrorCode = 'not_found' | 'secret_missing' | 'unauthorized' | 'body_too_large' | 'invalid_request'
+  | 'container_fetch_failed' | 'container_http_other' | `container_http_${typeof containerStatuses[number]}`
+  | 'metadata_invalid' | 'r2_head_failed' | 'r2_put_failed' | 'r2_delete_failed'
+const error = (status: number, code: ErrorCode) => Response.json({ ok: false, code }, { status })
 const elapsed = (start: number) => Date.now() - start
 
 async function readBody(request: Request) {
@@ -43,11 +47,31 @@ function metadata(headers: Headers, kind: string, limit: number) {
   const bytes = number('Output-Bytes', 1)
   const source_bytes = number('Source-Bytes', 1)
   if (!sha256 || !/^[a-f0-9]{64}$/.test(sha256) || headers.get('X-Media-Ext') !== ext
-    || headers.get('Content-Type') !== content_type || headers.get('Content-Length') !== String(bytes)
+    || headers.get('Content-Type') !== content_type
+    || (headers.has('Content-Length') && headers.get('Content-Length') !== String(bytes))
     || source_bytes > limit || bytes > limits[kind as keyof typeof limits]) throw Error()
   return { sha256, ext, content_type, bytes, source_bytes, width: number('Media-Width', 1),
     height: number('Media-Height', 1), duration_ms: number('Media-Duration-Ms'),
     download_ms: number('Download-Ms'), transcode_ms: number('Transcode-Ms') }
+}
+
+async function putStream(bucket: R2Bucket, key: string, body: ReadableStream<Uint8Array>,
+  bytes: number, options: R2PutOptions) {
+  if (typeof FixedLengthStream === 'undefined') return bucket.put(key, body, options)
+
+  // R2 needs a known length even when the container proxy returns chunked data.
+  const fixed = new FixedLengthStream(bytes)
+  const controller = new AbortController()
+  const pipe = body.pipeTo(fixed.writable, { signal: controller.signal })
+  try {
+    await Promise.all([pipe, Promise.resolve().then(() => bucket.put(key, fixed.readable, options))])
+  } catch (err) {
+    controller.abort()
+    // A rejected put may leave the producer blocked on backpressure.
+    if (!fixed.readable.locked) await fixed.readable.cancel().catch(() => {})
+    await pipe.catch(() => {})
+    throw err
+  }
 }
 
 export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>) {
@@ -55,27 +79,29 @@ export async function route(request: Request, env: Settings, send: (req: Request
   const path = new URL(request.url).pathname
   if (request.method === 'GET' && path === '/health')
     return Response.json({ ok: true, service: 'd4u-media-processor' })
-  if (request.method !== 'POST' || !['/process', '/poc/cleanup'].includes(path)) return error(404)
+  if (request.method !== 'POST' || !['/process', '/poc/cleanup'].includes(path)) return error(404, 'not_found')
   const secret = env.MEDIA_PROCESSOR_HMAC_SECRET
-  if (!secret) return error(503)
+  if (!secret) return error(503, 'secret_missing')
   const ts = request.headers.get('X-Timestamp')
   const signature = request.headers.get('X-Signature')
-  if (!fresh(ts) || !signature) return error(401)
+  if (!fresh(ts) || !signature) return error(401, 'unauthorized')
   let data
   try {
     const raw = await readBody(request)
-    if (raw === null) return error(413)
-    if (!await verify(secret, [ts, 'POST', path, raw].join('\n'), signature)) return error(401)
+    if (raw === null) return error(413, 'body_too_large')
+    if (!await verify(secret, [ts, 'POST', path, raw].join('\n'), signature)) return error(401, 'unauthorized')
     data = JSON.parse(raw)
-    if (!data || typeof data !== 'object') return error(400)
-  } catch { return error(400) }
+    if (!data || typeof data !== 'object') return error(400, 'invalid_request')
+  } catch { return error(400, 'invalid_request') }
 
+  let failure: ErrorCode = 'container_fetch_failed'
   let response: Response | undefined
   try {
     if (path === '/poc/cleanup') {
       const key = data.r2_key
       if (typeof key !== 'string' || !/^c365\/order-media-poc\/(sketch|cad|wax|casting|finished)\/([a-f0-9]{2})\/\2[a-f0-9]{62}\.(webp|mp4)$/.test(key))
-        return error(400)
+        return error(400, 'invalid_request')
+      failure = 'r2_delete_failed'
       await env.MEDIA_BUCKET.delete(key)
       return Response.json({ ok: true, r2_key: key })
     }
@@ -85,7 +111,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
     if (!stages.includes(stage) || ![poc, 'c365/order-media'].includes(key_prefix)
       || (env.POC_ONLY !== 'false' && key_prefix !== poc)
       || !env.ALLOWED_KEY_PREFIXES.split(',').includes(key_prefix)
-      || !validJob(job) || !allowedUrl(download_url, env.ALLOWED_DOWNLOAD_HOSTS)) return error(400)
+      || !validJob(job) || !allowedUrl(download_url, env.ALLOWED_DOWNLOAD_HOSTS)) return error(400, 'invalid_request')
 
     const body = JSON.stringify(job)
     const nonce = crypto.randomUUID()
@@ -96,18 +122,25 @@ export async function route(request: Request, env: Settings, send: (req: Request
       headers: { 'Content-Type': 'application/json', 'X-Nonce': nonce, 'X-Timestamp': timestamp,
         'X-Signature': await sign(internal, [timestamp, nonce, body].join('\n')) } }))
     const container_ms = elapsed(sent)
-    if (response.status !== 200 || !response.body)
-      return error([413, 422, 429, 504].includes(response.status) ? response.status : 502)
+    if (response.status !== 200) {
+      const status = containerStatuses.find(value => value === response?.status)
+      return error([413, 422, 429, 504].includes(response.status) ? response.status : 502,
+        status ? `container_http_${status}` : 'container_http_other')
+    }
+    failure = 'metadata_invalid'
+    if (!response.body) return error(502, failure)
     const { download_ms, transcode_ms, ...info } = metadata(response.headers, media_kind, max_bytes)
     const { sha256, ext, content_type } = info
     const r2_key = [key_prefix, stage, sha256.slice(0, 2), sha256 + '.' + ext].join('/')
+    failure = 'r2_head_failed'
     const headStart = Date.now()
     const reused = !!await env.MEDIA_BUCKET.head(r2_key)
     const r2_head_ms = elapsed(headStart)
     let r2_put_ms = 0
     if (!reused) {
       const putStart = Date.now()
-      await env.MEDIA_BUCKET.put(r2_key, response.body, {
+      failure = 'r2_put_failed'
+      await putStream(env.MEDIA_BUCKET, r2_key, response.body, info.bytes, {
         httpMetadata: { contentType: content_type, cacheControl: 'public, max-age=31536000, immutable' },
         customMetadata: { sha256, stage }, sha256
       })
@@ -115,7 +148,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
     }
     return Response.json({ ok: true, ...info, reused, r2_key, public_url: env.PUBLIC_CDN_BASE + '/' + r2_key,
       timings: { download_ms, transcode_ms, container_ms, r2_head_ms, r2_put_ms, total_ms: elapsed(start) } })
-  } catch { return error(502) }
+  } catch { return error(502, failure) }
   finally {
     if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {})
   }

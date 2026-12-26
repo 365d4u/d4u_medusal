@@ -15,7 +15,9 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
   let busy = false
   return createServer(async (req, res) => {
     const abort = new AbortController()
-    res.once('close', () => abort.abort())
+    res.once('close', () => {
+      if (!res.writableFinished) abort.abort()
+    })
     let dir, acquired = false
     try {
       if (req.method !== 'POST' || req.url !== '/transcode') throw failure(404)

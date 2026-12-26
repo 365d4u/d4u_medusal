@@ -113,3 +113,71 @@ test('cleanup rejects missing authentication and cross-route signature', async (
   assert.equal((await route(req, settings, assert.fail)).status, 401)
   assert.equal((await route(signed(payload, '/poc/cleanup'), {}, assert.fail)).status, 503)
 })
+
+const output = Buffer.from('chunked media')
+function chunked(body, extra = {}) {
+  return new Response(body, { headers: {
+    'Content-Type': 'image/webp', 'X-Media-Ext': 'webp',
+    'X-Media-Sha256': createHash('sha256').update(output).digest('hex'),
+    'X-Media-Width': 2, 'X-Media-Height': 1, 'X-Media-Duration-Ms': 0,
+    'X-Source-Bytes': 100, 'X-Output-Bytes': output.length,
+    'X-Download-Ms': 7, 'X-Transcode-Ms': 8, ...extra
+  } })
+}
+
+test('chunked container output is piped into a known-length R2 stream', async t => {
+  let fixed
+  globalThis.FixedLengthStream = class extends TransformStream {
+    constructor(bytes) {
+      super()
+      this.bytes = bytes
+      fixed = this
+    }
+  }
+  t.after(() => { delete globalThis.FixedLengthStream })
+  const bucket = {
+    head: () => null,
+    async put(key, stream) {
+      assert.equal(stream, fixed.readable)
+      assert.equal(fixed.bytes, output.length)
+      assert.deepEqual(Buffer.from(await new Response(stream).arrayBuffer()), output)
+    }
+  }
+  const env = { ...settings, MEDIA_BUCKET: bucket }
+  const response = chunked(new ReadableStream({
+    start(c) { c.enqueue(output.subarray(0, 3)); c.enqueue(output.subarray(3)); c.close() }
+  }))
+  assert.equal(response.headers.has('Content-Length'), false)
+  const receipt = await route(signed(job), env, async () => response)
+  assert.equal(receipt.status, 200)
+  assert.equal((await receipt.json()).bytes, output.length)
+  assert.ok(fixed)
+
+  let cancelled = false
+  bucket.put = async () => { throw Error(secret) }
+  const failed = await route(signed(job), env, async () => chunked(new ReadableStream({
+    start(c) { c.enqueue(output) },
+    cancel() { cancelled = true }
+  })))
+  assert.equal(failed.status, 502)
+  assert.deepEqual(await failed.json(), { ok: false, code: 'r2_put_failed' })
+  assert.ok(cancelled)
+})
+
+test('diagnostics expose only fixed codes and reject conflicting lengths', async () => {
+  const fail = () => { throw Error(secret + job.download_url) }
+  const env = { ...settings, MEDIA_BUCKET: { head: fail, delete: fail } }
+  const check = async (send, code, req = signed(job)) => {
+    const res = await route(req, env, send)
+    assert.equal(res.status, 502)
+    assert.deepEqual(await res.json(), { ok: false, code })
+  }
+  await check(fail, 'container_fetch_failed')
+  for (const status of [401, 502, 503, 599])
+    await check(() => new Response(secret, { status }), 'container_http_' + (status === 599 ? 'other' : status))
+  await check(() => chunked(output, { 'Content-Length': '1' }), 'metadata_invalid')
+  await check(() => chunked(output), 'r2_head_failed')
+  await check(fail, 'r2_delete_failed', signed({
+    r2_key: 'c365/order-media-poc/wax/aa/' + 'a'.repeat(64) + '.webp'
+  }, '/poc/cleanup'))
+})
