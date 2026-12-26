@@ -1,3 +1,5 @@
+import { graphileTracking, queueTracking } from '../../lib/tracking/queue'
+import { websiteTransaction } from '../../worker/enqueue'
 import { randomUUID } from 'node:crypto'
 import { boundMetaFbc, metaFbc } from '../../shared/contracts'
 import { database } from '../payment-shared/security'
@@ -166,12 +168,18 @@ export async function mergeAttribution(db: TrackingDatabase, target: TrackingTar
 
 export async function enqueue(db: TrackingDatabase, target: TrackingTarget, event: TrackingPayload) {
   const {event_id,event_name,source,order_type,payment_stage,currency,value_cents} = event
-  const result = await db.query(`INSERT INTO d4u_tracking_outbox_event
+  const insert = (connection: TrackingDatabase) => connection.query<{id:string;source:string;max_retries:number}>(`INSERT INTO d4u_tracking_outbox_event
     (id,event_id,event_name,source,entity_type,entity_id,customer_id,order_type,payment_stage,currency,value_cents,payload_json)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (event_id) DO NOTHING RETURNING id`,
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (event_id) DO NOTHING RETURNING id,source,max_retries`,
     [randomUUID(),event_id,event_name,source,target.entity_type,target.entity_id,target.customer_id ?? null,
       order_type,payment_stage,currency,value_cents,JSON.stringify(event)])
-  return !!result.rows.length
+  if (!graphileTracking()) return !!(await insert(db)).rows.length
+  return websiteTransaction(db,async tx=>{
+    const {rows:[row]} = await insert(tx)
+    if (!row) return false
+    await queueTracking(tx,row)
+    return true
+  })
 }
 
 export function publicEvent({lease_token,...row}: TrackingOutboxEvent & { lease_token?: string }): TrackingOutboxEvent {
