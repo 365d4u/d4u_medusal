@@ -4,7 +4,6 @@ import { paymentConnections, encryptConnections, decryptConnections, environment
 import { assertMethodEnabled } from '../lib/store-management'
 import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
-import { paypalShipping } from '../modules/paypal/shipping'
 import { cancelOceanOrder, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
 import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
@@ -311,10 +310,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const backUrl = returnUrl.href
         const cancelUrl = new URL(backUrl)
         cancelUrl.searchParams.set('cancelled', '1')
-        const delivery = paypalShipping(shipping)
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
-          intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...delivery.unit, amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
-          payment_source: { paypal: { experience_context: { brand_name:'365D4U', shipping_preference:delivery.shipping_preference, user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
+          intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
+          payment_source: { paypal: { experience_context: { brand_name:'365D4U', user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
         }, sha256(i.intent_no).slice(0,32))
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(

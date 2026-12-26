@@ -176,14 +176,15 @@ test('PayPal checkout sends the frozen Orders v2 request and idempotency key',as
       assert.equal(new Headers(init?.headers).get('PayPal-Request-Id'),'72222b346d94bb3c378f8bb9d94545e2')
       assert.equal(init?.body,'{"intent":"CAPTURE","purchase_units":[{"custom_id":"'+intent_no+
         '","amount":{"value":"12.34","currency_code":"USD"}}],"payment_source":{"paypal":{"experience_context":'+
-        '{"brand_name":"365D4U","shipping_preference":"NO_SHIPPING","user_action":"PAY_NOW",'+
+        '{"brand_name":"365D4U","user_action":"PAY_NOW",'+
         '"return_url":"https://shop.example.test/pay/return?ref=709",'+
         '"cancel_url":"https://shop.example.test/pay/return?ref=709&cancelled=1"}}}}')
       return Response.json({id:'ORDER709',purchase_units:[{custom_id:intent_no,payee:{merchant_id:'MERCHANT'},
         amount:{value:'12.34',currency_code:'USD'}}]})
     }})
   const order=await gateway.createSession({intent_no,payment_config_version:1,payment_provider:'paypal_ppcp',
-    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{})
+    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{},undefined,undefined,
+    {first_name:'Test',last_name:'Buyer',address_1:'123 Main St',country_code:'us'})
   assert.equal(order.id,'ORDER709')
 })
 
