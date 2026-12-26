@@ -2,7 +2,7 @@ import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { Redis } from 'ioredis'
 import { chatStreamEvent, type ChatStreamEvent, type ChatStreamQuery, type LiveChatClaims } from './contracts'
-import { visible, scope, publicMessages } from './db/messages'
+import { timeline, scope, publicMessages } from './db/messages'
 import { ChatError, type Config } from './config'
 import { Presence } from './presence'
 
@@ -121,7 +121,7 @@ export class Streams {
     push({type:'ready',connection_id})
     try {
       if (since!==undefined) {
-        const {rows} = await pool.query(`SELECT m.* ${visible} AND m.sequence_id>$4 ORDER BY m.sequence_id LIMIT 101`,
+        const {rows} = await pool.query(`SELECT m.* ${timeline} AND m.sequence_id>$4 ORDER BY m.sequence_id LIMIT 101`,
           [...scope(a),since])
         if (rows.length>100) push({type:'resync.required'})
         else for (const message of await publicMessages(pool,a,rows)) push({type:'message.upserted',message})

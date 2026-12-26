@@ -2,7 +2,7 @@ import type { TaskList } from 'graphile-worker'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Config } from '../config'
-import { crmInbound, crmReactionUpdated, crmReceipt, type CrmInbound } from '../contracts'
+import { crmInbound, crmMessageMutation, crmReactionUpdated, crmReceipt, type CrmInbound } from '../contracts'
 import { signature } from '../crm-bridge/signature'
 import { inScope } from '../db/replies'
 import type { Media } from '../media'
@@ -28,14 +28,22 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
   const list:TaskList = {async deliver_message_to_crm(payload,{job}) {
     const {external} = z.object({external:z.string()}).parse(payload)
     try {
-      const {rows:[m]} = await pool.query(`SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
-        m.kind,m.text,m.context_json,m.occurred_at,m.attachments_json,m.allow_crm_history AS queued_history,
+      // Claim and snapshot in one statement. Concurrent edits either fold into
+      // this payload or enqueue a later version, never change a create retry.
+      const {rows:[m]} = await pool.query(`WITH claimed AS (
+        UPDATE chat_messages SET
+          crm_delivery_text=CASE WHEN crm_delivery_claimed_at IS NULL THEN text ELSE crm_delivery_text END,
+          crm_mutation_synced_version=CASE WHEN crm_delivery_claimed_at IS NULL
+            THEN customer_mutation_version ELSE crm_mutation_synced_version END,
+          crm_delivery_claimed_at=coalesce(crm_delivery_claimed_at,clock_timestamp())
+        WHERE external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued' RETURNING *
+      ) SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
+        m.kind,m.crm_delivery_text AS text,m.context_json,m.occurred_at,m.attachments_json,m.allow_crm_history AS queued_history,
         b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.login_email,b.external_conversation_id,
         r.external_message_id AS reply_external,r.crm_message_id AS reply_crm,r.channel AS reply_channel
-        FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
+        FROM claimed m JOIN chat_customer_bindings b USING(medusa_customer_id)
         LEFT JOIN chat_messages r ON r.id=m.reply_to_message_id AND r.medusa_customer_id=m.medusa_customer_id
-          AND NOT r.is_deleted AND ${inScope('r',true)}
-        WHERE m.external_message_id=$1 AND m.is_local AND NOT m.is_deleted AND m.delivery_status='queued'`,[external])
+          AND NOT r.is_deleted AND ${inScope('r',true)}`,[external])
       if (!m) return
       const owner = m.medusa_customer_id
       const allowed = m.queued_history && m.allow_crm_history
@@ -65,9 +73,9 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       })
       await post(config,input)
       // The RabbitMQ echo can arrive before the HTTP response. Never regress delivered to sent.
-      const result = await pool.query(`UPDATE chat_messages SET delivery_status='sent',updated_at=now()
-        WHERE external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued'`,[external])
-      if (result.rowCount) await streams.publish(owner,m,{type:'message.status',id:m.id,deliveryStatus:'sent'})
+      const {rows:[sent]} = await pool.query(`UPDATE chat_messages SET delivery_status='sent',crm_delivery_text=NULL,updated_at=now()
+        WHERE external_message_id=$1 AND is_local AND delivery_status='queued' RETURNING is_deleted`,[external])
+      if (sent && !sent.is_deleted) await streams.publish(owner,m,{type:'message.status',id:m.id,deliveryStatus:'sent'})
     } catch {
       if (job.attempts>=job.max_attempts) {
         const {rows:[m]} = await pool.query(`UPDATE chat_messages m SET delivery_status='failed',updated_at=now()
@@ -80,6 +88,52 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       throw Error('CRM delivery failed')
     }
   }}
+  list.delete_revoked_chat_media = async payload=>{
+    const {id} = z.object({id:z.string()}).parse(payload)
+    try { await media.deleteRevoked(id) }
+    catch { throw Error('Revoked media cleanup failed') }
+  }
+  if (config.LIVE_CHAT_EDIT_RECALL_ENABLED) list.deliver_message_mutation_to_crm = async payload=>{
+    if (!config.LIVE_CHAT_EDIT_RECALL_ENABLED || config.CRM_LIVE_CHAT_DRY_RUN || !config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL) return
+    try {
+      const {version,event} = z.object({version:z.int().positive(),event:crmMessageMutation}).parse(payload)
+      const {rows:[target]} = await pool.query(`SELECT m.id,m.is_deleted,m.delivery_status,m.crm_mutation_synced_version,
+          m.customer_mutation_version,b.allow_crm_history,
+          coalesce(b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id) AS crm_id
+        FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
+        WHERE m.medusa_customer_id=$1 AND b.external_conversation_id=$2 AND m.external_message_id=$3
+          AND m.channel='live_chat' AND m.is_local AND m.direction='inbound' AND m.sender_role='customer'
+          AND NOT m.is_history AND ($4::text IS NULL OR m.crm_message_id=$4)`,
+      [event.medusa_customer_id,event.external_conversation_id,event.external_message_id,event.crm_message_id])
+      if (!target || version<=target.crm_mutation_synced_version) return
+      const recall = event.event_type==='customer.message.recalled'
+      if ((recall && !target.is_deleted) || version>target.customer_mutation_version) return
+      const accepted = ['sent','delivered'].includes(target.delivery_status)
+      // Graphile serializes the queue but a backed-off predecessor can be
+      // overtaken. After an ambiguous create and recall, never retry content:
+      // only the terminal event may go out by external_message_id.
+      if (!accepted && target.is_deleted && !recall) return
+      if (accepted ? version!==target.crm_mutation_synced_version+1 : !recall) {
+        // A deferred create/edit must not consume a later version's HTTP
+        // retry budget. Re-enqueue behind the first missing version.
+        const key = accepted ? 'lc_mut_'+target.id+'_'+(target.crm_mutation_synced_version+1) : event.external_message_id
+        const delayed = await pool.query(`SELECT graphile_worker.add_job('deliver_message_mutation_to_crm',
+          $1::json,queue_name:=$2,job_key:=$3,max_attempts:=$4,
+          run_at:=greatest(now(),j.run_at)+interval '1 second')
+          FROM graphile_worker.jobs j WHERE j.key=$5 AND j.attempts<j.max_attempts`,
+        [{version,event},event.medusa_customer_id,event.external_event_id,config.LIVE_CHAT_MAX_ATTEMPTS,key])
+        if (delayed.rowCount) return
+        throw Error('Awaiting predecessor')
+      }
+      if (event.account_id!==config.CRM_LIVE_CHAT_ACCOUNT_ID ||
+          (event.crm_id && target.allow_crm_history && event.crm_id!==target.crm_id)) throw Error('Binding changed')
+      await post(config,target.allow_crm_history ? event : {...event,crm_id:null,cus_code:null})
+      await pool.query(`UPDATE chat_messages SET crm_mutation_synced_version=greatest(crm_mutation_synced_version,$2)
+        WHERE id=$1`,[target.id,version])
+    } catch {
+      throw Error('CRM message mutation delivery failed')
+    }
+  }
   // Keep jobs pending if delivery is switched off during a rollout.
   if (config.CRM_LIVE_CHAT_SEND_REACTIONS) list.deliver_reaction_to_crm = async payload=>{
     if (config.CRM_LIVE_CHAT_DRY_RUN || !config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL) return

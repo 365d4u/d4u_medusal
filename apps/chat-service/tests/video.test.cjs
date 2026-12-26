@@ -175,6 +175,49 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
       }
     }
   })
+  await t.test('recall revokes only the last reference to images and videos and deletes the R2 objects',async()=>{
+    c.LIVE_CHAT_EDIT_RECALL_ENABLED = true
+    const video = (await req('messages')).messages.find(m=>m.attachments[0]?.uploadId===ids[0])
+    const copy = await req('messages',{client_message_id:'share',upload_ids:[ids[0]]},201)
+    const image = await req('uploads/prepare',{mime_type:'image/png',file_name:'recall.png',size_bytes:12})
+    mime = 'image/png'
+    await req('uploads/complete',{upload_id:image.uploadId})
+    const photo = await req('messages',{client_message_id:'pic',upload_ids:[image.uploadId]},201)
+    const recall = m=>req('messages/'+m.id+'/recall',{})
+    const before = removed
+    await recall(copy)
+    await req('media/'+ids[0]+'/url')
+    assert.equal(removed,before)
+    for (const m of [photo,video]) {
+      const edit = await app.inject({method:'PATCH',url:'/v1/chat/messages/'+m.id,headers:{authorization:owner},payload:{text:'no'}})
+      assert.equal(edit.statusCode,400)
+      assert.equal(edit.json().code,'EDIT_NOT_SUPPORTED')
+      const {message} = await recall(m)
+      assert.equal(message.isDeleted,true)
+      assert.deepEqual(message.attachments,[])
+      const id = m.attachments[0].uploadId
+      const path = 'media/'+id
+      assert.ok((await pool.query('SELECT revoked_at FROM chat_media_uploads WHERE id=$1',[id])).rows[0].revoked_at)
+      await req(path,null,404)
+      await req(path+'/url',null,404)
+      await req(path+'/complete',{},404)
+      await req('uploads/complete',{upload_id:id},404)
+      await req('messages',{client_message_id:'reuse',upload_ids:[id]},404)
+      await assert.rejects(media.forCrm('video',id),/MEDIA_UNAVAILABLE/)
+      const payload = JSON.stringify({upload_id:id})
+      const ts = String(Math.floor(Date.now()/1000))
+      const refresh = await app.inject({method:'POST',url:'/internal/webhooks/crm/media-refresh',payload,headers:{
+        'content-type':'application/json','x-chat-timestamp':ts,'x-chat-signature':signature(secret,ts,payload),
+      }})
+      assert.equal(refresh.statusCode,404)
+    }
+    for (let i=0;i<3;i++) await runOnce({pgPool:pool,taskList:tasks(pool,c,media,streams),noHandleSignals:true})
+    assert.equal(removed,before+2)
+    assert.equal(sent.length,4)
+    assert.equal(sent.at(-1).event_type,'customer.message.recalled')
+    assert.equal(sent.at(-1).external_message_id,sent[0].external_message_id)
+    assert.ok(!('text' in sent.at(-1)) && !('attachments' in sent.at(-1)))
+  })
   await t.test('CRM ticket only authorizes one visible, ready attachment and origin',async t=>{
     const cdn = 'https://img.3654u.top/crm-inbox-video/movie.mp4'
     const data = {canonical_crm_id:'987',crm_message_id:'777',crm_conversation_id:'500',channel:'whatsapp',
@@ -276,7 +319,12 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
     c.CRM_MEDIA_ORIGINS = []
     assert.equal((await play()).statusCode,404)
     c.CRM_MEDIA_ORIGINS = ['https://img.3654u.top']
-    await pool.query('UPDATE chat_messages SET is_deleted=true WHERE id=$1',[message.id])
+    const deleted = 'customer.visible_message.deleted'
+    await ingest(pool,streams,decodeEvent(c,'workspace.2.'+deleted,Buffer.from(JSON.stringify({
+      type:deleted,data:{crm_message_id:data.crm_message_id,revision:2,deleted_at:new Date().toISOString()},
+    }))))
+    assert.deepEqual((await req('messages?channel=whatsapp')).messages,[])
+    await req(paths[1],null,404)
     assert.equal((await play()).statusCode,404)
     assert.equal(calls,before)
   })

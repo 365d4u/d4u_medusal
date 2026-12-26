@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey,
-  liveChatImageMime, liveChatVideoMime, liveChatMaxBytes, liveChatMaxVideoBytes,
+  chatEditRequest, liveChatImageMime, liveChatVideoMime, liveChatMaxBytes, liveChatMaxVideoBytes,
   liveChatClientPlatform, liveChatPresenceStatus, liveChatPresenceSurface, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
@@ -41,7 +41,15 @@ export const crmReactionUpdated = z.strictObject({
   target_external_message_id:crmReference.nullable(),target_crm_message_id:reference.nullable(),
   ...chatReactionRequest.shape,occurred_at:instant,
 }).refine(v=>!!(v.target_external_message_id || v.target_crm_message_id))
-export const crmInbound = z.discriminatedUnion('event_type',[crmMessageCreated,crmReactionUpdated])
+const mutation = {...inboundIdentity,external_message_id:crmReference,crm_message_id:crmReference.nullable(),occurred_at:instant}
+export const crmMessageEdited = z.strictObject({
+  ...mutation,event_type:z.literal('customer.message.edited'),text:chatEditRequest.shape.text,edited_at:instant,
+})
+export const crmMessageRecalled = z.strictObject({
+  ...mutation,event_type:z.literal('customer.message.recalled'),recalled_at:instant,
+})
+export const crmMessageMutation = z.discriminatedUnion('event_type',[crmMessageEdited,crmMessageRecalled])
+export const crmInbound = z.discriminatedUnion('event_type',[crmMessageCreated,crmReactionUpdated,crmMessageEdited,crmMessageRecalled])
 // Separate endpoint. Never include conversation details, profile fields or message content.
 export const crmPresenceEventSchema = z.strictObject({
   schema_version:z.literal(1),event_type:z.literal('customer.presence.updated'),
@@ -124,7 +132,8 @@ export const crmMediaGrant = grant
 export const crmVisibleMessageUpserted = z.strictObject({type:z.literal('customer.visible_message.upserted'),data:crmVisibleMessage})
 export const crmSyncEvent = z.discriminatedUnion('type',[
   crmVisibleMessageUpserted,
-  z.strictObject({type:z.literal('customer.visible_message.deleted'),data:z.strictObject({...target,canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional()})}),
+  z.strictObject({type:z.literal('customer.visible_message.deleted'),data:z.strictObject({...target,
+    canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional(),deleted_at:instant.nullish()})}),
   z.strictObject({type:z.literal('customer.merged'),data:z.strictObject({from_crm_id:crmId,to_crm_id:crmId})}),
   z.strictObject({type:z.literal('customer.identity_reassigned'),data:z.strictObject({
     medusa_customer_id:liveChatKey,crm_id:crmId,from_crm_id:crmId.nullish(),

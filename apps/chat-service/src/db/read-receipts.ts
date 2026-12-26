@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { ChatError, type Config } from '../config'
 import type { ChatRead, LiveChatClaims } from '../contracts'
 import { eligibleForCrm, authorizedCrmId } from './eligibility'
-import { bumpUnreadVersion, lockBinding, scope, unreadSnapshot, visible } from './messages'
+import { bumpUnreadVersion, lockBinding, scope, timeline, unreadSnapshot } from './messages'
 import { transaction } from './migrate'
 import { inScope } from './replies'
 
@@ -62,7 +62,7 @@ export function markRead(pool:Pool,auth:LiveChatClaims,input:ChatRead,config:Con
     const column = auth.allow_crm_history ? 'last_read_sequence_id' : 'web_read_sequence_id'
     const {rows:[current]} = await tx.query(`SELECT
       coalesce((SELECT ${column} FROM chat_read_cursors WHERE medusa_customer_id=$1),0) AS previous
-      WHERE $4::bigint=0 OR EXISTS(SELECT 1 ${visible} AND m.sequence_id=$4)`,[...scope(auth),seq])
+      WHERE $4::bigint=0 OR EXISTS(SELECT 1 ${timeline} AND m.sequence_id=$4)`,[...scope(auth),seq])
     if (!current) throw new ChatError(400,'INVALID_CURSOR')
     const moved = BigInt(seq)>BigInt(current.previous)
     if (moved) {

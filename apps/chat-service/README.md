@@ -31,6 +31,7 @@ npm start
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REACTIONS` | 默认 `false`，仍保存本地表情、推送 SSE 并接收 CRM 更新。确认 CRM 收件接口接受 `customer.reaction.updated` 后再设为 `true`。关闭期间产生的操作不会补发。 |
+| 编辑与撤回 | `LIVE_CHAT_EDIT_RECALL_ENABLED`, `LIVE_CHAT_EDIT_WINDOW_SECONDS`, `LIVE_CHAT_RECALL_WINDOW_SECONDS` | 默认 `false`、`900`、`120`。API 和 Worker 使用同一开关。关闭时客户写接口返回 403 `FEATURE_DISABLED`，Worker 暂停消费修改任务，坐席下行持续同步。 |
 | CRM | `CRM_LIVE_CHAT_SEND_READ_RECEIPTS`, `CRM_LIVE_CHAT_READ_RECEIPT_WEBHOOK_URL` | 默认 `false`。启用时必须显式指定独立回执 URL，缺失时启动输出结构化告警并停止投递。关闭、缺失 URL 或 dry-run 时仍更新本地游标，不入队，已有任务出队时跳过。 |
 | CRM | `CRM_LIVE_CHAT_SEND_PRESENCE`, `CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL` | 默认 `CRM_LIVE_CHAT_SEND_PRESENCE=false`，本地三态始终可用。启用须单独指定 URL，缺失时启动输出结构化告警并禁发，不从消息 inbox 拼接地址。dry-run 不外发。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
@@ -76,6 +77,15 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。
 
 JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧令牌兼容。chat-service 启动时在独立聊天库幂等增加可空列 `chat_customer_bindings.login_email`，随新会话更新。开启 `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` 后，投递时将该值写入 `customer_profile.login_email`（最多 320 字符，可为 null）。仅供坐席展示，不能作为邮箱核验、身份匹配、客户合并或历史授权的依据。
+
+## 客户编辑与撤回
+
+先在独立库 `d4u_live_chat` 执行幂等迁移 `migrations/edit-recall.sql`，同步升级 API、Worker 和使用严格响应校验的客户端。确认 CRM 入站端点支持两种新事件后再开启客户操作。GET `/v1/chat/bootstrap` 返回 `editRecall`，包括 `enabled`、`editWindowSeconds`、`recallWindowSeconds`、`maxEditChars`（2000）。未收到配置时隐藏操作入口。
+
+- 带客户 Bearer 调用 PATCH `/v1/chat/messages/:id`，提交 `{"text":"更新后的正文"}`。仅支持本人从本站或 App 发出的 Live Chat 纯文本，去掉首尾空白后长度为 1 至 2000。带附件、卡片或商品和订单上下文返回 400 `EDIT_NOT_SUPPORTED`。已撤回返回 409 `MESSAGE_RECALLED`。
+- POST `/v1/chat/messages/:id/recall` 无需请求体，支持本人发送的文本、图片和视频。两个接口共用每客每分钟 30 次限额，以本地消息 `id` 定位，越权或非本地消息返回 404。数据库锁定后按 `created_at` 判定时间窗，超时返回 409 `WINDOW_EXPIRED`。成功均返回 `{message: OmniChatMessage}`。相同正文和重复撤回不会重复发事件。
+- SSE `message.upserted` 更新正文、`isEdited`、`editedAt` 和引用预览。收到 `message.deleted`（`id`、`isDeleted: true`、`recalledAt`）后清除该消息及所有引用中的内容，忽略迟到的旧版本。列表仅为 Live Chat 保留撤回占位，正文 `text`、`context`、`replyTo` 为 null，附件、卡片、表情为空数组，外渠道删除仍隐藏。重连请刷新当前页。
+- 首投认领前编辑合并至创建事件，撤回取消首投。认领后由 Graphile 以固定事件 ID 和单调版本串行补发 `customer.message.edited` 与 `customer.message.recalled`，复用入站 URL 和 HMAC。首投响应丢失且消息已撤回时，仅按外部消息 ID 补发撤回。最后一条引用撤回后立即禁止重新取址和复用，提交后由 Worker 异步删除 R2 对象。此前签发的直链在对象删除或链接到期前仍可能有效。
 
 ## 客户已读回执
 

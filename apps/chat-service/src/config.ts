@@ -4,6 +4,9 @@ import { crmLiveChatAccount } from './contracts'
 const enabled = z.enum(['true','false']).default('false').transform(v=>v==='true')
 const settings = z.object({
   LIVE_CHAT_JWT_SECRET:z.string().min(32),
+  LIVE_CHAT_EDIT_RECALL_ENABLED:enabled,
+  LIVE_CHAT_EDIT_WINDOW_SECONDS:z.coerce.number().int().min(0).max(2147483647).default(900),
+  LIVE_CHAT_RECALL_WINDOW_SECONDS:z.coerce.number().int().min(0).max(2147483647).default(120),
   CRM_LIVE_CHAT_WEBHOOK_SECRET:z.string().min(32),
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,

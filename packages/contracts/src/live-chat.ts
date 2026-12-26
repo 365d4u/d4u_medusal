@@ -78,14 +78,25 @@ export const chatReplyTo = z.strictObject({
 export const omniChatMessage = z.strictObject({
   id:liveChatKey,channel:liveChatChannel,direction,senderRole:z.enum(['customer','support']),
   senderDisplayName:z.string(),kind,text:z.string().nullable(),attachments:z.array(chatAttachment),
-  reactions:z.array(chatReaction).default([]),isEdited:z.boolean().optional(),editedAt:instant.nullish(),
+  reactions:z.array(chatReaction).default([]),isEdited:z.boolean().default(false),editedAt:instant.nullable().default(null),
+  isDeleted:z.boolean().default(false),recalledAt:instant.nullable().default(null),
   cards:z.array(z.strictObject({type:z.string().optional(),title:z.string().optional(),description:z.string().optional()})).optional(),
   context,replyTo:chatReplyTo.nullish(),deliveryStatus,occurredAt:instant,sequenceId:chatSequence,
-})
+}).refine(m=>!m.isDeleted || (m.text===null && !m.attachments.length && !m.reactions.length &&
+  !m.cards?.length && !m.context && !m.replyTo && !!m.recalledAt))
+export const liveChatMaxEditChars = 2000
+export const chatEditRequest = z.strictObject({text:z.string().trim().min(1).max(liveChatMaxEditChars)})
+export const chatEditResponse = z.strictObject({message:omniChatMessage.refine(m=>!m.isDeleted)})
+export const chatRecallResponse = z.strictObject({message:omniChatMessage.refine(m=>m.isDeleted)})
+export type ChatEditRequest = z.infer<typeof chatEditRequest>
+export type ChatEditResponse = z.infer<typeof chatEditResponse>
+export type ChatRecallResponse = z.infer<typeof chatRecallResponse>
 export const chatReactionResponse = z.strictObject({message:omniChatMessage})
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
   version:chatSequence.optional(),
+  editRecall:z.strictObject({enabled:z.boolean(),editWindowSeconds:z.int().nonnegative(),
+    recallWindowSeconds:z.int().nonnegative(),maxEditChars:z.literal(liveChatMaxEditChars)}).optional(),
   uploads:z.strictObject({mimeTypes:z.array(liveChatMime),maxBytes:z.int(),maxAttachments:z.int(),
     maxVideoBytes:z.int().positive().optional(),maxVideos:z.literal(1).optional()}),
 })
@@ -129,7 +140,7 @@ export type ChatMediaUrlResponse = z.infer<typeof chatMediaUrlResponse>
 export const chatStreamEvent = z.discriminatedUnion('type',[
   chatStreamReady,
   z.strictObject({type:z.literal('message.upserted'),message:omniChatMessage}),
-  z.strictObject({type:z.literal('message.deleted'),id:liveChatKey}),
+  z.strictObject({type:z.literal('message.deleted'),id:liveChatKey,isDeleted:z.literal(true).optional(),recalledAt:instant.optional()}),
   z.strictObject({type:z.literal('message.status'),id:liveChatKey,deliveryStatus}),
   z.strictObject({type:z.literal('unread.updated'),unreadCount:z.int().nonnegative(),version:chatSequence.optional()}),
   z.strictObject({type:z.literal('ping')}),
