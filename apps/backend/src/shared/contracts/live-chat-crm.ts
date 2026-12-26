@@ -16,7 +16,9 @@ export const crmInbound = z.strictObject({
   schema_version:z.literal(1),event_type:z.literal('customer.message.created'),
   external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
   external_message_id:crmReference,medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
-  customer_profile:z.strictObject({display_name:z.string(),verified_email:z.email().nullable()}),
+  customer_profile:z.strictObject({
+    display_name:z.string(),verified_email:z.email().nullable(),login_email:z.string().max(320).nullish(),
+  }),
   kind,text:z.string().nullable(),reply_to_external_message_id:crmReference.nullable(),
   reply_to_crm_message_id:reference.nullish(),context:omniChatMessage.shape.context,
   occurred_at:instant,attachments:z.array(grant.extend({

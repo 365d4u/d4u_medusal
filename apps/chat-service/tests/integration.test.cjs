@@ -75,7 +75,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal(input.account_id,input.text==='source enabled'?'testmedusa.365d4u.com':'live_chat_testing')
     assert.equal(input.schema_version,1)
     assert.equal(input.event_type,'customer.message.created')
-    if (input.medusa_customer_id==='limited') {
+    if (['limited','display'].includes(input.medusa_customer_id)) {
       assert.equal(input.customer_profile.verified_email,null)
       assert.equal(input.crm_id,null)
       assert.equal(input.cus_code,null)
@@ -736,8 +736,35 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo,null)
     } finally { replay.abort() }
   })
+  await t.test('login email is display-only, follows newer bindings and is omitted for strict CRM inboxes',async()=>{
+    const enabled = config({...env,CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'})
+    const now = Math.floor(Date.now()/1000)
+    const session = (login_email,iat)=>'Bearer '+jwt.sign({
+      sub:'display',flow_crm_id:null,cus_code:null,display_name:'Customer',allow_crm_history:false,
+      verified_email:null,login_email,iat,
+    },c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    const old = session('old@example.test',now-2)
+    const current = session('new@example.test',now-1)
+    await send(old,'display-disabled','display disabled')
+    await run()
+    const disabled = sent.find(m=>m.text==='display disabled')
+    assert.equal(Object.hasOwn(disabled.customer_profile,'login_email'),false)
+    await send(current,'display-enabled','display enabled')
+    await req(old,'bootstrap')
+    await run(enabled)
+    const input = sent.find(m=>m.text==='display enabled')
+    assert.deepEqual(input.customer_profile,{display_name:'Customer',verified_email:null,login_email:'new@example.test'})
+    assert.equal(input.crm_id,null)
+    assert.equal(input.cus_code,null)
+    const [binding] = await sql("SELECT login_email,verified_email,allow_crm_history FROM chat_customer_bindings WHERE medusa_customer_id='display'")
+    assert.deepEqual(binding,{login_email:'new@example.test',verified_email:null,allow_crm_history:false})
+    await send(session(null,now),'display-cleared','display cleared')
+    await run(enabled)
+    assert.equal(sent.find(m=>m.text==='display cleared').customer_profile.login_email,null)
+  })
   await t.test('source stays in PostgreSQL and is sent to CRM only after opt-in, without losing product context',async()=>{
-    const auth = token('source','88808')
+    const auth = 'Bearer '+jwt.sign({sub:'source',flow_crm_id:'88808',cus_code:null,display_name:'Customer',
+      verified_email:'source@example.test',login_email:'source@example.test'},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
     const product = {productId:'prod_1',orderId:'ord_1'}
     const source = {client_platform:'web',client_origin:'testmedusa.365d4u.com'}
     const enabled = config({...env,CRM_LIVE_CHAT_ACCOUNT_ID:'testmedusa.365d4u.com',CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'})
@@ -752,6 +779,8 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       await run(settings)
       const sentMessage = sent.find(m=>m.text===text)
       assert.deepEqual(sentMessage.context,expected===undefined?context:expected)
+      assert.equal(sentMessage.customer_profile.verified_email,'source@example.test')
+      assert.equal(sentMessage.customer_profile.login_email,settings===enabled?'source@example.test':undefined)
       const [stored] = await sql('SELECT context_json FROM chat_messages WHERE id=$1',[message.id])
       assert.deepEqual(stored.context_json,context)
       assert.equal((await req(auth,'messages',body,201)).id,message.id)

@@ -27,7 +27,7 @@ npm start
 | 服务 | `LIVE_CHAT_DATABASE_URL` 或 `DATABASE_URL`, `LIVE_CHAT_REDIS_URL` | 使用独立数据库、独立 Redis 访问权限，隔离各环境。 |
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
 | CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、`testmedusa.365d4u.com`（365D4U Test）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、`365d4u.com`（365D4U）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
-| CRM | `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` | 默认 false，仅在聊天库保存消息来源。CRM 支持来源字段后，与账号切换同步设为 true。过渡期测试环境继续使用 `live_chat_testing`，生产兼容 `live_chat_official`。下行账号仍须与实例配置完全匹配。 |
+| CRM | `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` | 默认 false，上行省略 client_platform、client_origin 和 customer_profile.login_email。确认 CRM 支持这三个字段后，与账号切换同步设为 true。过渡期测试环境继续使用 `live_chat_testing`，生产兼容 `live_chat_official`。下行账号仍须与实例配置完全匹配。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
@@ -61,7 +61,9 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 
 引用回复时，POST /messages 可传 `replyToMessageId`，值为本人可见且未撤回的消息 `id`。引用无效返回 404，重用同一个幂等键时必须保持引用不变。发送响应、列表和 SSE 的 `message.upserted` 都返回 `replyTo`。摘要仅含 `id`、`channel`、`senderRole`、`senderDisplayName`、`kind`、`text`（最多 240 个字符）、`deleted`、`attachmentCount`。未引用、原消息不可见或尚未同步时为 null。原消息稍后同步可刷新列表解析。收到 `message.deleted` 时同步清空本地关联摘要的正文和附件数，服务端重新读取时返回 `deleted: true`、`text: null` 和 `attachmentCount: 0`。
 
-JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。新增字段由 chat-service 启动时在独立聊天库幂等迁移。
+JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。
+
+JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧令牌兼容。chat-service 启动时在独立聊天库幂等增加可空列 `chat_customer_bindings.login_email`，随新会话更新。开启 `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` 后，投递时将该值写入 `customer_profile.login_email`（最多 320 字符，可为 null）。仅供坐席展示，不能作为邮箱核验、身份匹配、客户合并或历史授权的依据。
 
 ## CRM v1
 

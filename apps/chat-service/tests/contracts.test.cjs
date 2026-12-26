@@ -68,7 +68,10 @@ test('legacy chat tokens default to history, web-only grants cannot carry CRM id
   const claims = {sub:'account',verified_email:'account@example.test',flow_crm_id:null,cus_code:null,
     display_name:'Customer',iat:1,exp:601}
   assert.equal(liveChatClaims.parse(claims).allow_crm_history,true)
-  const limited = {...claims,allow_crm_history:false,verified_email:null}
+  const limited = {...claims,allow_crm_history:false,verified_email:null,login_email:'login@example.test'}
+  assert.equal(liveChatClaims.parse(limited).login_email,limited.login_email)
+  assert.equal(liveChatClaims.parse({...limited,login_email:null}).login_email,null)
+  assert.throws(()=>liveChatClaims.parse({...limited,login_email:'a'.repeat(321)}))
   assert.equal(liveChatClaims.parse(limited).allow_crm_history,false)
   for (const extra of [{verified_email:claims.verified_email},{flow_crm_id:'1'},{cus_code:'CUS1'}])
     assert.throws(()=>liveChatClaims.parse({...limited,...extra}))

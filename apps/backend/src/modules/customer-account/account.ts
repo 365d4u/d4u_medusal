@@ -339,8 +339,10 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       const email = await chatMailbox(id,family)
       const customer = await native.get(id)
       const name = [customer.first_name,customer.last_name].filter(Boolean).join(' ').trim().slice(0,200)
-      const session = await issueChatSession(db,{id,email,name})
-      if (await chatMailbox(id,family) !== email) return issueChatSession(db,{id,email:null,name})
+      const actor = {id,email,name,loginEmail:customer.email}
+      const session = await issueChatSession(db,actor)
+      if (await chatMailbox(id,family) !== email)
+        return issueChatSession(db,{...actor,email:null,loginEmail:(await native.get(id)).email})
       return session
     },
     async chatMedia(id: string, family: unknown, key: string) {

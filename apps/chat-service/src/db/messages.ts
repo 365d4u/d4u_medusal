@@ -15,17 +15,18 @@ export async function bind(pool:Pool,a:LiveChatClaims) {
     AND external_conversation_id IS NOT NULL`,[a.sub,a.flow_crm_id,a.verified_email,a.iat,a.allow_crm_history])).rowCount
   if (await active()) return
   const values = [a.sub,a.flow_crm_id,a.cus_code,a.display_name,a.verified_email,a.iat,
-    'wlc_conv_'+createHash('sha256').update(a.sub).digest('hex'),a.allow_crm_history]
+    'wlc_conv_'+createHash('sha256').update(a.sub).digest('hex'),a.allow_crm_history,a.login_email ?? null]
   // A concurrent first request can hit either unique index. Resolve both conflicts
   // and read the winning commit in a fresh statement before accepting this token.
   const inserted = await pool.query(`INSERT INTO chat_customer_bindings
-    (medusa_customer_id,flow_crm_id,cus_code,display_name,verified_email,session_iat,external_conversation_id,allow_crm_history)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,values)
+    (medusa_customer_id,flow_crm_id,cus_code,display_name,verified_email,session_iat,external_conversation_id,allow_crm_history,login_email)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,values)
   if (inserted.rowCount) return
   const updated = await pool.query(`UPDATE chat_customer_bindings SET
     external_conversation_id=coalesce(external_conversation_id,$7),
     merged_flow_crm_id=CASE WHEN flow_crm_id=$2 THEN merged_flow_crm_id END,
-    flow_crm_id=$2,cus_code=$3,display_name=$4,verified_email=$5,session_iat=$6,allow_crm_history=$8,updated_at=now()
+    flow_crm_id=$2,cus_code=$3,display_name=$4,verified_email=$5,session_iat=$6,allow_crm_history=$8,
+    login_email=$9,updated_at=now()
     WHERE medusa_customer_id=$1 AND (session_iat<$6 OR external_conversation_id IS NULL
       OR (session_iat=$6 AND allow_crm_history AND NOT $8))`,values)
   if (!updated.rowCount && !await active()) throw new ChatError(401,'REFRESH_SESSION')
