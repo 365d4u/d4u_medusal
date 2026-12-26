@@ -244,3 +244,79 @@ test('startup errors are redacted, release reservations and 429 probes the next 
   assert.equal(probes.length,2)
   assert.equal((await res.json()).slot,(probes[0]+1)%3)
 })
+
+test('only the outer worker writes artifacts and lost completion is recoverable', async () => {
+  const { Slot, dispatch } = await import('../src/slot.ts')
+  const id = randomUUID()
+  const path = '/jobs/1/'+id
+  const data = new Map([['active',{...job,id,start:Date.now(),touched:Date.now(),max_bytes:1024}]])
+  const kv = {get:k=>data.get(k),put:(k,v)=>data.set(k,v),delete:k=>data.delete(k)}
+  let writes=0, deletes=0, notifications=0
+  const slot = new Slot(kv,settings,async req=>{
+    if (req.method==='DELETE') {
+      deletes++
+      assert.ok(data.has('receipt:'+id))
+      return new Response(null,{status:204})
+    }
+    return req.url.endsWith('/artifact') ? chunked(output) : Response.json({status:'ready'})
+  })
+  const outer = {...settings,MEDIA_BUCKET:{
+    head:()=>writes>0,
+    async put(key,body) {
+      assert.equal(slot.pending,false)
+      assert.deepEqual(Buffer.from(await new Response(body).arrayBuffer()),output)
+      writes++
+    }
+  }}
+  const get = ()=>({fetch(req) {
+    if (req.url.endsWith('/complete') && ++notifications===1) throw Error(secret)
+    return slot.fetch(req)
+  }})
+  const poll = async ()=>{
+    const ts = String(Math.floor(Date.now()/1000))
+    const req = new Request('https://worker.example'+path,{headers:{'X-Timestamp':ts,
+      'X-Signature':mac(secret,[ts,'GET',path,''].join('\n'))}})
+    const res = await route(req,outer,assert.fail,(...args)=>dispatch(get,...args))
+    assert.equal(res.status,200)
+    return res.json()
+  }
+  assert.equal((await route(signed({},path+'/complete'),outer,assert.fail,assert.fail)).status,404)
+  assert.equal((await poll()).status,'completed')
+  assert.ok(data.has('active'))
+  const recovered = await poll()
+  assert.equal(recovered.result.reused,true)
+  assert.deepEqual(await poll(),recovered)
+  assert.equal(data.has('active'),false)
+  assert.deepEqual([writes,deletes,notifications],[1,1,2])
+})
+
+test('slot deadlines release pending on stalled status, artifact and delete', async t=>{
+  const { Slot } = await import('../src/slot.ts')
+  const id = randomUUID()
+  const path = 'http://slot/jobs/0/'+id
+  const data = new Map([['active',{...job,id,start:Date.now(),touched:Date.now()}]])
+  const kv = {get:k=>data.get(k),put:(k,v)=>data.set(k,v),delete:k=>data.delete(k)}
+  const deadlines = []
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal,'timeout',ms=>{deadlines.push(ms);return timeout(10)})
+  const keepAlive = setTimeout(()=>{},1000)
+  t.after(()=>clearTimeout(keepAlive))
+  let ready = false
+  const slot = new Slot(kv,settings,async req=>{
+    if (req.method==='GET' && !req.url.endsWith('/artifact')) {
+      if (ready) return Response.json({status:'ready'})
+      return new Response(new ReadableStream())
+    }
+    return new Promise(()=>{})
+  })
+  for (const flag of [false,true]) {
+    ready=flag
+    await assert.rejects(slot.fetch(new Request(path)),{name:'TimeoutError'})
+    assert.equal(slot.pending,false)
+  }
+  const complete = new Request(path+'/complete',{method:'POST',
+    body:JSON.stringify({job_id:id,slot:0,status:'completed'})})
+  assert.equal((await slot.fetch(complete)).status,204)
+  assert.equal(slot.pending,false)
+  assert.deepEqual(deadlines,[20000,20000,45000,20000])
+})

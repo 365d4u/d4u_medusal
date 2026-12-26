@@ -1,5 +1,5 @@
 import { sign } from '../container/policy.mjs'
-import { storeArtifact, type Settings, type Target } from './router.ts'
+import type { Settings, Target } from './router.ts'
 
 type Active = Target & { id:string; start:number; touched:number }
 const busy = () => Response.json({ok:false,code:'slots_busy'}, {status:429})
@@ -25,8 +25,22 @@ export class Slot {
     const ts = String(Math.floor(Date.now()/1000))
     const key = await sign(this.env.MEDIA_PROCESSOR_HMAC_SECRET!, 'container-v1')
     const signature = await sign(key,[ts,nonce,method,path,body].join('\n'))
-    return this.send(new Request('http://container'+path,{method,body:body || undefined,
-      headers:{'X-Nonce':nonce,'X-Timestamp':ts,'X-Signature':signature,'Content-Type':'application/json'}}))
+    const artifact = path.endsWith('/artifact')
+    const signal = AbortSignal.timeout(artifact ? 45000 : 20000)
+    const request = new Request('http://container'+path,{method,signal,body:body || undefined,
+      headers:{'X-Nonce':nonce,'X-Timestamp':ts,'X-Signature':signature,'Content-Type':'application/json'}})
+    // Bound port startup and small control replies, never buffer artifact bytes.
+    const reply = this.send(request).then(async res=>{
+      if (artifact || !res.body) return res
+      if (!res.ok) {
+        void res.body.cancel().catch(()=>{})
+        return new Response(null,{status:res.status})
+      }
+      return new Response(await res.text(),{status:res.status})
+    })
+    return Promise.race([reply, new Promise<never>((_,reject)=>{
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+    })])
   }
 
   async fetch(req:Request) {
@@ -49,6 +63,21 @@ export class Slot {
       this.kv.delete('active')
       return Response.json(receipt)
     }
+    if (req.method==='POST' && path.endsWith('/complete')) {
+      const receipt = await req.json<{job_id:string;slot:number;status:string}>()
+      const cached = this.kv.get<{receipt:unknown}>('receipt:'+id)
+      if (cached) return Response.json(cached.receipt)
+      if (this.pending) return busy()
+      if (receipt.job_id!==id || receipt.slot!==base.slot || receipt.status!=='completed' ||
+        this.kv.get<Active>('active')?.id!==id) return expired()
+      this.pending = true
+      try {
+        this.kv.put('receipt:'+id,{at:Date.now(),receipt})
+        this.kv.delete('active')
+        await this.call('DELETE','/jobs/'+id).catch(()=>{})
+        return new Response(null,{status:204})
+      } finally { this.pending=false }
+    }
     if (req.method === 'POST') {
       const {stage,key_prefix,media_kind,max_bytes,download_url,filename} = await req.json<Target & {download_url:string;filename:string}>()
       if (occupied()) return busy()
@@ -67,7 +96,6 @@ export class Slot {
         const body = JSON.stringify({job_id:id,media_kind,max_bytes,download_url,filename})
         const res = await this.call('POST','/jobs',body)
         if (res.status!==202) {
-          await res.body?.cancel().catch(()=>{})
           if (res.status===429) return busy()
           const known = [400,401,403,404,405,408,413,422,500,502,503,504].includes(res.status)
           const code = known ? 'start_http_'+res.status : 'start_http_other'
@@ -88,9 +116,9 @@ export class Slot {
     running.elapsed_ms = Date.now()-current.start
     if (this.pending) return Response.json(running)
     this.pending = true
-    this.kv.put('active',{...current,touched:Date.now()})
     const url = '/jobs/'+id
     try {
+      this.kv.put('active',{...current,touched:Date.now()})
       const response = await this.call('GET',url)
       if (response.status===404) return finish('job_missing')
       if (!response.ok) throw Error()
@@ -105,26 +133,25 @@ export class Slot {
         return finish('prefix_disabled')
       }
       const artifact = await this.call('GET',url+'/artifact')
-      const stored = await storeArtifact(this.env,artifact,current,current.start,current.start)
-      if (!stored.ok) return stored
-      const receipt = {...base,status:'completed',result:await stored.json()}
-      // Persist first so a lost DELETE response cannot lose a completed receipt.
-      this.kv.put('receipt:'+id,{at:Date.now(),receipt})
-      this.kv.delete('active')
-      await this.call('DELETE',url).catch(()=>{})
-      return Response.json(receipt)
+      // Forward the untouched stream. Only the outer Worker owns the R2 transfer.
+      const headers = new Headers(artifact.headers)
+      headers.set('X-Job-Artifact','1')
+      const {stage,key_prefix,media_kind,max_bytes,start} = current
+      headers.set('X-Job-Target',JSON.stringify({stage,key_prefix,media_kind,max_bytes,start}))
+      return new Response(artifact.body,{status:artifact.status,headers})
     } finally { this.pending=false }
   }
 }
 
 let cursor = 0
 export async function dispatch(get:(slot:number)=>{fetch:(r:Request)=>Promise<Response>},
-  slot:number|null,id:string,job?:unknown) {
+  slot:number|null,id:string,job?:unknown,receipt?:unknown) {
   const first = slot ?? cursor++ % 3
   for (let i=0;i<(slot===null?3:1);i++) {
     const n = (first+i)%3
-    const res = await get(n).fetch(new Request('http://slot/jobs/'+n+'/'+id,
-      job ? {method:'POST',body:JSON.stringify(job)} : {}))
+    const path = 'http://slot/jobs/'+n+'/'+id+(receipt ? '/complete' : '')
+    const res = await get(n).fetch(new Request(path,
+      job || receipt ? {method:'POST',body:JSON.stringify(receipt ?? job)} : {}))
     if (res.status!==429) return res
     await res.body?.cancel()
   }

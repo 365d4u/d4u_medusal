@@ -74,8 +74,13 @@ async function putStream(bucket: R2Bucket, key: string, body: ReadableStream<Uin
   }
 }
 
+function allowedPrefix(env:Settings, prefix:string) {
+  return [poc,'c365/order-media'].includes(prefix) && (env.POC_ONLY==='false' || prefix===poc)
+    && env.ALLOWED_KEY_PREFIXES.split(',').includes(prefix)
+}
+
 export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>,
-  jobs?: (slot:number | null, id:string, job?:Target & {filename:string;download_url:string}) => Promise<Response>) {
+  jobs?: (slot:number | null, id:string, job?:Target & {filename:string;download_url:string}, receipt?:unknown) => Promise<Response>) {
   const start = Date.now()
   const path = new URL(request.url).pathname
   if (request.method === 'GET' && path === '/health')
@@ -99,7 +104,27 @@ export async function route(request: Request, env: Settings, send: (req: Request
   let failure: ErrorCode = 'container_fetch_failed'
   let response: Response | undefined
   try {
-    if (poll) return await jobs!(Number(poll[1]), poll[2])
+    if (poll) {
+      const slot = Number(poll[1]), job_id = poll[2]
+      const artifact = await jobs!(slot,job_id)
+      if (artifact.headers.get('X-Job-Artifact')!=='1') return artifact
+      const target:Target & {start:number} = JSON.parse(artifact.headers.get('X-Job-Target') || '{}')
+      if (!stages.includes(target.stage) || !allowedPrefix(env,target.key_prefix) ||
+        !['image','video'].includes(target.media_kind) || !Number.isSafeInteger(target.max_bytes) ||
+        !Number.isSafeInteger(target.start)) {
+        await artifact.body?.cancel()
+        return error(502,'metadata_invalid')
+      }
+      const stored = await storeArtifact(env,artifact,target,target.start,target.start)
+      if (!stored.ok) return stored
+      const receipt = {ok:true,job_id,slot,status:'completed',result:await stored.json()}
+      // R2 already committed. A lost acknowledgement can be retried via HEAD.
+      try {
+        const ack = await jobs!(slot,job_id,undefined,receipt)
+        await ack.body?.cancel()
+      } catch { /* best effort */ }
+      return Response.json(receipt)
+    }
     if (path === '/poc/cleanup') {
       const key = data.r2_key
       if (typeof key !== 'string' || !/^c365\/order-media-poc\/(sketch|cad|wax|casting|finished)\/([a-f0-9]{2})\/\2[a-f0-9]{62}\.(webp|mp4)$/.test(key))
@@ -111,9 +136,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
     const { stage, key_prefix, media_kind, filename, download_url } = data
     const max_bytes = data.max_bytes === undefined ? (media_kind === 'image' ? limits.image : limits.video) : data.max_bytes
     const job = { download_url, media_kind, filename, max_bytes }
-    if (!stages.includes(stage) || ![poc, 'c365/order-media'].includes(key_prefix)
-      || (env.POC_ONLY !== 'false' && key_prefix !== poc)
-      || !env.ALLOWED_KEY_PREFIXES.split(',').includes(key_prefix)
+    if (!stages.includes(stage) || !allowedPrefix(env,key_prefix)
       || !validJob(job) || !allowedUrl(download_url, env.ALLOWED_DOWNLOAD_HOSTS)) return error(400, 'invalid_request')
 
     if (path === '/jobs') return await jobs!(null, crypto.randomUUID(), {...job,stage,key_prefix})

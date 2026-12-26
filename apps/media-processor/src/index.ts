@@ -33,6 +33,6 @@ export default {
   fetch(request, env) {
     const get = (n:number)=>getContainer(env.MEDIA_PROCESSOR_CONTAINER,'instance-'+n)
     return route(request,env,req=>get(Math.floor(Math.random()*3)).fetch(req),
-      (slot,id,job)=>dispatch(get,slot,id,job))
+      (...args)=>dispatch(get,...args))
   }
 } satisfies ExportedHandler<Env>
