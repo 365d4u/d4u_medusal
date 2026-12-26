@@ -26,8 +26,10 @@ import {
   prepareChatUpload,
   rememberProductContextMeta,
   resolveOptimisticMessage,
+  runOptimisticReactionToggle,
   sanitizeProductContext,
   sendChatMessage,
+  updateChatMessageReaction,
   uploadBlobToPresignedUrl,
   upsertOptimisticMessage,
   type ChatBootstrap,
@@ -75,6 +77,9 @@ export interface UseOmniChatResult {
     replyToMessageId?: string
   }) => Promise<boolean>
   retryMessage: (clientMessageId: string) => Promise<boolean>
+  toggleReaction: (messageId: string, emoji: string) => Promise<boolean>
+  reactionError: string | null
+  clearReactionError: () => void
   loadOlder: () => Promise<number>
   refresh: () => Promise<void>
   markReadToLatest: () => Promise<void>
@@ -130,6 +135,7 @@ export function useOmniChat({
     useState<LiveChatConnectionState>('connecting')
   const [pendingUploads, setPendingUploads] = useState<LiveChatPendingUpload[]>([])
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [reactionError, setReactionError] = useState<string | null>(null)
   const [uploadLimits, setUploadLimits] = useState<ChatBootstrap['uploads']>({
     mimeTypes: [...liveChatMime.options],
     maxBytes: liveChatMaxBytes,
@@ -147,6 +153,8 @@ export function useOmniChat({
   const lastEventIdRef = useRef<string | undefined>(undefined)
   const lastMarkedReadSeqRef = useRef<string>('0')
   const loadSeqRef = useRef(0)
+  const reactionSeqRef = useRef<Map<string, number>>(new Map())
+  const reactionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failedSendsRef = useRef<Map<string, FailedSendRecord>>(new Map())
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map())
   const mediaCacheRef = useRef<Map<string, string>>(new Map())
@@ -201,6 +209,10 @@ export function useOmniChat({
         }
       }
       previewUrls.clear()
+      if (reactionErrorTimerRef.current !== null) {
+        clearTimeout(reactionErrorTimerRef.current)
+        reactionErrorTimerRef.current = null
+      }
     }
   }, [])
 
@@ -290,6 +302,7 @@ export function useOmniChat({
     setChannelState(next)
     setMessages([])
     setHasMore(false)
+    setReactionError(null)
   }, [])
 
   // Load initial page whenever enabled or channel changes
@@ -725,6 +738,7 @@ export function useOmniChat({
           mimeType: u.mimeType,
           sizeBytes: u.sizeBytes,
         })),
+        reactions: [],
         context: apiContext,
         ...(replyToPreview ? { replyTo: replyToPreview } : {}),
         deliveryStatus: 'queued',
@@ -859,6 +873,72 @@ export function useOmniChat({
     [tokenManager]
   )
 
+  const clearReactionError = useCallback(() => {
+    if (reactionErrorTimerRef.current !== null) {
+      clearTimeout(reactionErrorTimerRef.current)
+      reactionErrorTimerRef.current = null
+    }
+    setReactionError(null)
+  }, [])
+
+  const showReactionError = useCallback((message: string) => {
+    if (reactionErrorTimerRef.current !== null) {
+      clearTimeout(reactionErrorTimerRef.current)
+    }
+    setReactionError(message)
+    reactionErrorTimerRef.current = setTimeout(() => {
+      reactionErrorTimerRef.current = null
+      if (mountedRef.current) {
+        setReactionError(null)
+      }
+    }, 4_000)
+  }, [])
+
+  const toggleReaction = useCallback(
+    async (messageId: string, emoji: string): Promise<boolean> => {
+      if (!enabled) return false
+      const nextSeq = (reactionSeqRef.current.get(messageId) ?? 0) + 1
+      reactionSeqRef.current.set(messageId, nextSeq)
+
+      const result = await runOptimisticReactionToggle({
+        getMessages: () => messagesRef.current,
+        setMessages: (updater) => {
+          if (mountedRef.current) {
+            setMessages(updater)
+          }
+        },
+        messageId,
+        emoji,
+        sendReaction: (id, request) =>
+          updateChatMessageReaction(tokenManager, id, request),
+        isLatestRequest: () =>
+          mountedRef.current && reactionSeqRef.current.get(messageId) === nextSeq,
+      })
+
+      if (result.ok) {
+        if (mountedRef.current) {
+          clearReactionError()
+        }
+        return true
+      }
+
+      if (result.reason === 'error' && mountedRef.current) {
+        if (result.error instanceof LiveChatApiError && result.error.status === 401) {
+          onSessionInvalidRef.current?.()
+        } else if (
+          result.error instanceof LiveChatApiError &&
+          result.error.status === 429
+        ) {
+          showReactionError('Too many reactions right now. Please wait a moment.')
+        } else {
+          showReactionError('Could not update reaction. Please try again.')
+        }
+      }
+      return false
+    },
+    [clearReactionError, enabled, showReactionError, tokenManager]
+  )
+
   const refresh = useCallback(async () => {
     await loadInitial(channelRef.current, false)
   }, [loadInitial])
@@ -879,6 +959,9 @@ export function useOmniChat({
     maxUploadBytes: uploadLimits.maxBytes,
     sendMessage,
     retryMessage,
+    toggleReaction,
+    reactionError,
+    clearReactionError,
     loadOlder,
     refresh,
     markReadToLatest,

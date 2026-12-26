@@ -1,5 +1,9 @@
 import { liveChatChannel, liveChatKey } from '@d4u/contracts/live-chat'
 import type {
+  AggregatedReactionPill,
+  ChatReaction,
+  ChatReactionRequest,
+  ChatReactionResponse,
   ChatReplyTo,
   ChatStreamEvent,
   ClientChatMessage,
@@ -439,9 +443,218 @@ export function computeEarliestSequenceId(
   return null
 }
 
+export function normalizeChatReactionEmoji(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (/[\s\p{Cc}\p{Cs}]/u.test(trimmed) || Array.from(trimmed).length > 32) {
+    return null
+  }
+  return trimmed === '\u2764' ? '\u2764\uFE0F' : trimmed
+}
+
+export function normalizeChatReactions(
+  reactions: readonly ChatReaction[] | null | undefined
+): ChatReaction[] {
+  if (!Array.isArray(reactions) || reactions.length === 0) return []
+  const out: ChatReaction[] = []
+  for (const item of reactions) {
+    if (!item) continue
+    const emoji = normalizeChatReactionEmoji(item.emoji)
+    if (!emoji) continue
+    if (item.actorRole !== 'customer' && item.actorRole !== 'support') continue
+    out.push({
+      emoji,
+      actorRole: item.actorRole,
+      reactedAt: item.reactedAt,
+    })
+  }
+  return out
+}
+
+export function canReactToMessage(
+  message: ClientChatMessage | null | undefined
+): boolean {
+  if (!message) return false
+  if (message.channel !== 'live_chat') return false
+  if (message.localStatus) return false
+  if (message.deliveryStatus === 'failed') return false
+  if (message.sequenceId === '0') return false
+  return liveChatKey.safeParse(message.id).success
+}
+
+export function getCustomerReactionEmoji(
+  message: Pick<OmniChatMessage, 'reactions'> | null | undefined
+): string | null {
+  if (!message?.reactions?.length) return null
+  const match = message.reactions.find((r) => r.actorRole === 'customer')
+  return match ? normalizeChatReactionEmoji(match.emoji) : null
+}
+
+export function aggregateMessageReactions(
+  reactions: readonly ChatReaction[] | null | undefined
+): AggregatedReactionPill[] {
+  const normalized = normalizeChatReactions(reactions)
+  if (normalized.length === 0) return []
+
+  const byEmoji = new Map<
+    string,
+    { reactedByCustomer: boolean; reactedBySupport: boolean }
+  >()
+  for (const item of normalized) {
+    const entry = byEmoji.get(item.emoji) ?? {
+      reactedByCustomer: false,
+      reactedBySupport: false,
+    }
+    if (item.actorRole === 'customer') entry.reactedByCustomer = true
+    if (item.actorRole === 'support') entry.reactedBySupport = true
+    byEmoji.set(item.emoji, entry)
+  }
+
+  const pills: AggregatedReactionPill[] = []
+  for (const [emoji, flags] of byEmoji.entries()) {
+    const count = (flags.reactedByCustomer ? 1 : 0) + (flags.reactedBySupport ? 1 : 0)
+    if (count > 0) {
+      pills.push({
+        emoji,
+        count,
+        reactedByCustomer: flags.reactedByCustomer,
+        reactedBySupport: flags.reactedBySupport,
+      })
+    }
+  }
+  return pills
+}
+
+export interface ComputedReactionToggle {
+  request: ChatReactionRequest
+  previousReactions: ChatReaction[]
+  nextReactions: ChatReaction[]
+}
+
+export function computeReactionToggle(
+  message: ClientChatMessage | null | undefined,
+  rawEmoji: string,
+  nowIso: string = new Date().toISOString()
+): ComputedReactionToggle | null {
+  if (!message || !canReactToMessage(message)) return null
+  const emoji = normalizeChatReactionEmoji(rawEmoji)
+  if (!emoji) return null
+
+  const previousReactions = normalizeChatReactions(message.reactions)
+  const currentCustomer = previousReactions.find((r) => r.actorRole === 'customer')
+  const action: ChatReactionRequest['action'] =
+    currentCustomer && currentCustomer.emoji === emoji ? 'remove' : 'add'
+
+  const supportReactions = previousReactions.filter((r) => r.actorRole === 'support')
+  const nextReactions: ChatReaction[] =
+    action === 'add'
+      ? [...supportReactions, { emoji, actorRole: 'customer', reactedAt: nowIso }]
+      : supportReactions
+
+  return {
+    request: { action, emoji },
+    previousReactions,
+    nextReactions,
+  }
+}
+
+export function applyOptimisticMessageReactions(
+  messages: readonly ClientChatMessage[],
+  messageId: string,
+  nextReactions: readonly ChatReaction[]
+): ClientChatMessage[] {
+  const normalized = normalizeChatReactions(nextReactions)
+  return messages.map((msg) =>
+    msg.id === messageId ? { ...msg, reactions: normalized } : msg
+  )
+}
+
+export function rollbackOptimisticCustomerReaction(
+  messages: readonly ClientChatMessage[],
+  messageId: string,
+  previousReactions: readonly ChatReaction[]
+): ClientChatMessage[] {
+  const previousNormalized = normalizeChatReactions(previousReactions)
+  const previousSupport = previousNormalized.filter((r) => r.actorRole === 'support')
+  const previousCustomer = previousNormalized.find((r) => r.actorRole === 'customer')
+
+  return messages.map((msg) => {
+    if (msg.id !== messageId) return msg
+    const currentSupport = normalizeChatReactions(msg.reactions).filter(
+      (r) => r.actorRole === 'support'
+    )
+    const supportUnchanged =
+      currentSupport.length === previousSupport.length &&
+      currentSupport.every(
+        (item, idx) =>
+          item.emoji === previousSupport[idx]?.emoji &&
+          item.reactedAt === previousSupport[idx]?.reactedAt
+      )
+    if (supportUnchanged) {
+      return { ...msg, reactions: previousNormalized }
+    }
+    return {
+      ...msg,
+      reactions: previousCustomer
+        ? [...currentSupport, previousCustomer]
+        : currentSupport,
+    }
+  })
+}
+
+export type OptimisticReactionToggleResult =
+  | { ok: true; message: OmniChatMessage }
+  | { ok: false; reason: 'ineligible' | 'stale' | 'error'; error?: unknown }
+
+export async function runOptimisticReactionToggle(options: {
+  getMessages: () => readonly ClientChatMessage[]
+  setMessages: (updater: (prev: ClientChatMessage[]) => ClientChatMessage[]) => void
+  messageId: string
+  emoji: string
+  sendReaction: (
+    messageId: string,
+    request: ChatReactionRequest
+  ) => Promise<ChatReactionResponse>
+  isLatestRequest?: () => boolean
+  nowIso?: string
+}): Promise<OptimisticReactionToggleResult> {
+  const target = options.getMessages().find((m) => m.id === options.messageId)
+  const computed = computeReactionToggle(target, options.emoji, options.nowIso)
+  if (!computed) {
+    return { ok: false, reason: 'ineligible' }
+  }
+
+  options.setMessages((prev) =>
+    applyOptimisticMessageReactions(prev, options.messageId, computed.nextReactions)
+  )
+
+  try {
+    const response = await options.sendReaction(options.messageId, computed.request)
+    if (options.isLatestRequest && !options.isLatestRequest()) {
+      return { ok: false, reason: 'stale' }
+    }
+    options.setMessages((prev) => mergeMessages(prev, [response.message]))
+    return { ok: true, message: response.message }
+  } catch (error) {
+    if (options.isLatestRequest && !options.isLatestRequest()) {
+      return { ok: false, reason: 'stale' }
+    }
+    options.setMessages((prev) =>
+      rollbackOptimisticCustomerReaction(
+        prev,
+        options.messageId,
+        computed.previousReactions
+      )
+    )
+    return { ok: false, reason: 'error', error }
+  }
+}
+
 /**
  * Idempotently merges server messages into existing timeline state:
  * - Deduplicates by `id`
+ * - Normalizes message reactions (`❤` -> `❤️`)
  * - Preserves client-side product card / preview metadata when reconciling an optimistic message
  * - Sorts chronologically by `(occurredAt, sequenceId)`
  */
@@ -472,6 +685,7 @@ export function mergeMessages(
       next.replyTo !== undefined ? next.replyTo : carried?.replyTo
     byId.set(next.id, {
       ...next,
+      reactions: normalizeChatReactions(next.reactions),
       ...(resolvedReplyTo !== undefined ? { replyTo: resolvedReplyTo } : {}),
       ...(carried?.clientMessageId ? { clientMessageId: carried.clientMessageId } : {}),
       ...(carried?.localProductCard ? { localProductCard: carried.localProductCard } : {}),

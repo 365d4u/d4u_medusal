@@ -3,15 +3,23 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
 import {
+  CHAT_EMOJI_CATEGORIES,
   LiveChatTokenManager,
+  QUICK_REACTION_EMOJIS,
+  aggregateMessageReactions,
   applyStreamEvent,
   buildApiMessageContext,
   buildLoginRedirectForLiveChat,
   buildMessagesUrlWithContext,
   buildReplyToPreview,
+  canReactToMessage,
   computeMaxSequenceId,
+  computeReactionToggle,
   consumeChatEventStream,
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
@@ -20,18 +28,22 @@ import {
   formatReplyChannelBadge,
   formatReplyPreviewText,
   formatReplySenderLabel,
+  getCustomerReactionEmoji,
   isCopyFreeOfTechnicalJargon,
   isLiveChatPaymentRoute,
   markOptimisticFailed,
   mergeMessages,
+  normalizeChatReactionEmoji,
   parseProductContextFromSearchParams,
   readLiveChatAuthHint,
   requestChatSession,
   resolveOptimisticMessage,
+  runOptimisticReactionToggle,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
   sendChatMessage,
   setLiveChatAuthHint,
+  updateChatMessageReaction,
   upsertOptimisticMessage,
   type ChatReplyTo,
   type ClientChatMessage,
@@ -55,6 +67,7 @@ function makeMessage(overrides: Partial<OmniChatMessage> = {}): OmniChatMessage 
     kind: 'text',
     text: 'Hello',
     attachments: [],
+    reactions: [],
     context: null,
     deliveryStatus: 'sent',
     occurredAt: '2026-12-25T10:00:00.000Z',
@@ -821,6 +834,7 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       'components/live-chat/LiveChatProvider.tsx',
       'components/live-chat/LiveChatDesktopDrawer.tsx',
       'components/live-chat/OmniLiveChat.tsx',
+      'components/live-chat/ChatEmojiPicker.tsx',
       'components/account/AccountMessagesClient.tsx',
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
@@ -894,5 +908,447 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       )
       assert.ok(pdpSrc.includes('productContext='), `${pdpRel} must pass productContext`)
     }
+  })
+})
+
+describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message Reactions', () => {
+  it('provides a lightweight (< 3 KB) local emoji catalog with 4 curated categories and zero third-party emoji deps', () => {
+    const emojiCatalogPath = path.join(WEB_SRC, 'lib/live-chat/emoji.ts')
+    const catalogBytes = Buffer.byteLength(readFileSync(emojiCatalogPath, 'utf8'), 'utf8')
+    assert.ok(catalogBytes < 3072, `Emoji catalog must stay under 3 KB (actual ${catalogBytes} B)`)
+
+    assert.deepEqual(
+      CHAT_EMOJI_CATEGORIES.map((c) => c.label),
+      ['Popular', 'Jewelry & Gifts', 'Hands & OK', 'Time & Shipping']
+    )
+    const allEmojis = CHAT_EMOJI_CATEGORIES.flatMap((c) => [...c.emojis])
+    assert.ok(allEmojis.length >= 80 && allEmojis.length <= 105, `Expected ~90 emojis, got ${allEmojis.length}`)
+    for (const emoji of allEmojis) {
+      const normalized = normalizeChatReactionEmoji(emoji)
+      assert.equal(normalized, emoji, `Catalog emoji must be pre-normalized: ${emoji}`)
+    }
+    assert.deepEqual([...QUICK_REACTION_EMOJIS], ['\u2764\uFE0F', '👍', '😂', '😮', '😢', '🙏'])
+
+    const webPkg = JSON.parse(
+      readFileSync(path.resolve(WEB_SRC, '../package.json'), 'utf8')
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+    const allDeps = [
+      ...Object.keys(webPkg.dependencies ?? {}),
+      ...Object.keys(webPkg.devDependencies ?? {}),
+    ]
+    assert.equal(
+      allDeps.some((dep) => /emoji/i.test(dep)),
+      false,
+      'Must not introduce any third-party emoji package'
+    )
+  })
+
+  it('normalizes ❤ to ❤️ and aggregates reaction pills cleanly (shared count 2 vs distinct emojis)', () => {
+    assert.equal(normalizeChatReactionEmoji('\u2764'), '\u2764\uFE0F')
+    assert.equal(normalizeChatReactionEmoji(' \u2764 '), '\u2764\uFE0F')
+    assert.equal(normalizeChatReactionEmoji('💎'), '💎')
+    assert.equal(normalizeChatReactionEmoji('   '), null)
+    assert.equal(normalizeChatReactionEmoji('bad emoji'), null)
+
+    // Same emoji (with raw ❤ on customer side and ❤️ on support side) -> single pill count 2
+    const combinedPills = aggregateMessageReactions([
+      { emoji: '\u2764\uFE0F', actorRole: 'support', reactedAt: '2026-12-26T10:00:00.000Z' },
+      { emoji: '\u2764', actorRole: 'customer', reactedAt: '2026-12-26T10:01:00.000Z' },
+    ])
+    assert.deepEqual(combinedPills, [
+      {
+        emoji: '\u2764\uFE0F',
+        count: 2,
+        reactedByCustomer: true,
+        reactedBySupport: true,
+      },
+    ])
+
+    // Distinct emojis from support and customer -> two separate pills with count 1
+    const distinctPills = aggregateMessageReactions([
+      { emoji: '👍', actorRole: 'support', reactedAt: '2026-12-26T10:00:00.000Z' },
+      { emoji: '💎', actorRole: 'customer', reactedAt: '2026-12-26T10:01:00.000Z' },
+    ])
+    assert.deepEqual(distinctPills, [
+      { emoji: '👍', count: 1, reactedByCustomer: false, reactedBySupport: true },
+      { emoji: '💎', count: 1, reactedByCustomer: true, reactedBySupport: false },
+    ])
+  })
+
+  it('supports optimistic add, replace, toggle-remove, and failure rollback while keeping support reactions intact', async () => {
+    const supportReaction = {
+      emoji: '👍',
+      actorRole: 'support' as const,
+      reactedAt: '2026-12-26T09:55:00.000Z',
+    }
+    let messages: ClientChatMessage[] = [
+      makeMessage({
+        id: 'srv_react_1',
+        channel: 'live_chat',
+        reactions: [supportReaction],
+        sequenceId: '20',
+      }),
+    ]
+    const getMessages = () => messages
+    const setMessages = (updater: (prev: ClientChatMessage[]) => ClientChatMessage[]) => {
+      messages = updater(messages)
+    }
+
+    // 1. Optimistic add with raw ❤ normalizes to ❤️ and sends { action: 'add', emoji: '❤️' }
+    const sentRequests: Array<{ id: string; action: string; emoji: string }> = []
+    let observedOptimisticDuringFlight: ClientChatMessage['reactions'] = []
+    const addRes = await runOptimisticReactionToggle({
+      getMessages,
+      setMessages,
+      messageId: 'srv_react_1',
+      emoji: '\u2764',
+      nowIso: '2026-12-26T10:00:00.000Z',
+      sendReaction: async (id, req) => {
+        sentRequests.push({ id, action: req.action, emoji: req.emoji })
+        observedOptimisticDuringFlight = messages[0]!.reactions
+        return {
+          message: makeMessage({
+            id,
+            sequenceId: '20',
+            reactions: [
+              supportReaction,
+              { emoji: '\u2764\uFE0F', actorRole: 'customer', reactedAt: '2026-12-26T10:00:01.000Z' },
+            ],
+          }),
+        }
+      },
+    })
+    assert.equal(addRes.ok, true)
+    assert.deepEqual(sentRequests[0], { id: 'srv_react_1', action: 'add', emoji: '\u2764\uFE0F' })
+    assert.equal(observedOptimisticDuringFlight.length, 2)
+    assert.deepEqual(observedOptimisticDuringFlight[0], supportReaction)
+    assert.equal(observedOptimisticDuringFlight[1]?.emoji, '\u2764\uFE0F')
+    assert.equal(getCustomerReactionEmoji(messages[0]), '\u2764\uFE0F')
+
+    // 2. Replace customer reaction with 👍 (shares support emoji -> count 2, support untouched)
+    const replaceRes = await runOptimisticReactionToggle({
+      getMessages,
+      setMessages,
+      messageId: 'srv_react_1',
+      emoji: '👍',
+      nowIso: '2026-12-26T10:01:00.000Z',
+      sendReaction: async (id, req) => {
+        sentRequests.push({ id, action: req.action, emoji: req.emoji })
+        return {
+          message: makeMessage({
+            id,
+            sequenceId: '20',
+            reactions: [
+              supportReaction,
+              { emoji: '👍', actorRole: 'customer', reactedAt: '2026-12-26T10:01:01.000Z' },
+            ],
+          }),
+        }
+      },
+    })
+    assert.equal(replaceRes.ok, true)
+    assert.deepEqual(sentRequests[1], { id: 'srv_react_1', action: 'add', emoji: '👍' })
+    assert.deepEqual(aggregateMessageReactions(messages[0]!.reactions), [
+      { emoji: '👍', count: 2, reactedByCustomer: true, reactedBySupport: true },
+    ])
+
+    // 3. Click same emoji 👍 again -> sends { action: 'remove', emoji: '👍' }, keeps support 👍 intact
+    const removeRes = await runOptimisticReactionToggle({
+      getMessages,
+      setMessages,
+      messageId: 'srv_react_1',
+      emoji: '👍',
+      sendReaction: async (id, req) => {
+        sentRequests.push({ id, action: req.action, emoji: req.emoji })
+        // During flight, customer reaction already removed optimistically, support still present
+        assert.deepEqual(messages[0]!.reactions, [supportReaction])
+        return {
+          message: makeMessage({
+            id,
+            sequenceId: '20',
+            reactions: [supportReaction],
+          }),
+        }
+      },
+    })
+    assert.equal(removeRes.ok, true)
+    assert.deepEqual(sentRequests[2], { id: 'srv_react_1', action: 'remove', emoji: '👍' })
+    assert.deepEqual(messages[0]!.reactions, [supportReaction])
+
+    // 4. Request failure smoothly rolls back to pre-click snapshot without touching support reaction
+    const failRes = await runOptimisticReactionToggle({
+      getMessages,
+      setMessages,
+      messageId: 'srv_react_1',
+      emoji: '💎',
+      nowIso: '2026-12-26T10:02:00.000Z',
+      sendReaction: async () => {
+        // Optimistic state is visible before failure
+        assert.equal(getCustomerReactionEmoji(messages[0]), '💎')
+        assert.equal(messages[0]!.reactions.length, 2)
+        throw new Error('network_error')
+      },
+    })
+    assert.equal(failRes.ok, false)
+    assert.equal(failRes.reason, 'error')
+    assert.deepEqual(messages[0]!.reactions, [supportReaction])
+    assert.equal(getCustomerReactionEmoji(messages[0]), null)
+  })
+
+  it('forbids reaction requests on external channels and unsent/failed messages while displaying external reactions read-only', async () => {
+    const whatsappMsg = makeMessage({
+      id: 'srv_wa_react_1',
+      channel: 'whatsapp',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      reactions: [
+        { emoji: '\u2764', actorRole: 'support', reactedAt: '2026-12-26T09:00:00.000Z' },
+      ],
+      sequenceId: '30',
+    })
+    const instagramMsg = makeMessage({
+      id: 'srv_ig_react_1',
+      channel: 'instagram',
+      reactions: [],
+      sequenceId: '31',
+    })
+    const optimisticLocalMsg: ClientChatMessage = {
+      ...makeMessage({
+        id: 'local_tmp_1',
+        channel: 'live_chat',
+        sequenceId: '0',
+        deliveryStatus: 'queued',
+      }),
+      clientMessageId: 'local_tmp_1',
+      localStatus: 'sending',
+    }
+    const failedLiveMsg = makeMessage({
+      id: 'srv_failed_1',
+      channel: 'live_chat',
+      deliveryStatus: 'failed',
+      sequenceId: '32',
+    })
+
+    for (const ineligible of [whatsappMsg, instagramMsg, optimisticLocalMsg, failedLiveMsg]) {
+      assert.equal(canReactToMessage(ineligible), false)
+      assert.equal(computeReactionToggle(ineligible, '❤️'), null)
+    }
+
+    let messages: ClientChatMessage[] = [whatsappMsg, instagramMsg]
+    let networkCalls = 0
+    const res = await runOptimisticReactionToggle({
+      getMessages: () => messages,
+      setMessages: (updater) => {
+        messages = updater(messages)
+      },
+      messageId: 'srv_wa_react_1',
+      emoji: '👍',
+      sendReaction: async () => {
+        networkCalls += 1
+        throw new Error('Must never be called for external channel')
+      },
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'ineligible')
+    assert.equal(networkCalls, 0)
+
+    // External channel reactions still aggregate cleanly for read-only display
+    assert.deepEqual(aggregateMessageReactions(whatsappMsg.reactions), [
+      { emoji: '\u2764\uFE0F', count: 1, reactedByCustomer: false, reactedBySupport: true },
+    ])
+  })
+
+  it('sends POST /v1/chat/messages/:id/reaction and syncs reactions from SSE message.upserted', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_react_wire',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        calls.push({
+          url,
+          method: init?.method ?? 'GET',
+          body: JSON.parse(String(init?.body ?? '{}')),
+        })
+        return Response.json({
+          message: makeMessage({
+            id: 'srv_wire_1',
+            reactions: [
+              { emoji: '\u2764\uFE0F', actorRole: 'customer', reactedAt: '2026-12-26T10:10:00.000Z' },
+            ],
+            sequenceId: '40',
+          }),
+        })
+      },
+    })
+
+    const wireRes = await updateChatMessageReaction(manager, 'srv_wire_1', {
+      action: 'add',
+      emoji: '\u2764\uFE0F',
+    })
+    assert.deepEqual(calls, [
+      {
+        url: 'https://chat.365d4u.com/v1/chat/messages/srv_wire_1/reaction',
+        method: 'POST',
+        body: { action: 'add', emoji: '\u2764\uFE0F' },
+      },
+    ])
+    assert.equal(wireRes.message.reactions.length, 1)
+    assert.equal(wireRes.message.reactions[0]?.emoji, '\u2764\uFE0F')
+
+    // SSE message.upserted updates reactions on existing message without duplicating
+    const initialMsg = makeMessage({ id: 'srv_wire_1', sequenceId: '40', reactions: [] })
+    const sseUpdated = applyStreamEvent(
+      { messages: [initialMsg], unreadCount: 0, needsResync: false },
+      {
+        type: 'message.upserted',
+        message: makeMessage({
+          id: 'srv_wire_1',
+          sequenceId: '40',
+          reactions: [
+            { emoji: '\u2764', actorRole: 'support', reactedAt: '2026-12-26T10:11:00.000Z' },
+            { emoji: '\u2764\uFE0F', actorRole: 'customer', reactedAt: '2026-12-26T10:10:00.000Z' },
+          ],
+        }),
+      },
+      'all'
+    )
+    assert.equal(sseUpdated.messages.length, 1)
+    assert.equal(sseUpdated.messages[0]?.reactions[0]?.emoji, '\u2764\uFE0F')
+    assert.deepEqual(aggregateMessageReactions(sseUpdated.messages[0]?.reactions), [
+      { emoji: '\u2764\uFE0F', count: 2, reactedByCustomer: true, reactedBySupport: true },
+    ])
+  })
+
+  it('renders React button & interactive pills only for live_chat messages and read-only pills for external messages', () => {
+    const liveChatSource = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const { outputText } = ts.transpileModule(liveChatSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+
+    const liveMsg = makeMessage({
+      id: 'msg_live_render',
+      channel: 'live_chat',
+      text: 'Custom ring photo',
+      sequenceId: '50',
+      reactions: [
+        { emoji: '\u2764\uFE0F', actorRole: 'customer', reactedAt: '2026-12-26T10:00:00.000Z' },
+        { emoji: '\u2764\uFE0F', actorRole: 'support', reactedAt: '2026-12-26T10:01:00.000Z' },
+      ],
+    })
+    const whatsappMsg = makeMessage({
+      id: 'msg_wa_render',
+      channel: 'whatsapp',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      text: 'Sent via WhatsApp',
+      sequenceId: '51',
+      reactions: [
+        { emoji: '👍', actorRole: 'support', reactedAt: '2026-12-26T10:02:00.000Z' },
+      ],
+    })
+
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}) },
+      'lucide-react': new Proxy({}, { get: () => () => null }),
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildReplyToPreview,
+        canReactToMessage,
+        formatChannelFilterLabel,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCustomerReactionEmoji,
+        getDateKey: () => '2026-12-26',
+        lookupCachedProductContext: () => null,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+      },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          availableChannels: ['live_chat', 'whatsapp'],
+          channel: 'all',
+          setChannel: () => {},
+          messages: [liveMsg, whatsappMsg],
+          pendingUploads: [],
+          maxAttachments: 5,
+          loading: false,
+          loadingOlder: false,
+          hasMore: false,
+          unreadCount: 0,
+          error: null,
+          uploadError: null,
+          reactionError: null,
+          connectionState: 'live',
+          toggleReaction: async () => true,
+          clearReactionError: () => {},
+          resolveMediaUrl: async () => '',
+          markReadToLatest: async () => {},
+        }),
+      },
+    }
+
+    const exportsObj = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+    new Function('require', 'exports', 'React', outputText)(
+      (name: string) => mocks[name] ?? {},
+      exportsObj,
+      React
+    )
+
+    const html = renderToStaticMarkup(
+      React.createElement(exportsObj.OmniLiveChat, { variant: 'drawer', enabled: true })
+    )
+
+    // Composer emoji picker trigger button present
+    assert.match(html, /data-testid="live-chat-emoji-btn"/)
+
+    // Split rendered message blocks by data-message-id
+    const liveIdx = html.indexOf('data-message-id="msg_live_render"')
+    const waIdx = html.indexOf('data-message-id="msg_wa_render"')
+    assert.ok(liveIdx > 0 && waIdx > liveIdx)
+    const liveHtml = html.slice(liveIdx, waIdx)
+    const waHtml = html.slice(waIdx)
+
+    // live_chat message has React button and interactive <button> pill with count 2 and mine=true
+    assert.match(liveHtml, /data-testid="live-chat-react-btn"/)
+    assert.match(liveHtml, /data-testid="live-chat-react-btn-mobile"/)
+    assert.match(liveHtml, /<button[^>]*data-testid="live-chat-reaction-pill"[^>]*data-mine="true"/)
+    assert.match(liveHtml, />2<\/span>/)
+
+    // whatsapp message has NO React button, still has Reply button, and renders read-only <span> pill
+    assert.doesNotMatch(waHtml, /data-testid="live-chat-react-btn"/)
+    assert.doesNotMatch(waHtml, /data-testid="live-chat-react-btn-mobile"/)
+    assert.match(waHtml, /data-testid="live-chat-reply-btn"/)
+    assert.match(waHtml, /<span[^>]*data-testid="live-chat-reaction-pill"[^>]*data-readonly="true"/)
+    assert.doesNotMatch(waHtml, /<button[^>]*data-testid="live-chat-reaction-pill"/)
   })
 })
