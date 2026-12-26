@@ -334,7 +334,7 @@ export function resolveInvoicePaymentMethods(
 
     if (id === 'pp_oceanpayment-applepay_oceanpayment') {
       const hosted = invoice.payment_config?.applepay_hosted === true
-      if (!appleEnabledByStore || !applePaySupported) continue
+      if (!appleEnabledByStore || (!hosted && !applePaySupported)) continue
       out.push({
         id,
         label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',

@@ -24,15 +24,18 @@ for (const provider_id of installmentIds) {
     }
   })
 }
-test('invoice plans depend only on market and Apple Pay requires device support even when hosted',()=>{
+test('invoice plans depend only on market and hosted Apple Pay works without ApplePaySession while native requires device support',()=>{
   const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment']
   const apple='pp_oceanpayment-applepay_oceanpayment'
   const invoice={currency_code:'usd',ocean_allowed:false,payment_config:{applepay_enabled:true,applepay_hosted:true},
     payment_methods:[...methods,apple,...installmentIds].map(id=>({id,enabled:true,label:id}))} as PublicInvoiceView
-  const choices=(country:string,supported=false)=>resolveInvoicePaymentMethods(invoice,supported,country).filter(m=>m.available).map(m=>m.id)
-  assert.deepEqual(choices('US'),[...methods,...installmentIds])
+  const choices=(country:string,supported=false,target=invoice)=>resolveInvoicePaymentMethods(target,supported,country).filter(m=>m.available).map(m=>m.id)
+  assert.deepEqual(choices('US'),[...methods,apple,...installmentIds])
   assert.deepEqual(choices('US',true),[...methods,apple,...installmentIds])
-  assert.deepEqual(choices('CA'),methods)
+  assert.deepEqual(choices('CA'),[...methods,apple])
+  const nativeOnly={...invoice,payment_config:{applepay_enabled:true,applepay_hosted:false}} as PublicInvoiceView
+  assert.deepEqual(choices('US',false,nativeOnly),[...methods,...installmentIds])
+  assert.deepEqual(choices('US',true,nativeOnly),[...methods,apple,...installmentIds])
   invoice.currency_code='cad'
-  assert.deepEqual(choices('US'),methods)
+  assert.deepEqual(choices('US'),[...methods,apple])
 })

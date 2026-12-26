@@ -1053,6 +1053,7 @@ export function resolvePaymentCardChannels(params: {
 
   const normalizedCurrency = currencyCode.trim().toUpperCase()
   const normalizedCountry = (billingCountry.trim() || 'US').toUpperCase()
+  const applePayHosted = policy ? policy.applepay_hosted : true
 
   const methodEnabled = (channel: PaymentCardChannel): boolean => {
     if (!policy) {
@@ -1092,7 +1093,7 @@ export function resolvePaymentCardChannels(params: {
   }
   if (
     methodEnabled('ocean_applepay') &&
-    applePaySupported
+    (applePayHosted || applePaySupported)
   ) {
     channels.push({ id: 'ocean_applepay', blocked: false })
   }
