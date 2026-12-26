@@ -57,6 +57,8 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
 5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
 
+引用回复时，POST /messages 可传 `replyToMessageId`，值为本人可见且未撤回的消息 `id`。引用无效返回 404，重用同一个幂等键时必须保持引用不变。发送响应、列表和 SSE 的 `message.upserted` 都返回 `replyTo`。摘要仅含 `id`、`channel`、`senderRole`、`senderDisplayName`、`kind`、`text`（最多 240 个字符）、`deleted`、`attachmentCount`。未引用、原消息不可见或尚未同步时为 null。原消息稍后同步可刷新列表解析。收到 `message.deleted` 时同步清空本地关联摘要的正文和附件数，服务端重新读取时返回 `deleted: true`、`text: null` 和 `attachmentCount: 0`。
+
 JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。新增字段由 chat-service 启动时在独立聊天库幂等迁移。
 
 ## CRM v1
@@ -67,5 +69,6 @@ JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验�
 
 - 同一事务写入 queued 消息和 Graphile 作业。投递 Idempotency-Key 等于 external_event_id 和 external_message_id。HTTP 202 校验 accepted、duplicate、disposition、eventId、traceId，兼容 200。HTTP 仅确认 sent，MQ 回流关联 CRM 消息并置 delivered。Flow 来源从不由 CRM 回调覆盖。
 - POST /internal/webhooks/crm/outbound 还需 Idempotency-Key 与正文一致。相同命令重复提交返回原 external_message_id，内容冲突返回 409。GET /internal/webhooks/crm/outbound/:idempotencyKey 用于超时对账。
+- CRM 引用可带 `reply_to_external_message_id` 或 `reply_to_crm_message_id`。两者同时存在时须指向同一条消息。旧版未保存引用的回调，可用原幂等键、相同 JSON 内容和新时间戳重新签名投递。服务只补齐缺失的引用，返回原回执且不重复推送，客户端刷新列表后可见。仅靠历史哈希无法恢复引用。
 - POST /internal/webhooks/crm/media-refresh 使用 upload_id 或 external_message_id 与可选零基 attachment_index，仅允许重签已关联有效消息的上传。CRM 归档链接有效 1800 秒，带 expires_at。
 - 事件按路由名及 data / payload 解析，支持消息更新、删除、合并和身份重分配。低版本忽略，删除保留墓碑。Flow 合并使用独立映射直到新会话刷新。身份变更不转移其他 Medusa 客户的消息或图片。

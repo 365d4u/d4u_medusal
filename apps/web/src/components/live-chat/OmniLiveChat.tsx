@@ -26,6 +26,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   RefreshCw,
+  Reply,
   RotateCcw,
   ShoppingBag,
   Video,
@@ -45,14 +46,19 @@ import {
 } from '@/lib/contact-channels'
 import {
   LiveChatTokenManager,
+  buildReplyToPreview,
   formatChannelFilterLabel,
   formatDateDivider,
   formatExternalChannelBadge,
   formatMessageTime,
+  formatReplyChannelBadge,
+  formatReplyPreviewText,
+  formatReplySenderLabel,
   getDateKey,
   lookupCachedProductContext,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
+  type ChatReplyTo,
   type ClientChatMessage,
   type LiveChatAttachment,
   type LiveChatChannel,
@@ -60,6 +66,7 @@ import {
   type LiveChatProductContext,
 } from '@/lib/live-chat'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
+import { subscribeSessionChanges } from '@/lib/store-api'
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 import { useRouter } from 'next/navigation'
 
@@ -439,12 +446,110 @@ function ProductContextMessageCard({
   )
 }
 
+function QuotedReplyBlock({
+  replyTo,
+  mine,
+  onJumpToMessage,
+}: {
+  replyTo: ChatReplyTo
+  mine: boolean
+  onJumpToMessage: (messageId: string) => void
+}) {
+  const senderLabel = formatReplySenderLabel(replyTo)
+  const channelBadge = formatReplyChannelBadge(replyTo.channel)
+  const preview = formatReplyPreviewText(replyTo)
+  const canJump = !replyTo.deleted
+
+  const containerClasses = mine
+    ? `w-full rounded-xl border-l-2 px-2.5 py-1.5 text-left transition-colors ${
+        replyTo.deleted
+          ? 'border-l-[#6E6A63] bg-[#1A1A1A] text-white/70'
+          : 'border-l-[#C5A059] bg-[#1E1E1E] text-white hover:bg-[#282828] cursor-pointer'
+      }`
+    : `w-full rounded-xl border border-[#EAE6DF] border-l-2 px-2.5 py-1.5 text-left transition-colors ${
+        replyTo.deleted
+          ? 'border-l-[#B8B3AA] bg-white text-[#78746C]'
+          : 'border-l-[#C5A059] bg-white text-[#0B0B0B] hover:bg-[#FAF9F7] cursor-pointer'
+      }`
+
+  const content = (
+    <>
+      <div className="flex items-center gap-1.5 text-[10.5px] leading-tight">
+        <span
+          className={`font-semibold truncate ${
+            mine ? 'text-white/90' : 'text-[#0B0B0B]'
+          }`}
+        >
+          {senderLabel}
+        </span>
+        {channelBadge ? (
+          <span
+            data-testid="live-chat-reply-channel-badge"
+            className={`shrink-0 rounded-full px-1.5 py-[0.5px] text-[9.5px] font-medium ${
+              mine
+                ? 'bg-[#2C2C2C] text-white/75'
+                : 'border border-[#E5E2DC] bg-[#FAF9F7] text-[#6E6A63]'
+            }`}
+          >
+            {channelBadge}
+          </span>
+        ) : null}
+      </div>
+      <p
+        dir="auto"
+        className={`m-0 mt-0.5 line-clamp-2 text-[12px] leading-[1.35] [overflow-wrap:anywhere] ${
+          preview.isDeleted
+            ? mine
+              ? 'italic text-white/60'
+              : 'italic text-[#78746C]'
+            : mine
+              ? 'text-white/75'
+              : 'text-[#59554E]'
+        }`}
+      >
+        {preview.text}
+      </p>
+    </>
+  )
+
+  if (!canJump) {
+    return (
+      <div
+        data-testid="live-chat-quoted-reply"
+        data-reply-deleted="true"
+        className={containerClasses}
+      >
+        {content}
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="live-chat-quoted-reply"
+      data-reply-target-id={replyTo.id}
+      onClick={() => onJumpToMessage(replyTo.id)}
+      aria-label={`Jump to quoted message from ${senderLabel}`}
+      className={`block ${containerClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A059]`}
+    >
+      {content}
+    </button>
+  )
+}
+
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
+  isHighlighted,
+  onReply,
+  onJumpToMessage,
   onRetry,
   resolveMediaUrl,
 }: {
   message: ClientChatMessage
+  isHighlighted: boolean
+  onReply: (message: ClientChatMessage) => void
+  onJumpToMessage: (messageId: string) => void
   onRetry: (clientMessageId: string) => void
   resolveMediaUrl: (uploadId: string) => Promise<string>
 }) {
@@ -452,6 +557,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const externalBadge = formatExternalChannelBadge(message.channel)
   const isSending = message.localStatus === 'sending'
   const isFailed = message.localStatus === 'failed' || message.deliveryStatus === 'failed'
+  const canReply = !message.localStatus
   const previewMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const preview of message.localPreviews ?? []) {
@@ -472,12 +578,32 @@ const ChatMessageRow = memo(function ChatMessageRow({
             : null
         : null
 
+  const replyButtonDesktop = canReply ? (
+    <button
+      type="button"
+      aria-label="Reply to message"
+      data-testid="live-chat-reply-btn"
+      onClick={() => onReply(message)}
+      className="hidden md:inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#6E6A63] opacity-0 transition-opacity hover:border-[#0B0B0B] hover:text-[#0B0B0B] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] group-hover:opacity-100 group-focus-within:opacity-100 cursor-pointer"
+    >
+      <Reply className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  ) : null
+
   return (
     <div
       data-testid="live-chat-message"
+      data-message-id={message.id}
       data-side={mine ? 'customer' : 'support'}
       data-channel={message.channel}
-      className={`flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}
+      data-highlighted={isHighlighted ? 'true' : undefined}
+      className={`group flex flex-col gap-1 rounded-2xl transition-colors duration-300 ${
+        mine ? 'items-end' : 'items-start'
+      } ${
+        isHighlighted
+          ? 'bg-[#FAF6EE] ring-2 ring-[#C5A059] p-1.5 -m-1.5'
+          : ''
+      }`}
     >
       <div className="flex max-w-full items-center gap-1.5 px-1 text-[11px] text-[#78746C]">
         <span className={mine ? 'font-medium text-[#59554E]' : 'font-semibold text-[#0B0B0B]'}>
@@ -494,67 +620,96 @@ const ChatMessageRow = memo(function ChatMessageRow({
         <time dateTime={message.occurredAt} className="shrink-0 tabular-nums">
           {formatMessageTime(message.occurredAt)}
         </time>
+        {canReply ? (
+          <button
+            type="button"
+            aria-label="Reply to message"
+            data-testid="live-chat-reply-btn-mobile"
+            onClick={() => onReply(message)}
+            className="inline-flex md:hidden h-5 w-5 items-center justify-center rounded-full text-[#78746C] hover:bg-[#F4F2EE] hover:text-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
+          >
+            <Reply className="h-3 w-3" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
       <div
-        className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] space-y-2 ${
-          mine
-            ? 'rounded-tr-[4px] bg-[#0B0B0B] text-white'
-            : 'rounded-tl-[4px] border border-[#EAE6DF] bg-[#F4F2EE] text-[#0B0B0B]'
-        } ${isSending ? 'opacity-80' : ''}`}
+        className={`flex max-w-full items-center gap-1.5 ${
+          mine ? 'justify-end' : 'justify-start'
+        }`}
       >
-        {(message.context || message.localProductCard) ? (
-          <ProductContextMessageCard
-            context={message.context}
-            localProductCard={message.localProductCard}
-            mine={mine}
-          />
-        ) : null}
+        {mine ? replyButtonDesktop : null}
 
-        {message.cards?.map((card, idx) => (
-          <div
-            key={`${message.id}-card-${idx}`}
-            className={`rounded-xl border px-3 py-2 text-left ${
-              mine
-                ? 'border-white/15 bg-white/10 text-white'
-                : 'border-[#E5E2DC] bg-white text-[#0B0B0B]'
-            }`}
-          >
-            {card.title ? (
-              <p className="m-0 text-[12.5px] font-semibold leading-snug">
-                {card.title}
-              </p>
-            ) : null}
-            {card.description ? (
-              <p
-                className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
-                  mine ? 'text-white/80' : 'text-[#59554E]'
-                }`}
-              >
-                {card.description}
-              </p>
-            ) : null}
-          </div>
-        ))}
+        <div
+          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] space-y-2 ${
+            mine
+              ? 'rounded-tr-[4px] bg-[#0B0B0B] text-white'
+              : 'rounded-tl-[4px] border border-[#EAE6DF] bg-[#F4F2EE] text-[#0B0B0B]'
+          } ${isSending ? 'opacity-80' : ''}`}
+        >
+          {message.replyTo ? (
+            <QuotedReplyBlock
+              replyTo={message.replyTo}
+              mine={mine}
+              onJumpToMessage={onJumpToMessage}
+            />
+          ) : null}
 
-        {message.attachments.length > 0 ? (
-          <div className="space-y-2">
-            {message.attachments.map((att) => (
-              <PrivateChatMediaItem
-                key={`${message.id}-${att.uploadId}`}
-                attachment={att}
-                localPreviewUrl={previewMap.get(att.uploadId)}
-                resolveMediaUrl={resolveMediaUrl}
-              />
-            ))}
-          </div>
-        ) : null}
+          {(message.context || message.localProductCard) ? (
+            <ProductContextMessageCard
+              context={message.context}
+              localProductCard={message.localProductCard}
+              mine={mine}
+            />
+          ) : null}
 
-        {message.text ? (
-          <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {message.text}
-          </p>
-        ) : null}
+          {message.cards?.map((card, idx) => (
+            <div
+              key={`${message.id}-card-${idx}`}
+              className={`rounded-xl border px-3 py-2 text-left ${
+                mine
+                  ? 'border-white/15 bg-white/10 text-white'
+                  : 'border-[#E5E2DC] bg-white text-[#0B0B0B]'
+              }`}
+            >
+              {card.title ? (
+                <p className="m-0 text-[12.5px] font-semibold leading-snug">
+                  {card.title}
+                </p>
+              ) : null}
+              {card.description ? (
+                <p
+                  className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
+                    mine ? 'text-white/80' : 'text-[#59554E]'
+                  }`}
+                >
+                  {card.description}
+                </p>
+              ) : null}
+            </div>
+          ))}
+
+          {message.attachments.length > 0 ? (
+            <div className="space-y-2">
+              {message.attachments.map((att) => (
+                <PrivateChatMediaItem
+                  key={`${message.id}-${att.uploadId}`}
+                  attachment={att}
+                  localPreviewUrl={previewMap.get(att.uploadId)}
+                  resolveMediaUrl={resolveMediaUrl}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {message.text ? (
+            <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {message.text}
+            </p>
+          ) : null}
+        </div>
+
+        {!mine ? replyButtonDesktop : null}
       </div>
 
       {isFailed && message.clientMessageId ? (
@@ -600,6 +755,8 @@ export function OmniLiveChat({
     useState<LiveChatProductContext | null>(() =>
       sanitizeProductContext(initialProductContext)
     )
+  const [replyingTo, setReplyingTo] = useState<ChatReplyTo | null>(null)
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [showExternalChannels, setShowExternalChannels] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
@@ -607,6 +764,7 @@ export function OmniLiveChat({
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevScrollHeightRef = useRef<number | null>(null)
   const prevMessageCountRef = useRef(0)
   const isAtBottomRef = useRef(true)
@@ -618,6 +776,72 @@ export function OmniLiveChat({
       setAttachedProduct(safe)
     }
   }, [initialProductContext])
+
+  // Clear reply target when chat is disabled or session changes (account switch / logout).
+  useEffect(() => {
+    if (!enabled) {
+      setReplyingTo(null)
+    }
+  }, [enabled])
+
+  useEffect(() => {
+    return subscribeSessionChanges(() => {
+      setReplyingTo(null)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!replyingTo || typeof window === 'undefined') return
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setReplyingTo(null)
+      }
+    }
+    window.addEventListener('keydown', handleEscape, true)
+    return () => window.removeEventListener('keydown', handleEscape, true)
+  }, [replyingTo])
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleSelectReply = useCallback((target: ClientChatMessage) => {
+    const preview = buildReplyToPreview(target)
+    if (!preview) return
+    setReplyingTo(preview)
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+
+  const handleJumpToMessage = useCallback((targetId: string) => {
+    const box = scrollerRef.current
+    if (!box) return
+    const safeSelectorId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(targetId)
+        : targetId.replace(/[^A-Za-z0-9_-]/g, '\\$&')
+    const targetEl = box.querySelector<HTMLElement>(
+      `[data-message-id="${safeSelectorId}"]`
+    )
+    if (!targetEl) return
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlightedMessageId(targetId)
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current)
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null
+      setHighlightedMessageId((current) => (current === targetId ? null : current))
+    }, 1200)
+  }, [])
 
   // Auto-resize composer textarea cleanly up to 5 rows
   useEffect(() => {
@@ -724,17 +948,27 @@ export function OmniLiveChat({
 
     const textToSend = draft
     const productToSend = attachedProduct
+    const replyToSend = replyingTo
     setDraft('')
     setAttachedProduct(null)
+    setReplyingTo(null)
     onProductContextConsumed?.()
 
     await chat.sendMessage({
       text: textToSend,
       productContext: productToSend,
+      replyTo: replyToSend,
+      replyToMessageId: replyToSend?.id,
     })
-  }, [attachedProduct, chat, draft, onProductContextConsumed])
+  }, [attachedProduct, chat, draft, onProductContextConsumed, replyingTo])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && replyingTo) {
+      event.preventDefault()
+      event.stopPropagation()
+      setReplyingTo(null)
+      return
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       const isTouch =
         typeof window !== 'undefined' &&
@@ -1005,6 +1239,9 @@ export function OmniLiveChat({
                   ) : null}
                   <ChatMessageRow
                     message={msg}
+                    isHighlighted={highlightedMessageId === msg.id}
+                    onReply={handleSelectReply}
+                    onJumpToMessage={handleJumpToMessage}
                     onRetry={(clientId) => void chat.retryMessage(clientId)}
                     resolveMediaUrl={chat.resolveMediaUrl}
                   />
@@ -1037,6 +1274,39 @@ export function OmniLiveChat({
 
       {/* Bottom Composer */}
       <div className="shrink-0 border-t border-[#E5E2DC] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+        {/* Replying-To Preview Strip */}
+        {replyingTo ? (
+          <div
+            data-testid="live-chat-reply-preview"
+            className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#E5E2DC] border-l-[3px] border-l-[#0B0B0B] bg-[#FAF9F7] px-3 py-2"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                <span className="font-semibold text-[#0B0B0B]">
+                  Replying to {formatReplySenderLabel(replyingTo)}
+                </span>
+                {formatReplyChannelBadge(replyingTo.channel) ? (
+                  <span className="rounded-full border border-[#E5E2DC] bg-white px-1.5 py-[0.5px] text-[9.5px] font-medium text-[#6E6A63]">
+                    {formatReplyChannelBadge(replyingTo.channel)}
+                  </span>
+                ) : null}
+              </div>
+              <p className="m-0 mt-0.5 truncate text-[12px] text-[#59554E]">
+                {formatReplyPreviewText(replyingTo).text}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel reply"
+              data-testid="live-chat-cancel-reply"
+              onClick={() => setReplyingTo(null)}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6E6A63] hover:bg-[#EFECE6] hover:text-[#0B0B0B] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
         {/* Attached Product Context Preview Strip */}
         {attachedProduct ? (
           <div

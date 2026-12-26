@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
-import type { CrmSyncEvent, CrmVisibleMessage, CrmOutbound } from '../contracts'
+import type { CrmSyncEvent, CrmVisibleMessage, CrmOutbound, OmniChatMessage } from '../contracts'
 import { ChatError } from '../config'
 import { transaction } from '../db/migrate'
 import { publicMessage, unread } from '../db/messages'
+import { replies } from '../db/replies'
 import { crmFiles } from '../media'
 import type { Streams } from '../stream'
 
 const mismatch = ()=>new ChatError(422,'CHAT_BINDING_CONFLICT')
 type MessageEvent = Extract<CrmSyncEvent,{type:'customer.visible_message.upserted'|'customer.visible_message.deleted'}>
+type Change = {message:OmniChatMessage} | {deleted:string}
 type Binding = {medusa_customer_id:string;merged_flow_crm_id:string|null;flow_crm_id:string|null;live_chat_crm_id:string|null;
   external_conversation_id:string;display_name:string;allow_crm_history:boolean}
 
@@ -46,22 +48,39 @@ async function resolve(tx:PoolClient,d:MessageEvent['data']) {
 
 export async function insertVisible(tx:PoolClient,b:Binding,d:CrmVisibleMessage,history=false) {
   const customer = d.direction==='inbound'
+  const target = (await replies(tx,b,[d])).get(0)
   const {rows:[m]} = await tx.query(`INSERT INTO chat_messages
     (id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,kind,text,attachments_json,
       external_message_id,crm_message_id,crm_conversation_id,delivery_status,occurred_at,is_history,
-      crm_revision,is_edited,edited_at,cards_json)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+      crm_revision,is_edited,edited_at,cards_json,reply_to_message_id,reply_to_external_message_id,reply_to_crm_message_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
     ON CONFLICT DO NOTHING RETURNING *`,[
     randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.channel,d.direction,customer?'customer':'support',
     customer?b.display_name || 'Customer':'365D4U Support',d.kind==='text'?'text':'media',d.text,JSON.stringify(crmFiles(d)),
     d.external_message_id,d.crm_message_id,d.crm_conversation_id,
     ['delivered','read'].includes(d.status ?? '')?'delivered':'sent',d.occurred_at,history,
-    d.revision,d.is_edited,d.edited_at,JSON.stringify(d.cards),
+    d.revision,d.is_edited,d.edited_at,JSON.stringify(d.cards),target?.id,d.reply_to_external_message_id,d.reply_to_crm_message_id,
   ])
-  return m
+  return {m,target}
 }
 
-async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
+function missingReply(old:QueryResultRow,d:CrmVisibleMessage | CrmOutbound) {
+  return !old.is_deleted && !old.is_local && !old.reply_to_message_id && !old.reply_to_external_message_id &&
+    !old.reply_to_crm_message_id && !!(d.reply_to_external_message_id || d.reply_to_crm_message_id)
+}
+
+// A delayed command must not overwrite a newer edit or create a second message.
+async function fillReply(tx:PoolClient,b:Binding,id:string,d:CrmVisibleMessage | CrmOutbound) {
+  const target = (await replies(tx,b,[{...d,id}])).get(0)
+  const {rows:[updated]} = await tx.query(`UPDATE chat_messages SET reply_to_message_id=$2,
+    reply_to_external_message_id=$3,reply_to_crm_message_id=$4,updated_at=now()
+    WHERE id=$1 AND medusa_customer_id=$5 AND NOT is_deleted AND NOT is_local
+      AND reply_to_message_id IS NULL AND reply_to_external_message_id IS NULL AND reply_to_crm_message_id IS NULL
+    RETURNING *`,[id,target?.id,d.reply_to_external_message_id,d.reply_to_crm_message_id,b.medusa_customer_id])
+  return updated ? {message:publicMessage(updated,target)} : undefined
+}
+
+async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=false):Promise<Change|undefined> {
   const d = event.data
   const {rows} = await tx.query(`SELECT * FROM chat_messages WHERE crm_message_id=$1 OR external_message_id=$2 FOR UPDATE`,
     [d.crm_message_id,d.external_message_id])
@@ -69,7 +88,8 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
   if (rows.length>1 || (old && (old.medusa_customer_id!==b.medusa_customer_id ||
     (old.crm_message_id && old.crm_message_id!==d.crm_message_id) ||
     (d.external_message_id && old.external_message_id && d.external_message_id!==old.external_message_id)))) throw mismatch()
-  if (old?.is_deleted || (old && d.revision!==undefined && BigInt(d.revision)<BigInt(old.crm_revision))) return
+  const stale = old && d.revision!==undefined && BigInt(d.revision)<BigInt(old.crm_revision)
+  if (old?.is_deleted || (stale && !fromWebhook)) return
   if (event.type==='customer.visible_message.deleted') {
     if (old) await tx.query(`UPDATE chat_messages SET is_deleted=true,crm_revision=greatest(crm_revision,$2),
       updated_at=now() WHERE id=$1`,[old.id,d.revision ?? '0'])
@@ -81,36 +101,43 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent) {
   }
   const data = event.data
   if (!old) {
-    const m = await insertVisible(tx,b,data)
+    const {m,target} = await insertVisible(tx,b,data)
     if (!m) throw mismatch()
-    return {message:publicMessage(m)}
+    return {message:publicMessage(m,target)}
   }
   if (old.direction!==data.direction || old.channel!==data.channel) throw mismatch()
+  // A callback can follow an MQ echo without reply fields. Only fill missing
+  // references on remote messages. Never let a stale revision replace content.
+  const addReply = missingReply(old,data)
+  if (stale) return addReply ? fillReply(tx,b,old.id,data) : undefined
   const status = old.is_local || old.delivery_status==='delivered' ||
     ['delivered','read'].includes(data.status ?? '')?'delivered':'sent'
   const files = crmFiles(data)
   const content = (f:QueryResultRow)=>[f.type,f.originalUrl,f.mediaState]
   const sameFiles = JSON.stringify(files.map(content))===JSON.stringify(old.attachments_json.map(content))
-  if (old.crm_message_id && old.delivery_status===status && old.crm_revision===data.revision && (old.is_local ||
+  if (!addReply && old.crm_message_id && old.delivery_status===status && old.crm_revision===data.revision && (old.is_local ||
     (old.text===(data.text ?? null) && sameFiles && old.is_edited===data.is_edited))) return
+  const ref = addReply ? {...data,id:old.id} : old
+  const target = (await replies(tx,b,[ref])).get(0)
   // A CRM echo must never replace a customer's private upload references.
   const {rows:[m]} = await tx.query(`UPDATE chat_messages SET crm_id=$2,crm_message_id=$3,crm_conversation_id=$4,
     delivery_status=$5,text=CASE WHEN is_local THEN text ELSE $6 END,
     kind=CASE WHEN is_local THEN kind ELSE $7 END,
     attachments_json=CASE WHEN is_local OR $8 THEN attachments_json ELSE $9 END,
-    crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now()
+    crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now(),
+    reply_to_message_id=coalesce(reply_to_message_id,$14),reply_to_external_message_id=$15,reply_to_crm_message_id=$16
     WHERE id=$1 RETURNING *`,[old.id,data.canonical_crm_id,data.crm_message_id,data.crm_conversation_id,status,
     data.text,data.kind==='text'?'text':'media',sameFiles,JSON.stringify(files),data.revision,data.is_edited,
-    data.edited_at,JSON.stringify(data.cards)])
-  return {message:publicMessage(m)}
+    data.edited_at,JSON.stringify(data.cards),target?.id,ref.reply_to_external_message_id,ref.reply_to_crm_message_id])
+  return {message:publicMessage(m,target)}
 }
 
-async function notify(pool:Pool,streams:Streams,b:Binding,change:Awaited<ReturnType<typeof apply>>) {
+async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefined) {
   if (!change) return
   const id = b.medusa_customer_id
-  await streams.publish(id,b,change.message?{type:'message.upserted',message:change.message}:
+  await streams.publish(id,b,'message' in change?{type:'message.upserted',message:change.message}:
     {type:'message.deleted',id:change.deleted})
-  if (change.message?.deliveryStatus==='delivered')
+  if ('message' in change && change.message.deliveryStatus==='delivered')
     await streams.publish(id,b,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
   await streams.publish(id,b,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,...b})})
 }
@@ -158,12 +185,19 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
     const {rows:[prior]} = await tx.query('SELECT * FROM chat_messages WHERE outbound_idempotency_key=$1',[key])
     if (prior) {
       if (prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
+      // Pre-migration callbacks retained the signed payload hash but lost the references.
+      if (missingReply(prior,input)) {
+        const {rows:[owner]} = await tx.query<Binding>(`SELECT * FROM chat_customer_bindings
+          WHERE medusa_customer_id=$1 AND external_conversation_id=$2 FOR UPDATE`,
+        [prior.medusa_customer_id,input.external_conversation_id])
+        if (owner) await fillReply(tx,owner,prior.id,input)
+      }
       return {m:prior,deduplicated:true}
     }
     const data:CrmVisibleMessage = {...input,sender:undefined,direction:'outbound',status:'sent',revision:'0',is_edited:false}
     const b = await resolve(tx,data)
     if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
-    const change = await apply(tx,b,{type:'customer.visible_message.upserted',data})
+    const change = await apply(tx,b,{type:'customer.visible_message.upserted',data},true)
     const {rows:[m]} = await tx.query(`UPDATE chat_messages SET outbound_idempotency_key=$2,payload_hash=$3,
       external_message_id=coalesce(external_message_id,$4) WHERE crm_message_id=$1 AND medusa_customer_id=$5
       AND NOT is_deleted AND outbound_idempotency_key IS NULL RETURNING *`,

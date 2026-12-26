@@ -10,12 +10,16 @@ import {
   buildApiMessageContext,
   buildLoginRedirectForLiveChat,
   buildMessagesUrlWithContext,
+  buildReplyToPreview,
   computeMaxSequenceId,
   consumeChatEventStream,
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
   formatChannelFilterLabel,
   formatExternalChannelBadge,
+  formatReplyChannelBadge,
+  formatReplyPreviewText,
+  formatReplySenderLabel,
   isCopyFreeOfTechnicalJargon,
   isLiveChatPaymentRoute,
   markOptimisticFailed,
@@ -26,8 +30,10 @@ import {
   resolveOptimisticMessage,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
+  sendChatMessage,
   setLiveChatAuthHint,
   upsertOptimisticMessage,
+  type ChatReplyTo,
   type ClientChatMessage,
   type OmniChatMessage,
 } from '../src/lib/live-chat/index.ts'
@@ -157,6 +163,179 @@ describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream E
     // Resync required
     state = applyStreamEvent(state, { type: 'resync.required' }, 'all')
     assert.equal(state.needsResync, true)
+  })
+
+  it('supports bidirectional replyTo: optimistic preview, failed retry preservation, SSE upsert, and deleted redaction', async () => {
+    const originalSupportMsg = makeMessage({
+      id: 'srv_wa_original',
+      channel: 'whatsapp',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      text: 'Your 18K cushion ring CAD is ready for review. ' + 'x'.repeat(260),
+      occurredAt: '2026-12-25T09:50:00.000Z',
+      sequenceId: '8',
+    })
+
+    // Unsent local optimistic messages cannot be quoted
+    assert.equal(
+      buildReplyToPreview({ ...originalSupportMsg, localStatus: 'sending' }),
+      null
+    )
+
+    // Persisted messages build a 240-char bounded ChatReplyTo preview
+    const preview = buildReplyToPreview(originalSupportMsg)
+    assert.ok(preview)
+    assert.equal(preview.id, 'srv_wa_original')
+    assert.equal(preview.channel, 'whatsapp')
+    assert.equal(preview.senderRole, 'support')
+    assert.equal(preview.deleted, false)
+    assert.equal(preview.text?.length, 240)
+    assert.equal(formatReplySenderLabel(preview), '365D4U Support')
+    assert.equal(formatReplyChannelBadge(preview.channel), 'via WhatsApp')
+    assert.equal(formatReplyChannelBadge('live_chat'), null)
+
+    // Optimistic send carries replyTo preview -> failure preserves it -> retry confirms with server replyTo
+    const optimisticReply: ClientChatMessage = {
+      ...makeMessage({
+        id: 'client_reply_1',
+        deliveryStatus: 'queued',
+        occurredAt: '2026-12-25T10:05:00.000Z',
+        sequenceId: '0',
+        text: 'Can we make the band 2mm wider?',
+        replyTo: preview,
+      }),
+      clientMessageId: 'client_reply_1',
+      localStatus: 'sending',
+    }
+
+    const withOptimistic = upsertOptimisticMessage([originalSupportMsg], optimisticReply)
+    assert.equal(withOptimistic[1]?.replyTo?.id, 'srv_wa_original')
+
+    const failed = markOptimisticFailed(withOptimistic, 'client_reply_1', 'Message not sent')
+    assert.equal(failed[1]?.localStatus, 'failed')
+    assert.equal(failed[1]?.replyTo?.id, 'srv_wa_original')
+
+    // Verify wire request transmits replyToMessageId and parses server replyTo
+    const sentBodies: Array<Record<string, unknown>> = []
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_reply_test',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        sentBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return Response.json(
+          makeMessage({
+            id: 'srv_reply_1',
+            text: 'Can we make the band 2mm wider?',
+            occurredAt: '2026-12-25T10:05:01.000Z',
+            sequenceId: '15',
+            deliveryStatus: 'sent',
+            replyTo: preview,
+          }),
+          { status: 201 }
+        )
+      },
+    })
+
+    const confirmed = await sendChatMessage(manager, {
+      client_message_id: 'client_reply_1',
+      replyToMessageId: preview.id,
+      text: 'Can we make the band 2mm wider?',
+      upload_ids: [],
+      context: null,
+    })
+    assert.equal(sentBodies[0]?.replyToMessageId, 'srv_wa_original')
+    assert.equal(sentBodies[0]?.client_message_id, 'client_reply_1')
+    assert.equal(confirmed.replyTo?.id, 'srv_wa_original')
+
+    const resolved = resolveOptimisticMessage(failed, 'client_reply_1', confirmed)
+    assert.equal(resolved.length, 2)
+    assert.equal(resolved[1]?.id, 'srv_reply_1')
+    assert.equal(resolved[1]?.replyTo?.id, 'srv_wa_original')
+
+    // SSE upsert with support message quoting customer's message
+    const supportReplyMsg = makeMessage({
+      id: 'srv_support_reply_2',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      text: 'Yes, we can widen the band by 2mm.',
+      occurredAt: '2026-12-25T10:06:00.000Z',
+      sequenceId: '16',
+      deliveryStatus: 'delivered',
+      replyTo: {
+        id: 'srv_reply_1',
+        channel: 'live_chat',
+        senderRole: 'customer',
+        senderDisplayName: 'Alex',
+        kind: 'text',
+        text: 'Can we make the band 2mm wider?',
+        deleted: false,
+        attachmentCount: 0,
+      },
+    })
+    let state = applyStreamEvent(
+      { messages: resolved, unreadCount: 0, needsResync: false },
+      { type: 'message.upserted', message: supportReplyMsg },
+      'all'
+    )
+    assert.equal(state.messages.length, 3)
+    assert.equal(state.messages[2]?.replyTo?.id, 'srv_reply_1')
+    assert.equal(formatReplySenderLabel(state.messages[2]!.replyTo!), 'You')
+
+    // SSE deletion of quoted message redacts replyTo cleanly
+    state = applyStreamEvent(
+      state,
+      { type: 'message.deleted', id: 'srv_reply_1' },
+      'all'
+    )
+    assert.equal(state.messages.length, 2)
+    const quotingMsg = state.messages.find((m) => m.id === 'srv_support_reply_2')
+    assert.equal(quotingMsg?.replyTo?.deleted, true)
+    assert.equal(quotingMsg?.replyTo?.text, null)
+    assert.equal(quotingMsg?.replyTo?.attachmentCount, 0)
+    assert.deepEqual(formatReplyPreviewText(quotingMsg!.replyTo!), {
+      text: 'Original message unavailable',
+      isDeleted: true,
+    })
+
+    // Media / attachment fallbacks when text is null
+    const mediaReply: ChatReplyTo = {
+      id: 'srv_photo_1',
+      channel: 'instagram',
+      senderRole: 'customer',
+      senderDisplayName: 'Alex',
+      kind: 'media',
+      text: null,
+      deleted: false,
+      attachmentCount: 2,
+    }
+    assert.deepEqual(formatReplyPreviewText(mediaReply), {
+      text: 'Photo',
+      isDeleted: false,
+    })
+    assert.deepEqual(
+      formatReplyPreviewText({ ...mediaReply, kind: 'text', attachmentCount: 1 }),
+      { text: 'Attachment', isDeleted: false }
+    )
+
+    // Source checks for jump-to-message, reply UI, and retry preservation
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const hookSrc = readFileSync(path.join(WEB_SRC, 'hooks/useOmniChat.ts'), 'utf8')
+    assert.ok(omniSrc.includes('data-message-id={message.id}'))
+    assert.ok(omniSrc.includes("scrollIntoView({ behavior: 'smooth', block: 'center' })"))
+    assert.ok(omniSrc.includes('Replying to {formatReplySenderLabel(replyingTo)}'))
+    assert.ok(hookSrc.includes('replyToMessageId: record.replyToMessageId'))
   })
 })
 

@@ -1,5 +1,6 @@
 import { liveChatChannel, liveChatKey } from '@d4u/contracts/live-chat'
 import type {
+  ChatReplyTo,
   ChatStreamEvent,
   ClientChatMessage,
   LiveChatChannel,
@@ -467,8 +468,11 @@ export function mergeMessages(
       (optimisticCarry && next.direction === 'inbound' && next.channel === 'live_chat'
         ? optimisticCarry
         : undefined)
+    const resolvedReplyTo =
+      next.replyTo !== undefined ? next.replyTo : carried?.replyTo
     byId.set(next.id, {
       ...next,
+      ...(resolvedReplyTo !== undefined ? { replyTo: resolvedReplyTo } : {}),
       ...(carried?.clientMessageId ? { clientMessageId: carried.clientMessageId } : {}),
       ...(carried?.localProductCard ? { localProductCard: carried.localProductCard } : {}),
     })
@@ -558,7 +562,21 @@ export function applyStreamEvent(
     }
     case 'message.deleted': {
       return {
-        messages: state.messages.filter((msg) => msg.id !== event.id),
+        messages: state.messages
+          .filter((msg) => msg.id !== event.id)
+          .map((msg) =>
+            msg.replyTo && msg.replyTo.id === event.id
+              ? {
+                  ...msg,
+                  replyTo: {
+                    ...msg.replyTo,
+                    text: null,
+                    deleted: true,
+                    attachmentCount: 0,
+                  },
+                }
+              : msg
+          ),
         unreadCount: state.unreadCount,
         needsResync: state.needsResync,
       }
@@ -606,6 +624,60 @@ export function formatChannelFilterLabel(channel: 'all' | LiveChatChannel): stri
 
 export function formatExternalChannelBadge(channel: LiveChatChannel): string {
   return `via ${CHANNEL_DISPLAY_NAMES[channel]}`
+}
+
+export function formatReplyChannelBadge(channel: LiveChatChannel): string | null {
+  if (channel === 'live_chat') return null
+  return `via ${CHANNEL_DISPLAY_NAMES[channel]}`
+}
+
+export function formatReplySenderLabel(
+  replyTo: Pick<ChatReplyTo, 'senderRole'>
+): string {
+  return replyTo.senderRole === 'customer' ? 'You' : '365D4U Support'
+}
+
+export function buildReplyToPreview(
+  message: ClientChatMessage | null | undefined
+): ChatReplyTo | null {
+  if (!message || message.localStatus) return null
+  if (!liveChatKey.safeParse(message.id).success) return null
+  const trimmedText =
+    typeof message.text === 'string' && message.text.trim()
+      ? message.text.trim().slice(0, 240)
+      : null
+  return {
+    id: message.id,
+    channel: message.channel,
+    senderRole: message.senderRole,
+    senderDisplayName:
+      message.senderRole === 'support'
+        ? '365D4U Support'
+        : message.senderDisplayName || 'You',
+    kind: message.kind,
+    text: trimmedText,
+    deleted: false,
+    attachmentCount: message.attachments.length,
+  }
+}
+
+export function formatReplyPreviewText(
+  replyTo: ChatReplyTo
+): { text: string; isDeleted: boolean } {
+  if (replyTo.deleted) {
+    return { text: 'Original message unavailable', isDeleted: true }
+  }
+  const trimmed = replyTo.text?.trim()
+  if (trimmed) {
+    return { text: trimmed, isDeleted: false }
+  }
+  if (replyTo.attachmentCount > 0) {
+    return {
+      text: replyTo.kind === 'media' ? 'Photo' : 'Attachment',
+      isDeleted: false,
+    }
+  }
+  return { text: 'Message', isDeleted: false }
 }
 
 export function formatDateDivider(isoDate: string, now: Date = new Date()): string {

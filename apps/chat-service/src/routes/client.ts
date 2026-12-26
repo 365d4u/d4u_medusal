@@ -5,7 +5,7 @@ import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
 import { chatPageQuery, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
   liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
-import { bind,enqueue,publicMessage,scope,unread,visible } from '../db/messages'
+import { bind,enqueue,publicMessages,scope,unread,visible } from '../db/messages'
 import { historyClient } from '../crm-bridge/history-client'
 import { backfill } from '../crm-bridge/history'
 import type { Streams } from '../stream'
@@ -50,7 +50,7 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
       AND ($6::bigint IS NULL OR m.sequence_id>$6)
       ORDER BY ${q.after_seq?'m.sequence_id ASC':'m.occurred_at DESC,m.sequence_id DESC'} LIMIT $7`,
       [...scope(a),q.channel,q.before_seq,q.after_seq,q.limit+1])
-    const page = rows.slice(0,q.limit).map(publicMessage)
+    const page = await publicMessages(pool,a,rows.slice(0,q.limit))
     return {messages:q.after_seq?page:page.reverse(),hasMore:rows.length>q.limit}
   })
   app.post('/messages',async (req,reply)=>{

@@ -1,6 +1,6 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {liveChatClaims,chatPageQuery,chatSend,chatSequence,crmVisibleMessage,crmSyncEvent,chatUploadPrepare} = require('../dist/apps/chat-service/src/contracts')
+const {liveChatClaims,chatPageQuery,chatSend,chatSequence,crmVisibleMessage,crmSyncEvent,chatUploadPrepare,chatReplyTo} = require('../dist/apps/chat-service/src/contracts')
 const {config} = require('../dist/apps/chat-service/src/config')
 const {database} = require('../dist/apps/chat-service/src/db/migrate')
 const {signature,authenticate} = require('../dist/apps/chat-service/src/crm-bridge/signature')
@@ -19,6 +19,18 @@ test('cursor precision, strict requests, size limits and private event rejection
   for (const extra of [{status:'failed'},{kind:'note'},{kind:'internal_note'},{kind:'ticket'},{kind:'complaint'},
     {kind:''},{attachments:[{type:''}]},{operator_id:'a'},{email:'staff@test.test'},{internal_note:'secret'}])
     assert.throws(()=>crmSyncEvent.parse({type:'customer.visible_message.upserted',data:{...m,...extra}}))
+})
+
+test('replies accept local IDs only and forbid private or deleted preview content',()=>{
+  const body = {client_message_id:'msg',text:'hello',replyToMessageId:'parent'}
+  assert.equal(chatSend.parse(body).replyToMessageId,'parent')
+  for (const extra of [{replyToMessageId:''},{reply_to_crm_message_id:'x'},{replyTo:{id:'x'}}])
+    assert.throws(()=>chatSend.parse({...body,...extra}))
+  const deleted = {id:'parent',senderRole:'support',senderDisplayName:'365D4U Support',kind:'media',
+    channel:'instagram',deleted:true,text:null,attachmentCount:0}
+  assert.deepEqual(chatReplyTo.parse(deleted),deleted)
+  for (const extra of [{text:'hidden'},{attachmentCount:1},{attachments:[]},{crm_id:'1'}])
+    assert.throws(()=>chatReplyTo.parse({...deleted,...extra}))
 })
 
 test('visible feed normalizes provider kinds while retaining supported media types',()=>{

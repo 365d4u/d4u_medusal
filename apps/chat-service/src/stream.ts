@@ -2,7 +2,7 @@ import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { Redis } from 'ioredis'
 import { chatStreamEvent, type ChatStreamEvent, type LiveChatClaims } from './contracts'
-import { visible, scope, publicMessage } from './db/messages'
+import { visible, scope, publicMessages } from './db/messages'
 import { ChatError } from './config'
 
 const prefix = 'chat:customer:'
@@ -72,7 +72,11 @@ export class Streams {
       close:()=>res.end(),
       send:(event,flow,history)=>{
         if (history!==a.allow_crm_history) return item.close()
-        if (!history && event.type==='message.upserted' && event.message.channel!=='live_chat') return
+        if (!history && event.type==='message.upserted') {
+          if (event.message.channel!=='live_chat') return
+          if (event.message.replyTo && event.message.replyTo.channel!=='live_chat')
+            event = {...event,message:{...event.message,replyTo:null}}
+        }
         if (flow!==a.flow_crm_id || Date.now()>=a.exp*1000) return item.close()
         if (!pending) push(event)
         else if (pending.length<100) pending.push(event)
@@ -94,7 +98,7 @@ export class Streams {
         const {rows} = await pool.query(`SELECT m.* ${visible} AND m.sequence_id>$4 ORDER BY m.sequence_id LIMIT 101`,
           [...scope(a),since])
         if (rows.length>100) push({type:'resync.required'})
-        else for (const m of rows) push({type:'message.upserted',message:publicMessage(m)})
+        else for (const message of await publicMessages(pool,a,rows)) push({type:'message.upserted',message})
       }
       for (const event of pending) push(event)
       pending = undefined

@@ -17,7 +17,8 @@ export const crmInbound = z.strictObject({
   external_event_id:crmReference,account_id:account,external_conversation_id:crmReference,
   external_message_id:crmReference,medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   customer_profile:z.strictObject({display_name:z.string(),verified_email:z.email().nullable()}),
-  kind,text:z.string().nullable(),reply_to_external_message_id:z.null(),context:omniChatMessage.shape.context,
+  kind,text:z.string().nullable(),reply_to_external_message_id:crmReference.nullable(),
+  reply_to_crm_message_id:reference.nullish(),context:omniChatMessage.shape.context,
   occurred_at:instant,attachments:z.array(grant.extend({
     type:z.literal('image'),mime_type:liveChatMime,size_bytes:z.int().positive(),file_name:z.string(),
     width:z.int().positive().optional(),height:z.int().positive().optional(),sha256:z.string().optional(),

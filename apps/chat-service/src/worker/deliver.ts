@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Config } from '../config'
 import { crmInbound, crmReceipt, type CrmInbound } from '../contracts'
 import { signature } from '../crm-bridge/signature'
+import { inScope } from '../db/replies'
 import type { Media } from '../media'
 import type { Streams } from '../stream'
 
@@ -28,9 +29,12 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
     try {
       const {rows:[m]} = await pool.query(`SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
         m.kind,m.text,m.context_json,m.occurred_at,m.attachments_json,m.allow_crm_history AS queued_history,
-        b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.external_conversation_id
+        b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.external_conversation_id,
+        r.external_message_id AS reply_external,r.crm_message_id AS reply_crm,r.channel AS reply_channel
         FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
-        WHERE external_message_id=$1 AND m.is_local AND NOT is_deleted AND delivery_status='queued'`,[external])
+        LEFT JOIN chat_messages r ON r.id=m.reply_to_message_id AND r.medusa_customer_id=m.medusa_customer_id
+          AND NOT r.is_deleted AND ${inScope('r',true)}
+        WHERE m.external_message_id=$1 AND m.is_local AND NOT m.is_deleted AND m.delivery_status='queued'`,[external])
       if (!m) return
       const owner = m.medusa_customer_id
       const allowed = m.queued_history && m.allow_crm_history
@@ -41,7 +45,8 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
         account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:m.external_conversation_id,
         medusa_customer_id:owner,external_message_id:external,crm_id:crm,cus_code:allowed ? m.cus_code : null,
         customer_profile:{display_name:m.sender_display_name,verified_email:allowed ? m.verified_email : null},
-        kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:null,
+        kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:m.reply_external,
+        reply_to_crm_message_id:m.reply_channel!=='live_chat' || !m.reply_external ? m.reply_crm ?? undefined : undefined,
         context:m.context_json,occurred_at:m.occurred_at.toISOString(),
         attachments:await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId))),
       })

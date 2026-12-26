@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc && cp src/db/*.sql dist/apps/chat-service/src/db/",
+    "build": "tsc && cp src/db/*.sql dist/apps/chat-service/src/db/ && cp -R src/db/migrations dist/apps/chat-service/src/db/",
     "start": "node dist/apps/chat-service/src/index.js",
     "migrate": "node dist/apps/chat-service/src/db/migrate.js",
     "lint": "eslint src tests",

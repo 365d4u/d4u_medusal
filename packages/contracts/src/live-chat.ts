@@ -25,12 +25,16 @@ export const chatSessionResponse = z.discriminatedUnion('enabled',[
 export const chatAttachment = z.strictObject({
   uploadId:liveChatKey, type:z.enum(['image','video','audio','file']), mediaState:z.enum(['pending','ready','unavailable']).optional(), mimeType:z.string().optional(), sizeBytes:z.int().positive().optional(),
 })
+export const chatReplyTo = z.strictObject({
+  id:liveChatKey,channel:liveChatChannel,senderRole:z.enum(['customer','support']),
+  senderDisplayName:z.string(),kind,text:z.string().nullable(),deleted:z.boolean(),attachmentCount:z.int().nonnegative(),
+}).refine(v=>!v.deleted || (v.text===null && v.attachmentCount===0))
 export const omniChatMessage = z.strictObject({
   id:liveChatKey,channel:liveChatChannel,direction,senderRole:z.enum(['customer','support']),
   senderDisplayName:z.string(),kind,text:z.string().nullable(),attachments:z.array(chatAttachment),
   isEdited:z.boolean().optional(),editedAt:instant.nullish(),
   cards:z.array(z.strictObject({type:z.string().optional(),title:z.string().optional(),description:z.string().optional()})).optional(),
-  context,deliveryStatus,occurredAt:instant,sequenceId:chatSequence,
+  context,replyTo:chatReplyTo.nullish(),deliveryStatus,occurredAt:instant,sequenceId:chatSequence,
 })
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
@@ -42,7 +46,7 @@ export const chatPageQuery = z.strictObject({
 }).refine(v => !(v.before_seq && v.after_seq))
 export const chatPage = z.strictObject({ messages:z.array(omniChatMessage),hasMore:z.boolean() })
 export const chatSend = z.strictObject({
-  client_message_id:liveChatKey,text:z.string().trim().min(1).max(8000).optional(),
+  client_message_id:liveChatKey,replyToMessageId:liveChatKey.optional(),text:z.string().trim().min(1).max(8000).optional(),
   upload_ids:z.array(liveChatKey).max(5).default([]),context:context.default(null),
 }).refine(v => !!v.text || !!v.upload_ids.length).refine(v => new Set(v.upload_ids).size === v.upload_ids.length)
 export const chatRead = z.strictObject({last_read_sequence_id:chatSequence})
@@ -63,6 +67,7 @@ export const chatStreamEvent = z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('resync.required')}),
 ])
 export type OmniChatMessage = z.infer<typeof omniChatMessage>
+export type ChatReplyTo = z.infer<typeof chatReplyTo>
 export type LiveChatClaims = z.infer<typeof liveChatClaims>
 export type ChatStreamEvent = z.infer<typeof chatStreamEvent>
 export type ChatSend = z.infer<typeof chatSend>
