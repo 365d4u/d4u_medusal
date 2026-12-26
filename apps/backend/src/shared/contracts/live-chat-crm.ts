@@ -8,13 +8,13 @@ const crmId = z.union([chatSequence,numeric]).refine(s => s !== '0')
 export const crmReference = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/)
 const reference = z.union([crmReference,numeric])
 const instant = z.iso.datetime({offset:true})
-const account = z.enum(['live_chat_official','live_chat_testing'])
+export const crmLiveChatAccount = z.enum(['365d4u.com','testmedusa.365d4u.com','live_chat_official','live_chat_testing'])
 const kind = z.enum(['text','image','video','audio','file'])
 const mediaState = z.enum(['pending','ready','unavailable'])
 const grant = z.object({url:z.url(),expires_at:instant})
 export const crmInbound = z.strictObject({
   schema_version:z.literal(1),event_type:z.literal('customer.message.created'),
-  external_event_id:crmReference,account_id:account,external_conversation_id:crmReference,
+  external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
   external_message_id:crmReference,medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   customer_profile:z.strictObject({display_name:z.string(),verified_email:z.email().nullable()}),
   kind,text:z.string().nullable(),reply_to_external_message_id:crmReference.nullable(),
@@ -66,7 +66,7 @@ export const crmOutbound = z.strictObject({
   event_type:z.literal('operator.message.sent').optional(),schema_version:z.literal(1).optional(),
   ...content,idempotency_key:crmReference,send_command_id:reference,crm_message_id:reference,
   external_conversation_id:crmReference,canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),
-  account_id:account,channel:z.literal('live_chat'),
+  account_id:crmLiveChatAccount,channel:z.literal('live_chat'),
   sender:z.object({role:z.enum(['support','operator','agent']),display_name:z.string().nullable()}),
 }).refine(m=>!!m.text?.trim() || m.attachments.length>0 || m.cards.length>0)
 export const crmConfirmation = z.strictObject({

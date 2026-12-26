@@ -72,7 +72,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal(req.headers['idempotency-key'],input.external_message_id)
     sent.push(input)
     assert.equal(input.external_event_id,input.external_message_id)
-    assert.equal(input.account_id,'live_chat_testing')
+    assert.equal(input.account_id,input.text==='source enabled'?'testmedusa.365d4u.com':'live_chat_testing')
     assert.equal(input.schema_version,1)
     assert.equal(input.event_type,'customer.message.created')
     if (input.medusa_customer_id==='limited') {
@@ -735,6 +735,28 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       await streams.publish(sub,{flow_crm_id:null,allow_crm_history:false},{type:'message.upserted',message})
       assert.equal(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo,null)
     } finally { replay.abort() }
+  })
+  await t.test('source stays in PostgreSQL and is sent to CRM only after opt-in, without losing product context',async()=>{
+    const auth = token('source','88808')
+    const product = {productId:'prod_1',orderId:'ord_1'}
+    const source = {client_platform:'web',client_origin:'testmedusa.365d4u.com'}
+    const enabled = config({...env,CRM_LIVE_CHAT_ACCOUNT_ID:'testmedusa.365d4u.com',CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'})
+    for (const [text,context,settings,expected] of [
+      ['source only',source,c,null],
+      ['source disabled',{...product,...source},c,product],
+      ['source enabled',{...product,client_platform:'ios_app',client_origin:'com.365d4u.ios'},enabled],
+    ]) {
+      const body = {text,context,client_message_id:text.replace(' ','-')}
+      const message = await req(auth,'messages',body,201)
+      assert.deepEqual(message.context,context)
+      await run(settings)
+      const sentMessage = sent.find(m=>m.text===text)
+      assert.deepEqual(sentMessage.context,expected===undefined?context:expected)
+      const [stored] = await sql('SELECT context_json FROM chat_messages WHERE id=$1',[message.id])
+      assert.deepEqual(stored.context_json,context)
+      assert.equal((await req(auth,'messages',body,201)).id,message.id)
+      await req(auth,'messages',{...body,context:{...context,client_platform:'android_app'}},409)
+    }
   })
   await t.test('per-customer quotas and stale-session protections',async()=>{
     const auth = token('quota')

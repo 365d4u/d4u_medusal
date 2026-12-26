@@ -26,7 +26,8 @@ npm start
 | 服务 | `LIVE_CHAT_JWT_SECRET`, `CRM_LIVE_CHAT_WEBHOOK_SECRET` | 前者与 Medusa 一致，后者仅与 CRM 共享。各自独立随机生成，至少 32 字节。 |
 | 服务 | `LIVE_CHAT_DATABASE_URL` 或 `DATABASE_URL`, `LIVE_CHAT_REDIS_URL` | 使用独立数据库、独立 Redis 访问权限，隔离各环境。 |
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
-| CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、live_chat_testing、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、live_chat_official、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
+| CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、`testmedusa.365d4u.com`（365D4U Test）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、`365d4u.com`（365D4U）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
+| CRM | `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` | 默认 false，仅在聊天库保存消息来源。CRM 支持来源字段后，与账号切换同步设为 true。过渡期测试环境继续使用 `live_chat_testing`，生产兼容 `live_chat_official`。下行账号仍须与实例配置完全匹配。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
@@ -54,7 +55,7 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 
 1. Web POST `/account/api/chat-session`，同源 JSON 空对象。兼容入口 `/api/account/chat-session` 以 307 跳转到 Cookie 生效的 /account 路径。App 使用 Medusa 客户 Bearer POST `/store/account/chat-session`。返回 token、expires_at、chat_api_base_url、enabled。令牌有效期 600 秒，过期后重新获取。会话验证、邮箱复核与客户归属冲突检查由 Medusa 完成。预览端没有签发入口。
 2. 下列路径相对于 `/v1/chat`，均需 Authorization Bearer。GET /bootstrap 提供渠道、未读数、实时能力和限制。GET /messages 支持 channel、limit、before_seq 或 after_seq。序号均为十进制字符串。默认取最新 30 条，最多 50 条，时间线升序。向前翻页用首条序号定位时间游标，补拉用 after_seq 按序号升序。
-3. POST /messages 提交 text、upload_ids、context 及 client_message_id。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
+3. POST /messages 提交 text、upload_ids、context 及 client_message_id。可在 context 中附带 `client_platform`（web、ios_app、android_app）和 `client_origin`（最多 120 字符）。官网自动取 `window.location.host`，保留 productId 和 orderId。来源仅用于展示，不参与身份或工作区判断。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
 4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
 5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
 

@@ -74,13 +74,27 @@ test('legacy chat tokens default to history, web-only grants cannot carry CRM id
     assert.throws(()=>liveChatClaims.parse({...limited,...extra}))
 })
 
-test('CRM account and workspace must match for both inboxes',()=>{
+test('client source is optional and accepts only known platforms and bounded origins',()=>{
+  const send = context=>chatSend.parse({client_message_id:'source',text:'hi',context})
+  assert.equal(send(undefined).context,null)
+  for (const client_platform of ['web','ios_app','android_app']) {
+    const context = {client_platform,client_origin:'a'.repeat(120)}
+    assert.deepEqual(send(context).context,context)
+  }
+  assert.throws(()=>send({client_platform:'desktop'}))
+  assert.throws(()=>send({client_origin:'a'.repeat(121)}))
+})
+
+test('CRM account and workspace must match for both branded and legacy inboxes',()=>{
   const base = {LIVE_CHAT_JWT_SECRET:'s'.repeat(32),CRM_LIVE_CHAT_WEBHOOK_SECRET:'t'.repeat(32),
     LIVE_CHAT_REDIS_URL:'redis://localhost'}
-  for (const [workspace,account,path] of [['1','live_chat_official','inbox'],['2','live_chat_testing','testing-inbox']]) {
+  for (const [workspace,account,path] of [['1','365d4u.com','inbox'],['2','testmedusa.365d4u.com','testing-inbox'],
+    ['1','live_chat_official','inbox'],['2','live_chat_testing','testing-inbox']]) {
     const env = {...base,CRM_WORKSPACE_ID:workspace,CRM_LIVE_CHAT_ACCOUNT_ID:account,
       CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:'https://crm-hooks.365d4u.com/webhooks/v1/live-chat/'+path}
     assert.equal(config(env).CRM_LIVE_CHAT_ACCOUNT_ID,account)
+    assert.equal(config(env).CRM_LIVE_CHAT_SEND_CLIENT_SOURCE,false)
+    assert.equal(config({...env,CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'}).CRM_LIVE_CHAT_SEND_CLIENT_SOURCE,true)
     assert.throws(()=>config({...env,CRM_WORKSPACE_ID:workspace==='1'?'2':'1'}),/Workspace\/account mismatch/)
   }
 })
