@@ -5,7 +5,7 @@ export const checkoutUI = {
   columns: 'grid grid-cols-1 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] gap-8 lg:gap-[5%] items-start',
   heading: 'text-lg lg:text-[22px] font-semibold tracking-[-0.02em]',
   summaryAside:
-    'contents lg:block lg:min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,105px)+24px)] lg:space-y-4',
+    'min-w-0 order-1 lg:order-none lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,105px)+24px)]',
   summary: 'min-w-0 rounded-[12px] border border-[#DEDEDE] bg-white p-4 sm:p-6 flex flex-col gap-5',
   summaryTitle: 'text-lg font-semibold tracking-[-0.02em] text-[#111111]',
   total: 'm-0 text-xl font-bold text-[#0B0B0B] tabular-nums',

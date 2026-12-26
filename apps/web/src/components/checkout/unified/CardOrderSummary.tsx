@@ -83,7 +83,7 @@ export function CardOrderSummary({
     <aside className={checkoutUI.summaryAside}>
       <div
         data-testid="card-order-summary"
-        className={`${checkoutUI.summary} order-1 lg:order-none`}
+        className={checkoutUI.summary}
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
@@ -448,8 +448,8 @@ export function CardOrderSummary({
         >
           {summarySubcopy}
         </p>
+        <CheckoutTrustPillars />
       </div>
-      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }

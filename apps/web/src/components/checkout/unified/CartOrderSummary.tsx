@@ -30,7 +30,7 @@ export function CartOrderSummary({
 }: CartOrderSummaryProps) {
   return (
     <aside className={checkoutUI.summaryAside}>
-      <div className={`${checkoutUI.summary} order-1 lg:order-none`}>
+      <div className={checkoutUI.summary}>
         <div className="flex items-center justify-between gap-2">
           <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
         </div>
@@ -185,8 +185,8 @@ export function CartOrderSummary({
             </dd>
           </div>
         </dl>
+        <CheckoutTrustPillars />
       </div>
-      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }

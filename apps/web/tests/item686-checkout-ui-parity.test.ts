@@ -197,6 +197,7 @@ describe('Item 686: 3-page checkout pixel-level UI parity + unified footer vecto
     const layout = read('components/checkout/CheckoutLayout.tsx')
     assert.match(layout, /lg:pb-24/)
     assert.match(layout, /lg:sticky/)
+    assert.match(layout, /order-1 lg:order-none/)
     assert.match(layout, /!h-\[56px\]/)
     assert.match(layout, /!rounded-\[8px\]/)
     assert.match(layout, /!text-\[15px\]/)
