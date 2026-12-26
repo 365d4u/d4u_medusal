@@ -346,6 +346,22 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     await request(path+'resource_type=products',400)
     assert.doesNotMatch(JSON.stringify(await request(path)),/https:|private|signature|success|trace-1|prompt/i)
   })
+  await t.test('legacy CLI pin releases retain their publisher and logs without cross-resource matches',async()=>{
+    await pg.exec(`INSERT INTO d4u_high_custom_pin_version(scope,version,items_json,published_by,summary)
+      VALUES ('watch',1,'[]','user_old','publish 0 pins');
+      INSERT INTO d4u_staff_audit_log(id,request_id,actor_type,actor_id,actor_name,source_channel,http_method,
+        route_template,action,resource_type,resource_id,status_code,outcome,duration_ms,safe_summary_json)
+      SELECT id,id,'cli_staff','user_old',name,'cli','POST','/admin/catalog-cli/high-custom-pins/:scope/'||operation,
+        operation,resource,'watch',200,'success',0,details::jsonb FROM (VALUES
+        ('a-other','Other','publish','products','{"version":1,"action_kind":"publish"}'),
+        ('b-draft','Draft','prepend','high-custom-pins','{"version":1,"previous_version":1}'),
+        ('c-release','Legacy','publish','high-custom-pins','{"version":1,"previous_version":null,"summary":"publish 0 pins"}')
+      ) AS records(id,name,operation,resource,details)`)
+    const history = await request(pins+'/watch/history')
+    assert.equal(history.versions[0].published_by_name,'Legacy')
+    const logs = await request(pins+'/logs?scope=watch')
+    assert.deepEqual(logs.items.map(row=>row.id).sort(),['b-draft','c-release'])
+  })
   await t.test('CLI 0.11.0 and Hub compete over HTTP with the same revision and share material logs',async()=>{
     const sid = randomToken(),config = iamConfig()
     await pg.query(`INSERT INTO d4u_staff_iam_session

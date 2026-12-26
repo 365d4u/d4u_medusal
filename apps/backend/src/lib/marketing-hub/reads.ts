@@ -85,9 +85,13 @@ export async function diff(service:HighCustomPinsService,scope:PinScope) {
 export async function history(db:Reader,scope:PinScope,{limit,offset,include_items}:MarketingHubRequest<'history'>,version?:number) {
   const {rows} = await db.query(`SELECT v.version,v.summary,jsonb_array_length(v.items_json) AS count,
     v.published_at,v.published_by,${include_items ? 'v.items_json AS items,' : ''}
-    (SELECT actor_name FROM d4u_staff_audit_log WHERE resource_type='high_custom_pins' AND resource_id=v.scope
+    (SELECT actor_name FROM d4u_staff_audit_log WHERE resource_type IN ('high_custom_pins', 'high-custom-pins') AND resource_id=v.scope
       AND actor_id=v.published_by AND outcome='success' AND safe_summary_json->>'version'=v.version::text
-      AND safe_summary_json->>'action_kind' IN ('publish','prepend_publish','rollback','reset')
+      AND (safe_summary_json->>'action_kind' IN ('publish','prepend_publish','rollback','reset')
+        -- Legacy CLI writes had no action_kind. Only releases changed the live version.
+        OR (resource_type='high-custom-pins' AND safe_summary_json->>'action_kind' IS NULL
+          AND safe_summary_json ? 'previous_version'
+          AND safe_summary_json->>'previous_version' IS DISTINCT FROM v.version::text))
       ORDER BY occurred_at,id LIMIT 1) AS published_by_name
     FROM d4u_high_custom_pin_version v WHERE scope=$1 AND ($2::integer IS NULL OR version=$2)
     ORDER BY version DESC LIMIT $3 OFFSET $4`,[scope,version ?? null,limit,offset])
@@ -104,7 +108,7 @@ export async function logs(db:Reader,query:MarketingHubRequest<'logs'>) {
   const {limit,offset,scope,actor_open_id,action,from,to,q} = query
   const {rows:[page]} = await db.query(`WITH filtered AS (
     SELECT id,occurred_at,actor_open_id,actor_name,source_channel,resource_id AS scope,safe_summary_json AS info
-    FROM d4u_staff_audit_log WHERE resource_type='high_custom_pins'
+    FROM d4u_staff_audit_log WHERE resource_type IN ('high_custom_pins', 'high-custom-pins')
       AND ($1::text IS NULL OR resource_id=$1)
       AND ($2::text IS NULL OR actor_open_id=$2)
       AND ($3::text IS NULL OR safe_summary_json->>'action_kind'=$3)

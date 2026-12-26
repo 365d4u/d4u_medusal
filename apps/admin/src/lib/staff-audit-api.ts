@@ -424,14 +424,14 @@ const pinCategories: Record<string, [string, string]> = {
 }
 
 export function formatContentAudit(log: Parameters<typeof formatStoriesAudit>[0], locale: AdminLocale) {
-  if (log.resource_type !== 'high-custom-pins') return formatStoriesAudit(log, locale)
+  if (log.resource_type !== 'high-custom-pins' && log.resource_type !== 'high_custom_pins') return formatStoriesAudit(log, locale)
   const en = locale === 'en'
   const lang = en ? 1 : 0
   const details = log.safe_summary_json
   const last = log.route_template.replace(/\/+$/, '').split('/').pop() ?? ''
   const key = last === 'draft' && log.http_method === 'DELETE' ? 'revoke'
     : last === 'high-custom-pins' ? 'list' : Object.hasOwn(pinActions, last) ? last : 'get'
-  const action = key === 'prepend' && details.summary?.endsWith('and publish')
+  const action = key === 'prepend' && (details.action_kind === 'prepend_publish' || details.summary?.endsWith('and publish'))
     ? (en ? 'Pin and publish items' : '置顶并发布') : pinActions[key][lang]
   const scope = log.resource_id ?? ''
   const category = Object.hasOwn(pinCategories, scope) ? pinCategories[scope][lang] : ''

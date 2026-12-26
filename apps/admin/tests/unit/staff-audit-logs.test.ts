@@ -537,3 +537,26 @@ test('pin audit labels use the route and known categories without exposing reque
   })
   assert.equal(formatContentAudit({ ...log, route_template: '/admin/catalog-cli/high-custom-pins/:id/reset' }, 'en')?.action, 'Restore default order')
 })
+
+test('Marketing Hub and legacy CLI pin releases translate the action, category and version counts', () => {
+  const details = { body_keys: [], query_keys: [], version: 4, revision: 7, count: 3 }
+  const hub = {
+    resource_type: 'high_custom_pins', source_channel: 'marketing_hub', resource_id: 'ring',
+    http_method: 'POST', action: '', cli_command: null,
+    route_template: '/admin/marketing-hub/high-custom-pins/:scope/publish',
+    safe_summary_json: { ...details, action_kind: 'publish' as const },
+  }
+  const expected = { resource: '高级定制置顶 / 戒指', summary: '线上版本 4 · 草稿版本 7 · 数量 3' }
+  assert.deepEqual(formatContentAudit(hub, 'zh-CN'), { ...expected, action: '发布置顶内容' })
+  const prepend = {
+    ...hub, route_template: '/admin/marketing-hub/high-custom-pins/:scope/prepend',
+    safe_summary_json: { ...details, action_kind: 'prepend_publish' as const, summary: 'Summer launch' },
+  }
+  assert.deepEqual(formatContentAudit(prepend, 'zh-CN'), { ...expected, action: '置顶并发布' })
+  const legacy = {
+    ...hub, resource_type: 'high-custom-pins', source_channel: 'cli',
+    route_template: '/admin/catalog-cli/high-custom-pins/:scope/prepend',
+    safe_summary_json: { ...details, summary: 'Prepend 2 and publish' },
+  }
+  assert.deepEqual(formatContentAudit(legacy, 'zh-CN'), { ...expected, action: '置顶并发布' })
+})
