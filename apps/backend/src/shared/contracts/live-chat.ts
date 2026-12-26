@@ -19,7 +19,7 @@ const deliveryStatus = z.enum(['queued','sent','delivered','failed'])
 export const liveChatClaims = z.object({
   sub:liveChatKey, flow_crm_id:crmId.nullable(), cus_code:liveChatKey.nullable(),
   display_name:z.string().max(200), verified_email:z.email().nullable(), allow_crm_history:z.boolean().default(true),
-  exp:z.int(), iat:z.int(),
+  login_email:z.string().max(320).nullish(),exp:z.int(), iat:z.int(),
 }).refine(v => v.exp > v.iat && v.exp - v.iat <= 600)
   .refine(v => v.allow_crm_history ? v.verified_email!==null :
     v.verified_email===null && v.flow_crm_id===null && v.cus_code===null)

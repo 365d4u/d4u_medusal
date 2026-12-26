@@ -42,7 +42,8 @@ CREATE INDEX IF NOT EXISTS chat_media_owner ON chat_media_uploads(medusa_custome
 
 ALTER TABLE chat_customer_bindings
   ADD COLUMN IF NOT EXISTS external_conversation_id TEXT UNIQUE,
-  ADD COLUMN IF NOT EXISTS merged_flow_crm_id TEXT;
+  ADD COLUMN IF NOT EXISTS merged_flow_crm_id TEXT,
+  ADD COLUMN IF NOT EXISTS login_email TEXT;
 CREATE INDEX IF NOT EXISTS chat_canonical ON chat_customer_bindings
   (coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id));
 ALTER TABLE chat_messages

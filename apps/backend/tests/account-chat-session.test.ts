@@ -50,6 +50,7 @@ test('POST /store/account/chat-session verifies the actor and keeps Flow decisio
     const decoded = liveChatClaims.parse(verify(session.token,secret,{algorithms:['HS256']}))
     assert.equal(decoded.exp-decoded.iat,600)
     assert.equal(decoded.sub,'cus_account')
+    assert.equal(decoded.login_email,'demo.phase4@test.365d4u.com')
     assert.equal(decoded.verified_email,decoded.allow_crm_history?'demo.phase4@test.365d4u.com':null)
     return decoded
   }
@@ -65,6 +66,13 @@ test('POST /store/account/chat-session verifies the actor and keeps Flow decisio
     await request(401,{actor_type:'user',actor_id:'admin'})
     await request(401,{actor_type:'customer',actor_id:'cus_account',app_metadata:{d4u_account_access:true}})
     await restricted({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'native',app_metadata:{}})
+  })
+  await t.test('unverified native login exposes only the normalized login email for display',async()=>{
+    const previous = f.users[0].email
+    try {
+      f.users[0].email = ' Demo.Phase4@TEST.365D4U.COM '
+      await restricted({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'native',app_metadata:{}})
+    } finally { f.users[0].email = previous }
   })
   await t.test('only a fully unconfigured service is disabled',async()=>{
     delete process.env.LIVE_CHAT_JWT_SECRET

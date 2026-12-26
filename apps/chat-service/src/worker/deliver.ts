@@ -29,7 +29,7 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
     try {
       const {rows:[m]} = await pool.query(`SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
         m.kind,m.text,m.context_json,m.occurred_at,m.attachments_json,m.allow_crm_history AS queued_history,
-        b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.external_conversation_id,
+        b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.login_email,b.external_conversation_id,
         r.external_message_id AS reply_external,r.crm_message_id AS reply_crm,r.channel AS reply_channel
         FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
         LEFT JOIN chat_messages r ON r.id=m.reply_to_message_id AND r.medusa_customer_id=m.medusa_customer_id
@@ -50,7 +50,10 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
         schema_version:1,event_type:'customer.message.created',external_event_id:external,
         account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:m.external_conversation_id,
         medusa_customer_id:owner,external_message_id:external,crm_id:crm,cus_code:allowed ? m.cus_code : null,
-        customer_profile:{display_name:m.sender_display_name,verified_email:allowed ? m.verified_email : null},
+        customer_profile:{
+          display_name:m.sender_display_name,verified_email:allowed ? m.verified_email : null,
+          ...(config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE ? {login_email:m.login_email} : {}),
+        },
         kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:m.reply_external,
         // The current strict CRM inbox rejects even a null reply_to_crm_message_id.
         ...(config.CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID && m.reply_crm && (m.reply_channel!=='live_chat' || !m.reply_external)
