@@ -4,7 +4,7 @@
   "compatibility_date": "2026-12-25",
   "compatibility_flags": ["nodejs_compat"],
   "containers": [
-    { "class_name": "MediaProcessorContainer", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 3 }
+    { "class_name": "MediaProcessorContainer", "image": "./Dockerfile", "instance_type": "standard-3", "max_instances": 3 }
   ],
   "durable_objects": {
     "bindings": [{ "name": "MEDIA_PROCESSOR_CONTAINER", "class_name": "MediaProcessorContainer" }]

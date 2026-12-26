@@ -48,7 +48,7 @@ export async function transcode(dir, source, kind, signal) {
       }
     } else await viaPng()
   } else {
-    await ffmpeg(['-i', source, '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264',
+    await ffmpeg(['-i', source, '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264', '-preset', 'veryfast',
       '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-crf', '24', '-vf',
       "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
       '-c:a', 'aac', '-b:a', '128k', '-f', 'mp4', output])
