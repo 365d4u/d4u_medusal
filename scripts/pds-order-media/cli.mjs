@@ -3,11 +3,12 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { orderNumber, protectedStages } from './classifier.mjs'
 import { createClient, defaultBase } from './pds-client.mjs'
-import { delta, scan, scanFinished, sync } from './pipeline.mjs'
+import { delta, scan, scanFinished, scanRecent, sync } from './pipeline.mjs'
 import { push, formatPush } from './pusher.mjs'
 import { defaultRoot, initialize, load } from './state.mjs'
 
 const commands = {
+  'scan-recent': ['since', 'days', 'time-field', 'drive-id', 'root-name', 'kind', 'tag', 'protected-stages', 'limit-orders'],
   'scan-finished': ['drive-id', 'root-name', 'year', 'month', 'limit-days', 'limit-orders', 'tag', 'protected-stages'],
   scan: ['year', 'month', 'limit-orders', 'tag', 'protected-stages'],
   sync: ['manifest', 'orders', 'limit-files', 'keep-raw', 'clean-raw', 'fail-on-error', 'protected-stages'],
@@ -17,7 +18,7 @@ const commands = {
 const flags = ['keep-raw', 'clean-raw', 'fail-on-error', 'init-cursor', 'apply', 'json']
 
 export function parse([command, ...args]) {
-  if (!Object.hasOwn(commands, command)) throw new Error('Expected scan, scan-finished, sync, delta or push')
+  if (!Object.hasOwn(commands, command)) throw new Error('Expected scan, scan-finished, scan-recent, sync, delta or push')
   const keys = [...commands[command], 'workdir', 'base-url', 'concurrency']
   const options = Object.fromEntries(keys.map(key => [key, { type: flags.includes(key) ? 'boolean' : 'string' }]))
   const { values: v } = parseArgs({ args, options, allowPositionals: false })
@@ -51,6 +52,22 @@ export function parse([command, ...args]) {
   const base = v['base-url'] ?? process.env.PDS_BASE_URL ?? defaultBase
   if (!/^\d+$/.test(drive) || new URL(base).protocol !== 'https:' || v.workdir === '' ||
     v['protected-stages'] === '') throw new Error('Invalid options')
+  if (command === 'scan-recent') {
+    const timeField = v['time-field'] ?? 'created_at'
+    const kind = v.kind ?? (drive === '1040' ? 'finished' : 'stages')
+    const recentTag = v.tag ?? 'recent-' + drive
+    const days = positive(v.days) ?? 30
+    if (!['created_at', 'updated_at'].includes(timeField) || !['stages', 'finished'].includes(kind) ||
+      !/^[\w-]+$/.test(recentTag) || v['root-name']?.trim() === '' ||
+      (v.since !== undefined && (v.days !== undefined ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(v.since))))
+      throw new Error('Invalid scan arguments')
+    const start = new Date(v.since ?? Date.now() - days * 86400000)
+    if (!Number.isFinite(start.getTime())) throw new Error('Invalid scan arguments')
+    return { command, drive, base, kind, tag: recentTag, since: start.toISOString(), timeField,
+      rootName: v['root-name'], root: resolve(v.workdir ?? defaultRoot), protection: v['protected-stages'],
+      concurrency: positive(v.concurrency) ?? 6, limitOrders: positive(v['limit-orders']) }
+  }
   return {
     ...(finished && { rootName: v['root-name'] ?? 'B每日出货-Daily finished products', limitDays: positive(v['limit-days']) }),
     command, year, month, tag, drive, base, orders, manifest, root: resolve(v.workdir ?? defaultRoot),
@@ -66,7 +83,7 @@ export async function main(args) {
   if (options.command === 'push') return push(options)
   const client = createClient(options)
   await initialize(options.root)
-  const result = await { scan, 'scan-finished': scanFinished, sync, delta }[options.command](client, options)
+  const result = await { scan, 'scan-finished': scanFinished, 'scan-recent': scanRecent, sync, delta }[options.command](client, options)
   if (result.failed) {
     console.error('Failed files: ' + result.failed + '. See state/failed.jsonl')
     if (options.failOnError) process.exitCode = 1
@@ -80,7 +97,7 @@ if (import.meta.main) {
     console.log(process.argv[2] === 'push' && !process.argv.includes('--json') ? formatPush(result) : JSON.stringify(result))
   } catch (error) {
     const safe = new Set([
-      'Expected scan, scan-finished, sync, delta or push', 'Expected positive integer', 'Invalid scan arguments',
+      'Expected scan, scan-finished, scan-recent, sync, delta or push', 'Expected positive integer', 'Invalid scan arguments',
       'Invalid push arguments', 'Missing IAM credential', 'Invalid processed path', 'Invalid processed file',
       'Processed file mismatch', 'Invalid import response', 'Upload failed', 'Import unavailable',
       'Invalid sync arguments', 'Invalid options', 'Invalid protected stages', 'Invalid protected stage',

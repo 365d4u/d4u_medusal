@@ -1,7 +1,7 @@
 # 客服文件订单素材管线
 
 在仓库根目录使用 Node 24。默认盘为 /Volumes/Xiaomi PSSD/media，需先挂载。
-scan、scan-finished、sync、delta 只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
+scan、scan-finished、scan-recent、sync、delta 只读 PDS，仅在本地写入文件。请通过进程环境注入 PDS_API_KEY。
 push 使用独立的 365D IAM 凭证，默认只读对账。显式传入 --apply 会直传 R2 并静默更新订单图库。
 PDS_BASE_URL 或 --base-url 可指定受信任的 HTTPS 服务，命令行优先。
 默认并发 4。网络错误、429 和 5xx 触发指数退避，元数据请求最多重试 4 次，下载最多重试 3 次。下载使用独立 HTTPS 连接，空闲超时 60 秒，单次尝试总时限 15 分钟，最多跟随 5 次 HTTPS 跳转。
@@ -28,6 +28,24 @@ node "$cli" delta --drive-id 1070 --init-cursor
 node "$cli" delta --drive-id 1070
 node --test scripts/pds-order-media/tests/*.mjs
 ~~~
+
+### 按时间发现活跃订单
+
+~~~sh
+node "$cli" scan-recent --days 30 --tag recent-stages \
+  --protected-stages "$media/protected.json" --workdir "$media"
+node "$cli" scan-recent --drive-id 1040 --root-name 'B每日出货-Daily finished products' \
+  --since 2026-12-01T00:00:00Z --time-field updated_at --tag recent-finished \
+  --protected-stages "$media/protected.json" --workdir "$media"
+node "$cli" sync --manifest "$media/reports/recent-finished-manifest.json" \
+  --protected-stages "$media/protected.json" --workdir "$media"
+~~~
+
+- 默认搜索 1070 盘最近 30 天创建的图片和视频。--since 接受含时区的 ISO 时间，和 --days 互斥。按 UTC 计算起点，包含起点。--time-field 可选 created_at 或 updated_at。
+- --kind 可选 stages 或 finished。1040 默认 finished，其他盘默认 stages。省略 --root-name 时搜索全盘，1040 请按示例指定出货根目录，避免收录其他业务目录。默认并发 6。
+- 搜索按时间倒序翻完所有页，沿父目录寻找 CD 订单并缓存祖先。--limit-orders N 仅展开最先命中的 N 个不同订单，同一订单在后续页命中的目录也会展开。
+- 时间条件只用于发现目录。每个命中的订单目录都递归扫描全部文件，沿用相应的分类、返修和保护规则。例如同目录 10 月的 3 张旧图和 12 月新增的 1 张图会一起进入清单。另一个没有时间命中的独立出货目录不会自动纳入，若同单历史图分散在这些目录，替换图库前应扩大时间范围或用 scan-finished 覆盖全部相关出货月份。
+- 默认标签为 recent-<盘号>。reports/<tag>-manifest.json 的 activity 记录订单号、命中目录 ID、recent_hit_count 和命中文件的 latest_created_at。items 含脱敏文件名和源创建、更新时间。sync 按断点补齐文件，push 使用同一清单。reports/<tag>-summary.md 汇总活跃订单数和本次扫描的订单月份、阶段及分类。
 
 ### 每日出货成品
 

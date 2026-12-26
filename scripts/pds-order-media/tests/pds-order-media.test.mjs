@@ -11,7 +11,7 @@ import { parse } from '../cli.mjs'
 import { paths } from '../compressor.mjs'
 import { createClient } from '../pds-client.mjs'
 import { candidates } from '../pusher.mjs'
-import { delta, scan, scanFinished, sync } from '../pipeline.mjs'
+import { delta, scan, scanFinished, scanRecent, sync } from '../pipeline.mjs'
 import { checkpoints, defaultRoot, digest, initialize, load, save } from '../state.mjs'
 
 const order = 'CD26DEC0035'
@@ -481,4 +481,108 @@ test('finished sync resolves drive per file, isolates checkpoints and supplies c
   assert.equal(paths('finished', hash, 'mp4').r2_key, files[0].r2_key.replace('.webp', '.mp4'))
   await save(manifest, { items: [row] })
   assert.equal((await sync(client, options)).skipped, 1)
+})
+
+const recentArgs = ['scan-recent', '--since', '2026-12-01T08:00:00+08:00', '--tag', 'recent']
+
+test('recent CLI validates time window, sort field and kind', () => {
+  const defaults = parse(['scan-recent'])
+  assert.equal(defaults.drive, '1070')
+  assert.equal(defaults.kind, 'stages')
+  assert.equal(defaults.timeField, 'created_at')
+  assert.equal(defaults.concurrency, 6)
+  assert.ok(Math.abs(Date.now() - Date.parse(defaults.since) - 30 * 86400000) < 5000)
+  assert.equal(parse([...recentArgs, '--drive-id', '1040']).kind, 'finished')
+  for (const args of [['--days', '0'], ['--kind', 'wax'], ['--time-field', 'name'],
+    ['--since', 'yesterday'], ['--tag', '../x'], ['--since', recentArgs[2], '--days', '2']])
+    assert.throws(() => parse(['scan-recent', ...args]))
+})
+
+test('recent pages cache ancestors, expand old gallery files and feed sync and push offline', async t => {
+  const root = await workspace(t)
+  const previous = process.env.PDS_API_KEY
+  process.env.PDS_API_KEY = randomUUID()
+  t.after(() => {
+    if (previous === undefined) delete process.env.PDS_API_KEY
+    else process.env.PDS_API_KEY = previous
+  })
+  const opts = { ...parse([...recentArgs, '--time-field', 'updated_at']), root,
+    protectedSet: protectedStages([{ order_no: order, stage: 'wax' }]) }
+  const created = '2026-12-09T03:00:00.000Z', old = '2026-10-09T03:00:00.000Z'
+  const file = (file_id, created_at, parent_file_id = 'sub') => ({
+    file_id, parent_file_id, created_at, updated_at: created, type: 'file', revision_id: '1', name: 'PRIVATE.png',
+  })
+  const fresh = file('new', created), wax = { ...file('wax', old, 'o'), name: '蜡模.jpg' }
+  const parents = { sub: ['成品', 'o'], o: [order + ' PRIVATE', 'month'], month: ['10月OCT', 'root'] }
+  const tree = { o: [wax, { type: 'folder', file_id: 'sub', name: '成品' }],
+    sub: [fresh, ...[1, 2, 3].map(i => file('old' + i, old))] }
+  const gets = [], searches = []
+  const client = createClient({ ...opts, request: async (url, options) => {
+    const body = JSON.parse(options.body)
+    if (url.pathname === '/v2/file/search') {
+      searches.push(body)
+      return Response.json(body.marker ? { items: [wax] } :
+        { items: [fresh, file('other', created, 'month')], next_marker: 'more' })
+    }
+    if (url.pathname === '/v2/file/get') {
+      gets.push(body.file_id)
+      const [name, parent_file_id] = parents[body.file_id]
+      return Response.json({ name, parent_file_id })
+    }
+    return Response.json({ items: tree[body.parent_file_id] })
+  } })
+  const stats = await scanRecent(client, opts)
+  assert.deepEqual(gets.sort(), ['month', 'o', 'sub'])
+  assert.deepEqual(searches.map(s => s.marker), ['', 'more'])
+  assert.deepEqual(searches[0], { drive_id: '1070', limit: 100, marker: '', order_by: 'updated_at DESC',
+    query: 'type = "file" and (category = "image" or category = "video") and updated_at >= "2026-12-01T00:00:00"' })
+  assert.equal(stats.active_orders, 1)
+  assert.equal(stats.counts.protected_admin_stage, 1)
+  assert.equal(stats.included.finished, 4)
+  const manifest = join(root, 'reports/recent-manifest.json')
+  const data = await load(manifest)
+  assert.equal(data.since, '2026-12-01T00:00:00.000Z')
+  assert.deepEqual(data.activity, [{ order_no: order, order_folder_ids: ['o'], latest_created_at: created, recent_hit_count: 2 }])
+  assert.equal(data.items.filter(i => i.source_created_at === old && i.stage === 'finished').length, 3)
+  assert.ok(data.items.every(i => i.drive_id === '1070' && i.source_updated_at === created))
+  assert.doesNotMatch(JSON.stringify(data) + await readFile(join(root, 'reports/recent-summary.md'), 'utf8'), /PRIVATE/)
+  const source = join(root, 'sample.png')
+  execFileSync('/opt/homebrew/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=32x48',
+    '-frames:v', '1', source])
+  const local = { downloadToFile: (_, tmp) => copyFile(source, tmp) }
+  const options = { root, manifest, concurrency: 2 }
+  assert.equal((await sync(local, options)).processed, 4)
+  assert.equal((await sync(local, options)).skipped, 4)
+  assert.equal((await candidates(options)).files.length, 4)
+})
+
+test('recent finished restricts subtree, grouping every active shipment even with an order limit', async t => {
+  const root = await workspace(t)
+  const opts = { ...parse([...recentArgs, '--drive-id', '1040', '--root-name', 'B每日出货-Daily finished products',
+    '--limit-orders', '1']), root }
+  const parents = { b: [opts.rootName, 'root'], d: ['20161215', 'b'], e: ['20261225', 'b'],
+    x: [order, 'root'], a: [order, 'd'], r: [order + '-TX返', 'e'], other: ['CD26NOV111', 'd'] }
+  const file = id => ({ file_id: id, parent_file_id: id, name: 'IMG_PRIVATE.jpg', revision_id: '1' })
+  const client = {
+    getFile(id) {
+      const [name, parent_file_id] = parents[id]
+      return { name, parent_file_id }
+    },
+    searchFiles: (_, marker) => marker ? { items: [file('r')] } :
+      { items: ['x', 'a', 'other'].map(file), next_marker: 'next' },
+    listAllFiles: id => [file(id), file(id + 'old')],
+  }
+  const stats = await scanRecent(client, opts)
+  assert.equal(stats.active_orders, 2)
+  assert.equal(stats.orders, 1)
+  const { items, activity } = await load(join(root, 'reports/recent-manifest.json'))
+  assert.deepEqual(activity[0].order_folder_ids, ['a', 'r'])
+  assert.equal(items.length, 4)
+  assert.ok(items.every(i => i.stage === 'finished' && i.drive_id === '1040'))
+  assert.equal(items.filter(i => i.reason === 'rework_folder_review').length, 2)
+  assert.equal(items.filter(i => i.ship_date_folder === '20161215').length, 2)
+  await assert.rejects(scanRecent({ ...client, searchFiles: () => ({ items: [], next_marker: 'loop' }) }, opts),
+    /Repeated marker/)
+  parents.a[1] = 'a'
+  await assert.rejects(scanRecent(client, opts), /Invalid file metadata/)
 })

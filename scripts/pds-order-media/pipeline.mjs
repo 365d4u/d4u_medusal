@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { classify, isProtected, orderNumber, safeName, skipFinishedFolder, stages } from './classifier.mjs'
 import { FileFailure, processFile } from './compressor.mjs'
-import { parallel, sourceUpdatedAt } from './pds-client.mjs'
+import { parallel, sourceTime, sourceUpdatedAt } from './pds-client.mjs'
 import { checkpoints, load, save, withDrive } from './state.mjs'
 
 export function summary(items) {
@@ -40,10 +40,61 @@ function metadata(file) {
   const hash = file.content_hash
   return {
     file_id: file.file_id, revision_id: file.revision_id ?? null,
+    source_created_at: sourceTime(file.created_at),
     source_updated_at: sourceUpdatedAt(file),
     pds_sha1: /^[a-f\d]{40}$/i.test(hash) ? hash.toLowerCase() : null,
     original_name: safeName(file.name), size_raw: file.size ?? null,
   }
+}
+
+async function stageItems(client, selected, concurrency, protectedSet) {
+  const items = []
+  await parallel(selected, concurrency, ({ id, order_no }) => {
+    return walk(client, id, (file, path) => {
+      items.push({ order_no, ...metadata(file), ...classify(order_no, path, protectedSet) })
+    })
+  })
+  items.sort((a, b) => a.order_no.localeCompare(b.order_no) || a.file_id.localeCompare(b.file_id))
+  return items
+}
+
+async function finishedItems(client, selected, concurrency, protectedSet, drive) {
+  const unique = new Map()
+  const priority = { include: 0, needs_review: 1, protected_admin_stage: 2 }
+  await parallel(selected, concurrency, ({ id, order_no, ship_date_folder, rework }) =>
+    walk(client, id, (file, path) => {
+      if (!/\.(?:jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name)) return
+      const classification = classify(order_no, path)
+      if (['blocked', 'archived_subdir'].includes(classification.decision)) return
+      const [decision, reason] = isProtected(protectedSet, order_no, 'finished')
+        ? ['protected_admin_stage', 'website_admin']
+        : rework ? ['needs_review', 'rework_folder_review'] : ['include', 'finished']
+      // Prefer the safest decision, then a stable date regardless of worker completion order.
+      const prev = unique.get(file.file_id)
+      if (prev && (priority[prev.decision] > priority[decision] ||
+        (prev.decision === decision && prev.ship_date_folder <= ship_date_folder))) return
+      unique.set(file.file_id, { order_no, ...metadata(file), drive_id: drive, ship_date_folder,
+        stage: 'finished', decision, reason, version_hint: null })
+    }, skipFinishedFolder))
+  return [...unique.values()].sort((a, b) => a.order_no.localeCompare(b.order_no) ||
+    (a.ship_date_folder ?? '').localeCompare(b.ship_date_folder ?? '') || a.file_id.localeCompare(b.file_id))
+}
+
+function orderMonths(orders) {
+  const order_months = {}
+  for (const order of orders) {
+    const group = order.replace(/\d+$/, '')
+    order_months[group] = (order_months[group] ?? 0) + 1
+  }
+  return order_months
+}
+
+function cdOrder(name) {
+  return name.match(/^CD\d{2,4}[A-Z]{3}\d{3,6}(?!\d)/i)?.[0].toUpperCase()
+}
+
+function orderFolder(id, name, order_no, ship_date_folder) {
+  return { id, order_no, ship_date_folder, rework: /返|重做|补发|rework/i.test(name.slice(order_no.length)) }
 }
 
 export async function scan(client, { root, year, month, tag, limitOrders, concurrency, protectedSet }) {
@@ -51,14 +102,9 @@ export async function scan(client, { root, year, month, tag, limitOrders, concur
   const folders = (await client.listAllFiles(monthId)).filter(row => row.type === 'folder')
   const orders = folders.filter(row => orderNumber(row.name))
   const selected = orders.slice(0, limitOrders)
-  const items = []
-  await parallel(selected, concurrency, row => {
-    const order_no = orderNumber(row.name)
-    return walk(client, row.file_id, (file, path) => {
-      items.push({ order_no, ...metadata(file), ...classify(order_no, path, protectedSet) })
-    })
-  })
-  items.sort((a, b) => a.order_no.localeCompare(b.order_no) || a.file_id.localeCompare(b.file_id))
+  const items = await stageItems(client, selected.map(row => ({
+    id: row.file_id, order_no: orderNumber(row.name),
+  })), concurrency, protectedSet)
   const { counts, included, samples, details } = summary(items)
   const stats = { orders: selected.length, unmatched_folders: folders.length - orders.length, counts, included, samples }
   const lines = obj => Object.entries(obj).map(([k, v]) => '- ' + k + ' × ' + v)
@@ -89,40 +135,17 @@ export async function scanFinished(client, { root, year, month, tag, drive = '10
   for (const day of days.slice(0, limitDays)) {
     for (const row of await client.listAllFiles(day.file_id)) {
       if (row.type !== 'folder') continue
-      const order_no = row.name.match(/^CD\d{2,4}[A-Z]{3}\d{3,6}(?!\d)/i)?.[0].toUpperCase()
+      const order_no = cdOrder(row.name)
       if (!order_no) { unmatched_folders++; continue }
       if (!orders.has(order_no) && orders.size >= limitOrders) continue
       orders.add(order_no)
-      selected.push({ id: row.file_id, order_no, ship_date_folder: day.name,
-        rework: /返|重做|补发|rework/i.test(row.name.slice(order_no.length)) })
+      selected.push(orderFolder(row.file_id, row.name, order_no, day.name))
     }
   }
 
-  const unique = new Map()
-  const priority = { include: 0, needs_review: 1, protected_admin_stage: 2 }
-  await parallel(selected, concurrency, ({ id, order_no, ship_date_folder, rework }) =>
-    walk(client, id, (file, path) => {
-      if (!/\.(?:jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name)) return
-      const classification = classify(order_no, path)
-      if (['blocked', 'archived_subdir'].includes(classification.decision)) return
-      const [decision, reason] = isProtected(protectedSet, order_no, 'finished')
-        ? ['protected_admin_stage', 'website_admin']
-        : rework ? ['needs_review', 'rework_folder_review'] : ['include', 'finished']
-      // Prefer the safest decision, then a stable date regardless of worker completion order.
-      const prev = unique.get(file.file_id)
-      if (prev && (priority[prev.decision] > priority[decision] ||
-        (prev.decision === decision && prev.ship_date_folder <= ship_date_folder))) return
-      unique.set(file.file_id, { order_no, ...metadata(file), drive_id: drive, ship_date_folder,
-        stage: 'finished', decision, reason, version_hint: null })
-    }, skipFinishedFolder))
-  const items = [...unique.values()].sort((a, b) => a.order_no.localeCompare(b.order_no) ||
-    a.ship_date_folder.localeCompare(b.ship_date_folder) || a.file_id.localeCompare(b.file_id))
+  const items = await finishedItems(client, selected, concurrency, protectedSet, drive)
   const { counts, included } = summary(items)
-  const order_months = {}, totals = new Map()
-  for (const order of orders) {
-    const group = order.replace(/\d+$/, '')
-    order_months[group] = (order_months[group] ?? 0) + 1
-  }
+  const order_months = orderMonths(orders), totals = new Map()
   for (const row of items) if (row.decision === 'include')
     totals.set(row.order_no, (totals.get(row.order_no) ?? 0) + 1)
   const over_limit_orders = [...totals.values()].filter(n => n > 15).length
@@ -134,6 +157,85 @@ export async function scanFinished(client, { root, year, month, tag, drive = '10
     ...lines(order_months), '', '## 分类（文件数）', ...lines(counts), '']
   const prefix = join(root, 'reports', tag)
   await save(prefix + '-manifest.json', { ...stats, items })
+  await save(prefix + '-summary.md', report.join('\n'))
+  return stats
+}
+
+export async function scanRecent(client, { root, tag, drive, kind, since, timeField, rootName,
+  concurrency = 6, limitOrders, protectedSet }) {
+  const cache = new Map()
+  async function locate(file) {
+    const chain = [], seen = new Set()
+    let id = file.parent_file_id
+    while (id !== 'root') {
+      if (!id || seen.has(id)) throw new Error('Invalid file metadata')
+      seen.add(id)
+      // Cache in-flight requests too, since siblings can be on the same page.
+      if (!cache.has(id)) cache.set(id, client.getFile(id))
+      const parent = await cache.get(id)
+      chain.push({ id, name: parent.name })
+      id = parent.parent_file_id
+    }
+    chain.reverse()
+    const start = rootName ? chain.findIndex(row => row.name === rootName) + 1 : 0
+    if (rootName && !start) return
+    for (let i = start; i < chain.length; i++) {
+      const row = chain[i], order = cdOrder(row.name)
+      if (!order) continue
+      const day = chain[i - 1]?.name
+      return orderFolder(row.id, row.name, order, /^\d{8}$/.test(day) ? day : null)
+    }
+  }
+
+  // PDS search accepts UTC seconds without fractional seconds or a timezone suffix.
+  const searchSince = new Date(since).toISOString().slice(0, 19)
+  const query = 'type = "file" and (category = "image" or category = "video") and ' +
+    timeField + ' >= "' + searchSince + '"'
+  const active = new Map(), markers = new Set(), hits = new Set()
+  let marker = ''
+  do {
+    if (markers.has(marker)) throw new Error('Repeated marker')
+    markers.add(marker)
+    const page = await client.searchFiles(query, marker, timeField + ' DESC')
+    const located = []
+    await parallel([...page.items.entries()], concurrency, async ([i, file]) => {
+      located[i] = await locate(file)
+    })
+    // Keep search order for --limit-orders, but collect later hits for every selected order.
+    for (const [i, file] of page.items.entries()) {
+      const row = located[i]
+      if (!row || hits.has(file.file_id)) continue
+      hits.add(file.file_id)
+      if (!active.has(row.order_no)) active.set(row.order_no, {
+        order_no: row.order_no, latest_created_at: null, recent_hit_count: 0, folders: new Map(),
+      })
+      const entry = active.get(row.order_no)
+      entry.folders.set(row.id, row)
+      entry.recent_hit_count++
+      const created = sourceTime(file.created_at)
+      if (created && (!entry.latest_created_at || entry.latest_created_at < created)) entry.latest_created_at = created
+    }
+    marker = page.next_marker
+  } while (marker)
+
+  // Never publish search hits as a gallery. Expand each discovered directory without a time filter.
+  const selected = [...active.values()].slice(0, limitOrders)
+  const folders = selected.flatMap(entry => [...entry.folders.values()])
+  const items = kind === 'finished'
+    ? await finishedItems(client, folders, concurrency, protectedSet, drive)
+    : await stageItems(client, folders, concurrency, protectedSet)
+  for (const item of items) item.drive_id = drive
+  const { counts, included } = summary(items)
+  const order_months = orderMonths(selected.map(entry => entry.order_no))
+  const stats = { kind, drive_id: drive, since, time_field: timeField, active_orders: active.size,
+    orders: selected.length, order_months, counts, included }
+  const activity = selected.map(({ folders, ...entry }) => ({ ...entry, order_folder_ids: [...folders.keys()] }))
+  const lines = obj => Object.entries(obj).map(([key, n]) => '- ' + key + ' × ' + n)
+  const report = ['# 近期活跃订单', '', '活跃订单总数 ' + active.size + '，本次扫描 ' + selected.length,
+    '', '## 订单月份', ...lines(order_months), '', '## 可同步阶段', ...lines(included),
+    '', '## 分类', ...lines(counts), '']
+  const prefix = join(root, 'reports', tag)
+  await save(prefix + '-manifest.json', { ...stats, activity, items })
   await save(prefix + '-summary.md', report.join('\n'))
   return stats
 }
