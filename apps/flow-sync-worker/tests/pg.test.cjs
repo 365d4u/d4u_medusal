@@ -58,6 +58,12 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     INSERT INTO new_products(product_no,custom_type,product_name,customer_no,product_stage,total_price_amount,shipping_fee)
       VALUES ('O1','定制品','Ring','C1','生产阶段',100.01,5),('O2','standard','Other','C1','生产阶段',200,0),
         ('O3','库存品','Other','C1','生产阶段',200,0),('O9','定制品','Conflict','C1','生产阶段',99,1);
+    INSERT INTO new_products(product_no,custom_type,product_name,customer_no,product_stage) VALUES
+      ('O10','高定品','Ring','C1','首稿阶段'),('O11','半定品','Ring','C1','首稿阶段'),
+      ('O12',NULL,'Ring','C1','首稿阶段'),('O13',' ','Ring','C1','首稿阶段'),
+      ('O14',NULL,'Ring','C1','首稿阶段'),('TEST_WEB_1',NULL,'Ring','C1','首稿阶段'),
+      ('O15','库存品','[Test] Fake','C1','首稿阶段'),('  ','定制品','Bad','C1','首稿阶段');
+    INSERT INTO new_product_custom_type_compat VALUES ('O14','半定品',now());
     INSERT INTO new_product_custom_type_compat VALUES ('O9','模版标品',now()),('O1','高定品',now()-interval '1 day');
     UPDATE new_products SET received=17.25,product_name=repeat('T',700)||chr(1) WHERE product_no='O1';
     INSERT INTO new_product_payment_detail_allocations(product_no,allocated_amount) VALUES ('O1',10.25),('O1',2);
@@ -90,7 +96,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   process.env.BATCH_SIZE='1'
   const dry=await syncOnce(true)
   assert.equal(dry.skipped.merges,3)
-  assert.deepEqual(dry.counts,{customers:4,orders:1,shipping_media:1,deleted_order_nos:2})
+  assert.deepEqual(dry.counts,{customers:4,orders:9,shipping_media:3,deleted_order_nos:2})
   assert.equal((await request('state')).streams.length,0)
   const cli=async(...args)=>{
     const result=await execute(process.execPath,[resolve(__dirname,'../dist/index.js'),...args])
@@ -108,7 +114,12 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   assert.equal((await one("SELECT status FROM d4u_customer_profile WHERE customer_no='C2'")).status,'merged')
   assert.equal((await one("SELECT length(phone) len FROM d4u_customer_profile WHERE customer_no='C1'")).len,128)
   assert.equal((await one("SELECT length(title) len FROM d4u_order WHERE id='o'")).len,500)
-  assert.equal(await one("SELECT 1 FROM d4u_order WHERE order_no='O9'"),undefined)
+  const modes={O1:'bespoke',O2:'standard',O3:'standard',O9:'bespoke',O10:'bespoke',O11:'bespoke',
+    O12:'standard',O13:'standard',O14:'bespoke'}
+  assert.deepEqual(Object.fromEntries(source.orders.map(o=>[o.order_no,o.fulfillment_mode])),modes)
+  assert.deepEqual(Object.fromEntries((await db.query("SELECT order_no,fulfillment_mode FROM d4u_order WHERE order_no LIKE 'O%'"))
+    .rows.map(o=>[o.order_no,o.fulfillment_mode])),modes)
+  assert.equal((await one("SELECT version FROM d4u_order WHERE order_no='O12'")).version,1)
   assert.equal((await one("SELECT status FROM d4u_order WHERE id='g'")).status,'cancelled')
   assert.equal((await one("SELECT status FROM d4u_order_progress_queue WHERE order_id='g'")).status,'dismissed')
   assert.equal((await one("SELECT status FROM d4u_order WHERE id='s'")).status,'active')
@@ -143,6 +154,41 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   assert.equal((await syncOnce(true,true)).alert,false)
   await db.query("UPDATE d4u_flow_sync_state SET cursor_ts=now()-interval '1 day' WHERE stream_key='respond_merge'")
   assert.equal((await syncOnce(true,true)).lag_alert,true)
+  await t.test('order-only Shanghai replay repairs CD26DEC1566 and 81 missed orders without moving checkpoints',async()=>{
+    const day=new Date(Date.now()-3*86400000).toISOString().slice(0,10)
+    const before=(await request('state')).streams
+    await flow.query(`INSERT INTO new_products(product_no,custom_type,product_name,customer_no,product_stage,current_stage_status,
+        total_price_amount,shipping_fee,received,updated_at) VALUES
+      ('CD26DEC1566','定制品','watch','C1','首稿阶段','平面稿',120.45,5,11.11,'${day} 00:00:00'),
+      ('OUTSIDE','库存品','Out','C1','首稿阶段',NULL,100,0,0,'${day}'::timestamp-interval '1 second');
+      INSERT INTO new_products(product_no,custom_type,product_name,customer_no,product_stage,updated_at)
+      SELECT 'MISSED'||n,CASE WHEN n>46 THEN '库存品' END,'Ring','C1','首稿阶段','${day} 11:37:00'
+      FROM generate_series(1,81) n`)
+    await db.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,title,status,current_stage,customer_no)
+      VALUES ('case770','CD26DEC1566','legacy_flow','standard','Original','Flat Design in Progress','sketch','C1')`)
+    const replay=['sync','--once','--since',day]
+    for (const args of [['--since',day],['--once','--since','2026-02-30'],['reconcile','--once','--since',day]])
+      await assert.rejects(cli(...args))
+    const dry=await cli(...replay,'--dry-run')
+    assert.equal(dry.dry_run,true)
+    assert.equal(dry.skipped.orders,0)
+    assert.equal(await one("SELECT 1 FROM d4u_order WHERE order_no='MISSED1'"),undefined)
+    assert.equal((await one("SELECT version FROM d4u_order WHERE id='case770'")).version,1)
+    await cli(...replay)
+    await cli(...replay)
+    assert.deepEqual((await request('state')).streams,before)
+    assert.equal(await one("SELECT 1 FROM d4u_order WHERE order_no='OUTSIDE'"),undefined)
+    assert.equal((await one(`SELECT count(*)::int n FROM d4u_order WHERE order_no LIKE 'MISSED%'
+      AND origin='legacy_flow' AND fulfillment_mode='standard' AND line_items IS NULL AND version=1 AND customer_no='C1'`)).n,81)
+    assert.deepEqual(await one(`SELECT fulfillment_mode,status,current_stage,title,product_total_cents,shipping_fee_cents,
+      grand_total_cents,total_paid_cents,version FROM d4u_order WHERE id='case770'`),{
+      fulfillment_mode:'bespoke',status:'active',current_stage:'sketch',title:'watch',product_total_cents:'12045',
+      shipping_fee_cents:'500',grand_total_cents:'12545',total_paid_cents:'1111',version:2})
+    await flow.query(`UPDATE new_products SET custom_type='定制品',updated_at=now() AT TIME ZONE 'Asia/Shanghai'
+      WHERE product_no='MISSED1'`)
+    await syncOnce()
+    assert.equal((await one("SELECT fulfillment_mode FROM d4u_order WHERE order_no='MISSED1'")).fulfillment_mode,'bespoke')
+  })
   const bytes=await sharp({create:{width:50,height:50,channels:3,background:'blue'}}).jpeg().toBuffer()
   let uploaded=false
   const server=createServer(async(req,res)=>{
@@ -157,7 +203,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   t.after(()=>{server.closeAllConnections();server.close()})
   const origin='http://127.0.0.1:'+server.address().port
   Object.assign(process.env,{TMPDIR:dir,R2_ENDPOINT:origin,R2_BUCKET:'local',R2_ACCESS_KEY_ID:'test',R2_SECRET_ACCESS_KEY:'test'})
-  assert.equal((await mediaOnce((url,opts)=>fetch(origin+new URL(url).pathname,opts))).succeeded,1)
+  assert.equal((await mediaOnce((url,opts)=>fetch(origin+new URL(url).pathname,opts))).succeeded,3)
   assert.ok(uploaded)
   assert.deepEqual(await readdir(dir),[])
   await t.test('unchanged survivors and pre-existing conflicts resolve on the normal incremental run',async()=>{

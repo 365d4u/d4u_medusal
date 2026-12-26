@@ -218,11 +218,14 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
     await assert.rejects(merge({to_customer_no:'CUS1'}),{status:409,code:'CUSTOMER_SELF_MERGE'})
     await assert.rejects(merge({to_customer_no:'CUS3'}),{status:409,code:'CRM_ID_CONFLICT'})
     await assert.rejects(merge({from_version:2}),{status:409,code:'CUSTOMER_VERSION_CONFLICT'})
-    await pg.query(`INSERT INTO d4u_customer_refresh_session(id,customer_id,family_id,token_hash,expires_at)
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,title)
+      VALUES ('merge-source','CD1','legacy_flow','Source'),('merge-target','CD2','legacy_flow','Target');
+      INSERT INTO d4u_customer_refresh_session(id,customer_id,family_id,token_hash,expires_at)
       SELECT id,id,id,id,now()+interval '1 day' FROM customer WHERE id IN ('a','b','solo');
       ALTER TABLE d4u_customer_merge_log ADD CONSTRAINT fail_audit CHECK (false)`)
     try { await assert.rejects(merge(),{code:'23514'}) }
     finally { await pg.query('ALTER TABLE d4u_customer_merge_log DROP CONSTRAINT fail_audit') }
+    assert.equal(await scalar("SELECT count(*)::int AS n FROM d4u_order WHERE customer_no IS NOT NULL"),0)
     assert.equal(await scalar('SELECT count(*)::int AS n FROM d4u_customer_refresh_session WHERE revoked_at IS NOT NULL'),0)
     assert.equal((await resolveRootCustomer(pg,{email:email('a')}))?.root_customer_no,'CUS1')
   })
@@ -243,6 +246,9 @@ if (process.env.CUSTOMER_MASTER_TEST_PG_DIR) test('PG17 customer master',async t
       FROM d4u_flow_order_staging WHERE order_no='CD2'`)
     const [result,replay] = await Promise.all([merge(),merge()])
     assert.deepEqual(replay,result)
+    assert.deepEqual((await pg.query("SELECT customer_no,version FROM d4u_order WHERE id LIKE 'merge-%' ORDER BY id")).rows,
+      [{customer_no:null,version:1},{customer_no:'CUS2',version:2}])
+    await pg.query("DELETE FROM d4u_order WHERE id IN ('merge-source','merge-target')")
     assert.equal(result.moved_identities_count,1)
     assert.equal(await scalar('SELECT count(*)::int AS n FROM d4u_customer_merge_log'),1)
     assert.equal(await scalar(`SELECT count(*)::int AS n FROM d4u_customer_refresh_session WHERE revoked_at IS NOT NULL`),2)
