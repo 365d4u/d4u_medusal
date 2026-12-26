@@ -47,3 +47,4 @@ unset MEDIA_PROCESSOR_HMAC_SECRET DOWNLOAD_URL FILENAME
 GET /health 只返回服务名和 ok。POST /process 及 /poc/cleanup 使用 UTF-8 JSON（至多 16 KiB）。X-Timestamp 为 Unix 秒，允许 ±60 秒。X-Signature 为 HMAC-SHA256 小写 hex，输入按顺序为时间戳、POST、路径、原始请求体，以单个 LF 分隔，末尾不追加换行。外层时间窗内同一请求可重放，生产接入前建议加边缘限速。字段示例见 poc.mjs。stage 允许 sketch、cad、wax、casting、finished。可选 max_bytes 为正整数，只能下调图片 50 MiB、视频 500 MiB 上限，输出也受各自默认上限约束。最多 5 次跳转，空闲 60 秒，总下载 10 分钟，每个工具最多 1 小时。
 
 与离线管线一致，JPG/PNG/WebP 直接 cwebp，最长边 2400，q=85、m=4，不另做 EXIF 旋转。失败或其他图片格式经 FFmpeg 首帧 PNG 回退。视频取第一路视频和可选第一路音频，H.264 CRF 24、yuv420p、1080×1920 内等比偶数缩放、AAC 128k、faststart。不同平台的编解码器版本可能影响字节哈希。
+Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-processor-cf-step1`，Root directory 设为 `apps/media-processor`，并关闭 Preview builds。
