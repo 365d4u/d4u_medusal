@@ -27,7 +27,7 @@ export function PaymentProgress({ view, refresh }: { view: PaymentView; refresh:
     title={clearing ? 'Your Payment Is Being Processed' : settled ? 'Thank You' : title}
     body={clearing ? 'Your payment was approved. We’ll email you once it clears. No further payment is needed.'
       : settled ? 'Your payment is complete.'
-      : view.status === 'failed' ? failedPayment
+      : view.channel === 'ocean_card' && view.status === 'failed' ? failedPayment
       : view.safe_to_retry ? 'Please return to your original payment link to try again.'
       : 'We’re checking your payment. Please do not pay again.'}
     actions={!settled && <Button type="button" variant="secondary" onClick={refresh}>Refresh Status</Button>}
@@ -50,7 +50,8 @@ export function UnifiedPaymentReturnClient({ fallbackPath }: { fallbackPath?: st
     void confirmPayment(body).then(result => {
       if (!live) return
       takeDeparture(result.ref)
-      const explicitFailure = result.status === 'failed' && result.error?.code === 'PAYMENT_FAILED' && !body.cancelled
+      const explicitFailure = result.channel === 'ocean_card' && result.status === 'failed' &&
+        result.error?.code === 'PAYMENT_FAILED' && !body.cancelled
       if (result.target_type === 'cart' && (result.status === 'settled' || result.safe_to_retry)) {
         window.location.replace(result.status === 'settled' ? '/checkout/success'
           : result.error?.code === 'TARGET_AMOUNT_CHANGED' ? '/checkout?payment_changed=1'
