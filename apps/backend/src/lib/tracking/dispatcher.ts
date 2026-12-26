@@ -5,7 +5,8 @@ import TrackingService, { type TrackingClient, type TrackingDatabase } from '../
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
 import { submittedCardContact } from '../../modules/customization/card-contact'
-import { invoiceOrderSnapshot } from '../invoices'
+import { websiteTransaction } from '../../worker/enqueue'
+import { graphileTracking, queueTracking, repairTracking } from './queue'
 import { Quarantine } from '../notification-scan'
 import { purchaseEventId } from './authoritative'
 import { isGa4Conversion, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
@@ -72,12 +73,12 @@ async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promis
   return identity
 }
 
-async function invoicePayer(scope: MedusaContainer, db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity> {
+async function invoicePayer(readers: TrackingReaders, db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity> {
   const event = row.payload_json
   if (row.entity_type!=='invoice' || row.payment_stage!=='invoice_full' || event.event_name!=='purchase' ||
       event.payment_stage!=='invoice_full' || event.event_id!==row.event_id || event.metadata.order_id!==row.entity_id)
     throw new Quarantine('INVOICE_EVENT_MISMATCH')
-  const order = await invoiceOrderSnapshot(scope,{order_id:row.entity_id},db)
+  const order = await readers.invoice(row.entity_id)
   const captures = capturedSessions(order)
   if (order.metadata?.is_invoice!==true || captures.length!==1 || !captures[0].id ||
       purchaseEventId('invoice',captures[0].id)!==row.event_id)
@@ -95,18 +96,22 @@ export class TrackingDispatcher {
     private readonly adapters: TrackingDestinationAdapter[],
     private readonly identify: (row: TrackingOutboxEvent)=>Promise<Identity> = async row=>({externalId:row.customer_id ?? undefined})) {}
 
-  // No network I/O under a row lock. A crashed worker's lease expires and its
-  // token cannot finalize a newer attempt. Replay claims the same row atomically.
-  private async claim(id?: string) {
-    const token = randomUUID()
+  private get subscription() {
     // GA-only dispatch and replay leave Store events and manual custom
     // payments (including their refunds) available for Zernio when it resumes.
-    const subscription = this.adapters.every(a=>a.subscription==='ga4_conversions')
+    return this.adapters.every(a=>a.subscription==='ga4_conversions')
       ? `AND source='server' AND (event_name IN ('purchase','complete_registration')
           OR (event_name='order_refunded' AND order_type IN ('standard','invoice'))
           OR (event_name IN ('custom_payment_received','order_refunded')
             AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
-    const filter = id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
+  }
+
+  // No network I/O under a row lock. A crashed worker's lease expires and its
+  // token cannot finalize a newer attempt. Replay claims the same row atomically.
+  private async claim(id?: string, mode: 'job'|'legacy' = 'legacy') {
+    const token = randomUUID()
+    const filter = mode==='job' ? `id=$2 AND status IN ('pending','failed','partial_failed') AND next_retry_at<=now()`
+      : id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
         AND (lease_token IS NULL OR next_retry_at<=now())
         AND (next_retry_at IS NULL OR next_retry_at<=now() OR NOT EXISTS (
           SELECT 1 FROM d4u_tracking_delivery_log log WHERE log.outbox_event_id=d4u_tracking_outbox_event.id
@@ -114,17 +119,43 @@ export class TrackingDispatcher {
       : `status IN ('pending','failed','partial_failed') AND next_retry_at<=now()`
     return (await this.db.query<Claimed>(`UPDATE d4u_tracking_outbox_event SET
         lease_token=$1, next_retry_at=now()+interval '2 minutes', updated_at=now(), dispatched_at=NULL,
-        status='pending',retry_count=${id ? '0' : 'retry_count'}
-      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter} ${subscription}
+        status='pending',retry_count=${id && mode==='legacy' ? '0' : 'retry_count'}
+      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter} ${this.subscription}
         ORDER BY (source <> 'server'), next_retry_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING *`,id ? [token,id] : [token])).rows[0]
   }
 
-  private async deliver(row: Claimed) {
-    const previous = await this.db.query(`SELECT adapter,mode,status FROM d4u_tracking_delivery_log
-      WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
+  async deliverJob(id: string, attempt: number, maxAttempts: number) {
+    if (!graphileTracking() || !this.adapters.length) return
+    const row = await this.claim(id,'job')
+    if (!row) {
+      // Graphile can wake up before a vendor Retry-After deadline. Defer
+      // without an HTTP attempt or burning the remaining business retries.
+      await websiteTransaction(this.db,async tx=>{
+        const {rows:[early]} = await tx.query(`SELECT id,source,max_retries,next_retry_at
+          FROM d4u_tracking_outbox_event WHERE id=$1 AND status IN ('failed','partial_failed')
+          AND lease_token IS NULL AND next_retry_at>now() ${this.subscription} FOR UPDATE SKIP LOCKED`,[id])
+        if (early) await queueTracking(tx,early,'replace',early.next_retry_at)
+      })
+      return
+    }
+    if (await this.deliver(row,{attempt,maxAttempts})) throw new Error('Tracking delivery retry')
+  }
+
+  private async deliver(row: Claimed, job?: {attempt:number;maxAttempts:number}) {
+    // A permanent rejection on one adapter must survive a transient failure
+    // on another. Manual replay resets retry_count and can retry rejections.
+    const previous = await this.db.query(job && row.retry_count>0
+      ? `SELECT DISTINCT ON (adapter,mode) adapter,mode,status,error_message,
+          response_summary_json->>'retryable'='false' AS permanent
+        FROM d4u_tracking_delivery_log WHERE outbox_event_id=$1 ORDER BY adapter,mode,created_at DESC`
+      : `SELECT adapter,mode,status FROM d4u_tracking_delivery_log
+        WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
+    const rejected = previous.rows.filter(p=>p.permanent &&
+      this.adapters.some(a=>p.adapter===a.name && p.mode===a.mode))
     const pending = this.adapters.filter(a=>(!a.subscription || isGa4Conversion(row.payload_json)) &&
-      !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
+      !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode &&
+        (p.status==='sent' || p.status==='not_supported_by_platform' || p.permanent)))
     let blocked: Delivery | undefined
     // Preserve receipt binding checks on payment links. A GA-only retry on a
     // standard order needs no customer or billing information.
@@ -152,15 +183,21 @@ export class TrackingDispatcher {
     // Zernio-only dry run replayable even when GA skips a manual refund.
     const sentNow = attempts.some(a=>a.status==='sent' || a.status==='partial_failed')
     const someSent = sentNow || previous.rows.some(p=>p.status==='sent')
-    const status: TrackingOutboxStatus = failed.length ? (someSent ? 'partial_failed' : 'failed') :
+    const status: TrackingOutboxStatus = failed.length || rejected.length ? (someSent ? 'partial_failed' : 'failed') :
       !sentNow && attempts.some(a=>a.status==='skipped_dry_run') ? 'skipped_dry_run' : 'sent'
-    const retry = failed.some(a=>a.retry) && row.retry_count < row.max_retries
+    const retry = failed.some(a=>a.retry) && row.retry_count < row.max_retries &&
+      (!job || job.attempt<job.maxAttempts)
+    // Mirror Graphile's exponential delay for the console and legacy rollback.
+    // Only the runner schedules retries. A NULL deadline denotes terminal failure.
+    const backoff = job ? Math.floor(1000*Math.exp(Math.min(job.attempt,10))) : 30000 * 2 ** row.retry_count
     const delay = Math.min(MAX_TRACKING_BACKOFF_MS,
-      Math.max(30000 * 2 ** row.retry_count,...failed.map(a=>Math.ceil(a.retryAfterMs || 0))))
+      Math.max(backoff,...failed.map(a=>Math.ceil(a.retryAfterMs || 0))))
     const logs = attempts.map(a=>({id:randomUUID(),adapter:a.adapter.name,mode:a.adapter.mode,status:a.status,
-      http_status:a.httpStatus,request_summary_json:a.request,response_summary_json:a.response ?? {},
+      http_status:a.httpStatus,request_summary_json:a.request,response_summary_json:
+        job && failed.includes(a) && !a.retry ? {...a.response,retryable:false} : a.response ?? {},
       error_message:a.error,duration_ms:a.duration}))
-    const error = attempts.map(a=>a.error).filter(Boolean).join(', ').slice(0,1000) || null
+    const error = [...rejected.map(p=>p.error_message),...attempts.map(a=>a.error)]
+      .filter(Boolean).join(', ').slice(0,1000) || null
     await this.db.query(`WITH finished AS (
         UPDATE d4u_tracking_outbox_event SET status=$3,last_error=$4,lease_token=NULL,updated_at=now(),
           retry_count=retry_count+CASE WHEN $5::bigint IS NULL THEN 0 ELSE 1 END,
@@ -174,9 +211,11 @@ export class TrackingDispatcher {
       FROM finished f CROSS JOIN jsonb_to_recordset($6::jsonb) AS l(id text,adapter text,mode text,status text,
         http_status integer,request_summary_json jsonb,response_summary_json jsonb,error_message text,duration_ms integer)`,
       [row.id,row.lease_token,status,error,retry ? delay : null,JSON.stringify(logs)])
+    return retry
   }
 
-  async dispatch(limit = 25) {
+  async dispatch(limit = 25, scheduled = false) {
+    if (graphileTracking() && this.adapters.length) return repairTracking(this.db,this.subscription,limit,scheduled)
     let processed = 0
     if (this.adapters.length) while (processed < limit) {
       const row = await this.claim()
@@ -189,6 +228,17 @@ export class TrackingDispatcher {
 
   async replay(id: string) {
     if (!this.adapters.length) return
+    if (graphileTracking()) return websiteTransaction(this.db,async tx=>{
+      const {rows:[event]} = await tx.query(`UPDATE d4u_tracking_outbox_event SET status='pending',
+        retry_count=0,lease_token=NULL,last_error=NULL,next_retry_at=now(),dispatched_at=NULL,updated_at=now()
+        WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE id=$1
+          AND status IN ('failed','partial_failed','skipped_dry_run') AND lease_token IS NULL
+          ${this.subscription} FOR UPDATE SKIP LOCKED)
+        RETURNING id,event_id,source,max_retries`,[id])
+      if (!event) return
+      await queueTracking(tx,event,'replace')
+      return {event_id:event.event_id,processed:1}
+    })
     const row = await this.claim(id)
     if (!row) return
     await this.deliver(row)
@@ -196,14 +246,47 @@ export class TrackingDispatcher {
   }
 }
 
+type Address = {
+  first_name?: string | null; last_name?: string | null; city?: string | null
+  province?: string | null; postal_code?: string | null; country_code?: string | null
+  phone?: string | null; is_default_billing?: boolean
+}
+export interface TrackingReaders {
+  invoice(id:string): Promise<Record<string,any>>
+  customer(id:string,enrich:boolean): Promise<(Address & {email?:string|null;addresses?:(Address|null)[]|null})|undefined>
+  order(id:string,enrich:boolean): Promise<{email?:string|null;billing_address?:Address|null}|undefined>
+}
+
 export function dispatcher(scope: MedusaContainer) {
+  const db = scope.resolve<TrackingService>('tracking').db
+  const addressFields = ['first_name','last_name','city','province','postal_code','country_code']
+  return trackingDispatcher(db,{
+    invoice(id) {
+      // The standalone process never needs to load the Medusa workflow graph.
+      const {invoiceOrderSnapshot} = require('../invoices') as typeof import('../invoices')
+      return invoiceOrderSnapshot(scope,{order_id:id},db)
+    },
+    async customer(id,enrich) {
+      const {data} = await scope.resolve('query').graph({entity:'customer',filters:{id},
+        fields:['email','phone',...(enrich ? ['first_name','last_name','addresses.is_default_billing','addresses.phone',
+          ...addressFields.map(key=>'addresses.'+key)] : [])]})
+      return data[0]
+    },
+    async order(id,enrich) {
+      const {data} = await scope.resolve('query').graph({entity:'order',filters:{id},
+        fields:['email','billing_address.phone',...(enrich ? addressFields.map(key=>'billing_address.'+key) : [])]})
+      return data[0]
+    },
+  })
+}
+
+export function trackingDispatcher(db: TrackingDatabase, readers: TrackingReaders) {
   const registry: Registry = destinations()
   const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>
     !!a && (a.enabled || (a.name==='zernio' && a.mode==='dry_run')))
-  const db = scope.resolve<TrackingService>('tracking').db
   return new TrackingDispatcher(db,adapters,async row=>{
     // Resolve contact details just in time. They never enter the outbox.
-    if (invoicePurchase(row)) return invoicePayer(scope,db,row)
+    if (invoicePurchase(row)) return invoicePayer(readers,db,row)
     if (memberDepositRefund(row)) {
       // Partial refunds share the original tranche. Never expose the owner
       // session if payer verification is unavailable or disagrees.
@@ -217,15 +300,10 @@ export function dispatcher(scope: MedusaContainer) {
     const customer = row.customer_id
     const order = row.entity_type==='order' || row.entity_type==='invoice'
     if (!customer && !order) return {}
-    const query = scope.resolve('query')
     const identity: Identity = {externalId:customer ?? undefined}
     const enrich = ['purchase','custom_payment_received','complete_registration'].includes(row.event_name)
-    const addressFields = ['first_name','last_name','city','province','postal_code','country_code']
     if (customer) {
-      const {data:[person]} = await query.graph({entity:'customer',filters:{id:customer},
-        fields:['email','phone',...(enrich ? ['first_name','last_name','addresses.is_default_billing','addresses.phone',
-          ...addressFields.map(key=>'addresses.'+key)] : [])]})
-        .catch(()=>({data:[]}))
+      const person = await readers.customer(customer,enrich).catch(()=>undefined)
       identity.email = person?.email?.trim() || undefined
       identity.phone = person?.phone?.trim() || undefined
       if (enrich) {
@@ -239,9 +317,7 @@ export function dispatcher(scope: MedusaContainer) {
       }
     }
     if (order && (enrich || !identity.phone || !identity.email)) {
-      const {data:[bill]} = await query.graph({entity:'order',filters:{id:row.entity_id},
-        fields:['email','billing_address.phone',...(enrich ? addressFields.map(key=>'billing_address.'+key) : [])]})
-        .catch(()=>({data:[]}))
+      const bill = await readers.order(row.entity_id,enrich).catch(()=>undefined)
       identity.email ||= bill?.email?.trim() || undefined
       identity.phone ||= bill?.billing_address?.phone?.trim() || undefined
       if (enrich && bill?.billing_address) applyBillingAddress(identity,bill.billing_address)
@@ -250,10 +326,7 @@ export function dispatcher(scope: MedusaContainer) {
   })
 }
 
-function applyBillingAddress(identity: Identity, address: {
-  first_name?: string | null; last_name?: string | null; city?: string | null
-  province?: string | null; postal_code?: string | null; country_code?: string | null
-}) {
+function applyBillingAddress(identity: Identity, address: Address) {
   identity.firstName ||= address.first_name?.trim() || undefined
   identity.lastName ||= address.last_name?.trim() || undefined
   identity.city = address.city?.trim() || identity.city

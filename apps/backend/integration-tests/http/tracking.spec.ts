@@ -6,8 +6,10 @@ import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrd
   refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { SERVER_TRACKING_EVENTS } from '../../src/shared/contracts'
 import { database } from '../../src/modules/payment-shared/security'
-import { freezePaymentContact } from '../../src/modules/payment-shared/payment-contact'
+import { freezePaymentContact, receiptContact } from '../../src/modules/payment-shared/payment-contact'
 import { dispatcher } from '../../src/lib/tracking/dispatcher'
+import { invoiceOrderSnapshot } from '../../src/lib/invoices'
+import { workerReaders } from '../../src/lib/tracking/worker-readers'
 import { setTimeout as wait } from 'node:timers/promises'
 
 jest.setTimeout(60000)
@@ -122,6 +124,12 @@ medusaIntegrationTestRunner({
       if (!paid) throw new Error('Local invoice authorization failed')
       await capturePaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
       await waitForEvent('purchase',invoice.id)
+      const readers = workerReaders(db)
+      expect(await readers.order(order.id,true)).toHaveProperty('email')
+      const snapshot = await readers.invoice(invoice.id)
+      expect(snapshot).toMatchObject({id:invoice.id,total:'15',payment_collections:[
+        {id:pc.id,payments:[{id:paid.id,payment_session_id:attempt.id}]}]})
+      expect((await receiptContact(db,snapshot)).session_id).toBe(attempt.id)
       await dispatcher(scope).dispatch()
       await refundPaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
       await waitForEvent('order_refunded',invoice.id)
@@ -156,6 +164,12 @@ medusaIntegrationTestRunner({
           method:'DELETE',path:expect.stringContaining('/v2/tracking/events/'+id+'?')}})
       }
       expect(JSON.stringify(ga)).not.toMatch(/ga-private-fixture|payer@example|Private street|Seattle|12025550123|api_secret/)
+
+      // A full refund changes the current order total. Read the new version
+      // and retain the same binding checks as the Medusa graph on replay.
+      const refunded = await readers.invoice(invoice.id)
+      const graph = await invoiceOrderSnapshot(scope,{order_id:invoice.id},db)
+      expect(Number(refunded.total)).toBe(Number(graph.total))
     })
   },
 })
