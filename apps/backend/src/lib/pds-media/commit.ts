@@ -1,0 +1,129 @@
+import { createHash, randomBytes } from 'node:crypto'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import { orderStageMediaMaxBytes, orderStageMediaOrigin, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey } from '../../shared/contracts'
+import { decide, loadStages, planRequest, protection, type StageState } from '../../modules/customer-account/pds-order-media-plan'
+import { verifyStageUpload } from '../order-stage-media-upload'
+import { pdsMime, pdsStorage } from '../pds-order-media-storage'
+import { websiteTransaction } from '../../worker/enqueue'
+
+export function guard(state?:StageState) {
+  if (!state) return 'skipped_ineligible'
+  const reason = protection(state)
+  if (reason==='needs_review_hidden_stage') return 'needs_review'
+  if (reason) return 'skipped_protected'
+}
+const newId = (prefix:string)=>prefix+'_'+randomBytes(16).toString('hex').toUpperCase()
+const stageRef = z.object({order_no:z.string(),stage_bucket:z.enum(ORDER_STAGE_MEDIA_BUCKETS)})
+const rowsSql = `SELECT * FROM d4u_pds_media_file WHERE order_no=$1 AND stage_bucket=$2
+  ORDER BY source_created_at,pds_file_id`
+const ready = (r:Record<string,any>)=>r.status==='processed'
+
+export async function commitStage(db:Pool, payload:unknown) {
+  const {order_no,stage_bucket:stage} = stageRef.parse(payload)
+  const args = [order_no,stage]
+  const {rows} = await db.query(rowsSql,args)
+  if (rows.some(r=>['pending','processing'].includes(r.status))) return
+  const verified = new Set<string>()
+  // HEAD only. Never use verifyPdsObject's GET fallback on the application server.
+  for (const row of rows.filter(ready)) {
+    const {r2_key,media_kind:media_type,r2_sha256:content_sha256} = row
+    if (Number(row.bytes)>orderStageMediaMaxBytes[media_type as 'image'|'video']) {
+      await db.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='output_too_large' WHERE generation=$1 AND status='processed'",[row.generation])
+      continue
+    }
+    if (r2_key.startsWith('c365/order-media-poc/')) {
+      await db.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='poc_only' WHERE generation=$1 AND status='processed'",[row.generation])
+      continue
+    }
+    const key = orderStageMediaKey({stage_bucket:stage,content_sha256,content_type:pdsMime(media_type)})
+    if (key!==r2_key) throw Error('Invalid PDS object')
+    const {bytes,mime} = await verifyStageUpload({stage_bucket:stage,media_type,version_no:1,
+      media_url:orderStageMediaOrigin+'/'+key,r2_key,is_visible:true},pdsStorage.head)
+    if (bytes!==Number(row.bytes) || mime!==pdsMime(media_type)) throw Error('Invalid PDS object')
+    verified.add(row.generation)
+  }
+  if (!verified.size) return
+  await websiteTransaction(db,async tx=>{
+    await tx.query('SELECT id FROM d4u_order WHERE upper(btrim(order_no))=$1 ORDER BY id FOR UPDATE',[order_no])
+    const {rows:all} = await tx.query(rowsSql+' FOR UPDATE',args)
+    const files = all.filter(ready)
+    if (!files.length || files.some(r=>!verified.has(r.generation))) return
+    // Every successful poll schedules another commit. Wait for sibling views to avoid splitting revisions.
+    if (all.some(r=>['pending','processing'].includes(r.status))) return
+    const state = (await loadStages(tx,[order_no]))(order_no,stage)
+    const stop = async (reason:string, status='needs_review')=>{
+      await tx.query(`UPDATE d4u_pds_media_file SET status=$3,last_error=$4,updated_at=now()
+        WHERE order_no=$1 AND stage_bucket=$2 AND status='processed'`,[...args,status,reason])
+    }
+    const protectedStatus = guard(state)
+    if (!state || protectedStatus) return stop('stage_guard',protectedStatus)
+    const order = state.order.id
+    const targets = new Map<string,string>()
+    // Validate every linked row before changing anything. Keep its original version and position.
+    for (const f of files) {
+      const url = orderStageMediaOrigin+'/'+f.r2_key
+      if (!f.stage_media_id) continue
+      const old = state.media.find(m=>m.id===f.stage_media_id)
+      if (!old || old.order_id!==order || old.order_no!==order_no || old.source_system!=='pds_order_media' ||
+        old.media_url!==f.committed_url || old.updated_at!==f.committed_stamp || old.media_type!==f.media_kind ||
+        !old.is_visible || state.media.some(m=>m.id!==old.id && m.media_url===url) ||
+        [...targets.values()].includes(url)) return stop('receipt_changed')
+      targets.set(old.id,url)
+    }
+    const candidates = all.filter(r=>r.status==='committed' || ready(r))
+    const parsed = planRequest.safeParse({items:candidates.map(r=>({
+      order_no,stage,media_type:r.media_kind,content_sha256:r.r2_sha256,byte_size:Number(r.bytes),
+      width:r.width,height:r.height,version_hint:r.version_hint,source_file_id:r.pds_file_id,
+      source_revision_id:r.pds_revision_id,source_sha1:r.pds_sha1,
+      source_created_at:r.source_created_at?.toISOString(),source_updated_at:r.source_updated_at?.toISOString()
+    }))})
+    if (!parsed.success) return stop('invalid_candidate')
+    // Project overwrites as retained files for capacity, timestamp and revision checks.
+    const projected = {...state,media:state.media.map(m=>({...m,media_url:targets.get(m.id) ?? m.media_url}))}
+    const {plan,status} = decide(projected,parsed.data.items,'pds_worker')
+    if (!plan && status!=='already_committed') return stop(status)
+    if (plan?.items.some(item=>!files.some(f=>!f.stage_media_id && f.r2_key===item.r2_key)))
+      return stop('receipt_changed')
+    if (plan?.replace_ids.length) {
+      if (all.some(f=>['failed','needs_review'].includes(f.status))) return stop('incomplete_replacement')
+      const removed = await tx.query(`DELETE FROM d4u_order_stage_media WHERE order_id=$1 AND gallery_kind=$2
+        AND source_system='croper' AND is_visible AND id=ANY($3::text[])`,[order,stage,plan.replace_ids])
+      if (removed.rowCount!==plan.replace_ids.length) throw Error('Stage changed')
+    }
+    for (const [id,url] of targets) {
+      const old = state.media.find(m=>m.id===id)!
+      const report = createHash('sha256').update(JSON.stringify([order,stage,old.version_no,url.slice(orderStageMediaOrigin.length+1)])).digest('hex')
+      const updated = await tx.query(`UPDATE d4u_order_stage_media SET media_url=$2,source_report_id=$3,updated_at=clock_timestamp()
+        WHERE id=$1 AND source_system='pds_order_media' AND is_visible AND media_url=$4 AND extract(epoch FROM updated_at)::text=$5`,
+        [id,url,report,old.media_url,old.updated_at])
+      if (updated.rowCount!==1) throw Error('Stage changed')
+    }
+    for (const item of plan?.items ?? []) {
+      const v = item.version_no
+      await tx.query(`INSERT INTO d4u_order_stage_version(id,order_id,stage_bucket,version_no,created_by)
+        VALUES($1,$2,$3,$4,'pds_worker') ON CONFLICT(order_id,stage_bucket,version_no) DO NOTHING`,[newId('OSV'),order,stage,v])
+      await tx.query(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,gallery_kind,version_no,stage_version_id,
+        source_system,source_report_id,media_type,media_role,media_url,captured_at,snapshot_at,is_visible,sort_order)
+        SELECT $1,$2,$3,$4,$5,v.id,'pds_order_media',$6,$7,$8,$9,$10,now(),true,
+          (SELECT coalesce(max(sort_order),-1)+1 FROM d4u_order_stage_media WHERE order_id=$2 AND gallery_kind=$4 AND version_no=$5)
+        FROM d4u_order_stage_version v WHERE order_id=$2 AND stage_bucket=$4 AND version_no=$5`,
+        [newId('OSM'),order,order_no,stage,v,item.source_report_id,item.media_type,
+          item.media_type==='video'?'video':'orig',orderStageMediaOrigin+'/'+item.r2_key,item.source_updated_at ?? item.source_created_at])
+    }
+    for (const f of files) {
+      const url = orderStageMediaOrigin+'/'+f.r2_key
+      const {rows:receipts} = await tx.query(`SELECT id,extract(epoch FROM updated_at)::text stamp FROM d4u_order_stage_media
+        WHERE order_id=$1 AND gallery_kind=$2 AND media_url=$3 AND source_system='pds_order_media' AND is_visible`,[order,stage,url])
+      const receipt = receipts[0]
+      if (receipts.length!==1 || (await tx.query('SELECT 1 FROM d4u_pds_media_file WHERE stage_media_id=$1 AND generation<>$2',
+        [receipt.id,f.generation])).rowCount) {
+        await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='shared_content' WHERE generation=$1",[f.generation])
+        continue
+      }
+      await tx.query(`UPDATE d4u_pds_media_file SET status='committed',stage_media_id=$2,committed_url=$3,
+        committed_stamp=$4,updated_at=now(),last_error=null WHERE generation=$1`,[f.generation,receipt.id,url,receipt.stamp])
+      await tx.query('UPDATE d4u_pds_sync_state SET committed_count=committed_count+1 WHERE drive_id=$1',[f.drive_id])
+    }
+  })
+}

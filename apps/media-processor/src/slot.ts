@@ -1,0 +1,123 @@
+import { sign } from '../container/policy.mjs'
+import { storeArtifact, type Settings, type Target } from './router.ts'
+
+type Active = Target & { id:string; start:number; touched:number }
+const busy = () => Response.json({ok:false,code:'slots_busy'}, {status:429})
+const expired = () => Response.json({ok:false,code:'job_missing'}, {status:404})
+const ttl = 600000
+
+// Synchronous SQLite KV reservations serialize requests before the first await.
+// Only routing metadata and final receipts survive eviction, never signed URLs.
+export class Slot {
+  kv: SyncKvStorage
+  env: Settings
+  send: (request:Request)=>Promise<Response>
+  wait: (promise:Promise<unknown>)=>void
+  pending = false
+
+  constructor(kv:SyncKvStorage, env:Settings, send:Slot['send'], wait:Slot['wait']) {
+    this.kv = kv
+    this.env = env
+    this.send = send
+    this.wait = wait
+  }
+
+  async call(method:string, path:string, body='') {
+    const nonce = crypto.randomUUID()
+    const ts = String(Math.floor(Date.now()/1000))
+    const key = await sign(this.env.MEDIA_PROCESSOR_HMAC_SECRET!, 'container-v1')
+    const signature = await sign(key,[ts,nonce,method,path,body].join('\n'))
+    return this.send(new Request('http://container'+path,{method,body:body || undefined,
+      headers:{'X-Nonce':nonce,'X-Timestamp':ts,'X-Signature':signature,'Content-Type':'application/json'}}))
+  }
+
+  async fetch(req:Request) {
+    const path = new URL(req.url).pathname
+    const occupied = () => {
+      const active = this.kv.get<Active>('active')
+      return this.pending || (active && Date.now()-active.touched < ttl)
+    }
+    if (path === '/transcode') {
+      if (occupied()) return busy()
+      this.pending = true
+      try { return await this.send(req) } finally { this.pending = false }
+    }
+    const [, , slotText, id] = path.split('/')
+    const base = {ok:true,job_id:id,slot:Number(slotText)}
+    const running = { ...base,status:'running',phase:'downloading',elapsed_ms:0 }
+    const finish = (code:string) => {
+      const receipt = {...base,status:'failed',code}
+      this.kv.put('receipt:'+id,{at:Date.now(),receipt})
+      this.kv.delete('active')
+      return Response.json(receipt)
+    }
+    if (req.method === 'POST') {
+      const {stage,key_prefix,media_kind,max_bytes,download_url,filename} = await req.json<Target & {download_url:string;filename:string}>()
+      if (occupied()) return busy()
+      const start = Date.now()
+      this.kv.put('active',{id,stage,key_prefix,media_kind,max_bytes,start,touched:start})
+      this.pending = true
+      const body = JSON.stringify({job_id:id,media_kind,max_bytes,download_url,filename})
+      this.wait(this.call('POST','/jobs',body).then(async res=>{
+        await res.body?.cancel()
+        if (res.status!==202) finish('start_failed')
+      }).catch(()=>finish('start_failed')).finally(()=>{ this.pending=false }))
+      const cursor = this.kv.get<string>('gc')
+      let last = ''
+      for (const [key,row] of this.kv.list<{at:number}>({prefix:'receipt:',startAfter:cursor,limit:16})) {
+        if (start-row.at>86400000) this.kv.delete(key)
+        last = key
+      }
+      if (last) this.kv.put('gc',last)
+      else this.kv.delete('gc')
+      return Response.json({...base,status:'running'},{status:202})
+    }
+    const cached = this.kv.get<{receipt:unknown}>('receipt:'+id)
+    if (cached) return Response.json(cached.receipt)
+    const current = this.kv.get<Active>('active')
+    if (!current || current.id!==id) return expired()
+    running.elapsed_ms = Date.now()-current.start
+    if (this.pending) return Response.json(running)
+    this.pending = true
+    this.kv.put('active',{...current,touched:Date.now()})
+    const url = '/jobs/'+id
+    try {
+      const response = await this.call('GET',url)
+      if (response.status===404) return finish('job_missing')
+      if (!response.ok) throw Error()
+      const data = await response.json<{status:string;phase:string;code?:string}>()
+      if (data.status==='running') return Response.json({...running,
+        phase:data.phase==='transcoding'?'transcoding':'downloading'})
+      if (data.status==='failed') return finish(data.code==='invalid_media'?'invalid_media':'processing_failed')
+      if (data.status!=='ready') throw Error()
+      if (!this.env.ALLOWED_KEY_PREFIXES.split(',').includes(current.key_prefix) ||
+        (this.env.POC_ONLY!=='false' && current.key_prefix!=='c365/order-media-poc')) {
+        await this.call('DELETE',url)
+        return finish('prefix_disabled')
+      }
+      const artifact = await this.call('GET',url+'/artifact')
+      const stored = await storeArtifact(this.env,artifact,current,current.start,current.start)
+      if (!stored.ok) return stored
+      const receipt = {...base,status:'completed',result:await stored.json()}
+      // Persist first so a lost DELETE response cannot lose a completed receipt.
+      this.kv.put('receipt:'+id,{at:Date.now(),receipt})
+      this.kv.delete('active')
+      await this.call('DELETE',url).catch(()=>{})
+      return Response.json(receipt)
+    } finally { this.pending=false }
+  }
+}
+
+let cursor = 0
+export async function dispatch(get:(slot:number)=>{fetch:(r:Request)=>Promise<Response>},
+  slot:number|null,id:string,job?:unknown) {
+  const first = slot ?? cursor++ % 3
+  for (let i=0;i<(slot===null?3:1);i++) {
+    const n = (first+i)%3
+    const res = await get(n).fetch(new Request('http://slot/jobs/'+n+'/'+id,
+      job ? {method:'POST',body:JSON.stringify(job)} : {}))
+    if (res.status!==429) return res
+    await res.body?.cancel()
+  }
+  return busy()
+}

@@ -48,3 +48,9 @@ GET /health 只返回服务名和 ok。POST /process 及 /poc/cleanup 使用 UTF
 
 图片处理与离线管线一致。JPG/PNG/WebP 直接 cwebp，最长边 2400，q=85、m=4，不另做 EXIF 旋转。失败或其他图片格式经 FFmpeg 首帧 PNG 回退。容器使用 `standard-3`（2 vCPU、8 GiB 内存、16 GB 磁盘）。视频取第一路视频和可选第一路音频，使用 libx264 的 `veryfast` 预设加快编码，保留 CRF 24、yuv420p、1080×1920 内等比偶数缩放、AAC 128k、faststart。不同平台的编解码器版本可能影响字节哈希。
 Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-processor-cf-step1`，Root directory 设为 `apps/media-processor`，并关闭 Preview builds。
+
+## 异步长视频
+
+沿用上面的环境变量，执行 `node poc.mjs async-process video finished`。脚本每 5 秒查询一次，完成后用 `result.r2_key` 执行原清理命令。对比 `result.timings.download_ms` 与 `transcode_ms`，异步总时长另含冷启动和轮询间隔。
+
+`POST /jobs` 使用与同步请求相同的正文和签名规则，按轮询顺序尝试 3 个槽位，全部占用时返回 429。202 包含 slot 和 job_id，仅表示已预留，容器随后启动。轮询 `GET /jobs/{slot}/{job_id}` 的签名使用 GET、实际路径和空正文（路径后保留一个 LF）。每次查询重新签名，保持间隔小于 5 分钟。running 包含 phase 和 elapsed_ms，failed 包含脱敏 code，completed 包含 result。就绪后首次轮询会执行 R2 查重及写入。终态回执存入 Durable Object 后删除容器产物，重复查询复用回执；超过一天的回执在后续提交时分批清理。无人取走的产物在就绪 10 分钟后清理，容器休眠或重启也可能提前丢失临时文件，此时需重新提交。

@@ -74,12 +74,14 @@ async function putStream(bucket: R2Bucket, key: string, body: ReadableStream<Uin
   }
 }
 
-export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>) {
+export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>,
+  jobs?: (slot:number | null, id:string, job?:Target & {filename:string;download_url:string}) => Promise<Response>) {
   const start = Date.now()
   const path = new URL(request.url).pathname
   if (request.method === 'GET' && path === '/health')
     return Response.json({ ok: true, service: 'd4u-media-processor' })
-  if (request.method !== 'POST' || !['/process', '/poc/cleanup'].includes(path)) return error(404, 'not_found')
+  const poll = request.method === 'GET' && /^\/jobs\/([0-2])\/([a-f0-9-]{36})$/.exec(path)
+  if (!poll && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
   const secret = env.MEDIA_PROCESSOR_HMAC_SECRET
   if (!secret) return error(503, 'secret_missing')
   const ts = request.headers.get('X-Timestamp')
@@ -87,16 +89,17 @@ export async function route(request: Request, env: Settings, send: (req: Request
   if (!fresh(ts) || !signature) return error(401, 'unauthorized')
   let data
   try {
-    const raw = await readBody(request)
+    const raw = poll ? '' : await readBody(request)
     if (raw === null) return error(413, 'body_too_large')
-    if (!await verify(secret, [ts, 'POST', path, raw].join('\n'), signature)) return error(401, 'unauthorized')
-    data = JSON.parse(raw)
+    if (!await verify(secret, [ts, request.method, path, raw].join('\n'), signature)) return error(401, 'unauthorized')
+    data = poll ? {} : JSON.parse(raw)
     if (!data || typeof data !== 'object') return error(400, 'invalid_request')
   } catch { return error(400, 'invalid_request') }
 
   let failure: ErrorCode = 'container_fetch_failed'
   let response: Response | undefined
   try {
+    if (poll) return await jobs!(Number(poll[1]), poll[2])
     if (path === '/poc/cleanup') {
       const key = data.r2_key
       if (typeof key !== 'string' || !/^c365\/order-media-poc\/(sketch|cad|wax|casting|finished)\/([a-f0-9]{2})\/\2[a-f0-9]{62}\.(webp|mp4)$/.test(key))
@@ -113,6 +116,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
       || !env.ALLOWED_KEY_PREFIXES.split(',').includes(key_prefix)
       || !validJob(job) || !allowedUrl(download_url, env.ALLOWED_DOWNLOAD_HOSTS)) return error(400, 'invalid_request')
 
+    if (path === '/jobs') return await jobs!(null, crypto.randomUUID(), {...job,stage,key_prefix})
     const body = JSON.stringify(job)
     const nonce = crypto.randomUUID()
     const timestamp = String(Math.floor(Date.now() / 1000))
@@ -121,6 +125,15 @@ export async function route(request: Request, env: Settings, send: (req: Request
     response = await send(new Request('http://container/transcode', { method: 'POST', body,
       headers: { 'Content-Type': 'application/json', 'X-Nonce': nonce, 'X-Timestamp': timestamp,
         'X-Signature': await sign(internal, [timestamp, nonce, body].join('\n')) } }))
+    return await storeArtifact(env, response, {stage,key_prefix,media_kind,max_bytes}, start, sent)
+  } catch { return error(502, failure) }
+}
+
+export interface Target { stage:string; key_prefix:string; media_kind:string; max_bytes:number }
+export async function storeArtifact(env:Settings, response:Response, job:Target, start:number, sent:number) {
+  let failure: ErrorCode = 'metadata_invalid'
+  try {
+    const { stage, key_prefix, media_kind, max_bytes } = job
     const container_ms = elapsed(sent)
     if (response.status !== 200) {
       const status = containerStatuses.find(value => value === response?.status)

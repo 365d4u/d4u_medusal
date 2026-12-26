@@ -1,8 +1,9 @@
+import { pdsCron } from '../lib/pds-media/tasks'
 import { websiteTasks } from './registry'
 import { log, runnerPreset, workerOptions } from './runtime'
 
 export async function startWebsiteWorker() {
-  const {run} = await import('graphile-worker')
+  const {run,parseCronItems} = await import('graphile-worker')
   const options = await workerOptions()
   const db = options.pgPool
   try {
@@ -13,6 +14,7 @@ export async function startWebsiteWorker() {
     }
     const runner = await run({
       ...options,
+      parsedCronItems:parseCronItems(pdsCron()),
       preset:runnerPreset(),
       noHandleSignals:true,
       taskList,

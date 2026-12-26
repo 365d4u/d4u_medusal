@@ -24,3 +24,26 @@
 - 优先级从高到低为 10（验证码和回执）、20（订单通知）、50（转化）、80（维护）。同名队列串行。Tracking 使用两条 server 队列和一条 Store 队列，默认保留两个并发位置供其他业务使用。每条事件并行分发，按渠道和模式跳过成功记录，沿用原有 HTTP 超时。
 - 默认首次加六次重试。可重试失败落业务日志后抛出固定异常，Graphile 负责指数退避。业务表镜像预计重试时间供操作台和回滚使用。供应商要求更长等待时按 Retry-After 延后。终态失败保留 `failed` 或 `partial_failed` 且 `next_retry_at IS NULL`。外部服务已接收而进程未写完日志就崩溃时，仍需依靠目标端事件 ID 去重。
 - 本地准备 Node 22.22+ 和 PATH 中的 PostgreSQL 17 工具，按后端构建配置执行 `npm ci`、`npm run build`、`npm run test:tracking-worker`。测试只使用临时 Unix socket，自动初始化、停止并删除 PG 数据目录。升级 Graphile 时重测迁移保护、退避时间与队列行为，升级 Medusa 时复核 Tracking HTTP 集成测试中的只读投影。
+
+## PDS 订单媒体增量同步
+
+默认关闭，独立于 Tracking。先在目标环境应用客户账户迁移 `Migration20261226180900` 和 `npm run worker:migrate`。仅在授权启用正式媒体写入后，将 Cloudflare Worker 的 `POC_ONLY` 显式设为字符串 `false`，再单独配置并重启网站 Worker。保留现有 R2 HEAD 读取配置。回滚时关闭 PDS 开关并重启 Worker，保留追踪表、待执行任务和旧 R2 对象。
+
+| 变量 | 默认及用途 |
+| --- | --- |
+| `PDS_AUTO_SYNC_ENABLED` | 仅精确值 `true` 注册四个任务与定时器，默认 `false` |
+| `PDS_BASE_URL` | `https://bj21063.api.aliyunfile.com` |
+| `PDS_API_KEY` | 仅网站 Worker 持有，需有目标盘搜索、文件元数据和获取下载链接权限 |
+| `PDS_AUTO_SYNC_INTERVAL_MINUTES` | 默认 10，Graphile 分钟字段步长 1–59，建议选 60 的约数 |
+| `PDS_AUTO_SYNC_LOOKBACK_MINUTES` | 默认 90，从上次扫描开始时刻向前重叠，首次只取最近窗口 |
+| `PDS_AUTO_SYNC_DRIVES` | 默认 `1070,1040`，分别负责前四阶段与 B每日出货成品 |
+| `PDS_AUTO_SYNC_MAX_FILES_PER_SCAN` | 默认 100，限制每轮新增加工任务数，达到上限时保留水位 |
+| `MEDIA_PROCESSOR_URL` | HTTPS 服务根地址，如 `https://d4u-media-processor.team-gpt.workers.dev` |
+| `MEDIA_PROCESSOR_HMAC_SECRET` | 与 Cloudflare Worker 配置相同的签名密钥 |
+| `MEDIA_PROCESSOR_KEY_PREFIX` | 默认 `c365/order-media`。POC 键隔离到复核，绝不发布为订单媒体 |
+
+Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80。`pds.scan_recent` 分页搜索 UTC 创建和更新时间，`pds.process_file` 在 `pds_media_dispatch` 队列串行换取 900 秒链接并提交，429 由 Graphile 退避。网站 Worker 只处理 JSON 和 R2 HEAD。首次延迟 5 秒，后续每 8 秒调 `pds.poll_file`，最多 35 次。过期或处理失败允许重新提交两次，坏媒体和轮询耗尽隔离。作业参数不含签名 URL 和文件名。
+
+`pds.commit_stage` 先核对 R2 大小、类型、缓存和可用的校验和，再在订单锁内重读保护状态。人工上传、隐藏和其他来源保留，只有 croper 可被整批替换。改稿复用现有版本判定。同盘同文件仅在已建立唯一媒体映射且旧 URL 和更新时间仍匹配时原地更新。宽高、字节数、时长记录在追踪表。历史手工导入文件需要先通过相同加工哈希建立映射，无法仅凭文件名识别。不会写进度队列。
+
+巡检 `d4u_pds_sync_state` 的水位、计数和错误码，按 `d4u_pds_media_file.status` 汇总失败、卡住和复核数量。文件名可能包含客户信息，避免打印整行或任务请求。仅在新建的空白本机 PG17 库 `media_809` 完成上述迁移及后台构建后，以 `BUSINESS_ENVIRONMENT=test`、`DATABASE_URL` 指向 127.0.0.1 高端口、`PDS_MEDIA_TEST_PG_DIR` 指向该实例数据目录运行 `node --test tests/pds-auto-sync.pg.cjs`。测试使用真实 Graphile 和模拟远端服务，完成后销毁临时实例。

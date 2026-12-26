@@ -181,3 +181,15 @@ test('diagnostics expose only fixed codes and reject conflicting lengths', async
     r2_key: 'c365/order-media-poc/wax/aa/' + 'a'.repeat(64) + '.webp'
   }, '/poc/cleanup'))
 })
+
+test('jobs require fresh method/path-bound signatures before any slot access', async () => {
+  const url = 'https://worker.example/jobs/0/'+randomUUID()
+  for (const req of [new Request(url),new Request(url,{headers:signed(job,'/jobs').headers}),
+    signed(job,'/jobs',-90),signed(job,'/jobs',0,'wrong')]) {
+    assert.equal((await route(req,settings,assert.fail,assert.fail)).status,401)
+  }
+  assert.equal((await route(signed(job,'/jobs'),{},assert.fail,assert.fail)).status,503)
+  for (const key_prefix of ['c365/order-media','../poc']) {
+    assert.equal((await route(signed({...job,key_prefix},'/jobs'),settings,assert.fail,assert.fail)).status,400)
+  }
+})
