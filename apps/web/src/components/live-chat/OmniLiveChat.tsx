@@ -19,11 +19,13 @@ import { useContactChannels } from '@/components/contact/ContactChannelsProvider
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { ChatEmojiPicker } from '@/components/live-chat/ChatEmojiPicker'
 import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageSkeleton'
+import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   AudioIcon,
   BagIcon,
+  BellIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -47,6 +49,8 @@ import {
   StatusSentIcon,
   UserAvatarIcon,
   VideoIcon,
+  VolumeIcon,
+  VolumeMutedIcon,
 } from '@/components/live-chat/ChatIcons'
 import {
   ChannelGlyph,
@@ -83,6 +87,7 @@ import {
   shouldGroupChatMessages,
   type ChatReplyTo,
   type ClientChatMessage,
+  type DesktopNotificationUiState,
   type LiveChatAttachment,
   type LiveChatChannel,
   type LiveChatChannelFilter,
@@ -109,10 +114,18 @@ function QuickChannelsPopover({
   open,
   popoverRef,
   onClose,
+  desktopNotificationsState,
+  messageSoundEnabled,
+  onToggleDesktopNotifications,
+  onToggleMessageSound,
 }: {
   open: boolean
   popoverRef: RefObject<HTMLDivElement | null>
   onClose: () => void
+  desktopNotificationsState: DesktopNotificationUiState
+  messageSoundEnabled: boolean
+  onToggleDesktopNotifications: () => void
+  onToggleMessageSound: () => void
 }) {
   const contactChannels = useContactChannels()
   const entries = useMemo(() => {
@@ -137,11 +150,23 @@ function QuickChannelsPopover({
 
   if (!open) return null
 
+  const desktopNotifLabel =
+    desktopNotificationsState === 'on'
+      ? 'On'
+      : desktopNotificationsState === 'blocked'
+        ? 'Blocked'
+        : desktopNotificationsState === 'unsupported'
+          ? 'Unavailable'
+          : 'Off'
+  const desktopNotifDisabled =
+    desktopNotificationsState === 'blocked' ||
+    desktopNotificationsState === 'unsupported'
+
   return (
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label="Other ways to reach us"
+      aria-label="Other ways to reach us and notifications"
       data-testid="live-chat-external-channels"
       className="absolute right-3 top-full z-30 mt-1.5 w-[296px] max-w-[calc(100%-24px)] rounded-[14px] border border-[#dfd9cf] bg-white p-3 shadow-[0_14px_34px_rgba(11,11,11,0.12)]"
     >
@@ -152,7 +177,7 @@ function QuickChannelsPopover({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Hide other channels"
+          aria-label="Hide menu"
           className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
         >
           <CloseIcon className="h-3.5 w-3.5" />
@@ -185,6 +210,76 @@ function QuickChannelsPopover({
             <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[#9a9389]" />
           </TrackedContactLink>
         ))}
+      </div>
+
+      {/* Optional Notification Preferences (strictly user-initiated, zero auto permission prompt) */}
+      <div className="mt-3 border-t border-[#ebe6de] pt-2.5">
+        <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-[0.12em] text-[#8a8278]">
+          Notifications
+        </span>
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            disabled={desktopNotifDisabled}
+            aria-pressed={desktopNotificationsState === 'on'}
+            data-testid="live-chat-toggle-desktop-notif"
+            data-state={desktopNotificationsState}
+            onClick={onToggleDesktopNotifications}
+            className="flex w-full items-center justify-between gap-2 rounded-[10px] border border-[#ebe6de] bg-[#fcfbf9] px-2.5 py-2 text-left transition-colors hover:border-[#dfd9cf] hover:bg-[#f4f2ee] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <BellIcon className="h-[15px] w-[15px] shrink-0 text-[#4e4942]" />
+              <span className="min-w-0">
+                <span className="block truncate text-[12px] font-medium text-[#0b0b0b]">
+                  Desktop notifications
+                </span>
+                {desktopNotificationsState === 'blocked' ? (
+                  <span className="block truncate text-[10px] text-[#8a8278]">
+                    Allow in browser settings
+                  </span>
+                ) : null}
+              </span>
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium leading-tight ${
+                desktopNotificationsState === 'on'
+                  ? 'bg-[#0b0b0b] text-white'
+                  : 'border border-[#dfd9cf] bg-white text-[#5c564e]'
+              }`}
+            >
+              {desktopNotifLabel}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={messageSoundEnabled}
+            data-testid="live-chat-toggle-sound"
+            data-state={messageSoundEnabled ? 'on' : 'muted'}
+            onClick={onToggleMessageSound}
+            className="flex w-full items-center justify-between gap-2 rounded-[10px] border border-[#ebe6de] bg-[#fcfbf9] px-2.5 py-2 text-left transition-colors hover:border-[#dfd9cf] hover:bg-[#f4f2ee] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {messageSoundEnabled ? (
+                <VolumeIcon className="h-[15px] w-[15px] shrink-0 text-[#4e4942]" />
+              ) : (
+                <VolumeMutedIcon className="h-[15px] w-[15px] shrink-0 text-[#8a8278]" />
+              )}
+              <span className="truncate text-[12px] font-medium text-[#0b0b0b]">
+                Message sound
+              </span>
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium leading-tight ${
+                messageSoundEnabled
+                  ? 'bg-[#0b0b0b] text-white'
+                  : 'border border-[#dfd9cf] bg-white text-[#5c564e]'
+              }`}
+            >
+              {messageSoundEnabled ? 'On' : 'Muted'}
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -1164,11 +1259,14 @@ export function OmniLiveChat({
   onClose,
 }: OmniLiveChatProps) {
   const router = useRouter()
+  const liveChatCtx = useOptionalLiveChat()
   const chat = useOmniChat({
     enabled,
     tokenManager,
     onUnreadCountChange,
     onSessionInvalid,
+    onIncomingSupportMessage: liveChatCtx?.notifyIncomingSupportMessage,
+    onKnownMessagesLoaded: liveChatCtx?.seedKnownMessageIds,
   })
 
   const activeToken = tokenManager?.current?.token
@@ -1483,11 +1581,16 @@ export function OmniLiveChat({
     const nextCount = chat.messages.length
     prevMessageCountRef.current = nextCount
 
+    const isTabVisible =
+      typeof document === 'undefined' || document.visibilityState !== 'hidden'
+
     if (prevCount === 0 && nextCount > 0) {
       box.scrollTop = box.scrollHeight
       setIsAtBottom(true)
       setUnseenBelowCount(0)
-      void chat.markReadToLatest()
+      if (isTabVisible) {
+        void chat.markReadToLatest()
+      }
       return
     }
 
@@ -1497,19 +1600,37 @@ export function OmniLiveChat({
         box.scrollTop = box.scrollHeight
         setIsAtBottom(true)
         setUnseenBelowCount(0)
-        void chat.markReadToLatest()
+        if (isTabVisible || newest?.senderRole === 'customer') {
+          void chat.markReadToLatest()
+        }
       } else {
         setUnseenBelowCount((c) => c + (nextCount - prevCount))
       }
     }
   }, [chat.messages, chat.markReadToLatest])
 
-  // Mark read when unreadCount rises while user is actively viewing the bottom.
+  // Mark read when unreadCount rises while user is actively viewing the bottom in foreground,
+  // and mark read upon returning to the foreground tab so background <title> unread badges stay accurate.
   useEffect(() => {
-    if (chat.unreadCount > 0 && isAtBottom) {
+    const isTabVisible =
+      typeof document === 'undefined' || document.visibilityState !== 'hidden'
+    if (chat.unreadCount > 0 && isAtBottom && isTabVisible) {
       void chat.markReadToLatest()
     }
   }, [chat.unreadCount, isAtBottom, chat.markReadToLatest])
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && isAtBottomRef.current) {
+        void chat.markReadToLatest()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [chat.markReadToLatest])
 
   const handleLoadOlder = useCallback(async () => {
     const box = scrollerRef.current
@@ -1737,11 +1858,19 @@ export function OmniLiveChat({
             ) : null}
           </div>
         </div>
-        {/* Floating External Quick Contact Channels Popover (zero layout shift on transcript) */}
+        {/* Floating External Quick Contact Channels + Notification Toggles Popover */}
         <QuickChannelsPopover
           open={showExternalChannels}
           popoverRef={externalChannelsPopoverRef}
           onClose={() => setShowExternalChannels(false)}
+          desktopNotificationsState={liveChatCtx?.desktopNotificationsState ?? 'off'}
+          messageSoundEnabled={liveChatCtx?.messageSoundEnabled ?? true}
+          onToggleDesktopNotifications={() => {
+            void liveChatCtx?.toggleDesktopNotifications()
+          }}
+          onToggleMessageSound={() => {
+            liveChatCtx?.toggleMessageSound()
+          }}
         />
       </div>
 

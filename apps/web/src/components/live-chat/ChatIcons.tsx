@@ -448,3 +448,53 @@ export function UserAvatarIcon({
     </svg>
   )
 }
+
+/**
+ * Notification menu: refined 1.5px bell icon for desktop notifications toggle.
+ */
+export function BellIcon({
+  className = 'h-[15px] w-[15px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M14.75 11.75V8.8a4.75 4.75 0 1 0-9.5 0v2.95L4 13.75h12l-1.25-2Z" />
+      <path d="M8.35 15.85a1.85 1.85 0 0 0 3.3 0" />
+    </svg>
+  )
+}
+
+/**
+ * Notification menu: refined 1.5px speaker icon for message sound toggle.
+ */
+export function VolumeIcon({
+  className = 'h-[15px] w-[15px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M4.25 8.25h2.6l3.4-2.9v9.3l-3.4-2.9h-2.6a.75.75 0 0 1-.75-.75V9a.75.75 0 0 1 .75-.75Z" />
+      <path d="M13 7.65a3.35 3.35 0 0 1 0 4.7" />
+      <path d="M15.1 5.85a5.85 5.85 0 0 1 0 8.3" />
+    </svg>
+  )
+}
+
+/**
+ * Notification menu: refined 1.5px muted speaker icon.
+ */
+export function VolumeMutedIcon({
+  className = 'h-[15px] w-[15px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M4.25 8.25h2.6l3.4-2.9v9.3l-3.4-2.9h-2.6a.75.75 0 0 1-.75-.75V9a.75.75 0 0 1 .75-.75Z" />
+      <path d="m13 8 3.5 4" />
+      <path d="m16.5 8-3.5 4" />
+    </svg>
+  )
+}

@@ -7,6 +7,31 @@ export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/).refine(v => BigInt(v) <= 9223372036854775807n)
 const crmId = chatSequence.refine(v => v !== '0')
 const instant = z.iso.datetime({offset:true})
+export const liveChatPresenceStatus = z.enum(['online','away','offline'])
+export const liveChatPresenceSurface = z.enum(['chat','site'])
+export const liveChatClientPlatform = z.enum(['web','ios_app','android_app'])
+const visibility = z.enum(['visible','hidden'])
+export const chatStreamQuery = z.strictObject({
+  since_seq:chatSequence.optional(),surface:liveChatPresenceSurface.optional(),view:liveChatPresenceSurface.optional(),
+  visibility:visibility.default('visible'),client_platform:liveChatClientPlatform.default('web'),
+}).transform(({view,surface,...rest})=>({...rest,surface:surface ?? view ?? 'site'}))
+export const chatStreamReady = z.strictObject({type:z.literal('ready'),connection_id:z.uuid()})
+export const chatPresenceRequest = z.strictObject({
+  connection_id:z.uuid(),visibility,surface:liveChatPresenceSurface,
+  client_platform:liveChatClientPlatform.optional(),leaving:z.boolean().optional(),
+})
+export const chatPresenceResponse = z.strictObject({ok:z.literal(true)})
+export const liveChatCustomerPresenceSnapshot = z.strictObject({
+  status:liveChatPresenceStatus,surface:liveChatPresenceSurface.nullable(),client_platform:liveChatClientPlatform.nullable(),
+  last_active_at:instant.nullable(),updated_at:instant.nullable(),active_connections:z.int().nonnegative(),
+}).refine(v=>v.status==='offline' ? v.surface===null && v.active_connections===0 : v.surface!==null && v.client_platform!==null)
+export type LiveChatPresenceStatus = z.infer<typeof liveChatPresenceStatus>
+export type LiveChatPresenceSurface = z.infer<typeof liveChatPresenceSurface>
+export type LiveChatClientPlatform = z.infer<typeof liveChatClientPlatform>
+export type ChatPresenceRequest = z.infer<typeof chatPresenceRequest>
+export type ChatPresenceResponse = z.infer<typeof chatPresenceResponse>
+export type ChatStreamQuery = z.infer<typeof chatStreamQuery>
+export type LiveChatCustomerPresenceSnapshot = z.infer<typeof liveChatCustomerPresenceSnapshot>
 const normalizedEmoji = z.string().trim().min(1).refine(value=>
   !/[\s\p{Cc}\p{Cs}]/u.test(value) && Array.from(value).length<=32)
   .transform(value=>value==='❤'?'❤️':value)
@@ -19,7 +44,7 @@ export const chatReaction = z.strictObject({
 export const chatReactionRequest = z.strictObject({action:z.enum(['add','remove']),emoji:normalizedEmoji})
 const context = z.strictObject({
   orderId:liveChatKey.optional(),productId:liveChatKey.optional(),
-  client_platform:z.enum(['web','ios_app','android_app']).optional(),
+  client_platform:liveChatClientPlatform.optional(),
   client_origin:z.string().trim().min(1).max(120).optional(),
 }).nullable()
 const direction = z.enum(['inbound','outbound'])
@@ -74,6 +99,7 @@ export const chatUploadPrepared = z.strictObject({
 })
 export const chatUploadComplete = z.strictObject({upload_id:liveChatKey})
 export const chatStreamEvent = z.discriminatedUnion('type',[
+  chatStreamReady,
   z.strictObject({type:z.literal('message.upserted'),message:omniChatMessage}),
   z.strictObject({type:z.literal('message.deleted'),id:liveChatKey}),
   z.strictObject({type:z.literal('message.status'),id:liveChatKey,deliveryStatus}),

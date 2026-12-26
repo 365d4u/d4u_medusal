@@ -56,6 +56,7 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
     '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
     '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+    '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
     '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
     '@/lib/live-chat': {

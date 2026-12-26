@@ -31,6 +31,7 @@ npm start
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REACTIONS` | 默认 `false`，仍保存本地表情、推送 SSE 并接收 CRM 更新。确认 CRM 收件接口接受 `customer.reaction.updated` 后再设为 `true`。关闭期间产生的操作不会补发。 |
+| CRM | `CRM_LIVE_CHAT_SEND_PRESENCE`, `CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL` | 默认 `CRM_LIVE_CHAT_SEND_PRESENCE=false`，本地三态始终可用。启用须单独指定 URL，缺失时启动输出结构化告警并禁发，不从消息 inbox 拼接地址。dry-run 不外发。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
 | CRM 媒体 | `CRM_MEDIA_ORIGINS` | 仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
@@ -69,11 +70,24 @@ JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验�
 
 JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧令牌兼容。chat-service 启动时在独立聊天库幂等增加可空列 `chat_customer_bindings.login_email`，随新会话更新。开启 `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` 后，投递时将该值写入 `customer_profile.login_email`（最多 320 字符，可为 null）。仅供坐席展示，不能作为邮箱核验、身份匹配、客户合并或历史授权的依据。
 
+## 客户在线状态
+
+1. 带客户 Bearer 请求 `GET /v1/chat/stream?surface=site&visibility=visible&client_platform=web`。可选值分别为 `site | chat`、`visible | hidden`、`web | ios_app | android_app`，示例即默认值。兼容 `view`，若同时提供则以 `surface` 为准。首帧 `event: ready` 的数据为 `{"type":"ready","connection_id":"<UUID>"}`，不带消息序号，先于回放。重连使用新 ID。
+2. 打开或关闭抽屉、切换标签、App 进入前后台时保留 SSE，带同一客户的 Bearer 向 `POST /v1/chat/presence` 提交 `{"connection_id":"<UUID>","visibility":"hidden","surface":"chat","client_platform":"web"}`。平台可省略，沿用该连接原值。返回 `{"ok":true}`，非本人或已失效的 ID 返回 404，单客每分钟 120 次。页面销毁时可用 keepalive 请求附加 `"leaving":true`，随后关闭流。迟到的心跳不会恢复已移除的连接。
+3. 每客最多 12 条连接，按前台聊天、前台浏览、后台聊天、后台浏览的顺序选取最高优先级，平级优先最近变更的连接。前台为 `online`，仅余后台为 `away`，后台心跳不推进 `last_active_at`。25 秒 SSE 心跳续租 70 秒，最后一个连接关闭或租约过期后保留原状态 20 秒，期间连接数为零。宽限结束转为 `offline`，场景为 null，保留最近平台和前台活跃时间。断网未被 TCP 立即感知时依靠租约兜底。
+4. 内部服务请求 `GET /internal/presence/:medusaCustomerId`，仅允许可信服务访问。复用下文 HMAC 头，此接口签名正文为完整路径的 UTF-8 字节（例如 `/internal/presence/cus_123`，不含域名及查询串），防止跨客户复用签名。响应为 `{status,surface,client_platform,last_active_at,updated_at,active_connections}`，时间为 ISO 8601。Redis 离线快照保留 7 天，查无记录返回 offline、0 条连接，其余字段 null。Redis 故障返回 503，不应据此推断客户离线。
+
+Redis 按工作区、账号与客户分片隔离，Lua 原子聚合及领取投递版本。每 2 秒检查 8 个分片的到期 ZSET，每片每轮最多 64 客。无需 Keyspace Notifications 或新增数据库迁移。各实例使用相同配置。
+
+测试与生产分别显式配置 `https://crm.365d4u.com/api/integrations/live-chat/testing-inbox/presence`、`https://crm.365d4u.com/api/integrations/live-chat/inbox/presence`。只对可用 CRM 映射的授权客户，或已有本人发送、CRM 确认且未删除的非历史 Live Chat 消息的受限客户外发。后者固定传 `crm_id: null`。首次确认后补发当前在线或后台状态。没有资格的客户仅维护本地状态。
+
+状态或场景变化时投递 `customer.presence.updated`，在线及后台每 120 秒续期，`ttl_seconds` 为 180，离线为 0。使用下文 HMAC 与事件 ID 幂等头，HTTP 200 含 ignored 均视为成功。每实例最多 4 个并发请求、256 名等待客户，排队期间同一客户只保留最新状态。3 秒超时，失败不立即重试，后续状态变化或续期会刷新，CRM 应按事件时间忽略乱序并按 TTL 过期。在线状态不写入 Graphile。
+
 ## CRM v1
 
 官网和移动端共用渠道 `live_chat`，显示名为 Live Chat。升级时同步切换对应工作区的账号和上行 URL。启动或执行 `npm run migrate` 时，服务会在独立聊天库中更新旧消息渠道和 CHECK 约束，保留消息、会话和幂等标识。
 
-[线协议](../../packages/contracts/src/live-chat-crm.ts) 使用 X-Chat-Timestamp 十位 Unix 秒和 X-Chat-Signature，值为 sha256= 加 HMAC-SHA256 小写十六进制。签名输入为时间戳、一个点及原始请求字节。GET 使用空正文。允许时差 300 秒。
+[线协议](../../packages/contracts/src/live-chat-crm.ts) 使用 X-Chat-Timestamp 十位 Unix 秒和 X-Chat-Signature，值为 sha256= 加 HMAC-SHA256 小写十六进制。签名输入为时间戳、一个点及原始请求字节。CRM outbound 对账 GET 使用空正文，内部在线查询签名路径见上文。允许时差 300 秒。
 
 - 同一事务写入 queued 消息和 Graphile 作业。投递 Idempotency-Key 等于 external_event_id 和 external_message_id。HTTP 202 校验 accepted、duplicate、disposition、eventId、traceId，兼容 200。HTTP 仅确认 sent，MQ 回流关联 CRM 消息并置 delivered。Flow 来源从不由 CRM 回调覆盖。
 - 上线时先使用 `CRM_LIVE_CHAT_SEND_REACTIONS=false`。幂等迁移只在 `d4u_live_chat.chat_messages` 增加 `reactions_json` 和 `customer_reaction_at`。开启后，客户操作与 `deliver_reaction_to_crm` 作业同事务提交。每次操作生成独立的 `evt_react_` 事件 ID，重试沿用同一 Idempotency-Key 及签名规则。同一消息的操作时间至少递增 1 毫秒。目标至少带一个外部或 CRM 消息 ID，原消息排队时延迟重试。受限会话的 `crm_id`、`cus_code` 均为 null。

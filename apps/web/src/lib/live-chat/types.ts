@@ -1,6 +1,8 @@
 import type {
   ChatBootstrap,
   ChatPage,
+  ChatPresenceRequest,
+  ChatPresenceResponse,
   ChatReaction,
   ChatReactionRequest,
   ChatReactionResponse,
@@ -11,12 +13,17 @@ import type {
   ChatStreamEvent,
   ChatUploadComplete,
   ChatUploadPrepare,
+  LiveChatClientPlatform,
+  LiveChatPresenceStatus,
+  LiveChatPresenceSurface,
   OmniChatMessage,
 } from '@d4u/contracts/live-chat'
 
 export type {
   ChatBootstrap,
   ChatPage,
+  ChatPresenceRequest,
+  ChatPresenceResponse,
   ChatReaction,
   ChatReactionRequest,
   ChatReactionResponse,
@@ -27,8 +34,13 @@ export type {
   ChatStreamEvent,
   ChatUploadComplete,
   ChatUploadPrepare,
+  LiveChatClientPlatform,
+  LiveChatPresenceStatus,
+  LiveChatPresenceSurface,
   OmniChatMessage,
 }
+
+export type LiveChatPresenceVisibility = 'visible' | 'hidden'
 
 export interface AggregatedReactionPill {
   emoji: string

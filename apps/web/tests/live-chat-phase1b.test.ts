@@ -29,36 +29,49 @@ import {
   computeMaxSequenceId,
   computeReactionToggle,
   consumeChatEventStream,
+  createNotificationDeduper,
+  createPresenceReporter,
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
   extractCustomerMonogram,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
   formatExternalChannelBadge,
+  formatNotificationPreviewText,
   formatReplyChannelBadge,
   formatReplyPreviewText,
   formatReplySenderLabel,
+  formatUnreadDocumentTitle,
   getCachedChatMediaUrl,
   getCustomerReactionEmoji,
+  getDesktopNotificationUiState,
   isCopyFreeOfTechnicalJargon,
+  isIncomingSupportMessage,
   isLiveChatPaymentRoute,
   markOptimisticFailed,
+  maybeShowDesktopChatNotification,
   mergeMessages,
   normalizeChatReactionEmoji,
   parseProductContextFromSearchParams,
   readCustomerIdentityFromChatToken,
+  readDesktopNotificationsEnabled,
   readLiveChatAuthHint,
+  readMessageSoundEnabled,
   requestChatSession,
   resolveOptimisticMessage,
   runOptimisticReactionToggle,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
   sendChatMessage,
+  sendChatPresence,
   setCachedChatMediaUrl,
   setLiveChatAuthHint,
   shouldGroupChatMessages,
+  stripUnreadTitlePrefix,
   updateChatMessageReaction,
   upsertOptimisticMessage,
+  writeDesktopNotificationsEnabled,
+  writeMessageSoundEnabled,
   type ChatReplyTo,
   type ClientChatMessage,
   type OmniChatMessage,
@@ -847,6 +860,7 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
     const liveChatUiFiles = [
       'components/live-chat/LiveChatProvider.tsx',
       'components/live-chat/LiveChatDesktopDrawer.tsx',
+      'components/live-chat/LiveChatToast.tsx',
       'components/live-chat/OmniLiveChat.tsx',
       'components/live-chat/ChatEmojiPicker.tsx',
       'components/live-chat/ChatIcons.tsx',
@@ -1293,6 +1307,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
       '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
       '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -1679,6 +1694,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
       '@/components/live-chat/ChatIcons': chatIconsExports,
       '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -1878,6 +1894,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
       '@/components/live-chat/ChatIcons': chatIconsMod,
       '@/components/live-chat/LiveChatMessageSkeleton': skeletonMod,
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/brand-logo-light.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -2019,5 +2036,535 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     assert.doesNotMatch(cus2, /data-testid="live-chat-customer-avatar"/)
     assert.match(cus2, /data-testid="live-chat-avatar-spacer"/)
     assert.match(cus2, /data-status="sent"/)
+  })
+})
+
+describe('Item 816 Live Chat: Three-State Presence, Unread Title, Toast & Optional Notifications', () => {
+  it('passes surface/visibility/client_platform on SSE stream, captures ready connection_id, reports visibility/surface without disconnecting SSE, and sends keepalive leaving=true on pagehide', async () => {
+    const requests: Array<{
+      url: string
+      method: string
+      keepalive?: boolean
+      auth?: string | null
+      body?: Record<string, unknown>
+    }> = []
+
+    const encoder = new TextEncoder()
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_presence_816',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        const headers = new Headers(init?.headers)
+        if (url.includes('/v1/chat/stream')) {
+          requests.push({
+            url,
+            method: init?.method ?? 'GET',
+            auth: headers.get('authorization'),
+          })
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: ready\ndata: {"type":"ready","connection_id":"11111111-1111-4111-8111-111111111111"}\n\n'
+                )
+              )
+              controller.enqueue(
+                encoder.encode(
+                  'id: 99\nevent: unread.updated\ndata: {"type":"unread.updated","unreadCount":1}\n\n'
+                )
+              )
+              controller.close()
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        if (url.includes('/v1/chat/presence')) {
+          const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          requests.push({
+            url,
+            method: init?.method ?? 'POST',
+            keepalive: init?.keepalive,
+            auth: headers.get('authorization'),
+            body: parsedBody,
+          })
+          // Simulate silent 404 resilience on stale connection IDs
+          if (parsedBody.connection_id === '22222222-2222-4222-8222-222222222222') {
+            return new Response('not found', { status: 404 })
+          }
+          return Response.json({ ok: true })
+        }
+        return Response.json({ ok: true })
+      },
+    })
+
+    const streamController = new AbortController()
+    const receivedEvents: Array<{ type: string; connection_id?: string }> = []
+    await consumeChatEventStream(manager, {
+      surface: 'site',
+      visibility: 'visible',
+      clientPlatform: 'web',
+      signal: streamController.signal,
+      onEvent: (event) => {
+        if (event.type === 'ready') {
+          receivedEvents.push({ type: 'ready', connection_id: event.connection_id })
+        } else {
+          receivedEvents.push({ type: event.type })
+        }
+      },
+    })
+
+    // Stream query params carry surface, visibility, client_platform=web and Bearer header
+    const streamReq = requests[0]
+    assert.ok(streamReq)
+    assert.equal(
+      streamReq.url,
+      'https://chat.365d4u.com/v1/chat/stream?surface=site&visibility=visible&client_platform=web'
+    )
+    assert.equal(streamReq.auth, 'Bearer tok_presence_816')
+    assert.deepEqual(receivedEvents, [
+      { type: 'ready', connection_id: '11111111-1111-4111-8111-111111111111' },
+      { type: 'unread.updated' },
+    ])
+
+    // Presence reporter deduplicates identical state, reports visibilitychange & surface switches,
+    // tolerates 404, and sends keepalive leaving=true immediately on pagehide/unmount
+    const reporter = createPresenceReporter(manager, { debounceMs: 0 })
+    reporter.setConnectionId('11111111-1111-4111-8111-111111111111', {
+      surface: 'site',
+      visibility: 'visible',
+    })
+    // Same state is deduplicated (zero extra POST)
+    reporter.reportState('site', 'visible', { immediate: true })
+    assert.equal(requests.length, 1)
+
+    // Tab moves to background (away) -> POST /v1/chat/presence without closing SSE
+    reporter.reportState('site', 'hidden', { immediate: true })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(requests.length, 2)
+    assert.deepEqual(requests[1]?.body, {
+      connection_id: '11111111-1111-4111-8111-111111111111',
+      visibility: 'hidden',
+      surface: 'site',
+      client_platform: 'web',
+    })
+
+    // Tab returns to foreground + switches to chat surface
+    reporter.reportState('chat', 'visible', { immediate: true })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(requests.length, 3)
+    assert.deepEqual(requests[2]?.body, {
+      connection_id: '11111111-1111-4111-8111-111111111111',
+      visibility: 'visible',
+      surface: 'chat',
+      client_platform: 'web',
+    })
+
+    // pagehide / unmount sends keepalive=true leaving=true and clears connectionId
+    reporter.reportLeaving('chat')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(requests.length, 4)
+    assert.equal(requests[3]?.keepalive, true)
+    assert.equal(requests[3]?.auth, 'Bearer tok_presence_816')
+    assert.deepEqual(requests[3]?.body, {
+      connection_id: '11111111-1111-4111-8111-111111111111',
+      visibility: 'hidden',
+      surface: 'chat',
+      client_platform: 'web',
+      leaving: true,
+    })
+
+    // 404 expired connection is ignored silently without throwing
+    const staleOk = await sendChatPresence(manager, {
+      connection_id: '22222222-2222-4222-8222-222222222222',
+      visibility: 'hidden',
+      surface: 'site',
+      client_platform: 'web',
+    })
+    assert.deepEqual(staleOk, { ok: false, status: 404 })
+    reporter.dispose()
+
+    // Source checks: visibilitychange NEVER disconnects SSE in LiveChatProvider or useOmniChat,
+    // and both wire pagehide keepalive leaving + pageshow BFCache recovery
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const hookSrc = readFileSync(path.join(WEB_SRC, 'hooks/useOmniChat.ts'), 'utf8')
+    assert.ok(providerSrc.includes("presence.reportState('site', nextVis)"))
+    assert.ok(providerSrc.includes("presence.reportLeaving('site')"))
+    assert.ok(providerSrc.includes("window.addEventListener('pagehide', onPageHide)"))
+    assert.ok(providerSrc.includes("window.addEventListener('pageshow', onPageShow)"))
+    assert.ok(hookSrc.includes("presence.reportState('chat', nextVis)"))
+    assert.ok(hookSrc.includes("presence.reportLeaving('chat')"))
+    assert.ok(hookSrc.includes("window.addEventListener('pagehide', handlePageHide)"))
+    assert.ok(hookSrc.includes("window.addEventListener('pageshow', handlePageShow)"))
+    assert.equal(
+      hookSrc.includes("document.visibilityState === 'hidden') {\n        streamController?.abort()"),
+      false,
+      'useOmniChat must never abort SSE when moving to background'
+    )
+  })
+
+  it('formats browser <title> unread prefix cleanly, prevents (1) (1) nesting across route updates, restores cleanly, and skips payment routes', () => {
+    assert.equal(
+      formatUnreadDocumentTitle('Custom Rings | 365D4U', 1),
+      '(1) New message · Custom Rings | 365D4U'
+    )
+    assert.equal(
+      formatUnreadDocumentTitle('Custom Rings | 365D4U', 3),
+      '(3) New messages · Custom Rings | 365D4U'
+    )
+    assert.equal(
+      formatUnreadDocumentTitle('(1) New message · Custom Rings | 365D4U', 2),
+      '(2) New messages · Custom Rings | 365D4U'
+    )
+    assert.equal(
+      stripUnreadTitlePrefix('(1) New message · (4) New messages · 365D4U'),
+      '365D4U'
+    )
+    assert.equal(
+      formatUnreadDocumentTitle('(2) New messages · Custom Rings | 365D4U', 0),
+      'Custom Rings | 365D4U'
+    )
+    assert.equal(formatUnreadDocumentTitle('', 1), '(1) New message')
+
+    // Source verification for MutationObserver route-title tracking & payment route guard
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    assert.ok(providerSrc.includes('new MutationObserver('))
+    assert.ok(providerSrc.includes('!onPaymentRoute &&'))
+    assert.ok(providerSrc.includes('stripUnreadTitlePrefix('))
+    assert.ok(providerSrc.includes('formatUnreadDocumentTitle('))
+  })
+
+  it('renders Haute Atelier solid white in-page Toast (zero backdrop-blur) with photo/attachment fallbacks, deduplicates live messages, never triggers on history load, and blocks payment routes', () => {
+    const incomingText = makeMessage({
+      id: 'toast_msg_1',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: 'Staff Secret Name',
+      text: 'Your 18K cushion ring CAD is ready for review.',
+    })
+    const incomingPhoto = makeMessage({
+      id: 'toast_msg_2',
+      direction: 'outbound',
+      senderRole: 'support',
+      kind: 'media',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_1',
+          type: 'image',
+          mimeType: 'image/jpeg',
+          sizeBytes: 12000,
+          mediaState: 'ready',
+        },
+      ],
+    })
+    const incomingFile = makeMessage({
+      id: 'toast_msg_3',
+      direction: 'outbound',
+      senderRole: 'support',
+      kind: 'media',
+      text: '',
+      attachments: [
+        {
+          uploadId: 'up_2',
+          type: 'file',
+          mimeType: 'application/pdf',
+          sizeBytes: 24000,
+          mediaState: 'ready',
+        },
+      ],
+    })
+    const customerOutbound = makeMessage({
+      id: 'toast_cus_1',
+      direction: 'inbound',
+      senderRole: 'customer',
+      text: 'Hi',
+    })
+
+    assert.equal(isIncomingSupportMessage(incomingText), true)
+    assert.equal(isIncomingSupportMessage(customerOutbound), false)
+    assert.equal(
+      formatNotificationPreviewText(incomingText),
+      'Your 18K cushion ring CAD is ready for review.'
+    )
+    assert.equal(formatNotificationPreviewText(incomingPhoto), 'Sent a photo')
+    assert.equal(formatNotificationPreviewText(incomingFile), 'Sent an attachment')
+
+    // Compile and render LiveChatToast
+    const iconsSrc = readFileSync(path.join(WEB_SRC, 'components/live-chat/ChatIcons.tsx'), 'utf8')
+    const iconsOut = ts.transpileModule(iconsSrc, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+    const iconsMod: Record<string, unknown> = {}
+    new Function('require', 'exports', 'React', iconsOut.outputText)(
+      (name: string) => (name === 'react' ? React : {}),
+      iconsMod,
+      React
+    )
+
+    const toastSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatToast.tsx'),
+      'utf8'
+    )
+    const toastOut = ts.transpileModule(toastSrc, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+    const toastMod = {} as {
+      LiveChatToast: React.FC<{
+        message: OmniChatMessage
+        onOpen: () => void
+        onDismiss: () => void
+      }>
+    }
+    new Function('require', 'exports', 'React', toastOut.outputText)(
+      (name: string) => {
+        if (name === 'react') return React
+        if (name === '@/components/live-chat/ChatIcons') return iconsMod
+        if (name === '@/components/layout/BrandLogo') {
+          return { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } }
+        }
+        if (name === '@/lib/site-assets') {
+          return { SITE_BRAND_ASSETS: { logoLight: '/logo-light.png' } }
+        }
+        if (name === '@/lib/live-chat') {
+          return { formatNotificationPreviewText }
+        }
+        return {}
+      },
+      toastMod,
+      React
+    )
+
+    const toastHtml = renderToStaticMarkup(
+      React.createElement(toastMod.LiveChatToast, {
+        message: incomingText,
+        onOpen: () => {},
+        onDismiss: () => {},
+      })
+    )
+    assert.match(toastHtml, /data-testid="live-chat-toast"/)
+    assert.match(toastHtml, /data-testid="live-chat-toast-body"/)
+    assert.match(toastHtml, /data-testid="live-chat-toast-close"/)
+    assert.match(toastHtml, /bg-white/)
+    assert.match(toastHtml, /border-\[#e5dfd6\]/)
+    assert.match(toastHtml, /365D4U Support/)
+    assert.match(toastHtml, /Just now/)
+    assert.match(toastHtml, /Your 18K cushion ring CAD is ready for review\./)
+    assert.equal(toastHtml.includes('Staff Secret Name'), false, 'Toast must never leak staff PII')
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(toastHtml), false)
+
+    const photoToastHtml = renderToStaticMarkup(
+      React.createElement(toastMod.LiveChatToast, {
+        message: incomingPhoto,
+        onOpen: () => {},
+        onDismiss: () => {},
+      })
+    )
+    assert.match(photoToastHtml, /Sent a photo/)
+
+    // Source guards: Toast blocked on payment routes & history loads seed deduper
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const hookSrc = readFileSync(path.join(WEB_SRC, 'hooks/useOmniChat.ts'), 'utf8')
+    assert.ok(providerSrc.includes('if (onPaymentRouteRef.current) return'))
+    assert.ok(providerSrc.includes('!onPaymentRoute &&'))
+    assert.ok(providerSrc.includes('<LiveChatToast'))
+    assert.ok(hookSrc.includes('onKnownMessagesLoadedRef.current?.('))
+  })
+
+  it('never auto-requests Notification permission, fires desktop notification only when hidden+granted+enabled, deduplicates by message.id, and renders notification toggles in OmniLiveChat popover', () => {
+    // 1. Deduper suppresses seeded historical IDs and duplicate live IDs
+    const deduper = createNotificationDeduper(50)
+    deduper.seed(['hist_1', 'hist_2'])
+    assert.equal(deduper.markAndCheckNew('hist_1'), false)
+    assert.equal(deduper.markAndCheckNew('live_1'), true)
+    assert.equal(deduper.markAndCheckNew('live_1'), false)
+
+    // 2. LocalStorage preference round-trip (sound defaults to ON, desktop defaults to OFF)
+    const store = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    } as Storage
+    assert.equal(readDesktopNotificationsEnabled(fakeStorage), false)
+    assert.equal(readMessageSoundEnabled(fakeStorage), true)
+    writeDesktopNotificationsEnabled(true, fakeStorage)
+    writeMessageSoundEnabled(false, fakeStorage)
+    assert.equal(readDesktopNotificationsEnabled(fakeStorage), true)
+    assert.equal(readMessageSoundEnabled(fakeStorage), false)
+
+    // 3. Desktop notification gating & zero automatic requestPermission
+    let requestPermissionCalls = 0
+    let focusCalls = 0
+    let openChatCalls = 0
+    const createdNotifications: Array<{
+      title: string
+      options?: { body?: string; tag?: string }
+      instance: FakeNotification
+    }> = []
+    class FakeNotification {
+      static permission: NotificationPermission = 'default'
+      static requestPermission = async () => {
+        requestPermissionCalls += 1
+        return 'granted' as NotificationPermission
+      }
+      onclick: ((event: unknown) => void) | null = null
+      closed = false
+      close() {
+        this.closed = true
+      }
+      constructor(title: string, options?: { body?: string; tag?: string }) {
+        createdNotifications.push({ title, options, instance: this })
+      }
+    }
+
+    const msg = makeMessage({
+      id: 'desk_1',
+      direction: 'outbound',
+      senderRole: 'support',
+      text: 'Hello from 365D4U Support',
+    })
+
+    // Permission 'default' -> NEVER calls requestPermission, returns false
+    assert.equal(
+      maybeShowDesktopChatNotification({
+        message: msg,
+        isDocumentHidden: true,
+        preferenceEnabled: true,
+        onOpenChat: () => {
+          openChatCalls += 1
+        },
+        NotificationImpl: FakeNotification,
+      }),
+      false
+    )
+    assert.equal(requestPermissionCalls, 0)
+    assert.equal(createdNotifications.length, 0)
+
+    // Granted + foreground (isDocumentHidden=false) -> suppressed
+    FakeNotification.permission = 'granted'
+    assert.equal(
+      maybeShowDesktopChatNotification({
+        message: msg,
+        isDocumentHidden: false,
+        preferenceEnabled: true,
+        onOpenChat: () => {
+          openChatCalls += 1
+        },
+        NotificationImpl: FakeNotification,
+      }),
+      false
+    )
+    assert.equal(createdNotifications.length, 0)
+
+    // Granted + hidden + preference off -> suppressed
+    assert.equal(
+      maybeShowDesktopChatNotification({
+        message: msg,
+        isDocumentHidden: true,
+        preferenceEnabled: false,
+        onOpenChat: () => {
+          openChatCalls += 1
+        },
+        NotificationImpl: FakeNotification,
+      }),
+      false
+    )
+    assert.equal(createdNotifications.length, 0)
+
+    // Granted + hidden + preference on -> fires cleanly with tag 'd4u-live-chat' and click focuses + opens chat
+    assert.equal(
+      maybeShowDesktopChatNotification({
+        message: msg,
+        isDocumentHidden: true,
+        preferenceEnabled: true,
+        onOpenChat: () => {
+          openChatCalls += 1
+        },
+        focusWindow: () => {
+          focusCalls += 1
+        },
+        NotificationImpl: FakeNotification,
+      }),
+      true
+    )
+    assert.equal(requestPermissionCalls, 0)
+    assert.equal(createdNotifications.length, 1)
+    assert.equal(createdNotifications[0]?.title, '365D4U Support')
+    assert.equal(createdNotifications[0]?.options?.body, 'Hello from 365D4U Support')
+    assert.equal(createdNotifications[0]?.options?.tag, 'd4u-live-chat')
+    createdNotifications[0]?.instance.onclick?.({})
+    assert.equal(focusCalls, 1)
+    assert.equal(openChatCalls, 1)
+    assert.equal(createdNotifications[0]?.instance.closed, true)
+
+    // UI state helper
+    assert.equal(getDesktopNotificationUiState(true, FakeNotification), 'on')
+    assert.equal(getDesktopNotificationUiState(false, FakeNotification), 'off')
+    FakeNotification.permission = 'denied'
+    assert.equal(getDesktopNotificationUiState(true, FakeNotification), 'blocked')
+
+    // Verify requestPermission only exists inside explicit user-triggered toggleDesktopNotifications
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const notifSrc = readFileSync(
+      path.join(WEB_SRC, 'lib/live-chat/notifications.ts'),
+      'utf8'
+    )
+    const notifCodeOnly = notifSrc
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    assert.equal(
+      notifCodeOnly.includes('requestPermission'),
+      false,
+      'notifications.ts must never invoke Notification.requestPermission()'
+    )
+    const reqMatches = providerSrc.match(/Notification\.requestPermission/g) ?? []
+    assert.equal(reqMatches.length, 1, 'Only user-clicked toggleDesktopNotifications may call requestPermission')
+
+    // Verify OmniLiveChat `...` popover includes both notification toggles
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    assert.ok(omniSrc.includes('data-testid="live-chat-toggle-desktop-notif"'))
+    assert.ok(omniSrc.includes('data-testid="live-chat-toggle-sound"'))
+    assert.ok(omniSrc.includes('Desktop notifications'))
+    assert.ok(omniSrc.includes('Message sound'))
   })
 })

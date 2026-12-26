@@ -1,6 +1,7 @@
 import {
   chatBootstrap,
   chatPage,
+  chatPresenceResponse,
   chatReactionResponse,
   chatReadResponse,
   chatSessionResponse,
@@ -13,6 +14,7 @@ import type {
   ActiveChatSession,
   ChatBootstrap,
   ChatPage,
+  ChatPresenceRequest,
   ChatReactionRequest,
   ChatReactionResponse,
   ChatSend,
@@ -20,6 +22,9 @@ import type {
   ChatStreamEvent,
   ChatUploadPrepare,
   LiveChatChannelFilter,
+  LiveChatClientPlatform,
+  LiveChatPresenceSurface,
+  LiveChatPresenceVisibility,
   OmniChatMessage,
 } from './types'
 
@@ -282,6 +287,31 @@ export class LiveChatTokenManager {
 
     return response
   }
+
+  /**
+   * Synchronous best-effort keepalive POST using the already-active session token.
+   * Designed for `pagehide`, unmount, and pre-logout `leaving: true` presence updates.
+   */
+  sendKeepalive(path: string, body: unknown): boolean {
+    const active = this.session
+    if (!active) return false
+    try {
+      void this.fetchImpl(`${active.apiBaseUrl}/v1/chat${path}`, {
+        method: 'POST',
+        keepalive: true,
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        headers: {
+          Authorization: `Bearer ${active.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }).catch(() => {})
+      return true
+    } catch {
+      return false
+    }
+  }
 }
 
 async function parseErrorResponse(response: Response): Promise<LiveChatApiError> {
@@ -399,6 +429,35 @@ export async function markChatRead(
   })
   if (!response.ok) throw await parseErrorResponse(response)
   return chatReadResponse.parse(await response.json())
+}
+
+export async function sendChatPresence(
+  manager: LiveChatTokenManager,
+  payload: ChatPresenceRequest,
+  options?: { keepalive?: boolean; signal?: AbortSignal }
+): Promise<{ ok: boolean; status?: number }> {
+  if (options?.keepalive) {
+    return { ok: manager.sendKeepalive('/presence', payload) }
+  }
+  try {
+    const response = await manager.fetchAuthorized(
+      '/presence',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: options?.signal,
+      },
+      false
+    )
+    if (!response.ok) {
+      return { ok: false, status: response.status }
+    }
+    const parsed = chatPresenceResponse.safeParse(await response.json())
+    return { ok: parsed.success, status: response.status }
+  } catch {
+    return { ok: false }
+  }
 }
 
 export async function prepareChatUpload(
@@ -643,6 +702,9 @@ export async function consumeChatEventStream(
   options: {
     sinceSeq?: string
     lastEventId?: string
+    surface?: LiveChatPresenceSurface
+    visibility?: LiveChatPresenceVisibility
+    clientPlatform?: LiveChatClientPlatform
     signal: AbortSignal
     onOpen?: () => void
     onEvent: (event: ChatStreamEvent, eventId?: string) => void
@@ -655,10 +717,21 @@ export async function consumeChatEventStream(
     headers['Last-Event-ID'] = options.lastEventId
   }
 
-  const query =
-    !options.lastEventId && options.sinceSeq
-      ? `?since_seq=${encodeURIComponent(options.sinceSeq)}`
-      : ''
+  const params = new URLSearchParams()
+  if (!options.lastEventId && options.sinceSeq) {
+    params.set('since_seq', options.sinceSeq)
+  }
+  if (options.surface) {
+    params.set('surface', options.surface)
+  }
+  if (options.visibility) {
+    params.set('visibility', options.visibility)
+  }
+  if (options.clientPlatform) {
+    params.set('client_platform', options.clientPlatform)
+  }
+  const qs = params.toString()
+  const query = qs ? `?${qs}` : ''
 
   const response = await manager.fetchAuthorized(`/stream${query}`, {
     method: 'GET',

@@ -6,10 +6,12 @@ import { webhooks } from './crm-bridge/webhooks'
 import { Streams } from './stream'
 import { Media } from './media'
 import { client } from './routes/client'
+import { liveChatKey } from './contracts'
+import { authenticate } from './crm-bridge/signature'
 
-export async function createApp(pool:Pool,config:Config) {
+export async function createApp(pool:Pool,config:Config,clock?:()=>number) {
   const app = fastify({bodyLimit:256*1024,logger:false})
-  const streams = new Streams(config.LIVE_CHAT_REDIS_URL,config.CRM_WORKSPACE_ID)
+  const streams = new Streams(pool,config,clock)
   await streams.start()
   const media = new Media(pool,config)
   app.setErrorHandler((e:Error & {statusCode?:number},req,reply)=>{
@@ -25,6 +27,14 @@ export async function createApp(pool:Pool,config:Config) {
     return reply.code(ok?200:503).send({pg:pg.status==='fulfilled',redis:redis.status==='fulfilled'})
   })
   app.register(client,{prefix:'/v1/chat',pool,config,streams,media})
+  app.get<{Params:{medusaCustomerId:string}}>('/internal/presence/:medusaCustomerId',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    // Bind this read to one customer. Existing empty-body signatures must not authorize arbitrary lookups.
+    const id = liveChatKey.parse(req.params.medusaCustomerId)
+    authenticate(config.CRM_LIVE_CHAT_WEBHOOK_SECRET,req.headers['x-chat-timestamp'],req.headers['x-chat-signature'],
+      Buffer.from('/internal/presence/'+id))
+    return streams.presence.snapshot(id)
+  })
   app.register(webhooks,{prefix:'/internal/webhooks/crm',pool,config,streams,media})
   app.addHook('preClose',async()=>streams.disconnect())
   app.addHook('onClose',async()=>{
