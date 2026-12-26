@@ -51,6 +51,14 @@ export const crmPresenceEventSchema = z.strictObject({
   occurred_at:instant,last_active_at:instant.nullable(),ttl_seconds:z.int().min(0).max(600),
 }).refine(v=>v.status==='offline' ? v.surface===null && v.ttl_seconds===0 : v.surface!==null && v.ttl_seconds>0)
 export type CrmPresenceEvent = z.infer<typeof crmPresenceEventSchema>
+export const crmReadReceiptEventSchema = z.strictObject({
+  schema_version:z.literal(1),event_type:z.literal('customer.messages.read'),
+  external_event_id:crmReference.startsWith('lc_rr_'),account_id:crmLiveChatAccount,
+  medusa_customer_id:liveChatKey,crm_id:chatSequence.refine(v=>v!=='0').nullable(),
+  read_up_to_crm_message_id:crmReference.nullable(),read_up_to_external_message_id:crmReference.nullable(),
+  read_at:instant,occurred_at:instant,client_platform:liveChatClientPlatform,
+}).refine(v=>!!(v.read_up_to_crm_message_id || v.read_up_to_external_message_id))
+export type CrmReadReceiptEvent = z.infer<typeof crmReadReceiptEventSchema>
 export const crmReceipt = z.object({
   accepted:z.literal(true),duplicate:z.boolean(),disposition:z.literal('enqueued'),eventId:reference,traceId:reference,
 })

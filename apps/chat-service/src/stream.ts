@@ -78,6 +78,8 @@ export class Streams {
     }
     let latest = BigInt(since ?? '0')
     const push = (e:ChatStreamEvent) => {
+      // Legacy clients parse unread.updated with a strict two-field schema.
+      if (e.type==='unread.updated' && !query.read_version) e = {type:e.type,unreadCount:e.unreadCount}
       let id = ''
       if (e.type==='message.upserted' && BigInt(e.message.sequenceId)>latest) {
         latest = BigInt(e.message.sequenceId)

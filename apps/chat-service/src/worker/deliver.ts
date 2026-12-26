@@ -7,6 +7,7 @@ import { signature } from '../crm-bridge/signature'
 import { inScope } from '../db/replies'
 import type { Media } from '../media'
 import type { Streams } from '../stream'
+import { readReceiptTask } from './read-receipt'
 
 async function post(config:Config,input:CrmInbound) {
   const url = config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL
@@ -102,5 +103,6 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       throw Error('CRM reaction delivery failed')
     }
   }
+  list.deliver_read_receipt_to_crm = readReceiptTask(pool,config)
   return list
 }

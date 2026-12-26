@@ -284,9 +284,10 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal(new URL(r.json().url).searchParams.get('X-Amz-Expires'),'1800')
     }
   })
-  const open = async(auth,seq)=>{
+  const open = async(auth,seq,versioned=false)=>{
     const controller = new AbortController()
-    const response = await fetch(base+'/v1/chat/stream',{headers:{authorization:auth,'Last-Event-ID':seq},signal:controller.signal})
+    const response = await fetch(base+'/v1/chat/stream'+(versioned?'?read_version=1':''),
+      {headers:{authorization:auth,'Last-Event-ID':seq},signal:controller.signal})
     assert.equal(response.headers.get('x-accel-buffering'),'no')
     const reader = response.body.getReader()
     let buffer = ''
@@ -327,7 +328,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     for (const invalid of [{schema_version:2},{event_type:'operator.message.failed'},{internal_note:'private'},
       {sender:{...data.sender,role:'customer'}}])
       assert.equal((await webhook({...data,...invalid})).statusCode,400)
-    const stream = await open(auth,'0')
+    const stream = await open(auth,'0',true)
     try {
       const first = await webhook(data)
       assert.equal(first.statusCode,200,first.body)
@@ -340,7 +341,9 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       const {message} = JSON.parse(pushed.split('data: ')[1])
       assert.equal(message.text,data.text)
       assert.equal(message.senderDisplayName,'365D4U Support')
-      assert.match(await stream.next(),/"unreadCount":1/)
+      const badge = JSON.parse((await stream.next()).split('data: ')[1])
+      assert.equal(badge.unreadCount,1)
+      assert.ok(BigInt(badge.version)>0n)
       const replay = await webhook(Object.fromEntries(Object.entries(data).reverse()))
       assert.equal(replay.statusCode,200,replay.body)
       assert.deepEqual(replay.json(),{...receipt,deduplicated:true})
@@ -349,8 +352,16 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.deepEqual(lookup.json(),{ok:true,found:true,external_message_id:receipt.external_message_id,
         crm_message_id:data.crm_message_id,occurred_at:data.occurred_at})
       assert.equal((await webhook({...data,text:'changed'})).statusCode,409)
-      await req(auth,'read',{last_read_sequence_id:message.sequenceId})
-      assert.match(await stream.next(),/"unreadCount":0/)
+      const otherTab = await open(auth,message.sequenceId,true)
+      const legacyTab = await open(auth,message.sequenceId)
+      try {
+        const read = await req(auth,'read',{read_seq:message.sequenceId,seen_live_chat_message_id:message.id})
+        assert.ok(BigInt(read.version)>BigInt(badge.version))
+        for (const tab of [stream,otherTab]) assert.deepEqual(JSON.parse((await tab.next()).split('data: ')[1]),
+          {type:'unread.updated',unreadCount:0,version:read.version})
+        assert.deepEqual(JSON.parse((await legacyTab.next()).split('data: ')[1]),{type:'unread.updated',unreadCount:0})
+        assert.equal((await req(auth,'bootstrap?read_version=1')).version,read.version)
+      } finally { otherTab.abort(); legacyTab.abort() }
       assert.equal((await req(auth,'messages')).messages.length,1)
     } finally { stream.abort() }
   })

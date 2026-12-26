@@ -31,6 +31,7 @@ npm start
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REACTIONS` | 默认 `false`，仍保存本地表情、推送 SSE 并接收 CRM 更新。确认 CRM 收件接口接受 `customer.reaction.updated` 后再设为 `true`。关闭期间产生的操作不会补发。 |
+| CRM | `CRM_LIVE_CHAT_SEND_READ_RECEIPTS`, `CRM_LIVE_CHAT_READ_RECEIPT_WEBHOOK_URL` | 默认 `false`。启用时必须显式指定独立回执 URL，缺失时启动输出结构化告警并停止投递。关闭、缺失 URL 或 dry-run 时仍更新本地游标，不入队，已有任务出队时跳过。 |
 | CRM | `CRM_LIVE_CHAT_SEND_PRESENCE`, `CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL` | 默认 `CRM_LIVE_CHAT_SEND_PRESENCE=false`，本地三态始终可用。启用须单独指定 URL，缺失时启动输出结构化告警并禁发，不从消息 inbox 拼接地址。dry-run 不外发。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
@@ -75,6 +76,25 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。
 
 JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧令牌兼容。chat-service 启动时在独立聊天库幂等增加可空列 `chat_customer_bindings.login_email`，随新会话更新。开启 `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` 后，投递时将该值写入 `customer_profile.login_email`（最多 320 字符，可为 null）。仅供坐席展示，不能作为邮箱核验、身份匹配、客户合并或历史授权的依据。
+
+## 客户已读回执
+
+带客户 Bearer 调用 `POST /v1/chat/read`。登录态、渠道与客户身份均由服务端验证。示例中的两个 ID 分别取自消息的 `sequenceId` 和 `id`。
+
+```json
+{
+  "last_read_sequence_id": "18264",
+  "seen_live_chat_message_id": "ad9a84fe-465f-46b8-963c-39f625be6481",
+  "client_platform": "web"
+}
+```
+
+- 游标用十进制字符串，兼容 `read_seq` 或 `up_to_sequence_id`，多字段值冲突返回 400。旧客户端仅提交游标时仍返回 `{lastReadSequenceId,unreadCount}`，不会向 CRM 发送回执。
+- 只有客户在前台聊天窗口实际看见 Live Chat 坐席气泡时，才提交该气泡的本地 UUID。不要从全渠道最大序号、后台 SSE、通知或 Presence 推断已读。平台可选 `web`（默认）、`ios_app`、`android_app`。无效目标不影响合法本地游标。即使游标没有变化，也可单独补交已见目标和当前游标。
+- 传入有效 UUID 或平台时，响应额外返回 `version`。为兼容旧版严格解析器，新客户端在 `/bootstrap?video=1&read_version=1` 和所有 `/stream` 请求（含站点流和聊天流）附加 `read_version=1`，分别在 bootstrap 和 `unread.updated` 中接收相同的客户级版本。按十进制大整数比较，丢弃旧快照，换账号时重置。重连后重取 bootstrap，版本号与 SSE Last-Event-ID 各自独立。
+- 仅接受当前客户可见、未删除、非历史、带 CRM 或外部消息标识的 `live_chat / outbound / support` 消息，序号不得超过两条本地游标的较大值。入队和投递时均复核与 Presence 相同的身份资格。受限客户必须有本人发送且获 CRM 确认的消息，回执固定使用 `crm_id: null`。
+- 仅在独立库 `d4u_live_chat` 执行幂等迁移 `migrations/read-receipts.sql`，添加 `chat_customer_bindings.unread_version` 与 `chat_read_receipts`。按客户和会话记录待发、已确认两条水位，只按本地序号严格推进，保存消息创建时间供投递复核。与本地游标在同一事务中按会话折叠 `deliver_read_receipt_to_crm`，独立队列串行发送最新水位。
+- 测试环境显式设置 `https://crm.365d4u.com/api/integrations/live-chat/testing-inbox/read-receipt`，正式环境为 `https://crm.365d4u.com/api/integrations/live-chat/inbox/read-receipt`。投递 `customer.messages.read`，复用下文 HMAC 规则和稳定的 `lc_rr_` 事件 ID 作为 Idempotency-Key。200（含 ignored）仅确认本次发送的序号。除 429 外的 4xx 记录 `rejected_at`、告警并停止重试，更高水位可重新推进。超时、网络错误、429 和 5xx 由 Graphile 退避重试，达到尝试上限后仍未被更新取代的水位延迟 15 分钟再入队。
 
 ## 客户在线状态
 

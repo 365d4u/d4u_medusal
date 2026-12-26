@@ -18,6 +18,7 @@ export const liveChatPresenceSurface = z.enum(['chat','site'])
 export const liveChatClientPlatform = z.enum(['web','ios_app','android_app'])
 const visibility = z.enum(['visible','hidden'])
 export const chatStreamQuery = z.strictObject({
+  read_version:z.literal('1').optional(),
   since_seq:chatSequence.optional(),surface:liveChatPresenceSurface.optional(),view:liveChatPresenceSurface.optional(),
   visibility:visibility.default('visible'),client_platform:liveChatClientPlatform.default('web'),
 }).transform(({view,surface,...rest})=>({...rest,surface:surface ?? view ?? 'site'}))
@@ -84,6 +85,7 @@ export const omniChatMessage = z.strictObject({
 export const chatReactionResponse = z.strictObject({message:omniChatMessage})
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
+  version:chatSequence.optional(),
   uploads:z.strictObject({mimeTypes:z.array(liveChatMime),maxBytes:z.int(),maxAttachments:z.int(),
     maxVideoBytes:z.int().positive().optional(),maxVideos:z.literal(1).optional()}),
 })
@@ -96,8 +98,22 @@ export const chatSend = z.strictObject({
   client_message_id:liveChatKey,replyToMessageId:liveChatKey.optional(),text:z.string().trim().min(1).max(8000).optional(),
   upload_ids:z.array(liveChatKey).max(5).default([]),context:context.default(null),
 }).refine(v => !!v.text || !!v.upload_ids.length).refine(v => new Set(v.upload_ids).size === v.upload_ids.length)
-export const chatRead = z.strictObject({last_read_sequence_id:chatSequence})
-export const chatReadResponse = z.strictObject({lastReadSequenceId:chatSequence,unreadCount:z.int().nonnegative()})
+export const chatRead = z.strictObject({
+  last_read_sequence_id:chatSequence.optional(),read_seq:chatSequence.optional(),up_to_sequence_id:chatSequence.optional(),
+  // A bad hint must not prevent the authenticated local cursor update.
+  seen_live_chat_message_id:z.string().transform(id=>z.uuid().safeParse(id).data).optional(),
+  client_platform:liveChatClientPlatform.optional(),
+}).transform(({last_read_sequence_id,read_seq,up_to_sequence_id,...rest},ctx)=>{
+  const seq = last_read_sequence_id ?? read_seq ?? up_to_sequence_id
+  if (!seq || [read_seq,up_to_sequence_id].some(v=>v!==undefined && v!==seq)) {
+    ctx.addIssue({code:'custom',message:'Expected one unambiguous read sequence'})
+    return z.NEVER
+  }
+  return {...rest,last_read_sequence_id:seq}
+})
+export const chatReadResponse = z.strictObject({
+  lastReadSequenceId:chatSequence,unreadCount:z.int().nonnegative(),version:chatSequence.optional(),
+})
 export const chatUploadPrepare = z.strictObject({
   mime_type:liveChatMime,file_name:z.string().trim().min(1).max(255),size_bytes:z.int().positive(),
 }).refine(v=>v.size_bytes<=(liveChatUploadType(v.mime_type)==='video'?liveChatMaxVideoBytes:liveChatMaxBytes))
@@ -115,7 +131,7 @@ export const chatStreamEvent = z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('message.upserted'),message:omniChatMessage}),
   z.strictObject({type:z.literal('message.deleted'),id:liveChatKey}),
   z.strictObject({type:z.literal('message.status'),id:liveChatKey,deliveryStatus}),
-  z.strictObject({type:z.literal('unread.updated'),unreadCount:z.int().nonnegative()}),
+  z.strictObject({type:z.literal('unread.updated'),unreadCount:z.int().nonnegative(),version:chatSequence.optional()}),
   z.strictObject({type:z.literal('ping')}),
   z.strictObject({type:z.literal('resync.required')}),
 ])

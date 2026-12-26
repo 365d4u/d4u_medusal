@@ -3,7 +3,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import type { CrmSyncEvent, CrmVisibleMessage, CrmOutbound, OmniChatMessage } from '../contracts'
 import { ChatError } from '../config'
 import { transaction } from '../db/migrate'
-import { publicMessage, unread } from '../db/messages'
+import { bumpUnreadVersion, publicMessage, unreadSnapshot } from '../db/messages'
 import { replies } from '../db/replies'
 import { crmFiles } from '../media'
 import type { Streams } from '../stream'
@@ -148,7 +148,7 @@ async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefine
     {type:'message.deleted',id:change.deleted})
   if ('message' in change && change.message.deliveryStatus==='delivered')
     await streams.publish(id,b,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
-  await streams.publish(id,b,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,...b})})
+  await streams.publish(id,b,{type:'unread.updated',...await unreadSnapshot(pool,{sub:id,...b})})
 }
 
 export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
@@ -156,7 +156,7 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
     const d = event.data
     // Only the CRM-owned link can change. Existing logs and uploads never move between Medusa users.
     const {rows} = await pool.query(`UPDATE chat_customer_bindings SET live_chat_crm_id=$2,
-      history_backfilled_at=NULL,updated_at=now() WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL AND allow_crm_history
+      history_backfilled_at=NULL,updated_at=now(),unread_version=unread_version+1 WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL AND allow_crm_history
       AND ($3::text IS NULL OR live_chat_crm_id IS NULL OR live_chat_crm_id=$3 OR live_chat_crm_id=$2) RETURNING *`,
       [d.medusa_customer_id,d.crm_id,d.from_crm_id])
     for (const b of rows) await streams.publish(b.medusa_customer_id,b,{type:'resync.required'})
@@ -169,7 +169,7 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
       const {rows} = await tx.query(`UPDATE chat_customer_bindings SET
         merged_flow_crm_id=CASE WHEN coalesce(merged_flow_crm_id,flow_crm_id)=$1 THEN $2 ELSE merged_flow_crm_id END,
         live_chat_crm_id=CASE WHEN live_chat_crm_id=$1 THEN $2 ELSE live_chat_crm_id END,
-        updated_at=now() WHERE coalesce(merged_flow_crm_id,flow_crm_id)=$1 OR live_chat_crm_id=$1 RETURNING *`,[from,to])
+        updated_at=now(),unread_version=unread_version+1 WHERE coalesce(merged_flow_crm_id,flow_crm_id)=$1 OR live_chat_crm_id=$1 RETURNING *`,[from,to])
       for (const b of rows) await tx.query(`UPDATE chat_messages SET crm_id=$3,updated_at=now()
         WHERE medusa_customer_id=$1 AND crm_id=$2`,[b.medusa_customer_id,from,to])
       return rows
@@ -180,7 +180,9 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
   const result = await transaction(pool,async tx=>{
     const b = await resolve(tx,event.data)
     if (!b) return
-    return {b,change:await apply(tx,b,event)}
+    const change = await apply(tx,b,event)
+    if (change) await bumpUnreadVersion(tx,b.medusa_customer_id)
+    return {b,change}
   })
   if (!result) return false
   await notify(pool,streams,result.b,result.change)
@@ -207,6 +209,7 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
     const b = await resolve(tx,data)
     if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
     const change = await apply(tx,b,{type:'customer.visible_message.upserted',data},true)
+    if (change) await bumpUnreadVersion(tx,b.medusa_customer_id)
     const {rows:[m]} = await tx.query(`UPDATE chat_messages SET outbound_idempotency_key=$2,payload_hash=$3,
       external_message_id=coalesce(external_message_id,$4) WHERE crm_message_id=$1 AND medusa_customer_id=$5
       AND NOT is_deleted AND outbound_idempotency_key IS NULL RETURNING *`,

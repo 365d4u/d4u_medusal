@@ -1,3 +1,4 @@
+import { authorizedCrmId, eligibleForCrm } from './db/eligibility'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Redis } from 'ioredis'
 import type { Pool } from 'pg'
@@ -131,14 +132,8 @@ export class Presence {
     }
   }
   private async deliver(owner:string,version:number) {
-    // Neither an auto-created binding nor a stale CRM ID in restricted scope proves a conversation.
-    const {rows:[binding]} = await this.pool.query(`SELECT CASE WHEN allow_crm_history
-        THEN coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id) END AS crm_id
-      FROM chat_customer_bindings WHERE medusa_customer_id=$1 AND
-        (CASE WHEN allow_crm_history THEN coalesce(merged_flow_crm_id,flow_crm_id,live_chat_crm_id) IS NOT NULL
-         ELSE EXISTS (SELECT 1 FROM chat_messages WHERE medusa_customer_id=$1 AND channel='live_chat'
-           AND is_local AND direction='inbound' AND NOT is_history AND NOT is_deleted
-           AND delivery_status='delivered' AND crm_message_id IS NOT NULL) END)`,[owner])
+    const {rows:[binding]} = await this.pool.query(`SELECT ${authorizedCrmId} AS crm_id
+      FROM chat_customer_bindings b WHERE b.medusa_customer_id=$1 AND ${eligibleForCrm}`,[owner])
     if (!binding || !this.enabled()) return
     const state = await this.apply(owner,'claim',String(version))
     if (!state?.claimed || !this.enabled()) return
