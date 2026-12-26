@@ -22,6 +22,12 @@ export class Media {
         requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',maxAttempts:1})
   }
   close() { this.client?.destroy() }
+  async deleteRevoked(id:string) {
+    const {rows:[m]} = await this.pool.query('SELECT object_key FROM chat_media_uploads WHERE id=$1 AND revoked_at IS NOT NULL',[id])
+    if (!m) return
+    await this.storage().send(new DeleteObjectCommand({Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:m.object_key}),
+      {abortSignal:AbortSignal.timeout(5000)})
+  }
   private storage() {
     if (!this.client) throw new ChatError(503,'UPLOAD_UNAVAILABLE')
     return this.client
@@ -37,7 +43,7 @@ export class Media {
     return {uploadId,putUrl,headers:{'Content-Type':input.mime_type,'If-None-Match':'*'}}
   }
   async complete(owner:string,id:string) {
-    const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1 AND id=$2',[owner,id])
+    const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1 AND id=$2 AND revoked_at IS NULL',[owner,id])
     if (!m) throw missing()
     const type = liveChatUploadType(m.mime_type)
     if (m.status!=='completed') {
@@ -66,7 +72,7 @@ export class Media {
   }
   async forCrm(owner:string,id:string) {
     const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads
-      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[owner,id])
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[owner,id])
     if (!m) throw missing()
     const expires_at = new Date(Date.now()+1800_000).toISOString()
     return {type:liveChatUploadType(m.mime_type),url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
@@ -75,7 +81,7 @@ export class Media {
     const byId = 'upload_id' in input
     const {rows:[item]} = await this.pool.query(`SELECT m.medusa_customer_id,u.id
       FROM chat_messages m JOIN chat_media_uploads u USING(medusa_customer_id)
-      WHERE m.is_local AND NOT m.is_deleted AND u.status='completed'
+      WHERE m.is_local AND NOT m.is_deleted AND u.status='completed' AND u.revoked_at IS NULL
       AND ${byId ? "u.id=$1 AND m.attachments_json @> jsonb_build_array(jsonb_build_object('uploadId',$1::text))"
         : "m.external_message_id=$1 AND m.attachments_json->$2::int->>'uploadId'=u.id"} LIMIT 1`,
       byId?[input.upload_id]:[input.external_message_id,input.attachment_index])
@@ -85,7 +91,7 @@ export class Media {
   }
   private async lookup(a:LiveChatClaims,id:string) {
     const {rows:[m]} = await this.pool.query(`SELECT object_key,mime_type FROM chat_media_uploads
-      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[a.sub,id])
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[a.sub,id])
     if (m) return {local:true as const,m}
     const {rows:[history]} = await this.pool.query(`SELECT m.id,m.attachments_json ${visible}
       AND NOT m.is_local AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])

@@ -27,7 +27,7 @@ export async function bind(pool:Pool,a:LiveChatClaims) {
     external_conversation_id=coalesce(external_conversation_id,$7),
     merged_flow_crm_id=CASE WHEN flow_crm_id=$2 THEN merged_flow_crm_id END,
     flow_crm_id=$2,cus_code=$3,display_name=$4,verified_email=$5,session_iat=$6,allow_crm_history=$8,
-    login_email=$9,updated_at=now()
+    login_email=$9,updated_at=now(),unread_version=unread_version+1
     WHERE medusa_customer_id=$1 AND (session_iat<$6 OR external_conversation_id IS NULL
       OR (session_iat=$6 AND allow_crm_history AND NOT $8))`,values)
   if (!updated.rowCount && !await active()) throw new ChatError(401,'REFRESH_SESSION')
@@ -35,9 +35,12 @@ export async function bind(pool:Pool,a:LiveChatClaims) {
 
 // Both the signed Flow scope and the current binding must still agree.
 // Locally authored messages stay with the account across CRM relinks.
-export const visible = `FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
-  WHERE m.medusa_customer_id=$1 AND b.flow_crm_id IS NOT DISTINCT FROM $2 AND NOT m.is_deleted
+const scoped = `FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
+  WHERE m.medusa_customer_id=$1 AND b.flow_crm_id IS NOT DISTINCT FROM $2
   AND b.allow_crm_history=$3 AND ${inScope('m')}`
+export const visible = scoped+' AND NOT m.is_deleted'
+// Tombstones with no original (delete arrived first) have no reliable channel or sender.
+export const timeline = scoped+" AND (NOT m.is_deleted OR (m.channel='live_chat' AND m.recalled_at IS NOT NULL))"
 type Scope = Pick<LiveChatClaims,'sub'|'flow_crm_id'|'allow_crm_history'>
 export const scope = (a:Scope)=>[a.sub,a.flow_crm_id,a.allow_crm_history]
 
@@ -48,6 +51,12 @@ export async function publicMessages(db:Database,a:Scope,rows:QueryResultRow[]) 
 
 const displayName = (m:QueryResultRow)=>m.sender_role==='support'?'365D4U Support':m.sender_display_name
 export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
+  if (m.is_deleted) return omniChatMessage.parse({
+    id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,senderDisplayName:displayName(m),
+    kind:m.kind,text:null,attachments:[],reactions:[],context:null,cards:[],replyTo:null,isDeleted:true,
+    recalledAt:(m.recalled_at ?? m.updated_at).toISOString(),deliveryStatus:m.delivery_status,
+    occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
+  })
   return omniChatMessage.parse({
     id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,
     senderDisplayName:displayName(m),
@@ -61,15 +70,22 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
   })
 }
 
-export async function unread(db:Database,a:Scope):Promise<number> {
-  const {rows:[r]} = await db.query(`SELECT count(*)::int AS n ${visible}
+export async function unreadSnapshot(db:Database,a:Scope) {
+  // A single statement keeps the count and its version on the same MVCC snapshot.
+  const {rows:[r]} = await db.query<{unreadCount:number;version:string}>(`SELECT
+    (SELECT unread_version FROM chat_customer_bindings WHERE medusa_customer_id=$1) AS version,
+    count(*)::int AS "unreadCount" ${visible}
     AND m.direction='outbound' AND NOT m.is_history AND m.sequence_id>
     coalesce((SELECT CASE WHEN m.channel='live_chat' THEN greatest(last_read_sequence_id,web_read_sequence_id)
       ELSE last_read_sequence_id END FROM chat_read_cursors WHERE medusa_customer_id=$1),0)`,scope(a))
-  return r.n
+  return r
 }
 
-async function lockBinding(tx:PoolClient,a:Scope) {
+export async function bumpUnreadVersion(tx:PoolClient,owner:string) {
+  await tx.query('UPDATE chat_customer_bindings SET unread_version=unread_version+1 WHERE medusa_customer_id=$1',[owner])
+}
+
+export async function lockBinding(tx:PoolClient,a:Scope) {
   const {rows:[owner]} = await tx.query(`SELECT * FROM chat_customer_bindings
     WHERE medusa_customer_id=$1 AND flow_crm_id IS NOT DISTINCT FROM $2 AND allow_crm_history=$3 FOR UPDATE`,scope(a))
   if (!owner) throw new ChatError(401,'REFRESH_SESSION')
@@ -119,7 +135,7 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
     const {rows:[previous]} = await tx.query(`SELECT * FROM chat_messages
       WHERE medusa_customer_id=$1 AND external_message_id=$2 AND is_local FOR UPDATE`,[a.sub,external])
     const {rows:media} = await tx.query(`SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1
-      AND status='completed' AND id=ANY($2::text[]) ORDER BY array_position($2,id)`,[a.sub,input.upload_ids])
+      AND status='completed' AND revoked_at IS NULL AND id=ANY($2::text[]) ORDER BY array_position($2,id) FOR UPDATE`,[a.sub,input.upload_ids])
     if (media.length!==input.upload_ids.length) throw new ChatError(404,'MEDIA_UNAVAILABLE')
     const attachments = media.map(m=>({uploadId:m.id,type:liveChatUploadType(m.mime_type),mimeType:m.mime_type,sizeBytes:m.size_bytes}))
     if (attachments.length>1 && attachments.some(f=>f.type==='video')) throw new ChatError(400,'INVALID_ATTACHMENTS')

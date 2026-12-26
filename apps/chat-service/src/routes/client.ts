@@ -5,8 +5,10 @@ import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
 import { chatPageQuery, chatPresenceRequest, chatStreamQuery, chatReactionRequest, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
   liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMaxVideoBytes,
-  liveChatImageMime,liveChatMime,type LiveChatClaims } from '../contracts'
-import { bind,enqueue,publicMessages,scope,unread,updateReaction,visible } from '../db/messages'
+  chatEditRequest,liveChatMaxEditChars,liveChatImageMime,liveChatMime,type LiveChatClaims } from '../contracts'
+import { bind,enqueue,publicMessages,scope,timeline,unreadSnapshot,updateReaction } from '../db/messages'
+import { mutateMessage, publishQuotes } from '../db/mutations'
+import { markRead } from '../db/read-receipts'
 import { historyClient } from '../crm-bridge/history-client'
 import { backfill } from '../crm-bridge/history'
 import type { Streams } from '../stream'
@@ -36,21 +38,27 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     await bind(pool,req.customer)
   })
   // Older clients use a strict image-only bootstrap schema.
-  app.get<{Querystring:{video?:string}}>('/bootstrap',async req=>({
-    unreadCount:await unread(pool,req.customer),channels:req.customer.allow_crm_history ? liveChatChannel.options : ['live_chat'],realtime:true,
-    uploads:{maxBytes:liveChatMaxBytes,maxAttachments:5,...(req.query.video==='1'
-      ? {mimeTypes:liveChatMime.options,maxVideoBytes:liveChatMaxVideoBytes,maxVideos:1}
-      : {mimeTypes:liveChatImageMime.options})},
-  }))
+  app.get<{Querystring:{video?:string;read_version?:string}}>('/bootstrap',async req=>{
+    const {unreadCount,version} = await unreadSnapshot(pool,req.customer)
+    return {
+      unreadCount,...(req.query.read_version==='1'?{version}:{}),
+      editRecall:{enabled:config.LIVE_CHAT_EDIT_RECALL_ENABLED,editWindowSeconds:config.LIVE_CHAT_EDIT_WINDOW_SECONDS,
+        recallWindowSeconds:config.LIVE_CHAT_RECALL_WINDOW_SECONDS,maxEditChars:liveChatMaxEditChars},
+      channels:req.customer.allow_crm_history ? liveChatChannel.options : ['live_chat'],realtime:true,
+      uploads:{maxBytes:liveChatMaxBytes,maxAttachments:5,...(req.query.video==='1'
+        ? {mimeTypes:liveChatMime.options,maxVideoBytes:liveChatMaxVideoBytes,maxVideos:1}
+        : {mimeTypes:liveChatImageMime.options})},
+    }
+  })
   app.get('/messages',async req=>{
     const q = chatPageQuery.parse(req.query)
     const a = req.customer
     if (a.allow_crm_history) await backfill(pool,config,a,readHistory)
     // Timeline pagination follows event time, including older messages imported after live sends.
     // after_seq is the monotonic catch-up feed, like SSE.
-    const {rows} = await pool.query(`SELECT m.* ${visible} AND ($4='all' OR m.channel=$4)
+    const {rows} = await pool.query(`SELECT m.* ${timeline} AND ($4='all' OR m.channel=$4)
       AND ($5::bigint IS NULL OR (m.occurred_at,m.sequence_id)<(
-        SELECT m.occurred_at,m.sequence_id ${visible} AND m.sequence_id=$5))
+        SELECT m.occurred_at,m.sequence_id ${timeline} AND m.sequence_id=$5))
       AND ($6::bigint IS NULL OR m.sequence_id>$6)
       ORDER BY ${q.after_seq?'m.sequence_id ASC':'m.occurred_at DESC,m.sequence_id DESC'} LIMIT $7`,
       [...scope(a),q.channel,q.before_seq,q.after_seq,q.limit+1])
@@ -68,6 +76,23 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     if (changed) await streams.publish(a.sub,a,{type:'message.upserted',message})
     return reply.code(201).send(message)
   })
+  const mutate = async (req:FastifyRequest,recall:boolean)=>{
+    if (!config.LIVE_CHAT_EDIT_RECALL_ENABLED) throw new ChatError(403,'FEATURE_DISABLED')
+    const {messageId} = z.object({messageId:liveChatKey}).parse(req.params)
+    const text = recall ? null : chatEditRequest.parse(req.body).text
+    const a = req.customer
+    await streams.limit(a.sub,'message-mutation',30)
+    const {changed,message} = await mutateMessage(pool,a,messageId,text,config)
+    if (changed && message.isDeleted) {
+      await streams.publish(a.sub,a,{type:'message.deleted',id:messageId,isDeleted:true,recalledAt:message.recalledAt!})
+    } else if (changed) {
+      await streams.publish(a.sub,a,{type:'message.upserted',message})
+      await publishQuotes(pool,streams,a,messageId)
+    }
+    return {message}
+  }
+  app.patch('/messages/:messageId',req=>mutate(req,false))
+  app.post('/messages/:messageId/recall',req=>mutate(req,true))
   app.post('/messages/:messageId/reaction',async req=>{
     const a = req.customer
     const {messageId} = z.object({messageId:liveChatKey}).parse(req.params)
@@ -79,17 +104,10 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
   })
   app.post('/read',async req=>{
     const a = req.customer
-    const {last_read_sequence_id:seq} = chatRead.parse(req.body)
-    const column = a.allow_crm_history ? 'last_read_sequence_id' : 'web_read_sequence_id'
-    const {rows:[cursor]} = await pool.query(`INSERT INTO chat_read_cursors(medusa_customer_id,${column})
-      SELECT $1,$4::bigint WHERE $4::bigint=0 OR EXISTS(SELECT 1 ${visible} AND m.sequence_id=$4)
-      ON CONFLICT(medusa_customer_id) DO UPDATE SET updated_at=now(),
-        ${column}=greatest(chat_read_cursors.${column},excluded.${column})
-      RETURNING ${column} AS last_read_sequence_id`,[...scope(a),seq])
-    if (!cursor) throw new ChatError(400,'INVALID_CURSOR')
-    const unreadCount = await unread(pool,a)
-    await streams.publish(a.sub,a,{type:'unread.updated',unreadCount})
-    return {lastReadSequenceId:cursor.last_read_sequence_id,unreadCount}
+    const input = chatRead.parse(req.body)
+    const {lastReadSequenceId,unreadCount,version} = await markRead(pool,a,input,config)
+    await streams.publish(a.sub,a,{type:'unread.updated',unreadCount,version})
+    return {lastReadSequenceId,unreadCount,...(input.seen_live_chat_message_id || input.client_platform ? {version} : {})}
   })
   const prepare = async (req:FastifyRequest)=>{
     const input = chatUploadPrepare.parse(req.body)

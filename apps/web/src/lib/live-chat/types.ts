@@ -1,5 +1,7 @@
 import type {
   ChatBootstrap,
+  ChatEditRequest,
+  ChatEditResponse,
   ChatMediaUrlResponse,
   ChatPage,
   ChatPresenceRequest,
@@ -8,6 +10,7 @@ import type {
   ChatReactionRequest,
   ChatReactionResponse,
   ChatRead,
+  ChatRecallResponse,
   ChatReplyTo,
   ChatSend,
   ChatSessionResponse,
@@ -22,6 +25,8 @@ import type {
 
 export type {
   ChatBootstrap,
+  ChatEditRequest,
+  ChatEditResponse,
   ChatMediaUrlResponse,
   ChatPage,
   ChatPresenceRequest,
@@ -30,6 +35,7 @@ export type {
   ChatReactionRequest,
   ChatReactionResponse,
   ChatRead,
+  ChatRecallResponse,
   ChatReplyTo,
   ChatSend,
   ChatSessionResponse,
@@ -41,6 +47,8 @@ export type {
   LiveChatPresenceSurface,
   OmniChatMessage,
 }
+
+export type LiveChatEditRecallConfig = NonNullable<ChatBootstrap['editRecall']>
 
 export type LiveChatPresenceVisibility = 'visible' | 'hidden'
 

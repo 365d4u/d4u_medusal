@@ -3,14 +3,15 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import type { CrmSyncEvent, CrmVisibleMessage, CrmOutbound, OmniChatMessage } from '../contracts'
 import { ChatError } from '../config'
 import { transaction } from '../db/migrate'
-import { publicMessage, unread } from '../db/messages'
+import { bumpUnreadVersion, publicMessage, unreadSnapshot } from '../db/messages'
 import { replies } from '../db/replies'
+import { publishQuotes, redactMessage } from '../db/mutations'
 import { crmFiles } from '../media'
 import type { Streams } from '../stream'
 
 const mismatch = ()=>new ChatError(422,'CHAT_BINDING_CONFLICT')
 type MessageEvent = Extract<CrmSyncEvent,{type:'customer.visible_message.upserted'|'customer.visible_message.deleted'}>
-type Change = {message:OmniChatMessage} | {deleted:string}
+type Change = {message:OmniChatMessage} | {deleted:string;recalledAt:string}
 type Binding = {medusa_customer_id:string;merged_flow_crm_id:string|null;flow_crm_id:string|null;live_chat_crm_id:string|null;
   external_conversation_id:string;display_name:string;allow_crm_history:boolean}
 
@@ -93,13 +94,16 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
   const stale = old && d.revision!==undefined && BigInt(d.revision)<BigInt(old.crm_revision)
   if (old?.is_deleted || (stale && !fromWebhook)) return
   if (event.type==='customer.visible_message.deleted') {
-    if (old) await tx.query(`UPDATE chat_messages SET is_deleted=true,crm_revision=greatest(crm_revision,$2),
-      updated_at=now() WHERE id=$1`,[old.id,d.revision ?? '0'])
-    else await tx.query(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,crm_message_id,external_message_id,
+    if (old) {
+      const row = await redactMessage(tx,old,event.data)
+      return b.allow_crm_history || (old.channel==='live_chat' && !old.is_history)
+        ? {deleted:old.id,recalledAt:row.recalled_at.toISOString()} : undefined
+    }
+    await tx.query(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,crm_message_id,external_message_id,
       channel,direction,sender_role,sender_display_name,kind,delivery_status,is_deleted,occurred_at,crm_revision)
       VALUES($1,$2,$3,$4,$5,'live_chat','outbound','support','365D4U Support','text','sent',true,now(),$6)`,
       [randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.crm_message_id,d.external_message_id,d.revision ?? '0'])
-    return old && (b.allow_crm_history || (old.channel==='live_chat' && !old.is_history)) ? {deleted:old.id} : undefined
+    return
   }
   const data = event.data
   if (!old) {
@@ -118,7 +122,8 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
   const content = (f:QueryResultRow)=>[f.type,f.originalUrl,f.mediaState]
   const sameFiles = JSON.stringify(files.map(content))===JSON.stringify(old.attachments_json.map(content))
   if (!addReply && old.crm_message_id && old.delivery_status===status && old.crm_revision===data.revision && (old.is_local ||
-    (old.text===(data.text ?? null) && sameFiles && old.is_edited===data.is_edited))) return
+    (old.text===(data.text ?? null) && sameFiles && old.is_edited===data.is_edited &&
+      old.edited_at?.getTime()===(data.edited_at ? Date.parse(data.edited_at) : undefined)))) return
   const ref = addReply ? {...data,id:old.id} : old
   const target = (await replies(tx,b,[ref])).get(0)
   // A CRM echo must never replace a customer's private upload references.
@@ -126,7 +131,9 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
     delivery_status=$5,text=CASE WHEN is_local THEN text ELSE $6 END,
     kind=CASE WHEN is_local THEN kind ELSE $7 END,
     attachments_json=CASE WHEN is_local OR $8 THEN attachments_json ELSE $9 END,
-    crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now(),
+    crm_revision=$10,is_edited=CASE WHEN is_local AND customer_mutation_version>0 THEN is_edited ELSE $11 END,
+    edited_at=CASE WHEN is_local AND customer_mutation_version>0 THEN edited_at ELSE $12 END,
+    crm_delivery_text=NULL,cards_json=$13,updated_at=now(),
     reply_to_message_id=coalesce(reply_to_message_id,$14),
     reply_to_external_message_id=coalesce($15,reply_to_external_message_id),
     reply_to_crm_message_id=coalesce($16,reply_to_crm_message_id),
@@ -145,10 +152,12 @@ async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefine
       change.message.direction==='inbound' && change.message.deliveryStatus==='delivered')
     void streams.presence.confirmed(id)
   await streams.publish(id,b,'message' in change?{type:'message.upserted',message:change.message}:
-    {type:'message.deleted',id:change.deleted})
+    {type:'message.deleted',id:change.deleted,isDeleted:true,recalledAt:change.recalledAt})
+  if ('message' in change && change.message.isEdited)
+    await publishQuotes(pool,streams,{sub:id,...b},change.message.id)
   if ('message' in change && change.message.deliveryStatus==='delivered')
     await streams.publish(id,b,{type:'message.status',id:change.message.id,deliveryStatus:'delivered'})
-  await streams.publish(id,b,{type:'unread.updated',unreadCount:await unread(pool,{sub:id,...b})})
+  await streams.publish(id,b,{type:'unread.updated',...await unreadSnapshot(pool,{sub:id,...b})})
 }
 
 export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
@@ -156,7 +165,7 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
     const d = event.data
     // Only the CRM-owned link can change. Existing logs and uploads never move between Medusa users.
     const {rows} = await pool.query(`UPDATE chat_customer_bindings SET live_chat_crm_id=$2,
-      history_backfilled_at=NULL,updated_at=now() WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL AND allow_crm_history
+      history_backfilled_at=NULL,updated_at=now(),unread_version=unread_version+1 WHERE medusa_customer_id=$1 AND flow_crm_id IS NULL AND allow_crm_history
       AND ($3::text IS NULL OR live_chat_crm_id IS NULL OR live_chat_crm_id=$3 OR live_chat_crm_id=$2) RETURNING *`,
       [d.medusa_customer_id,d.crm_id,d.from_crm_id])
     for (const b of rows) await streams.publish(b.medusa_customer_id,b,{type:'resync.required'})
@@ -169,7 +178,7 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
       const {rows} = await tx.query(`UPDATE chat_customer_bindings SET
         merged_flow_crm_id=CASE WHEN coalesce(merged_flow_crm_id,flow_crm_id)=$1 THEN $2 ELSE merged_flow_crm_id END,
         live_chat_crm_id=CASE WHEN live_chat_crm_id=$1 THEN $2 ELSE live_chat_crm_id END,
-        updated_at=now() WHERE coalesce(merged_flow_crm_id,flow_crm_id)=$1 OR live_chat_crm_id=$1 RETURNING *`,[from,to])
+        updated_at=now(),unread_version=unread_version+1 WHERE coalesce(merged_flow_crm_id,flow_crm_id)=$1 OR live_chat_crm_id=$1 RETURNING *`,[from,to])
       for (const b of rows) await tx.query(`UPDATE chat_messages SET crm_id=$3,updated_at=now()
         WHERE medusa_customer_id=$1 AND crm_id=$2`,[b.medusa_customer_id,from,to])
       return rows
@@ -180,7 +189,9 @@ export async function ingest(pool:Pool,streams:Streams,event:CrmSyncEvent) {
   const result = await transaction(pool,async tx=>{
     const b = await resolve(tx,event.data)
     if (!b) return
-    return {b,change:await apply(tx,b,event)}
+    const change = await apply(tx,b,event)
+    if (change) await bumpUnreadVersion(tx,b.medusa_customer_id)
+    return {b,change}
   })
   if (!result) return false
   await notify(pool,streams,result.b,result.change)
@@ -207,6 +218,7 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
     const b = await resolve(tx,data)
     if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
     const change = await apply(tx,b,{type:'customer.visible_message.upserted',data},true)
+    if (change) await bumpUnreadVersion(tx,b.medusa_customer_id)
     const {rows:[m]} = await tx.query(`UPDATE chat_messages SET outbound_idempotency_key=$2,payload_hash=$3,
       external_message_id=coalesce(external_message_id,$4) WHERE crm_message_id=$1 AND medusa_customer_id=$5
       AND NOT is_deleted AND outbound_idempotency_key IS NULL RETURNING *`,

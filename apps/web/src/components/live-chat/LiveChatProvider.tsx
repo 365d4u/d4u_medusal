@@ -20,6 +20,7 @@ import {
   LiveChatTokenManager,
   buildMessagesUrlWithContext,
   consumeChatEventStream,
+  createMonotonicUnreadTracker,
   createNotificationDeduper,
   createPresenceReporter,
   evaluateLiveChatAutoProbe,
@@ -72,7 +73,7 @@ export interface LiveChatContextValue {
   closeLiveChat: () => void
   toggleLiveChatDrawer: () => void
   clearPendingProductContext: () => void
-  setUnreadCount: (count: number) => void
+  setUnreadCount: (count: number, version?: string | null) => void
   refreshAvailability: (options?: { force?: boolean }) => Promise<LiveChatAvailability>
   markSessionExpired: () => void
   notifyIncomingSupportMessage: (message: OmniChatMessage) => void
@@ -133,6 +134,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
   const lastAutoProbedKeyRef = useRef<string | null>(null)
   const sitePresenceReporterRef = useRef<PresenceReporter | null>(null)
   const notificationDeduperRef = useRef(createNotificationDeduper(200))
+  const unreadTrackerRef = useRef(createMonotonicUnreadTracker())
 
   useEffect(() => {
     mountedRef.current = true
@@ -195,8 +197,16 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     }
   }, [drawerOpen])
 
-  const setUnreadCount = useCallback((count: number) => {
-    setUnreadCountState(Math.max(0, count))
+  const setUnreadCount = useCallback((count: number, version?: string | null) => {
+    const res = unreadTrackerRef.current.accept(count, version)
+    if (res.accepted) {
+      setUnreadCountState(res.unreadCount)
+    }
+  }, [])
+
+  const resetUnreadCount = useCallback(() => {
+    unreadTrackerRef.current.reset()
+    setUnreadCountState(0)
   }, [])
 
   const setAvailabilitySync = useCallback((next: LiveChatAvailability) => {
@@ -210,15 +220,16 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     notificationDeduperRef.current.clear()
     tokenManager.clear()
     setAvailabilitySync('guest')
-    setUnreadCountState(0)
+    resetUnreadCount()
     setDrawerOpen(false)
     setActiveToast(null)
-  }, [setAvailabilitySync, tokenManager])
+  }, [resetUnreadCount, setAvailabilitySync, tokenManager])
 
   const refreshAvailability = useCallback(
     async (options?: { force?: boolean }): Promise<LiveChatAvailability> => {
       const epoch = ++probeEpochRef.current
       if (options?.force) {
+        unreadTrackerRef.current.reset()
         tokenManager.clear()
       }
       if (availabilityRef.current !== 'enabled' || options?.force) {
@@ -234,7 +245,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
           try {
             const boot = await fetchChatBootstrap(tokenManager)
             if (mountedRef.current && epoch === probeEpochRef.current) {
-              setUnreadCountState(Math.max(0, boot.unreadCount))
+              setUnreadCount(boot.unreadCount, boot.version)
             }
           } catch {
             // Unread badge will sync when stream/view connects.
@@ -243,21 +254,21 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
         }
         if (result.status === 'disabled') {
           setAvailabilitySync('disabled')
-          setUnreadCountState(0)
+          resetUnreadCount()
           setDrawerOpen(false)
           setActiveToast(null)
           return 'disabled'
         }
         if (result.status === 'forbidden') {
           setAvailabilitySync('forbidden')
-          setUnreadCountState(0)
+          resetUnreadCount()
           setDrawerOpen(false)
           setActiveToast(null)
           return 'forbidden'
         }
         if (result.status === 'unauthenticated') {
           setAvailabilitySync('guest')
-          setUnreadCountState(0)
+          resetUnreadCount()
           setDrawerOpen(false)
           setActiveToast(null)
           return 'guest'
@@ -274,7 +285,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
         return 'unavailable'
       }
     },
-    [setAvailabilitySync, tokenManager]
+    [resetUnreadCount, setAvailabilitySync, setUnreadCount, tokenManager]
   )
 
   // Strictly zero requests for unauthenticated visitors and strictly single probe per
@@ -309,7 +320,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       lastAutoProbedKeyRef.current = null
       setDrawerOpen(false)
       setActiveToast(null)
-      setUnreadCountState(0)
+      resetUnreadCount()
       setSessionVersion((v) => v + 1)
 
       if (isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)) {
@@ -323,7 +334,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
         setAvailabilitySync('guest')
       }
     })
-  }, [browserPathname, pathname, refreshAvailability, sessionVersion, setAvailabilitySync, tokenManager])
+  }, [browserPathname, pathname, refreshAvailability, resetUnreadCount, sessionVersion, setAvailabilitySync, tokenManager])
 
   // Mutual exclusion with other contact popovers.
   useEffect(() => {
@@ -385,6 +396,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       if (!mountedRef.current || availabilityRef.current !== 'enabled') return
       if (onPaymentRouteRef.current) return
       if (!isIncomingSupportMessage(message)) return
+      if (message.isDeleted || message.isEdited) return
       if (!notificationDeduperRef.current.markAndCheckNew(message.id)) return
 
       const hidden = readDocumentPresenceVisibility() === 'hidden'
@@ -451,6 +463,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
           surface: 'site',
           visibility: initialVisibility,
           clientPlatform: 'web',
+          readVersion: true,
           signal: nextController.signal,
           onOpen: () => {
             backoffMs = 3_000
@@ -470,15 +483,17 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
               return
             }
             if (event.type === 'unread.updated') {
-              setUnreadCountState(Math.max(0, event.unreadCount))
+              setUnreadCount(event.unreadCount, event.version)
             } else if (
               event.type === 'message.upserted' &&
-              isIncomingSupportMessage(event.message)
+              isIncomingSupportMessage(event.message) &&
+              !event.message.isDeleted &&
+              !event.message.isEdited
             ) {
               notifyIncomingSupportMessage(event.message)
               void fetchChatBootstrap(tokenManager)
                 .then((boot) => {
-                  if (!disposed) setUnreadCountState(Math.max(0, boot.unreadCount))
+                  if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
                 })
                 .catch(() => {})
             }
@@ -508,7 +523,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       if (nextVis === 'visible') {
         void fetchChatBootstrap(tokenManager)
           .then((boot) => {
-            if (!disposed) setUnreadCountState(Math.max(0, boot.unreadCount))
+            if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
           })
           .catch(() => {})
       }
@@ -530,7 +545,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       }
       void fetchChatBootstrap(tokenManager)
         .then((boot) => {
-          if (!disposed) setUnreadCountState(Math.max(0, boot.unreadCount))
+          if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
         })
         .catch(() => {})
     }
@@ -566,6 +581,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     notifyIncomingSupportMessage,
     onFullScreenMessagesRoute,
     onIsolatedNoProbeRoute,
+    setUnreadCount,
     tokenManager,
   ])
 

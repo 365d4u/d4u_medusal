@@ -14,7 +14,7 @@ import {
   type RefObject,
 } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { ChatEmojiPicker } from '@/components/live-chat/ChatEmojiPicker'
@@ -30,6 +30,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  EditPencilIcon,
   EmojiIcon,
   ExpandIcon,
   ExternalLinkIcon,
@@ -47,6 +48,7 @@ import {
   StatusFailedIcon,
   StatusSendingIcon,
   StatusSentIcon,
+  UnsendIcon,
   UserAvatarIcon,
   VideoIcon,
   VolumeIcon,
@@ -65,12 +67,15 @@ import {
 import {
   CHAT_VIDEO_BOX_HEIGHT,
   CHAT_VIDEO_BOX_WIDTH,
+  DEFAULT_EDIT_RECALL_CONFIG,
   LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
   buildReplyToPreview,
+  canEditChatMessage,
   canReactToMessage,
+  canRecallChatMessage,
   clearChatMediaUrlCache,
   clearChatPlaybackUrlCache,
   computeChatImageBox,
@@ -112,7 +117,7 @@ export interface OmniLiveChatProps {
   customerEmail?: string | null
   initialProductContext?: LiveChatProductContext | null
   onProductContextConsumed?: () => void
-  onUnreadCountChange?: (count: number) => void
+  onUnreadCountChange?: (count: number, version?: string | null) => void
   onSessionInvalid?: () => void
   onClose?: () => void
 }
@@ -976,12 +981,22 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isHighlighted,
   isActionBarOpen,
   isReactionPickerExpanded,
+  isMoreMenuOpen,
+  isConfirmingRecall,
+  isRecalling,
+  canEdit,
+  canRecall,
   reactionPlacement,
   onToggleActionBar,
   onOpenExtendedReactionPicker,
+  onToggleMoreMenu,
   onCloseActionBar,
   onToggleReaction,
   onReply,
+  onStartEdit,
+  onRequestRecallConfirm,
+  onCancelRecallConfirm,
+  onConfirmRecall,
   onJumpToMessage,
   onRetry,
   resolveMediaUrl,
@@ -994,12 +1009,22 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isHighlighted: boolean
   isActionBarOpen: boolean
   isReactionPickerExpanded: boolean
+  isMoreMenuOpen: boolean
+  isConfirmingRecall: boolean
+  isRecalling: boolean
+  canEdit: boolean
+  canRecall: boolean
   reactionPlacement: 'top' | 'bottom'
   onToggleActionBar: (messageId: string, anchorEl: HTMLElement | null) => void
   onOpenExtendedReactionPicker: (messageId: string, anchorEl: HTMLElement | null) => void
+  onToggleMoreMenu: (messageId: string, anchorEl: HTMLElement | null) => void
   onCloseActionBar: () => void
   onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: ClientChatMessage) => void
+  onStartEdit: (message: ClientChatMessage) => void
+  onRequestRecallConfirm: (messageId: string) => void
+  onCancelRecallConfirm: () => void
+  onConfirmRecall: (messageId: string) => void
   onJumpToMessage: (messageId: string) => void
   onRetry: (clientMessageId: string) => void
   resolveMediaUrl: (uploadId: string) => Promise<string>
@@ -1009,21 +1034,25 @@ const ChatMessageRow = memo(function ChatMessageRow({
   ) => Promise<{ url: string; mimeType: string }>
 }) {
   const mine = message.senderRole === 'customer'
+  const isDeleted = Boolean(message.isDeleted)
   const channelTag = formatChannelHeaderTag(message.channel)
-  const isFailed = message.localStatus === 'failed' || message.deliveryStatus === 'failed'
+  const isFailed =
+    !isDeleted && (message.localStatus === 'failed' || message.deliveryStatus === 'failed')
   const isSending =
+    !isDeleted &&
     !isFailed &&
     (message.localStatus === 'sending' ||
       (mine && message.deliveryStatus === 'queued'))
-  const canReply = !message.localStatus
-  const canReact = canReactToMessage(message)
+  const canReply = !message.localStatus && !isDeleted
+  const canReact = !isDeleted && canReactToMessage(message)
+  const hasMutationActions = !isDeleted && (canEdit || canRecall)
   const customerReaction = useMemo(
     () => getCustomerReactionEmoji(message),
     [message]
   )
   const reactionPills = useMemo(
-    () => aggregateMessageReactions(message.reactions),
-    [message.reactions]
+    () => (isDeleted ? [] : aggregateMessageReactions(message.reactions)),
+    [isDeleted, message.reactions]
   )
   const previewMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -1034,19 +1063,21 @@ const ChatMessageRow = memo(function ChatMessageRow({
   }, [message.localPreviews])
 
   const formattedTime = formatMessageTime(message.occurredAt)
-  const deliveryState: 'failed' | 'sending' | 'delivered' | 'sent' | null = !mine
-    ? null
-    : isFailed
-      ? 'failed'
-      : isSending
-        ? 'sending'
-        : message.channel === 'live_chat'
-          ? message.deliveryStatus === 'delivered'
-            ? 'delivered'
-            : message.deliveryStatus === 'sent'
-              ? 'sent'
-              : null
-          : null
+  const editedTimeLabel = message.editedAt ? formatMessageTime(message.editedAt) : ''
+  const deliveryState: 'failed' | 'sending' | 'delivered' | 'sent' | null =
+    !mine || isDeleted
+      ? null
+      : isFailed
+        ? 'failed'
+        : isSending
+          ? 'sending'
+          : message.channel === 'live_chat'
+            ? message.deliveryStatus === 'delivered'
+              ? 'delivered'
+              : message.deliveryStatus === 'sent'
+                ? 'sent'
+                : null
+            : null
 
   const deliveryStatusIndicator = (() => {
     if (!mine || !deliveryState) return null
@@ -1134,7 +1165,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   const handleBubbleTap = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      if (!canReply && !canReact) return
+      if (!canReply && !canReact && !hasMutationActions) return
       const target = event.target as Element | null
       if (target?.closest('a, button, dialog, input, textarea')) return
       if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
@@ -1143,12 +1174,12 @@ const ChatMessageRow = memo(function ChatMessageRow({
       }
       onToggleActionBar(message.id, event.currentTarget)
     },
-    [canReact, canReply, message.id, onToggleActionBar]
+    [canReact, canReply, hasMutationActions, message.id, onToggleActionBar]
   )
 
-  const showFloatingCapsule = canReply || canReact
+  const showFloatingCapsule = !isDeleted && (canReply || canReact || hasMutationActions)
   const capsuleVisibleClass =
-    isActionBarOpen || isReactionPickerExpanded
+    isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen
       ? 'opacity-100 pointer-events-auto'
       : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
 
@@ -1347,7 +1378,70 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     <span>Reply</span>
                   </button>
                 ) : null}
+
+                {hasMutationActions ? (
+                  <>
+                    {canReact || canReply ? (
+                      <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label="More message actions"
+                      aria-expanded={isMoreMenuOpen}
+                      aria-haspopup="menu"
+                      data-testid="live-chat-msg-more-btn"
+                      onClick={(e) => onToggleMoreMenu(message.id, e.currentTarget)}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                        isMoreMenuOpen
+                          ? 'bg-[#0b0b0b] text-white'
+                          : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                      }`}
+                    >
+                      <MoreHorizontalIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : null}
               </div>
+
+              {hasMutationActions && isMoreMenuOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Message options"
+                  data-testid="live-chat-msg-more-menu"
+                  className="mt-1.5 min-w-[132px] rounded-[12px] border border-[#dfd9cf] bg-white p-1 shadow-[0_10px_28px_rgba(11,11,11,0.12)]"
+                >
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="live-chat-msg-edit-btn"
+                      onClick={() => {
+                        onCloseActionBar()
+                        onStartEdit(message)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#0b0b0b] transition-colors hover:bg-[#f4f2ee] cursor-pointer"
+                    >
+                      <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#5c564e]" />
+                      <span>Edit</span>
+                    </button>
+                  ) : null}
+                  {canRecall ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="live-chat-msg-unsend-btn"
+                      onClick={() => {
+                        onCloseActionBar()
+                        onRequestRecallConfirm(message.id)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#b42318] transition-colors hover:bg-[#fff5f4] cursor-pointer"
+                    >
+                      <UnsendIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>Unsend</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
               {canReact && isReactionPickerExpanded && reactionPlacement === 'bottom' ? (
                 <div className="mt-1.5">
@@ -1363,82 +1457,92 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
           {mine ? deliveryStatusIndicator : null}
 
-          {/* Architectural Message Bubble */}
-          <div
-            onClick={handleBubbleTap}
-            className={`min-w-0 px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
-              mine
-                ? `${
-                    deliveryState === 'failed'
-                      ? 'max-w-[calc(100%-74px)]'
-                      : 'max-w-[calc(100%-24px)]'
-                  } rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white`
-                : 'max-w-[88%] rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
-            } ${isSending ? 'opacity-80' : ''}`}
-          >
-            {message.replyTo ? (
-              <QuotedReplyBlock
-                replyTo={message.replyTo}
-                referencedMessage={referencedReplyMessage}
-                mine={mine}
-                onJumpToMessage={onJumpToMessage}
-              />
-            ) : null}
+          {/* Recalled Tombstone Capsule OR Architectural Message Bubble */}
+          {isDeleted ? (
+            <div
+              data-testid="live-chat-recalled-message"
+              data-recalled-by={mine ? 'customer' : 'support'}
+              className="max-w-[85%] rounded-[14px] border border-[#ebe6de] bg-[#faf9f6] px-3.5 py-2 text-[12.5px] italic leading-[1.45] text-[#8a8278] select-none"
+            >
+              {mine ? 'You unsent a message' : '365D4U Support unsent a message'}
+            </div>
+          ) : (
+            <div
+              onClick={handleBubbleTap}
+              className={`min-w-0 px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
+                mine
+                  ? `${
+                      deliveryState === 'failed'
+                        ? 'max-w-[calc(100%-74px)]'
+                        : 'max-w-[calc(100%-24px)]'
+                    } rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white`
+                  : 'max-w-[88%] rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
+              } ${isSending ? 'opacity-80' : ''}`}
+            >
+              {message.replyTo ? (
+                <QuotedReplyBlock
+                  replyTo={message.replyTo}
+                  referencedMessage={referencedReplyMessage}
+                  mine={mine}
+                  onJumpToMessage={onJumpToMessage}
+                />
+              ) : null}
 
-            {message.context || message.localProductCard ? (
-              <ProductContextMessageCard
-                context={message.context}
-                localProductCard={message.localProductCard}
-                mine={mine}
-              />
-            ) : null}
+              {message.context || message.localProductCard ? (
+                <ProductContextMessageCard
+                  context={message.context}
+                  localProductCard={message.localProductCard}
+                  mine={mine}
+                />
+              ) : null}
 
-            {message.cards?.map((card, idx) => (
-              <div
-                key={`${message.id}-card-${idx}`}
-                className={`rounded-[10px] border px-3 py-2 text-left ${
-                  mine
-                    ? 'border-white/15 bg-white/10 text-white'
-                    : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
-                }`}
-              >
-                {card.title ? (
-                  <p className="m-0 text-[12.5px] font-medium leading-snug">
-                    {card.title}
-                  </p>
-                ) : null}
-                {card.description ? (
-                  <p
-                    className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
-                      mine ? 'text-white/80' : 'text-[#5c564e]'
-                    }`}
-                  >
-                    {card.description}
-                  </p>
-                ) : null}
-              </div>
-            ))}
+              {message.cards?.map((card, idx) => (
+                <div
+                  key={`${message.id}-card-${idx}`}
+                  className={`rounded-[10px] border px-3 py-2 text-left ${
+                    mine
+                      ? 'border-white/15 bg-white/10 text-white'
+                      : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
+                  }`}
+                >
+                  {card.title ? (
+                    <p className="m-0 text-[12.5px] font-medium leading-snug">
+                      {card.title}
+                    </p>
+                  ) : null}
+                  {card.description ? (
+                    <p
+                      className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
+                        mine ? 'text-white/80' : 'text-[#5c564e]'
+                      }`}
+                    >
+                      {card.description}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
 
-            {message.attachments.length > 0 ? (
-              <div className="space-y-2">
-                {message.attachments.map((att) => (
-                  <PrivateChatMediaItem
-                    key={`${message.id}-${att.uploadId}`}
-                    attachment={att}
-                    localPreviewUrl={previewMap.get(att.uploadId)}
-                    resolveMediaUrl={resolveMediaUrl}
-                    resolveVideoPlaybackUrl={resolveVideoPlaybackUrl}
-                  />
-                ))}
-              </div>
-            ) : null}
+              {message.attachments.length > 0 ? (
+                <div className="space-y-2">
+                  {message.attachments.map((att) => (
+                    <PrivateChatMediaItem
+                      key={`${message.id}-${att.uploadId}`}
+                      attachment={att}
+                      localPreviewUrl={previewMap.get(att.uploadId)}
+                      resolveMediaUrl={resolveMediaUrl}
+                      resolveVideoPlaybackUrl={resolveVideoPlaybackUrl}
+                    />
+                  ))}
+                </div>
+              ) : null}
 
-            {message.text ? (
-              <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {message.text}
-              </p>
-            ) : null}
-          </div>
+              {message.text ? (
+                <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {message.text}
+                </p>
+              ) : null}
+            </div>
+          )}
         </div>
 
         {mine ? avatarSlot : null}
@@ -1505,6 +1609,51 @@ const ChatMessageRow = memo(function ChatMessageRow({
           })}
         </div>
       ) : null}
+
+      {/* Restrained Edited Label (outside bubble so Option B icon & 28px avatars never shift) */}
+      {message.isEdited && !isDeleted ? (
+        <span
+          data-testid="live-chat-edited-badge"
+          title={editedTimeLabel ? `Edited · ${editedTimeLabel}` : 'Edited'}
+          className={`mt-0.5 text-[10px] leading-none text-[#9a9389] ${
+            mine ? 'pr-9' : 'pl-9'
+          }`}
+        >
+          Edited
+        </span>
+      ) : null}
+
+      {/* Inline Solid Unsend Confirmation Strip (placed below bubble/pills so reactions stay anchored to bubble edge) */}
+      {isConfirmingRecall && !isDeleted ? (
+        <div
+          role="alertdialog"
+          aria-label="Confirm unsend message"
+          data-testid="live-chat-unsend-confirm"
+          className={`mt-1.5 flex items-center gap-2 rounded-[10px] border border-[#dfd9cf] bg-white px-2.5 py-1.5 text-[11.5px] shadow-[0_6px_18px_rgba(11,11,11,0.08)] ${
+            mine ? 'mr-9' : 'ml-9'
+          }`}
+        >
+          <span className="text-[#4e4942]">Unsend this message?</span>
+          <button
+            type="button"
+            data-testid="live-chat-unsend-cancel-btn"
+            disabled={isRecalling}
+            onClick={onCancelRecallConfirm}
+            className="rounded-full border border-[#dfd9cf] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] disabled:opacity-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="live-chat-unsend-confirm-btn"
+            disabled={isRecalling}
+            onClick={() => onConfirmRecall(message.id)}
+            className="rounded-full bg-[#b42318] px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-[#991b1b] disabled:opacity-50 cursor-pointer"
+          >
+            {isRecalling ? 'Unsending…' : 'Unsend'}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 })
@@ -1522,24 +1671,9 @@ export function OmniLiveChat({
   onClose,
 }: OmniLiveChatProps) {
   const router = useRouter()
+  const pathname = typeof usePathname === 'function' ? usePathname() : ''
+  const isLegacyChatHistoryRoute = pathname === '/account/chat-history'
   const liveChatCtx = useOptionalLiveChat()
-  const chat = useOmniChat({
-    enabled,
-    tokenManager,
-    onUnreadCountChange,
-    onSessionInvalid,
-    onIncomingSupportMessage: liveChatCtx?.notifyIncomingSupportMessage,
-    onKnownMessagesLoaded: liveChatCtx?.seedKnownMessageIds,
-  })
-
-  const activeToken = tokenManager?.current?.token
-  const customerMonogram = useMemo(() => {
-    const tokenIdentity = readCustomerIdentityFromChatToken(activeToken)
-    return extractCustomerMonogram({
-      displayName: customerDisplayName || tokenIdentity.displayName,
-      email: customerEmail || tokenIdentity.email,
-    })
-  }, [activeToken, customerDisplayName, customerEmail])
 
   const [draft, setDraft] = useState('')
   const [attachedProduct, setAttachedProduct] =
@@ -1547,6 +1681,12 @@ export function OmniLiveChat({
       sanitizeProductContext(initialProductContext)
     )
   const [replyingTo, setReplyingTo] = useState<ChatReplyTo | null>(null)
+  const [editingMessage, setEditingMessage] = useState<ClientChatMessage | null>(null)
+  const [confirmRecallMessageId, setConfirmRecallMessageId] = useState<string | null>(null)
+  const [moreMenuMessageId, setMoreMenuMessageId] = useState<string | null>(null)
+  const [mutationError, setMutationError] = useState<string | null>(null)
+  const [isMutating, setIsMutating] = useState(false)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [composerEmojiOpen, setComposerEmojiOpen] = useState(false)
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
@@ -1556,6 +1696,46 @@ export function OmniLiveChat({
   const [channelMenuOpen, setChannelMenuOpen] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
+
+  const handleMessageDeletedCleanup = useCallback((deletedId: string) => {
+    setReplyingTo((curr) => (curr?.id === deletedId ? null : curr))
+    setEditingMessage((curr) => {
+      if (curr?.id === deletedId) {
+        setDraft('')
+        return null
+      }
+      return curr
+    })
+    setConfirmRecallMessageId((curr) => (curr === deletedId ? null : curr))
+    setMoreMenuMessageId((curr) => (curr === deletedId ? null : curr))
+    setActiveActionMessageId((curr) => {
+      if (curr === deletedId) {
+        setReactionPickerExpanded(false)
+        return null
+      }
+      return curr
+    })
+  }, [])
+
+  const chat = useOmniChat({
+    enabled,
+    tokenManager,
+    onUnreadCountChange,
+    onSessionInvalid,
+    onIncomingSupportMessage: liveChatCtx?.notifyIncomingSupportMessage,
+    onKnownMessagesLoaded: liveChatCtx?.seedKnownMessageIds,
+    onMessageDeleted: handleMessageDeletedCleanup,
+  })
+  const editRecallConfig = chat.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG
+
+  const activeToken = tokenManager?.current?.token
+  const customerMonogram = useMemo(() => {
+    const tokenIdentity = readCustomerIdentityFromChatToken(activeToken)
+    return extractCustomerMonogram({
+      displayName: customerDisplayName || tokenIdentity.displayName,
+      email: customerEmail || tokenIdentity.email,
+    })
+  }, [activeToken, customerDisplayName, customerEmail])
 
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -1567,10 +1747,23 @@ export function OmniLiveChat({
   const externalChannelsPopoverRef = useRef<HTMLDivElement | null>(null)
   const externalChannelsTriggerRef = useRef<HTMLButtonElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const readDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const visibleMessageIdsRef = useRef<Set<string>>(new Set())
+  const messagesListRef = useRef<ClientChatMessage[]>(chat.messages)
+  messagesListRef.current = chat.messages
   const prevScrollHeightRef = useRef<number | null>(null)
   const prevMessageCountRef = useRef(0)
   const isAtBottomRef = useRef(true)
   isAtBottomRef.current = isAtBottom
+
+  // Periodically refresh edit/recall time-window state so options hide cleanly 5s before expiry.
+  useEffect(() => {
+    if (!enabled || !editRecallConfig.enabled) return
+    const timer = setInterval(() => {
+      setNowMs(Date.now())
+    }, 10_000)
+    return () => clearInterval(timer)
+  }, [editRecallConfig.enabled, enabled])
 
   useEffect(() => {
     const safe = sanitizeProductContext(initialProductContext)
@@ -1579,10 +1772,14 @@ export function OmniLiveChat({
     }
   }, [initialProductContext])
 
-  // Clear reply target and open overlays when chat is disabled or session changes.
+  // Clear reply/edit targets and open overlays when chat is disabled or session changes.
   useEffect(() => {
     if (!enabled) {
       setReplyingTo(null)
+      setEditingMessage(null)
+      setConfirmRecallMessageId(null)
+      setMoreMenuMessageId(null)
+      setMutationError(null)
       setComposerEmojiOpen(false)
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
@@ -1596,6 +1793,10 @@ export function OmniLiveChat({
       clearChatMediaUrlCache()
       clearChatPlaybackUrlCache()
       setReplyingTo(null)
+      setEditingMessage(null)
+      setConfirmRecallMessageId(null)
+      setMoreMenuMessageId(null)
+      setMutationError(null)
       setComposerEmojiOpen(false)
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
@@ -1610,7 +1811,10 @@ export function OmniLiveChat({
       showExternalChannels ||
       channelMenuOpen ||
       composerEmojiOpen ||
+      moreMenuMessageId !== null ||
+      confirmRecallMessageId !== null ||
       activeActionMessageId !== null ||
+      editingMessage !== null ||
       replyingTo !== null
     if (!hasOpenOverlay || typeof window === 'undefined') return
     const handleEscape = (event: globalThis.KeyboardEvent) => {
@@ -1623,16 +1827,33 @@ export function OmniLiveChat({
         setChannelMenuOpen(false)
       } else if (composerEmojiOpen) {
         setComposerEmojiOpen(false)
+      } else if (moreMenuMessageId !== null) {
+        setMoreMenuMessageId(null)
+      } else if (confirmRecallMessageId !== null) {
+        setConfirmRecallMessageId(null)
       } else if (activeActionMessageId !== null) {
         setActiveActionMessageId(null)
         setReactionPickerExpanded(false)
+      } else if (editingMessage) {
+        setEditingMessage(null)
+        setDraft('')
+        setMutationError(null)
       } else if (replyingTo) {
         setReplyingTo(null)
       }
     }
     window.addEventListener('keydown', handleEscape, true)
     return () => window.removeEventListener('keydown', handleEscape, true)
-  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, replyingTo, showExternalChannels])
+  }, [
+    activeActionMessageId,
+    channelMenuOpen,
+    composerEmojiOpen,
+    confirmRecallMessageId,
+    editingMessage,
+    moreMenuMessageId,
+    replyingTo,
+    showExternalChannels,
+  ])
 
   // Close popovers when clicking outside.
   useEffect(() => {
@@ -1640,6 +1861,7 @@ export function OmniLiveChat({
       (!showExternalChannels &&
         !channelMenuOpen &&
         !composerEmojiOpen &&
+        moreMenuMessageId === null &&
         activeActionMessageId === null) ||
       typeof document === 'undefined'
     ) {
@@ -1669,17 +1891,24 @@ export function OmniLiveChat({
           setComposerEmojiOpen(false)
         }
       }
-      if (activeActionMessageId !== null) {
+      if (activeActionMessageId !== null || moreMenuMessageId !== null) {
         const el = target instanceof Element ? target : target.parentElement
         if (!el?.closest('[data-reaction-popover-root="true"]')) {
           setActiveActionMessageId(null)
           setReactionPickerExpanded(false)
+          setMoreMenuMessageId(null)
         }
       }
     }
     document.addEventListener('pointerdown', handlePointerDown)
     return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, showExternalChannels])
+  }, [
+    activeActionMessageId,
+    channelMenuOpen,
+    composerEmojiOpen,
+    moreMenuMessageId,
+    showExternalChannels,
+  ])
 
   const computePlacementForAnchor = useCallback((anchorEl: HTMLElement | null) => {
     const scroller = scrollerRef.current
@@ -1695,8 +1924,10 @@ export function OmniLiveChat({
 
   const handleToggleActionBar = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
+      setNowMs(Date.now())
       setComposerEmojiOpen(false)
       setChannelMenuOpen(false)
+      setMoreMenuMessageId(null)
       setActiveActionMessageId((current) => {
         if (current === messageId) {
           setReactionPickerExpanded(false)
@@ -1714,6 +1945,7 @@ export function OmniLiveChat({
     (messageId: string, anchorEl: HTMLElement | null) => {
       setComposerEmojiOpen(false)
       setChannelMenuOpen(false)
+      setMoreMenuMessageId(null)
       setReactionPlacement(computePlacementForAnchor(anchorEl))
       if (activeActionMessageId === messageId && reactionPickerExpanded) {
         setReactionPickerExpanded(false)
@@ -1726,10 +1958,85 @@ export function OmniLiveChat({
     [activeActionMessageId, computePlacementForAnchor, reactionPickerExpanded]
   )
 
+  const handleToggleMoreMenu = useCallback(
+    (messageId: string, anchorEl: HTMLElement | null) => {
+      setNowMs(Date.now())
+      setComposerEmojiOpen(false)
+      setChannelMenuOpen(false)
+      setReactionPickerExpanded(false)
+      setReactionPlacement(computePlacementForAnchor(anchorEl))
+      setMoreMenuMessageId((current) => {
+        if (current === messageId) {
+          return null
+        }
+        setActiveActionMessageId(messageId)
+        return messageId
+      })
+    },
+    [computePlacementForAnchor]
+  )
+
   const handleCloseActionBar = useCallback(() => {
     setActiveActionMessageId(null)
     setReactionPickerExpanded(false)
+    setMoreMenuMessageId(null)
   }, [])
+
+  const handleStartEdit = useCallback((target: ClientChatMessage) => {
+    setNowMs(Date.now())
+    setReplyingTo(null)
+    setConfirmRecallMessageId(null)
+    setMutationError(null)
+    setEditingMessage(target)
+    setDraft(target.text ?? '')
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const input = textareaRef.current
+        if (!input) return
+        input.focus({ preventScroll: true })
+        try {
+          const end = input.value.length
+          input.setSelectionRange(end, end)
+        } catch {
+          // Ignore selection errors.
+        }
+      })
+    }
+  }, [])
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingMessage(null)
+    setDraft('')
+    setMutationError(null)
+  }, [])
+
+  const handleRequestRecallConfirm = useCallback((messageId: string) => {
+    setNowMs(Date.now())
+    setMutationError(null)
+    setConfirmRecallMessageId(messageId)
+  }, [])
+
+  const handleCancelRecallConfirm = useCallback(() => {
+    setConfirmRecallMessageId(null)
+  }, [])
+
+  const handleConfirmRecall = useCallback(
+    async (messageId: string) => {
+      if (isMutating) return
+      setIsMutating(true)
+      setMutationError(null)
+      try {
+        const res = await chat.recallMessage(messageId)
+        if (!res.ok && res.error) {
+          setMutationError(res.error)
+        }
+      } finally {
+        setIsMutating(false)
+        setConfirmRecallMessageId(null)
+      }
+    },
+    [chat, isMutating]
+  )
 
   const handleToggleMessageReaction = useCallback(
     (messageId: string, emoji: string) => {
@@ -1777,6 +2084,8 @@ export function OmniLiveChat({
   const handleSelectReply = useCallback((target: ClientChatMessage) => {
     const preview = buildReplyToPreview(target)
     if (!preview) return
+    setEditingMessage(null)
+    setMutationError(null)
     setReplyingTo(preview)
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
@@ -1845,16 +2154,10 @@ export function OmniLiveChat({
     const nextCount = chat.messages.length
     prevMessageCountRef.current = nextCount
 
-    const isTabVisible =
-      typeof document === 'undefined' || document.visibilityState !== 'hidden'
-
     if (prevCount === 0 && nextCount > 0) {
       box.scrollTop = box.scrollHeight
       setIsAtBottom(true)
       setUnseenBelowCount(0)
-      if (isTabVisible) {
-        void chat.markReadToLatest()
-      }
       return
     }
 
@@ -1864,37 +2167,115 @@ export function OmniLiveChat({
         box.scrollTop = box.scrollHeight
         setIsAtBottom(true)
         setUnseenBelowCount(0)
-        if (isTabVisible || newest?.senderRole === 'customer') {
-          void chat.markReadToLatest()
-        }
       } else {
         setUnseenBelowCount((c) => c + (nextCount - prevCount))
       }
     }
-  }, [chat.messages, chat.markReadToLatest])
+  }, [chat.messages])
 
-  // Mark read when unreadCount rises while user is actively viewing the bottom in foreground,
-  // and mark read upon returning to the foreground tab so background <title> unread badges stay accurate.
-  useEffect(() => {
-    const isTabVisible =
-      typeof document === 'undefined' || document.visibilityState !== 'hidden'
-    if (chat.unreadCount > 0 && isAtBottom && isTabVisible) {
-      void chat.markReadToLatest()
+  // Item 839 True-Read Visibility Gate:
+  // Only submit POST /v1/chat/read after rendered messages are genuinely intersecting the
+  // foreground viewport for ~300ms (never in background, drawer closed, legacy /account/chat-history,
+  // during customer self-send, or while smooth scrolling has not settled).
+  const cancelPendingReadDwell = useCallback(() => {
+    if (readDwellTimerRef.current !== null) {
+      clearTimeout(readDwellTimerRef.current)
+      readDwellTimerRef.current = null
     }
-  }, [chat.unreadCount, isAtBottom, chat.markReadToLatest])
+  }, [])
+
+  const scheduleVisibleReadFlush = useCallback(() => {
+    cancelPendingReadDwell()
+    if (!enabled || isLegacyChatHistoryRoute) return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return
+    }
+    if (visibleMessageIdsRef.current.size === 0) return
+
+    readDwellTimerRef.current = setTimeout(() => {
+      readDwellTimerRef.current = null
+      if (!enabled || isLegacyChatHistoryRoute) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return
+      }
+      const visibleIds = visibleMessageIdsRef.current
+      if (visibleIds.size === 0) return
+      const visibleMessages = messagesListRef.current.filter((m) =>
+        visibleIds.has(m.id)
+      )
+      if (visibleMessages.length > 0) {
+        void chat.markVisibleRead(visibleMessages)
+      }
+    }, 300)
+  }, [cancelPendingReadDwell, chat, enabled, isLegacyChatHistoryRoute])
 
   useEffect(() => {
-    if (typeof document === 'undefined') return
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && isAtBottomRef.current) {
-        void chat.markReadToLatest()
+    const box = scrollerRef.current
+    if (!enabled || isLegacyChatHistoryRoute || !box) {
+      cancelPendingReadDwell()
+      visibleMessageIdsRef.current.clear()
+      return
+    }
+
+    const visibleIds = visibleMessageIdsRef.current
+    visibleIds.clear()
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const msgId = entry.target.getAttribute('data-message-id')
+            if (!msgId) continue
+            if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+              visibleIds.add(msgId)
+            } else {
+              visibleIds.delete(msgId)
+            }
+          }
+          if (visibleIds.size > 0) {
+            scheduleVisibleReadFlush()
+          } else {
+            cancelPendingReadDwell()
+          }
+        },
+        { root: box, threshold: [0, 0.5] }
+      )
+
+      const nodes = box.querySelectorAll<HTMLElement>('[data-message-id]')
+      nodes.forEach((node) => observer.observe(node))
+
+      const handleVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          scheduleVisibleReadFlush()
+        } else {
+          cancelPendingReadDwell()
+        }
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibility)
+      }
+
+      return () => {
+        observer.disconnect()
+        cancelPendingReadDwell()
+        visibleIds.clear()
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleVisibility)
+        }
       }
     }
-    document.addEventListener('visibilitychange', handleVisibility)
+
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility)
+      cancelPendingReadDwell()
+      visibleIds.clear()
     }
-  }, [chat.markReadToLatest])
+  }, [
+    cancelPendingReadDwell,
+    chat.messages,
+    enabled,
+    isLegacyChatHistoryRoute,
+    scheduleVisibleReadFlush,
+  ])
 
   const handleLoadOlder = useCallback(async () => {
     const box = scrollerRef.current
@@ -1915,9 +2296,6 @@ export function OmniLiveChat({
     setIsAtBottom(nearBottom)
     if (nearBottom) {
       setUnseenBelowCount(0)
-      if (chat.unreadCount > 0) {
-        void chat.markReadToLatest()
-      }
     }
     if (box.scrollTop <= 120 && chat.hasMore && !chat.loadingOlder && !chat.loading) {
       void handleLoadOlder()
@@ -1941,6 +2319,40 @@ export function OmniLiveChat({
   )
 
   const handleSend = useCallback(async () => {
+    if (editingMessage) {
+      if (isMutating) return
+      const trimmed = draft.trim()
+      if (!trimmed) return
+      if (trimmed.length > editRecallConfig.maxEditChars) {
+        setMutationError(
+          `Messages can be up to ${editRecallConfig.maxEditChars} characters.`
+        )
+        return
+      }
+      // Exit silently if text is unchanged.
+      if (trimmed === (editingMessage.text ?? '').trim()) {
+        setEditingMessage(null)
+        setDraft('')
+        setMutationError(null)
+        return
+      }
+      setIsMutating(true)
+      setMutationError(null)
+      try {
+        const res = await chat.editMessage(editingMessage.id, trimmed)
+        if (res.ok) {
+          setEditingMessage(null)
+          setDraft('')
+          setComposerEmojiOpen(false)
+        } else if (res.error) {
+          setMutationError(res.error)
+        }
+      } finally {
+        setIsMutating(false)
+      }
+      return
+    }
+
     if (isUploading) return
 
     const hasReadyUploads = chat.pendingUploads.some((u) => u.status === 'ready')
@@ -1961,9 +2373,25 @@ export function OmniLiveChat({
       replyTo: replyToSend,
       replyToMessageId: replyToSend?.id,
     })
-  }, [attachedProduct, chat, draft, isUploading, onProductContextConsumed, replyingTo])
+  }, [
+    attachedProduct,
+    chat,
+    draft,
+    editRecallConfig.maxEditChars,
+    editingMessage,
+    isMutating,
+    isUploading,
+    onProductContextConsumed,
+    replyingTo,
+  ])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && editingMessage) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleCancelEdit()
+      return
+    }
     if (event.key === 'Escape' && replyingTo) {
       event.preventDefault()
       event.stopPropagation()
@@ -2006,11 +2434,14 @@ export function OmniLiveChat({
   const activeFilterLabel =
     chat.channel === 'all' ? 'All Channels' : formatChannelFilterLabel(chat.channel)
 
-  const canSend =
-    (draft.trim().length > 0 ||
-      chat.pendingUploads.some((u) => u.status === 'ready') ||
-      Boolean(attachedProduct)) &&
-    !isUploading
+  const isEditOverLimit =
+    Boolean(editingMessage) && draft.trim().length > editRecallConfig.maxEditChars
+  const canSend = editingMessage
+    ? draft.trim().length > 0 && !isEditOverLimit && !isMutating
+    : (draft.trim().length > 0 ||
+        chat.pendingUploads.some((u) => u.status === 'ready') ||
+        Boolean(attachedProduct)) &&
+      !isUploading
 
   const isDrawer = variant === 'drawer'
 
@@ -2335,12 +2766,22 @@ export function OmniLiveChat({
                     isReactionPickerExpanded={
                       activeActionMessageId === msg.id && reactionPickerExpanded
                     }
+                    isMoreMenuOpen={moreMenuMessageId === msg.id}
+                    isConfirmingRecall={confirmRecallMessageId === msg.id}
+                    isRecalling={isMutating && confirmRecallMessageId === msg.id}
+                    canEdit={canEditChatMessage(msg, editRecallConfig, nowMs)}
+                    canRecall={canRecallChatMessage(msg, editRecallConfig, nowMs)}
                     reactionPlacement={reactionPlacement}
                     onToggleActionBar={handleToggleActionBar}
                     onOpenExtendedReactionPicker={handleOpenExtendedReactionPicker}
+                    onToggleMoreMenu={handleToggleMoreMenu}
                     onCloseActionBar={handleCloseActionBar}
                     onToggleReaction={handleToggleMessageReaction}
                     onReply={handleSelectReply}
+                    onStartEdit={handleStartEdit}
+                    onRequestRecallConfirm={handleRequestRecallConfirm}
+                    onCancelRecallConfirm={handleCancelRecallConfirm}
+                    onConfirmRecall={(msgId) => void handleConfirmRecall(msgId)}
                     onJumpToMessage={handleJumpToMessage}
                     onRetry={(clientId) => void chat.retryMessage(clientId)}
                     resolveMediaUrl={chat.resolveMediaUrl}
@@ -2359,7 +2800,6 @@ export function OmniLiveChat({
             data-testid="live-chat-jump-bottom"
             onClick={() => {
               scrollToBottom(true)
-              void chat.markReadToLatest()
             }}
             className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[#0b0b0b] bg-[#0b0b0b] px-3.5 py-1.5 text-[11.5px] font-medium text-white shadow-[0_6px_18px_rgba(11,11,11,0.18)] hover:bg-[#1f1f1f] cursor-pointer"
           >
@@ -2407,8 +2847,65 @@ export function OmniLiveChat({
           </div>
         ) : null}
 
+        {/* Gentle Mutation Error Notice */}
+        {mutationError ? (
+          <div
+            role="alert"
+            data-testid="live-chat-mutation-error"
+            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#efc8c4] bg-[#fff5f4] px-3 py-1.5 text-[11.5px] text-[#b42318]"
+          >
+            <span>{mutationError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss message notice"
+              onClick={() => setMutationError(null)}
+              className="shrink-0 text-[#b42318] cursor-pointer"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
+        {/* Editing Message Strip (2px Warm Gold Left Bar) */}
+        {editingMessage ? (
+          <div
+            data-testid="live-chat-edit-strip"
+            className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
+          >
+            <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#9c7b43]" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+                <span className="font-medium text-[#0b0b0b]">
+                  Editing message
+                </span>
+                {draft.trim().length > editRecallConfig.maxEditChars - 200 ? (
+                  <span
+                    className={`tabular-nums text-[10.5px] ${
+                      isEditOverLimit ? 'font-medium text-[#b42318]' : 'text-[#8a8278]'
+                    }`}
+                  >
+                    {draft.trim().length}/{editRecallConfig.maxEditChars}
+                  </span>
+                ) : null}
+              </div>
+              <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
+                {editingMessage.text}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel edit"
+              data-testid="live-chat-cancel-edit"
+              onClick={handleCancelEdit}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
         {/* Replying-To Preview Strip (2px Warm Gold Left Bar) */}
-        {replyingTo ? (
+        {!editingMessage && replyingTo ? (
           <div
             data-testid="live-chat-reply-preview"
             className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
@@ -2444,7 +2941,7 @@ export function OmniLiveChat({
         ) : null}
 
         {/* Attached Product Context Preview Strip */}
-        {attachedProduct ? (
+        {!editingMessage && attachedProduct ? (
           <div
             data-testid="live-chat-attached-product"
             className="mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#ebe6de] bg-[#faf9f6] px-2.5 py-2"
@@ -2512,7 +3009,7 @@ export function OmniLiveChat({
         ) : null}
 
         {/* Pending Photo & Video Upload Previews */}
-        {chat.pendingUploads.length > 0 ? (
+        {!editingMessage && chat.pendingUploads.length > 0 ? (
           <div
             data-testid="live-chat-pending-uploads"
             className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5"
@@ -2654,21 +3151,23 @@ export function OmniLiveChat({
 
           {/* Refined Left Icon Cluster (bottom-aligned) */}
           <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              aria-label="Attach photo or video"
-              title="Attach photo or video"
-              data-testid="live-chat-attach-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={hasPendingVideo || chat.pendingUploads.length >= chat.maxAttachments}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
-            >
-              {isUploading ? (
-                <SpinnerIcon className="h-[17px] w-[17px] animate-spin text-[#0b0b0b]" />
-              ) : (
-                <PhotoIcon className="h-[18px] w-[18px]" />
-              )}
-            </button>
+            {!editingMessage ? (
+              <button
+                type="button"
+                aria-label="Attach photo or video"
+                title="Attach photo or video"
+                data-testid="live-chat-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={hasPendingVideo || chat.pendingUploads.length >= chat.maxAttachments}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+              >
+                {isUploading ? (
+                  <SpinnerIcon className="h-[17px] w-[17px] animate-spin text-[#0b0b0b]" />
+                ) : (
+                  <PhotoIcon className="h-[18px] w-[18px]" />
+                )}
+              </button>
+            ) : null}
 
             <button
               ref={composerEmojiTriggerRef}
@@ -2681,6 +3180,7 @@ export function OmniLiveChat({
                 setChannelMenuOpen(false)
                 setActiveActionMessageId(null)
                 setReactionPickerExpanded(false)
+                setMoreMenuMessageId(null)
                 setComposerEmojiOpen((open) => !open)
               }}
               className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
@@ -2699,17 +3199,17 @@ export function OmniLiveChat({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Write a message…"
-            aria-label="Message"
+            placeholder={editingMessage ? 'Edit your message…' : 'Write a message…'}
+            aria-label={editingMessage ? 'Edit message' : 'Message'}
             data-testid="live-chat-input"
             className="max-h-[120px] min-h-[32px] flex-1 resize-none border-0 bg-transparent px-1.5 py-[5px] text-[13.5px] leading-[1.48] text-[#0b0b0b] placeholder:text-[#9a9389] focus:outline-none"
           />
 
-          {/* Precision Circular Send Button (32x32px, warm stone idle -> obsidian active) */}
+          {/* Precision Circular Send / Save Button (32x32px, warm stone idle -> obsidian active) */}
           <button
             type="button"
-            aria-label="Send message"
-            data-testid="live-chat-send-btn"
+            aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+            data-testid={editingMessage ? 'live-chat-save-edit-btn' : 'live-chat-send-btn'}
             disabled={!canSend}
             onClick={() => void handleSend()}
             className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
@@ -2718,7 +3218,15 @@ export function OmniLiveChat({
                 : 'bg-[#eae6df] text-[#9a9389] cursor-default'
             }`}
           >
-            <SendArrowIcon className="h-[15px] w-[15px]" />
+            {editingMessage ? (
+              isMutating ? (
+                <SpinnerIcon className="h-[15px] w-[15px] animate-spin" />
+              ) : (
+                <CheckIcon className="h-[15px] w-[15px]" />
+              )
+            ) : (
+              <SendArrowIcon className="h-[15px] w-[15px]" />
+            )}
           </button>
         </div>
 

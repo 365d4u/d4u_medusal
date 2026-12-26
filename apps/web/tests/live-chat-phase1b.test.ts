@@ -17,6 +17,7 @@ import {
   CHAT_IMAGE_MIN_WIDTH,
   CHAT_VIDEO_BOX_HEIGHT,
   CHAT_VIDEO_BOX_WIDTH,
+  DEFAULT_EDIT_RECALL_CONFIG,
   LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
@@ -26,7 +27,9 @@ import {
   buildLoginRedirectForLiveChat,
   buildMessagesUrlWithContext,
   buildReplyToPreview,
+  canEditChatMessage,
   canReactToMessage,
+  canRecallChatMessage,
   clearChatMediaUrlCache,
   clearChatPlaybackUrlCache,
   completeChatUpload,
@@ -34,9 +37,11 @@ import {
   computeMaxSequenceId,
   computeReactionToggle,
   consumeChatEventStream,
+  createMonotonicUnreadTracker,
   createNotificationDeduper,
   createPresenceReporter,
   createSseFrameParser,
+  editChatMessage,
   evaluateLiveChatAutoProbe,
   extractCustomerMonogram,
   fetchChatBootstrap,
@@ -54,10 +59,13 @@ import {
   getCachedChatPlaybackUrl,
   getCustomerReactionEmoji,
   getDesktopNotificationUiState,
+  getFriendlyMutationError,
   invalidateCachedChatPlaybackUrl,
   isCopyFreeOfTechnicalJargon,
+  isEligibleLiveChatReadReceiptTarget,
   isIncomingSupportMessage,
   isLiveChatPaymentRoute,
+  markChatRead,
   markOptimisticFailed,
   maybeShowDesktopChatNotification,
   mergeMessages,
@@ -68,12 +76,15 @@ import {
   readDesktopNotificationsEnabled,
   readLiveChatAuthHint,
   readMessageSoundEnabled,
+  recallChatMessage,
   requestChatSession,
   resolveChatUploadMime,
   resolveOptimisticMessage,
+  revokeCachedChatMediaUrl,
   runOptimisticReactionToggle,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
+  selectVisibleReadPayload,
   sendChatMessage,
   sendChatPresence,
   setCachedChatMediaUrl,
@@ -109,6 +120,10 @@ function makeMessage(overrides: Partial<OmniChatMessage> = {}): OmniChatMessage 
     text: 'Hello',
     attachments: [],
     reactions: [],
+    isEdited: false,
+    editedAt: null,
+    isDeleted: false,
+    recalledAt: null,
     context: null,
     deliveryStatus: 'sent',
     occurredAt: '2026-12-25T10:00:00.000Z',
@@ -370,13 +385,17 @@ describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream E
     assert.equal(state.messages[2]?.replyTo?.id, 'srv_reply_1')
     assert.equal(formatReplySenderLabel(state.messages[2]!.replyTo!), 'You')
 
-    // SSE deletion of quoted message redacts replyTo cleanly
+    // SSE deletion of quoted live_chat message retains redacted tombstone in-place and redacts replyTo cleanly
     state = applyStreamEvent(
       state,
-      { type: 'message.deleted', id: 'srv_reply_1' },
+      { type: 'message.deleted', id: 'srv_reply_1', isDeleted: true, recalledAt: '2026-12-25T10:07:00.000Z' },
       'all'
     )
-    assert.equal(state.messages.length, 2)
+    assert.equal(state.messages.length, 3)
+    const recalledMsg = state.messages.find((m) => m.id === 'srv_reply_1')
+    assert.equal(recalledMsg?.isDeleted, true)
+    assert.equal(recalledMsg?.text, null)
+    assert.deepEqual(recalledMsg?.attachments, [])
     const quotingMsg = state.messages.find((m) => m.id === 'srv_support_reply_2')
     assert.equal(quotingMsg?.replyTo?.deleted, true)
     assert.equal(quotingMsg?.replyTo?.text, null)
@@ -1312,7 +1331,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
     const mocks: Record<string, unknown> = {
       react: React,
       'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
-      'next/navigation': { useRouter: () => ({}) },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
       'lucide-react': new Proxy({}, { get: () => () => null }),
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => ({ surfaces: { quick: [] } }),
@@ -1327,11 +1346,14 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
       '@/lib/live-chat': {
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
+        canEditChatMessage,
         canReactToMessage,
+        canRecallChatMessage,
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
@@ -1364,6 +1386,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
           messages: [liveMsg, whatsappMsg],
           pendingUploads: [],
           maxAttachments: 5,
+          editRecall: DEFAULT_EDIT_RECALL_CONFIG,
           loading: false,
           loadingOlder: false,
           hasMore: false,
@@ -1374,10 +1397,12 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
           connectionState: 'live',
           toggleReaction: async () => true,
           clearReactionError: () => {},
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
           resolveMediaUrl: async () => '',
           resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
           retryPendingUpload: async () => {},
-          markReadToLatest: async () => {},
+          markVisibleRead: async () => {},
         }),
       },
     }
@@ -1709,7 +1734,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     const mocks: Record<string, unknown> = {
       react: React,
       'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
-      'next/navigation': { useRouter: () => ({}) },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => ({ surfaces: { quick: [] } }),
       },
@@ -1723,11 +1748,14 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/lib/live-chat': {
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
+        canEditChatMessage,
         canReactToMessage,
+        canRecallChatMessage,
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
@@ -1760,6 +1788,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
           messages: [sendingMsg, sentMsg, deliveredMsg, failedMsg, supportMsg],
           pendingUploads: [],
           maxAttachments: 5,
+          editRecall: DEFAULT_EDIT_RECALL_CONFIG,
           loading: false,
           loadingOlder: false,
           hasMore: false,
@@ -1770,10 +1799,12 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
           connectionState: 'live',
           toggleReaction: async () => true,
           clearReactionError: () => {},
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
           resolveMediaUrl: async () => '',
           resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
           retryPendingUpload: async () => {},
-          markReadToLatest: async () => {},
+          markVisibleRead: async () => {},
           retryMessage: async () => true,
         }),
       },
@@ -1918,7 +1949,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
       react: React,
       'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
-      'next/navigation': { useRouter: () => ({}) },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => ({ surfaces: { quick: [] } }),
       },
@@ -1932,11 +1963,14 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/lib/live-chat': {
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
+        canEditChatMessage,
         canReactToMessage,
+        canRecallChatMessage,
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
@@ -1964,6 +1998,10 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/hooks/useOmniChat': {
         useOmniChat: () => ({
           ...mockChatState,
+          editRecall: DEFAULT_EDIT_RECALL_CONFIG,
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
+          markVisibleRead: async () => {},
           resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
           retryPendingUpload: async () => {},
         }),
@@ -2698,7 +2736,7 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
     })
 
     const boot = await fetchChatBootstrap(manager)
-    assert.equal(requests[0]?.url, 'https://chat.365d4u.com/v1/chat/bootstrap?video=1')
+    assert.equal(requests[0]?.url, 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1')
     assert.equal(boot.uploads.maxVideoBytes, 50 * 1024 * 1024)
     assert.equal(boot.uploads.maxVideos, 1)
     assert.ok(boot.uploads.mimeTypes.includes('video/mp4'))
@@ -2931,7 +2969,7 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
     const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
       react: React,
       'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
-      'next/navigation': { useRouter: () => ({}) },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => ({ surfaces: { quick: [] } }),
       },
@@ -2945,11 +2983,14 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
       '@/lib/live-chat': {
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
+        canEditChatMessage,
         canReactToMessage,
+        canRecallChatMessage,
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
@@ -2993,6 +3034,7 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
             },
           ],
           maxAttachments: 5,
+          editRecall: DEFAULT_EDIT_RECALL_CONFIG,
           loading: false,
           loadingOlder: false,
           hasMore: false,
@@ -3003,6 +3045,8 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
           connectionState: 'live',
           toggleReaction: async () => true,
           clearReactionError: () => {},
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
           resolveMediaUrl: async () => '',
           resolveVideoPlaybackUrl: async () => ({
             url: '/chat-api/v1/chat/media/up_vid_ready/play?ticket=abc.def',
@@ -3010,7 +3054,7 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
           }),
           retryPendingUpload: async () => {},
           removePendingUpload: () => {},
-          markReadToLatest: async () => {},
+          markVisibleRead: async () => {},
         }),
       },
     }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
@@ -3059,5 +3103,690 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
     assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
 
     clearChatPlaybackUrlCache()
+  })
+})
+
+describe('Item 839 Live Chat: True-Read Visibility Gate & Versioned Unread Sync', () => {
+  it('enforces BigInt monotonic unread version rejection against stale snapshots and sends read_version=1 on bootstrap and stream', async () => {
+    const tracker = createMonotonicUnreadTracker()
+    // Initial versioned snapshot accepted
+    assert.deepEqual(tracker.accept(2, '10'), { accepted: true, unreadCount: 2 })
+    // Higher version clearing unread accepted
+    assert.deepEqual(tracker.accept(0, '11'), { accepted: true, unreadCount: 0 })
+    // Stale bootstrap/reconnect with lower version strictly rejected
+    assert.deepEqual(tracker.accept(3, '10'), { accepted: false, unreadCount: 0 })
+    assert.equal(tracker.getVersion(), '11')
+    // Legacy unversioned update also rejected once a version has been established
+    assert.deepEqual(tracker.accept(4, undefined), { accepted: false, unreadCount: 0 })
+    // Huge 64-bit decimal version compared accurately via BigInt
+    assert.deepEqual(tracker.accept(1, '900719925474099301'), {
+      accepted: true,
+      unreadCount: 1,
+    })
+    assert.deepEqual(tracker.accept(5, '900719925474099300'), {
+      accepted: false,
+      unreadCount: 1,
+    })
+    tracker.reset()
+    assert.equal(tracker.getVersion(), null)
+    assert.deepEqual(tracker.accept(2, '1'), { accepted: true, unreadCount: 2 })
+
+    // Verify wire query params on bootstrap & stream + POST /v1/chat/read payload
+    const urls: string[] = []
+    const readBodies: Array<Record<string, unknown>> = []
+    const encoder = new TextEncoder()
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_read_839',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        urls.push(url)
+        if (url.includes('/v1/chat/bootstrap')) {
+          return Response.json({
+            unreadCount: 1,
+            version: '42',
+            channels: ['live_chat', 'whatsapp'],
+            realtime: true,
+            uploads: { mimeTypes: ['image/jpeg'], maxBytes: 10 * 1024 * 1024, maxAttachments: 5 },
+          })
+        }
+        if (url.includes('/v1/chat/stream')) {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: unread.updated\ndata: {"type":"unread.updated","unreadCount":0,"version":"43"}\n\n'
+                )
+              )
+              controller.close()
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        if (url.endsWith('/v1/chat/read')) {
+          readBodies.push(JSON.parse(String(init?.body ?? '{}')))
+          return Response.json({
+            lastReadSequenceId: '25',
+            unreadCount: 0,
+            version: '44',
+          })
+        }
+        return Response.json({ ok: true })
+      },
+    })
+
+    const boot = await fetchChatBootstrap(manager)
+    assert.equal(boot.version, '42')
+    assert.equal(urls[0], 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1')
+
+    const seenStreamEvents: Array<{ type: string; version?: string }> = []
+    const streamCtrl = new AbortController()
+    await consumeChatEventStream(manager, {
+      surface: 'chat',
+      visibility: 'visible',
+      clientPlatform: 'web',
+      readVersion: true,
+      signal: streamCtrl.signal,
+      onEvent: (ev) => {
+        if (ev.type === 'unread.updated') {
+          seenStreamEvents.push({ type: ev.type, version: ev.version })
+        }
+      },
+    })
+    assert.ok(urls[1]?.includes('read_version=1'))
+    assert.deepEqual(seenStreamEvents, [{ type: 'unread.updated', version: '43' }])
+
+    const supportUuid = '33333333-3333-4333-8333-333333333333'
+    const readRes = await markChatRead(manager, {
+      lastReadSequenceId: '25',
+      seenLiveChatMessageId: supportUuid,
+      clientPlatform: 'web',
+    })
+    assert.equal(readRes.version, '44')
+    assert.deepEqual(readBodies[0], {
+      last_read_sequence_id: '25',
+      seen_live_chat_message_id: supportUuid,
+      client_platform: 'web',
+    })
+  })
+
+  it('submits seen_live_chat_message_id ONLY for visible live_chat support messages, omits it for external/customer messages, and enforces foreground IntersectionObserver dwell guard', () => {
+    const supportLiveUuid = '44444444-4444-4444-8444-444444444444'
+    const supportLiveUuid2 = '55555555-5555-4555-8555-555555555555'
+    const customerLiveUuid = '66666666-6666-4666-8666-666666666666'
+    const waSupportUuid = '77777777-7777-4777-8777-777777777777'
+
+    const customerMsg = makeMessage({
+      id: customerLiveUuid,
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      sequenceId: '20',
+    })
+    const waSupportMsg = makeMessage({
+      id: waSupportUuid,
+      channel: 'whatsapp',
+      direction: 'outbound',
+      senderRole: 'support',
+      sequenceId: '21',
+    })
+    const deletedSupportMsg = makeMessage({
+      id: '88888888-8888-4888-8888-888888888888',
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      isDeleted: true,
+      recalledAt: '2026-12-26T10:01:00.000Z',
+      text: null,
+      sequenceId: '22',
+    })
+    const liveSupportMsg = makeMessage({
+      id: supportLiveUuid,
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      sequenceId: '23',
+    })
+    const newerLiveSupportMsg = makeMessage({
+      id: supportLiveUuid2,
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      sequenceId: '24',
+    })
+
+    assert.equal(isEligibleLiveChatReadReceiptTarget(customerMsg), false)
+    assert.equal(isEligibleLiveChatReadReceiptTarget(waSupportMsg), false)
+    assert.equal(isEligibleLiveChatReadReceiptTarget(deletedSupportMsg), false)
+    assert.equal(isEligibleLiveChatReadReceiptTarget(liveSupportMsg), true)
+
+    // External-only visible messages advance local sequence WITHOUT seenLiveChatMessageId
+    const extOnly = selectVisibleReadPayload({
+      visibleMessages: [customerMsg, waSupportMsg],
+      lastSubmittedSeq: '10',
+      lastSubmittedSeenSeq: '0',
+    })
+    assert.deepEqual(extOnly, {
+      lastReadSequenceId: '21',
+      clientPlatform: 'web',
+    })
+
+    // Visible live_chat support message submits seenLiveChatMessageId
+    const liveSeen = selectVisibleReadPayload({
+      visibleMessages: [customerMsg, waSupportMsg, liveSupportMsg],
+      lastSubmittedSeq: '21',
+      lastSubmittedSeenSeq: '0',
+    })
+    assert.deepEqual(liveSeen, {
+      lastReadSequenceId: '23',
+      seenLiveChatMessageId: supportLiveUuid,
+      seenLiveChatSequenceId: '23',
+      clientPlatform: 'web',
+    })
+
+    // Even if local cursor was already at 25 (e.g. from external channel), seeing a live_chat support msg at 24 still submits seenLiveChatMessageId
+    const catchupSeen = selectVisibleReadPayload({
+      visibleMessages: [newerLiveSupportMsg],
+      lastSubmittedSeq: '25',
+      lastSubmittedSeenSeq: '23',
+    })
+    assert.deepEqual(catchupSeen, {
+      lastReadSequenceId: '25',
+      seenLiveChatMessageId: supportLiveUuid2,
+      seenLiveChatSequenceId: '24',
+      clientPlatform: 'web',
+    })
+
+    // Already submitted -> returns null (no redundant POST)
+    assert.equal(
+      selectVisibleReadPayload({
+        visibleMessages: [newerLiveSupportMsg],
+        lastSubmittedSeq: '25',
+        lastSubmittedSeenSeq: '24',
+      }),
+      null
+    )
+
+    // Source guards: IntersectionObserver + 300ms dwell + visibilityState === 'visible' + /account/chat-history block
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    assert.ok(omniSrc.includes("const isLegacyChatHistoryRoute = pathname === '/account/chat-history'"))
+    assert.ok(omniSrc.includes('new IntersectionObserver('))
+    assert.ok(omniSrc.includes("document.visibilityState !== 'visible'"))
+    assert.ok(omniSrc.includes('}, 300)'))
+    assert.equal(omniSrc.includes('markReadToLatest'), false)
+    assert.ok(providerSrc.includes('readVersion: true'))
+    assert.ok(providerSrc.includes('createMonotonicUnreadTracker'))
+  })
+})
+
+describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m)', () => {
+  it('enforces editRecall.enabled gate, 15m edit / 2m recall windows with 5s early hide buffer, wire endpoints, and friendly errors', async () => {
+    const baseMs = Date.parse('2026-12-26T12:00:00.000Z')
+    const enabledCfg = {
+      enabled: true,
+      editWindowSeconds: 900,
+      recallWindowSeconds: 120,
+      maxEditChars: 2000 as const,
+    }
+    const disabledCfg = { ...enabledCfg, enabled: false }
+
+    const plainCustomerMsg = makeMessage({
+      id: 'msg_edit_1',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      kind: 'text',
+      text: 'Can we change the ring size to 7?',
+      occurredAt: '2026-12-26T12:00:00.000Z',
+    })
+    const photoCustomerMsg = makeMessage({
+      ...plainCustomerMsg,
+      id: 'msg_photo_1',
+      kind: 'media',
+      attachments: [{ uploadId: 'up_1', type: 'image', mediaState: 'ready' }],
+    })
+    const productCardCustomerMsg = makeMessage({
+      ...plainCustomerMsg,
+      id: 'msg_prod_1',
+      context: { productId: 'prod_1' },
+    })
+    const supportMsg = makeMessage({
+      id: 'msg_sup_1',
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      occurredAt: '2026-12-26T12:00:00.000Z',
+    })
+    const externalMsg = makeMessage({
+      ...plainCustomerMsg,
+      id: 'msg_wa_1',
+      channel: 'whatsapp',
+    })
+
+    // Feature flag OFF -> completely hidden
+    assert.equal(canEditChatMessage(plainCustomerMsg, disabledCfg, baseMs + 10_000), false)
+    assert.equal(canRecallChatMessage(plainCustomerMsg, disabledCfg, baseMs + 10_000), false)
+
+    // 15m edit window hides 5s early (895s allowed, 896s hidden)
+    assert.equal(canEditChatMessage(plainCustomerMsg, enabledCfg, baseMs + 895_000), true)
+    assert.equal(canEditChatMessage(plainCustomerMsg, enabledCfg, baseMs + 896_000), false)
+
+    // 2m recall window hides 5s early (115s allowed, 116s hidden)
+    assert.equal(canRecallChatMessage(plainCustomerMsg, enabledCfg, baseMs + 115_000), true)
+    assert.equal(canRecallChatMessage(plainCustomerMsg, enabledCfg, baseMs + 116_000), false)
+
+    // Media & product-card messages cannot be edited, but CAN be unsent within 2m
+    assert.equal(canEditChatMessage(photoCustomerMsg, enabledCfg, baseMs + 10_000), false)
+    assert.equal(canRecallChatMessage(photoCustomerMsg, enabledCfg, baseMs + 10_000), true)
+    assert.equal(canEditChatMessage(productCardCustomerMsg, enabledCfg, baseMs + 10_000), false)
+    assert.equal(canRecallChatMessage(productCardCustomerMsg, enabledCfg, baseMs + 10_000), true)
+
+    // Support, external, and already-deleted messages are never editable or recallable by customer
+    assert.equal(canEditChatMessage(supportMsg, enabledCfg, baseMs + 10_000), false)
+    assert.equal(canRecallChatMessage(supportMsg, enabledCfg, baseMs + 10_000), false)
+    assert.equal(canEditChatMessage(externalMsg, enabledCfg, baseMs + 10_000), false)
+    assert.equal(canRecallChatMessage(externalMsg, enabledCfg, baseMs + 10_000), false)
+
+    // Wire endpoints: PATCH /v1/chat/messages/:id & POST /v1/chat/messages/:id/recall (no body)
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_mut_841',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        calls.push({
+          url,
+          method: init?.method ?? 'GET',
+          body: init?.body !== undefined ? JSON.parse(String(init.body)) : undefined,
+        })
+        if (init?.method === 'PATCH') {
+          return Response.json({
+            message: makeMessage({
+              id: 'msg_edit_1',
+              text: 'Can we change the ring size to 7.5?',
+              isEdited: true,
+              editedAt: '2026-12-26T12:02:00.000Z',
+            }),
+          })
+        }
+        return Response.json({
+          message: makeMessage({
+            id: 'msg_edit_1',
+            text: null,
+            attachments: [],
+            reactions: [],
+            isEdited: false,
+            editedAt: null,
+            isDeleted: true,
+            recalledAt: '2026-12-26T12:01:00.000Z',
+          }),
+        })
+      },
+    })
+
+    const edited = await editChatMessage(manager, 'msg_edit_1', {
+      text: 'Can we change the ring size to 7.5?',
+    })
+    assert.equal(calls[0]?.method, 'PATCH')
+    assert.equal(calls[0]?.url, 'https://chat.365d4u.com/v1/chat/messages/msg_edit_1')
+    assert.deepEqual(calls[0]?.body, { text: 'Can we change the ring size to 7.5?' })
+    assert.equal(edited.message.isEdited, true)
+
+    const recalled = await recallChatMessage(manager, 'msg_edit_1')
+    assert.equal(calls[1]?.method, 'POST')
+    assert.equal(calls[1]?.url, 'https://chat.365d4u.com/v1/chat/messages/msg_edit_1/recall')
+    assert.equal(calls[1]?.body, undefined)
+    assert.equal(recalled.message.isDeleted, true)
+
+    // Friendly error mapping contains zero technical jargon
+    for (const sample of [
+      { status: 403, code: 'FEATURE_DISABLED' },
+      { status: 400, code: 'EDIT_NOT_SUPPORTED' },
+      { status: 404, code: 'MESSAGE_UNAVAILABLE' },
+      { status: 409, code: 'WINDOW_EXPIRED' },
+      { status: 409, code: 'MESSAGE_RECALLED' },
+    ]) {
+      const msg = getFriendlyMutationError(sample, 'edit')
+      assert.ok(msg.length > 0)
+      assert.equal(isCopyFreeOfTechnicalJargon(msg), true, `Jargon leaked in: ${msg}`)
+    }
+  })
+
+  it('syncs SSE edits into quotes, keeps recalled live_chat messages as tombstones, ignores late non-deleted echoes, hides deleted external messages, and evicts media caches', () => {
+    const supportOrig = makeMessage({
+      id: 'sup_m1',
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      text: 'Original quote $1,200',
+      sequenceId: '30',
+    })
+    const customerQuotingSupport = makeMessage({
+      id: 'cus_m2',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      text: 'Got it!',
+      replyTo: {
+        id: 'sup_m1',
+        channel: 'live_chat',
+        senderRole: 'support',
+        senderDisplayName: '365D4U Support',
+        kind: 'text',
+        text: 'Original quote $1,200',
+        deleted: false,
+        attachmentCount: 0,
+      },
+      sequenceId: '31',
+    })
+    const waExt = makeMessage({
+      id: 'wa_m3',
+      channel: 'whatsapp',
+      direction: 'outbound',
+      senderRole: 'support',
+      text: 'WhatsApp note',
+      sequenceId: '32',
+    })
+
+    // 1. Support edits message -> updates text, isEdited, AND quoting replyTo preview text
+    let state = applyStreamEvent(
+      { messages: [supportOrig, customerQuotingSupport, waExt], unreadCount: 0, needsResync: false },
+      {
+        type: 'message.upserted',
+        message: {
+          ...supportOrig,
+          text: 'Updated quote $1,150',
+          isEdited: true,
+          editedAt: '2026-12-26T12:03:00.000Z',
+        },
+      },
+      'all'
+    )
+    assert.equal(state.messages[0]?.text, 'Updated quote $1,150')
+    assert.equal(state.messages[0]?.isEdited, true)
+    assert.equal(state.messages[1]?.replyTo?.text, 'Updated quote $1,150')
+
+    // 2. Support recalls live_chat message -> stays in place as tombstone & redacts quoting replyTo
+    state = applyStreamEvent(
+      state,
+      {
+        type: 'message.deleted',
+        id: 'sup_m1',
+        isDeleted: true,
+        recalledAt: '2026-12-26T12:04:00.000Z',
+      },
+      'all'
+    )
+    assert.equal(state.messages.length, 3)
+    assert.equal(state.messages[0]?.isDeleted, true)
+    assert.equal(state.messages[0]?.text, null)
+    assert.equal(state.messages[1]?.replyTo?.deleted, true)
+    assert.equal(state.messages[1]?.replyTo?.text, null)
+
+    // 3. Late non-deleted echo arriving after recall MUST be strictly ignored!
+    state = applyStreamEvent(
+      state,
+      {
+        type: 'message.upserted',
+        message: {
+          ...supportOrig,
+          text: 'Stale late echo text',
+          isDeleted: false,
+        },
+      },
+      'all'
+    )
+    assert.equal(state.messages[0]?.isDeleted, true)
+    assert.equal(state.messages[0]?.text, null)
+
+    // 4. External channel deletion hides the message completely
+    state = applyStreamEvent(
+      state,
+      {
+        type: 'message.deleted',
+        id: 'wa_m3',
+        isDeleted: true,
+        recalledAt: '2026-12-26T12:05:00.000Z',
+      },
+      'all'
+    )
+    assert.equal(state.messages.some((m) => m.id === 'wa_m3'), false)
+
+    // 5. Media cache eviction on recall
+    clearChatMediaUrlCache()
+    clearChatPlaybackUrlCache()
+    setCachedChatMediaUrl('up_rec_img', 'blob:https://www.365d4u.com/rec-img')
+    setCachedChatPlaybackUrl('up_rec_vid', {
+      url: 'https://r2.example.com/rec-vid.mp4',
+      mimeType: 'video/mp4',
+      expiresAtMs: Date.now() + 300_000,
+    })
+    revokeCachedChatMediaUrl('up_rec_img')
+    invalidateCachedChatPlaybackUrl('up_rec_vid')
+    assert.equal(getCachedChatMediaUrl('up_rec_img'), null)
+    assert.equal(getCachedChatPlaybackUrl('up_rec_vid'), null)
+  })
+
+  it('renders Edited badges, recalled tombstones, and feature-gated Edit/Unsend more button without breaking avatars, Option B status icons, or zero backdrop-blur', () => {
+    const compileModule = (relPath: string, reqMocks: Record<string, unknown>) => {
+      const src = readFileSync(path.join(WEB_SRC, relPath), 'utf8')
+      const { outputText } = ts.transpileModule(src, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp: Record<string, unknown> = {}
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => reqMocks[name] ?? {},
+        exp,
+        React
+      )
+      return exp
+    }
+
+    const iconsMod = compileModule('components/live-chat/ChatIcons.tsx', { react: React })
+    const recentIso = new Date().toISOString()
+
+    const editedSupport = makeMessage({
+      id: 'ren_sup_edited',
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      text: 'Updated pricing details',
+      isEdited: true,
+      editedAt: recentIso,
+      occurredAt: recentIso,
+      sequenceId: '90',
+    })
+    const editedCustomer = makeMessage({
+      id: 'ren_cus_edited',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      senderDisplayName: 'Demo Phase4',
+      text: 'Size 7.5 please',
+      isEdited: true,
+      editedAt: recentIso,
+      deliveryStatus: 'delivered',
+      occurredAt: recentIso,
+      sequenceId: '91',
+    })
+    const recalledCustomer = makeMessage({
+      id: 'ren_cus_recalled',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      text: null,
+      attachments: [],
+      reactions: [],
+      isDeleted: true,
+      recalledAt: recentIso,
+      occurredAt: recentIso,
+      sequenceId: '92',
+    })
+    const recalledSupport = makeMessage({
+      id: 'ren_sup_recalled',
+      channel: 'live_chat',
+      direction: 'outbound',
+      senderRole: 'support',
+      text: null,
+      attachments: [],
+      reactions: [],
+      isDeleted: true,
+      recalledAt: recentIso,
+      occurredAt: recentIso,
+      sequenceId: '93',
+    })
+
+    const renderWithEditRecallEnabled = (flagEnabled: boolean) => {
+      const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
+        react: React,
+        'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+        'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
+        '@/components/contact/ContactChannelsProvider': {
+          useContactChannels: () => ({ surfaces: { quick: [] } }),
+        },
+        '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+        '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+        '@/components/live-chat/ChatIcons': iconsMod,
+        '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+        '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
+        '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+        '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+        '@/lib/live-chat': {
+          CHAT_VIDEO_BOX_HEIGHT,
+          CHAT_VIDEO_BOX_WIDTH,
+          DEFAULT_EDIT_RECALL_CONFIG,
+          LIVE_CHAT_FILE_INPUT_ACCEPT,
+          QUICK_REACTION_EMOJIS,
+          aggregateMessageReactions,
+          buildReplyToPreview,
+          canEditChatMessage,
+          canReactToMessage,
+          canRecallChatMessage,
+          clearChatMediaUrlCache,
+          clearChatPlaybackUrlCache,
+          computeChatImageBox,
+          extractCustomerMonogram,
+          formatChannelFilterLabel,
+          formatChannelHeaderTag,
+          formatChatFileSize,
+          formatDateDivider: () => 'Today',
+          formatExternalChannelBadge,
+          formatMessageTime: () => '10:00 AM',
+          formatReplyChannelBadge,
+          formatReplyPreviewText,
+          formatReplySenderLabel,
+          getCachedChatMediaUrl,
+          getCachedChatPlaybackUrl,
+          getCustomerReactionEmoji,
+          getDateKey: () => '2026-12-26',
+          invalidateCachedChatPlaybackUrl,
+          lookupCachedProductContext: () => null,
+          readCustomerIdentityFromChatToken,
+          sanitizeLiveChatUrl,
+          sanitizeProductContext,
+          shouldGroupChatMessages: () => false,
+        },
+        '@/hooks/useOmniChat': {
+          useOmniChat: () => ({
+            availableChannels: ['live_chat'],
+            channel: 'all',
+            setChannel: () => {},
+            messages: [editedSupport, editedCustomer, recalledCustomer, recalledSupport],
+            pendingUploads: [],
+            maxAttachments: 5,
+            editRecall: {
+              enabled: flagEnabled,
+              editWindowSeconds: 900,
+              recallWindowSeconds: 120,
+              maxEditChars: 2000,
+            },
+            loading: false,
+            loadingOlder: false,
+            hasMore: false,
+            unreadCount: 0,
+            error: null,
+            uploadError: null,
+            reactionError: null,
+            connectionState: 'live',
+            toggleReaction: async () => true,
+            clearReactionError: () => {},
+            editMessage: async () => ({ ok: true }),
+            recallMessage: async () => ({ ok: true }),
+            resolveMediaUrl: async () => '',
+            resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+            retryPendingUpload: async () => {},
+            removePendingUpload: () => {},
+            markVisibleRead: async () => {},
+          }),
+        },
+      }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+
+      return renderToStaticMarkup(
+        React.createElement(omniMod.OmniLiveChat, { variant: 'drawer', enabled: true })
+      )
+    }
+
+    // Feature flag OFF: zero more-actions buttons
+    const htmlOff = renderWithEditRecallEnabled(false)
+    assert.doesNotMatch(htmlOff, /data-testid="live-chat-msg-more-btn"/)
+
+    // Feature flag ON: more button appears ONLY for eligible customer message; Edited badges & tombstones render cleanly
+    const htmlOn = renderWithEditRecallEnabled(true)
+    const slice = (id: string, nextId?: string) => {
+      const s = htmlOn.indexOf(`data-message-id="${id}"`)
+      const e = nextId ? htmlOn.indexOf(`data-message-id="${nextId}"`) : htmlOn.length
+      assert.ok(s > 0 && e > s)
+      return htmlOn.slice(s, e)
+    }
+
+    const supEditedHtml = slice('ren_sup_edited', 'ren_cus_edited')
+    assert.match(supEditedHtml, /data-testid="live-chat-edited-badge"/)
+    assert.doesNotMatch(supEditedHtml, /data-testid="live-chat-msg-more-btn"/)
+
+    const cusEditedHtml = slice('ren_cus_edited', 'ren_cus_recalled')
+    assert.match(cusEditedHtml, /data-testid="live-chat-edited-badge"/)
+    assert.match(cusEditedHtml, /data-testid="live-chat-msg-more-btn"/)
+    assert.match(cusEditedHtml, /data-testid="live-chat-delivery-status"[^>]*data-status="delivered"/)
+
+    const cusRecalledHtml = slice('ren_cus_recalled', 'ren_sup_recalled')
+    assert.match(cusRecalledHtml, /data-testid="live-chat-recalled-message"/)
+    assert.match(cusRecalledHtml, /You unsent a message/)
+    assert.doesNotMatch(cusRecalledHtml, /data-testid="live-chat-message-actions"/)
+    assert.doesNotMatch(cusRecalledHtml, /data-testid="live-chat-delivery-status"/)
+
+    const supRecalledHtml = slice('ren_sup_recalled')
+    assert.match(supRecalledHtml, /data-testid="live-chat-recalled-message"/)
+    assert.match(supRecalledHtml, /365D4U Support unsent a message/)
+    assert.doesNotMatch(supRecalledHtml, /data-testid="live-chat-message-actions"/)
+
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(htmlOn), false)
   })
 })

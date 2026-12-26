@@ -498,3 +498,35 @@ export function VolumeMutedIcon({
     </svg>
   )
 }
+
+/**
+ * Message mutation menu: refined 1.5px fountain-pencil nib for editing a message.
+ */
+export function EditPencilIcon({
+  className = 'h-3.5 w-3.5',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M13.65 3.85a1.65 1.65 0 0 1 2.35 2.35L7.6 14.6l-3.35.9.9-3.35 8.5-8.3Z" />
+      <path d="m12.1 5.4 2.35 2.35" />
+    </svg>
+  )
+}
+
+/**
+ * Message mutation menu: refined 1.5px curved unsend/recall arrow.
+ */
+export function UnsendIcon({
+  className = 'h-3.5 w-3.5',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M7.25 6.25 3.75 9.75l3.5 3.5" />
+      <path d="M4.25 9.75h7.4a4.1 4.1 0 0 1 0 8.2H9.25" />
+    </svg>
+  )
+}

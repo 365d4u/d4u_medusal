@@ -49,7 +49,7 @@ test('an empty conversation has a writable composer on the account page and in t
   const mocks: Record<string, unknown> = {
     react: React,
     'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
-    'next/navigation': { useRouter: () => ({}) },
+    'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@/components/contact/ContactChannelsProvider': { useContactChannels: () => ({ surfaces: { quick: [] } }) },
     '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
@@ -62,8 +62,11 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/lib/live-chat': {
       CHAT_VIDEO_BOX_HEIGHT: 152,
       CHAT_VIDEO_BOX_WIDTH: 232,
+      DEFAULT_EDIT_RECALL_CONFIG: { enabled: false, editWindowSeconds: 900, recallWindowSeconds: 120, maxEditChars: 2000 },
       LIVE_CHAT_FILE_INPUT_ACCEPT:
         'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm',
+      canEditChatMessage: () => false,
+      canRecallChatMessage: () => false,
       clearChatMediaUrlCache: () => {},
       clearChatPlaybackUrlCache: () => {},
       computeChatImageBox: () => ({ width: 216, height: 162 }),
@@ -80,6 +83,10 @@ test('an empty conversation has a writable composer on the account page and in t
     },
     '@/hooks/useOmniChat': { useOmniChat: () => ({
       availableChannels: ['live_chat'], channel: 'all', messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
+      editRecall: { enabled: false, editWindowSeconds: 900, recallWindowSeconds: 120, maxEditChars: 2000 },
+      markVisibleRead: async () => {},
+      editMessage: async () => ({ ok: true }),
+      recallMessage: async () => ({ ok: true }),
       resolveMediaUrl: async () => '', resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
       retryPendingUpload: async () => {},
     }) },

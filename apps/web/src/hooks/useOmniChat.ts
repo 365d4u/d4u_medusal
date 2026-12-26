@@ -13,6 +13,7 @@ import {
 } from '@/lib/browser-image-preprocess'
 import {
   ALL_LIVE_CHAT_CHANNELS,
+  DEFAULT_EDIT_RECALL_CONFIG,
   LiveChatApiError,
   LiveChatTokenManager,
   applyStreamEvent,
@@ -24,13 +25,16 @@ import {
   computeMaxSequenceId,
   consumeChatEventStream,
   createClientMessageId,
+  createMonotonicUnreadTracker,
   createPresenceReporter,
+  editChatMessage,
   fetchChatBootstrap,
   fetchChatMediaPlaybackUrl,
   fetchChatMessages,
   fetchPrivateMediaObjectUrl,
   getCachedChatMediaUrl,
   getCachedChatPlaybackUrl,
+  getFriendlyMutationError,
   invalidateCachedChatPlaybackUrl,
   isIncomingSupportMessage,
   markChatRead,
@@ -38,10 +42,13 @@ import {
   mergeMessages,
   prepareChatUpload,
   readDocumentPresenceVisibility,
+  recallChatMessage,
   rememberProductContextMeta,
   resolveOptimisticMessage,
+  revokeCachedChatMediaUrl,
   runOptimisticReactionToggle,
   sanitizeProductContext,
+  selectVisibleReadPayload,
   sendChatMessage,
   setCachedChatMediaUrl,
   setCachedChatPlaybackUrl,
@@ -54,6 +61,7 @@ import {
   type ClientChatMessage,
   type LiveChatChannel,
   type LiveChatChannelFilter,
+  type LiveChatEditRecallConfig,
   type LiveChatMimeType,
   type LiveChatPendingUpload,
   type LiveChatProductContext,
@@ -71,10 +79,11 @@ export interface UseOmniChatOptions {
   enabled: boolean
   tokenManager: LiveChatTokenManager
   initialChannel?: LiveChatChannelFilter
-  onUnreadCountChange?: (count: number) => void
+  onUnreadCountChange?: (count: number, version?: string | null) => void
   onSessionInvalid?: () => void
   onIncomingSupportMessage?: (message: OmniChatMessage) => void
   onKnownMessagesLoaded?: (messageIds: readonly string[]) => void
+  onMessageDeleted?: (messageId: string) => void
 }
 
 export interface UseOmniChatResult {
@@ -93,6 +102,7 @@ export interface UseOmniChatResult {
   maxUploadBytes: number
   maxVideoBytes: number
   maxVideos: number
+  editRecall: LiveChatEditRecallConfig
   sendMessage: (input: {
     text?: string
     productContext?: LiveChatProductContext | null
@@ -100,12 +110,19 @@ export interface UseOmniChatResult {
     replyToMessageId?: string
   }) => Promise<boolean>
   retryMessage: (clientMessageId: string) => Promise<boolean>
+  editMessage: (
+    messageId: string,
+    text: string
+  ) => Promise<{ ok: boolean; error?: string }>
+  recallMessage: (
+    messageId: string
+  ) => Promise<{ ok: boolean; error?: string }>
   toggleReaction: (messageId: string, emoji: string) => Promise<boolean>
   reactionError: string | null
   clearReactionError: () => void
   loadOlder: () => Promise<number>
   refresh: () => Promise<void>
-  markReadToLatest: () => Promise<void>
+  markVisibleRead: (visibleMessages: readonly ClientChatMessage[]) => Promise<void>
   addUploadFiles: (files: FileList | File[]) => Promise<void>
   retryPendingUpload: (localId: string) => Promise<void>
   removePendingUpload: (localId: string) => void
@@ -150,6 +167,7 @@ export function useOmniChat({
   onSessionInvalid,
   onIncomingSupportMessage,
   onKnownMessagesLoaded,
+  onMessageDeleted,
 }: UseOmniChatOptions): UseOmniChatResult {
   const [channel, setChannelState] = useState<LiveChatChannelFilter>(initialChannel)
   const [messages, setMessages] = useState<ClientChatMessage[]>([])
@@ -173,6 +191,9 @@ export function useOmniChat({
     maxVideoBytes: liveChatMaxVideoBytes,
     maxVideos: 1,
   })
+  const [editRecall, setEditRecall] = useState<LiveChatEditRecallConfig>(
+    DEFAULT_EDIT_RECALL_CONFIG
+  )
 
   const mountedRef = useRef(true)
   const channelRef = useRef<LiveChatChannelFilter>(channel)
@@ -184,6 +205,8 @@ export function useOmniChat({
   const maxSeqRef = useRef<string>('0')
   const lastEventIdRef = useRef<string | undefined>(undefined)
   const lastMarkedReadSeqRef = useRef<string>('0')
+  const lastSeenLiveChatSeqRef = useRef<string>('0')
+  const unreadTrackerRef = useRef(createMonotonicUnreadTracker())
   const loadSeqRef = useRef(0)
   const reactionSeqRef = useRef<Map<string, number>>(new Map())
   const reactionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -206,11 +229,33 @@ export function useOmniChat({
   onIncomingSupportMessageRef.current = onIncomingSupportMessage
   const onKnownMessagesLoadedRef = useRef(onKnownMessagesLoaded)
   onKnownMessagesLoadedRef.current = onKnownMessagesLoaded
+  const onMessageDeletedRef = useRef(onMessageDeleted)
+  onMessageDeletedRef.current = onMessageDeleted
 
-  const updateUnread = useCallback((next: number) => {
-    const normalized = Math.max(0, next)
-    setUnreadCount(normalized)
-    onUnreadChangeRef.current?.(normalized)
+  const updateUnread = useCallback((next: number, version?: string | null) => {
+    const res = unreadTrackerRef.current.accept(next, version)
+    if (res.accepted) {
+      setUnreadCount(res.unreadCount)
+      onUnreadChangeRef.current?.(res.unreadCount, version)
+    }
+  }, [])
+
+  const evictMessageMediaCaches = useCallback((message: ClientChatMessage | undefined) => {
+    if (!message) return
+    for (const att of message.attachments) {
+      revokeCachedChatMediaUrl(att.uploadId)
+      invalidateCachedChatPlaybackUrl(att.uploadId)
+    }
+    for (const preview of message.localPreviews ?? []) {
+      revokeCachedChatMediaUrl(preview.uploadId)
+      invalidateCachedChatPlaybackUrl(preview.uploadId)
+      try {
+        URL.revokeObjectURL(preview.objectUrl)
+      } catch {
+        // Ignore revoke errors.
+      }
+      previewUrlsRef.current.delete(preview.objectUrl)
+    }
   }, [])
 
   const syncMaxSeq = useCallback((list: readonly ClientChatMessage[]) => {
@@ -275,7 +320,8 @@ export function useOmniChat({
           boot.channels.length > 0 ? boot.channels : ALL_LIVE_CHAT_CHANNELS
         )
         setUploadLimits(boot.uploads)
-        updateUnread(boot.unreadCount)
+        setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
+        updateUnread(boot.unreadCount, boot.version)
         setHasMore(page.hasMore)
         if (page.messages.length > 0) {
           onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
@@ -323,7 +369,8 @@ export function useOmniChat({
             }),
       ])
       if (!mountedRef.current) return
-      updateUnread(boot.unreadCount)
+      setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
+      updateUnread(boot.unreadCount, boot.version)
       if (page.messages.length > 0) {
         onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         setMessages((prev) => {
@@ -421,6 +468,7 @@ export function useOmniChat({
           surface: 'chat',
           visibility: initialVisibility,
           clientPlatform: 'web',
+          readVersion: true,
           signal: controller.signal,
           onOpen: () => {
             if (disposed) return
@@ -456,12 +504,21 @@ export function useOmniChat({
               if (BigInt(seq) > BigInt(maxSeqRef.current)) {
                 maxSeqRef.current = seq
               }
-              if (isIncomingSupportMessage(event.message)) {
+              if (
+                !event.message.isDeleted &&
+                !event.message.isEdited &&
+                isIncomingSupportMessage(event.message)
+              ) {
                 onIncomingSupportMessageRef.current?.(event.message)
               }
             }
+            if (event.type === 'message.deleted') {
+              const target = messagesRef.current.find((m) => m.id === event.id)
+              evictMessageMediaCaches(target)
+              onMessageDeletedRef.current?.(event.id)
+            }
             if (event.type === 'unread.updated') {
-              updateUnread(event.unreadCount)
+              updateUnread(event.unreadCount, event.version)
               return
             }
             if (event.type === 'resync.required') {
@@ -546,7 +603,7 @@ export function useOmniChat({
         window.removeEventListener('pageshow', handlePageShow)
       }
     }
-  }, [enabled, loadInitial, syncIncremental, tokenManager, updateUnread])
+  }, [enabled, evictMessageMediaCaches, loadInitial, syncIncremental, tokenManager, updateUnread])
 
   const loadOlder = useCallback(async (): Promise<number> => {
     if (!enabled || loadingOlder || !hasMore) return 0
@@ -583,23 +640,59 @@ export function useOmniChat({
     }
   }, [enabled, hasMore, loadingOlder, tokenManager])
 
-  const markReadToLatest = useCallback(async () => {
-    if (!enabled) return
-    const latestSeq = computeMaxSequenceId(messagesRef.current)
-    if (latestSeq === '0') return
-    if (BigInt(latestSeq) <= BigInt(lastMarkedReadSeqRef.current) && unreadCount === 0) {
-      return
-    }
-    lastMarkedReadSeqRef.current = latestSeq
-    try {
-      const res = await markChatRead(tokenManager, latestSeq)
-      if (!mountedRef.current) return
-      lastMarkedReadSeqRef.current = res.lastReadSequenceId
-      updateUnread(res.unreadCount)
-    } catch {
-      // Non-fatal: will retry on next scroll/visibility update.
-    }
-  }, [enabled, tokenManager, unreadCount, updateUnread])
+  const markVisibleRead = useCallback(
+    async (visibleMessages: readonly ClientChatMessage[]) => {
+      if (!enabled) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return
+      }
+      const payload = selectVisibleReadPayload({
+        visibleMessages,
+        lastSubmittedSeq: lastMarkedReadSeqRef.current,
+        lastSubmittedSeenSeq: lastSeenLiveChatSeqRef.current,
+      })
+      if (!payload) return
+
+      const prevReadSeq = lastMarkedReadSeqRef.current
+      const prevSeenSeq = lastSeenLiveChatSeqRef.current
+      if (BigInt(payload.lastReadSequenceId) > BigInt(prevReadSeq)) {
+        lastMarkedReadSeqRef.current = payload.lastReadSequenceId
+      }
+      if (
+        payload.seenLiveChatSequenceId &&
+        BigInt(payload.seenLiveChatSequenceId) > BigInt(prevSeenSeq)
+      ) {
+        lastSeenLiveChatSeqRef.current = payload.seenLiveChatSequenceId
+      }
+
+      try {
+        const res = await markChatRead(tokenManager, {
+          lastReadSequenceId: payload.lastReadSequenceId,
+          ...(payload.seenLiveChatMessageId
+            ? { seenLiveChatMessageId: payload.seenLiveChatMessageId }
+            : {}),
+          clientPlatform: payload.clientPlatform,
+        })
+        if (!mountedRef.current) return
+        if (BigInt(res.lastReadSequenceId) > BigInt(lastMarkedReadSeqRef.current)) {
+          lastMarkedReadSeqRef.current = res.lastReadSequenceId
+        }
+        updateUnread(res.unreadCount, res.version)
+      } catch {
+        // Roll back optimistic cursor so the next visibility/dwell check retries cleanly.
+        if (lastMarkedReadSeqRef.current === payload.lastReadSequenceId) {
+          lastMarkedReadSeqRef.current = prevReadSeq
+        }
+        if (
+          payload.seenLiveChatSequenceId &&
+          lastSeenLiveChatSeqRef.current === payload.seenLiveChatSequenceId
+        ) {
+          lastSeenLiveChatSeqRef.current = prevSeenSeq
+        }
+      }
+    },
+    [enabled, tokenManager, updateUnread]
+  )
 
   const runSingleUpload = useCallback(
     async (
@@ -918,6 +1011,10 @@ export function useOmniChat({
           sizeBytes: u.sizeBytes,
         })),
         reactions: [],
+        isEdited: false,
+        editedAt: null,
+        isDeleted: false,
+        recalledAt: null,
         context: apiContext,
         ...(replyToPreview ? { replyTo: replyToPreview } : {}),
         deliveryStatus: 'queued',
@@ -1023,6 +1120,64 @@ export function useOmniChat({
       }
     },
     [enabled, syncMaxSeq, tokenManager]
+  )
+
+  const editMessage = useCallback(
+    async (
+      messageId: string,
+      rawText: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!enabled) return { ok: false, error: 'Editing messages is currently unavailable.' }
+      const trimmed = rawText.trim()
+      if (!trimmed) return { ok: false, error: 'Message cannot be empty.' }
+      if (trimmed.length > editRecall.maxEditChars) {
+        return {
+          ok: false,
+          error: `Messages can be up to ${editRecall.maxEditChars} characters.`,
+        }
+      }
+      try {
+        const res = await editChatMessage(tokenManager, messageId, { text: trimmed })
+        if (!mountedRef.current) return { ok: true }
+        setMessages((prev) => {
+          const next = mergeMessages(prev, [res.message])
+          syncMaxSeq(next)
+          return next
+        })
+        return { ok: true }
+      } catch (err) {
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+        }
+        return { ok: false, error: getFriendlyMutationError(err, 'edit') }
+      }
+    },
+    [editRecall.maxEditChars, enabled, syncMaxSeq, tokenManager]
+  )
+
+  const recallMessage = useCallback(
+    async (messageId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!enabled) return { ok: false, error: 'Unsending messages is currently unavailable.' }
+      const targetBefore = messagesRef.current.find((m) => m.id === messageId)
+      try {
+        const res = await recallChatMessage(tokenManager, messageId)
+        evictMessageMediaCaches(targetBefore)
+        if (!mountedRef.current) return { ok: true }
+        setMessages((prev) => {
+          const next = mergeMessages(prev, [res.message])
+          syncMaxSeq(next)
+          return next
+        })
+        onMessageDeletedRef.current?.(messageId)
+        return { ok: true }
+      } catch (err) {
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          onSessionInvalidRef.current?.()
+        }
+        return { ok: false, error: getFriendlyMutationError(err, 'recall') }
+      }
+    },
+    [enabled, evictMessageMediaCaches, syncMaxSeq, tokenManager]
   )
 
   const resolveMediaUrl = useCallback(
@@ -1188,14 +1343,17 @@ export function useOmniChat({
     maxUploadBytes: uploadLimits.maxBytes,
     maxVideoBytes: uploadLimits.maxVideoBytes ?? liveChatMaxVideoBytes,
     maxVideos: uploadLimits.maxVideos ?? 1,
+    editRecall,
     sendMessage,
     retryMessage,
+    editMessage,
+    recallMessage,
     toggleReaction,
     reactionError,
     clearReactionError,
     loadOlder,
     refresh,
-    markReadToLatest,
+    markVisibleRead,
     addUploadFiles,
     retryPendingUpload,
     removePendingUpload,
