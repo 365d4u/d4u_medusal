@@ -961,3 +961,125 @@ export function createClientMessageId(): string {
   const randomPart = Math.random().toString(36).slice(2, 14)
   return `msg_${Date.now().toString(36)}_${randomPart}`
 }
+
+export const CHAT_IMAGE_MAX_WIDTH = 224
+export const CHAT_IMAGE_MAX_HEIGHT = 240
+export const CHAT_IMAGE_MIN_WIDTH = 120
+export const CHAT_IMAGE_MIN_HEIGHT = 96
+export const CHAT_IMAGE_DEFAULT_WIDTH = 216
+export const CHAT_IMAGE_DEFAULT_HEIGHT = 162
+
+export interface ChatImageBox {
+  width: number
+  height: number
+}
+
+/**
+ * Deterministic fixed pixel box for chat photo containers so asynchronous photo fetch/decode
+ * never changes message bubble height (strict 0px layout shift).
+ * - With valid positive width & height: preserves aspect ratio within [120..224] x [96..240].
+ * - Without dimensions (e.g. legacy or external channel photos): locks a fixed 216x162 (4:3) box.
+ */
+export function computeChatImageBox(
+  width?: number | null,
+  height?: number | null
+): ChatImageBox {
+  const validWidth =
+    typeof width === 'number' && Number.isFinite(width) && width > 0
+  const validHeight =
+    typeof height === 'number' && Number.isFinite(height) && height > 0
+
+  if (!validWidth || !validHeight) {
+    return {
+      width: CHAT_IMAGE_DEFAULT_WIDTH,
+      height: CHAT_IMAGE_DEFAULT_HEIGHT,
+    }
+  }
+
+  let scaledWidth = width
+  let scaledHeight = height
+
+  if (scaledWidth > CHAT_IMAGE_MAX_WIDTH || scaledHeight > CHAT_IMAGE_MAX_HEIGHT) {
+    const downScale = Math.min(
+      CHAT_IMAGE_MAX_WIDTH / scaledWidth,
+      CHAT_IMAGE_MAX_HEIGHT / scaledHeight
+    )
+    scaledWidth *= downScale
+    scaledHeight *= downScale
+  } else if (
+    scaledWidth < CHAT_IMAGE_MIN_WIDTH &&
+    scaledHeight < CHAT_IMAGE_MIN_HEIGHT
+  ) {
+    const upScale = Math.min(
+      Math.max(
+        CHAT_IMAGE_MIN_WIDTH / scaledWidth,
+        CHAT_IMAGE_MIN_HEIGHT / scaledHeight
+      ),
+      Math.min(
+        CHAT_IMAGE_MAX_WIDTH / scaledWidth,
+        CHAT_IMAGE_MAX_HEIGHT / scaledHeight
+      )
+    )
+    scaledWidth *= upScale
+    scaledHeight *= upScale
+  }
+
+  return {
+    width: Math.min(
+      CHAT_IMAGE_MAX_WIDTH,
+      Math.max(CHAT_IMAGE_MIN_WIDTH, Math.round(scaledWidth))
+    ),
+    height: Math.min(
+      CHAT_IMAGE_MAX_HEIGHT,
+      Math.max(CHAT_IMAGE_MIN_HEIGHT, Math.round(scaledHeight))
+    ),
+  }
+}
+
+const MAX_CACHED_CHAT_MEDIA_URLS = 80
+const chatMediaBlobCache = new Map<string, string>()
+
+export function getCachedChatMediaUrl(uploadId: string): string | null {
+  const cached = chatMediaBlobCache.get(uploadId)
+  if (!cached) return null
+  // Refresh LRU recency
+  chatMediaBlobCache.delete(uploadId)
+  chatMediaBlobCache.set(uploadId, cached)
+  return cached
+}
+
+export function setCachedChatMediaUrl(uploadId: string, objectUrl: string): void {
+  const existing = chatMediaBlobCache.get(uploadId)
+  if (existing && existing !== objectUrl) {
+    try {
+      URL.revokeObjectURL(existing)
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+  chatMediaBlobCache.delete(uploadId)
+  chatMediaBlobCache.set(uploadId, objectUrl)
+  while (chatMediaBlobCache.size > MAX_CACHED_CHAT_MEDIA_URLS) {
+    const oldest = chatMediaBlobCache.entries().next().value as
+      | [string, string]
+      | undefined
+    if (!oldest) break
+    chatMediaBlobCache.delete(oldest[0])
+    try {
+      URL.revokeObjectURL(oldest[1])
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+}
+
+export function clearChatMediaUrlCache(): void {
+  for (const objectUrl of chatMediaBlobCache.values()) {
+    try {
+      URL.revokeObjectURL(objectUrl)
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+  chatMediaBlobCache.clear()
+}
