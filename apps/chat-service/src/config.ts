@@ -9,6 +9,8 @@ const settings = z.object({
   CRM_LIVE_CHAT_DRY_RUN:enabled,
   CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID:enabled,
   CRM_LIVE_CHAT_SEND_REACTIONS:enabled,
+  CRM_LIVE_CHAT_SEND_PRESENCE:enabled,
+  CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
   CRM_LIVE_CHAT_ACCOUNT_ID:crmLiveChatAccount,
@@ -43,11 +45,13 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
   if (!!c.CRM_OPEN_API_CLIENT_ID!==!!c.CRM_OPEN_API_CLIENT_SECRET)
     throw Error('Open API requires both client ID and client secret')
   if (c.CRM_OPEN_API_BASE_URL) c.CRM_OPEN_API_RESOURCE ??= c.CRM_OPEN_API_BASE_URL.replace(/\/+$/,'')+'/open-api'
-  for (const endpoint of [c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL]) {
+  if (c.CRM_LIVE_CHAT_SEND_PRESENCE && !c.CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL)
+    console.warn(JSON.stringify({event:'chat.presence.disabled',reason:'missing_presence_webhook_url'}))
+  for (const endpoint of [c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL,c.CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL]) {
     if (!endpoint) continue
     const url = new URL(endpoint)
     const local = env.NODE_ENV!=='production' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)
-    if (url.username || url.password || (!local && url.protocol!=='https:')) throw Error('Open API requires HTTPS')
+    if (url.username || url.password || (!local && url.protocol!=='https:')) throw Error('Open API and presence require HTTPS')
   }
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_URL) throw Error('Missing RabbitMQ URL')
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_PASSIVE_QUEUE && env.NODE_ENV==='production')

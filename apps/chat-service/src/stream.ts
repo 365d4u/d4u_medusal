@@ -1,19 +1,24 @@
 import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { Redis } from 'ioredis'
-import { chatStreamEvent, type ChatStreamEvent, type LiveChatClaims } from './contracts'
+import { chatStreamEvent, type ChatStreamEvent, type ChatStreamQuery, type LiveChatClaims } from './contracts'
 import { visible, scope, publicMessages } from './db/messages'
-import { ChatError } from './config'
+import { ChatError, type Config } from './config'
+import { Presence } from './presence'
 
 const prefix = 'chat:customer:'
 type Listener = { send:(e:ChatStreamEvent,flow:string|null,history:boolean)=>void; close:()=>void }
 
 export class Streams {
   readonly redis:Redis
+  readonly presence:Presence
   private readonly subscriber:Redis
   readonly listeners = new Map<string,Set<Listener>>()
-  constructor(url:string,private workspace:string) {
-    this.redis = new Redis(url,{maxRetriesPerRequest:1,commandTimeout:3000})
+  private readonly workspace:string
+  constructor(pool:Pool,config:Config,clock?:()=>number) {
+    this.workspace = config.CRM_WORKSPACE_ID
+    this.redis = new Redis(config.LIVE_CHAT_REDIS_URL,{maxRetriesPerRequest:1,commandTimeout:3000})
+    this.presence = new Presence(this.redis,pool,config,clock)
     this.subscriber = this.redis.duplicate()
     for (const client of [this.redis,this.subscriber]) client.on('error',()=>console.warn('Chat Redis disconnected'))
     this.subscriber.on('close',()=>this.disconnect())
@@ -28,12 +33,16 @@ export class Streams {
       } catch { console.warn('Ignored invalid chat event') }
     })
   }
-  async start() { await this.subscriber.psubscribe(prefix+'*') }
+  async start() {
+    await this.subscriber.psubscribe(prefix+'*')
+    this.presence.start()
+  }
   disconnect() {
     for (const group of this.listeners.values()) for (const item of group) item.close()
   }
   stop() {
     this.disconnect()
+    this.presence.stop()
     this.subscriber.disconnect()
     this.redis.disconnect()
   }
@@ -46,10 +55,18 @@ export class Streams {
       if n==1 then redis.call('EXPIRE',KEYS[1],60) end return n`,1,'chat:rate:'+action+':'+id)
     if (Number(n)>max) throw new ChatError(429,'RATE_LIMITED')
   }
-  async open(pool:Pool,reply:FastifyReply,a:LiveChatClaims,since?:string) {
+  async open(pool:Pool,reply:FastifyReply,a:LiveChatClaims,query:ChatStreamQuery,since?:string) {
     if (this.subscriber.status!=='ready') throw new ChatError(503,'STREAM_UNAVAILABLE')
+    const connection_id = await this.presence.open(a.sub,query)
+    if (reply.raw.destroyed || this.subscriber.status!=='ready') {
+      await this.presence.close(a.sub,connection_id)
+      throw new ChatError(503,'STREAM_UNAVAILABLE')
+    }
     const group = this.listeners.get(a.sub) ?? new Set<Listener>()
-    if (group.size>=12) throw new ChatError(429,'RATE_LIMITED')
+    if (group.size>=12) {
+      await this.presence.close(a.sub,connection_id)
+      throw new ChatError(429,'RATE_LIMITED')
+    }
     reply.hijack()
     const res = reply.raw
     res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform',
@@ -85,14 +102,21 @@ export class Streams {
     }
     group.add(item)
     this.listeners.set(a.sub,group)
-    const beat = setInterval(()=>write(': ping\n\n'),25000)
+    const beat = setInterval(()=>{
+      write(': ping\n\n')
+      if (!res.destroyed && !res.writableEnded)
+        void this.presence.beat(a.sub,connection_id).then(alive=>{ if (!alive) item.close() },item.close)
+    },25000)
     const expiry = setTimeout(item.close,a.exp*1000-Date.now())
+    res.once('error',()=>res.destroy())
     res.once('close',()=>{
       clearInterval(beat)
       clearTimeout(expiry)
       group.delete(item)
       if (!group.size) this.listeners.delete(a.sub)
+      void this.presence.close(a.sub,connection_id)
     })
+    push({type:'ready',connection_id})
     try {
       if (since!==undefined) {
         const {rows} = await pool.query(`SELECT m.* ${visible} AND m.sequence_id>$4 ORDER BY m.sequence_id LIMIT 101`,

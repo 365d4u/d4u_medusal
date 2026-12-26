@@ -1,6 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
-import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
+import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey, liveChatMime,
+  liveChatClientPlatform, liveChatPresenceStatus, liveChatPresenceSurface, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
 const numeric = z.int().nonnegative().transform(String)
@@ -34,6 +35,15 @@ export const crmReactionUpdated = z.strictObject({
   ...chatReactionRequest.shape,occurred_at:instant,
 }).refine(v=>!!(v.target_external_message_id || v.target_crm_message_id))
 export const crmInbound = z.discriminatedUnion('event_type',[crmMessageCreated,crmReactionUpdated])
+// Separate endpoint. Never include conversation details, profile fields or message content.
+export const crmPresenceEventSchema = z.strictObject({
+  schema_version:z.literal(1),event_type:z.literal('customer.presence.updated'),
+  external_event_id:crmReference.startsWith('lc_pres_'),account_id:crmLiveChatAccount,
+  medusa_customer_id:liveChatKey,crm_id:chatSequence.refine(v=>v!=='0').nullable(),
+  status:liveChatPresenceStatus,surface:liveChatPresenceSurface.nullable(),client_platform:liveChatClientPlatform,
+  occurred_at:instant,last_active_at:instant.nullable(),ttl_seconds:z.int().min(0).max(600),
+}).refine(v=>v.status==='offline' ? v.surface===null && v.ttl_seconds===0 : v.surface!==null && v.ttl_seconds>0)
+export type CrmPresenceEvent = z.infer<typeof crmPresenceEventSchema>
 export const crmReceipt = z.object({
   accepted:z.literal(true),duplicate:z.boolean(),disposition:z.literal('enqueued'),eventId:reference,traceId:reference,
 })

@@ -3,7 +3,7 @@ import { verify } from 'jsonwebtoken'
 import { z } from 'zod'
 import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
-import { chatPageQuery, chatReactionRequest, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
+import { chatPageQuery, chatPresenceRequest, chatStreamQuery, chatReactionRequest, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
   liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
 import { bind,enqueue,publicMessages,scope,unread,updateReaction,visible } from '../db/messages'
 import { historyClient } from '../crm-bridge/history-client'
@@ -100,9 +100,14 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     const {uploadId} = z.object({uploadId:liveChatKey}).parse(req.params)
     return media.read(req.customer,uploadId,reply)
   })
+  app.post('/presence',async req=>{
+    await streams.limit(req.customer.sub,'presence',120)
+    await streams.presence.update(req.customer.sub,chatPresenceRequest.parse(req.body))
+    return {ok:true}
+  })
   app.get('/stream',async(req,reply)=>{
-    const q = z.strictObject({since_seq:chatSequence.optional()}).parse(req.query)
+    const q = chatStreamQuery.parse(req.query)
     const since = chatSequence.optional().parse(req.headers['last-event-id'] ?? q.since_seq)
-    await streams.open(pool,reply,req.customer,since)
+    await streams.open(pool,reply,req.customer,q,since)
   })
 }

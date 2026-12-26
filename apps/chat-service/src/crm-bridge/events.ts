@@ -141,6 +141,9 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
 async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefined) {
   if (!change) return
   const id = b.medusa_customer_id
+  if ('message' in change && change.message.channel==='live_chat' &&
+      change.message.direction==='inbound' && change.message.deliveryStatus==='delivered')
+    void streams.presence.confirmed(id)
   await streams.publish(id,b,'message' in change?{type:'message.upserted',message:change.message}:
     {type:'message.deleted',id:change.deleted})
   if ('message' in change && change.message.deliveryStatus==='delivered')

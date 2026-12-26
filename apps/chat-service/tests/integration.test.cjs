@@ -290,7 +290,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.equal(response.headers.get('x-accel-buffering'),'no')
     const reader = response.body.getReader()
     let buffer = ''
-    return {abort:()=>controller.abort(),async next(){
+    const stream = {abort:()=>controller.abort(),async next(){
       const timer = setTimeout(()=>controller.abort(),4000)
       try {
         while (!buffer.includes('\n\n')) {
@@ -304,6 +304,10 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
         return data
       } finally { clearTimeout(timer) }
     }}
+    const ready = await stream.next()
+    assert.match(ready,/^event: ready\ndata: /)
+    assert.match(JSON.parse(ready.split('data: ')[1]).connection_id,/^[a-f0-9-]{36}$/)
+    return stream
   }
   await t.test('signed operator.message.sent v1 pushes once over SSE and supports replay and confirmation',async()=>{
     const auth = token('crm-v1','84910')
@@ -381,8 +385,14 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     const timeout = setTimeout(()=>control.abort(),3000)
     try {
       const res = await fetch(base+'/v1/chat/stream?since_seq=0',{headers:{authorization:auth},signal:control.signal})
-      const first = new TextDecoder().decode((await res.body.getReader().read()).value)
-      assert.match(first,/resync.required/)
+      const reader = res.body.getReader()
+      let first = ''
+      while (!first.includes('resync.required')) {
+        const chunk = await reader.read()
+        assert.equal(chunk.done,false)
+        first += new TextDecoder().decode(chunk.value)
+      }
+      assert.match(first,/^event: ready[\s\S]+event: resync.required/)
       assert.doesNotMatch(first,/body/)
     } finally {clearTimeout(timeout);control.abort()}
   })
