@@ -15,6 +15,7 @@ export class MediaProcessorContainer extends Container<Env> {
     super(ctx, env)
     ctx.blockConcurrencyWhile(async () => {
       if (!env.MEDIA_PROCESSOR_HMAC_SECRET) throw Error('Missing secret')
+      // Only the derived signing key is shared with the container.
       this.envVars = {
         INTERNAL_SECRET: await sign(env.MEDIA_PROCESSOR_HMAC_SECRET, 'container-v1'),
         ALLOWED_DOWNLOAD_HOSTS: env.ALLOWED_DOWNLOAD_HOSTS ?? ''
