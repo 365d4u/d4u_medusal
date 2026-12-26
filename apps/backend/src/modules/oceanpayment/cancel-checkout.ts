@@ -40,9 +40,9 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   if (options.pendingTrade && !rows.some(row=>row.payment_id===options.pendingTrade)) return 'uncertain'
   const open=rows.filter(row=>!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status))
   if (!open.length) return 'closed'
-  if (open.length!==1 || !production || options.closePending===false || open[0].auth_status!=='0' ||
+  if (open.length!==1 || (!production && !options.trade) || options.closePending===false || open[0].auth_status!=='0' ||
       !['-1','14'].includes(open[0].payment_results)) return 'pending_or_authorized'
-  return await closePendingTrade(credentials,order,open[0].payment_id,send) ? 'closed' : 'uncertain'
+  return await closePendingTrade(credentials,order,open[0].payment_id,send,production?'production':'sandbox') ? 'closed' : 'uncertain'
 }
 
 // Preserve the signed query unchanged for verification when Medusa authorizes.
@@ -63,7 +63,9 @@ export async function cancelOceanCheckout(data:Record<string,unknown>, secret:st
     database_url:process.env.DATABASE_URL!,session_secret:secret,runtime_config:true,
     account:'',terminal:'',secure_code:'',applepay_terminal:'',applepay_secure_code:'',environment:'',
   },data)
-  const credentials=plan ? planCredentials(plan) : {account:options!.account,
+  // Before sandbox support all signed installment bindings were production-only.
+  const production=plan ? (binding.environment ?? 'production')==='production' : options?.environment==='production'
+  const credentials=plan ? planCredentials(plan,process.env,production?'production':'sandbox') : {account:options!.account,
     terminal:apple && options!.applepay_terminal || options!.terminal,
     code:apple && options!.applepay_secure_code || options!.secure_code}
   const order=binding.order_number || binding.ocean_order_number || binding.session_id
@@ -75,7 +77,7 @@ export async function cancelOceanCheckout(data:Record<string,unknown>, secret:st
     } catch { return 'uncertain' }
   }
   const authorized=receipt && ['1','3'].includes(receipt.payment_authType) && receipt.payment_status==='-1'
-  const result=await cancelOceanOrder(credentials,order,binding.currency,binding.amount,!!plan || options?.environment==='production',{
+  const result=await cancelOceanOrder(credentials,order,binding.currency,binding.amount,production,{
     trade:binding.trade_id,pendingTrade:receipt?.payment_status==='-1' ? receipt.payment_id : undefined,
     closePending:closePending && !authorized,
     retirement,onPaid:retirement?undefined:async row=>{await recordOceanNotice(process.env.DATABASE_URL!,binding,queryReceipt(row,binding))},

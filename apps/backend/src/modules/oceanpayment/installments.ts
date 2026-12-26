@@ -11,22 +11,24 @@ type Plan = typeof plans[number]
 type Credentials = {account:string; terminal:string; code:string}
 export const installmentProvider = (id:string) => plans.find(p => p.id === id)
 
-// These are the original live terminals, also needed for pre-migration notices.
+type Environment = 'sandbox' | 'production'
+// Only production may fall back to legacy Woo credentials.
 // Turning off checkout must not disable verification of an outstanding payment.
-export function planCredentials(plan:Plan, env = process.env): Credentials {
+export function planCredentials(plan:Plan, env = process.env, environment:Environment = 'production'): Credentials {
   const read = (suffix:string) => {
     const value = env['OCEAN_'+plan.method.toUpperCase()+'_'+suffix]
-    return value?.trim() ? value : env[plan.prefix+'_'+suffix]
+    return environment !== 'production' || value?.trim() ? value : env[plan.prefix+'_'+suffix]
   }
   const account = read('ACCOUNT'), terminal = read('TERMINAL'), code = read('SECURE_CODE')
   if (!account?.trim() || !terminal?.trim() || !code?.trim()) throw new Error('Missing installment terminal')
   return {account, terminal, code}
 }
 export function availablePlans(ocean:{enabled:boolean; environment:string}, env = process.env) {
-  if (!ocean.enabled || ocean.environment !== 'production') return []
+  const {environment} = ocean
+  if (!ocean.enabled || (environment !== 'production' && environment !== 'sandbox')) return []
   return plans.filter(p => {
     if (env['OCEAN_'+p.method.toUpperCase()+'_ENABLED'] !== 'true') return false
-    try { planCredentials(p,env); return true } catch { return false }
+    try { planCredentials(p,env,environment); return true } catch { return false }
   }).map(({id,label}) => ({id,label,enabled:true}))
 }
 
@@ -111,8 +113,9 @@ export function installmentRequest(credentials:Credentials, input:Parameters<typ
 }
 
 const redirectKeys = ['account','terminal','order_number','order_currency','order_amount','order_notes','payment_id','pay_url','pay_results','pay_details']
-const origin = 'https://secure.oceanpayment.com'
-export function verifyRedirect(xml:string, request:Record<string,string>, code:string) {
+const gatewayOrigin = (environment:Environment) => environment === 'production'
+  ? 'https://secure.oceanpayment.com' : 'https://test-secure.oceanpayment.com'
+export function verifyRedirect(xml:string, request:Record<string,string>, code:string, environment:Environment = 'production') {
   const reply = oceanXml(xml)
   if (![...redirectKeys,'signValue'].every(k=>typeof reply[k]==='string') ||
       !/^[a-f0-9]{64}$/i.test(reply.signValue) ||
@@ -123,13 +126,13 @@ export function verifyRedirect(xml:string, request:Record<string,string>, code:s
   if (decimal(reply.order_amount)!==request.order_amount || reply.pay_results!=='1' || !reply.payment_id.trim())
     throw new Error('Installment session unavailable')
   const url = new URL(reply.pay_url)
-  if (url.protocol!=='https:' || url.origin!==origin || url.username || url.password)
+  if (url.protocol!=='https:' || url.origin!==gatewayOrigin(environment) || url.username || url.password)
     throw new Error('Invalid installment destination')
   return {paymentId:String(reply.payment_id),approval_url:String(reply.pay_url)}
 }
 
-async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch) {
-  const response = await gatewayFetch('ocean',send,origin+'/gateway/service/'+operation, {method:'POST',redirect:'error',
+async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch, environment:Environment) {
+  const response = await gatewayFetch('ocean',send,gatewayOrigin(environment)+'/gateway/service/'+operation, {method:'POST',redirect:'error',
     body:new URLSearchParams(fields),signal:AbortSignal.timeout(operation==='auth'?8000:20000)})
   if (response.status!==200 || !response.body) throw new Error('Installment gateway unavailable')
   const reader = response.body.getReader(), chunks:Buffer[] = []
@@ -144,13 +147,13 @@ async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string
   return Buffer.concat(chunks).toString('utf8')
 }
 
-export async function sendTrade(fields:Record<string,string>, code:string, send = fetch) {
-  return verifyRedirect(await gatewayRequest('sendTrade',fields,send),fields,code)
+export async function sendTrade(fields:Record<string,string>, code:string, send = fetch, environment:Environment = 'production') {
+  return verifyRedirect(await gatewayRequest('sendTrade',fields,send,environment),fields,code,environment)
 }
 
 // Only the exact pending trade from the signed checkout binding can be closed.
 // An expired local session or an HTTP 200 alone does not retire a payable trade.
-export async function closePendingTrade(credentials:Credentials, order:string, trade:string, send = fetch) {
+export async function closePendingTrade(credentials:Credentials, order:string, trade:string, send = fetch, environment:Environment = 'production') {
   if (!order || !trade || order.length>50 || trade.length>50) return false
   const {account,terminal,code} = credentials
   const prefix = account+terminal+trade
@@ -159,7 +162,7 @@ export async function closePendingTrade(credentials:Credentials, order:string, t
     result = oceanXml(await gatewayRequest('auth', {
       account, terminal, payment_id:trade, order_number:order, payment_authType:'4',
       signValue:sha256(prefix+order+'4'+code),
-    },send))
+    },send,environment))
   } catch (error) {
     console.warn(JSON.stringify({
       event: 'ocean_close_pending_trade_error',

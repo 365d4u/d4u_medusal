@@ -1,7 +1,14 @@
+import { GET as policy } from '../src/api/store/payment-policy/route'
+import { encryptConnections, environmentConnections } from '../src/lib/payment-connections'
+import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gateway'
+import { UnifiedPaymentCore } from '../src/modules/unified-payment/core'
+import { UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
+import type { Intent, Quote } from '../src/modules/unified-payment/types'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import { availablePlans, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyRedirect, verifyPlanIdentity } from '../src/modules/oceanpayment/installments'
-import { database, sha256 } from '../src/modules/payment-shared/security'
+import { cancelOceanCheckout } from '../src/modules/oceanpayment/cancel-checkout'
+import { database, seal, sha256 } from '../src/modules/payment-shared/security'
 import { OceanAfterpayProvider, OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { invoicePaymentState } from '../src/lib/invoice-payment-status'
 import { verifyNotification, RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
@@ -58,6 +65,69 @@ const response = (overrides={}) => {
   return '<?xml version="1.0"?><response>'+Object.entries(fields).map(([k,v])=>'<'+k+'><![CDATA['+v+']]></'+k+'>').join('')+
     '<signValue>'+sha256(Object.values(fields).join('')+credentials.code)+'</signValue></response>'
 }
+test('saved sandbox connections control policy and unified resolve even with production environment defaults',async t=>{
+  const old=process.env
+  t.after(()=>{process.env=old})
+  process.env={...old,DATABASE_URL:'postgres://example.invalid/sandbox-policy',COOKIE_SECRET:'fixture',
+    BUSINESS_ENVIRONMENT:'test',UNIFIED_PAYMENT_CART_ENABLED:'true',OCEAN_ENVIRONMENT:'production',
+    OCEAN_ENABLED:'true',OCEAN_ACCOUNT:'card',OCEAN_TERMINAL:'fixture',OCEAN_SECURE_CODE:'fixture',OCEAN_PUBLIC_KEY:'fixture',
+    APPLEPAY_ENABLED:'true',OCEAN_APPLEPAY_MODE:'hosted',OCEAN_APPLEPAY_TERMINAL:'apple',OCEAN_APPLEPAY_SECURE_CODE:'fixture',
+    PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'fixture',PAYPAL_CLIENT_SECRET:'fixture',PAYPAL_WEBHOOK_ID:'fixture'}
+  for(const plan of plans) {
+    const prefix='OCEAN_'+plan.method.toUpperCase()
+    for(const suffix of ['ACCOUNT','TERMINAL','SECURE_CODE']) process.env[prefix+'_'+suffix]='fixture'
+    process.env[prefix+'_ENABLED']='true'
+  }
+  const saved=environmentConnections({...process.env,OCEAN_ENVIRONMENT:'sandbox'})
+  saved.revision=7
+  const db=database(process.env.DATABASE_URL!)
+  t.mock.method(db,'query',async(_sql:string,[key]:string[])=>{
+    const payload=key==='settings:payment-connections'?{revision:7}:
+      key==='settings:payment-connections:version:7'?encryptConnections(saved):null
+    return {rows:payload?[{payload}]:[]}
+  })
+  let result:any
+  await policy({} as any,{setHeader(){},json(value:unknown){result=value}} as any)
+  assert.equal(result.ocean_sandbox,true)
+  assert.equal(result.ocean_embedded.sandbox,true)
+  assert.equal(result.applepay_hosted,true)
+  assert.equal(result.ocean_embedded.applepay_enabled,false)
+  const q:Quote={type:'cart',id:'cart_test',display:'Test',revision:'fixture',resources:[],plan:{},cents:2101,currency:'usd'}
+  const urls:string[]=[]
+  const gateway=new UnifiedPspGateway(input.ip,createCustomPaymentGateway({
+    storefront:input.storefront,backend:input.storefront,transport:async(url,init)=>{
+      urls.push(String(url))
+      if(String(url).endsWith('/token')) return Response.json({access_token:'fixture',expires_in:600})
+      const [unit]=JSON.parse(String(init?.body)).purchase_units
+      return Response.json({id:'TEST',purchase_units:[{...unit,payee:{merchant_id:'fixture'}}],
+        links:[{rel:'approve',href:'https://www.sandbox.paypal.com/checkoutnow?token=TEST'}]})
+    },
+  }))
+  const core=new UnifiedPaymentCore({pool:db,secret:'fixture',gateway,
+    adapter:()=>({resolve:async()=>q} as any),publish:async()=>{}})
+  for(const [country,currency] of [['US','usd'],['CA','usd'],['US','eur']]){
+    q.currency=currency
+    q.market={shipping_country:country,billing_country:country}
+    const response=await core.resolve({version:1,target:{kind:'cart',cart_id:q.id}})
+    assert.deepEqual(response.channels,['paypal','ocean_card','applepay_hosted',
+      ...(country==='US' && currency==='usd'?['klarna','afterpay']:[])])
+  }
+  q.currency='usd'
+  q.contact={email:input.email,billing_address:address,shipping_address:address,same_address:true}
+  for(const channel of ['paypal','ocean_card','applepay_hosted'] as const){
+    const pinned=await gateway.config(channel)
+    const i={channel,id:'upi_test',target_type:'cart',target_id:q.id,platform:'web',intent_no:input.id,
+      amount_cents:'2101',currency_code:q.currency,plan_json:{},payment_config_version:pinned.version,
+      environment_config_json:null} as Intent
+    const {action}=await gateway.start(i,q,'token')
+    if(channel==='paypal') assert.ok(action.type==='redirect_url' && new URL(action.url).host==='www.sandbox.paypal.com')
+    if(channel==='ocean_card') assert.ok(action.type==='ocean_embedded' && action.environment==='sandbox')
+    if(channel==='applepay_hosted') assert.ok(action.type==='ocean_hosted_post' &&
+      action.url==='https://test-secure.oceanpayment.com/gateway/service/pay')
+  }
+  assert.deepEqual(urls,['https://api-m.sandbox.paypal.com/v1/oauth2/token','https://api-m.sandbox.paypal.com/v2/checkout/orders'])
+})
+
 test('live terminals require opt-in, complete credentials and production mode',()=>{
   const env:any = {}
   const ocean = {enabled:true,environment:'production'}
@@ -69,18 +139,74 @@ test('live terminals require opt-in, complete credentials and production mode',(
   }
   assert.equal(availablePlans(ocean,env).length,2)
   assert.deepEqual(availablePlans({...ocean,environment:'sandbox'},env),[])
+  env.OCEAN_KLARNA_ACCOUNT='fixture'
+  env.OCEAN_KLARNA_TERMINAL='fixture'
+  assert.deepEqual(availablePlans({...ocean,environment:'sandbox'},env),[])
   assert.deepEqual(availablePlans({...ocean,enabled:false},env),[])
 })
 for (const plan of plans) {
   const {method}=plan
-  test(method+' migrated invoice switches and submits above the card limit with its original total',async t=>{
+  for(const environment of ['sandbox','production'] as const) test(method+' pins '+environment+' for start, query and close',async t=>{
+    const old=process.env
+    t.after(()=>{process.env=old})
+    const prefix='OCEAN_'+method.toUpperCase()
+    process.env={...old,COOKIE_SECRET:'fixture',OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:environment,
+      [prefix+'_ENABLED']:'true',[prefix+'_ACCOUNT']:credentials.account,[prefix+'_TERMINAL']:credentials.terminal,
+      [prefix+'_SECURE_CODE']:credentials.code}
+    const host=environment==='sandbox'?'https://test-secure.oceanpayment.com':'https://secure.oceanpayment.com'
+    const query=environment==='sandbox'?'https://test-query.oceanpayment.com':'https://query.oceanpayment.com'
+    const urls:string[]=[]
+    const transport:typeof fetch=async(url,init)=>{
+      urls.push(String(url))
+      assert.equal(init?.redirect,'error')
+      const fields=init?.body as URLSearchParams
+      assert.equal(fields.get('terminal'),credentials.terminal)
+      if(urls.length===1) return new Response(response({pay_url:host+'/redirect'}))
+      const row=urls.length===2
+        ? {account:credentials.account,terminal:credentials.terminal,order_number:input.id,order_currency:'USD',
+          order_amount:input.amount,order_sourceUrl:'',payment_id:'010242',payment_results:'14',payment_dateTime:'',auth_status:'0'}
+        : {account:credentials.account,terminal:credentials.terminal,payment_id:'010242',order_number:input.id,
+          payment_status:'1',payment_details:'80103:Closed'}
+      const xml=Object.entries(row).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')+
+        '<signValue>'+sha256(Object.values(row).join('')+credentials.code)+'</signValue>'
+      return new Response('<response>'+(urls.length===2?'<paymentInfo>'+xml+'</paymentInfo>':xml)+'</response>')
+    }
+    const client=createCustomPaymentGateway({transport,storefront:input.storefront,backend:input.storefront,
+      assertEnabled:async()=>{},connections:async()=>environmentConnections()})
+    const gateway=new UnifiedPspGateway(input.ip,client)
+    const channel=method==='Klarna'?'klarna':'afterpay'
+    const pinned=await gateway.config(channel)
+    process.env.OCEAN_ENVIRONMENT=environment==='sandbox'?'production':'sandbox'
+    const i={channel,id:'upi_test',target_type:'cart',target_id:'cart_test',platform:'web',intent_no:input.id,
+      amount_cents:'2101',currency_code:'usd',plan_json:{},payment_config_version:pinned.version,
+      environment_config_json:pinned.environmentSnapshot??null} as unknown as Intent
+    const {session,action}=await gateway.start(i,{type:'cart',id:i.target_id,display:'Test',revision:'fixture',
+      resources:[],plan:{},cents:2101,currency:'usd',contact:{billing_address:address,shipping_address:address,email:input.email,
+      same_address:true},items:invoice},'token')
+    assert.deepEqual(action,{type:'redirect_url',url:host+'/redirect',provider_order_id:'010242'})
+    i.provider_session_id=session.id
+    i.gateway_session_json=session
+    assert.deepEqual(await gateway.inspect(i,{close:true}),{kind:'unpaid'})
+    assert.deepEqual(urls,[host+'/gateway/service/sendTrade',query+'/service/check/normal',host+'/gateway/service/auth'])
+    urls.splice(1)
+    t.mock.method(globalThis,'fetch',transport)
+    const binding={session_id:input.id,method,trade_id:session.id,currency:'USD',amount:input.amount,
+      ...(environment==='sandbox' && {environment})}
+    assert.equal(await cancelOceanCheckout({binding,seal:seal(binding,'fixture')},'fixture'),'closed')
+    assert.deepEqual(urls.slice(1),[query+'/service/check/normal',host+'/gateway/service/auth'])
+    if(environment==='sandbox') assert.throws(()=>verifyRedirect(response(),installmentRequest(credentials,
+      {...input,method},method,address,invoice),credentials.code,environment),/destination/)
+  })
+  for(const environment of ['production','sandbox'] as const) test(method+' '+environment+' migrated invoice switches and submits above the card limit with its original total',async t=>{
+    const prefix=environment==='sandbox'?'OCEAN_'+method.toUpperCase():plan.prefix
+    const host=environment==='sandbox'?'https://test-secure.oceanpayment.com':'https://secure.oceanpayment.com'
     const env:Record<string,string>={
       DATABASE_URL:'postgres://example.invalid/legacy-'+method.toLowerCase(),
-      BUSINESS_ENVIRONMENT:'test',OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'production',APPLEPAY_ENABLED:'true',
+      BUSINESS_ENVIRONMENT:'test',OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:environment,APPLEPAY_ENABLED:'true',
       OCEAN_LIMIT_ENABLED:'true',OCEAN_ORDER_LIMIT:'1000',
       ['OCEAN_'+method.toUpperCase()+'_ENABLED']:'true',
-      [plan.prefix+'_ACCOUNT']:credentials.account,[plan.prefix+'_TERMINAL']:credentials.terminal,
-      [plan.prefix+'_SECURE_CODE']:credentials.code,
+      [prefix+'_ACCOUNT']:credentials.account,[prefix+'_TERMINAL']:credentials.terminal,
+      [prefix+'_SECURE_CODE']:credentials.code,
     }
     for(const [k,v] of Object.entries(env)){
       const old=process.env[k]
@@ -120,14 +246,14 @@ for (const plan of plans) {
     })
     t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
       requests++
-      assert.equal(url,'https://secure.oceanpayment.com/gateway/service/sendTrade')
+      assert.equal(url,host+'/gateway/service/sendTrade')
       const fields=init.body as URLSearchParams
       assert.equal(fields.get('methods'),method)
       assert.equal(fields.get('order_amount'),'1200.00')
       assert.equal(fields.get('noticeUrl'),input.noticeUrl)
       assert.equal(JSON.parse(fields.get('itemList')!)[0].total_amount,'1200.00')
       assert.equal(fields.get('order_number'),'195385-01')
-      return new Response(response({order_number:'195385-01',order_amount:'1200.00'}))
+      return new Response(response({pay_url:host+'/redirect',order_number:'195385-01',order_amount:'1200.00'}))
     })
     const scope={resolve:()=>({
       execute:async(_k:string,fn:()=>unknown)=>fn(),graph:async()=>({data:[order]}),listPaymentSessions:async()=>[],
@@ -145,6 +271,8 @@ for (const plan of plans) {
     assert.equal(view.payment_choice.version,1)
     const {session}=await beginInvoicePayment(scope,saved,{provider_id:plan.id,payment_version:1,
       shipping_address:address,email:input.email},input.ip)
+    assert.equal(session.data.sandbox,environment==='sandbox')
+    assert.equal(session.data.binding.environment??'production',environment)
     assert.equal(session.data.method,method)
     assert.equal(session.data.kind,'ocean_redirect')
     assert.equal(contacts,1)

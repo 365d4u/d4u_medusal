@@ -28,7 +28,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     return this.plan?.id ?? (this.method==='ApplePay'?'pp_oceanpayment-applepay_oceanpayment':'pp_oceanpayment_oceanpayment')
   }
   protected credentials(options = this.options) {
-    if (this.plan) return planCredentials(this.plan)
+    if (this.plan) return planCredentials(this.plan, process.env, options.environment)
     return this.method === "ApplePay" ? { account: options.account, terminal: options.applepay_terminal || options.terminal, code: options.applepay_secure_code || options.secure_code } : { account: options.account, terminal: options.terminal, code: options.secure_code }
   }
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
@@ -45,7 +45,6 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     await assertCatalogSession(this.options.database_url,id,!!profile,true)
     const invoice = profile ? null : await managedInvoice(this.options.database_url,id,this.providerId,input.data)
     if (this.plan && !profile && !invoice) throw new Error('Managed invoice required')
-    if (this.plan && options.environment!=='production') throw new Error('Live installment terminal not available')
     const orderNumber = invoice ? await oceanInvoiceReference(this.options.database_url,invoice,id) : id
     const reference = {order_number:orderNumber}
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
@@ -56,10 +55,11 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
         storefront:this.options.storefront_url,backUrl:profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,'/checkout/'),
         noticeUrl:this.options.backend_url+'/webhooks/oceanpayment' },this.plan.method,
         input.data?.shipping_address as Record<string,string>,input.data?.installment_items as any)
-      const {paymentId,approval_url} = await sendTrade(fields,credentials.code)
+      const {paymentId,approval_url} = await sendTrade(fields,credentials.code,fetch,options.environment)
       const binding = {session_id:id,...reference,...(profile && {attempt_ref:profile.ref}),amount:fields.order_amount,
+        ...(options.environment==='sandbox' && {environment:'sandbox'}),
         currency:fields.order_currency,method:this.plan.method,trade_id:paymentId,config_revision:options.config_revision}
-      const action = {kind:'ocean_redirect' as const,method:this.plan.method,sandbox:false,approval_url}
+      const action = {kind:'ocean_redirect' as const,method:this.plan.method,sandbox:options.environment==='sandbox',approval_url}
       if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,action,binding)
       return {id,status:PaymentSessionStatus.PENDING,data:{...action,mode:'installment',binding,seal:seal(binding,this.options.session_secret)}}
     }
