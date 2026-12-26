@@ -21,6 +21,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   await migration.up()
   for (const sql of migration.getQueries()) await db.exec(String(sql))
   await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz)')
+  await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
   // Exercise the real intent, hold and sweep SQL. No legacy sessions or contact store in this fixture.
   const query=async(sql:string,args?:any[])=>{
     if (sql.startsWith('WITH linked AS')) return {rows:[]}
@@ -93,10 +94,10 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   assert.equal(requests.length,1)
   process.env.OCEAN_ENVIRONMENT='sandbox'
   process.env[prefix+'_TERMINAL']=terminal
-  const sweep=await age('sweep')
+  const sweep=await age('sweep',false)
   for (scenario of ['timeout','empty','http','forged','trade','authorized','7']) {
     logs.length=0
-    await assert.rejects(create('sweep'),{code:'PAYMENT_IN_PROGRESS'})
+    assert.equal((await create('sweep')).status,'created')
     assert.equal(logs.length,1)
     assert.doesNotMatch(logs[0],/secret-|5551234567|customer@|plan-account|plan-klarna|plan-afterpay|d4u_pi_/)
     const log=JSON.parse(logs[0])
@@ -108,6 +109,17 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     if (scenario==='http') assert.equal(log.http_status,503)
     if (scenario==='7') assert.equal(log.upstream_code,'7')
   }
+  await db.query("UPDATE d4u_payment_intent SET expires_at=now()-interval '1 minute' WHERE id=$1",[sweep])
+  for (scenario of ['trade','authorized']) await assert.rejects(create('sweep'),{code:'PAYMENT_IN_PROGRESS'})
+  scenario='timeout'
+  for (const field of ['action_ciphertext','provider_session_id']) {
+    await db.query("UPDATE d4u_payment_intent SET "+field+"='issued' WHERE id=$1",[sweep])
+    await assert.rejects(create('sweep'),{code:'PAYMENT_IN_PROGRESS'})
+    await db.query("UPDATE d4u_payment_intent SET "+field+"=NULL WHERE id=$1",[sweep])
+  }
+  await db.query('INSERT INTO d4u_payment_gateway_evidence SELECT business_env,intent_no FROM d4u_payment_intent WHERE id=$1',[sweep])
+  await assert.rejects(create('sweep'),{code:'PAYMENT_IN_PROGRESS'})
+  await db.exec('DELETE FROM d4u_payment_gateway_evidence')
   requests.length=0
   scenario='2'
   await core.sweep(true)
@@ -117,8 +129,41 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     await core.sweep(true)
     await released(ref)
   }
+  scenario='timeout'
+  const abandoned=await age('abandoned')
+  const expired=await create('abandoned')
+  assert.equal(expired.status,'expired')
+  assert.equal(expired.safe_to_retry,true)
+  assert.equal(JSON.parse(logs[0]).error_name,'TimeoutError')
+  await released(abandoned)
+  scenario='empty'
+  const empty=await age('empty')
+  await core.sweep(true)
+  await released(empty)
+  assert.equal(JSON.parse(logs[0]).event,'unified_payment_inspect_uncertain')
+  if (channel==='klarna') {
+    // Simulate a start committing while the expiry worker is outside the lock.
+    const racing=await age('race')
+    const probe=t.mock.method(gateway,'inspect',async()=>{
+      await db.query("UPDATE d4u_payment_intent SET action_ciphertext='issued',version=version+1 WHERE id=$1",[racing])
+      return {kind:'unknown'}
+    })
+    await core.sweep(true)
+    assert.deepEqual((await db.query('SELECT status FROM d4u_payment_intent WHERE id=$1',[racing])).rows,[{status:'created'}])
+    await db.query('UPDATE d4u_payment_intent SET action_ciphertext=NULL WHERE id=$1',[racing])
+    probe.mock.mockImplementation(async()=>({kind:'unknown'}))
+    for (const method of ['paypal','ocean_card','applepay_hosted']) {
+      await db.query('UPDATE d4u_payment_intent SET channel=$1 WHERE id=$2',[method,racing])
+      const before=probe.mock.callCount()
+      await core.sweep(true)
+      assert.equal(probe.mock.callCount()-before,method==='paypal'?0:1)
+      assert.deepEqual((await db.query('SELECT status FROM d4u_payment_intent WHERE id=$1',[racing])).rows,[{status:'expired'}])
+      if (method!=='applepay_hosted') await db.query("UPDATE d4u_payment_intent SET status='created' WHERE id=$1",[racing])
+    }
+    probe.mock.restore()
+  }
   const oldRef=await age('old')
-  scenario='2'
+  scenario='7'
   issue=true
   const next=await create('new')
   assert.equal(next.status,'awaiting_customer')

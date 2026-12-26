@@ -65,7 +65,7 @@ export class UnifiedPspGateway implements Psp {
     return {action,session}
   }
   async inspect(i:Intent,options:Parameters<Psp['inspect']>[1]):Promise<Observation> {
-    const trace:InspectTrace={stage:'configuration'}
+    const trace:InspectTrace={stage:'configuration',onTradeObserved:options.onTradeObserved}
     const uncertain=(reason:string,error?:unknown)=>{
       const name=error instanceof Error && ['TypeError','TimeoutError','AbortError'].includes(error.name)
         ? error.name : error instanceof CustomizationError ? 'CustomizationError' : error?'Error':null

@@ -14,6 +14,7 @@ export type InspectTrace = {
   httpStatus?:number
   upstreamCode?:string
   hasPaymentId?:boolean
+  onTradeObserved?:()=>void
 }
 type Fields = Record<string, string>
 const operations = {
@@ -124,6 +125,9 @@ export async function oceanOrderRequest(operation: keyof typeof operations | 'ap
     }
     try {
       verifyOceanQuery(row,credentials)
+      // Preserve positive evidence even if subsequent amount/session checks fail.
+      if (row.payment_id || row.payment_results==='1' || (row.auth_status && row.auth_status!=='0'))
+        trace?.onTradeObserved?.()
       // A decline retires the embedded attempt. Bind every transaction before
       // deciding finality. A signed "no such order" carries no funds or amount.
       if (expected && !(row.payment_results === '2' && !row.payment_id) &&

@@ -269,6 +269,22 @@ export class UnifiedPaymentCore {
     if (!valid.rowCount) throw new LostLease()
     return leased
   }
+  // All five starts require customer action. Only a committed awaiting_customer
+  // update can expose that action. Serialize with capture/evidence and recheck
+  // the row after the network call, including a concurrently completed start.
+  private async expireUnissued(i:Intent,requireExpiry=true) {
+    return transaction(this.ctx.pool,async db=>{
+      await lockPaymentTargets(db,i.resource_keys)
+      const live=await intent(db,i.id,true)
+      if (live.status!=='created' || live.provider_session_id!==null || live.action_ciphertext!==null ||
+          live.gateway_session_json!==null || live.provider_payment_id!==null || live.authorized_trade!==null ||
+          live.verified_capture_json!==null || live.captured_at!==null ||
+          (requireExpiry && live.expires_at.getTime()>Date.now())) return live
+      const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+        WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[live.business_env,live.intent_no])
+      return evidence.rows.length ? live : retire(db,live,'expired')
+    })
+  }
   private async advance(original:Intent,mode:'return'|'cancel'|'webhook'|'recover'|'expiry',notice?:GatewayNotification) {
     const {pool,gateway}=this.ctx
     let i=original
@@ -277,22 +293,28 @@ export class UnifiedPaymentCore {
     if (!notice && i.status==='capturing' && !retryable(i)) return i
     if (!notice && i.status==='created') {
       if (Date.now()-i.created_at.getTime()<60000 && i.expires_at.getTime()>Date.now()) return i
-      // A PayPal create response was never committed or delivered. No capture
-      // can be initiated for it. Hosted/embedded fields also never left the server.
-      if (!isPlan(i.channel)) return transaction(pool,db=>retire(db,i,'expired'))
+      // PayPal has no check/normal equivalent without an order ID. Ocean
+      // hosted/embedded fields are generated locally. Probe Ocean at expiry.
+      if (!isPlan(i.channel) && i.expires_at.getTime()>Date.now()) return i
+      if (i.channel==='paypal') return this.expireUnissued(i)
     }
+    let tradeObserved=false
+    const uncertain=()=>!notice && !tradeObserved && i.status==='created' && i.expires_at.getTime()<=Date.now()
+      ? this.expireUnissued(i) : intent(pool,i.id)
     let observation:Observation
     try {
       const allowCapture=i.channel==='paypal' && (mode==='return'||mode==='recover'||
         notice?.body.event_type==='CHECKOUT.ORDER.APPROVED') && ['awaiting_customer','capturing'].includes(i.status)
-      observation=await gateway.inspect(i,{notice,close:retiring && i.status==='awaiting_customer',
+      observation=await gateway.inspect(i,{notice,onTradeObserved:()=>{tradeObserved=true},close:retiring && i.status==='awaiting_customer',
         beforeCapture:allowCapture?async()=>{i=await this.beginCapture(i)}:undefined})
     } catch (error) {
       if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice') return this.duplicateInvoice(i)
       if (error instanceof LostLease) return intent(pool,i.id)
       if (notice) throw error
-      return intent(pool,i.id)
+      return uncertain()
     }
+    if (observation.kind==='unknown') return uncertain()
+    if (!notice && i.status==='created' && observation.kind==='unpaid') return this.expireUnissued(i,false)
     if (observation.kind==='adjustment' && notice)
       await recordExternalNotice(pool,i.channel==='paypal'?'paypal':'ocean',notice.body,i.intent_no)
     if (observation.kind==='captured') return this.captured(i,observation.capture)
