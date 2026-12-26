@@ -7,7 +7,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 export const defaultBase = 'https://bj21063.api.aliyunfile.com'
 
 export function sourceUpdatedAt(file) {
-  const value = file.updated_at
+  return sourceTime(file.updated_at)
+}
+
+export function sourceTime(value) {
   return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value))
     ? new Date(value).toISOString() : null
 }
@@ -118,7 +121,9 @@ export function createClient({
     },
     getLastCursor: () => post('get_last_cursor'),
     listDelta: cursor => post('list_delta', { cursor, limit: 200 }),
-    searchFiles: (query, marker = '') => post('search', { query, marker, limit: 200, order_by: 'name' }),
+    getFile: file_id => post('get', { file_id }),
+    searchFiles: (query, marker = '', order_by = 'created_at DESC') =>
+      post('search', { query, marker, limit: 100, order_by }),
     getDownloadUrl,
     async downloadToFile(id, path, driveId) {
       const { url } = await getDownloadUrl(id, driveId)
