@@ -15,7 +15,7 @@ import { PaymentAddressFields } from '../checkout/PaymentContactAddressForm'
 export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   return (
     <aside className={checkoutUI.summaryAside}>
-      <div className={`${checkoutUI.summary} order-1 lg:order-none`}>
+      <div className={checkoutUI.summary}>
         <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
         <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee] max-h-[300px] overflow-y-auto">
           {invoice.items.map((item, index) => {
@@ -51,8 +51,8 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
             </dd>
           </div>
         </dl>
+        <CheckoutTrustPillars />
       </div>
-      <CheckoutTrustPillars className="order-3 lg:order-none" />
     </aside>
   )
 }
