@@ -263,7 +263,7 @@ test('PayPal OAuth 5xx/timeout retires immediately as SESSION_LOCAL_FAILED witho
 test('closeTrade failure triggers one read-only check/normal follow-up distinguishing unconfirmed_unpaid vs authorized unknown',async t=>{
   t.mock.method(console,'warn',()=>{})
   for (const [followUpResult,expectedKind] of [
-    [{classification:'confirmed_failed_or_closed',declined:false},'unpaid'],
+    [{classification:'confirmed_failed_or_closed',declined:false},'cancelled'],
     [{classification:'confirmed_failed_or_closed',declined:true},'declined'],
     [{classification:'signed_no_order'},'unpaid'],
     [{classification:'in_flight_or_authorized',closableTrade:'TRADE1',authorized:false},'unconfirmed_unpaid'],
@@ -287,6 +287,20 @@ test('closeTrade failure triggers one read-only check/normal follow-up distingui
     const obs=await gateway.inspect(intentRow,{close:true})
     assert.equal(calls,2)
     assert.equal(obs.kind,expectedKind)
+  }
+
+  // FP-2: confirmed_failed_or_closed without declined=true (Ocean 15 / PayPal VOIDED) returns cancelled, not declined.
+  for (const [observed,expectedKind] of [
+    [{classification:'confirmed_failed_or_closed',declined:false},'cancelled'],
+    [{classification:'confirmed_failed_or_closed'},'cancelled'],
+    [{classification:'confirmed_failed_or_closed',declined:true},'declined'],
+  ] as const) {
+    const mockClient={capture:async(_req:any,opts:any)=>{opts.observe(observed);return null}} as any
+    const gateway=new UnifiedPspGateway('8.8.8.8',mockClient)
+    const intentRow={id:'upi_2',intent_no:'d4u_pi_2',target_type:'cart',target_id:'cart_1',channel:'paypal',
+      provider_id:'pp_paypal_paypal',amount_cents:'15000',currency_code:'usd',status:'awaiting_customer',
+      provider_session_id:'PP1',plan_json:{},payer_email:'a@example.test',capture_seq:1} as any
+    assert.deepEqual(await gateway.inspect(intentRow,{}),{kind:expectedKind})
   }
 })
 

@@ -12,8 +12,8 @@ export function isOceanCustomerCancelledDetails(paymentDetails: unknown) {
   if (typeof paymentDetails !== 'string') return false
   const details = paymentDetails.trim()
   if (/^80010\b/.test(details)) return false
-  return /^(50008|80101|80005):/.test(details) ||
-    (/\bcancel\w*/i.test(details) && /\b(customer|user|buyer)\b/i.test(details))
+  return /^(50008|80101|80005|80103|50009):/.test(details) ||
+    (/\b(cancel(?:ed|led|lation)?|abandoned)\b/i.test(details) && !/\bcard\s+cancel/i.test(details))
 }
 
 // Presentation only. A verified failed trade stays terminal for settlement and retries.

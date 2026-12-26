@@ -363,22 +363,33 @@ export class UnifiedPaymentCore {
     if (observation.kind==='captured') return this.captured(i,observation.capture)
     if (final(i)) return i
     if (observation.kind==='pending') return this.pending(i,observation.trade)
-    if (observation.kind==='declined' || (observation.kind==='unpaid' && (retiring||i.status==='created') &&
-        ['created','awaiting_customer'].includes(i.status))) {
-      const failed=observation.kind==='declined'
+    const retiringDecline=observation.kind==='declined'
+    const retiringCancel=observation.kind==='cancelled' ||
+      (observation.kind==='unpaid' && (retiring||i.status==='created') && ['created','awaiting_customer'].includes(i.status))
+    if (retiringDecline || retiringCancel) {
+      // Never stamp PAYMENT_FAILED onto a customer-initiated cancel/switch/back,
+      // an expiry sweep, or an Ocean hosted/installment return where check/normal
+      // omits payment_details and cannot distinguish customer cancel from decline.
+      const markFailed=retiringDecline && (
+        Boolean(notice) ||
+        (mode==='return' && (i.channel==='ocean_card' || i.channel==='paypal')) ||
+        (mode==='recover' && i.status==='awaiting_clearing')
+      )
+      const nextStatus:'failed'|'expired'|'cancelled'=markFailed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled'
       const result=await transaction(pool,async db=>{
         if (i.resource_keys?.length) await lockPaymentTargets(db,i.resource_keys)
-        // An approval may commit while we verify a decline for the same
-        // provider trade. A stale browser cancellation must never clear it.
-        const latest=failed?await intent(db,i.id,true):i
-        if (failed && latest.authorized_trade && notice?.body.payment_id &&
+        // An approval may commit while we verify a decline or cancellation for the
+        // same provider trade. A stale browser cancellation must never clear it.
+        const needsCheck=retiringDecline || observation.kind==='cancelled'
+        const latest=needsCheck?await intent(db,i.id,true):i
+        if (needsCheck && latest.authorized_trade && notice?.body.payment_id &&
             notice.body.payment_id!==latest.authorized_trade) return latest
-        if (failed) {
+        if (needsCheck) {
           const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
             WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[latest.business_env,latest.intent_no])
           if (evidence.rows.length) return latest
         }
-        return retire(db,latest,failed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
+        return retire(db,latest,nextStatus,markFailed?'PAYMENT_FAILED':undefined)
       })
       if (result.status==='failed' && result.clearing_kind==='ocean_80000') await notifyInstallmentChange(pool,i.intent_no)
       return result

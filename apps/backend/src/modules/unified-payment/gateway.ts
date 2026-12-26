@@ -7,7 +7,7 @@ import { formatCentsToMajorString, unifiedPaymentChannelSchema, unifiedPaymentNe
 import { CustomizationError } from '../customization/store'
 import type { Observation as LegacyObservation } from '../customization/card-recovery'
 import { isOceanAdjustment, isPayPalAdjustment } from '../payment-shared/external-notices'
-import { installmentApproved } from '../payment-shared/ocean-finality'
+import { installmentApproved, isOceanCustomerCancellation } from '../payment-shared/ocean-finality'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
 import { isPlan, provider, type Intent, type Observation, type Psp, type Quote } from './types'
 
@@ -99,7 +99,7 @@ export class UnifiedPspGateway implements Psp {
       if (data && (paypal?isPayPalAdjustment(data):isOceanAdjustment(data))) return {kind:'adjustment'}
       if (pending) return {kind:'pending',trade:pending}
       if (approved) return {kind:'approved'}
-      if (observed?.classification==='confirmed_failed_or_closed') return {kind:'declined'}
+      if (observed?.classification==='confirmed_failed_or_closed') return {kind:observed.declined?'declined':'cancelled'}
       if (['unapproved','paypal_not_found','signed_no_order'].includes(observed?.classification??'')) return {kind:'unpaid'}
       if (observed?.classification==='incomplete_or_empty' && !observed.authorized) {
         uncertain('incomplete_or_empty')
@@ -118,7 +118,7 @@ export class UnifiedPspGateway implements Psp {
           if (followUp) return {kind:'captured',capture:followUp}
           if (recheck?.classification==='signed_no_order') return {kind:'unpaid'}
           if (recheck?.classification==='confirmed_failed_or_closed')
-            return {kind:recheck.declined?'declined':'unpaid'}
+            return {kind:recheck.declined?'declined':'cancelled'}
           if (recheck && !recheck.authorized && (recheck.classification==='incomplete_or_empty' ||
               (recheck.classification==='in_flight_or_authorized' && !!recheck.closableTrade))) {
             uncertain(recheck.classification)
@@ -134,7 +134,25 @@ export class UnifiedPspGateway implements Psp {
       }
     } catch (error) {
       if (!(error instanceof CustomizationError)) throw error
-      if (error.code==='PAYMENT_FAILED') return {kind:'declined'}
+      if (error.code==='PAYMENT_FAILED') {
+        if (!paypal && data && String(data.payment_status)==='0') {
+          const customerCancel=isOceanCustomerCancellation(data)
+          const classified=customerCancel?'cancelled':'declined'
+          const codeMatch=typeof data.payment_details==='string'?data.payment_details.trim().match(/^([A-Za-z0-9_-]{1,24})\s*:/):null
+          console.warn(JSON.stringify({
+            event:'unified_payment_ocean_non_success_webhook',
+            intent_prefix:i.id.slice(0,12),
+            channel:i.channel,
+            environment:inspectTrace.environment??null,
+            payment_status:'0',
+            ocean_code:codeMatch?codeMatch[1]:null,
+            is_customer_cancel:customerCancel,
+            classified,
+          }))
+          if (customerCancel) return {kind:'cancelled'}
+        }
+        return {kind:'declined'}
+      }
       if (error.code!=='PAYMENT_PENDING') throw error
       // The shared client raises PAYMENT_PENDING only after checking the original
       // merchant, signature, payment id, plan, amount and currency.

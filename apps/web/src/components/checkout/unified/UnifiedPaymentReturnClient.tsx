@@ -50,16 +50,17 @@ export function UnifiedPaymentReturnClient({ fallbackPath }: { fallbackPath?: st
     void confirmPayment(body).then(result => {
       if (!live) return
       takeDeparture(result.ref)
+      const explicitFailure = result.status === 'failed' && result.error?.code === 'PAYMENT_FAILED' && !body.cancelled
       if (result.target_type === 'cart' && (result.status === 'settled' || result.safe_to_retry)) {
         window.location.replace(result.status === 'settled' ? '/checkout/success'
           : result.error?.code === 'TARGET_AMOUNT_CHANGED' ? '/checkout?payment_changed=1'
-          : result.status === 'failed' ? '/checkout?payment_failed=1' : '/checkout')
+          : explicitFailure ? '/checkout?payment_failed=1' : '/checkout')
         return
       }
       const card = result.target_type === 'payment_card' && SAFE_CARD_PATH_RE.test(result.resume_path ?? '')
       if ((card || (result.target_type === 'invoice' && isSafeInvoicePaymentPath(result.resume_path))) && result.resume_path &&
           (result.safe_to_retry || result.status === 'settled')) {
-        const suffix = !card && result.status === 'settled' ? '/thank-you' : result.status === 'failed' ? '?payment_failed=1' : ''
+        const suffix = !card && result.status === 'settled' ? '/thank-you' : explicitFailure ? '?payment_failed=1' : ''
         window.location.replace(result.resume_path + suffix)
         return
       }

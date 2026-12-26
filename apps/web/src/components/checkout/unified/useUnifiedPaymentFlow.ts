@@ -42,11 +42,12 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     setInlineCard(null)
   }, [])
 
-  const apply = useCallback((next: PaymentView | null) => {
+  const apply = useCallback((next: PaymentView | null, options?: { silent?: boolean }) => {
     active.current = next
     setCurrent(next)
-    if (next?.status === 'failed') setError(failedPayment)
-    else if (next?.error && next.safe_to_retry) setError(paymentMessage(next.error.code))
+    if (options?.silent || !next) return
+    if (next.error && next.safe_to_retry) setError(paymentMessage(next.error.code))
+    else if (next.status === 'failed') setError(failedPayment)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -58,7 +59,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
         const { current: state } = await paymentRequest<{ current: PaymentView | null }>('cart-status', undefined, undefined, true)
         if (seq !== sequence.current) return false
         setResolvedTarget(targetKey)
-        apply(state)
+        apply(state, { silent: true })
         setRestoredRef(state?.ref ?? null)
         return true
       }
@@ -66,7 +67,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       if (seq !== sequence.current) return false
       setQuote(next)
       setResolvedTarget(targetKey)
-      apply(next.current)
+      apply(next.current, { silent: true })
       return true
     } catch (e) {
       if (seq === sequence.current && cartId === null) setError(previous => previous || message(e))
@@ -98,7 +99,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     const seq = ++sequence.current
     try {
       const result = await confirmPayment({ version: 1, intent_id: ref, ...(cancelled && { cancelled: true }) })
-      if (seq === sequence.current) apply(result)
+      if (seq === sequence.current) apply(result, { silent: cancelled })
     } catch {
       if (seq === sequence.current && !cancelled) setError(previous => previous || unavailable)
     } finally {
@@ -170,7 +171,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     if (submitting.current || pendingCancel.current || !prior?.safe_to_retry || prior.status !== 'awaiting_customer') return
     const seq = ++sequence.current
     pendingCancel.current = paymentRequest<PaymentView>('intents/' + prior.ref + '/cancel', {}, undefined, cart)
-      .then(view => { if (sequence.current === seq) apply(view) })
+      .then(view => { if (sequence.current === seq) apply(view, { silent: true }) })
       .catch(() => { /* Creation also verifies any outstanding payment under the shared target lock. */ })
       .finally(() => { pendingCancel.current = null })
   }, [apply, cart])
