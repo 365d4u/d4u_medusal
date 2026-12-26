@@ -369,3 +369,66 @@ export function FileIcon({
     </svg>
   )
 }
+
+/**
+ * Delivery status (Option B): delicate 1.5px open arc for sending/queued messages.
+ */
+export function StatusSendingIcon({
+  className = 'h-[14px] w-[14px] animate-spin motion-reduce:animate-none',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M10 3.75a6.25 6.25 0 1 1-4.88 2.35" />
+    </svg>
+  )
+}
+
+/**
+ * Delivery status (Option B): 1.5px single checkmark for sent messages.
+ */
+export function StatusSentIcon({
+  className = 'h-[14px] w-[14px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M4.75 10.75 8.25 14.25 15.25 6.25" />
+    </svg>
+  )
+}
+
+/**
+ * Delivery status (Option B): 1.5px double checkmark for delivered messages (champagne gold).
+ */
+export function StatusDeliveredIcon({
+  className = 'h-[14px] w-[14px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <path d="M2.6 10.75 5.85 14 12.1 6.25" />
+      <path d="M8.6 12.5 10.1 14 16.6 6.25" />
+    </svg>
+  )
+}
+
+/**
+ * Delivery status (Option B): 1.5px circle exclamation for failed messages.
+ */
+export function StatusFailedIcon({
+  className = 'h-[14px] w-[14px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <circle cx="10" cy="10" r="6.75" />
+      <path d="M10 6.75v3.85" />
+      <circle cx="10" cy="13.55" r="0.85" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}

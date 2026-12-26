@@ -40,6 +40,10 @@ import {
   RetryIcon,
   SendArrowIcon,
   SpinnerIcon,
+  StatusDeliveredIcon,
+  StatusFailedIcon,
+  StatusSendingIcon,
+  StatusSentIcon,
   VideoIcon,
 } from '@/components/live-chat/ChatIcons'
 import {
@@ -642,8 +646,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
 }) {
   const mine = message.senderRole === 'customer'
   const channelTag = formatChannelHeaderTag(message.channel)
-  const isSending = message.localStatus === 'sending'
   const isFailed = message.localStatus === 'failed' || message.deliveryStatus === 'failed'
+  const isSending =
+    !isFailed &&
+    (message.localStatus === 'sending' ||
+      (mine && message.deliveryStatus === 'queued'))
   const canReply = !message.localStatus
   const canReact = canReactToMessage(message)
   const customerReaction = useMemo(
@@ -662,17 +669,96 @@ const ChatMessageRow = memo(function ChatMessageRow({
     return map
   }, [message.localPreviews])
 
-  const statusLabel = isSending
-    ? 'Sending…'
+  const formattedTime = formatMessageTime(message.occurredAt)
+  const deliveryState: 'failed' | 'sending' | 'delivered' | 'sent' | null = !mine
+    ? null
     : isFailed
-      ? null
-      : mine && message.channel === 'live_chat'
-        ? message.deliveryStatus === 'delivered'
-          ? 'Delivered'
-          : message.deliveryStatus === 'sent'
-            ? 'Sent'
-            : null
-        : null
+      ? 'failed'
+      : isSending
+        ? 'sending'
+        : message.channel === 'live_chat'
+          ? message.deliveryStatus === 'delivered'
+            ? 'delivered'
+            : message.deliveryStatus === 'sent'
+              ? 'sent'
+              : null
+          : null
+
+  const deliveryStatusIndicator = (() => {
+    if (!mine || !deliveryState) return null
+    if (deliveryState === 'failed') {
+      const errorText = message.localError || 'Could not send'
+      if (message.clientMessageId) {
+        const retryLabel = `${errorText}. Retry`
+        return (
+          <button
+            type="button"
+            data-testid="live-chat-retry-btn"
+            data-delivery-status="failed"
+            title={retryLabel}
+            aria-label={retryLabel}
+            onClick={() => onRetry(message.clientMessageId!)}
+            className="mb-[2px] inline-flex shrink-0 items-center gap-1 rounded-full border border-[#efc8c4] bg-[#fff5f4] px-2 py-[3px] text-[11px] font-medium leading-none text-[#b42318] transition-colors hover:border-[#d99b95] hover:bg-[#feeceb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b42318] cursor-pointer"
+          >
+            <StatusFailedIcon className="h-[14px] w-[14px] shrink-0" />
+            <span>Retry</span>
+          </button>
+        )
+      }
+      const failedLabel = formattedTime ? `${errorText} · ${formattedTime}` : errorText
+      return (
+        <span
+          data-testid="live-chat-delivery-status"
+          data-status="failed"
+          title={failedLabel}
+          aria-label={failedLabel}
+          className="mb-[3px] inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center text-[#b42318]"
+        >
+          <StatusFailedIcon className="h-[14px] w-[14px]" />
+        </span>
+      )
+    }
+    if (deliveryState === 'sending') {
+      return (
+        <span
+          data-testid="live-chat-delivery-status"
+          data-status="sending"
+          role="status"
+          title="Sending…"
+          aria-label="Sending…"
+          className="mb-[3px] inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center text-[#9a9389]"
+        >
+          <StatusSendingIcon className="h-[14px] w-[14px] animate-spin motion-reduce:animate-none" />
+        </span>
+      )
+    }
+    if (deliveryState === 'delivered') {
+      const label = formattedTime ? `Delivered · ${formattedTime}` : 'Delivered'
+      return (
+        <span
+          data-testid="live-chat-delivery-status"
+          data-status="delivered"
+          title={label}
+          aria-label={label}
+          className="mb-[3px] inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center text-[#9c7b43]"
+        >
+          <StatusDeliveredIcon className="h-[14px] w-[14px]" />
+        </span>
+      )
+    }
+    const label = formattedTime ? `Sent · ${formattedTime}` : 'Sent'
+    return (
+      <span
+        data-testid="live-chat-delivery-status"
+        data-status="sent"
+        title={label}
+        aria-label={label}
+        className="mb-[3px] inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center text-[#9a9389]"
+      >
+        <StatusSentIcon className="h-[14px] w-[14px]" />
+      </span>
+    )
+  })()
 
   const handleSelectReaction = useCallback(
     (emoji: string) => {
@@ -740,15 +826,15 @@ const ChatMessageRow = memo(function ChatMessageRow({
           ) : null}
           <span aria-hidden="true" className="text-[#ccc5ba]">·</span>
           <time dateTime={message.occurredAt} className="shrink-0 tabular-nums text-[#8f877d]">
-            {formatMessageTime(message.occurredAt)}
+            {formattedTime}
           </time>
         </div>
       ) : null}
 
-      {/* Bubble + Floating Quick Action Capsule */}
+      {/* Bubble Row (+ Outer Bottom-Left Delivery Status on Customer Messages) + Floating Quick Action Capsule */}
       <div
-        className={`relative flex max-w-full flex-col ${
-          mine ? 'items-end' : 'items-start'
+        className={`relative flex w-full max-w-full items-end gap-1.5 ${
+          mine ? 'justify-end' : 'justify-start'
         }`}
       >
         {showFloatingCapsule ? (
@@ -855,13 +941,17 @@ const ChatMessageRow = memo(function ChatMessageRow({
           </div>
         ) : null}
 
+        {mine ? deliveryStatusIndicator : null}
+
         {/* Architectural Message Bubble */}
         <div
           onClick={handleBubbleTap}
-          className={`max-w-[85%] px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
+          className={`min-w-0 px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
             mine
-              ? 'rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white'
-              : 'rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
+              ? `${
+                  deliveryState === 'failed' ? 'max-w-[76%]' : 'max-w-[82%]'
+                } rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white`
+              : 'max-w-[85%] rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
           } ${isSending ? 'opacity-80' : ''}`}
         >
           {message.replyTo ? (
@@ -987,25 +1077,6 @@ const ChatMessageRow = memo(function ChatMessageRow({
             )
           })}
         </div>
-      ) : null}
-
-      {isFailed && message.clientMessageId ? (
-        <div className="mt-1 flex items-center gap-2 px-0.5 text-[11px] text-[#b91c1c]">
-          <span>{message.localError || 'Could not send'}</span>
-          <button
-            type="button"
-            data-testid="live-chat-retry-btn"
-            onClick={() => onRetry(message.clientMessageId!)}
-            className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:text-[#7f1d1d] cursor-pointer"
-          >
-            <RetryIcon className="h-3 w-3" />
-            Retry
-          </button>
-        </div>
-      ) : statusLabel ? (
-        <span className="mt-0.5 px-0.5 text-[10px] tracking-[0.02em] text-[#9a9389]">
-          {statusLabel}
-        </span>
       ) : null}
     </div>
   )
