@@ -261,12 +261,12 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       if (!c[kind]?.enabled || (plan && !availablePlans(c.ocean).some(entry => entry.id === plan.id)))
         throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
       if (plan) {
-        // Live plan terminals are environment-only, even with versioned store
+        // Plan terminals are environment-only, even with versioned store
         // connections. Preserve just this terminal for callbacks.
-        const { account, terminal, code } = planCredentials(plan)
+        const { account, terminal, code } = planCredentials(plan, process.env, c.ocean.environment)
         const pinned = environmentConnections({})
         pinned.revision = c.revision
-        pinned.ocean = { enabled: true, environment: 'production', account, terminal, secure_code: code, public_key: '' }
+        pinned.ocean = { enabled: true, environment: c.ocean.environment, account, terminal, secure_code: code, public_key: '' }
         return { version: c.revision, environmentSnapshot: encryptConnections(pinned) }
       }
       if (kind === 'paypal' && !completePaypal(c.paypal))
@@ -297,8 +297,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           amountMatches(unit.amount?.value,unit.amount?.currency_code,i.amount_cents,i.currency_code))
       }
       const plan = customPlan(i.payment_provider)
-      if (plan ? session.checkout?.method !== plan.method || session.checkout.mode !== 'installment' ||
-          c.ocean.environment !== 'production' : id !== i.intent_no || session.checkout?.mode === 'installment') return false
+      if (plan ? session.checkout?.method !== plan.method || session.checkout.mode !== 'installment' : id !== i.intent_no || session.checkout?.mode === 'installment') return false
       return retiredOcean(await cancelOceanOrder(oceanCredentials(c,i.payment_provider),i.intent_no,
         i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents),c.ocean.environment === 'production',
         { retirement:true, trade:plan ? id : undefined, send:transport, timeout }))
@@ -345,9 +344,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           { type: '1', title: '365D4U Jewelry', sku: i.intent_no, quantity: 1, cents: i.amount_cents, tax: 0 },
         ])
         ocean?.onDispatch?.()
-        const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport)
+        const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport, c.ocean.environment)
         return { id: externalId(paymentId), checkout: {
-          kind: 'ocean_redirect', mode: 'installment', method: plan.method, sandbox: false, approval_url,
+          kind: 'ocean_redirect', mode: 'installment', method: plan.method, sandbox: c.ocean.environment === 'sandbox', approval_url,
         } }
       }
       const sandbox = c.ocean.environment !== 'production'
@@ -368,9 +367,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     },
     async closeTrade(i, trade) {
       const c = await pinnedConnections(i)
-      if (!trade || c.ocean.environment !== 'production' || isPaypal(i.payment_provider) ||
-          (customPlan(i.payment_provider) && (i.provider_session_id !== trade || i.gateway_session_json?.id !== trade))) invalid()
-      return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport)
+      const plan = customPlan(i.payment_provider)
+      if (!trade || isPaypal(i.payment_provider) || (plan
+        ? i.provider_session_id !== trade || i.gateway_session_json?.id !== trade
+        : c.ocean.environment !== 'production')) invalid()
+      return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport,c.ocean.environment)
     },
     async capture(i, options = {}) {
       const { notification, authorizeCapture, returning, observe } = options
@@ -416,7 +417,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const session = i.gateway_session_json
         if (i.provider_session_id && (session?.id !== i.provider_session_id ||
             (plan ? session.checkout?.mode !== 'installment' || session.checkout.method !== plan.method ||
-              i.payment_method !== i.payment_provider || c.ocean.environment !== 'production'
+              i.payment_method !== i.payment_provider
               : session.checkout?.mode === 'installment' || i.provider_session_id !== i.intent_no))) invalid()
         const rows = await oceanOrderRequest('check/normal',{order_number:i.intent_no},credentials,
           c.ocean.environment === 'production',transport,timeout,'card-recovery')
@@ -440,7 +441,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
             observe({classification:'confirmed_failed_or_closed', closedTrades:rows.map(row=>row.payment_id), declined:rows.every(row => row.payment_results === '0')})
           } else {
             const closable = open.length === 1 && ['-1','14'].includes(open[0].payment_results)
-              && open[0].auth_status === '0' && open[0].payment_id && c.ocean.environment === 'production'
+              && open[0].auth_status === '0' && open[0].payment_id && (c.ocean.environment === 'production' || !!plan)
             observe({classification:'in_flight_or_authorized',closableTrade:closable ? open[0].payment_id : undefined,
               authorizedTrades:open.filter(row=>row.auth_status!=='0' || row.payment_results==='1').map(row=>row.payment_id),
               authorized:open.some(row => row.auth_status !== '0' || row.payment_results === '1')})

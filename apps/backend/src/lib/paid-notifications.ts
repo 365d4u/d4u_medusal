@@ -120,7 +120,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     const secureCode=apple?(resolved.applepay_secure_code||resolved.secure_code||envBase.applepay_secure_code):(resolved.secure_code||envBase.secure_code)
     const plan=installmentProvider(payment.provider_id)
     if (plan) {
-      const creds=planCredentials(plan)
+      const creds=planCredentials(plan,process.env,payment.data.binding.environment ?? 'production')
       verifyStoredNotification(receipt,creds.account,creds.terminal,creds.code)
       verifyPlanIdentity(plan.method,payment.data.binding,receipt)
     } else verifyStoredNotification(receipt,account,terminal,secureCode)

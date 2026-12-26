@@ -76,3 +76,36 @@ Join our [Discord server](https://discord.com/invite/medusajs) to meet other com
 - [Twitter](https://twitter.com/medusajs)
 - [LinkedIn](https://www.linkedin.com/company/medusajs)
 - [Medusa Blog](https://medusajs.com/blog/)
+
+## Item 709 payment sandbox on testmedusa
+
+Use a test database and keep the existing `DATABASE_URL`, `COOKIE_SECRET`, `STOREFRONT_URL` and `PUBLIC_BACKEND_URL` configured for testmedusa. If set, `CUSTOM_STOREFRONT_URL` overrides the storefront origin for unified checkout.
+
+```dotenv
+BUSINESS_ENVIRONMENT=test
+UNIFIED_PAYMENT_CART_ENABLED=true
+UNIFIED_PAYMENT_INVOICE_ENABLED=true
+UNIFIED_PAYMENT_CARD_ENABLED=true
+PAYPAL_ENABLED=true
+PAYPAL_ENVIRONMENT=sandbox
+OCEAN_ENABLED=true
+OCEAN_ENVIRONMENT=sandbox
+APPLEPAY_ENABLED=true
+OCEAN_APPLEPAY_MODE=hosted
+OCEAN_KLARNA_ENABLED=true
+OCEAN_AFTERPAY_ENABLED=true
+```
+
+Set these variables with sandbox credentials on the test host only.
+
+| Channel | Required variables |
+| --- | --- |
+| PayPal | `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID` |
+| Embedded card | `OCEAN_ACCOUNT`, `OCEAN_TERMINAL`, `OCEAN_SECURE_CODE`, `OCEAN_PUBLIC_KEY` |
+| Hosted Apple Pay | `OCEAN_ACCOUNT`, `OCEAN_APPLEPAY_TERMINAL`, `OCEAN_APPLEPAY_SECURE_CODE` |
+| Klarna | `OCEAN_KLARNA_ACCOUNT`, `OCEAN_KLARNA_TERMINAL`, `OCEAN_KLARNA_SECURE_CODE` |
+| Afterpay | `OCEAN_AFTERPAY_ACCOUNT`, `OCEAN_AFTERPAY_TERMINAL`, `OCEAN_AFTERPAY_SECURE_CODE` |
+
+Saved `settings:payment-connections` take precedence over environment defaults. Verify both `paypal.environment` and `ocean.environment` are `sandbox`, the stored credentials belong to test accounts, and PayPal, Ocean and Apple Pay are enabled there and in `settings:payments`. Both installment methods follow the effective Ocean environment and read their own flags and credentials from the process environment. Only production can use legacy `WOO_KLARNA_*` or `WOO_AFTERPAY_*` fallback values.
+
+Use fresh test intents. Existing intents retain their original gateway environment. Check that `GET /store/payment-policy` reports `ocean_sandbox`, `ocean_embedded.sandbox` and `applepay_hosted` as true. For an eligible unpaid USD checkout with US billing and shipping, `POST /store/payments/resolve` should list `paypal`, `ocean_card`, `applepay_hosted`, `klarna` and `afterpay`. Ocean [sandbox hosts](https://dev.oceanpayment.com/en/docs/introduction/environment/) are `test-secure.oceanpayment.com` for checkout and pending trade closure and `test-query.oceanpayment.com` for order queries.
