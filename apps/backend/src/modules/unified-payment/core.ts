@@ -15,12 +15,13 @@ import { recordExternalNotice } from '../payment-shared/external-notices'
 import { equal, sha256 } from '../payment-shared/security'
 import { absent, changed, enabled, isCustom, isPlan, PaymentError, provider, retryable,
   type FulfillmentAdapter, type Intent, type Observation, type Psp, type Quote } from './types'
-import { lockTarget } from '../payment-shared/target'
+import { lockPaymentTargets } from '../payment-shared/cart-protection'
+import { hasUnifiedPayments, lockTarget } from '../payment-shared/target'
 import { proveUnpaid, type LegacyBatch } from './legacy-retirement'
 import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
-type Context={pool:Pool; secret:string; payerClient?:TrackingClient; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
+type Context={pool:Pool; cartAccess?:(id:string)=>Promise<void>; secret:string; payerClient?:TrackingClient; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
 const final=(i:Intent)=>['settled','captured_pending_fulfillment','manual_review_required'].includes(i.status)
 const same=(i:Intent,q:Quote)=>i.target_type===q.type && i.target_id===q.id
 const adapterType=(r:UnifiedResolve)=>r.target.kind==='legacy_invoice'?'invoice':
@@ -52,6 +53,18 @@ export class UnifiedPaymentCore {
       ...(issue && i.cancel_path && {cancel_path:i.cancel_path}),
       next_action:active && i.action_ciphertext?open(this.ctx.secret,'unified:'+i.id,i.action_ciphertext):{type:'none'},
     })
+  }
+  // Access is checked by the cart status route. No quote, PSP query or
+  // entry flag is needed for a rollback, incomplete address or changed price.
+  async cartStatus(id:string) {
+    const {pool}=this.ctx
+    await this.ctx.cartAccess?.(id)
+    if (!await hasUnifiedPayments(pool)) return null
+    const {rows:[row]}=await pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE business_env=$1
+      AND target_type='cart' AND target_id=$2 AND status NOT IN ('failed','expired','cancelled')
+      ORDER BY (status='settled') DESC, (status NOT IN ('created','awaiting_customer')) DESC, created_at DESC LIMIT 1`,
+      [this.env,id])
+    return row?this.view(row):null
   }
   async resolve(r:UnifiedResolve) {
     if (!enabled(r.target.kind)) absent()
@@ -101,7 +114,7 @@ export class UnifiedPaymentCore {
     const config=await gateway.config(r.channel)
     for (let attempt=0;attempt<3;attempt++) {
       const acquire=async(db:Connection,proof?:LegacyBatch):Promise<{old?:Intent;row?:Intent;probe?:LegacyBatch}>=>{
-        await lockTarget(db,q.resources)
+        await lockPaymentTargets(db,q.resources)
         const old=await current(db,q,key)
         if (old) return {old}
         const probe=await guardLegacy(db,q,{retireSessions:adapter.retireSessions?.bind(adapter),started,proof})
@@ -167,6 +180,7 @@ export class UnifiedPaymentCore {
   private async authorized(id:string,capability:string) {
     const i=await intent(this.ctx.pool,id)
     if (!equal(i.capability_hash,sha256(capability))) absent()
+    if (i.target_type==='cart') await this.ctx.cartAccess?.(i.target_id)
     return i
   }
   async read(id:string,capability:string) {return this.view(await this.authorized(id,capability))}
@@ -201,11 +215,15 @@ export class UnifiedPaymentCore {
   }
   private async beginCapture(i:Intent) {
     const {pool,adapter}=this.ctx
-    const {rows:[leased]}=await pool.query<Intent>(`UPDATE d4u_payment_intent SET status='capturing',
+    const leased=await transaction(pool,async db=>{
+      await lockPaymentTargets(db,i.resource_keys)
+      const {rows}=await db.query<Intent>(`UPDATE d4u_payment_intent SET status='capturing',
       capture_lease_token=$2,capture_lease_until=now()+interval '60 seconds',next_recovery_at=now()+interval '60 seconds',
       updated_at=now(),version=version+1 WHERE id=$1 AND version=$3 AND channel='paypal' AND
       (status='awaiting_customer' OR (status='capturing' AND capture_lease_until<=now())) RETURNING *`,
       [i.id,randomUUID(),i.version])
+      return rows[0]
+    })
     if (!leased) throw new LostLease()
     try {
       await adapter(i.target_type).validate(leased)
@@ -275,7 +293,7 @@ export class UnifiedPaymentCore {
   private async pending(i:Intent,trade:string) {
     const {pool}=this.ctx
     const row=await transaction(pool,async db=>{
-      await lockTarget(db,i.resource_keys)
+      await lockPaymentTargets(db,i.resource_keys)
       const saved=await intent(db,i.id,true)
       if (final(saved)||saved.status==='awaiting_clearing'||saved.status==='failed') return saved
       if (saved.provider_session_id!==i.provider_session_id) throw new LostLease()
@@ -295,7 +313,7 @@ export class UnifiedPaymentCore {
   private async captured(source:Intent,c:VerifiedCapture) {
     const {pool}=this.ctx
     const row=await transaction(pool,async db=>{
-      await lockTarget(db,source.resource_keys)
+      await lockPaymentTargets(db,source.resource_keys)
       const i=await intent(db,source.id,true)
       if (i.provider_payment_id===c.provider_payment_id && final(i)) return i
       const custom=isCustom(i.target_type)?{id:i.id,card:i.target_type==='payment_card'?i.target_id:null,
@@ -349,7 +367,8 @@ export class UnifiedPaymentCore {
     let settled:Intent
     try {
       const result=await adapter(i.target_type).fulfill(i)
-      const receipt={order_id:result.orderId,display_ref:result.display,paid_at:i.captured_at!.toISOString()}
+      const receipt={order_id:result.orderId,display_ref:result.display,paid_at:i.captured_at!.toISOString(),
+        ...(i.target_type==='cart' && {cart_hash:sha256(i.target_id)})}
       const {rows}=await pool.query<Intent>(`UPDATE d4u_payment_intent SET status='settled',settled_at=now(),fulfilled_order_id=$3,
         settlement_receipt_json=$4,recovery_status='completed',last_recovery_error=NULL,next_recovery_at=NULL,
         recovery_lease_until=NULL,recovery_lease_token=NULL,updated_at=now(),version=version+1

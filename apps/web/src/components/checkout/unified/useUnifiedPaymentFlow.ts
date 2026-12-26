@@ -10,12 +10,15 @@ import type { InlineCardControl } from '../OceanEmbeddedPanel'
 type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path'> & {
   brief?: Extract<UnifiedCreate['target'], {kind:'self_serve_deposit'}>['brief']
 }
+type CartSnapshot = { id: string; cart_revision: string; currency_code: string; amount_cents: number; valid: () => boolean; refresh: () => Promise<unknown> }
 const message = (error: unknown) => error instanceof PaymentRequestError ? error.message : unavailable
 
 // One authoritative view per target. A poll that began before a submit, switch or
 // return can never overwrite that operation. Errors survive refreshes and edits.
 export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   const lookup = JSON.stringify(input)
+  const cart = input.target.kind === 'cart'
+  const cartId = input.target.kind === 'cart' ? input.target.cart_id : null
   const [quote, setQuote] = useState<UnifiedResolveResponse>()
   const [resolvedTarget, setResolvedTarget] = useState('')
   const targetKey = JSON.stringify(input.target)
@@ -28,6 +31,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   const submitting = useRef(false)
   const retry = useRef<{ body: string; key: string } | null>(null)
   const generation = useRef(0)
+  const [restoredRef, setRestoredRef] = useState<string | null>(null)
   const pendingCancel = useRef<Promise<void> | null>(null)
 
   const invalidate = useCallback(() => {
@@ -48,6 +52,15 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     if (submitting.current) return
     const seq = ++sequence.current
     try {
+      if (cartId !== null) {
+        if (!cartId) return
+        const { current: state } = await paymentRequest<{ current: PaymentView | null }>('cart-status', undefined, undefined, true)
+        if (seq !== sequence.current) return
+        setResolvedTarget(targetKey)
+        apply(state)
+        setRestoredRef(state?.ref ?? null)
+        return
+      }
       const next = await paymentRequest<UnifiedResolveResponse>('resolve', JSON.parse(lookup))
       if (seq !== sequence.current) return
       setQuote(next)
@@ -56,7 +69,20 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     } catch (e) {
       if (seq === sequence.current) setError(previous => previous || message(e))
     }
-  }, [lookup, targetKey, apply])
+  }, [lookup, targetKey, apply, cartId])
+
+  useEffect(() => {
+    if (cartId === null) return
+    ++generation.current
+    ++sequence.current
+    active.current = null
+    retry.current = null
+    pendingCancel.current = null
+    submitting.current = false
+    setBusy(false)
+    setCurrent(null)
+    setRestoredRef(null)
+  }, [cartId])
 
   useEffect(() => {
     void refresh()
@@ -84,10 +110,10 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   const confirmRef = useRef(confirm)
   confirmRef.current = confirm
   useEffect(() => {
-    const prior = quote?.current
+    const prior = cart ? (current?.ref === restoredRef ? current : null) : quote?.current
     if (prior?.status === 'awaiting_customer' && prior.ref === active.current?.ref && takeDeparture(prior.ref))
       void confirm()
-  }, [quote, confirm])
+  }, [quote, confirm, cart, current, restoredRef])
 
   useEffect(() => {
     const back = (event: PageTransitionEvent) => {
@@ -101,7 +127,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   useEffect(() => {
     if (!current || ['failed', 'expired', 'cancelled', 'manual_review_required'].includes(current.status)) return
     if (current.status === 'settled') {
-      if (quote?.current?.status !== 'settled') void refresh()
+      if (!cart && quote?.current?.status !== 'settled') void refresh()
       return
     }
     let running = false
@@ -111,12 +137,12 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       running = true
       const seq = sequence.current
       try {
-        const next = await paymentRequest<PaymentView>('intents/' + current.ref)
+        const next = await paymentRequest<PaymentView>('intents/' + current.ref, undefined, undefined, cart)
         if (sequence.current !== seq) return
         // A missing iframe callback is not a decline. Probe without closing
         // a pending trade, then converge only on a server observation.
         if (next.channel === 'ocean_card' && next.status === 'awaiting_customer' && ++probes % 4 === 0) {
-          const checked = await paymentRequest<PaymentView>('intents/' + current.ref + '/verify', {})
+          const checked = await paymentRequest<PaymentView>('intents/' + current.ref + '/verify', {}, undefined, cart)
           if (seq === sequence.current && ['captured', 'pending', 'declined'].includes(checked.verification ?? '')) {
             await confirmRef.current()
           }
@@ -133,20 +159,20 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     }
     const timer = window.setInterval(poll, current.status === 'awaiting_clearing' ? 8000 : 2500)
     return () => window.clearInterval(timer)
-  }, [apply, current, refresh, quote])
+  }, [apply, current, refresh, quote, cart])
 
   const switchMethod = useCallback(() => {
     const prior = active.current
     if (submitting.current || pendingCancel.current || !prior?.safe_to_retry || prior.status !== 'awaiting_customer') return
     const seq = ++sequence.current
-    pendingCancel.current = paymentRequest<PaymentView>('intents/' + prior.ref + '/cancel', {})
+    pendingCancel.current = paymentRequest<PaymentView>('intents/' + prior.ref + '/cancel', {}, undefined, cart)
       .then(view => { if (sequence.current === seq) apply(view) })
       .catch(() => { /* Creation also verifies any outstanding payment under the shared target lock. */ })
       .finally(() => { pendingCancel.current = null })
-  }, [apply])
+  }, [apply, cart])
 
-  async function submit(submission: Submission, beforeDispatch?: () => Promise<unknown>) {
-    if (!quote || resolvedTarget !== targetKey || submitting.current || active.current?.safe_to_retry === false) return
+  async function submit(submission: Submission, beforeDispatch?: () => Promise<unknown>, snapshot?: CartSnapshot) {
+    if ((!cart && (!quote || resolvedTarget !== targetKey)) || submitting.current || active.current?.safe_to_retry === false) return
     const started = generation.current
     submitting.current = true
     setBusy(true)
@@ -156,9 +182,19 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       const seq = ++sequence.current
       const { brief, ...fields } = submission
       const target = input.target.kind === 'self_serve_deposit' && brief ? { ...input.target, brief } : input.target
+      let pricing = quote
+      if (cart) {
+        if (!snapshot || snapshot.id !== cartId || !snapshot.valid()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'))
+        pricing = await paymentRequest<UnifiedResolveResponse>('resolve', input)
+        if (sequence.current !== seq || started !== generation.current || !snapshot.valid()) return
+        if (pricing.current && !pricing.current.safe_to_retry) { apply(pricing.current); return }
+        if (pricing.target_revision !== snapshot.cart_revision || pricing.amount_cents !== snapshot.amount_cents ||
+            pricing.currency_code !== snapshot.currency_code.toLowerCase()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'))
+      }
+      if (!pricing) return
       const request: UnifiedCreate = {
-        version: 1, platform: 'web', target, target_revision: quote.target_revision,
-        currency_code: quote.currency_code, amount_cents: quote.amount_cents, ...fields,
+        version: 1, platform: 'web', target, target_revision: pricing.target_revision,
+        currency_code: pricing.currency_code, amount_cents: pricing.amount_cents, ...fields,
       }
       const body = JSON.stringify(request)
       if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() }
@@ -166,7 +202,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       await beforeDispatch?.()
       if (sequence.current !== seq) return
       const next = await paymentRequest<PaymentView>('intents', request, key)
-      if (sequence.current !== seq) return
+      if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
       retry.current = null
       apply(next)
       if (next.status === 'created') setError('We’re preparing your payment. Please try again in a moment.')
@@ -175,10 +211,15 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
         dispatchPayment(next, inlineCard)
       }
     } catch (e) {
-      if (started === generation.current) setError(message(e))
+      if (started === generation.current) {
+        setError(message(e))
+        if (snapshot && message(e) === paymentMessage('CART_CHANGED')) await snapshot.refresh().catch(() => {})
+      }
     } finally {
-      submitting.current = false
-      setBusy(false)
+      if (!cart || started === generation.current) {
+        submitting.current = false
+        setBusy(false)
+      }
     }
   }
 

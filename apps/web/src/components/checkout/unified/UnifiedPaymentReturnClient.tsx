@@ -37,6 +37,12 @@ export function UnifiedPaymentReturnClient() {
     void confirmPayment(body).then(result => {
       if (!live) return
       takeDeparture(result.ref)
+      if (result.target_type === 'cart' && (result.status === 'settled' || result.safe_to_retry)) {
+        window.location.replace(result.status === 'settled' ? '/checkout/success'
+          : result.error?.code === 'TARGET_AMOUNT_CHANGED' ? '/checkout?payment_changed=1'
+          : result.status === 'failed' ? '/checkout?payment_failed=1' : '/checkout')
+        return
+      }
       const card = result.target_type === 'payment_card' && /^\/pay\/[\w-]{43}$/.test(result.resume_path ?? '')
       if ((card || (result.target_type === 'invoice' && isSafeInvoicePaymentPath(result.resume_path))) && result.resume_path &&
           (result.safe_to_retry || result.status === 'settled')) {

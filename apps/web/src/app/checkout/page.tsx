@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
-import { CheckoutPageClient } from '@/components/checkout/CheckoutPageClient'
+import { unifiedCartEnabled } from '@/lib/unified-payment-bff'
+import { CheckoutPageClient, UnifiedCartCheckoutClient } from '@/components/checkout/CheckoutPageClient'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Card } from '@/components/ui/Card'
 
@@ -13,7 +14,8 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default function CheckoutPage() {
+export default async function CheckoutPage() {
+  const unified = await unifiedCartEnabled()
   return (
     <Suspense
       fallback={
@@ -27,7 +29,7 @@ export default function CheckoutPage() {
         </PageContainer>
       }
     >
-      <CheckoutPageClient />
+      {unified ? <UnifiedCartCheckoutClient /> : <CheckoutPageClient />}
     </Suspense>
   )
 }

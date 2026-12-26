@@ -39,6 +39,7 @@ test('managed and native cart payment routes return 400 before any attempt, work
     if (query.includes('FROM cart_payment_collection')) return { rows: [{ cart_id: cart.id }] }
     if (query.includes('WHERE c.id=$1')) return { rows: [cart] }
     if (query.includes('to_regclass')) return {rows:[]}
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(query)) return { rows: [], command:query }
     if (/lock|unlock/i.test(query)) return { rows: [] }
     throw new Error('Unexpected checkout SQL ' + query)
   }

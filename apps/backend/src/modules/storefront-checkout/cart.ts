@@ -25,8 +25,9 @@ export function cartRevision(cart: any) { return sha256(storefrontCartRevisionPa
 export function checkoutNative(scope: MedusaContainer) {
   const query = scope.resolve('query')
   return {
-    async cart(id: string) {
-      const {data:[row]} = await query.graph({entity:'cart',filters:{id},fields})
+    async cart(id: string, includePayment=true) {
+      const {data:[row]} = await query.graph({entity:'cart',filters:{id},
+        fields:includePayment?fields:fields.filter(field=>!field.startsWith('payment_collection.'))})
       if (!row) throw new CheckoutError(404,'CART_NOT_FOUND')
       if (row.metadata?.d4u_cart_merge_pending) throw new CheckoutError(409,'CART_REFRESH_REQUIRED')
       return row as any
