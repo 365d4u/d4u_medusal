@@ -4,73 +4,112 @@ import type { ReactNode } from 'react'
 
 interface TrustPillarItem {
   readonly id: string
-  readonly title: string
-  readonly description: string
+  readonly line1: string
+  readonly line2: string
   readonly icon: ReactNode
 }
 
 const TRUST_PILLARS: readonly TrustPillarItem[] = [
   {
     id: 'repurchases',
-    title: '50+ Repurchases',
-    description: 'Returning collectors',
+    line1: '50+',
+    line2: 'Repurchases',
     icon: (
       <svg
-        viewBox="0 0 24 24"
+        viewBox="0 0 28 28"
         fill="none"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="h-[19px] w-[19px] sm:h-5 sm:w-5"
+        className="h-6 w-6 shrink-0"
         aria-hidden="true"
       >
-        <path d="M6.5 4.5h11L21 9.5 12 20 3 9.5l3.5-5z" />
-        <path d="M3 9.5h18" />
-        <path d="M9.2 4.5L7.8 9.5 12 20l4.2-10.5-1.4-5" />
+        <path
+          d="M7.5 6.5h13L24 11.8 14 23 4 11.8l3.5-5.3z"
+          fill="#faf7f0"
+          stroke="#141311"
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
+        <path d="M4.3 11.8h19.4" stroke="#141311" strokeWidth="1.1" />
+        <path
+          d="M10.5 6.5L9.2 11.8 14 22.7l4.8-10.9-1.3-5.3"
+          stroke="#141311"
+          strokeWidth="1"
+          strokeOpacity="0.45"
+          strokeLinejoin="round"
+        />
+        <path d="M14 8.2l1.6 2.1L14 12.4l-1.6-2.1L14 8.2z" fill="#b5945b" />
       </svg>
     ),
   },
   {
     id: 'warranty',
-    title: '1.5-Year Warranty',
-    description: 'Craftsmanship cover',
+    line1: '1.5-Year',
+    line2: 'Warranty',
     icon: (
       <svg
-        viewBox="0 0 24 24"
+        viewBox="0 0 28 28"
         fill="none"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="h-[19px] w-[19px] sm:h-5 sm:w-5"
+        className="h-6 w-6 shrink-0"
         aria-hidden="true"
       >
-        <path d="M12 3l7 2.8v5.6c0 4.6-2.9 8.4-7 10.1-4.1-1.7-7-5.5-7-10.1V5.8L12 3z" />
-        <path d="M12 8.2l2.6 3.3L12 14.8l-2.6-3.3L12 8.2z" />
+        <path
+          d="M14 4l8 3v6.2c0 5.1-3.3 9.4-8 11.3-4.7-1.9-8-6.2-8-11.3V7l8-3z"
+          fill="#faf7f0"
+          stroke="#141311"
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M14 6.6l5.6 2.1v4.4c0 3.7-2.3 6.8-5.6 8.3-3.3-1.5-5.6-4.6-5.6-8.3V8.7L14 6.6z"
+          stroke="#141311"
+          strokeWidth="0.85"
+          strokeOpacity="0.28"
+          strokeLinejoin="round"
+        />
+        <path d="M14 10.1l2.7 3.5-2.7 3.5-2.7-3.5L14 10.1z" fill="#b5945b" />
       </svg>
     ),
   },
   {
     id: 'every-step',
-    title: 'Every Step Shared',
-    description: 'Live design previews',
+    line1: 'Every Step',
+    line2: 'Shared',
     icon: (
       <svg
-        viewBox="0 0 24 24"
+        viewBox="0 0 28 28"
         fill="none"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="h-[19px] w-[19px] sm:h-5 sm:w-5"
+        className="h-6 w-6 shrink-0"
         aria-hidden="true"
       >
-        <circle cx="4.5" cy="12" r="2.2" />
-        <circle cx="12" cy="12" r="2.2" />
-        <circle cx="19.5" cy="12" r="2.2" />
-        <path d="M6.7 12h3.1M14.2 12h3.1" />
-        <path d="M12 6.5v1.3M12 16.2v1.3" />
+        <path
+          d="M7.8 14h3.5M16.7 14h3.5"
+          stroke="#141311"
+          strokeWidth="1.15"
+          strokeOpacity="0.45"
+          strokeLinecap="round"
+        />
+        <circle
+          cx="5.6"
+          cy="14"
+          r="2.2"
+          fill="#faf7f0"
+          stroke="#141311"
+          strokeWidth="1.3"
+        />
+        <path
+          d="M14 9.8l4.2 4.2-4.2 4.2-4.2-4.2L14 9.8z"
+          fill="#b5945b"
+          stroke="#141311"
+          strokeWidth="1.15"
+          strokeLinejoin="round"
+        />
+        <circle
+          cx="22.4"
+          cy="14"
+          r="2.2"
+          fill="#faf7f0"
+          stroke="#141311"
+          strokeWidth="1.3"
+        />
       </svg>
     ),
   },
@@ -81,36 +120,31 @@ export interface CheckoutTrustPillarsProps {
 }
 
 /**
- * Unified Plan B 3-column horizontal brand assurance strip integrated at the
- * bottom of the Order summary card across /checkout, /pay/[token]
- * (/pay/deposit/[handle]), and /payit/[id]/[token].
- * Fine Jewelry Monoline (1.25px) icons on solid surfaces.
+ * Unified 3-column horizontal brand assurance strip (Refinement 1 + Material A:
+ * Obsidian #141311 + Warm Ivory #faf7f0 + Matte Champagne Gold #b5945b accent)
+ * integrated at the bottom of the Order summary card across /checkout,
+ * /pay/[token] (/pay/deposit/[handle]), and /payit/[id]/[token].
  */
 export function CheckoutTrustPillars({ className = '' }: CheckoutTrustPillarsProps) {
   return (
     <section
       aria-label="365D4U brand assurances"
       data-testid="checkout-trust-pillars"
-      className={`border-t border-[#ece9e2] pt-3 sm:pt-[15px] ${className}`.trim()}
+      className={`border-t border-[#efece6] pt-[18px] ${className}`.trim()}
     >
-      <ul className="m-0 grid list-none grid-cols-3 p-0">
-        {TRUST_PILLARS.map((pillar, index) => (
+      <ul className="m-0 grid list-none grid-cols-3 gap-[10px] p-0">
+        {TRUST_PILLARS.map((pillar) => (
           <li
             key={pillar.id}
             data-trust-pillar={pillar.id}
-            className={`flex min-w-0 flex-col items-center px-1 py-0.5 text-center sm:px-2 ${
-              index > 0 ? 'border-l border-[#eeeae3]' : ''
-            }`.trim()}
+            className="flex min-w-0 flex-col items-center gap-[9px] text-center"
           >
-            <span className="mb-1.5 flex h-[22px] items-center justify-center text-[#0b0b0b] sm:mb-2 sm:h-6">
-              {pillar.icon}
+            {pillar.icon}
+            <span className="text-[11px] font-medium leading-[1.35] tracking-[0.01em] text-[#262421]">
+              {pillar.line1}
+              <br />
+              {pillar.line2}
             </span>
-            <p className="m-0 text-[9.5px] font-semibold uppercase leading-[1.35] tracking-[0.04em] text-[#111111] sm:text-[10.5px] sm:tracking-[0.06em]">
-              {pillar.title}
-            </p>
-            <p className="m-0 mt-[3px] hidden text-[10.5px] leading-[1.3] text-[#827c74] sm:block">
-              {pillar.description}
-            </p>
           </li>
         ))}
       </ul>

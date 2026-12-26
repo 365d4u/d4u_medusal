@@ -31,38 +31,48 @@ function loadCheckoutTrustPillarsModule(): { CheckoutTrustPillars: React.FC } {
   return mod.exports
 }
 
-describe('checkout trust pillars (Plan B + Icon Set 1) and legacy trust strip removal', () => {
-  it('renders CheckoutTrustPillars as a 3-column horizontal monoline strip with exact titles, desktop captions, and 3 inline SVGs', () => {
+describe('checkout trust pillars (Refinement 1 + Material A) and legacy trust strip removal', () => {
+  it('renders CheckoutTrustPillars as a divider-free 3-column strip with Material A (28x28) champagne-gold SVGs and 2-line natural-case labels', () => {
     const { CheckoutTrustPillars } = loadCheckoutTrustPillarsModule()
 
     const html = renderToStaticMarkup(React.createElement(CheckoutTrustPillars))
 
-    // Plan B integrated horizontal 3-column strip (no standalone beige rounded card or icon box shells)
-    assert.match(html, /border-t border-\[#ece9e2\]/)
-    assert.match(html, /grid-cols-3/)
-    assert.match(html, /border-l border-\[#eeeae3\]/)
+    // Refinement 1 integrated horizontal 3-column strip (no vertical border-l dividers, no standalone card, no gray captions)
+    assert.match(html, /border-t border-\[#efece6\]/)
+    assert.match(html, /pt-\[18px\]/)
+    assert.match(html, /grid-cols-3 gap-\[10px\]/)
+    assert.match(html, /gap-\[9px\]/)
+    assert.match(html, /text-\[11px\] font-medium leading-\[1\.35\] tracking-\[0\.01em\] text-\[#262421\]/)
+    assert.doesNotMatch(html, /border-l/)
+    assert.doesNotMatch(html, /uppercase/)
+    assert.doesNotMatch(html, /Returning collectors|Craftsmanship cover|Live design previews/)
     assert.doesNotMatch(html, /bg-\[#faf8f5\]/i)
     assert.doesNotMatch(html, /bg-\[#faf9f7\]/i)
     assert.doesNotMatch(html, /rounded-\[12px\]/)
     assert.doesNotMatch(html, /h-\[34px\]/)
 
-    // Exact 3-column copy + mobile-hidden desktop captions
-    assert.match(html, /50\+ Repurchases/)
-    assert.match(html, /Returning collectors/)
-    assert.match(html, /1\.5-Year Warranty/)
-    assert.match(html, /Craftsmanship cover/)
-    assert.match(html, /Every Step Shared/)
-    assert.match(html, /Live design previews/)
-    assert.match(html, /hidden[^"]*sm:block/)
+    // Exact 2-line natural-case labels
+    assert.match(html, /50\+<br\/>Repurchases/)
+    assert.match(html, /1\.5-Year<br\/>Warranty/)
+    assert.match(html, /Every Step<br\/>Shared/)
 
-    // Exact 3 Fine Jewelry Monoline inline SVGs (stroke-width 1.25)
+    // Exact 3 Material A inline SVGs (viewBox 0 0 28 28, #141311 + #faf7f0 + #b5945b)
     const svgMatches = html.match(/<svg\b[^>]*>/g) ?? []
     assert.equal(svgMatches.length, 3, 'must render exactly 3 inline vector SVGs')
-    assert.match(html, /stroke-width="1\.25"/)
-    assert.match(html, /M6\.5 4\.5h11L21 9\.5 12 20 3 9\.5l3\.5-5z/)
-    assert.match(html, /M12 8\.2l2\.6 3\.3L12 14\.8l-2\.6-3\.3L12 8\.2z/)
-    assert.match(html, /cx="4\.5" cy="12" r="2\.2"/)
-    assert.match(html, /cx="19\.5" cy="12" r="2\.2"/)
+    for (const svgTag of svgMatches) {
+      assert.match(svgTag, /viewBox="0 0 28 28"/)
+      assert.match(svgTag, /h-6 w-6/)
+    }
+    assert.match(html, /M7\.5 6\.5h13L24 11\.8 14 23 4 11\.8l3\.5-5\.3z/)
+    assert.match(html, /M14 8\.2l1\.6 2\.1L14 12\.4l-1\.6-2\.1L14 8\.2z/)
+    assert.match(html, /M14 4l8 3v6\.2c0 5\.1-3\.3 9\.4-8 11\.3-4\.7-1\.9-8-6\.2-8-11\.3V7l8-3z/)
+    assert.match(html, /M14 10\.1l2\.7 3\.5-2\.7 3\.5-2\.7-3\.5L14 10\.1z/)
+    assert.match(html, /M14 9\.8l4\.2 4\.2-4\.2 4\.2-4\.2-4\.2L14 9\.8z/)
+    assert.match(html, /cx="5\.6" cy="14" r="2\.2"/)
+    assert.match(html, /cx="22\.4" cy="14" r="2\.2"/)
+    assert.match(html, /fill="#faf7f0"/)
+    assert.match(html, /stroke="#141311"/)
+    assert.match(html, /fill="#b5945b"/)
 
     assert.doesNotMatch(html, /<img\b/i)
     assert.doesNotMatch(html, /365d4u Guarantee/i)
