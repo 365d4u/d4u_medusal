@@ -1,16 +1,46 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useLiveChat } from './LiveChatProvider'
 import { OmniLiveChat } from './OmniLiveChat'
 
 /**
- * Desktop-only solid right-hand Live Chat drawer (~412px wide, adaptive viewport height).
- * Strictly opaque solid surface (no glassmorphism), never renders on mobile (< 768px),
- * and never obscures payment pages (enforced by LiveChatProvider).
+ * Responsive solid Live Chat drawer overlay:
+ * - Mobile (< 768px): Full-viewport opaque pure-white overlay (`fixed inset-0 h-[100dvh] z-[55]`)
+ *   sitting above MobileBottomTabBar, locking body scroll while open and restoring scroll state on close.
+ * - Desktop (>= 768px): Bottom-right floating drawer (~412px wide, adaptive viewport height).
+ * Strictly opaque solid surface (no glassmorphism) and never renders on payment routes
+ * (enforced by LiveChatProvider).
  */
 export function LiveChatDesktopDrawer() {
   const liveChat = useLiveChat()
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return
+    }
+    const mql = window.matchMedia('(max-width: 767px)')
+    const syncViewport = () => setIsMobileViewport(mql.matches)
+    syncViewport()
+    mql.addEventListener('change', syncViewport)
+    return () => mql.removeEventListener('change', syncViewport)
+  }, [])
+
+  // Lock body scrolling only while the mobile full-viewport drawer is open,
+  // strictly restoring the prior overflow value on close/unmount/resize to desktop.
+  useEffect(() => {
+    if (!isMobileViewport || typeof document === 'undefined') return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [isMobileViewport])
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -26,10 +56,10 @@ export function LiveChatDesktopDrawer() {
   return (
     <aside
       role="dialog"
-      aria-modal="false"
+      aria-modal={isMobileViewport ? 'true' : 'false'}
       aria-label="365D4U Concierge Live Chat"
       data-testid="live-chat-desktop-drawer"
-      className="fixed right-6 bottom-6 z-[45] hidden md:flex h-[min(680px,calc(100dvh-100px))] w-[412px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[18px] border border-[#dfd9cf] bg-white shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
+      className="fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white md:inset-auto md:right-6 md:bottom-6 md:z-[45] md:h-[min(680px,calc(100dvh-100px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
     >
       <OmniLiveChat
         variant="drawer"

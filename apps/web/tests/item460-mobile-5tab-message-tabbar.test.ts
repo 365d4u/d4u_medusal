@@ -199,6 +199,10 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       getActiveMobileTabId('/', { messageMenuOpen: true }),
       'message'
     )
+    assert.equal(
+      getActiveMobileTabId('/product/ring', { liveChatOpen: true }),
+      'message'
+    )
     assert.equal(resolveActiveTab('/account/chat-history'), 'message')
     assert.equal(resolveActiveTab('/account/orders'), 'orders')
     assert.equal(resolveActiveTab('/account/custom-orders/co_1'), 'orders')
@@ -2238,5 +2242,213 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(previewState.mediaProbes, 1)
     assert.deepEqual(previewState.realAccountRequests, [])
     assert.deepEqual(previewState.errors, [])
+  })
+
+  it('Mobile 390x844 Logged-In Live Chat Enabled: centered Message opens full-viewport solid drawer in-place without navigating, preserves guest sheet, avoids stacking on /account/messages, and blocks payment routes', async (t: TestContext) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      baseURL: origin,
+    })
+    t.after(() => context.close())
+    const page = await context.newPage()
+
+    let authenticated = true
+    let liveChatEnabled = true
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(String(err)))
+
+    await page.route('**/*', async (route) => {
+      const reqUrl = route.request().url()
+      const u = new URL(reqUrl)
+
+      if (u.origin === 'https://chat.test.local') {
+        if (u.pathname === '/v1/chat/bootstrap') {
+          return route.fulfill({
+            status: 200,
+            headers: { 'access-control-allow-origin': origin },
+            json: {
+              conversationId: 'conv_mob_1',
+              unreadCount: 1,
+              availableChannels: ['live_chat', 'instagram'],
+              maxAttachments: 5,
+            },
+          })
+        }
+        if (u.pathname === '/v1/chat/messages') {
+          return route.fulfill({
+            status: 200,
+            headers: { 'access-control-allow-origin': origin },
+            json: {
+              items: [
+                {
+                  id: 'msg_mob_1',
+                  channel: 'live_chat',
+                  direction: 'outbound',
+                  senderRole: 'support',
+                  senderDisplayName: '365D4U Concierge',
+                  kind: 'text',
+                  text: 'Welcome to 365D4U Concierge.',
+                  attachments: [],
+                  reactions: [],
+                  context: null,
+                  deliveryStatus: 'delivered',
+                  occurredAt: '2026-12-26T10:00:00.000Z',
+                  sequenceId: '1',
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        }
+        if (u.pathname === '/v1/chat/read') {
+          return route.fulfill({
+            status: 200,
+            headers: { 'access-control-allow-origin': origin },
+            json: { ok: true, unreadCount: 0 },
+          })
+        }
+        if (u.pathname === '/v1/chat/stream') {
+          return route.fulfill({
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              'access-control-allow-origin': origin,
+            },
+            body: ': ping\n\n',
+          })
+        }
+        return route.fulfill({
+          status: 204,
+          headers: {
+            'access-control-allow-origin': origin,
+            'access-control-allow-headers': 'authorization, content-type, last-event-id',
+            'access-control-allow-methods': 'GET, POST, OPTIONS',
+          },
+          body: '',
+        })
+      }
+
+      if (u.origin === origin) {
+        if (u.pathname === '/account/api/auth/session') {
+          return route.fulfill({
+            json: authenticated
+              ? {
+                  authenticated: true,
+                  customer: {
+                    id: 'cus_mob_live',
+                    email: 'vip@example.com',
+                    first_name: 'Alex',
+                    last_name: 'VIP',
+                  },
+                }
+              : { authenticated: false, customer: null },
+          })
+        }
+        if (u.pathname === '/account/api/chat-session') {
+          if (!authenticated) {
+            return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } })
+          }
+          if (!liveChatEnabled) {
+            return route.fulfill({
+              json: { enabled: false, token: null, expires_at: null, chat_api_base_url: null },
+            })
+          }
+          return route.fulfill({
+            json: {
+              enabled: true,
+              token: 'tok_mob_live_1',
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+              chat_api_base_url: 'https://chat.test.local',
+            },
+          })
+        }
+        if (u.pathname === '/account/api/cart') {
+          return route.fulfill({ json: { cart: null } })
+        }
+        return route.continue()
+      }
+
+      if (u.pathname.endsWith('.png') || u.pathname.endsWith('.webp')) {
+        return route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG })
+      }
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
+    })
+
+    // 1. Logged-in on / -> tap centered Message -> opens full-viewport solid drawer in-place without navigating!
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
+    await page.evaluate(() => {
+      document.body.style.minHeight = '2000px'
+      window.scrollTo({ top: 240, behavior: 'instant' })
+    })
+    const scrollBefore = await page.evaluate(() => window.scrollY)
+    assert.ok(scrollBefore >= 200)
+
+    await page.getByTestId('mobile-tab-message').click()
+    const drawer = page.getByTestId('live-chat-desktop-drawer')
+    await drawer.waitFor({ state: 'visible', timeout: 10_000 })
+    await page.getByTestId('omni-live-chat-drawer').waitFor({ state: 'visible' })
+
+    // URL stays on '/' (NEVER redirected to /account/messages)
+    assert.equal(new URL(page.url()).pathname, '/')
+    assert.equal(
+      await page.getByTestId('mobile-tab-message').getAttribute('data-active'),
+      'true'
+    )
+
+    // Full-viewport opaque solid surface (0 backdrop-filter) + body scroll locked
+    const drawerMetrics = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="live-chat-desktop-drawer"]')!
+      const cs = getComputedStyle(el)
+      const rect = el.getBoundingClientRect()
+      return {
+        bodyOverflow: document.body.style.overflow,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        bg: cs.backgroundColor,
+        backdrop: cs.backdropFilter,
+        zIndex: Number(cs.zIndex),
+      }
+    })
+    assert.equal(drawerMetrics.bodyOverflow, 'hidden')
+    assert.equal(drawerMetrics.width, 390)
+    assert.ok(drawerMetrics.height >= 800)
+    assert.equal(drawerMetrics.bg, 'rgb(255, 255, 255)')
+    assert.equal(drawerMetrics.backdrop, 'none')
+    assert.ok(drawerMetrics.zIndex >= 55)
+
+    // Close drawer -> restores body scroll & keeps user at exact page and scroll position
+    await page.getByTestId('live-chat-drawer-close').click()
+    await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
+    assert.equal(new URL(page.url()).pathname, '/')
+    assert.equal(await page.evaluate(() => document.body.style.overflow), '')
+    const scrollAfter = await page.evaluate(() => window.scrollY)
+    assert.ok(Math.abs(scrollAfter - scrollBefore) <= 5)
+
+    // 2. Already on /account/messages -> tapping Message stays in place without stacking a duplicate drawer
+    await page.goto('/account/messages', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId('omni-live-chat-page').waitFor({ state: 'visible', timeout: 10_000 })
+    await page.getByTestId('mobile-tab-message').click()
+    assert.equal(await page.getByTestId('live-chat-desktop-drawer').count(), 0)
+    assert.equal(new URL(page.url()).pathname, '/account/messages')
+
+    // 3. Payment route /checkout -> drawer strictly never opens and TabBar stays hidden
+    await page.goto('/checkout', { waitUntil: 'domcontentloaded' })
+    assert.equal(await page.getByTestId('live-chat-desktop-drawer').count(), 0)
+    assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
+
+    // 4. Guest visitor on / -> tapping Message opens guest contact+sign-in sheet, NEVER live chat drawer
+    authenticated = false
+    liveChatEnabled = false
+    await page.evaluate(() => window.localStorage.clear())
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-tab-message').click()
+    await page.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'visible', timeout: 10_000 })
+    assert.equal(await page.getByTestId('live-chat-desktop-drawer').count(), 0)
+    assert.deepEqual(errors, [])
   })
 })

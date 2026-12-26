@@ -132,13 +132,18 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     setUnreadCountState(Math.max(0, count))
   }, [])
 
+  const setAvailabilitySync = useCallback((next: LiveChatAvailability) => {
+    availabilityRef.current = next
+    setAvailability(next)
+  }, [])
+
   const markSessionExpired = useCallback(() => {
     probeEpochRef.current += 1
     tokenManager.clear()
-    setAvailability('guest')
+    setAvailabilitySync('guest')
     setUnreadCountState(0)
     setDrawerOpen(false)
-  }, [tokenManager])
+  }, [setAvailabilitySync, tokenManager])
 
   const refreshAvailability = useCallback(
     async (options?: { force?: boolean }): Promise<LiveChatAvailability> => {
@@ -146,14 +151,16 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       if (options?.force) {
         tokenManager.clear()
       }
-      setAvailability((prev) => (prev === 'enabled' && !options?.force ? prev : 'loading'))
+      if (availabilityRef.current !== 'enabled' || options?.force) {
+        setAvailabilitySync('loading')
+      }
       try {
         const result = await tokenManager.ensureSession(Boolean(options?.force))
         if (!mountedRef.current || epoch !== probeEpochRef.current) {
           return 'idle'
         }
         if (result.status === 'enabled') {
-          setAvailability('enabled')
+          setAvailabilitySync('enabled')
           try {
             const boot = await fetchChatBootstrap(tokenManager)
             if (mountedRef.current && epoch === probeEpochRef.current) {
@@ -165,35 +172,35 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
           return 'enabled'
         }
         if (result.status === 'disabled') {
-          setAvailability('disabled')
+          setAvailabilitySync('disabled')
           setUnreadCountState(0)
           setDrawerOpen(false)
           return 'disabled'
         }
         if (result.status === 'forbidden') {
-          setAvailability('forbidden')
+          setAvailabilitySync('forbidden')
           setUnreadCountState(0)
           setDrawerOpen(false)
           return 'forbidden'
         }
         if (result.status === 'unauthenticated') {
-          setAvailability('guest')
+          setAvailabilitySync('guest')
           setUnreadCountState(0)
           setDrawerOpen(false)
           return 'guest'
         }
-        setAvailability('unavailable')
+        setAvailabilitySync('unavailable')
         setDrawerOpen(false)
         return 'unavailable'
       } catch {
         if (!mountedRef.current || epoch !== probeEpochRef.current) {
           return 'idle'
         }
-        setAvailability('unavailable')
+        setAvailabilitySync('unavailable')
         return 'unavailable'
       }
     },
-    [tokenManager]
+    [setAvailabilitySync, tokenManager]
   )
 
   // Strictly zero requests for unauthenticated visitors and strictly single probe per
@@ -229,17 +236,17 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       setSessionVersion((v) => v + 1)
 
       if (isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)) {
-        setAvailability('guest')
+        setAvailabilitySync('guest')
         return
       }
       if (hasAuthHintAfterEvent || isAccountProtectedLiveChatPath(pathname)) {
         lastAutoProbedKeyRef.current = `${sessionVersion + 1}:${normalizeLiveChatPathname(pathname)}`
         void refreshAvailability({ force: true })
       } else {
-        setAvailability('guest')
+        setAvailabilitySync('guest')
       }
     })
-  }, [browserPathname, pathname, refreshAvailability, sessionVersion, tokenManager])
+  }, [browserPathname, pathname, refreshAvailability, sessionVersion, setAvailabilitySync, tokenManager])
 
   // Mutual exclusion with other contact popovers.
   useEffect(() => {
@@ -336,42 +343,43 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
 
   const openLiveChat = useCallback(
     (productContext?: LiveChatProductContext | null) => {
-      if (availability !== 'enabled') return
+      if (availabilityRef.current !== 'enabled') return
       const safeContext = sanitizeProductContext(productContext)
       if (safeContext) {
         rememberProductContextMeta(safeContext)
       }
 
-      const isMobile =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(max-width: 767px)').matches
-
-      if (isMobile || onFullScreenMessagesRoute) {
+      const liveBrowserPath =
+        typeof window !== 'undefined' ? window.location.pathname : browserPathname
+      if (onPaymentRoute || isLiveChatPaymentRoute(pathname, liveBrowserPath)) {
+        // Strictly never open overlay drawers on checkout/pay/payit/deposit routes.
         setDrawerOpen(false)
-        const targetHref = buildMessagesUrlWithContext(safeContext)
-        navigateRespectingPrivacyBoundary(targetHref, (href) => {
-          router.push(href)
-        })
         return
       }
 
-      if (onPaymentRoute) {
-        // Never overlay payment buttons on checkout/pay/payit.
-        const targetHref = buildMessagesUrlWithContext(safeContext)
-        navigateRespectingPrivacyBoundary(targetHref, (href) => {
-          router.push(href)
-        })
+      if (onFullScreenMessagesRoute) {
+        // Already viewing full-screen messages: never stack a duplicate drawer.
+        setDrawerOpen(false)
+        if (safeContext) {
+          setPendingProductContext(safeContext)
+        }
+        if (pathname === '/account/chat-history') {
+          const targetHref = buildMessagesUrlWithContext(safeContext)
+          navigateRespectingPrivacyBoundary(targetHref, (href) => {
+            router.push(href)
+          })
+        }
         return
       }
 
+      // Open in-place responsive drawer on BOTH desktop and mobile without navigating away.
       if (safeContext) {
         setPendingProductContext(safeContext)
       }
       notifyContactMenuOpened('live_chat_drawer')
       setDrawerOpen(true)
     },
-    [availability, onFullScreenMessagesRoute, onPaymentRoute, router]
+    [browserPathname, onFullScreenMessagesRoute, onPaymentRoute, pathname, router]
   )
 
   const closeLiveChat = useCallback(() => {
@@ -379,13 +387,17 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const toggleLiveChatDrawer = useCallback(() => {
-    if (availability !== 'enabled') return
+    if (availabilityRef.current !== 'enabled') return
+    if (onPaymentRoute || onFullScreenMessagesRoute) {
+      setDrawerOpen(false)
+      return
+    }
     if (drawerOpen) {
       setDrawerOpen(false)
       return
     }
     openLiveChat(null)
-  }, [availability, drawerOpen, openLiveChat])
+  }, [drawerOpen, onFullScreenMessagesRoute, onPaymentRoute, openLiveChat])
 
   const clearPendingProductContext = useCallback(() => {
     setPendingProductContext(null)

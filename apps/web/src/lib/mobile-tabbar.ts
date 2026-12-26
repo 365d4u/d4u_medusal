@@ -143,9 +143,9 @@ export function resolveMobileBottomTabBarVisibility(
  */
 export function getActiveMobileTabId(
   pathname: string | null | undefined,
-  options?: { bagOpen?: boolean; messageMenuOpen?: boolean }
+  options?: { bagOpen?: boolean; messageMenuOpen?: boolean; liveChatOpen?: boolean }
 ): MobileTabId | null {
-  if (options?.messageMenuOpen) return 'message'
+  if (options?.messageMenuOpen || options?.liveChatOpen) return 'message'
   if (options?.bagOpen) return 'bag'
 
   const normalized = normalizeMobileTabPathname(pathname)
