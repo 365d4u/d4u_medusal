@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic'
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { Loader2 } from 'lucide-react'
+import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageSkeleton'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import {
   LiveChatTokenManager,
@@ -83,10 +83,9 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
     return (
       <div
         data-testid="account-messages-loading"
-        className="flex h-[min(60dvh,520px)] flex-col items-center justify-center gap-2.5 rounded-2xl border border-[#E5E2DC] bg-white text-[13px] text-[#6E6A63]"
+        className="flex h-[max(340px,calc(100dvh-var(--d4u-header-height,57px)-82px-env(safe-area-inset-bottom,0px)))] md:h-[min(74dvh,720px)] flex-col overflow-hidden bg-white px-4 py-4 md:rounded-[18px] md:border md:border-[#dfd9cf]"
       >
-        <Loader2 className="h-5 w-5 animate-spin text-[#0B0B0B]" aria-hidden="true" />
-        <span>Loading messages…</span>
+        <LiveChatMessageSkeleton variant="initial" />
       </div>
     )
   }
@@ -102,6 +101,10 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
         variant="page"
         tokenManager={liveChat.tokenManager ?? fallbackTokenManager}
         enabled={liveChat.enabled}
+        customerDisplayName={[ctx.customer.first_name, ctx.customer.last_name]
+          .filter(Boolean)
+          .join(' ')}
+        customerEmail={ctx.customer.email}
         initialProductContext={initialProductContext}
         onProductContextConsumed={() => {
           setConsumedProductContext(true)
@@ -123,9 +126,8 @@ export function AccountMessagesClient() {
       {(ctx) => (
         <Suspense
           fallback={
-            <div className="flex h-[min(60dvh,520px)] flex-col items-center justify-center gap-2.5 rounded-2xl border border-[#E5E2DC] bg-white text-[13px] text-[#6E6A63]">
-              <Loader2 className="h-5 w-5 animate-spin text-[#0B0B0B]" aria-hidden="true" />
-              <span>Loading messages…</span>
+            <div className="flex h-[max(340px,calc(100dvh-var(--d4u-header-height,57px)-82px-env(safe-area-inset-bottom,0px)))] md:h-[min(74dvh,720px)] flex-col overflow-hidden bg-white px-4 py-4 md:rounded-[18px] md:border md:border-[#dfd9cf]">
+              <LiveChatMessageSkeleton variant="initial" />
             </div>
           }
         >

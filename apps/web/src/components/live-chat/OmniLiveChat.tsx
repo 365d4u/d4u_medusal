@@ -18,6 +18,7 @@ import { useRouter } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { ChatEmojiPicker } from '@/components/live-chat/ChatEmojiPicker'
+import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageSkeleton'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -44,6 +45,7 @@ import {
   StatusFailedIcon,
   StatusSendingIcon,
   StatusSentIcon,
+  UserAvatarIcon,
   VideoIcon,
 } from '@/components/live-chat/ChatIcons'
 import {
@@ -64,6 +66,7 @@ import {
   canReactToMessage,
   clearChatMediaUrlCache,
   computeChatImageBox,
+  extractCustomerMonogram,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
   formatDateDivider,
@@ -74,6 +77,7 @@ import {
   getCustomerReactionEmoji,
   getDateKey,
   lookupCachedProductContext,
+  readCustomerIdentityFromChatToken,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
   shouldGroupChatMessages,
@@ -92,6 +96,8 @@ export interface OmniLiveChatProps {
   variant: 'drawer' | 'page'
   tokenManager: LiveChatTokenManager
   enabled: boolean
+  customerDisplayName?: string | null
+  customerEmail?: string | null
   initialProductContext?: LiveChatProductContext | null
   onProductContextConsumed?: () => void
   onUnreadCountChange?: (count: number) => void
@@ -616,6 +622,7 @@ function QuotedReplyBlock({
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
   isGroupStart,
+  customerMonogram,
   isHighlighted,
   isActionBarOpen,
   isReactionPickerExpanded,
@@ -631,6 +638,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 }: {
   message: ClientChatMessage
   isGroupStart: boolean
+  customerMonogram: string | null
   isHighlighted: boolean
   isActionBarOpen: boolean
   isReactionPickerExpanded: boolean
@@ -788,6 +796,53 @@ const ChatMessageRow = memo(function ChatMessageRow({
       ? 'opacity-100 pointer-events-auto'
       : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
 
+  const resolvedCustomerMonogram = useMemo(() => {
+    if (!mine) return null
+    return (
+      customerMonogram ??
+      extractCustomerMonogram({ displayName: message.senderDisplayName })
+    )
+  }, [customerMonogram, message.senderDisplayName, mine])
+
+  const avatarSlot = isGroupStart ? (
+    mine ? (
+      <span
+        data-testid="live-chat-customer-avatar"
+        aria-hidden="true"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#ddd5c8] bg-[#faf9f7] text-[10.5px] font-medium leading-none tracking-[0.04em] text-[#0b0b0b] select-none"
+      >
+        {resolvedCustomerMonogram ? (
+          <span>{resolvedCustomerMonogram}</span>
+        ) : (
+          <UserAvatarIcon className="h-[14px] w-[14px] text-[#5c564e]" />
+        )}
+      </span>
+    ) : (
+      <span
+        data-testid="live-chat-support-avatar"
+        aria-hidden="true"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] select-none"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={SITE_BRAND_ASSETS.logoLight}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          width={BRAND_LOGO_INTRINSIC_SIZE.width}
+          height={BRAND_LOGO_INTRINSIC_SIZE.height}
+          className="block h-[13px] w-[15px] object-contain select-none pointer-events-none"
+        />
+      </span>
+    )
+  ) : (
+    <span
+      data-testid="live-chat-avatar-spacer"
+      aria-hidden="true"
+      className="w-7 shrink-0"
+    />
+  )
+
   return (
     <div
       data-testid="live-chat-message"
@@ -804,11 +859,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
           : ''
       }`}
     >
-      {/* Compact Group Header Metadata (first message in group only) */}
+      {/* Compact Group Header Metadata (aligned cleanly with bubble edge, first message in group only) */}
       {isGroupStart ? (
         <div
           data-testid="live-chat-message-meta"
-          className="mb-1 flex max-w-full items-center gap-1.5 px-0.5 text-[11px] leading-none text-[#8f877d]"
+          className={`mb-1 flex max-w-full items-center gap-1.5 text-[11px] leading-none text-[#8f877d] ${
+            mine ? 'pr-9' : 'pl-9'
+          }`}
         >
           <span className={mine ? 'font-medium text-[#5c564e]' : 'font-medium text-[#2c2824]'}>
             {mine ? 'You' : 'Concierge'}
@@ -831,198 +888,210 @@ const ChatMessageRow = memo(function ChatMessageRow({
         </div>
       ) : null}
 
-      {/* Bubble Row (+ Outer Bottom-Left Delivery Status on Customer Messages) + Floating Quick Action Capsule */}
+      {/* Architectural Row: [Avatar/Spacer (top-aligned)] + [Status Micro-Icon (bottom-aligned) + Bubble + Floating Capsule] */}
       <div
-        className={`relative flex w-full max-w-full items-end gap-1.5 ${
+        className={`flex w-full max-w-full items-start gap-2 ${
           mine ? 'justify-end' : 'justify-start'
         }`}
       >
-        {showFloatingCapsule ? (
-          <div
-            data-reaction-popover-root="true"
-            className={`absolute z-20 flex max-w-[calc(100vw-32px)] flex-col transition-opacity duration-150 ${
-              mine ? 'right-0 items-end' : 'left-0 items-start'
-            } ${
-              reactionPlacement === 'bottom' && isActionBarOpen
-                ? 'top-full pt-1'
-                : 'bottom-full pb-1'
-            } ${capsuleVisibleClass}`}
-          >
-            {canReact && isReactionPickerExpanded && reactionPlacement !== 'bottom' ? (
-              <div className="mb-1.5">
-                <ChatEmojiPicker
-                  mode="reaction"
-                  selectedEmoji={customerReaction}
-                  onSelect={handleSelectReaction}
-                />
-              </div>
-            ) : null}
+        {!mine ? avatarSlot : null}
 
+        <div
+          className={`relative flex min-w-0 flex-1 items-end gap-1.5 ${
+            mine ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          {showFloatingCapsule ? (
             <div
-              role="toolbar"
-              aria-label="Message actions"
-              data-testid="live-chat-message-actions"
-              className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
+              data-reaction-popover-root="true"
+              className={`absolute z-20 flex max-w-[calc(100vw-32px)] flex-col transition-opacity duration-150 ${
+                mine ? 'right-0 items-end' : 'left-0 items-start'
+              } ${
+                reactionPlacement === 'bottom' && isActionBarOpen
+                  ? 'top-full pt-1'
+                  : 'bottom-full pb-1'
+              } ${capsuleVisibleClass}`}
             >
-              {canReact ? (
-                <>
-                  {QUICK_REACTION_EMOJIS.map((emoji) => {
-                    const selected = customerReaction === emoji
-                    return (
-                      <button
-                        key={emoji}
-                        type="button"
-                        aria-pressed={selected}
-                        aria-label={
-                          selected
-                            ? `Remove ${emoji} reaction`
-                            : `React with ${emoji}`
-                        }
-                        data-testid={`live-chat-quick-reaction-${emoji}`}
-                        data-selected={selected ? 'true' : 'false'}
-                        onClick={() => handleSelectReaction(emoji)}
-                        className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
-                          selected
-                            ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
-                            : 'hover:bg-[#f4f2ee]'
-                        }`}
-                      >
-                        <span aria-hidden="true">{emoji}</span>
-                      </button>
-                    )
-                  })}
+              {canReact && isReactionPickerExpanded && reactionPlacement !== 'bottom' ? (
+                <div className="mb-1.5">
+                  <ChatEmojiPicker
+                    mode="reaction"
+                    selectedEmoji={customerReaction}
+                    onSelect={handleSelectReaction}
+                  />
+                </div>
+              ) : null}
+
+              <div
+                role="toolbar"
+                aria-label="Message actions"
+                data-testid="live-chat-message-actions"
+                className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
+              >
+                {canReact ? (
+                  <>
+                    {QUICK_REACTION_EMOJIS.map((emoji) => {
+                      const selected = customerReaction === emoji
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          aria-pressed={selected}
+                          aria-label={
+                            selected
+                              ? `Remove ${emoji} reaction`
+                              : `React with ${emoji}`
+                          }
+                          data-testid={`live-chat-quick-reaction-${emoji}`}
+                          data-selected={selected ? 'true' : 'false'}
+                          onClick={() => handleSelectReaction(emoji)}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                            selected
+                              ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
+                              : 'hover:bg-[#f4f2ee]'
+                          }`}
+                        >
+                          <span aria-hidden="true">{emoji}</span>
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      aria-label="More reactions"
+                      aria-expanded={isReactionPickerExpanded}
+                      aria-haspopup="dialog"
+                      data-testid="live-chat-react-btn"
+                      onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                        isReactionPickerExpanded
+                          ? 'bg-[#0b0b0b] text-white'
+                          : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                      }`}
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                    </button>
+                    {canReply ? (
+                      <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                    ) : null}
+                  </>
+                ) : null}
+
+                {canReply ? (
                   <button
                     type="button"
-                    aria-label="More reactions"
-                    aria-expanded={isReactionPickerExpanded}
-                    aria-haspopup="dialog"
-                    data-testid="live-chat-react-btn"
-                    onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
-                    className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
-                      isReactionPickerExpanded
-                        ? 'bg-[#0b0b0b] text-white'
-                        : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                    aria-label="Reply to message"
+                    data-testid="live-chat-reply-btn"
+                    onClick={() => {
+                      onCloseActionBar()
+                      onReply(message)
+                    }}
+                    className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
+                  >
+                    <ReplyIcon className="h-3.5 w-3.5" />
+                    <span>Reply</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {canReact && isReactionPickerExpanded && reactionPlacement === 'bottom' ? (
+                <div className="mt-1.5">
+                  <ChatEmojiPicker
+                    mode="reaction"
+                    selectedEmoji={customerReaction}
+                    onSelect={handleSelectReaction}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {mine ? deliveryStatusIndicator : null}
+
+          {/* Architectural Message Bubble */}
+          <div
+            onClick={handleBubbleTap}
+            className={`min-w-0 px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
+              mine
+                ? `${
+                    deliveryState === 'failed'
+                      ? 'max-w-[calc(100%-74px)]'
+                      : 'max-w-[calc(100%-24px)]'
+                  } rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white`
+                : 'max-w-[88%] rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
+            } ${isSending ? 'opacity-80' : ''}`}
+          >
+            {message.replyTo ? (
+              <QuotedReplyBlock
+                replyTo={message.replyTo}
+                mine={mine}
+                onJumpToMessage={onJumpToMessage}
+              />
+            ) : null}
+
+            {message.context || message.localProductCard ? (
+              <ProductContextMessageCard
+                context={message.context}
+                localProductCard={message.localProductCard}
+                mine={mine}
+              />
+            ) : null}
+
+            {message.cards?.map((card, idx) => (
+              <div
+                key={`${message.id}-card-${idx}`}
+                className={`rounded-[10px] border px-3 py-2 text-left ${
+                  mine
+                    ? 'border-white/15 bg-white/10 text-white'
+                    : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
+                }`}
+              >
+                {card.title ? (
+                  <p className="m-0 text-[12.5px] font-medium leading-snug">
+                    {card.title}
+                  </p>
+                ) : null}
+                {card.description ? (
+                  <p
+                    className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
+                      mine ? 'text-white/80' : 'text-[#5c564e]'
                     }`}
                   >
-                    <PlusIcon className="h-3.5 w-3.5" />
-                  </button>
-                  {canReply ? (
-                    <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
-                  ) : null}
-                </>
-              ) : null}
+                    {card.description}
+                  </p>
+                ) : null}
+              </div>
+            ))}
 
-              {canReply ? (
-                <button
-                  type="button"
-                  aria-label="Reply to message"
-                  data-testid="live-chat-reply-btn"
-                  onClick={() => {
-                    onCloseActionBar()
-                    onReply(message)
-                  }}
-                  className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
-                >
-                  <ReplyIcon className="h-3.5 w-3.5" />
-                  <span>Reply</span>
-                </button>
-              ) : null}
-            </div>
-
-            {canReact && isReactionPickerExpanded && reactionPlacement === 'bottom' ? (
-              <div className="mt-1.5">
-                <ChatEmojiPicker
-                  mode="reaction"
-                  selectedEmoji={customerReaction}
-                  onSelect={handleSelectReaction}
-                />
+            {message.attachments.length > 0 ? (
+              <div className="space-y-2">
+                {message.attachments.map((att) => (
+                  <PrivateChatMediaItem
+                    key={`${message.id}-${att.uploadId}`}
+                    attachment={att}
+                    localPreviewUrl={previewMap.get(att.uploadId)}
+                    resolveMediaUrl={resolveMediaUrl}
+                  />
+                ))}
               </div>
             ) : null}
+
+            {message.text ? (
+              <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {message.text}
+              </p>
+            ) : null}
           </div>
-        ) : null}
-
-        {mine ? deliveryStatusIndicator : null}
-
-        {/* Architectural Message Bubble */}
-        <div
-          onClick={handleBubbleTap}
-          className={`min-w-0 px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
-            mine
-              ? `${
-                  deliveryState === 'failed' ? 'max-w-[76%]' : 'max-w-[82%]'
-                } rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white`
-              : 'max-w-[85%] rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
-          } ${isSending ? 'opacity-80' : ''}`}
-        >
-          {message.replyTo ? (
-            <QuotedReplyBlock
-              replyTo={message.replyTo}
-              mine={mine}
-              onJumpToMessage={onJumpToMessage}
-            />
-          ) : null}
-
-          {message.context || message.localProductCard ? (
-            <ProductContextMessageCard
-              context={message.context}
-              localProductCard={message.localProductCard}
-              mine={mine}
-            />
-          ) : null}
-
-          {message.cards?.map((card, idx) => (
-            <div
-              key={`${message.id}-card-${idx}`}
-              className={`rounded-[10px] border px-3 py-2 text-left ${
-                mine
-                  ? 'border-white/15 bg-white/10 text-white'
-                  : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
-              }`}
-            >
-              {card.title ? (
-                <p className="m-0 text-[12.5px] font-medium leading-snug">
-                  {card.title}
-                </p>
-              ) : null}
-              {card.description ? (
-                <p
-                  className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
-                    mine ? 'text-white/80' : 'text-[#5c564e]'
-                  }`}
-                >
-                  {card.description}
-                </p>
-              ) : null}
-            </div>
-          ))}
-
-          {message.attachments.length > 0 ? (
-            <div className="space-y-2">
-              {message.attachments.map((att) => (
-                <PrivateChatMediaItem
-                  key={`${message.id}-${att.uploadId}`}
-                  attachment={att}
-                  localPreviewUrl={previewMap.get(att.uploadId)}
-                  resolveMediaUrl={resolveMediaUrl}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {message.text ? (
-            <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-              {message.text}
-            </p>
-          ) : null}
         </div>
+
+        {mine ? avatarSlot : null}
       </div>
 
-      {/* Overlapping Reaction Pills Along Bubble Bottom Edge */}
+      {/* Overlapping Reaction Pills Along Bubble Bottom Edge (aligned with bubble column) */}
       {reactionPills.length > 0 ? (
         <div
           data-testid="live-chat-reaction-pills"
-          className={`relative z-10 -mt-1.5 mb-1 flex max-w-[85%] flex-wrap items-center gap-1 px-1.5 ${
-            mine ? 'justify-end' : 'justify-start'
+          className={`relative z-10 -mt-1.5 mb-1 flex max-w-[85%] flex-wrap items-center gap-1 ${
+            mine ? 'justify-end pr-10' : 'justify-start pl-10'
           }`}
         >
           {reactionPills.map((pill) => {
@@ -1086,6 +1155,8 @@ export function OmniLiveChat({
   variant,
   tokenManager,
   enabled,
+  customerDisplayName,
+  customerEmail,
   initialProductContext,
   onProductContextConsumed,
   onUnreadCountChange,
@@ -1099,6 +1170,15 @@ export function OmniLiveChat({
     onUnreadCountChange,
     onSessionInvalid,
   })
+
+  const activeToken = tokenManager?.current?.token
+  const customerMonogram = useMemo(() => {
+    const tokenIdentity = readCustomerIdentityFromChatToken(activeToken)
+    return extractCustomerMonogram({
+      displayName: customerDisplayName || tokenIdentity.displayName,
+      email: customerEmail || tokenIdentity.email,
+    })
+  }, [activeToken, customerDisplayName, customerEmail])
 
   const [draft, setDraft] = useState('')
   const [attachedProduct, setAttachedProduct] =
@@ -1758,30 +1838,28 @@ export function OmniLiveChat({
           aria-label="Conversation messages"
           data-testid="live-chat-transcript"
           style={{ overflowAnchor: 'none' }}
-          className="h-full overflow-y-auto overscroll-contain px-4 py-4"
+          className={`h-full overscroll-contain px-4 py-4 ${
+            chat.loading && chat.messages.length === 0
+              ? 'overflow-hidden'
+              : 'overflow-y-auto'
+          }`}
         >
           {chat.hasMore ? (
-            <div className="flex justify-center pb-3">
-              <button
-                type="button"
-                disabled={chat.loadingOlder}
-                data-testid="live-chat-load-older"
-                onClick={() => void handleLoadOlder()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#ebe6de] bg-[#faf9f6] px-3.5 py-1 text-[11px] font-medium text-[#4e4942] transition-colors hover:border-[#dfd9cf] hover:text-[#0b0b0b] disabled:opacity-50 cursor-pointer"
-              >
-                {chat.loadingOlder ? (
-                  <>
-                    <SpinnerIcon className="h-3 w-3 animate-spin" />
-                    Loading earlier…
-                  </>
-                ) : (
-                  <>
-                    <ArrowUpIcon className="h-3 w-3" />
-                    Earlier messages
-                  </>
-                )}
-              </button>
-            </div>
+            chat.loadingOlder ? (
+              <LiveChatMessageSkeleton variant="older" />
+            ) : (
+              <div className="flex justify-center pb-3">
+                <button
+                  type="button"
+                  data-testid="live-chat-load-older"
+                  onClick={() => void handleLoadOlder()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#ebe6de] bg-[#faf9f6] px-3.5 py-1 text-[11px] font-medium text-[#4e4942] transition-colors hover:border-[#dfd9cf] hover:text-[#0b0b0b] cursor-pointer"
+                >
+                  <ArrowUpIcon className="h-3 w-3" />
+                  Earlier messages
+                </button>
+              </div>
+            )
           ) : null}
 
           {chat.error ? (
@@ -1794,10 +1872,7 @@ export function OmniLiveChat({
           ) : null}
 
           {chat.loading && chat.messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-[12.5px] text-[#7c756b]">
-              <SpinnerIcon className="h-5 w-5 animate-spin text-[#0b0b0b]" />
-              <span>Loading messages…</span>
-            </div>
+            <LiveChatMessageSkeleton variant="initial" />
           ) : chat.messages.length === 0 ? (
             <div
               data-testid="live-chat-empty"
@@ -1846,6 +1921,7 @@ export function OmniLiveChat({
                   <ChatMessageRow
                     message={msg}
                     isGroupStart={isGroupStart}
+                    customerMonogram={customerMonogram}
                     isHighlighted={highlightedMessageId === msg.id}
                     isActionBarOpen={activeActionMessageId === msg.id}
                     isReactionPickerExpanded={

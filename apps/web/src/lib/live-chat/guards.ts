@@ -1083,3 +1083,93 @@ export function clearChatMediaUrlCache(): void {
   }
   chatMediaBlobCache.clear()
 }
+
+const GENERIC_CUSTOMER_NAMES = new Set(['you', 'customer', 'guest', 'client', 'user'])
+
+function firstAlphanumericChar(token: string): string | null {
+  for (const ch of Array.from(token)) {
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      return ch.toUpperCase()
+    }
+  }
+  return null
+}
+
+/**
+ * Extracts a 1-2 character Haute Atelier customer monogram from display name or email.
+ * - Multi-word name ("Demo Phase4") -> "DP"
+ * - Single-word name ("Wilson") -> "W"
+ * - Missing/generic name + email ("alex@example.com") -> "A"
+ * - Both missing -> null (renders minimalist 1.5px UserAvatarIcon)
+ */
+export function extractCustomerMonogram(input: {
+  displayName?: string | null
+  email?: string | null
+}): string | null {
+  const rawName = typeof input.displayName === 'string' ? input.displayName.trim() : ''
+  const rawEmail = typeof input.email === 'string' ? input.email.trim() : ''
+
+  let effectiveName = rawName
+  let effectiveEmail = rawEmail
+  if (effectiveName.includes('@')) {
+    if (!effectiveEmail) effectiveEmail = effectiveName
+    effectiveName = ''
+  }
+
+  if (effectiveName && !GENERIC_CUSTOMER_NAMES.has(effectiveName.toLowerCase())) {
+    const parts = effectiveName.split(/\s+/).filter(Boolean)
+    if (parts.length >= 2) {
+      const first = firstAlphanumericChar(parts[0] ?? '')
+      const last = firstAlphanumericChar(parts[parts.length - 1] ?? '')
+      if (first && last) return `${first}${last}`
+      if (first) return first
+      if (last) return last
+    }
+    const single = firstAlphanumericChar(parts[0] ?? '')
+    if (single) return single
+  }
+
+  if (effectiveEmail) {
+    const localPart = effectiveEmail.split('@', 1)[0] ?? ''
+    const initial = firstAlphanumericChar(localPart)
+    if (initial) return initial
+  }
+
+  return null
+}
+
+/**
+ * Client-side display-only decode of the active Live Chat JWT payload (zero extra network requests)
+ * to resolve the signed-in customer's display name or email for the monogram avatar.
+ */
+export function readCustomerIdentityFromChatToken(
+  token: string | null | undefined
+): { displayName?: string | null; email?: string | null } {
+  if (typeof token !== 'string') return {}
+  const parts = token.split('.')
+  if (parts.length < 2 || !parts[1]) return {}
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')
+    const jsonStr =
+      typeof atob === 'function'
+        ? decodeURIComponent(
+            Array.from(atob(padded))
+              .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+              .join('')
+          )
+        : Buffer.from(padded, 'base64').toString('utf8')
+    const parsed = JSON.parse(jsonStr) as Record<string, unknown>
+    return {
+      displayName: typeof parsed.display_name === 'string' ? parsed.display_name : null,
+      email:
+        typeof parsed.verified_email === 'string'
+          ? parsed.verified_email
+          : typeof parsed.login_email === 'string'
+            ? parsed.login_email
+            : null,
+    }
+  } catch {
+    return {}
+  }
+}

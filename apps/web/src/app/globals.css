@@ -219,9 +219,60 @@
   animation: d4u-announcement-swap 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes d4u-chat-shimmer {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -180% 0;
+  }
+}
+
+.d4u-chat-shimmer {
+  background-color: #ede9e1;
+  background-image: linear-gradient(
+    100deg,
+    #ede9e1 28%,
+    #f7f4ef 48%,
+    #ede9e1 68%
+  );
+  background-size: 220% 100%;
+  animation: d4u-chat-shimmer 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.d4u-chat-shimmer-customer {
+  background-color: #eae5dc;
+  background-image: linear-gradient(
+    100deg,
+    #eae5dc 28%,
+    #f3efe8 48%,
+    #eae5dc 68%
+  );
+  background-size: 220% 100%;
+  animation: d4u-chat-shimmer 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.d4u-chat-shimmer-bar-light {
+  background-color: #ded8cd;
+  background-image: linear-gradient(
+    100deg,
+    #ded8cd 28%,
+    #eae5dc 48%,
+    #ded8cd 68%
+  );
+  background-size: 220% 100%;
+  animation: d4u-chat-shimmer 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .d4u-announcement-swap {
     animation: none;
+  }
+  .d4u-chat-shimmer,
+  .d4u-chat-shimmer-customer,
+  .d4u-chat-shimmer-bar-light {
+    animation: none;
+    background-image: none;
   }
 }
 

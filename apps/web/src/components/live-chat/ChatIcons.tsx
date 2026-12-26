@@ -432,3 +432,19 @@ export function StatusFailedIcon({
     </svg>
   )
 }
+
+/**
+ * Customer avatar fallback: minimalist 1.5px user silhouette when name and email are absent.
+ */
+export function UserAvatarIcon({
+  className = 'h-[14px] w-[14px]',
+  strokeWidth = 1.5,
+  ...props
+}: ChatIconProps) {
+  return (
+    <svg {...BASE_SVG_PROPS} strokeWidth={strokeWidth} className={className} {...props}>
+      <circle cx="10" cy="7.35" r="2.75" />
+      <path d="M4.85 15.65c.75-2.25 2.65-3.55 5.15-3.55s4.4 1.3 5.15 3.55" />
+    </svg>
+  )
+}

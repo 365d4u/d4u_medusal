@@ -16,6 +16,7 @@ test('account messages renders legacy history only after an explicit disabled re
     'next/dynamic': { default: () => () => 'Live composer' },
     'next/navigation': { useSearchParams: () => new URLSearchParams() },
     'lucide-react': { Loader2: () => null },
+    '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
     '@/components/live-chat/LiveChatProvider': {
       useOptionalLiveChat: () => availability && { availability, enabled: availability === 'enabled' },
     },
@@ -54,12 +55,15 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
     '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
     '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
+    '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
     '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
     '@/lib/live-chat': {
       clearChatMediaUrlCache: () => {},
       computeChatImageBox: () => ({ width: 216, height: 162 }),
+      extractCustomerMonogram: () => 'A',
       getCachedChatMediaUrl: () => null,
+      readCustomerIdentityFromChatToken: () => ({}),
       sanitizeProductContext: () => null,
       formatChannelFilterLabel: String,
       formatChannelHeaderTag: () => null,
