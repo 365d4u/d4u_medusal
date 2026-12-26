@@ -1,6 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { isIP } from 'node:net'
-import { catalogVideoDimensions, storefrontHttpsUrl } from '../shared/contracts'
+import { catalogVideoDimensions, highCustomPinMediaUrl, highCustomPinProductMedia } from '../shared/contracts'
 import type { AdmeHighCustomPin, CatalogProductCard, HighCustomPinnedDailyStoryEntry } from '../shared/contracts'
 
 type ProductRef = { pin_id:string; position:number; kind:'product'; product_id?:string; product_handle?:string }
@@ -20,37 +19,21 @@ function publicText(value: unknown) {
 
 // The Web card adapter rejects empty titles. Never exclude an unrenderable
 // product from the normal catalog, even if adme has pinned it.
-export function publicCard(product: CatalogProductCard) {
+export function publicCard(product: CatalogProductCard, hosts: ReadonlySet<string>) {
   const title = publicText(product.title)
   if (!title || !/^prod_[A-Za-z0-9_-]{1,120}$/.test(product.id) ||
-      !/^[A-Za-z0-9._-]{1,160}$/.test(product.handle)) return null
+      !/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,160}$/.test(product.handle)) return null
+  // Medusa handles are public routing keys, including historical SKU suffixes.
   const pricing = product.custom_pricing
-  const card = {...product,title,subtitle:publicText(product.subtitle) || null,
+  const card = {...product,...highCustomPinProductMedia(product,hosts),title,subtitle:publicText(product.subtitle) || null,
     custom_pricing:pricing && {...pricing,estimated_price_note:publicText(pricing.estimated_price_note) || null}}
-  for (const field of [card.id,card.handle,card.sales_channel_id,card.region_id,...card.category_handles,
-    card.cover_video_url,card.video_url,card.thumbnail,card.hover_image]) {
+  for (const field of [card.id,card.sales_channel_id,card.region_id,...card.category_handles]) {
     if (!field) continue
     try {
       if (sensitive.test(decodeURIComponent(field).normalize('NFKC'))) return null
     } catch { return null }
   }
   return card
-}
-
-function media(value: unknown, hosts: Set<string>) {
-  if (typeof value !== 'string' || value.length > 2048 || /[?#]/.test(value)) return null
-  const url = storefrontHttpsUrl(value)
-  if (!url || !hosts.has(url.hostname) || url.hostname === 'adme.365d4u.com' || url.port ||
-      isIP(url.hostname) || url.hostname.includes(':') || !value.startsWith(url.origin + '/')) return null
-  // Inspect the original segments before WHATWG URL dot-segment normalization.
-  try {
-    for (const raw of value.slice(url.origin.length + 1).split('/')) {
-      const part = decodeURIComponent(raw).normalize('NFKC')
-      if (!part || part === '.' || part === '..' || /^pending-/i.test(part) ||
-          /[\\/%?#]/.test(part) || sensitive.test(part)) return null
-    }
-  } catch { return null }
-  return url.href
 }
 
 function opaqueId(prefix: string, value: unknown, key: string) {
@@ -75,9 +58,9 @@ function project(row: AdmeHighCustomPin, category: string | null, hosts: Set<str
   if (!id) return null
   const categories = [row.category,...(Array.isArray(row.categories) ? row.categories : [])].filter(publicSlug)
   if (category && categories.length && !categories.includes(category)) return null
-  const cover_image_url = media(row.cover_image_url,hosts)
-  const cover_video_url = media(row.cover_video_url,hosts)
-  const full_video_url = media(row.full_video_url,hosts)
+  const cover_image_url = highCustomPinMediaUrl(row.cover_image_url,hosts)
+  const cover_video_url = highCustomPinMediaUrl(row.cover_video_url,hosts)
+  const full_video_url = highCustomPinMediaUrl(row.full_video_url,hosts)
   if (!cover_image_url && !cover_video_url && !full_video_url) return null
   const image = catalogVideoDimensions(cover_image_url && row.cover_image_width,row.cover_image_height)
   const cover = catalogVideoDimensions(cover_video_url && row.cover_video_width,row.cover_video_height)

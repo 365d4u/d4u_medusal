@@ -176,7 +176,7 @@ test('daily media is restricted to clean CDN paths, IDs are opaque and presentat
   const urls=['http://img.3654u.top/a','data:text/plain,x','javascript:alert(1)','https://adme.365d4u.com/a',
     'https://10.11.11.96/a','https://img.3654u.top.evil.org/a','https://attacker@img.3654u.top/a',
     'https://img.3654u.top:9999/a',...['x/../a','x/%2e%2e/a','x/%252e%252e/a','x/%2fpending-1','pending-abc/a',
-      '%70ending-test/1','CD26ABC987/a','%E4%B8%AD.jpg','a?private=1'].map(p=>'https://img.3654u.top/'+p)]
+      '%70ending-test/1','%00.jpg','%E5%9B.jpg','%5c.jpg','a#private','a?private=1'].map(p=>'https://img.3654u.top/'+p)]
   const unsafe=urls.map((url,i)=>({...story,pin_id:i,cover_video_url:url,full_video_url:url,cover_image_url:url}))
   const rows=[...unsafe,{...story,category:'ring',title:'中文',quote_cta:false,deposit_hint:'ct26zzZ001',
     ai_tags:['secret'],ai_prompt:'secret',cover_image_url:urls[1],full_video_url:'https://img.365d4u.com/full.mp4'},
@@ -202,6 +202,64 @@ test('daily media is restricted to clean CDN paths, IDs are opaque and presentat
       assert.equal(item.cover_video_width,720)
     }
   }
+})
+
+test('daily story CDN filenames may contain SKUs or UTF-8 while visible labels and IDs stay protected',async t=>{
+  const photo='https://img.3654u.top/CD25AUG0337%E5%9B%BE%E7%89%87-2.jpg'
+  const cover='https://img.365d4u.com/clips/CD25JUL562.mp4'
+  const full='https://img.3654u.top/clips/ct26jan2443-full.mp4'
+  const row={...story,cover_image_url:photo,cover_video_url:cover,full_video_url:full,
+    title:'中文 CD25JUL562',deposit_hint:'AI prompt',ai_tags:['secret']}
+  const env=await adme(t,(_,res)=>res.end(JSON.stringify([row])))
+  const {items}=await createHighCustomPinsReader(env)(emptyScope,['A'],null)
+  assert.equal(items.length,1)
+  const item=items[0]
+  assert.equal(item.kind,'daily_story')
+  assert.deepEqual([item.cover_image_url,item.cover_video_url,item.full_video_url],[photo,cover,full])
+  assert.equal(item.title,'')
+  assert.equal(item.deposit_hint,'Start with $100 deposit')
+  assert.doesNotMatch(JSON.stringify(item),/daily_record_id|ct26xyz787|CD26ABC754|ai_tags|secret|中文/i)
+})
+
+test('20 published high-custom handles and historic media hydrate without admitting unsafe URL paths',async t=>{
+  const {pg,scope}=await catalogFixture(t,0)
+  const photo='https://img.3654u.top/CD25AUG0337%E5%9B%BE%E7%89%87-2.jpg'
+  const hover='https://img.365d4u.com/CD25JUL562-2.jpg'
+  const cover='https://img.3654u.top/ct26jan2443-cover.mp4'
+  const detail='https://img.365d4u.com/CD25JUL562.mp4'
+  await pg.exec(`
+    INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom');
+    INSERT INTO product SELECT 'prod_'||i,'published',null,null,'Pendant '||i,'pendant-'||i||'-ct26jan2443',
+      null,null,now(),jsonb_build_object('catalog_cover_video','${cover}','video','${detail}'),'${photo}'
+      FROM generate_series(1,20)i;
+    INSERT INTO product_sales_channel SELECT id,'A',null FROM product;
+    INSERT INTO product_category_product SELECT id,'hc' FROM product;
+    INSERT INTO image SELECT 'img_'||id,id,'${hover}',1,null FROM product`)
+  const rows=Array.from({length:20},(_,i)=>({kind:'product',position:i,pin_id:i,product_handle:'pendant-'+(i+1)+'-ct26jan2443'}))
+  const env=await adme(t,(_,res)=>res.end(JSON.stringify({items:rows})))
+  const read=createHighCustomPinsReader(env)
+  const pins=await read(scope,['A'],null)
+  assert.equal(pins.items.length,20)
+  assert.deepEqual(pins.pinned_product_handles,rows.map(row=>row.product_handle))
+  assert.deepEqual(pins.pinned_product_ids,rows.map((_,i)=>'prod_'+(i+1)))
+  for (const item of pins.items) {
+    assert.equal(item.kind,'product')
+    const p=item.product
+    assert.deepEqual([p.thumbnail,p.hover_image,p.cover_video_url,p.video_url],[photo,hover,cover,detail])
+  }
+  await pg.exec(`
+    UPDATE product SET thumbnail='https://adme.365d4u.com/x.jpg',
+      metadata=jsonb_build_object('catalog_cover_video','https://img.3654u.top/pending-3/clip.mp4',
+        'video','https://img.3654u.top/x/%2e%2e/bad.mp4','legacy',jsonb_build_object(
+          'video','https://img.3654u.top/x/../bad.mp4','gallery_images',jsonb_build_array(
+            jsonb_build_object('type','video','url','https://img.3654u.top/x/../fallback.mp4'))))
+      WHERE id='prod_1';
+    UPDATE image SET url='https://10.11.11.96/hover.jpg' WHERE product_id='prod_1'`)
+  const item=(await read(scope,['A'],null)).items[0]
+  assert.equal(item.kind,'product')
+  assert.equal(item.product.id,'prod_1')
+  const p=item.product
+  assert.deepEqual([p.thumbnail,p.hover_image,p.cover_video_url,p.video_url],[null,null,null,null])
 })
 
 test('position sort is stable before duplicate removal and cap, with an explicit CDN override',async t=>{

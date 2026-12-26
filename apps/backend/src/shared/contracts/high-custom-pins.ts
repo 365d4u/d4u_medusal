@@ -1,5 +1,36 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
-import type { CatalogProductCard } from './storefront'
+import { storefrontHttpsUrl, type CatalogProductCard } from './storefront'
+
+const mediaHosts: ReadonlySet<string> = new Set(['img.3654u.top','img.365d4u.com'])
+
+/** CDN object keys may contain public SKUs and UTF-8 filenames. Validate the
+ * original segments before URL parsing can normalize away dot segments. */
+export function highCustomPinMediaUrl(value: unknown, hosts = mediaHosts): string | null {
+  if (typeof value !== 'string' || value.length > 2048 || /[?#]/.test(value)) return null
+  const url = storefrontHttpsUrl(value)
+  if (!url || !hosts.has(url.hostname) || url.hostname === 'adme.365d4u.com' || url.port ||
+      /^[\d.]+$/.test(url.hostname) || url.hostname.includes(':') || !value.startsWith(url.origin + '/')) return null
+  try {
+    for (const raw of value.slice(url.origin.length + 1).split('/')) {
+      const part = decodeURIComponent(raw).normalize('NFKC')
+      if (!part || part === '.' || part === '..' || /^pending-/i.test(part) ||
+          /[\\/%?#\p{Cc}\p{Cf}]/u.test(part)) return null
+    }
+  } catch { return null }
+  return url.href
+}
+
+export function highCustomPinProductMedia(product: Record<string,unknown> | CatalogProductCard, hosts = mediaHosts) {
+  const thumbnail = highCustomPinMediaUrl(product.thumbnail,hosts)
+  const cover_video_url = highCustomPinMediaUrl(product.cover_video_url,hosts)
+  const video_url = highCustomPinMediaUrl(product.video_url,hosts)
+  return {
+    thumbnail,hover_image:highCustomPinMediaUrl(product.hover_image,hosts),cover_video_url,video_url,
+    ...(!thumbnail && {image_width:null,image_height:null}),
+    ...(!cover_video_url && {cover_video_width:null,cover_video_height:null}),
+    ...(!video_url && {video_width:null,video_height:null,detail_video_width:null,detail_video_height:null}),
+  }
+}
 
 export type StorefrontCatalogProductCard = CatalogProductCard
 

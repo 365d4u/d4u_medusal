@@ -1,3 +1,4 @@
+import { highCustomPinMediaUrl, highCustomPinProductMedia } from '@d4u/contracts/high-custom-pins'
 import {
   readBoundedJson,
   UpstreamResponseTooLargeError,
@@ -179,7 +180,18 @@ function projectHighCustomPinEntry(
   }
 
   if (rec.kind === 'product') {
-    const projected = projectProductCard(rec.product)
+    const product = asRecord(rec.product)
+    if (!product || product.handle === '.' || product.handle === '..') return null
+    // Validate original URL paths before the generic adapter normalizes them.
+    // Pins are Store cards, so legacy gallery aliases cannot supply fallback URLs.
+    const projected = projectProductCard({
+      ...product,
+      ...highCustomPinProductMedia(product),
+      image: null,
+      images: null,
+      gallery_images: null,
+      video: null,
+    })
     if (!projected) return null
     if (
       !CANONICAL_PRODUCT_ID.test(projected.id) ||
@@ -204,11 +216,11 @@ function projectHighCustomPinEntry(
     const storyId = typeof rec.id === 'string' ? rec.id.trim() : ''
     if (!storyId || !SAFE_OPAQUE_ID.test(storyId)) return null
 
-    const coverImageUrl = toSafeImageUrl(rec.cover_image_url)
+    const coverImageUrl = toSafeImageUrl(highCustomPinMediaUrl(rec.cover_image_url))
+    const cover = highCustomPinMediaUrl(rec.cover_video_url)
     const coverVideoUrl =
-      toSafeCoverVideoUrl(rec.cover_video_url) ??
-      toSafeVideoUrl(rec.cover_video_url)
-    const fullVideoUrl = toSafeVideoUrl(rec.full_video_url)
+      toSafeCoverVideoUrl(cover) ?? toSafeVideoUrl(cover)
+    const fullVideoUrl = toSafeVideoUrl(highCustomPinMediaUrl(rec.full_video_url))
 
     if (!coverImageUrl && !coverVideoUrl && !fullVideoUrl) {
       return null

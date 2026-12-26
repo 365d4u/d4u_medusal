@@ -114,7 +114,7 @@ export function createHighCustomPinsReader(env:NodeJS.ProcessEnv, now:()=>number
       }
       const product = byId.get(pin.product_id ?? '') ?? byHandle.get(pin.product_handle ?? '')
       if (!product || result.pinned_product_ids.includes(product.id)) continue
-      const card = publicCard(product)
+      const card = publicCard(product,hosts)
       if (!card) continue
       result.items.push({pin_id:pin.pin_id,position:pin.position,kind:'product',product:card})
       result.pinned_product_ids.push(product.id)
