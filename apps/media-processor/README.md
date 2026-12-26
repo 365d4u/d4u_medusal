@@ -53,4 +53,4 @@ Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-proce
 
 沿用上面的环境变量，执行 `node poc.mjs async-process video finished`。脚本每 5 秒查询一次，完成后用 `result.r2_key` 执行原清理命令。对比 `result.timings.download_ms` 与 `transcode_ms`，异步总时长另含冷启动和轮询间隔。
 
-`POST /jobs` 使用与同步请求相同的正文和签名规则，按轮询顺序尝试 3 个槽位，全部占用时返回 429。202 包含 slot 和 job_id，仅表示已预留，容器随后启动。轮询 `GET /jobs/{slot}/{job_id}` 的签名使用 GET、实际路径和空正文（路径后保留一个 LF）。每次查询重新签名，保持间隔小于 5 分钟。running 包含 phase 和 elapsed_ms，failed 包含脱敏 code，completed 包含 result。就绪后首次轮询会执行 R2 查重及写入。终态回执存入 Durable Object 后删除容器产物，重复查询复用回执；超过一天的回执在后续提交时分批清理。无人取走的产物在就绪 10 分钟后清理，容器休眠或重启也可能提前丢失临时文件，此时需重新提交。
+`POST /jobs` 使用与同步请求相同的正文和签名规则，按轮询顺序尝试 3 个槽位，全部占用时返回 429。容器确认收单后才返回 202 和匹配的 job_id、slot，冷启动会增加提交耗时。容器返回 429 时自动尝试下一槽，其他启动失败返回 502 和脱敏的 start_* 诊断码。轮询 `GET /jobs/{slot}/{job_id}` 的签名使用 GET、实际路径和空正文（路径后保留一个 LF）。每次查询重新签名，保持间隔小于 5 分钟。running 包含 phase 和 elapsed_ms，failed 包含脱敏 code，completed 包含 result。就绪后首次轮询会执行 R2 查重及写入。终态回执存入 Durable Object 后删除容器产物，重复查询复用回执；超过一天的回执在后续提交时分批清理。无人取走的产物在就绪 10 分钟后清理，容器休眠或重启也可能提前丢失临时文件，此时需重新提交。

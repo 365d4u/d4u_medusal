@@ -193,3 +193,54 @@ test('jobs require fresh method/path-bound signatures before any slot access', a
     assert.equal((await route(signed({...job,key_prefix},'/jobs'),settings,assert.fail,assert.fail)).status,400)
   }
 })
+
+test('job submission waits for the container and reserves the slot until acknowledgement', async () => {
+  const { Slot } = await import('../src/slot.ts')
+  const data = new Map()
+  const kv = {get:k=>data.get(k),put:(k,v)=>data.set(k,v),delete:k=>data.delete(k),list:()=>[]}
+  const entered = Promise.withResolvers()
+  const ack = Promise.withResolvers()
+  const slot = new Slot(kv,settings,async req=>{
+    entered.resolve(await req.json())
+    return ack.promise
+  })
+  const submit = ()=>slot.fetch(new Request('http://slot/jobs/0/'+randomUUID(),{method:'POST',body:JSON.stringify(job)}))
+  let returned = false
+  const first = submit().then(res=>{returned=true;return res})
+  const {job_id} = await entered.promise
+  assert.equal((await submit()).status,429)
+  assert.equal(returned,false)
+  assert.equal(data.has('active'),false)
+  ack.resolve(Response.json({job_id},{status:202}))
+  const res = await first
+  assert.equal(res.status,202)
+  assert.equal(data.get('active').id,job_id)
+  assert.deepEqual(await res.json(),{ok:true,job_id,slot:0,status:'running'})
+})
+
+test('startup errors are redacted, release reservations and 429 probes the next slot', async () => {
+  const { Slot, dispatch } = await import('../src/slot.ts')
+  const data = new Map()
+  const kv = {get:k=>data.get(k),put:(k,v)=>data.set(k,v),delete:k=>data.delete(k),list:()=>[]}
+  let status
+  const slot = new Slot(kv,settings,async ()=>{
+    if (!status) throw Error(secret)
+    return new Response(secret,{status})
+  })
+  for (status of [401,404,502,503,599,202,0]) {
+    const res = await dispatch(()=>slot,null,randomUUID(),job)
+    const code = !status?'start_fetch_error':status===202?'start_invalid_ack':
+      status===599?'start_http_other':'start_http_'+status
+    assert.equal(res.status,502)
+    assert.deepEqual(await res.json(),{ok:false,code})
+    assert.equal(data.size,0)
+  }
+  status = 429
+  const id = randomUUID()
+  const probes = []
+  const next = new Slot(kv,settings,async ()=>Response.json({job_id:id},{status:202}))
+  const res = await dispatch(n=>{probes.push(n);return probes.length===1?slot:next},null,id,job)
+  assert.equal(res.status,202)
+  assert.equal(probes.length,2)
+  assert.equal((await res.json()).slot,(probes[0]+1)%3)
+})

@@ -118,7 +118,7 @@ test('signed jobs use free slots, process real media, persist receipts and expir
     list:()=>[...data].filter(([k])=>k.startsWith('receipt:'))}
   const send = async req=>fetch(server+new URL(req.url).pathname,{headers:req.headers,method:req.method,
     body:req.method==='POST'?await req.text():undefined})
-  const slot = new Slot(kv,env,send,p=>p.catch(assert.fail))
+  const slot = new Slot(kv,env,send)
   let probes=0
   const getSlot = n=> n===2 ? slot : {fetch:()=>{probes++;return new Response(null,{status:429})}}
   async function call(path,job) {

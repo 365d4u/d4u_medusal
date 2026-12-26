@@ -12,14 +12,12 @@ export class Slot {
   kv: SyncKvStorage
   env: Settings
   send: (request:Request)=>Promise<Response>
-  wait: (promise:Promise<unknown>)=>void
   pending = false
 
-  constructor(kv:SyncKvStorage, env:Settings, send:Slot['send'], wait:Slot['wait']) {
+  constructor(kv:SyncKvStorage, env:Settings, send:Slot['send']) {
     this.kv = kv
     this.env = env
     this.send = send
-    this.wait = wait
   }
 
   async call(method:string, path:string, body='') {
@@ -55,13 +53,6 @@ export class Slot {
       const {stage,key_prefix,media_kind,max_bytes,download_url,filename} = await req.json<Target & {download_url:string;filename:string}>()
       if (occupied()) return busy()
       const start = Date.now()
-      this.kv.put('active',{id,stage,key_prefix,media_kind,max_bytes,start,touched:start})
-      this.pending = true
-      const body = JSON.stringify({job_id:id,media_kind,max_bytes,download_url,filename})
-      this.wait(this.call('POST','/jobs',body).then(async res=>{
-        await res.body?.cancel()
-        if (res.status!==202) finish('start_failed')
-      }).catch(()=>finish('start_failed')).finally(()=>{ this.pending=false }))
       const cursor = this.kv.get<string>('gc')
       let last = ''
       for (const [key,row] of this.kv.list<{at:number}>({prefix:'receipt:',startAfter:cursor,limit:16})) {
@@ -70,7 +61,25 @@ export class Slot {
       }
       if (last) this.kv.put('gc',last)
       else this.kv.delete('gc')
-      return Response.json({...base,status:'running'},{status:202})
+      // Reserve in memory while starting. Persist only a confirmed job.
+      this.pending = true
+      try {
+        const body = JSON.stringify({job_id:id,media_kind,max_bytes,download_url,filename})
+        const res = await this.call('POST','/jobs',body)
+        if (res.status!==202) {
+          await res.body?.cancel().catch(()=>{})
+          if (res.status===429) return busy()
+          const known = [400,401,403,404,405,408,413,422,500,502,503,504].includes(res.status)
+          const code = known ? 'start_http_'+res.status : 'start_http_other'
+          return Response.json({ok:false,code},{status:502})
+        }
+        const ack = await res.json<{job_id:string}>().catch(()=>null)
+        if (ack?.job_id!==id) return Response.json({ok:false,code:'start_invalid_ack'},{status:502})
+        this.kv.put('active',{id,stage,key_prefix,media_kind,max_bytes,start,touched:Date.now()})
+        return Response.json({...base,status:'running'},{status:202})
+      } catch {
+        return Response.json({ok:false,code:'start_fetch_error'},{status:502})
+      } finally { this.pending=false }
     }
     const cached = this.kv.get<{receipt:unknown}>('receipt:'+id)
     if (cached) return Response.json(cached.receipt)

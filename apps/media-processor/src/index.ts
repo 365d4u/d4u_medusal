@@ -17,7 +17,7 @@ export class MediaProcessorContainer extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env)
-    this.slot = new Slot(ctx.storage.kv,env,req=>super.fetch(req),promise=>ctx.waitUntil(promise))
+    this.slot = new Slot(ctx.storage.kv,env,req=>this.containerFetch(req))
     ctx.blockConcurrencyWhile(async () => {
       if (!env.MEDIA_PROCESSOR_HMAC_SECRET) throw Error('Missing secret')
       // Only the derived signing key is shared with the container.
