@@ -200,6 +200,65 @@ async function waitForHttp(url: string, timeoutMs = 30_000): Promise<void> {
 }
 
 describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough & waterfall integration', () => {
+  it('retains historical SKU handles and encoded CDN filenames while redacting visible story copy', () => {
+    const handle = 'pendant-ct26jan2443'
+    const thumbnail = 'https://img.3654u.top/CD25AUG0337%E5%9B%BE%E7%89%87-2.jpg'
+    const hover = 'https://img.365d4u.com/CD25JUL562-2.jpg'
+    const cover = 'https://img.3654u.top/ct26jan2443-cover.mp4'
+    const full = 'https://img.365d4u.com/CD25JUL562.mp4'
+    const result = projectStoreHighCustomPinsResponse({
+      enabled: true,
+      items: [
+        { pin_id: 'pin_product', kind: 'product', position: 0, product: makeRawStoreProduct(1, {
+          handle, thumbnail, hover_image: hover, cover_video_url: cover, video_url: full,
+        }) },
+        { ...makeDailyStory({ title: '中文 CD25JUL562', deposit_hint: 'AI_generated',
+          cover_image_url: thumbnail, cover_video_url: cover, full_video_url: full }),
+          daily_record_id: 'internal-123', ai_tags: ['secret'] },
+      ],
+    }, null)
+    assert.ok(result)
+    assert.deepEqual(result.pinned_product_handles, [handle])
+    assert.deepEqual(result.pinned_product_ids, ['prod_hc_001'])
+    const [pin, story] = result.items
+    assert.equal(pin.kind, 'product')
+    assert.equal(pin.product.href, '/product/' + handle)
+    assert.deepEqual([pin.product.image, pin.product.hoverImage, pin.product.cover_video_url, pin.product.video_url],
+      [thumbnail, hover, cover, full])
+    assert.equal(story.kind, 'daily_story')
+    assert.deepEqual([story.cover_image_url, story.cover_video_url, story.full_video_url], [thumbnail, cover, full])
+    assert.equal(story.title, '')
+    assert.equal(story.deposit_hint, DEFAULT_DAILY_STORY_DEPOSIT_HINT)
+    assert.doesNotMatch(JSON.stringify(story), /daily_record_id|internal-123|ai_tags|secret|中文/)
+  })
+
+  it('rejects untrusted, pending or traversing paths before media normalization on both kinds', () => {
+    for (const path of [
+      'https://adme.365d4u.com/a', 'https://10.11.11.96/a', 'http://img.3654u.top/a',
+      'data:text/plain,a', 'javascript:alert(1)', 'https://img.3654u.top/a?private=1',
+      'https://img.365d4u.com/a/../b', 'https://img.3654u.top/%2e%2e/b',
+      'https://img.3654u.top/pending-abc/a', 'https://img.365d4u.com/%70ending-abc/b',
+    ]) {
+      const image = path + '.jpg'
+      const video = path + '.mp4'
+      const result = projectStoreHighCustomPinsResponse({
+        enabled: true,
+        items: [
+          { pin_id: 'pin_product', position: 0, kind: 'product', product: makeRawStoreProduct(1, {
+            thumbnail: image, hover_image: image, cover_video_url: video, video_url: video,
+            image, images: [image], gallery_images: [image], video,
+          }) },
+          makeDailyStory({ cover_image_url: image, cover_video_url: video, full_video_url: video }),
+        ],
+      }, null)
+      assert.equal(result?.items.length, 1, path)
+      const pin = result.items[0]
+      assert.equal(pin.kind, 'product')
+      const p = pin.product
+      assert.deepEqual([p.image, p.hoverImage, p.video, p.cover_video_url, p.video_url], [null, null, null, null, null], path)
+    }
+  })
+
   it('fetches GET /store/catalog/high-custom-pins with publishable key, projects products & daily stories, and degrades safely on timeout/errors', async () => {
     assert.equal(HIGH_CUSTOM_PINS_TIMEOUT_MS, 1200)
     assert.deepEqual(parseHighCustomPinCategoryParam(null), { ok: true, category: null })

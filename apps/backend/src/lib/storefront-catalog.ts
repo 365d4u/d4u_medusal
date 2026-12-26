@@ -5,7 +5,7 @@ import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework
 import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
-import { storefrontProductVideoUrl } from '../shared/contracts'
+import { highCustomPinMediaUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
 import type { HighCustomSelection } from './storefront-catalog-reads'
 import { catalogMediaFields } from './storefront-catalog-media'
@@ -256,6 +256,17 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   ])
   if (!region) return null
   const now = Date.now()
+  // The standard detail-video adapter normalizes dot segments and fragments.
+  // Check original metadata first for pins, including legacy video fallbacks.
+  if (pins) for (const {metadata} of headers) {
+    for (const source of [metadata,metadata?.legacy]) {
+      if (source?.video) source.video = highCustomPinMediaUrl(source.video)
+    }
+    const gallery = metadata?.legacy?.gallery_images
+    if (Array.isArray(gallery)) {
+      metadata.legacy.gallery_images = gallery.filter(item=>item?.type !== 'video' || highCustomPinMediaUrl(item.url))
+    }
+  }
   let entries = headers.map(p=>candidate({...p,region_id:region.id}))
   if (input.feed === 'fresh') entries = entries.filter(fresh)
   const rankByFavorites = input.feed !== 'fresh' && input.sort === 'popularity'
