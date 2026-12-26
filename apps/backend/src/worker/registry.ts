@@ -1,4 +1,5 @@
 import { graphileInvoice, INVOICE_TASK } from '../lib/invoice-email-queue'
+import { graphilePaid, paidId, PAID_TASK } from '../lib/paid-notifications-queue'
 import { pdsTasks } from '../lib/pds-media/tasks'
 import type { TaskList } from 'graphile-worker' with { 'resolution-mode': 'import' }
 import type { Pool } from 'pg'
@@ -32,6 +33,18 @@ export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDisp
         await consumeInvoiceEmail(db,id)
       } catch {
         throw new Error('Invoice delivery failed')
+      }
+    }
+  }
+  if (graphilePaid() && process.env.PAID_NOTIFICATIONS_ENABLED==='true') {
+    tasks[PAID_TASK] = async (payload:unknown)=>{
+      const id = (payload as {record_id?:unknown}|null)?.record_id
+      if (typeof id!=='string' || !paidId.test(id)) throw new Error('Invalid paid notification job')
+      try {
+        const {consumePaidNotification}: typeof import('../lib/paid-notifications') = require('../lib/paid-notifications')
+        await consumePaidNotification(db,id)
+      } catch {
+        throw new Error('Paid notification delivery failed')
       }
     }
   }

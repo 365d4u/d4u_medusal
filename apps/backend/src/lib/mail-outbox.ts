@@ -3,7 +3,8 @@ import type { Readable } from 'node:stream'
 import type { Transporter } from 'nodemailer'
 import type { Connection, Row } from '../modules/customization/store'
 import { validInvoiceEmail } from './invoice-note'
-import { Quarantine } from './notification-scan'
+import { websiteTransaction } from '../worker/enqueue'
+import { Quarantine, reviewNotification } from './notification-scan'
 import { paidSmtpSettings } from './paid-smtp'
 
 const mailAttemptLimit=2
@@ -162,8 +163,16 @@ export async function drainMailOutbox(db:Connection,options:Options) {
     if (patch.state!=='sent') failures++
     // Do not catch write-back failures as transport failures. The stale lease
     // above is the recovery path and never reissues an ambiguous SMTP send.
-    const saved=await db.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
+    const save=(client:Connection)=>client.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
       WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending' RETURNING id`,[row.id,JSON.stringify(patch),lease])
+    if (options.prefix==='paid-notification' && options.recordId && patch.state==='uncertain') {
+      await websiteTransaction(db,async tx=>{
+        if ((await save(tx)).rows.length) await reviewNotification(tx,'paid-delivery',row.id,'smtp',
+          patch.smtp_error?.code==='LEASE_EXPIRED'?'LEASE_EXPIRED':'SMTP_UNCONFIRMED')
+      })
+      continue
+    }
+    const saved=await save(db)
     if (saved.rows.length && patch.smtp_error) {
       const number=String(p.order_no??p.invoice_number??'')
       options.logger?.warn(JSON.stringify({event:'smtp_delivery',outbox:options.prefix,state:patch.state,

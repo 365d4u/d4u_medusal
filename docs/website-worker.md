@@ -57,3 +57,18 @@ Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80�
 分钟任务只补入队，不调用 SMTP。每轮最多补 25 条到期且缺少有效任务的账本记录。SMTP 退避由账本控制，明确未提交或拒收后等待至少一小时，最多尝试两次。两分钟租约过期或结果不明时记为 `uncertain`，人工核查后再决定是否重发。Graphile 仅对基础设施异常重试，最多三次，不能绕过账本状态。监控到期积压、队列锁龄、`failed` 和 `uncertain` 数量，禁止输出邮件内容。
 
 回滚时把两端引擎改回 `legacy` 并重启进程，等待 Worker 优雅退出，保留其他任务配置。分钟任务按原租约继续处理，已完成账本不会被残留任务重发。构建后执行 `node --test tests/invoice-email-worker.pg.cjs`，使用临时 PG17 私有套接字与模拟 SMTP。
+
+## 支付回执和收款通知（P10、P20）
+
+后端和 `d4u-medusa-worker` 的 `PAID_NOTIFICATIONS_DELIVERY_ENGINE` 默认为 `legacy`。仅精确值 `graphile_worker` 启用队列。两端都需设置 `PAID_NOTIFICATIONS_ENABLED=true`，保持相同的业务环境、站点、`PAID_NOTIFICATIONS_START_AT`、`CUSTOMER_PAID_EMAIL_START_AT` 及原 SMTP 和 relay 配置。分期客户通知仍沿用首次启用时间。复用现有任务 Schema、通知账本和复核表，无新增迁移。
+
+| 通知 | 优先级 |
+| --- | --- |
+| 客户全额确认邮件（含 PDF）、所有 `order-paid-relay` 推送（含自助单） | P10 |
+| 内部收款邮件、自助单内部邮件、挂起、Klarna 和 Afterpay 批准或失败通知、客户分期重试提醒 | P20 |
+
+先启用 Worker，再切换后端。新建待发账本和 `paid_notifications.deliver` 任务同事务提交。任务仅含 `{record_id}`，键为 `paid_notification:<record_id>`。终态不入队。Worker 从账本读取邮件快照、附件或推送内容，复核最新订单、付款人和交易状态。订阅器和回执触发器只负责生成通知。此模式禁用调用 `deliverNotification` 的手工直发脚本。
+
+分钟任务补建缺失账本，每轮最多补入 25 条到期且缺少有效任务的记录，另可将 25 条过期 SMTP 租约转入复核。消费者按 ID 用 `SKIP LOCKED` 领取两分钟租约。SMTP 明确失败时至少间隔一小时，最多尝试两次。结果不明或租约过期时标记 `uncertain`，同时写入 `d4u_notification_review`（`job=paid-delivery`），人工核查前切勿重发。relay 必须同时确认 `routed=true` 和原 `message_id`，失败按账本指数退避，总计最多六次。Graphile 仅对基础设施错误最多尝试三次。关注积压、锁龄、复核和失败数量，禁止打印账本内容。
+
+回滚时将两端引擎切回 `legacy` 并重启相应进程，保留其他任务开关、旧任务和账本。切换依赖进程重新加载环境配置。在途投递仍受同一租约保护，恢复新引擎时终态任务会直接结束。构建后在后端目录执行 `node --test tests/paid-notifications-worker.pg.cjs`，使用自动清理的 PG17 私有套接字、模拟 SMTP 和模拟 relay。

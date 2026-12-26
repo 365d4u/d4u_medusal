@@ -12,12 +12,16 @@ import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { oceanPaidTimes } from '../modules/payment-shared/ocean-payment-time'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
 import { verifyNotification } from "../modules/oceanpayment/protocol"
 import { installmentProvider, planCredentials, plans, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { configuredPaymentOptions } from "./payment-connections"
-import { invoiceOrder } from "./invoices"
+import type { Pool } from 'pg'
+import type { Connection, Row } from '../modules/customization/store'
+import { websiteTransaction } from '../worker/enqueue'
+import { graphilePaid, paidId, repairPaidJobs, savePaidRecord } from './paid-notifications-queue'
+import { workerReaders } from './tracking/worker-readers'
 import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
@@ -63,6 +67,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(process.env.PAID_NOTIFICATIONS_ENABLED!=='true')return
   const cutoff=Date.parse(process.env.PAID_NOTIFICATIONS_START_AT||'')
   if(!Number.isFinite(cutoff))throw new Error('A notification start time is required; historical orders are not backfilled')
+  const {invoiceOrder}:typeof import('./invoices')=require('./invoices')
   let order=await invoiceOrder(scope,{order_id:orderId})
   if (isCustomNativeOrder(order.metadata) || (await db().query(
     'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 LIMIT 1',[order.id])).rows.length) return false
@@ -85,10 +90,8 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     } catch (error) {
       if (!(error instanceof Quarantine)) throw error
       await reviewNotification(db(),'receipt',order.id,String(order.display_id),error.message)
-      if (customer) await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
-        VALUES ($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
-        ['paid_'+randomUUID(),customerKey,JSON.stringify({...targets,channel:'customer_email',order_id:order.id,
-          order_no:String(order.display_id),state:'skipped',recipient:'',last_error:error.message})])
+      if (customer) await savePaidRecord(db(),customerKey,{...targets,channel:'customer_email',order_id:order.id,
+        order_no:String(order.display_id),state:'skipped',recipient:'',last_error:error.message})
       return false
     }
   }
@@ -130,22 +133,38 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   const evidence = crmPaymentEvidence(order, payload, paidAt)
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
   const email = await paymentSuccessEmail(paymentEmailDetails(order, payload.method), order.currency_code, evidence ? orderStatus : null)
-  await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
-    ...(installmentProvider(payment.provider_id) && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
-  await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
-    payload:{...payload,crm_payment_evidence:evidence,
-      website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
-  if(customer && frozen){
-    const recipient=customerPaidRecipient(order),channel='customer_email',key=notificationKey(targets.environment!,order.id,channel)
-    if((await db().query('SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows.length)return
+  const saveInternal=async(client:Connection)=>{
+    await saveInternalNotification(client,targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
+      ...(installmentProvider(payment.provider_id) && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
+    await saveInternalNotification(client,targets,order.id,{channel:'queue',order_no:payload.order_no,
+      payload:{...payload,crm_payment_evidence:evidence,
+        website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
+  }
+  // Render before acquiring a transaction client. Templates use the same pool.
+  const queued=graphilePaid()
+  if (!queued) await saveInternal(db())
+  let envelope:Row|undefined
+  if(customer && frozen && !(await db().query(
+    'SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[customerKey])).rows.length){
+    const recipient=customerPaidRecipient(order)
     const mail=await customizedMail('customer_processing_order',{ORDER_ID:payload.order_no,EMAIL:recipient||'',AMOUNT:order.currency_code.toUpperCase()+' '+Number(payload.amount).toFixed(2)},customerPaidEmail(order,payload.method))
     if(recipient)mail.attachments=[await customerPaidAttachment(order)]
-    const envelope={...targets,channel,session_id:frozen.session_id,payment_version:frozen.payment_version,recipient:recipient||'',order_id:order.id,order_no:payload.order_no,state:recipient?'pending':'skipped',attempts:0,next_at:new Date().toISOString(),last_error:recipient?null:'MISSING_OR_INVALID_PAYER_EMAIL',email_body:mail,message_id:createHash('sha256').update(key).digest('hex')}
-    await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,['paid_'+randomUUID(),key,JSON.stringify(envelope)])
+    envelope={...targets,channel:'customer_email',session_id:frozen.session_id,payment_version:frozen.payment_version,recipient:recipient||'',order_id:order.id,order_no:payload.order_no,state:recipient?'pending':'skipped',attempts:0,next_at:new Date().toISOString(),last_error:recipient?null:'MISSING_OR_INVALID_PAYER_EMAIL',email_body:mail,message_id:createHash('sha256').update(customerKey).digest('hex')}
   }
+  if (queued) {
+    await websiteTransaction(db(),async tx=>{
+      await saveInternal(tx)
+      if (envelope) await savePaidRecord(tx,customerKey,envelope)
+    })
+  } else if (envelope) await savePaidRecord(db(),customerKey,envelope)
 }
 
 export async function deliverNotification(envelope: any) {
+  if (graphilePaid()) throw new Error('Direct paid delivery disabled')
+  return transmitNotification(envelope)
+}
+
+async function transmitNotification(envelope: any) {
   const targets=notificationTargets()
   if(envelope.environment!==targets.environment||envelope.email!==targets.email||envelope.queue!==targets.queue)throw new Error('Notification environment mismatch')
   if(['email','on_hold_email','customer_email',retryChannel,'klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(envelope.channel)){
@@ -168,23 +187,36 @@ export async function deliverNotification(envelope: any) {
 }
 
 export async function drainPaidNotifications(scope:any) {
-  if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
-  const environment=notificationTargets().environment!
-  return drainMailOutbox(db(),{prefix:'paid-notification',environment,logger:scope.resolve('logger'),
-    deliver:deliverNotification,verify:async p=>{
-      if(p.channel===retryChannel) return prepareCustomerRetry(db(),p)
+  if (graphilePaid() || process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
+  const {invoiceOrder}:typeof import('./invoices')=require('./invoices')
+  return processPaidNotifications(db(),id=>invoiceOrder(scope,{order_id:id}),scope.resolve('logger'))
+}
+
+export async function consumePaidNotification(pool:Pool,recordId:string) {
+  if (!graphilePaid() || process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
+  if (!paidId.test(recordId)) throw new Error('Invalid paid notification job')
+  // The read-only projection includes all live captures and the current
+  // order total. Reuse receiptContact and the authoritative native status.
+  return processPaidNotifications(pool,workerReaders(pool).invoice,undefined,recordId)
+}
+
+async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise<Row>,
+  logger?:{warn(message:string):void},recordId?:string) {
+  const environment=notificationTargets().environment
+  return drainMailOutbox(pool,{prefix:'paid-notification',environment,logger,recordId,
+    deliver:transmitNotification,verify:async p=>{
+      if(p.channel===retryChannel) return prepareCustomerRetry(pool,p)
       if (['klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(p.channel))
-        return await installmentNoticeCurrent(db(),p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'
-      if (p.self_serve_tranche_id) return verifySelfServe(db(),p)
-      // This is the only legacy publisher. Recheck the live link even for a
-      // pre-upgrade envelope with missing custom metadata.
-      const row=await authoritativeOrder(db(),p.order_id,internalAccess)
+        return await installmentNoticeCurrent(pool,p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'
+      if (p.self_serve_tranche_id) return verifySelfServe(pool,p)
+      // Recheck the live link even for old envelopes missing custom metadata.
+      const row=await authoritativeOrder(pool,p.order_id,internalAccess)
       if (row.order_kind==='custom') return 'CUSTOM_ORDER_FORBIDDEN'
-      if (p.channel==='on_hold_email') return await holdStillActive(db(),p) ? null : 'HOLD_ENDED'
+      if (p.channel==='on_hold_email') return await holdStillActive(pool,p) ? null : 'HOLD_ENDED'
       if (p.channel!=='customer_email') {
         if (!p.payload?.transaction_id || p.payload.order_no!==row.display_id) throw new Quarantine('INVALID_PAID_PAYLOAD')
         if (p.channel==='email') {
-          const reason=await installmentApprovalSuppression(db(),p)
+          const reason=await installmentApprovalSuppression(pool,p)
           if (reason) return reason
         }
         // Use the order center's verified kind even for queued v1.0 messages. Keep attribution separate.
@@ -195,10 +227,10 @@ export async function drainPaidNotifications(scope:any) {
       if (row.refund_status==='full') return 'FULL_REFUND'
       if (!row.priced || row.payment_status!=='settled' || row.refund_status!=='none' ||
           row.reasons.some((reason:string)=>reason!=='INVOICE_MANUAL') || row.busy_id) return 'LEDGER_REVIEW'
-      const order=await invoiceOrder(scope,{order_id:p.order_id})
-      if (['canceled','cancelled'].includes(order.status)) return 'ORDER_CANCELLED'
+      const order=await loadOrder(p.order_id)
+      if (['canceled','cancelled'].includes(order.status ?? row.native_status)) return 'ORDER_CANCELLED'
       try {
-        const frozen=await receiptContact(db(),order)
+        const frozen=await receiptContact(pool,order)
         if (frozen.session_id!==p.session_id || frozen.payment_version!==p.payment_version ||
             customerPaidRecipient(frozen.order)!==p.recipient) return 'RECIPIENT_CHANGED'
       } catch (error) {
@@ -236,6 +268,9 @@ export async function reconcilePaidNotifications(scope:any) {
       try { await reconcileSelfServe(db(),cutoff,scope.resolve('logger')) }
       finally { await enqueueInvoiceHolds(db()); await enqueueInstallmentNotices(db()) }
     }
-    finally { await drainPaidNotifications(scope) }
+    finally {
+      if (graphilePaid()) await repairPaidJobs(db(),notificationTargets().environment)
+      else await drainPaidNotifications(scope)
+    }
   }
 }
