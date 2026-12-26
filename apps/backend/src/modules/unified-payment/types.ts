@@ -1,3 +1,4 @@
+import type { StartTrace } from '../payment-shared/start-trace'
 import type { GatewayNotification, GatewaySession, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import type { UnifiedCreate, UnifiedResolve, UnifiedInvoiceSummary, UnifiedCardSummary, UnifiedIntentStatus, UnifiedPaymentChannel, UnifiedTargetType,
   UnifiedPaymentNextAction, UnifiedPaymentIntentResponse } from '../../shared/contracts'
@@ -42,7 +43,7 @@ export type Observation =
 export interface Psp {
   channels(q:Quote):Promise<UnifiedPaymentChannel[]>
   config(channel:UnifiedPaymentChannel):Promise<{version:number;environmentSnapshot?:unknown}>
-  start(i:Intent,q:Quote,token:string):Promise<{session:GatewaySession;action:UnifiedPaymentNextAction}>
+  start(i:Intent,q:Quote,token:string,trace?:StartTrace):Promise<{session:GatewaySession;action:UnifiedPaymentNextAction}>
   inspect(i:Intent,opts:{notice?:GatewayNotification;beforeCapture?:()=>Promise<void>;close?:boolean}):Promise<Observation>
 }
 export class PaymentError extends Error {

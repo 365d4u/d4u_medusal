@@ -1,3 +1,4 @@
+import type { StartTrace } from '../modules/payment-shared/start-trace'
 import { denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
 import { isOceanCustomerCancellation, oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
@@ -55,7 +56,7 @@ export interface CustomPaymentGatewayAdapter {
   lockConfig(provider: CustomProvider): Promise<{ version: number; environmentSnapshot?: ReturnType<typeof encryptConnections> }>
   validateConfig(i: PaymentIntent): Promise<void>
   createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4],
-    shipping?: Parameters<typeof installmentRequest>[3], ocean?: { mode: CardOceanMode; defaultReturn: boolean; onDispatch?: () => void }): Promise<GatewaySession>
+    shipping?: Parameters<typeof installmentRequest>[3], ocean?: { mode: CardOceanMode; defaultReturn: boolean; onDispatch?: () => void; trace?: StartTrace }): Promise<GatewaySession>
   closeTrade(i: PaymentIntent, trade: string): Promise<boolean>
   // Without authorizeCapture this operation can only observe the PSP.
   capture(i: PaymentIntent, options?: CaptureOptions): Promise<VerifiedCapture | null>
@@ -304,7 +305,13 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
     },
     async validateConfig(i) { await pinnedConnections(i) },
     async createSession(i, billing, ip, items, shipping, ocean) {
+      const trace=ocean?.trace
+      if (trace) trace.stage='configuration'
       const c = await pinnedConnections(i)
+      if (trace) {
+        trace.environment=isPaypal(i.payment_provider)?c.paypal.environment:c.ocean.environment
+        trace.stage='prepare'
+      }
       const amount = formatCentsToMajorString(i.amount_cents)
       const storefront = resolveCustomStorefrontUrl(options.storefront)
       if (!storefront) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Custom storefront URL is unavailable')
@@ -316,10 +323,12 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         cancelUrl.searchParams.set('cancelled', '1')
         const invoice = i.paypalInvoiceNumber
         if (invoice !== undefined && !/^[1-9]\d{0,12}$/.test(invoice)) throw new Error('Invalid invoice number')
+        if (trace) trace.stage='paypal_create'
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
           intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...(invoice && {invoice_id:invoice}), amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
           payment_source: { paypal: { experience_context: { brand_name:'365D4U', user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
         }, sha256(i.intent_no).slice(0,32))
+        if (trace) trace.stage='paypal_verify'
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(
           { ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders/' + encodeURIComponent(id))
@@ -344,7 +353,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           { type: '1', title: '365D4U Jewelry', sku: i.intent_no, quantity: 1, cents: i.amount_cents, tax: 0 },
         ])
         ocean?.onDispatch?.()
-        const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport, c.ocean.environment)
+        const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport, c.ocean.environment, trace)
         return { id: externalId(paymentId), checkout: {
           kind: 'ocean_redirect', mode: 'installment', method: plan.method, sandbox: c.ocean.environment === 'sandbox', approval_url,
         } }

@@ -144,16 +144,11 @@ for(const [method,terminal,signature,wire,signValue] of [
   assert.equal(fields.signValue,signature)
   const serialized=sha256(new URLSearchParams(fields).toString())
   if (method==='Klarna' || method==='Afterpay') {
-    // The payment waves changed only itemList from an indexed object to an array.
-    // Pin the deployed form and check every other byte against the main vector.
     assert.ok('itemList' in fields)
-    const lines=JSON.parse(fields.itemList)
-    assert.ok(Array.isArray(lines))
-    assert.equal(serialized,method==='Klarna' ?
-      '73dce3a6d3196770f967ac83da72146ea57c84b5321031b60633232af92ff924' :
-      'b630fb87f0d875603d6b2af0bd7a438b394f6e53f680e0a64104d469d3382094')
-    assert.equal(sha256(new URLSearchParams({...fields,itemList:JSON.stringify({...lines})}).toString()),wire)
-  } else assert.equal(serialized,wire)
+    assert.deepEqual(Object.keys(JSON.parse(fields.itemList)),['0'])
+    assert.ok(fields.itemList.startsWith('{"0":'))
+  }
+  assert.equal(serialized,wire)
   verifyNotification({...notification,signValue},credentials.account,terminal,secret)
   assert.throws(()=>verifyNotification({...notification,signValue,order_amount:'12.35'},credentials.account,terminal,secret))
   if(method==='Klarna') {

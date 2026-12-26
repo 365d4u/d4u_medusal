@@ -339,9 +339,18 @@ for (const plan of plans) {
     assert.equal(fields.methods,method)
     assert.equal(fields.signValue,sha256('001002'+input.backUrl+input.id+'USD21.01TestBuyertest@example.invalidfixture'))
     assert.equal(fields.ship_country,'US')
+    const cleaned=installmentRequest(credentials,{...input,method,address:{...address,first_name:" T'es<t> "}},method,address,cart)
+    assert.equal(cleaned.billing_firstName,'Test')
+    assert.equal(cleaned.signValue,fields.signValue)
+    assert.throws(()=>installmentRequest(credentials,{...input,method,email:'a'.repeat(45)+'@test.io'},method,address,cart),/email/)
+    const approval='https://test-secure.oceanpayment.com:443/gateway/service/redirect?pay_id=test'
+    const xml=response({pay_url:approval}).replaceAll('response>','respon>')
+    assert.equal(verifyRedirect(xml,fields,credentials.code,'sandbox').approval_url,approval)
+    assert.throws(()=>verifyRedirect(response({pay_results:'0',pay_details:'20013:Invalid signature',payment_id:'',pay_url:''}),
+      fields,credentials.code),/initialization rejected/)
     assert.equal(JSON.parse(request(invoice).itemList)[0].title,'Custom ring')
     const lines=JSON.parse(fields.itemList)
-    assert(Array.isArray(lines))
+    assert.equal(Array.isArray(lines),false)
     assert.equal(lines[0].total_amount,'20.01')
     assert.equal(lines[1].type,'4')
     const split = JSON.parse(request([{...cart[0],quantity:2},cart[1]]).itemList)
@@ -400,3 +409,88 @@ for (const plan of plans) {
     assert.equal(paid?.transaction_id,'010242')
   })
 }
+
+test('sandbox sendTrade rejects only definitive failures, redacts diagnostics and releases only failed carts',async t=>{
+  const old=process.env
+  t.after(()=>{process.env=old})
+  process.env={...old,COOKIE_SECRET:'secret-cookie',UNIFIED_PAYMENT_CART_ENABLED:'true',OCEAN_ENABLED:'true',
+    OCEAN_ENVIRONMENT:'sandbox',OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:'secret-account',
+    OCEAN_KLARNA_TERMINAL:'secret-terminal',OCEAN_KLARNA_SECURE_CODE:'secret-code'}
+  const privateText='secret-code secret-terminal secret-account test@example.invalid 2125550100 1 Test'
+  const logs:string[]=[]
+  t.mock.method(console,'warn',(...args)=>logs.push(JSON.stringify(args)))
+  const cases=[
+    {name:'itemList rejected',xml:'<respon><error_code>20264</error_code><error_info>'+privateText+'</error_info></respon>',failed:true},
+    {name:'bad request',status:400,xml:'Bad Request',failed:true},
+    {name:'terminal',xml:'<respon><pay_results>0</pay_results><pay_details>30003:'+privateText+'</pay_details></respon>',failed:true},
+    {name:'signature refused',xml:'<respon><payment_details>20013:'+privateText+'</payment_details></respon>',failed:true},
+    {name:'ambiguous status',status:408,xml:''},
+    {name:'duplicate',xml:'<respon><error_code>20061</error_code></respon>'},
+    {name:'conflicting payment',xml:'<respon><payment_id>001234</payment_id><error_code>20264</error_code></respon>'},
+    {name:'bad signature',xml:'<respon><signValue>bad</signValue><error_code>20013</error_code></respon>'},
+    {name:'malformed',xml:'<respon><error_code>20264</error_code>'},
+    {name:'timeout'},{name:'server error',status:503,xml:privateText},
+    {name:'local',failed:true},
+  ]
+  for (const scenario of cases) {
+    logs.length=0
+    let row:any, released=false, sent=false
+    const query=async(sql:string,p:any[]=[])=>{
+      if (sql.startsWith('INSERT INTO d4u_payment_intent')) {
+        row={id:p[0],intent_no:p[2],target_type:p[3],target_id:p[4],channel:p[12],provider_id:p[13],
+          amount_cents:p[14],currency_code:p[15],payment_config_version:p[18],environment_config_json:JSON.parse(p[19]),
+          plan_json:{},version:1,platform:'web',status:'created',expires_at:p[24],clearing_kind:null,settlement_receipt_json:null}
+        return {rows:[row]}
+      }
+      if (sql.startsWith('INSERT INTO d4u_payment_contact')) return {rows:[{}]}
+      if (sql.startsWith('UPDATE d4u_payment_intent SET status=')) {
+        assert.equal(p[1],row.version)
+        row={...row,status:p[2],failure_code:p[3]}
+        return {rows:[row]}
+      }
+      if (sql.startsWith('UPDATE d4u_catalog_sale_hold')) released=p[1]==='released'
+      if (sql.startsWith('SELECT * FROM d4u_payment_intent') && row) return {rows:[row]}
+      return {rows:[],command:sql}
+    }
+    const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({
+      storefront:input.storefront,backend:input.storefront,assertEnabled:async()=>{},
+      connections:async()=>environmentConnections(),transport:async(url,init)=>{
+        sent=true
+        assert.equal(url,'https://test-secure.oceanpayment.com/gateway/service/sendTrade')
+        assert.equal(new Headers(init?.headers).get('content-type'),'application/x-www-form-urlencoded')
+        const body=init?.body as URLSearchParams
+        assert.equal(body.get('methods'),'Klarna')
+        assert.equal(body.get('order_amount'),'399.00')
+        assert.ok(body.get('itemList')?.startsWith('{"0":'))
+        if (scenario.name==='timeout') throw new DOMException(privateText,'TimeoutError')
+        return new Response(scenario.xml,{status:scenario.status??200})
+      }}))
+    gateway.channels=async()=>['klarna']
+    const q:Quote={id:'cart_test',type:'cart',display:'Cart',revision:'test',cents:39900,currency:'usd',
+      resources:['cart:cart_test'],plan:{},items:scenario.name==='local'?[]:installmentItems({items:[
+        {id:'line1',title:'Ring',quantity:1,total:399}]},true),
+      contact:{billing_address:address,shipping_address:address,email:input.email,same_address:true}}
+    const core=new UnifiedPaymentCore({pool:{query,connect:async()=>({query,release(){}})} as any,
+      gateway,secret:'secret-cookie',adapter:()=>({resolve:async()=>q,validate:async()=>{}} as any),publish:async()=>{}})
+    const view=await core.create({target:{kind:'cart',cart_id:q.id},channel:'klarna',platform:'web',
+      target_revision:q.revision,amount_cents:q.cents,currency_code:'usd',version:1} as any,'key')
+    assert.equal(sent,scenario.name!=='local')
+    assert.equal(released,!!scenario.failed,scenario.name)
+    assert.equal(view.status,scenario.failed?'failed':'created',scenario.name)
+    assert.equal(view.next_action.type,'none')
+    if (scenario.failed) {
+      assert.equal(view.safe_to_retry,true)
+      assert.equal(view.error?.code,scenario.name==='local'?'SESSION_LOCAL_FAILED':'PAYMENT_START_REJECTED')
+    } else assert.equal(view.error,null)
+    assert.equal(logs.length,1)
+    assert.doesNotMatch(logs[0],/secret-|test@example|2125550100|1 Test|001234|urt_|upc_|d4u_pi_/)
+    assert.ok(!logs[0].includes(row.id))
+    const event=JSON.parse(JSON.parse(logs[0])[0])
+    assert.equal(event.event,'unified_payment_start_failed')
+    assert.equal(event.environment,'sandbox')
+    assert.equal(event.channel,'klarna')
+    if (scenario.name==='itemList rejected') assert.equal(event.upstream_code,'20264')
+    if (scenario.name==='timeout') assert.equal(event.error_name,'TimeoutError')
+    if (scenario.status) assert.equal(event.http_status,scenario.status)
+  }
+})

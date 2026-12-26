@@ -1,3 +1,4 @@
+import { StartRejected, type StartTrace } from '../payment-shared/start-trace'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { GatewayNotification, VerifiedCapture } from '../../adapters/custom-payment-gateway'
@@ -9,7 +10,7 @@ import { ContractValidationError, formatCentsToMajorString, unifiedPaymentIntent
   type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve } from '../../shared/contracts'
 import { open, seal } from '../customer-account/cipher'
 import { CustomizationError, type Connection } from '../customization/store'
-import { PayPalDuplicateInvoice } from '../paypal/client'
+import { PayPalAuthenticationError, PayPalDuplicateInvoice, PayPalRequestError } from '../paypal/client'
 import { businessEnvironment } from '../payment-shared/environment'
 import { recordEvidence } from '../payment-shared/evidence'
 import { recordExternalNotice } from '../payment-shared/external-notices'
@@ -164,15 +165,30 @@ export class UnifiedPaymentCore {
         if (!(error instanceof PaymentError) && !invalidTarget(error)) throw error
         return this.view(await transaction(pool,db=>retire(db,i,'cancelled','TARGET_AMOUNT_CHANGED')))
       }
+      const trace:StartTrace={stage:'start'}
       try {
-        const {action,session}=await gateway.start(i,q,this.token(i.id,'urt'))
+        const {action,session}=await gateway.start(i,q,this.token(i.id,'urt'),trace)
+        trace.stage='persist'
         const {rows:[updated]}=await pool.query<Intent>(`UPDATE d4u_payment_intent SET provider_session_id=$2,gateway_session_json=$3,
           action_ciphertext=$4,status='awaiting_customer',version=version+1,updated_at=now(),next_recovery_at=now()+interval '2 minutes'
           WHERE id=$1 AND status='created' RETURNING *`,[i.id,session.id,session,seal(this.ctx.secret,'unified:'+i.id,action)])
         return issuedView(updated??await intent(pool,i.id))
       } catch (error) {
-        if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice')
-          return issuedView(await this.duplicateInvoice(i))
+        const paypal=error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError
+        const duplicate=error instanceof PayPalDuplicateInvoice && i.target_type==='invoice'
+        const local=trace.stage==='configuration' || trace.stage==='prepare'
+        const rejected=error instanceof StartRejected || (trace.stage==='paypal_create' && paypal &&
+          [400,401,403,404,405,415,422].includes(error.status))
+        const failure=duplicate?'DUPLICATE_INVOICE_ID':local?'SESSION_LOCAL_FAILED':rejected?'PAYMENT_START_REJECTED':null
+        // Error names and messages can contain arbitrary provider/customer data.
+        console.warn(JSON.stringify({event:'unified_payment_start_failed',intent_prefix:i.id.slice(0,12),
+          target_type:i.target_type,channel:i.channel,provider_id:i.provider_id,environment:trace.environment??null,
+          stage:trace.stage,http_status:paypal?error.status:trace.httpStatus??null,
+          error_name:trace.reason??(paypal?'paypal_error':error instanceof Error &&
+            ['AbortError','TimeoutError','TypeError','ZodError'].includes(error.name)?error.name:'Error'),
+          upstream_code:trace.upstreamCode??null,has_payment_id:trace.hasPaymentId??null,failure_code:failure}))
+        if (duplicate) return issuedView(await this.duplicateInvoice(i))
+        if (failure) return issuedView(await transaction(pool,db=>retire(db,i,'failed',failure)))
         // A timeout is not proof of non-payment. No action is exposed until the
         // binding has committed. Recovery probes the merchant reference.
         return issuedView(await intent(pool,i.id))
