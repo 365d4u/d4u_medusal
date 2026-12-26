@@ -1,8 +1,14 @@
 import { z } from 'zod'
 
 export const liveChatChannel = z.enum(['live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages'])
-export const liveChatMime = z.enum(['image/jpeg','image/png','image/webp','image/gif'])
+export const liveChatImageMime = z.enum(['image/jpeg','image/png','image/webp','image/gif'])
+export const liveChatVideoMime = z.enum(['video/mp4','video/quicktime','video/webm'])
+export const liveChatMime = z.enum([...liveChatImageMime.options,...liveChatVideoMime.options])
 export const liveChatMaxBytes = 10 * 1024 * 1024
+export const liveChatMaxVideoBytes = 50 * 1024 * 1024
+export function liveChatUploadType(mime:string) {
+  return liveChatMime.parse(mime).startsWith('video/') ? 'video' : 'image'
+}
 export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/).refine(v => BigInt(v) <= 9223372036854775807n)
 const crmId = chatSequence.refine(v => v !== '0')
@@ -78,7 +84,8 @@ export const omniChatMessage = z.strictObject({
 export const chatReactionResponse = z.strictObject({message:omniChatMessage})
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
-  uploads:z.strictObject({mimeTypes:z.array(liveChatMime),maxBytes:z.int(),maxAttachments:z.int()}),
+  uploads:z.strictObject({mimeTypes:z.array(liveChatMime),maxBytes:z.int(),maxAttachments:z.int(),
+    maxVideoBytes:z.int().positive().optional(),maxVideos:z.literal(1).optional()}),
 })
 export const chatPageQuery = z.strictObject({
   channel:z.union([liveChatChannel,z.literal('all')]).default('all'),
@@ -92,12 +99,17 @@ export const chatSend = z.strictObject({
 export const chatRead = z.strictObject({last_read_sequence_id:chatSequence})
 export const chatReadResponse = z.strictObject({lastReadSequenceId:chatSequence,unreadCount:z.int().nonnegative()})
 export const chatUploadPrepare = z.strictObject({
-  mime_type:liveChatMime,file_name:z.string().trim().min(1).max(255),size_bytes:z.int().positive().max(liveChatMaxBytes),
-})
+  mime_type:liveChatMime,file_name:z.string().trim().min(1).max(255),size_bytes:z.int().positive(),
+}).refine(v=>v.size_bytes<=(liveChatUploadType(v.mime_type)==='video'?liveChatMaxVideoBytes:liveChatMaxBytes))
 export const chatUploadPrepared = z.strictObject({
   uploadId:liveChatKey,putUrl:z.url(),headers:z.strictObject({'Content-Type':liveChatMime,'If-None-Match':z.literal('*')}),
 })
 export const chatUploadComplete = z.strictObject({upload_id:liveChatKey})
+export const chatMediaUrlResponse = z.strictObject({
+  url:z.union([z.url({protocol:/^https?$/}),z.string().regex(/^\/chat-api\/v1\/chat\/media\/[\w-]+\/play\?ticket=[\w-]+\.[\w-]+$/)]),
+  expires_at:instant,mime_type:z.string().min(1),type:z.enum(['image','video','file']),
+})
+export type ChatMediaUrlResponse = z.infer<typeof chatMediaUrlResponse>
 export const chatStreamEvent = z.discriminatedUnion('type',[
   chatStreamReady,
   z.strictObject({type:z.literal('message.upserted'),message:omniChatMessage}),

@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
-import { S3Client, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
+import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { ChatUploadPrepare, LiveChatClaims } from './contracts'
+import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse } from './contracts'
+import { verifyVideo } from './video'
+import { externalGrant } from './playback'
 import { ChatError, type Config } from './config'
 import { scope, visible } from './db/messages'
 
 const missing = ()=>new ChatError(404,'MEDIA_UNAVAILABLE')
-const extensions = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'}
+const extensions = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp',
+  'video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm'}
 export class Media {
   private readonly client?:S3Client
   constructor(private pool:Pool,private config:Config) {
@@ -28,7 +31,7 @@ export class Media {
     const key = 'live-chat-private/'+owner+'/'+uploadId+'.'+extensions[input.mime_type]
     const putUrl = await getSignedUrl(this.storage(),new PutObjectCommand({
       Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ContentType:input.mime_type,ContentLength:input.size_bytes,IfNoneMatch:'*',
-    }),{expiresIn:300,signableHeaders:new Set(['content-length','content-type','if-none-match'])})
+    }),{expiresIn:liveChatUploadType(input.mime_type)==='video'?900:300,signableHeaders:new Set(['content-length','content-type','if-none-match'])})
     await this.pool.query(`INSERT INTO chat_media_uploads(id,medusa_customer_id,object_key,mime_type,file_name,size_bytes,status)
       VALUES($1,$2,$3,$4,$5,$6,'prepared')`,[uploadId,owner,key,input.mime_type,input.file_name,input.size_bytes])
     return {uploadId,putUrl,headers:{'Content-Type':input.mime_type,'If-None-Match':'*'}}
@@ -36,15 +39,25 @@ export class Media {
   async complete(owner:string,id:string) {
     const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1 AND id=$2',[owner,id])
     if (!m) throw missing()
+    const type = liveChatUploadType(m.mime_type)
     if (m.status!=='completed') {
       const head = await this.storage().send(new HeadObjectCommand({
         Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:m.object_key,
       }),{abortSignal:AbortSignal.timeout(5000)}).catch(()=>{throw new ChatError(409,'UPLOAD_NOT_READY')})
       if (head.ContentLength!==m.size_bytes || head.ContentType!==m.mime_type) throw new ChatError(409,'UPLOAD_MISMATCH')
+      const bucket = this.config.LIVE_CHAT_R2_PRIVATE_BUCKET
+      if (type==='video' && !await verifyVideo(this.storage(),bucket,m.object_key,m.mime_type,m.size_bytes)) {
+        // Invalidate the grant in PG even if object cleanup fails or the PUT is replayed.
+        const removed = await this.pool.query(`DELETE FROM chat_media_uploads
+          WHERE medusa_customer_id=$1 AND id=$2 AND status='prepared'`,[owner,id])
+        if (removed.rowCount) await this.storage().send(new DeleteObjectCommand({Bucket:bucket,Key:m.object_key}),
+          {abortSignal:AbortSignal.timeout(5000)}).catch(()=>console.warn('Live Chat invalid upload cleanup failed'))
+        throw new ChatError(400,'INVALID_VIDEO')
+      }
       await this.pool.query(`UPDATE chat_media_uploads SET status='completed',completed_at=now()
         WHERE medusa_customer_id=$1 AND id=$2 AND status='prepared'`,[owner,id])
     }
-    return {uploadId:id,type:'image',mimeType:m.mime_type,sizeBytes:m.size_bytes}
+    return {uploadId:id,type,mimeType:m.mime_type,sizeBytes:m.size_bytes}
   }
   async signed(key:string,expiresIn:300|1800) {
     return getSignedUrl(this.storage(),new GetObjectCommand({
@@ -56,7 +69,7 @@ export class Media {
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[owner,id])
     if (!m) throw missing()
     const expires_at = new Date(Date.now()+1800_000).toISOString()
-    return {type:'image',url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
+    return {type:liveChatUploadType(m.mime_type),url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
   }
   async refresh(input:{external_message_id:string;attachment_index:number}|{upload_id:string}) {
     const byId = 'upload_id' in input
@@ -70,15 +83,30 @@ export class Media {
     const {url,expires_at} = await this.forCrm(item.medusa_customer_id,item.id)
     return {url,expires_at}
   }
-  async read(a:LiveChatClaims,id:string,reply:FastifyReply) {
-    const {rows:[m]} = await this.pool.query(`SELECT object_key FROM chat_media_uploads
+  private async lookup(a:LiveChatClaims,id:string) {
+    const {rows:[m]} = await this.pool.query(`SELECT object_key,mime_type FROM chat_media_uploads
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed'`,[a.sub,id])
-    reply.header('Referrer-Policy','no-referrer')
-    if (m) return reply.redirect(await this.signed(m.object_key,300),302)
-    const {rows:[history]} = await this.pool.query(`SELECT m.attachments_json ${visible}
+    if (m) return {local:true as const,m}
+    const {rows:[history]} = await this.pool.query(`SELECT m.id,m.attachments_json ${visible}
       AND NOT m.is_local AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
-    const file = history?.attachments_json.find((v:{uploadId:string})=>v.uploadId===id)
+    if (!history) throw missing()
+    const idx = history.attachments_json.findIndex((v:{uploadId:string})=>v.uploadId===id)
+    const file = history.attachments_json[idx]
     if (!file || file.mediaState!=='ready' || !file.originalUrl) throw missing()
+    return {local:false as const,file,mid:history.id,idx}
+  }
+  async url(a:LiveChatClaims,id:string):Promise<ChatMediaUrlResponse> {
+    const record = await this.lookup(a,id)
+    if (!record.local) return externalGrant(this.config,record.file,{cid:a.sub,mid:record.mid,idx:record.idx})
+    const {m} = record
+    return {url:await this.signed(m.object_key,300),expires_at:new Date(Date.now()+300_000).toISOString(),
+      mime_type:m.mime_type,type:liveChatUploadType(m.mime_type)}
+  }
+  async read(a:LiveChatClaims,id:string,reply:FastifyReply) {
+    const record = await this.lookup(a,id)
+    reply.header('Referrer-Policy','no-referrer')
+    if (record.local) return reply.redirect(await this.signed(record.m.object_key,300),302)
+    const {file} = record
     const target = new URL(file.originalUrl)
     if (target.username || target.password || target.protocol!=='https:') throw missing()
     if (!this.config.CRM_MEDIA_ORIGINS.includes(target.origin) && !allowedFile(file)) throw missing()

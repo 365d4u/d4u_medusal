@@ -34,8 +34,8 @@ npm start
 | CRM | `CRM_LIVE_CHAT_SEND_PRESENCE`, `CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL` | 默认 `CRM_LIVE_CHAT_SEND_PRESENCE=false`，本地三态始终可用。启用须单独指定 URL，缺失时启动输出结构化告警并禁发，不从消息 inbox 拼接地址。dry-run 不外发。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
-| CRM 媒体 | `CRM_MEDIA_ORIGINS` | 仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
-| 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶及最小读写权限，关闭公开域名。桶 CORS 允许官网 PUT、GET、Content-Type 和 If-None-Match。禁止缓存鉴权响应和记录签名 URL。 |
+| CRM 媒体 | `CRM_MEDIA_ORIGINS` | 票据签发与播放均要求显式配置 `https://img.3654u.top`，多项用逗号分隔。仅允许 HTTPS 精确来源，禁止重定向。旧图片接口保留历史路径校验。 |
+| 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶，允许读取、写入和清理无效对象，关闭公开域名。桶 CORS 允许官网 PUT、GET、HEAD 及 Content-Type、If-None-Match、Range，暴露 Content-Range、Accept-Ranges 和 Content-Length。禁止缓存鉴权响应和记录签名 URL。 |
 
 ### CRM 历史鉴权
 
@@ -58,11 +58,17 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 1. Web POST `/account/api/chat-session`，同源 JSON 空对象。兼容入口 `/api/account/chat-session` 以 307 跳转到 Cookie 生效的 /account 路径。App 使用 Medusa 客户 Bearer POST `/store/account/chat-session`。返回 token、expires_at、chat_api_base_url、enabled。令牌有效期 600 秒，过期后重新获取。会话验证、邮箱复核与客户归属冲突检查由 Medusa 完成。预览端没有签发入口。
 2. 下列路径相对于 `/v1/chat`，均需 Authorization Bearer。GET /bootstrap 提供渠道、未读数、实时能力和限制。GET /messages 支持 channel、limit、before_seq 或 after_seq。序号均为十进制字符串。默认取最新 30 条，最多 50 条，时间线升序。向前翻页用首条序号定位时间游标，补拉用 after_seq 按序号升序。
 3. POST /messages 提交 text、upload_ids、context 及 client_message_id。可在 context 中附带 `client_platform`（web、ios_app、android_app）和 `client_origin`（最多 120 字符）。官网自动取 `window.location.host`，保留 productId 和 orderId。来源仅用于展示，不参与身份或工作区判断。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
-4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
+4. POST `/media/presign` 提交 `file_name`（1–255 字符）、`mime_type`、`size_bytes`，每分钟 15 次。按返回 headers 原样 PUT 文件到 putUrl，浏览器自动填写长度。POST `/media/:uploadId/complete`（空请求体或 `{}`），服务端 HEAD 核对大小及 MIME，视频再取前 128 字节检查容器头。保留旧版 POST `/uploads/prepare`、POST `/uploads/complete`（提交 `upload_id`）及 GET `/media/:uploadId`。
 5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
 6. POST `/messages/:messageId/reaction` 提交 `{"action":"add","emoji":"❤️"}` 或 `{"action":"remove","emoji":"❤️"}`，每客每分钟 30 次。仅支持本人可见的 `live_chat` 消息，其他可见渠道返回 400 `REACTION_NOT_SUPPORTED`，不可见或已撤回返回 404。去除首尾空白后，表情必须为 1 至 32 个 Unicode 码点，不含空白或控制字符，`❤` 统一为 `❤️`。添加会替换客户当前表情，取消会移除客户当前表情，客服表情始终保留。
 
 表情接口返回 `{ message: OmniChatMessage }`。发送响应、消息列表及 SSE `message.upserted` 中的消息均带 `reactions`，默认 `[]`。每项仅含 `emoji`、`actorRole`（`customer` 或 `support`）、`reactedAt`。按消息 ID 更新所有终端的显示，消息时间及序号不变。
+
+**视频上传与播放**
+
+- GET `/bootstrap?video=1` 返回完整 `uploads.mimeTypes`、`maxVideoBytes` 和 `maxVideos`。无参数时保留旧版图片配置。每条消息最多 5 张 JPEG、PNG、WebP、GIF（单张 10 MiB，PUT 300 秒），或 1 个 MP4、QuickTime、WebM（50 MiB，PUT 900 秒）。完成上传后在 `/messages` 提交 `upload_ids`。本地消息保持 `kind=media`，以 `attachments[].type=video` 识别视频。发往 CRM 时使用 `kind=video` 和 1800 秒私有链接。容器头校验不保证浏览器支持内部编码。
+- 对自传或 `mediaState=ready` 的 CRM 视频，带 Bearer 请求 GET `/v1/chat/media/:uploadId/url`，返回 `{url,expires_at,mime_type,type}`。300 秒内将 url 直接用于 `<video controls playsinline preload="metadata">`，无需附加 JWT。到期后如需拖动或重播，重新签发并恢复播放位置。
+- 私有对象由 R2 直接处理 Range。CRM 地址形如 `/chat-api/v1/chat/media/:uploadId/play?ticket=…`，由同源网关去掉 `/chat-api` 前缀转发至 `/v1/chat/media/:uploadId/play`，保留查询串和 Range，关闭代理缓冲、共享缓存及查询串日志。此路径仅凭票据访问，每次播放重新检查消息可见性。仅支持单段 Range，成功返回 200 或 206，非法范围返回 416。
 
 引用回复时，POST /messages 可传 `replyToMessageId`，值为本人可见且未撤回的消息 `id`。引用无效返回 404，重用同一个幂等键时必须保持引用不变。发送响应、列表和 SSE 的 `message.upserted` 都返回 `replyTo`。摘要仅含 `id`、`channel`、`senderRole`、`senderDisplayName`、`kind`、`text`（最多 240 个字符）、`deleted`、`attachmentCount`。未引用、原消息不可见或尚未同步时为 null。原消息稍后同步可刷新列表解析。收到 `message.deleted` 时同步清空本地关联摘要的正文和附件数，服务端重新读取时返回 `deleted: true`、`text: null` 和 `attachmentCount: 0`。
 

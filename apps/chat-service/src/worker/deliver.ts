@@ -46,6 +46,7 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
         delete context.client_platform
         delete context.client_origin
       }
+      const attachments = await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId)))
       const input = crmInbound.parse({
         schema_version:1,event_type:'customer.message.created',external_event_id:external,
         account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:m.external_conversation_id,
@@ -54,12 +55,12 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
           display_name:m.sender_display_name,verified_email:allowed ? m.verified_email : null,
           ...(config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE ? {login_email:m.login_email} : {}),
         },
-        kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:m.reply_external,
+        kind:attachments[0]?.type ?? 'text',text:m.text,reply_to_external_message_id:m.reply_external,
         // The current strict CRM inbox rejects even a null reply_to_crm_message_id.
         ...(config.CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID && m.reply_crm && (m.reply_channel!=='live_chat' || !m.reply_external)
           ? {reply_to_crm_message_id:m.reply_crm} : {}),
         context:Object.keys(context).length ? context : null,occurred_at:m.occurred_at.toISOString(),
-        attachments:await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId))),
+        attachments,
       })
       await post(config,input)
       // The RabbitMQ echo can arrive before the HTTP response. Never regress delivered to sent.
