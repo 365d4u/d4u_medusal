@@ -38,7 +38,7 @@ const credentials={account:'acc',terminal:'term',code:'fixture'}
 test('check/normal distinguishes all five results, binds totals, and caps streamed bodies',async()=>{
   const statuses=[
     ['1','0','paid'],['1','3','paid'],['1','1','pending_or_authorized'],['-1','0','pending_or_authorized'],
-    ['0','0','closed'],['15','0','closed'],['2','0','not_found'],
+    ['0','0','closed'],['15','0','closed'],['17','0','closed'],['17','','closed'],['17','1','pending_or_authorized'],['2','0','not_found'],
   ]
   for (const [payment_results,auth_status,expected] of statuses) {
     const row={account:'acc',terminal:'term',order_number:'n',order_currency:'USD',order_amount:'1.00',

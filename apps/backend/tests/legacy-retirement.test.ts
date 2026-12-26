@@ -71,6 +71,13 @@ test('only signed Ocean absence, failure or exact signed close can release a tra
     assert.equal(await check(result,'0',false),false)
     assert.equal(await check(result,'1'),false)
   }
+  // Signed payment_results=17 (interface blocked) with payment_id present retires when auth_status is '' or '0',
+  // and fails closed on authorized auth_status or invalid signature.
+  assert.equal(await check('17','0',true),true)
+  assert.equal(await check('17','',true),true)
+  assert.equal(await check('17','0',false),false)
+  assert.equal(await check('17','1',true),false)
+  assert.equal(await check('17','3',true),false)
   assert.equal(await check('14','0',true,true),true)
   assert.equal(await check('14','1'),false)
   assert.equal(await check('14','0',true,false),false)
