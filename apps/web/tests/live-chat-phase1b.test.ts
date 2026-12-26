@@ -244,7 +244,7 @@ describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream E
     assert.equal(preview.senderRole, 'support')
     assert.equal(preview.deleted, false)
     assert.equal(preview.text?.length, 240)
-    assert.equal(formatReplySenderLabel(preview), 'Concierge')
+    assert.equal(formatReplySenderLabel(preview), '365D4U Support')
     assert.equal(formatReplyChannelBadge(preview.channel), 'via WhatsApp')
     assert.equal(formatReplyChannelBadge('live_chat'), null)
 
@@ -877,7 +877,7 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       'utf8'
     )
     const userVisibleLiterals = [
-      '365D4U Concierge',
+      '365D4U Support',
       'Private Client Messaging',
       'Unified history across all channels',
       'All Channels',
@@ -1469,7 +1469,8 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     )
     assert.ok(omniSrc.includes('data-testid="live-chat-composer-box"'))
     assert.ok(omniSrc.includes('data-testid="live-chat-channel-filter-trigger"'))
-    assert.ok(omniSrc.includes('365D4U Concierge'))
+    assert.ok(omniSrc.includes('365D4U Support'))
+    assert.equal(/concierge/i.test(omniSrc), false, 'OmniLiveChat must use 365D4U Support instead of Concierge')
     assert.ok(omniSrc.includes('Private Client Messaging'))
     assert.ok(omniSrc.includes('Unified history across all channels'))
 
@@ -1500,6 +1501,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     assert.ok(drawerSrc.includes("document.body.style.overflow = 'hidden'"))
     assert.ok(drawerSrc.includes('document.body.style.overflow = prevOverflow'))
     assert.equal(/backdrop-blur|backdrop-filter/i.test(drawerSrc), false)
+    assert.equal(/concierge/i.test(drawerSrc), false, 'LiveChatDesktopDrawer must use 365D4U Support instead of Concierge')
 
     // LiveChatProvider opens drawer in-place on both desktop & mobile without redirecting mobile away,
     // while strictly blocking payment routes and preventing duplicate drawers on /account/messages
@@ -1638,7 +1640,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     })
     const deliveredMsg = makeMessage({
       id: 'msg_optb_delivered',
-      text: 'Reached concierge with reactions',
+      text: 'Reached support with reactions',
       deliveryStatus: 'delivered',
       sequenceId: '62',
       reactions: [
@@ -1660,8 +1662,8 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       id: 'msg_optb_support',
       direction: 'outbound',
       senderRole: 'support',
-      senderDisplayName: '365D4U Concierge',
-      text: 'Concierge reply',
+      senderDisplayName: '365D4U Support',
+      text: 'Support reply',
       deliveryStatus: 'delivered',
       sequenceId: '63',
     })
@@ -1778,7 +1780,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     assert.match(deliveredHtml, /text-\[#9c7b43\]/)
     assert.ok(
       deliveredHtml.indexOf('live-chat-delivery-status') <
-        deliveredHtml.indexOf('Reached concierge with reactions')
+        deliveredHtml.indexOf('Reached support with reactions')
     )
     assert.ok(
       deliveredHtml.indexOf('live-chat-delivery-status') <
@@ -1942,7 +1944,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
           direction: 'outbound',
           senderRole: 'support',
           senderDisplayName: 'Alice Staff PII',
-          text: 'First concierge message',
+          text: 'First support message',
           occurredAt: '2026-12-26T15:15:00.000Z',
           sequenceId: '70',
         }),
@@ -1952,7 +1954,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
           direction: 'outbound',
           senderRole: 'support',
           senderDisplayName: 'Alice Staff PII',
-          text: 'Second grouped concierge message',
+          text: 'Second grouped support message',
           occurredAt: '2026-12-26T15:16:00.000Z',
           sequenceId: '71',
         }),
