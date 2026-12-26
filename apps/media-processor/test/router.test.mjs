@@ -1,0 +1,115 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { route } from '../src/router.ts'
+
+const secret = randomUUID()
+const settings = {
+  MEDIA_PROCESSOR_HMAC_SECRET: secret, PUBLIC_CDN_BASE: 'https://img.3654u.top',
+  ALLOWED_KEY_PREFIXES: 'c365/order-media,c365/order-media-poc',
+  ALLOWED_DOWNLOAD_HOSTS: 'cdn.example.org,127.0.0.1,localhost,10.0.0.1'
+}
+const job = { key_prefix: 'c365/order-media-poc', stage: 'wax', media_kind: 'image',
+  download_url: 'https://pds.aliyunfile.com/file', filename: 'foo.jpg' }
+const mac = (key, value) => createHmac('sha256', key).update(value).digest('hex')
+function signed(payload, path = '/process', offset = 0, key = secret) {
+  const body = JSON.stringify(payload)
+  const ts = String(Math.floor(Date.now() / 1000) + offset)
+  return new Request('https://worker.example' + path, { method: 'POST', body, headers: {
+    'X-Timestamp': ts, 'X-Signature': mac(key, [ts, 'POST', path, body].join('\n'))
+  } })
+}
+
+test('health, authentication and size gate never wake container', async () => {
+  let calls = 0
+  const run = (req, env = settings) => route(req, env, () => { calls++ })
+  assert.deepEqual(await (await run(new Request('https://worker.example/health'), {})).json(),
+    { ok: true, service: 'd4u-media-processor' })
+  assert.equal((await run(signed(job), {})).status, 503)
+  for (const offset of [-61, 65]) assert.equal((await run(signed(job, '/process', offset))).status, 401)
+  assert.equal((await run(signed(job, '/process', 0, 'bad'))).status, 401)
+  assert.equal((await run(signed('a'.repeat(16384)))).status, 413)
+  assert.equal(calls, 0)
+})
+
+test('reject unsafe URLs, invalid schema, production writes and traversal before dispatch', async () => {
+  for (const override of [
+    ...['http://pds.aliyunfile.com', 'file:///etc/passwd', 'https://127.0.0.1', 'https://10.0.0.1',
+      'https://[::1]', 'https://localhost', 'https://sub.aliyunfile.com.evil.org', 'https://badaliyunfile.com',
+      'https://foo@a.aliyuncs.com', 'https://a.aliyuncs.com:8080'].map(download_url => ({ download_url })),
+    { stage: '../wax' }, { key_prefix: 'c365/order-media' }, { key_prefix: 'c365/order-media-poc/../other' },
+    { media_kind: 'audio' }, { filename: 'bad.mp4' }, { filename: '../pic.jpg' }, { max_bytes: 52428801 }
+  ]) {
+    assert.equal((await route(signed({ ...job, ...override }), settings, assert.fail)).status, 400)
+  }
+})
+
+test('signed dispatch, streamed R2 write, reuse cancellation and isolated cleanup', async () => {
+  const file = Buffer.from('result')
+  const sha = createHash('sha256').update(file).digest('hex')
+  const key = job.key_prefix + '/wax/' + sha.slice(0, 2) + '/' + sha + '.webp'
+  let heads = 0, puts = 0, cancels = 0
+  const deleted = []
+  const env = { ...settings, MEDIA_BUCKET: {
+    head(k) { assert.equal(k, key); return heads++ > 0 ? {} : null },
+    async put(k, stream, options) {
+      puts++
+      assert.equal(k, key)
+      assert.deepEqual(options.customMetadata, { sha256: sha, stage: 'wax' })
+      assert.equal(options.httpMetadata.cacheControl, 'public, max-age=31536000, immutable')
+      assert.deepEqual(Buffer.from(await new Response(stream).arrayBuffer()), file)
+    },
+    delete(k) { deleted.push(k) }
+  } }
+  async function send(req) {
+    const body = await req.text()
+    assert.equal(req.url, 'http://container/transcode')
+    assert.equal(req.headers.get('X-Signature'), mac(mac(secret, 'container-v1'),
+      [req.headers.get('X-Timestamp'), req.headers.get('X-Nonce'), body].join('\n')))
+    assert.equal(JSON.parse(body).max_bytes, 52428800)
+    const stream = new ReadableStream({
+      start(c) { c.enqueue(file); if (!heads) c.close() },
+      cancel() { cancels++ }
+    })
+    return new Response(stream, { headers: {
+      'Content-Type': 'image/webp', 'Content-Length': file.length, 'X-Media-Ext': 'webp',
+      'X-Media-Sha256': sha, 'X-Media-Width': 2, 'X-Media-Height': 1, 'X-Media-Duration-Ms': 0,
+      'X-Source-Bytes': 10, 'X-Output-Bytes': file.length, 'X-Download-Ms': 11, 'X-Transcode-Ms': 12
+    } })
+  }
+  for (const reused of [false, true]) {
+    const result = await (await route(signed(job), env, send)).json()
+    assert.equal(result.reused, reused)
+    assert.equal(result.public_url, env.PUBLIC_CDN_BASE + '/' + key)
+    assert.equal(result.timings.download_ms, 11)
+  }
+  assert.deepEqual([heads, puts, cancels], [2, 1, 1])
+  const cleanup = r2_key => route(signed({ r2_key }, '/poc/cleanup'), env, assert.fail)
+  for (const invalid of [key.replace('-poc', ''), key + '/../x', [key], job.key_prefix + '/'])
+    assert.equal((await cleanup(invalid)).status, 400)
+  assert.equal((await cleanup(key)).status, 200)
+  assert.deepEqual(deleted, [key])
+})
+
+test('allowlisted extension dispatch, invalid container metadata cancels before R2', async () => {
+  let cancelled = false, calls = 0
+  const req = signed({ ...job, download_url: 'https://cdn.example.org/sample',
+    filename: 'sample.mov', media_kind: 'video', key_prefix: 'c365/order-media' })
+  const res = await route(req, { ...settings, POC_ONLY: 'false' }, async request => {
+    calls++
+    assert.equal((await request.json()).max_bytes, 524288000)
+    return new Response(new ReadableStream({ cancel() { cancelled = true } }),
+      { headers: { 'X-Media-Sha256': '../invalid' } })
+  })
+  assert.equal(res.status, 502)
+  assert.equal(calls, 1)
+  assert.ok(cancelled)
+})
+
+test('cleanup rejects missing authentication and cross-route signature', async () => {
+  const payload = { r2_key: 'c365/order-media-poc/wax/aa/' + 'a'.repeat(64) + '.webp' }
+  const headers = signed(payload).headers
+  const req = new Request('https://worker.example/poc/cleanup', { method: 'POST', headers, body: JSON.stringify(payload) })
+  assert.equal((await route(req, settings, assert.fail)).status, 401)
+  assert.equal((await route(signed(payload, '/poc/cleanup'), {}, assert.fail)).status, 503)
+})

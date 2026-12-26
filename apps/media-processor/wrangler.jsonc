@@ -1,0 +1,19 @@
+{
+  "name": "d4u-media-processor",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [
+    { "class_name": "MediaProcessorContainer", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 3 }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "MEDIA_PROCESSOR_CONTAINER", "class_name": "MediaProcessorContainer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MediaProcessorContainer"] }],
+  "r2_buckets": [{ "binding": "MEDIA_BUCKET", "bucket_name": "c-r2-3654u-top" }],
+  "vars": {
+    "PUBLIC_CDN_BASE": "https://img.3654u.top",
+    "ALLOWED_KEY_PREFIXES": "c365/order-media,c365/order-media-poc",
+    "POC_ONLY": "true"
+  }
+}
