@@ -25,15 +25,19 @@ import {
   Maximize2,
   MessageCircle,
   MoreHorizontal,
+  Plus,
   RefreshCw,
   Reply,
   RotateCcw,
   ShoppingBag,
+  Smile,
+  SmilePlus,
   Video,
   X,
 } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
+import { ChatEmojiPicker } from '@/components/live-chat/ChatEmojiPicker'
 import {
   ChannelGlyph,
   getChannelDisplayLabel,
@@ -46,7 +50,10 @@ import {
 } from '@/lib/contact-channels'
 import {
   LiveChatTokenManager,
+  QUICK_REACTION_EMOJIS,
+  aggregateMessageReactions,
   buildReplyToPreview,
+  canReactToMessage,
   formatChannelFilterLabel,
   formatDateDivider,
   formatExternalChannelBadge,
@@ -54,6 +61,7 @@ import {
   formatReplyChannelBadge,
   formatReplyPreviewText,
   formatReplySenderLabel,
+  getCustomerReactionEmoji,
   getDateKey,
   lookupCachedProductContext,
   sanitizeLiveChatUrl,
@@ -541,6 +549,13 @@ function QuotedReplyBlock({
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
   isHighlighted,
+  isReactionBarOpen,
+  isReactionPickerExpanded,
+  reactionPlacement,
+  onOpenReactionBar,
+  onToggleReactionPickerExpanded,
+  onCloseReactionBar,
+  onToggleReaction,
   onReply,
   onJumpToMessage,
   onRetry,
@@ -548,6 +563,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
 }: {
   message: ClientChatMessage
   isHighlighted: boolean
+  isReactionBarOpen: boolean
+  isReactionPickerExpanded: boolean
+  reactionPlacement: 'top' | 'bottom'
+  onOpenReactionBar: (messageId: string, anchorEl: HTMLElement | null) => void
+  onToggleReactionPickerExpanded: () => void
+  onCloseReactionBar: () => void
+  onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: ClientChatMessage) => void
   onJumpToMessage: (messageId: string) => void
   onRetry: (clientMessageId: string) => void
@@ -558,6 +580,15 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const isSending = message.localStatus === 'sending'
   const isFailed = message.localStatus === 'failed' || message.deliveryStatus === 'failed'
   const canReply = !message.localStatus
+  const canReact = canReactToMessage(message)
+  const customerReaction = useMemo(
+    () => getCustomerReactionEmoji(message),
+    [message]
+  )
+  const reactionPills = useMemo(
+    () => aggregateMessageReactions(message.reactions),
+    [message.reactions]
+  )
   const previewMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const preview of message.localPreviews ?? []) {
@@ -578,17 +609,55 @@ const ChatMessageRow = memo(function ChatMessageRow({
             : null
         : null
 
-  const replyButtonDesktop = canReply ? (
-    <button
-      type="button"
-      aria-label="Reply to message"
-      data-testid="live-chat-reply-btn"
-      onClick={() => onReply(message)}
-      className="hidden md:inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#6E6A63] opacity-0 transition-opacity hover:border-[#0B0B0B] hover:text-[#0B0B0B] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] group-hover:opacity-100 group-focus-within:opacity-100 cursor-pointer"
-    >
-      <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-    </button>
-  ) : null
+  const handleSelectReaction = useCallback(
+    (emoji: string) => {
+      onToggleReaction(message.id, emoji)
+      onCloseReactionBar()
+    },
+    [message.id, onCloseReactionBar, onToggleReaction]
+  )
+
+  const actionBarDesktop =
+    canReply || canReact ? (
+      <div
+        data-testid="live-chat-message-actions"
+        data-reaction-popover-root={isReactionBarOpen ? 'true' : undefined}
+        className={`hidden md:inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#E5E2DC] bg-white p-0.5 shadow-[0_2px_8px_rgba(11,11,11,0.06)] transition-opacity ${
+          isReactionBarOpen
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
+      >
+        {canReact ? (
+          <button
+            type="button"
+            aria-label="React to message"
+            aria-expanded={isReactionBarOpen}
+            aria-haspopup="menu"
+            data-testid="live-chat-react-btn"
+            onClick={(e) => onOpenReactionBar(message.id, e.currentTarget)}
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+              isReactionBarOpen
+                ? 'bg-[#0B0B0B] text-white'
+                : 'text-[#6E6A63] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
+            }`}
+          >
+            <SmilePlus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+        {canReply ? (
+          <button
+            type="button"
+            aria-label="Reply to message"
+            data-testid="live-chat-reply-btn"
+            onClick={() => onReply(message)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#6E6A63] transition-colors hover:bg-[#F4F2EE] hover:text-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
+          >
+            <Reply className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+    ) : null
 
   return (
     <div
@@ -620,6 +689,24 @@ const ChatMessageRow = memo(function ChatMessageRow({
         <time dateTime={message.occurredAt} className="shrink-0 tabular-nums">
           {formatMessageTime(message.occurredAt)}
         </time>
+        {canReact ? (
+          <button
+            type="button"
+            aria-label="React to message"
+            aria-expanded={isReactionBarOpen}
+            aria-haspopup="menu"
+            data-testid="live-chat-react-btn-mobile"
+            data-reaction-popover-root={isReactionBarOpen ? 'true' : undefined}
+            onClick={(e) => onOpenReactionBar(message.id, e.currentTarget)}
+            className={`inline-flex md:hidden h-5 w-5 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+              isReactionBarOpen
+                ? 'bg-[#0B0B0B] text-white'
+                : 'text-[#78746C] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
+            }`}
+          >
+            <SmilePlus className="h-3 w-3" aria-hidden="true" />
+          </button>
+        ) : null}
         {canReply ? (
           <button
             type="button"
@@ -634,11 +721,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
       </div>
 
       <div
-        className={`flex max-w-full items-center gap-1.5 ${
+        className={`relative flex w-full max-w-full items-center gap-1.5 ${
           mine ? 'justify-end' : 'justify-start'
         }`}
       >
-        {mine ? replyButtonDesktop : null}
+        {mine ? actionBarDesktop : null}
 
         <div
           className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] space-y-2 ${
@@ -709,8 +796,149 @@ const ChatMessageRow = memo(function ChatMessageRow({
           ) : null}
         </div>
 
-        {!mine ? replyButtonDesktop : null}
+        {!mine ? actionBarDesktop : null}
+
+        {/* Quick Reaction Popover Bar + Optional Extended Emoji Picker */}
+        {canReact && isReactionBarOpen ? (
+          <div
+            data-reaction-popover-root="true"
+            className={`absolute z-20 flex max-w-full flex-col gap-1.5 ${
+              mine ? 'right-0 items-end' : 'left-0 items-start'
+            } ${
+              reactionPlacement === 'top'
+                ? 'bottom-full mb-1.5'
+                : 'top-full mt-1.5'
+            }`}
+          >
+            {reactionPlacement === 'top' && isReactionPickerExpanded ? (
+              <ChatEmojiPicker
+                mode="reaction"
+                selectedEmoji={customerReaction}
+                onSelect={handleSelectReaction}
+              />
+            ) : null}
+
+            <div
+              role="menu"
+              aria-label="Quick reactions"
+              data-testid="live-chat-reaction-bar"
+              className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-[#E5E2DC] bg-white px-1.5 py-1 shadow-[0_8px_24px_rgba(11,11,11,0.12)]"
+            >
+              {QUICK_REACTION_EMOJIS.map((emoji) => {
+                const selected = customerReaction === emoji
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={selected}
+                    aria-label={
+                      selected
+                        ? `Remove ${emoji} reaction`
+                        : `React with ${emoji}`
+                    }
+                    data-testid={`live-chat-quick-reaction-${emoji}`}
+                    data-selected={selected ? 'true' : 'false'}
+                    onClick={() => handleSelectReaction(emoji)}
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-[16px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+                      selected
+                        ? 'bg-[#FAF6EE] ring-1 ring-[#0B0B0B]'
+                        : 'hover:bg-[#F4F2EE]'
+                    }`}
+                  >
+                    <span aria-hidden="true">{emoji}</span>
+                  </button>
+                )
+              })}
+              <span className="mx-0.5 h-4 w-px bg-[#EFECE6]" aria-hidden="true" />
+              <button
+                type="button"
+                aria-label="More reactions"
+                aria-expanded={isReactionPickerExpanded}
+                data-testid="live-chat-reaction-more-btn"
+                onClick={onToggleReactionPickerExpanded}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+                  isReactionPickerExpanded
+                    ? 'bg-[#0B0B0B] text-white'
+                    : 'text-[#6E6A63] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {reactionPlacement === 'bottom' && isReactionPickerExpanded ? (
+              <ChatEmojiPicker
+                mode="reaction"
+                selectedEmoji={customerReaction}
+                onSelect={handleSelectReaction}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      {/* Aggregated Reaction Pills Below Bubble */}
+      {reactionPills.length > 0 ? (
+        <div
+          data-testid="live-chat-reaction-pills"
+          className={`flex max-w-[85%] flex-wrap items-center gap-1 px-0.5 ${
+            mine ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          {reactionPills.map((pill) => {
+            const pillClasses = pill.reactedByCustomer
+              ? 'border-[#0B0B0B] bg-[#FAF6EE] text-[#0B0B0B]'
+              : 'border-[#E5E2DC] bg-white text-[#4A463F]'
+            const label =
+              pill.count > 1 ? `${pill.emoji} ${pill.count}` : pill.emoji
+            if (canReact) {
+              return (
+                <button
+                  key={pill.emoji}
+                  type="button"
+                  data-testid="live-chat-reaction-pill"
+                  data-emoji={pill.emoji}
+                  data-mine={pill.reactedByCustomer ? 'true' : 'false'}
+                  aria-pressed={pill.reactedByCustomer}
+                  aria-label={
+                    pill.reactedByCustomer
+                      ? `Remove ${pill.emoji} reaction`
+                      : `React with ${pill.emoji}`
+                  }
+                  onClick={() => onToggleReaction(message.id, pill.emoji)}
+                  className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none transition-colors hover:border-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${pillClasses}`}
+                >
+                  <span aria-hidden="true">{pill.emoji}</span>
+                  {pill.count > 1 ? (
+                    <span className="text-[11px] font-medium tabular-nums">
+                      {pill.count}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            }
+            return (
+              <span
+                key={pill.emoji}
+                data-testid="live-chat-reaction-pill"
+                data-emoji={pill.emoji}
+                data-mine={pill.reactedByCustomer ? 'true' : 'false'}
+                data-readonly="true"
+                aria-label={`Reaction ${label}`}
+                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none select-none ${pillClasses}`}
+              >
+                <span aria-hidden="true">{pill.emoji}</span>
+                {pill.count > 1 ? (
+                  <span className="text-[11px] font-medium tabular-nums">
+                    {pill.count}
+                  </span>
+                ) : null}
+              </span>
+            )
+          })}
+        </div>
+      ) : null}
 
       {isFailed && message.clientMessageId ? (
         <div className="flex items-center gap-2 px-1 text-[11.5px] text-[#B91C1C]">
@@ -757,6 +985,10 @@ export function OmniLiveChat({
     )
   const [replyingTo, setReplyingTo] = useState<ChatReplyTo | null>(null)
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
+  const [composerEmojiOpen, setComposerEmojiOpen] = useState(false)
+  const [activeReactionMessageId, setActiveReactionMessageId] = useState<string | null>(null)
+  const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false)
+  const [reactionPlacement, setReactionPlacement] = useState<'top' | 'bottom'>('top')
   const [showExternalChannels, setShowExternalChannels] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
@@ -764,6 +996,8 @@ export function OmniLiveChat({
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const composerEmojiPopoverRef = useRef<HTMLDivElement | null>(null)
+  const composerEmojiTriggerRef = useRef<HTMLButtonElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevScrollHeightRef = useRef<number | null>(null)
   const prevMessageCountRef = useRef(0)
@@ -777,30 +1011,142 @@ export function OmniLiveChat({
     }
   }, [initialProductContext])
 
-  // Clear reply target when chat is disabled or session changes (account switch / logout).
+  // Clear reply target and open emoji popovers when chat is disabled or session changes.
   useEffect(() => {
     if (!enabled) {
       setReplyingTo(null)
+      setComposerEmojiOpen(false)
+      setActiveReactionMessageId(null)
+      setReactionPickerExpanded(false)
     }
   }, [enabled])
 
   useEffect(() => {
     return subscribeSessionChanges(() => {
       setReplyingTo(null)
+      setComposerEmojiOpen(false)
+      setActiveReactionMessageId(null)
+      setReactionPickerExpanded(false)
     })
   }, [])
 
+  // Close open popovers on Escape (before desktop drawer's Escape listener).
   useEffect(() => {
-    if (!replyingTo || typeof window === 'undefined') return
+    const hasOpenOverlay =
+      composerEmojiOpen || activeReactionMessageId !== null || replyingTo !== null
+    if (!hasOpenOverlay || typeof window === 'undefined') return
     const handleEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.preventDefault()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (composerEmojiOpen) {
+        setComposerEmojiOpen(false)
+      } else if (activeReactionMessageId !== null) {
+        setActiveReactionMessageId(null)
+        setReactionPickerExpanded(false)
+      } else if (replyingTo) {
         setReplyingTo(null)
       }
     }
     window.addEventListener('keydown', handleEscape, true)
     return () => window.removeEventListener('keydown', handleEscape, true)
-  }, [replyingTo])
+  }, [activeReactionMessageId, composerEmojiOpen, replyingTo])
+
+  // Close composer emoji picker or message reaction popover when clicking outside.
+  useEffect(() => {
+    if ((!composerEmojiOpen && activeReactionMessageId === null) || typeof document === 'undefined') {
+      return
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (composerEmojiOpen) {
+        const inPopover = composerEmojiPopoverRef.current?.contains(target) ?? false
+        const inTrigger = composerEmojiTriggerRef.current?.contains(target) ?? false
+        if (!inPopover && !inTrigger) {
+          setComposerEmojiOpen(false)
+        }
+      }
+      if (activeReactionMessageId !== null) {
+        const el = target instanceof Element ? target : target.parentElement
+        if (!el?.closest('[data-reaction-popover-root="true"]')) {
+          setActiveReactionMessageId(null)
+          setReactionPickerExpanded(false)
+        }
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [activeReactionMessageId, composerEmojiOpen])
+
+  const handleOpenReactionBar = useCallback(
+    (messageId: string, anchorEl: HTMLElement | null) => {
+      setComposerEmojiOpen(false)
+      setActiveReactionMessageId((current) => {
+        if (current === messageId) {
+          setReactionPickerExpanded(false)
+          return null
+        }
+        setReactionPickerExpanded(false)
+        const scroller = scrollerRef.current
+        if (scroller && anchorEl) {
+          const scrollerRect = scroller.getBoundingClientRect()
+          const anchorRect = anchorEl.getBoundingClientRect()
+          const spaceAbove = anchorRect.top - scrollerRect.top
+          const spaceBelow = scrollerRect.bottom - anchorRect.bottom
+          setReactionPlacement(spaceAbove >= 240 || spaceAbove >= spaceBelow ? 'top' : 'bottom')
+        } else {
+          setReactionPlacement('top')
+        }
+        return messageId
+      })
+    },
+    []
+  )
+
+  const handleCloseReactionBar = useCallback(() => {
+    setActiveReactionMessageId(null)
+    setReactionPickerExpanded(false)
+  }, [])
+
+  const handleToggleReactionPickerExpanded = useCallback(() => {
+    setReactionPickerExpanded((v) => !v)
+  }, [])
+
+  const handleToggleMessageReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      void chat.toggleReaction(messageId, emoji)
+    },
+    [chat]
+  )
+
+  const handleInsertComposerEmoji = useCallback((emoji: string) => {
+    const el = textareaRef.current
+    if (!el) {
+      setDraft((prev) => `${prev}${emoji}`)
+      return
+    }
+    const start = el.selectionStart ?? el.value.length
+    const end = el.selectionEnd ?? el.value.length
+    setDraft((prev) => {
+      const safeStart = Math.min(start, prev.length)
+      const safeEnd = Math.min(end, prev.length)
+      return `${prev.slice(0, safeStart)}${emoji}${prev.slice(safeEnd)}`
+    })
+    const nextPos = start + emoji.length
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const input = textareaRef.current
+        if (!input) return
+        input.focus({ preventScroll: true })
+        try {
+          input.setSelectionRange(nextPos, nextPos)
+        } catch {
+          // Ignore selection errors in unsupported environments.
+        }
+      })
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -952,6 +1298,7 @@ export function OmniLiveChat({
     setDraft('')
     setAttachedProduct(null)
     setReplyingTo(null)
+    setComposerEmojiOpen(false)
     onProductContextConsumed?.()
 
     await chat.sendMessage({
@@ -1137,7 +1484,11 @@ export function OmniLiveChat({
                 type="button"
                 aria-pressed={active}
                 data-testid={`live-chat-filter-${item}`}
-                onClick={() => chat.setChannel(item)}
+                onClick={() => {
+                  setActiveReactionMessageId(null)
+                  setReactionPickerExpanded(false)
+                  chat.setChannel(item)
+                }}
                 className={`shrink-0 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
                   active
                     ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
@@ -1240,6 +1591,15 @@ export function OmniLiveChat({
                   <ChatMessageRow
                     message={msg}
                     isHighlighted={highlightedMessageId === msg.id}
+                    isReactionBarOpen={activeReactionMessageId === msg.id}
+                    isReactionPickerExpanded={
+                      activeReactionMessageId === msg.id && reactionPickerExpanded
+                    }
+                    reactionPlacement={reactionPlacement}
+                    onOpenReactionBar={handleOpenReactionBar}
+                    onToggleReactionPickerExpanded={handleToggleReactionPickerExpanded}
+                    onCloseReactionBar={handleCloseReactionBar}
+                    onToggleReaction={handleToggleMessageReaction}
                     onReply={handleSelectReply}
                     onJumpToMessage={handleJumpToMessage}
                     onRetry={(clientId) => void chat.retryMessage(clientId)}
@@ -1273,7 +1633,38 @@ export function OmniLiveChat({
       </div>
 
       {/* Bottom Composer */}
-      <div className="shrink-0 border-t border-[#E5E2DC] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+      <div className="relative shrink-0 border-t border-[#E5E2DC] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+        {/* Solid Upward Composer Emoji Picker */}
+        {composerEmojiOpen ? (
+          <div
+            ref={composerEmojiPopoverRef}
+            className="absolute bottom-full left-3.5 mb-2 z-30 w-[min(324px,calc(100%-28px))]"
+          >
+            <ChatEmojiPicker
+              mode="composer"
+              onSelect={handleInsertComposerEmoji}
+            />
+          </div>
+        ) : null}
+
+        {/* Gentle Reaction Error Notice */}
+        {chat.reactionError ? (
+          <div
+            role="status"
+            data-testid="live-chat-reaction-error"
+            className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] px-3 py-1.5 text-[11.5px] text-[#59554E]"
+          >
+            <span>{chat.reactionError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={chat.clearReactionError}
+              className="shrink-0 text-[#6E6A63] hover:text-[#0B0B0B] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
         {/* Replying-To Preview Strip */}
         {replyingTo ? (
           <div
@@ -1440,6 +1831,27 @@ export function OmniLiveChat({
             className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] transition-colors hover:bg-[#F4F2EE] disabled:opacity-45 cursor-pointer"
           >
             <ImagePlus className="h-[18px] w-[18px]" strokeWidth={1.85} aria-hidden="true" />
+          </button>
+
+          <button
+            ref={composerEmojiTriggerRef}
+            type="button"
+            aria-label="Add emoji"
+            aria-expanded={composerEmojiOpen}
+            aria-haspopup="dialog"
+            data-testid="live-chat-emoji-btn"
+            onClick={() => {
+              setActiveReactionMessageId(null)
+              setReactionPickerExpanded(false)
+              setComposerEmojiOpen((open) => !open)
+            }}
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer ${
+              composerEmojiOpen
+                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                : 'border-[#E5E2DC] bg-white text-[#0B0B0B] hover:bg-[#F4F2EE]'
+            }`}
+          >
+            <Smile className="h-[18px] w-[18px]" strokeWidth={1.85} aria-hidden="true" />
           </button>
 
           <textarea

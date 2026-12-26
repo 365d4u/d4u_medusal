@@ -4,6 +4,31 @@ const {liveChatClaims,chatPageQuery,chatSend,chatSequence,crmVisibleMessage,crmS
 const {config} = require('../dist/apps/chat-service/src/config')
 const {database} = require('../dist/apps/chat-service/src/db/migrate')
 const {signature,authenticate} = require('../dist/apps/chat-service/src/crm-bridge/signature')
+const {normalizeReactionEmoji,chatReactionRequest,chatReactionResponse,crmInbound,crmMessageReaction} = require('../dist/apps/chat-service/src/contracts')
+
+test('reaction contracts normalize hearts, preserve emoji sequences and restrict public fields',()=>{
+  assert.equal(normalizeReactionEmoji('  ❤  '),'❤️')
+  assert.equal(normalizeReactionEmoji('👩🏽‍💻'),'👩🏽‍💻')
+  assert.equal(normalizeReactionEmoji('👍'.repeat(32)),'👍'.repeat(32))
+  for (const emoji of ['', '   ','❤ ❤️','💖\n💖','👍\u0000','👍\u0080','👍'.repeat(33),'\ud800'])
+    assert.equal(chatReactionRequest.safeParse({action:'add',emoji}).success,false)
+  assert.throws(()=>chatReactionRequest.parse({action:'add',emoji:'👍',actorRole:'support'}))
+  assert.throws(()=>chatReactionRequest.parse({action:'replace',emoji:'👍'}))
+  const at = '2026-12-26T07:35:00.123Z'
+  const wire = {actor_role:'support',emoji:'❤',reacted_at:at}
+  assert.deepEqual(crmMessageReaction.parse({...wire,operator_id:'secret'}),{...wire,emoji:'❤️'})
+  assert.throws(()=>crmMessageReaction.parse({...wire,actor_role:'private'}))
+  const message = {id:'m',channel:'live_chat',direction:'outbound',senderRole:'support',senderDisplayName:'Support',
+    kind:'text',text:'ok',attachments:[],context:null,deliveryStatus:'sent',occurredAt:at,sequenceId:'1'}
+  assert.deepEqual(chatReactionResponse.parse({message}).message.reactions,[])
+  const event = {schema_version:1,event_type:'customer.reaction.updated',external_event_id:'evt_react_1',
+    account_id:'testmedusa.365d4u.com',external_conversation_id:'wlc_conv_1',medusa_customer_id:'cus_1',
+    crm_id:'237125',cus_code:'CUS6291',target_external_message_id:null,target_crm_message_id:7024815,
+    action:'remove',emoji:'❤',occurred_at:at}
+  assert.deepEqual(crmInbound.parse(event),{...event,target_crm_message_id:'7024815',emoji:'❤️'})
+  assert.throws(()=>crmInbound.parse({...event,target_crm_message_id:null}))
+  assert.throws(()=>crmInbound.parse({...event,customer_profile:{}}))
+})
 
 test('cursor precision, strict requests, size limits and private event rejection',()=>{
   assert.equal(chatSequence.parse('9223372036854775807'),'9223372036854775807')
@@ -97,6 +122,8 @@ test('CRM account and workspace must match for both branded and legacy inboxes',
       CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:'https://crm-hooks.365d4u.com/webhooks/v1/live-chat/'+path}
     assert.equal(config(env).CRM_LIVE_CHAT_ACCOUNT_ID,account)
     assert.equal(config(env).CRM_LIVE_CHAT_SEND_CLIENT_SOURCE,false)
+    assert.equal(config(env).CRM_LIVE_CHAT_SEND_REACTIONS,false)
+    assert.equal(config({...env,CRM_LIVE_CHAT_SEND_REACTIONS:'true'}).CRM_LIVE_CHAT_SEND_REACTIONS,true)
     assert.equal(config({...env,CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'}).CRM_LIVE_CHAT_SEND_CLIENT_SOURCE,true)
     assert.throws(()=>config({...env,CRM_WORKSPACE_ID:workspace==='1'?'2':'1'}),/Workspace\/account mismatch/)
   }

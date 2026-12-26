@@ -2,7 +2,7 @@ import type { TaskList } from 'graphile-worker'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Config } from '../config'
-import { crmInbound, crmReceipt, type CrmInbound } from '../contracts'
+import { crmInbound, crmReactionUpdated, crmReceipt, type CrmInbound } from '../contracts'
 import { signature } from '../crm-bridge/signature'
 import { inScope } from '../db/replies'
 import type { Media } from '../media'
@@ -15,7 +15,7 @@ async function post(config:Config,input:CrmInbound) {
   if (Buffer.byteLength(body)>1048576) throw Error('Payload too large')
   const at = String(Math.floor(Date.now()/1000))
   const response = await fetch(url,{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(10000),headers:{
-    'Content-Type':'application/json','X-Chat-Timestamp':at,'Idempotency-Key':input.external_message_id,
+    'Content-Type':'application/json','X-Chat-Timestamp':at,'Idempotency-Key':input.external_event_id,
     'X-Chat-Signature':signature(config.CRM_LIVE_CHAT_WEBHOOK_SECRET,at,body),
   }})
   if (![200,202].includes(response.status)) { await response.body?.cancel(); throw Error('CRM rejected request') }
@@ -24,7 +24,7 @@ async function post(config:Config,input:CrmInbound) {
 }
 
 export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskList {
-  return {async deliver_message_to_crm(payload,{job}) {
+  const list:TaskList = {async deliver_message_to_crm(payload,{job}) {
     const {external} = z.object({external:z.string()}).parse(payload)
     try {
       const {rows:[m]} = await pool.query(`SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
@@ -78,4 +78,28 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       throw Error('CRM delivery failed')
     }
   }}
+  // Keep jobs pending if delivery is switched off during a rollout.
+  if (config.CRM_LIVE_CHAT_SEND_REACTIONS) list.deliver_reaction_to_crm = async payload=>{
+    if (config.CRM_LIVE_CHAT_DRY_RUN || !config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL) return
+    try {
+      const event = crmReactionUpdated.parse(payload)
+      if (event.account_id!==config.CRM_LIVE_CHAT_ACCOUNT_ID) throw Error('Account changed')
+      const {rows:[target]} = await pool.query(`SELECT m.delivery_status,b.allow_crm_history,
+        coalesce(b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id) AS crm_id
+        FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
+        WHERE m.medusa_customer_id=$1 AND b.external_conversation_id=$2 AND m.channel='live_chat'
+          AND NOT m.is_deleted AND ${inScope('m')}
+          AND (m.external_message_id=$3 OR m.crm_message_id=$4)
+          AND ($3::text IS NULL OR m.external_message_id=$3) AND ($4::text IS NULL OR m.crm_message_id=$4)`,
+      [event.medusa_customer_id,event.external_conversation_id,event.target_external_message_id,event.target_crm_message_id])
+      if (!target) return
+      if (target.delivery_status==='queued' || target.delivery_status==='failed') throw Error('Message not accepted')
+      if (event.crm_id && target.allow_crm_history && event.crm_id!==target.crm_id) throw Error('Binding changed')
+      // Preserve the original event (including nullable target IDs) across HTTP retries.
+      await post(config,target.allow_crm_history ? event : {...event,crm_id:null,cus_code:null})
+    } catch {
+      throw Error('CRM reaction delivery failed')
+    }
+  }
+  return list
 }

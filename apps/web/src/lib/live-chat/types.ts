@@ -1,6 +1,9 @@
 import type {
   ChatBootstrap,
   ChatPage,
+  ChatReaction,
+  ChatReactionRequest,
+  ChatReactionResponse,
   ChatRead,
   ChatReplyTo,
   ChatSend,
@@ -14,6 +17,9 @@ import type {
 export type {
   ChatBootstrap,
   ChatPage,
+  ChatReaction,
+  ChatReactionRequest,
+  ChatReactionResponse,
   ChatRead,
   ChatReplyTo,
   ChatSend,
@@ -22,6 +28,13 @@ export type {
   ChatUploadComplete,
   ChatUploadPrepare,
   OmniChatMessage,
+}
+
+export interface AggregatedReactionPill {
+  emoji: string
+  count: number
+  reactedByCustomer: boolean
+  reactedBySupport: boolean
 }
 
 export type LiveChatChannel = OmniChatMessage['channel']

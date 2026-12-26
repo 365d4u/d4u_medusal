@@ -52,14 +52,16 @@ export async function insertVisible(tx:PoolClient,b:Binding,d:CrmVisibleMessage,
   const {rows:[m]} = await tx.query(`INSERT INTO chat_messages
     (id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,kind,text,attachments_json,
       external_message_id,crm_message_id,crm_conversation_id,delivery_status,occurred_at,is_history,
-      crm_revision,is_edited,edited_at,cards_json,reply_to_message_id,reply_to_external_message_id,reply_to_crm_message_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+      crm_revision,is_edited,edited_at,cards_json,reply_to_message_id,reply_to_external_message_id,reply_to_crm_message_id,
+      reactions_json)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
     ON CONFLICT DO NOTHING RETURNING *`,[
     randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.channel,d.direction,customer?'customer':'support',
     customer?b.display_name || 'Customer':'365D4U Support',d.kind==='text'?'text':'media',d.text,JSON.stringify(crmFiles(d)),
     d.external_message_id,d.crm_message_id,d.crm_conversation_id,
     ['delivered','read'].includes(d.status ?? '')?'delivered':'sent',d.occurred_at,history,
     d.revision,d.is_edited,d.edited_at,JSON.stringify(d.cards),target?.id,d.reply_to_external_message_id,d.reply_to_crm_message_id,
+    JSON.stringify(d.reactions ?? []),
   ])
   return {m,target}
 }
@@ -127,10 +129,12 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
     crm_revision=$10,is_edited=$11,edited_at=$12,cards_json=$13,updated_at=now(),
     reply_to_message_id=coalesce(reply_to_message_id,$14),
     reply_to_external_message_id=coalesce($15,reply_to_external_message_id),
-    reply_to_crm_message_id=coalesce($16,reply_to_crm_message_id)
+    reply_to_crm_message_id=coalesce($16,reply_to_crm_message_id),
+    reactions_json=CASE WHEN $10>crm_revision THEN coalesce($17::jsonb,reactions_json) ELSE reactions_json END
     WHERE id=$1 RETURNING *`,[old.id,data.canonical_crm_id,data.crm_message_id,data.crm_conversation_id,status,
     data.text,data.kind==='text'?'text':'media',sameFiles,JSON.stringify(files),data.revision,data.is_edited,
-    data.edited_at,JSON.stringify(data.cards),target?.id,ref.reply_to_external_message_id,ref.reply_to_crm_message_id])
+    data.edited_at,JSON.stringify(data.cards),target?.id,ref.reply_to_external_message_id,ref.reply_to_crm_message_id,
+    JSON.stringify(data.reactions)])
   return {message:publicMessage(m,target)}
 }
 

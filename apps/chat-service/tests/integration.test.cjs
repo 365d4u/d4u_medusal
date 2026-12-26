@@ -1,5 +1,6 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
+const {createHmac} = require('node:crypto')
 const jwt = require('jsonwebtoken')
 const {runOnce} = require('graphile-worker')
 const {local,server,pause} = require('./local.cjs')
@@ -18,6 +19,10 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   const sql = async (s,args)=>(await pool.query(s,args)).rows
   const secret = 'test-webhook-'.repeat(4)
   const sent = []
+  const reactionsSent = []
+  const support = {actor_role:'support',emoji:'❤',reacted_at:'2026-12-26T07:35:00.123Z',operator_id:'private'}
+  const publicSupport = {actorRole:'support',emoji:'❤️',reactedAt:support.reacted_at}
+  const storedSupport = {actor_role:'support',emoji:'❤️',reacted_at:support.reacted_at}
   let fail = false
   let headSize = 13
   let historyReads = 0
@@ -58,7 +63,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
         crm_conversation_id:'c1',status:'sent',occurred_at:'2025-01-01T01:00:00Z'}
       return res.end(JSON.stringify({messages:next?[{...record,crm_message_id:'320',kind:'image',
         attachments:[{type:'image',url:'https://img.3654u.top/crm/message/demo.jpg'}]}]:
-        [{...record,crm_message_id:'319'},{...record,canonical_crm_id:'999',crm_message_id:'900',text:'private'}],
+        [{...record,crm_message_id:'319',reactions:[support]},{...record,canonical_crm_id:'999',crm_message_id:'900',text:'private'}],
         next_cursor:next?null:'cursor2'}))
     }
     if (req.method==='HEAD') {
@@ -68,7 +73,14 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     let body = ''
     for await (const chunk of req) body+=chunk
     const input = JSON.parse(body)
-    assert.equal(req.headers['x-chat-signature'],signature(secret,req.headers['x-chat-timestamp'],body))
+    assert.equal(req.headers['x-chat-signature'],'sha256='+createHmac('sha256',secret)
+      .update(req.headers['x-chat-timestamp']+'.'+body).digest('hex'))
+    assert.equal(req.headers['idempotency-key'],input.external_event_id)
+    if (input.event_type==='customer.reaction.updated') {
+      reactionsSent.push(input)
+      res.statusCode = fail?503:202
+      return res.end(JSON.stringify({accepted:true,duplicate:false,disposition:'enqueued',eventId:'3',traceId:'4'}))
+    }
     assert.equal(req.headers['idempotency-key'],input.external_message_id)
     sent.push(input)
     assert.equal(input.external_event_id,input.external_message_id)
@@ -382,6 +394,9 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.doesNotMatch(JSON.stringify(p),/private|originalUrl|https:/)
     const media = p.messages.find(m=>m.kind==='media')
     assert.equal(media.attachments.length,1)
+    assert.deepEqual(media.reactions,[])
+    assert.deepEqual(p.messages.find(m=>m.kind==='text').reactions,[publicSupport])
+    assert.deepEqual((await sql("SELECT reactions_json FROM chat_messages WHERE crm_message_id='319'"))[0].reactions_json,[storedSupport])
     await req(bob,'media/'+media.attachments[0].uploadId,null,404)
     assert.equal((await req(old,'bootstrap')).unreadCount,0)
     const page = await req(old,'messages?limit=1')
@@ -787,6 +802,186 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       await req(auth,'messages',{...body,context:{...context,client_platform:'android_app'}},409)
     }
   })
+  const react = (auth,id,action,emoji,status)=>req(auth,'messages/'+id+'/reaction',{action,emoji},status)
+  const reactionJobs = ()=>sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='deliver_reaction_to_crm'")
+  const nextUpsert = async stream=>{
+    const frame = await stream.next()
+    assert.match(frame,/event: message\.upserted/)
+    return JSON.parse(frame.split('data: ')[1]).message
+  }
+  await t.test('customer reactions preserve support, fan out to both devices and serialize rapid clicks without delivery',async test=>{
+    const auth = token('react','88001')
+    await req(auth,'bootstrap')
+    const data = {...event,canonical_crm_id:'88001',crm_message_id:'react-target',channel:'live_chat',reactions:[support]}
+    await sync('customer.visible_message.upserted',data)
+    const [original] = (await req(auth,'messages')).messages
+    assert.deepEqual(original.reactions,[publicSupport])
+    const devices = await Promise.all([open(auth,original.sequenceId),open(auth,original.sequenceId)])
+    test.after(()=>devices.forEach(device=>device.abort()))
+    await react(null,original.id,'add','❤',401)
+    await react(bob,original.id,'add','❤',404)
+    await react(auth,original.id,'add','a b',400)
+    // Simulate a clock pinned behind the previous write, including concurrent requests.
+    const previous = Date.now()+60000
+    await sql('UPDATE chat_messages SET customer_reaction_at=$2 WHERE id=$1',[original.id,new Date(previous)])
+    const at = n=>new Date(previous+n).toISOString()
+    let n = 0
+    for (const [action,emoji] of [['add',' ❤ '],['add','👍'],['remove','👍']]) {
+      const {message} = await react(auth,original.id,action,emoji)
+      n++
+      const customer = {actorRole:'customer',emoji:n===1?'❤️':'👍',reactedAt:at(n)}
+      assert.deepEqual(message,{...original,reactions:action==='remove'?[publicSupport]:[publicSupport,customer]})
+      for (const device of devices) assert.deepEqual(await nextUpsert(device),message)
+      assert.deepEqual((await req(auth,'messages')).messages,[message])
+      const [saved] = await sql('SELECT * FROM chat_messages WHERE id=$1',[original.id])
+      assert.equal(saved.customer_reaction_at.toISOString(),at(n))
+      assert.equal(saved.occurred_at.toISOString(),original.occurredAt)
+      assert.deepEqual(saved.reactions_json[0],storedSupport)
+    }
+    await react(auth,original.id,'remove','👍')
+    const clicks = await Promise.all(['🔥','🙂','🎉'].map(emoji=>react(auth,original.id,'add',emoji)))
+    assert.deepEqual(clicks.map(r=>r.message.reactions[1].reactedAt).sort(),[at(4),at(5),at(6)])
+    assert.deepEqual(await reactionJobs(),[])
+    await run()
+    assert.deepEqual(reactionsSent,[])
+    await sync('customer.visible_message.deleted',{canonical_crm_id:'88001',crm_message_id:data.crm_message_id,revision:1})
+    await react(auth,original.id,'add','❤',404)
+  })
+  await t.test('external channels reject reactions before any write and the reaction quota is per customer',async()=>{
+    const auth = token('react-external','88002')
+    await req(auth,'bootstrap')
+    for (const channel of ['whatsapp','instagram','imessage','email','facebook','apple_messages']) {
+      await sync('customer.visible_message.upserted',{...event,channel,canonical_crm_id:'88002',crm_message_id:'reaction-'+channel})
+      const [m] = (await req(auth,'messages?channel='+channel)).messages
+      assert.deepEqual(await react(auth,m.id,'add','👍',400),{code:'REACTION_NOT_SUPPORTED'})
+      await react(bob,m.id,'add','👍',404)
+    }
+    assert.deepEqual(await sql(`SELECT id FROM chat_messages WHERE medusa_customer_id='react-external'
+      AND (customer_reaction_at IS NOT NULL OR reactions_json<>'[]')`),[])
+    const other = token('react-quota')
+    const m = await send(other,'limit','reaction quota')
+    assert.deepEqual(m.reactions,[])
+    for (let i=0;i<30;i++) await react(other,m.id,'remove','❤')
+    await react(other,m.id,'add','❤',429)
+    await run()
+  })
+  await t.test('MQ reaction snapshots require a newer revision, preserve omitted fields and never queue outbound events',async test=>{
+    c.CRM_LIVE_CHAT_SEND_REACTIONS = true
+    test.after(()=>{ c.CRM_LIVE_CHAT_SEND_REACTIONS = false })
+    const auth = token('react-mq','88003')
+    const m = await send(auth,'mq','reaction echo')
+    await run()
+    const original = sent.at(-1)
+    const data = {...event,canonical_crm_id:'88003',channel:'live_chat',direction:'inbound',status:'received',
+      crm_message_id:'react-mq-message',external_message_id:original.external_message_id}
+    const stream = await open(auth,m.sequenceId)
+    test.after(()=>stream.abort())
+    const upsert = update=>sync('customer.visible_message.upserted',{...data,...update})
+    const verify = async reactions=>{
+      const pushed = await nextUpsert(stream)
+      assert.equal(pushed.id,m.id)
+      assert.deepEqual(pushed.reactions,reactions)
+      assert.match(await stream.next(),/message.status/)
+      assert.match(await stream.next(),/unread.updated/)
+      assert.deepEqual((await req(auth,'messages')).messages,[pushed])
+    }
+    await upsert({revision:3,reactions:[support]})
+    await verify([publicSupport])
+    await upsert({revision:2,reactions:[]})
+    await upsert({revision:3,reactions:[]})
+    await upsert({revision:4})
+    await verify([publicSupport])
+    const [row] = await sql('SELECT * FROM chat_messages WHERE id=$1',[m.id])
+    assert.deepEqual(row.reactions_json,[storedSupport])
+    assert.equal(row.customer_reaction_at,null)
+    await upsert({revision:5,reactions:[]})
+    await verify([])
+    assert.deepEqual(await reactionJobs(),[])
+    assert.deepEqual(reactionsSent,[])
+  })
+  await t.test('reaction outbox rolls back atomically and retries a signed event with stable target, identity and timestamp',async test=>{
+    c.CRM_LIVE_CHAT_SEND_REACTIONS = true
+    test.after(()=>{ c.CRM_LIVE_CHAT_SEND_REACTIONS = false; fail = false })
+    const auth = 'Bearer '+jwt.sign({sub:'react-send',flow_crm_id:'88004',cus_code:'CUS6291',
+      display_name:'Customer',verified_email:'react-send@example.test'},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    const message = await send(auth,'react-send','reaction delivery')
+    await run()
+    const original = sent.at(-1)
+    await echo(original)
+    await sql('ALTER SCHEMA graphile_worker RENAME TO paused')
+    try { await react(auth,message.id,'add','❤',503) }
+    finally { await sql('ALTER SCHEMA paused RENAME TO graphile_worker') }
+    const state = async()=> (await sql('SELECT reactions_json,customer_reaction_at FROM chat_messages WHERE id=$1',[message.id]))[0]
+    assert.deepEqual(await state(),{reactions_json:[],customer_reaction_at:null})
+    const added = await react(auth,message.id,'add','❤')
+    const [job] = await reactionJobs()
+    assert.match(job.key,/^evt_react_/)
+    fail = true
+    await run()
+    fail = false
+    assert.equal((await reactionJobs())[0].attempts,1)
+    await sql('SELECT graphile_worker.reschedule_jobs(ARRAY[$1::bigint],run_at:=now())',[job.id])
+    await run()
+    const expected = {schema_version:1,event_type:'customer.reaction.updated',external_event_id:job.key,
+      account_id:c.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:original.external_conversation_id,
+      medusa_customer_id:'react-send',crm_id:'88004',cus_code:'CUS6291',target_external_message_id:original.external_message_id,
+      target_crm_message_id:'crm_'+original.external_message_id,action:'add',emoji:'❤️',occurred_at:added.message.reactions[0].reactedAt}
+    assert.deepEqual(reactionsSent.slice(-2),[expected,expected])
+    await react(auth,message.id,'remove','❤️')
+    const [remove] = await reactionJobs()
+    assert.notEqual(remove.key,job.key)
+    await run()
+    const removedAt = (await state()).customer_reaction_at
+    assert.ok(removedAt.getTime()>Date.parse(expected.occurred_at))
+    assert.deepEqual(reactionsSent.at(-1),{...expected,external_event_id:remove.key,action:'remove',occurred_at:removedAt.toISOString()})
+    assert.deepEqual(await reactionJobs(),[])
+  })
+  await t.test('reaction delivery waits for queued messages and can target the external ID before MQ echo',async test=>{
+    c.CRM_LIVE_CHAT_SEND_REACTIONS = true
+    test.after(()=>{ c.CRM_LIVE_CHAT_SEND_REACTIONS = false })
+    const auth = token('react-queued','88006')
+    const m = await send(auth,'queued','waiting for acceptance')
+    await react(auth,m.id,'add','🎉')
+    const count = reactionsSent.length
+    const {deliver_reaction_to_crm} = tasks(pool,c,media,streams)
+    await runOnce({pgPool:pool,taskList:{deliver_reaction_to_crm},noHandleSignals:true})
+    const [delayed] = await reactionJobs()
+    assert.equal(delayed.attempts,1)
+    assert.equal(reactionsSent.length,count)
+    await run()
+    assert.equal(sent.at(-1).text,m.text)
+    await sql('SELECT graphile_worker.reschedule_jobs(ARRAY[$1::bigint],run_at:=now())',[delayed.id])
+    await run()
+    const delivered = reactionsSent.at(-1)
+    assert.equal(delivered.external_event_id,delayed.key)
+    assert.equal(delivered.target_external_message_id,sent.at(-1).external_message_id)
+    assert.equal(delivered.target_crm_message_id,null)
+    assert.deepEqual(await reactionJobs(),[])
+  })
+  await t.test('web-only reaction uses null CRM identity, accepts a CRM-only target and respects dry-run',async test=>{
+    c.CRM_LIVE_CHAT_SEND_REACTIONS = true
+    test.after(()=>{ c.CRM_LIVE_CHAT_SEND_REACTIONS = false })
+    const auth = 'Bearer '+jwt.sign({sub:'react-limited',flow_crm_id:null,cus_code:null,allow_crm_history:false,
+      display_name:'Customer',verified_email:null},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    await req(auth,'bootstrap')
+    await sql("UPDATE chat_customer_bindings SET live_chat_crm_id='88005',cus_code='STALE' WHERE medusa_customer_id='react-limited'")
+    await sync('customer.visible_message.upserted',{...event,channel:'live_chat',medusa_customer_id:'react-limited',
+      canonical_crm_id:'88005',crm_message_id:'react-remote'})
+    const [m] = (await req(auth,'messages')).messages
+    await react(auth,m.id,'add','🔥')
+    await run()
+    const delivered = reactionsSent.at(-1)
+    assert.equal(delivered.medusa_customer_id,'react-limited')
+    assert.equal(delivered.crm_id,null)
+    assert.equal(delivered.cus_code,null)
+    assert.equal(delivered.target_external_message_id,null)
+    assert.equal(delivered.target_crm_message_id,'react-remote')
+    const count = reactionsSent.length
+    await react(auth,m.id,'remove','🔥')
+    await run({...c,CRM_LIVE_CHAT_DRY_RUN:true})
+    assert.equal(reactionsSent.length,count)
+    assert.deepEqual(await reactionJobs(),[])
+  })
   await t.test('per-customer quotas and stale-session protections',async()=>{
     const auth = token('quota')
     for (let i=0;i<30;i++) await send(auth,'same','same body')
@@ -818,7 +1013,8 @@ test('channel migration upgrades existing rows and CHECK once without changing e
   const expected = await snapshot()
   expected[0].channel = channel
   await pool.query(`ALTER TABLE chat_messages DROP COLUMN reply_to_message_id,
-    DROP COLUMN reply_to_external_message_id,DROP COLUMN reply_to_crm_message_id`)
+    DROP COLUMN reply_to_external_message_id,DROP COLUMN reply_to_crm_message_id,
+    DROP COLUMN reactions_json,DROP COLUMN customer_reaction_at`)
   await migrate(pool)
   assert.deepEqual(await snapshot(),expected)
   await migrate(pool)

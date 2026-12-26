@@ -1,6 +1,7 @@
 import {
   chatBootstrap,
   chatPage,
+  chatReactionResponse,
   chatReadResponse,
   chatSessionResponse,
   chatStreamEvent,
@@ -12,6 +13,8 @@ import type {
   ActiveChatSession,
   ChatBootstrap,
   ChatPage,
+  ChatReactionRequest,
+  ChatReactionResponse,
   ChatSend,
   ChatSessionProbeResult,
   ChatStreamEvent,
@@ -362,6 +365,25 @@ export async function sendChatMessage(
   })
   if (!response.ok) throw await parseErrorResponse(response)
   return omniChatMessage.parse(await response.json())
+}
+
+export async function updateChatMessageReaction(
+  manager: LiveChatTokenManager,
+  messageId: string,
+  payload: ChatReactionRequest,
+  signal?: AbortSignal
+): Promise<ChatReactionResponse> {
+  const response = await manager.fetchAuthorized(
+    `/messages/${encodeURIComponent(messageId)}/reaction`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  )
+  if (!response.ok) throw await parseErrorResponse(response)
+  return chatReactionResponse.parse(await response.json())
 }
 
 export async function markChatRead(

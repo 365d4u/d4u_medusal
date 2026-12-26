@@ -7,6 +7,16 @@ export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/).refine(v => BigInt(v) <= 9223372036854775807n)
 const crmId = chatSequence.refine(v => v !== '0')
 const instant = z.iso.datetime({offset:true})
+const normalizedEmoji = z.string().trim().min(1).refine(value=>
+  !/[\s\p{Cc}\p{Cs}]/u.test(value) && Array.from(value).length<=32)
+  .transform(value=>value==='❤'?'❤️':value)
+export function normalizeReactionEmoji(value:string) {
+  return normalizedEmoji.parse(value)
+}
+export const chatReaction = z.strictObject({
+  emoji:normalizedEmoji,actorRole:z.enum(['customer','support']),reactedAt:instant,
+})
+export const chatReactionRequest = z.strictObject({action:z.enum(['add','remove']),emoji:normalizedEmoji})
 const context = z.strictObject({
   orderId:liveChatKey.optional(),productId:liveChatKey.optional(),
   client_platform:z.enum(['web','ios_app','android_app']).optional(),
@@ -36,10 +46,11 @@ export const chatReplyTo = z.strictObject({
 export const omniChatMessage = z.strictObject({
   id:liveChatKey,channel:liveChatChannel,direction,senderRole:z.enum(['customer','support']),
   senderDisplayName:z.string(),kind,text:z.string().nullable(),attachments:z.array(chatAttachment),
-  isEdited:z.boolean().optional(),editedAt:instant.nullish(),
+  reactions:z.array(chatReaction).default([]),isEdited:z.boolean().optional(),editedAt:instant.nullish(),
   cards:z.array(z.strictObject({type:z.string().optional(),title:z.string().optional(),description:z.string().optional()})).optional(),
   context,replyTo:chatReplyTo.nullish(),deliveryStatus,occurredAt:instant,sequenceId:chatSequence,
 })
+export const chatReactionResponse = z.strictObject({message:omniChatMessage})
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
   uploads:z.strictObject({mimeTypes:z.array(liveChatMime),maxBytes:z.int(),maxAttachments:z.int()}),
@@ -71,6 +82,9 @@ export const chatStreamEvent = z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('resync.required')}),
 ])
 export type OmniChatMessage = z.infer<typeof omniChatMessage>
+export type ChatReaction = z.infer<typeof chatReaction>
+export type ChatReactionRequest = z.infer<typeof chatReactionRequest>
+export type ChatReactionResponse = z.infer<typeof chatReactionResponse>
 export type ChatReplyTo = z.infer<typeof chatReplyTo>
 export type LiveChatClaims = z.infer<typeof liveChatClaims>
 export type ChatStreamEvent = z.infer<typeof chatStreamEvent>
