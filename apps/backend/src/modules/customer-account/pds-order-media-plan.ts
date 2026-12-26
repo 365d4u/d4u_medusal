@@ -15,6 +15,7 @@ const candidate = z.strictObject({
   width:z.int().positive().nullish(),height:z.int().positive().nullish(),duration_sec:z.number().nonnegative().nullish(),
   version_hint:z.union([z.int().positive(),z.string().max(64)]).nullish(),
   source_file_id:identifier,source_revision_id:identifier.nullable(),
+  source_created_at:z.iso.datetime({offset:true}).nullish(),
   source_sha1:z.string().regex(/^[0-9a-f]{40}$/i).nullish(),source_updated_at:z.iso.datetime({offset:true}).nullish(),
 }).refine(v=>v.byte_size<=orderStageMediaMaxBytes[v.media_type] && !!(v.source_revision_id || v.source_sha1))
 export const planRequest = z.strictObject({
@@ -34,7 +35,8 @@ type Media = {id:string,order_id:string|null,order_no:string,source_system:strin
   sort_order:number,updated_at:string,gallery_kind:Stage}
 type Version = {id:string,order_id:string,stage_bucket:Stage,version_no:number,updated_at:string}
 export type StageState = {order:Order,stage:Stage,media:Media[],versions:Version[]}
-type Planned = PdsObject & {source_report_id:string,source_updated_at:string|null,source_revision_hash:string}
+type Planned = PdsObject & {source_report_id:string,source_updated_at:string|null,source_created_at?:string,
+  source_revision_hash:string}
 export type Plan = {
   version:1,exp:number,actor_id:string,order_id:string,order_no:string,stage:Stage,
   mode:'replace_croper'|'insert_empty'|'append_pds',replace_ids:string[],retained_hash:string,
@@ -98,15 +100,53 @@ export function protection({media}:StageState) {
   if (media.some(otherSource)) return 'skipped_existing_other_source'
 }
 
-function versionNumber(hint:Candidate['version_hint']) {
-  if (hint==null) return 1
-  if (hint==='二稿') return 2
-  if (hint==='三稿') return 3
-  const match = /^v?([1-9]\d{0,5})$/i.exec(String(hint))
-  return match ? Number(match[1]) : 0
+function ordinal(label:string) {
+  if (/^\d+$/.test(label)) return Number(label)
+  const digits = '零一二三四五六七八九'
+  if (label.length===1 && digits.includes(label)) return digits.indexOf(label)
+  const tens = /^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/.exec(label)
+  return tens ? 10*digits.indexOf(tens[1] || '一')+digits.indexOf(tens[2]) : NaN
 }
 
-type Decision = {order_no:string,stage:Stage,duplicate_count:number,other_sources:string[],status:string,plan?:Plan}
+// Ranks describe relative order in this manifest, never absolute database versions.
+function revisionRank(hint:Candidate['version_hint']) {
+  const label = String(hint??'').normalize('NFKC').trim()
+  if (!label || /^(首稿|初稿)$/.test(label)) return 0
+  if (/^(generic_revision|修改稿|改稿|[-_]?改)$/.test(label)) return 1
+  if (label==='终稿') return Infinity
+  const revision = /^-?改(.+)$/.exec(label)
+  const draft = /^第?(.+)稿$/.exec(label)
+  const n = ordinal(revision?.[1] ?? draft?.[1] ?? label.replace(/^v/i,''))
+  return Number.isSafeInteger(n) && n>0 ? (revision ? n : n-1) : -1
+}
+
+function rankedGroups(group:Candidate[]) {
+  const groups = new Map<number,Candidate[]>()
+  for (const row of group) {
+    const rank = revisionRank(row.version_hint)
+    if (!groups.has(rank)) groups.set(rank,[])
+    groups.get(rank)!.push(row)
+  }
+  return [...groups].sort(([a],[b])=>a-b).map(([rank,rows])=>{
+    const times = rows.map(r=>r.source_created_at??r.source_updated_at).filter(t=>t!=null).map(Date.parse)
+    return {rank,rows,first:Math.min(...times),last:Math.max(...times),complete:times.length===rows.length}
+  })
+}
+
+function conflictingRanks(groups:ReturnType<typeof rankedGroups>) {
+  let latest = -Infinity
+  for (const [i,group] of groups.entries()) {
+    if (group.rank<0) return true
+    if (i && groups[i-1].last-group.first>10*60_000) return true
+    // A final label needs positive evidence that it follows every other draft.
+    if (i && group.rank===Infinity && (groups.some(g=>!g.complete) || group.first<=latest)) return true
+    latest = Math.max(latest,group.last)
+  }
+  return false
+}
+
+type Decision = {order_no:string,stage:Stage,duplicate_count:number,other_sources:string[],status:string,
+  advances_version?:boolean,plan?:Plan}
 export function decide(state:StageState|undefined,group:Candidate[],actor_id:string):Decision {
   const {order_no,stage} = group[0]
   const result = {order_no,stage,duplicate_count:0,other_sources:[] as string[]}
@@ -123,45 +163,55 @@ export function decide(state:StageState|undefined,group:Candidate[],actor_id:str
   const replace_ids = replaceIds(state)
   // Only retained files occupy slots. A matching old URL still needs a verified PDS registration.
   const media = state.media.filter(m=>m.source_system==='pds_order_media')
+  const existing = new Set<string>()
+  const counts = new Map<number,number>()
   for (const m of media) {
     const r2_key = m.media_url.slice(orderStageMediaOrigin.length+1)
     if (!orderStageMediaCommitRequest.safeParse({stage_bucket:stage,version_no:m.version_no,
       media_type:m.media_type,media_url:m.media_url,r2_key,is_visible:true}).success)
       return {...result,status:'needs_review_existing_legacy_media'}
+    // Canonical keys end in /<sha256>.<ext>. Deduplicate across all versions and extensions.
+    existing.add(r2_key.slice(r2_key.lastIndexOf('/')+1,r2_key.lastIndexOf('.')))
+    counts.set(m.version_no,(counts.get(m.version_no)??0)+1)
   }
-  const counts = new Map<number,number>()
-  for (const m of media) counts.set(m.version_no,(counts.get(m.version_no)??0)+1)
-  const latest = Math.max(1,...counts.keys())
-  const urls = new Set(media.map(m=>m.media_url)), reports = new Set(media.map(m=>m.source_report_id))
-  const unique = new Map<string,Planned>()
-  let ambiguous = versions.some(v=>!state.media.some(m=>m.version_no===v.version_no) &&
-      !(replace_ids.length && v.version_no===1)) ||
+  const previousVersion = Math.max(0,...counts.keys())
+  let latest = previousVersion
+  const reports = new Set(media.map(m=>m.source_report_id))
+  const sizes = new Map<string,number>()
+  const items:Planned[] = []
+  const groups = rankedGroups(group)
+  // Check timestamps on the full batch, including an initial draft already online.
+  let ambiguous = conflictingRanks(groups) ||
+    versions.some(v=>!state.media.some(m=>m.version_no===v.version_no) && v.version_no!==1) ||
     state.media.some(m=>m.stage_version_id && !versions.some(v=>v.id===m.stage_version_id && v.version_no===m.version_no))
-  for (const row of group) {
-    const {content_sha256,media_type,byte_size,source_updated_at,version_hint} = row
-    const r2_key = orderStageMediaKey({stage_bucket:stage,content_sha256,content_type:pdsMime(media_type)})
-    const version_no = versionNumber(version_hint)
-    const source_report_id = hash([order_id,stage,version_no,r2_key])
-    const previous = unique.get(r2_key)
-    if (previous && previous.byte_size!==byte_size) throw new AccountError(400,'PDS_SIZE_CONFLICT')
-    if (previous || urls.has(orderStageMediaOrigin+'/'+r2_key) || reports.has(source_report_id)) {
-      result.duplicate_count++
-      continue
+  for (const {rank,rows} of groups) {
+    // Only a net addition consumes a version. Unmarked backfills stay on the latest version.
+    const version_no = rank===0 ? Math.max(1,latest) : latest+1
+    for (const row of rows) {
+      const {content_sha256,media_type,byte_size} = row
+      const r2_key = orderStageMediaKey({stage_bucket:stage,content_sha256,content_type:pdsMime(media_type)})
+      const previous = sizes.get(content_sha256)
+      if (previous && previous!==byte_size) throw new AccountError(400,'PDS_SIZE_CONFLICT')
+      sizes.set(content_sha256,byte_size)
+      if (previous || existing.has(content_sha256)) {
+        result.duplicate_count++
+        continue
+      }
+      const source_report_id = hash([order_id,stage,version_no,r2_key])
+      if (reports.has(source_report_id) || version_no>2147483647) ambiguous = true
+      items.push({r2_key,stage,content_sha256,byte_size,media_type,version_no,source_report_id,
+        source_updated_at:row.source_updated_at??null,source_created_at:row.source_created_at??undefined,
+        source_revision_hash:hash([row.source_file_id,row.source_revision_id,row.source_sha1])})
+      counts.set(version_no,(counts.get(version_no)??0)+1)
+      latest = version_no
     }
-    if (!version_no || version_no<latest) ambiguous = true
-    unique.set(r2_key,{r2_key,stage,content_sha256,byte_size,media_type,version_no,source_report_id,
-      source_updated_at:source_updated_at??null,source_revision_hash:hash([row.source_file_id,row.source_revision_id,row.source_sha1])})
-    counts.set(version_no,(counts.get(version_no)??0)+1)
   }
-  if (!unique.size) return {...result,status:'already_committed'}
-  // Only explicit, consecutive revisions can advance a stage. Never fill an empty operator version.
-  const sequence = [...counts.keys()].sort((a,b)=>a-b)
-  if (ambiguous || sequence.some((v,i)=>v!==i+1)) return {...result,status:'needs_review_version'}
+  if (!items.length) return {...result,status:'already_committed'}
+  if (ambiguous) return {...result,status:'needs_review_version'}
   if ([...counts.values()].some(n=>n>stageMediaLimit(stage))) return {...result,status:'needs_review_capacity'}
-  const items = [...unique.values()].sort((a,b)=>a.version_no-b.version_no)
   const plan:Plan = {version:1,exp:Math.floor(Date.now()/1000)+1800,actor_id,order_id,order_no,stage,
     target_version_no:items[0].version_no,precondition_snapshot_hash:snapshot(state),
     mode:replace_ids.length?'replace_croper':media.length?'append_pds':'insert_empty',
     replace_ids,retained_hash:retainedHash(media),items}
-  return {...result,status:'ready',plan}
+  return {...result,status:'ready',advances_version:latest>Math.max(1,previousVersion),plan}
 }

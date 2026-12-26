@@ -8,6 +8,8 @@ import { mirroredMediaSource } from './order-stage-media'
 
 export type PdsActor = {id:string,cli:boolean}
 
+const targetVersions = (items:PdsObject[])=>[...new Set(items.map(item=>item.version_no))]
+
 export async function planPdsMedia(database:AccountDatabase,body:unknown,actor:PdsActor) {
   const {items,check_r2} = planRequest.parse(body)
   const groups = new Map<string,typeof items>()
@@ -27,6 +29,7 @@ export async function planPdsMedia(database:AccountDatabase,body:unknown,actor:P
     if (!plan) return {...detail,mode:null,replace_count:0,insertable_count:0,r2_keys:[]}
     additions.push(...plan.items)
     return {...detail,mode:plan.mode,replace_count:plan.replace_ids.length,
+      target_version_nos:targetVersions(plan.items),
       insertable_count:plan.items.length,r2_keys:plan.items.map(i=>i.r2_key),plan_token:signPlan(plan)}
   })
   const objects = check_r2 ? await mapPdsObjects(additions,item=>inspectPdsObject(item,false)) : []
@@ -37,6 +40,8 @@ export async function planPdsMedia(database:AccountDatabase,body:unknown,actor:P
   return {details,objects,summary:{
     other_source_stages:Object.fromEntries(sources),
     insert_empty_stages:details.filter(d=>d.mode==='insert_empty').length,
+    append_pds_stages:details.filter(d=>d.mode==='append_pds').length,
+    advanced_version_stages:details.filter(d=>d.advances_version).length,
     replace_croper_stages:details.filter(d=>d.mode==='replace_croper').length,
     replace_croper_rows:details.reduce((n,d)=>n+d.replace_count,0),
     importable_orders:new Set(details.filter(d=>d.status==='ready').map(d=>d.order_no)).size,
@@ -106,6 +111,7 @@ export async function commitPdsMedia(database:AccountDatabase,body:unknown,actor
     const positions = new Map<number,number>()
     for (const row of retained)
       positions.set(row.version_no,Math.max(positions.get(row.version_no)??-1,row.sort_order))
+    const previousVersion = Math.max(1,...positions.keys())
     for (const item of additions) {
       const {version_no,media_type,source_report_id,source_updated_at} = item
       if (!versions.has(version_no)) {
@@ -122,7 +128,7 @@ export async function commitPdsMedia(database:AccountDatabase,body:unknown,actor
         VALUES ($1,$2,$3,'pds_order_media',$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),true)
         ON CONFLICT (source_system,source_report_id) DO NOTHING RETURNING id`,
         [newId('OSM'),order_id,order_no,source_report_id,stage,media_type,media_type==='video'?'video':'orig',
-          mediaUrl(item),version_no,versions.get(version_no),position,source_updated_at])
+          mediaUrl(item),version_no,versions.get(version_no),position,source_updated_at??item.source_created_at??null])
       if (!rows.length) throw new AccountError(409,'PDS_RECEIPT_CONFLICT')
     }
     // The queue stores a logical reference without a foreign key. Keep that version
@@ -139,7 +145,9 @@ export async function commitPdsMedia(database:AccountDatabase,body:unknown,actor
         resource_id,status_code,outcome,duration_ms,safe_summary_json)
       VALUES ($1,$2,$3,$4,$5,'POST',$6,$7,'pds_order_media',$8,200,'success',0,$9)`,
       [randomUUID(),randomUUID(),actor.cli?'cli_staff':'staff',actor.id,actor.cli?'cli':'admin_web',route,plan.mode,
-        order_id,{batch_id,order_id,stage,inserted_count:additions.length,replaced_count:ids.length}])
+        order_id,{batch_id,order_id,stage,target_version_nos:targetVersions(additions),
+          advances_version:additions.some(i=>i.version_no>previousVersion),
+          inserted_count:additions.length,replaced_count:ids.length}])
     return result('committed',additions.length,ids.length)
   }))
 }
