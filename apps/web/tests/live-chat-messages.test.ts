@@ -52,10 +52,18 @@ test('an empty conversation has a writable composer on the account page and in t
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@/components/contact/ContactChannelsProvider': { useContactChannels: () => ({ surfaces: { quick: [] } }) },
     '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+    '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+    '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
-    '@/lib/live-chat': { sanitizeProductContext: () => null, formatChannelFilterLabel: String },
+    '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+    '@/lib/live-chat': {
+      sanitizeProductContext: () => null,
+      formatChannelFilterLabel: String,
+      formatChannelHeaderTag: () => null,
+      shouldGroupChatMessages: () => false,
+    },
     '@/hooks/useOmniChat': { useOmniChat: () => ({
-      availableChannels: ['live_chat'], messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
+      availableChannels: ['live_chat'], channel: 'all', messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
     }) },
   }
   const exports = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }

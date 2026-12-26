@@ -845,10 +845,15 @@ export function formatReplyChannelBadge(channel: LiveChatChannel): string | null
   return `via ${CHANNEL_DISPLAY_NAMES[channel]}`
 }
 
+export function formatChannelHeaderTag(channel: LiveChatChannel): string | null {
+  if (channel === 'live_chat') return null
+  return CHANNEL_DISPLAY_NAMES[channel] ?? null
+}
+
 export function formatReplySenderLabel(
   replyTo: Pick<ChatReplyTo, 'senderRole'>
 ): string {
-  return replyTo.senderRole === 'customer' ? 'You' : '365D4U Support'
+  return replyTo.senderRole === 'customer' ? 'You' : 'Concierge'
 }
 
 export function buildReplyToPreview(
@@ -866,13 +871,30 @@ export function buildReplyToPreview(
     senderRole: message.senderRole,
     senderDisplayName:
       message.senderRole === 'support'
-        ? '365D4U Support'
+        ? '365D4U Concierge'
         : message.senderDisplayName || 'You',
     kind: message.kind,
     text: trimmedText,
     deleted: false,
     attachmentCount: message.attachments.length,
   }
+}
+
+const MESSAGE_GROUP_WINDOW_MS = 5 * 60 * 1000
+
+export function shouldGroupChatMessages(
+  prev: Pick<ClientChatMessage, 'senderRole' | 'channel' | 'occurredAt'> | null | undefined,
+  next: Pick<ClientChatMessage, 'senderRole' | 'channel' | 'occurredAt'>
+): boolean {
+  if (!prev) return false
+  if (prev.senderRole !== next.senderRole) return false
+  if (prev.channel !== next.channel) return false
+  if (getDateKey(prev.occurredAt) !== getDateKey(next.occurredAt)) return false
+  const prevMs = Date.parse(prev.occurredAt)
+  const nextMs = Date.parse(next.occurredAt)
+  if (!Number.isFinite(prevMs) || !Number.isFinite(nextMs)) return false
+  const delta = nextMs - prevMs
+  return delta >= 0 && delta <= MESSAGE_GROUP_WINDOW_MS
 }
 
 export function formatReplyPreviewText(

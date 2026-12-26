@@ -10,34 +10,37 @@ import {
   useState,
   type ChangeEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from 'react'
 import Link from 'next/link'
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronRight,
-  ExternalLink,
-  FileText,
-  Headphones,
-  ImageIcon,
-  ImagePlus,
-  Loader2,
-  Maximize2,
-  MessageCircle,
-  MoreHorizontal,
-  Plus,
-  RefreshCw,
-  Reply,
-  RotateCcw,
-  ShoppingBag,
-  Smile,
-  SmilePlus,
-  Video,
-  X,
-} from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { ChatEmojiPicker } from '@/components/live-chat/ChatEmojiPicker'
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  AudioIcon,
+  BagIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  EmojiIcon,
+  ExpandIcon,
+  ExternalLinkIcon,
+  FileIcon,
+  MessageBubbleIcon,
+  MoreHorizontalIcon,
+  PhotoIcon,
+  PlusIcon,
+  RefreshIcon,
+  ReplyIcon,
+  RetryIcon,
+  SendArrowIcon,
+  SpinnerIcon,
+  VideoIcon,
+} from '@/components/live-chat/ChatIcons'
 import {
   ChannelGlyph,
   getChannelDisplayLabel,
@@ -55,10 +58,9 @@ import {
   buildReplyToPreview,
   canReactToMessage,
   formatChannelFilterLabel,
+  formatChannelHeaderTag,
   formatDateDivider,
-  formatExternalChannelBadge,
   formatMessageTime,
-  formatReplyChannelBadge,
   formatReplyPreviewText,
   formatReplySenderLabel,
   getCustomerReactionEmoji,
@@ -66,6 +68,7 @@ import {
   lookupCachedProductContext,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
+  shouldGroupChatMessages,
   type ChatReplyTo,
   type ClientChatMessage,
   type LiveChatAttachment,
@@ -76,7 +79,6 @@ import {
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import { subscribeSessionChanges } from '@/lib/store-api'
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
-import { useRouter } from 'next/navigation'
 
 export interface OmniLiveChatProps {
   variant: 'drawer' | 'page'
@@ -122,19 +124,19 @@ function QuickChannelsPopover({
   return (
     <div
       data-testid="live-chat-external-channels"
-      className="border-b border-[#EFECE6] bg-[#FAF9F7] px-3.5 py-2.5"
+      className="border-b border-[#ebe6de] bg-[#fcfbf9] px-4 py-2.5"
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6E6A63]">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#8a8278]">
           Other ways to reach us
         </span>
         <button
           type="button"
           onClick={onClose}
           aria-label="Hide other channels"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#6E6A63] hover:bg-[#EFECE6] hover:text-[#0B0B0B] cursor-pointer"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <CloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
       <div className="grid grid-cols-2 gap-1.5">
@@ -148,20 +150,20 @@ function QuickChannelsPopover({
             target={def.external ? '_blank' : undefined}
             rel={def.external ? 'noopener noreferrer' : undefined}
             onClick={onClose}
-            className="flex items-center gap-2 rounded-xl border border-[#E5E2DC] bg-white px-2.5 py-2 text-left no-underline transition-colors hover:bg-[#F4F2EE]"
+            className="flex items-center gap-2 rounded-[12px] border border-[#ebe6de] bg-white px-2.5 py-2 text-left no-underline transition-colors hover:border-[#dfd9cf] hover:bg-[#faf9f6]"
           >
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-white">
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white">
               <ChannelGlyph id={id} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-semibold text-[#0B0B0B]">
+              <span className="block truncate text-[12px] font-medium text-[#0b0b0b]">
                 {getChannelDisplayLabel(def)}
               </span>
-              <span className="block truncate text-[10.5px] text-[#6E6A63]">
+              <span className="block truncate text-[10.5px] text-[#7c756b]">
                 {def.displayValue}
               </span>
             </span>
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#8A867E]" aria-hidden="true" />
+            <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[#9a9389]" />
           </TrackedContactLink>
         ))}
       </div>
@@ -246,10 +248,10 @@ function PrivateChatMediaItem({
   if (attachment.type !== 'image') {
     const Icon =
       attachment.type === 'video'
-        ? Video
+        ? VideoIcon
         : attachment.type === 'audio'
-          ? Headphones
-          : FileText
+          ? AudioIcon
+          : FileIcon
     const label =
       attachment.type === 'video'
         ? 'Video attachment'
@@ -258,7 +260,7 @@ function PrivateChatMediaItem({
           : 'File attachment'
     return (
       <div className="flex items-center gap-2 text-xs font-medium opacity-85">
-        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <Icon className="h-4 w-4 shrink-0" />
         <span>{label}</span>
       </div>
     )
@@ -267,7 +269,7 @@ function PrivateChatMediaItem({
   if (attachment.mediaState === 'unavailable') {
     return (
       <div className="flex items-center gap-2 text-xs font-medium opacity-80">
-        <ImageIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <PhotoIcon className="h-4 w-4 shrink-0" />
         <span>Photo unavailable</span>
       </div>
     )
@@ -280,7 +282,7 @@ function PrivateChatMediaItem({
         onClick={() => void loadPhoto()}
         className="inline-flex items-center gap-1.5 text-xs underline underline-offset-2 cursor-pointer"
       >
-        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+        <RetryIcon className="h-3.5 w-3.5" />
         Retry photo
       </button>
     )
@@ -298,7 +300,7 @@ function PrivateChatMediaItem({
           setExpanded(true)
           dialogRef.current?.showModal()
         }}
-        className="block overflow-hidden rounded-xl bg-black/5 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A059]"
+        className="block overflow-hidden rounded-[10px] bg-black/5 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b89b67]"
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -310,11 +312,11 @@ function PrivateChatMediaItem({
             referrerPolicy="no-referrer"
             data-testid="live-chat-media-photo"
             onError={() => setFailed(true)}
-            className="block max-h-56 w-52 max-w-full rounded-xl object-cover"
+            className="block max-h-56 w-52 max-w-full rounded-[10px] object-cover"
           />
         ) : (
-          <span className="flex h-36 w-52 max-w-full items-center justify-center rounded-xl bg-[#EAE6DF]/60 text-[#6E6A63]">
-            <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+          <span className="flex h-36 w-52 max-w-full items-center justify-center rounded-[10px] bg-[#ebe6de]/70 text-[#7c756b]">
+            <SpinnerIcon className="h-5 w-5 animate-spin" />
           </span>
         )}
       </button>
@@ -331,9 +333,9 @@ function PrivateChatMediaItem({
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label="Close photo"
-          className="absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0B0B0B] text-white cursor-pointer"
+          className="absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
         >
-          <X className="h-5 w-5" aria-hidden="true" />
+          <CloseIcon className="h-[18px] w-[18px]" />
         </button>
         {expanded && src ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -373,10 +375,10 @@ function ProductContextMessageCard({
   if (cached) {
     const inner = (
       <div
-        className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+        className={`flex items-center gap-2.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors ${
           mine
             ? 'border-white/15 bg-white/10 text-white hover:bg-white/15'
-            : 'border-[#E5E2DC] bg-white text-[#0B0B0B] hover:bg-[#FAF9F7]'
+            : 'border-[#ebe6de] bg-white text-[#0b0b0b] hover:bg-[#fcfbf9]'
         }`}
       >
         {safeImage ? (
@@ -384,30 +386,30 @@ function ProductContextMessageCard({
           <img
             src={safeImage}
             alt={cached.title || 'Product'}
-            width={44}
-            height={44}
+            width={42}
+            height={42}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
-            className="h-11 w-11 shrink-0 rounded-lg object-cover bg-[#F4F2EE]"
+            className="h-[42px] w-[42px] shrink-0 rounded-[8px] object-cover bg-[#f4f2ee]"
           />
         ) : (
           <span
-            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${
-              mine ? 'bg-white/15 text-white' : 'bg-[#F4F2EE] text-[#0B0B0B]'
+            className={`inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[8px] ${
+              mine ? 'bg-white/15 text-white' : 'bg-[#f4f2ee] text-[#0b0b0b]'
             }`}
           >
-            <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+            <BagIcon className="h-4 w-4" />
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <p className="m-0 truncate text-[12.5px] font-semibold leading-snug">
+          <p className="m-0 truncate text-[12.5px] font-medium leading-snug">
             {cached.title || 'Selected piece'}
           </p>
           {cached.priceLabel ? (
             <p
               className={`m-0 mt-0.5 truncate text-[11px] ${
-                mine ? 'text-white/75' : 'text-[#6E6A63]'
+                mine ? 'text-white/75' : 'text-[#7c756b]'
               }`}
             >
               {cached.priceLabel}
@@ -415,9 +417,8 @@ function ProductContextMessageCard({
           ) : null}
         </div>
         {safeHref ? (
-          <ExternalLink
-            className={`h-3.5 w-3.5 shrink-0 ${mine ? 'text-white/70' : 'text-[#6E6A63]'}`}
-            aria-hidden="true"
+          <ExternalLinkIcon
+            className={`h-3.5 w-3.5 shrink-0 ${mine ? 'text-white/70' : 'text-[#7c756b]'}`}
           />
         ) : null}
       </div>
@@ -440,13 +441,13 @@ function ProductContextMessageCard({
 
   return (
     <div
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium ${
+      className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[11.5px] font-medium ${
         mine
           ? 'border-white/20 bg-white/10 text-white/90'
-          : 'border-[#E5E2DC] bg-white text-[#4A463F]'
+          : 'border-[#ebe6de] bg-white text-[#4e4942]'
       }`}
     >
-      <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <BagIcon className="h-3.5 w-3.5 shrink-0" />
       <span>
         {context?.orderId ? `Order ${context.orderId}` : 'Product inquiry'}
       </span>
@@ -464,42 +465,40 @@ function QuotedReplyBlock({
   onJumpToMessage: (messageId: string) => void
 }) {
   const senderLabel = formatReplySenderLabel(replyTo)
-  const channelBadge = formatReplyChannelBadge(replyTo.channel)
+  const channelTag = formatChannelHeaderTag(replyTo.channel)
   const preview = formatReplyPreviewText(replyTo)
   const canJump = !replyTo.deleted
 
   const containerClasses = mine
-    ? `w-full rounded-xl border-l-2 px-2.5 py-1.5 text-left transition-colors ${
+    ? `w-full rounded-[8px] border-l-2 px-2.5 py-1.5 text-left transition-colors ${
         replyTo.deleted
-          ? 'border-l-[#6E6A63] bg-[#1A1A1A] text-white/70'
-          : 'border-l-[#C5A059] bg-[#1E1E1E] text-white hover:bg-[#282828] cursor-pointer'
+          ? 'border-l-[#6e6a63] bg-[#181818] text-white/65'
+          : 'border-l-[#c5ab7a] bg-[#1b1b1b] text-white hover:bg-[#242424] cursor-pointer'
       }`
-    : `w-full rounded-xl border border-[#EAE6DF] border-l-2 px-2.5 py-1.5 text-left transition-colors ${
+    : `w-full rounded-[8px] border-l-2 px-2.5 py-1.5 text-left transition-colors ${
         replyTo.deleted
-          ? 'border-l-[#B8B3AA] bg-white text-[#78746C]'
-          : 'border-l-[#C5A059] bg-white text-[#0B0B0B] hover:bg-[#FAF9F7] cursor-pointer'
+          ? 'border-l-[#c2bbb0] bg-[#f3f0ea] text-[#8a8278]'
+          : 'border-l-[#b89b67] bg-[#f3efe8] text-[#0b0b0b] hover:bg-[#ede7dd] cursor-pointer'
       }`
 
   const content = (
     <>
       <div className="flex items-center gap-1.5 text-[10.5px] leading-tight">
         <span
-          className={`font-semibold truncate ${
-            mine ? 'text-white/90' : 'text-[#0B0B0B]'
+          className={`font-medium truncate ${
+            mine ? 'text-white/90' : 'text-[#2c2824]'
           }`}
         >
           {senderLabel}
         </span>
-        {channelBadge ? (
+        {channelTag ? (
           <span
             data-testid="live-chat-reply-channel-badge"
-            className={`shrink-0 rounded-full px-1.5 py-[0.5px] text-[9.5px] font-medium ${
-              mine
-                ? 'bg-[#2C2C2C] text-white/75'
-                : 'border border-[#E5E2DC] bg-[#FAF9F7] text-[#6E6A63]'
+            className={`shrink-0 text-[9px] font-medium uppercase tracking-[0.09em] ${
+              mine ? 'text-white/55' : 'text-[#8a8278]'
             }`}
           >
-            {channelBadge}
+            {channelTag}
           </span>
         ) : null}
       </div>
@@ -508,11 +507,11 @@ function QuotedReplyBlock({
         className={`m-0 mt-0.5 line-clamp-2 text-[12px] leading-[1.35] [overflow-wrap:anywhere] ${
           preview.isDeleted
             ? mine
-              ? 'italic text-white/60'
-              : 'italic text-[#78746C]'
+              ? 'italic text-white/55'
+              : 'italic text-[#8a8278]'
             : mine
               ? 'text-white/75'
-              : 'text-[#59554E]'
+              : 'text-[#5c564e]'
         }`}
       >
         {preview.text}
@@ -539,7 +538,7 @@ function QuotedReplyBlock({
       data-reply-target-id={replyTo.id}
       onClick={() => onJumpToMessage(replyTo.id)}
       aria-label={`Jump to quoted message from ${senderLabel}`}
-      className={`block ${containerClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A059]`}
+      className={`block ${containerClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b89b67]`}
     >
       {content}
     </button>
@@ -548,13 +547,14 @@ function QuotedReplyBlock({
 
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
+  isGroupStart,
   isHighlighted,
-  isReactionBarOpen,
+  isActionBarOpen,
   isReactionPickerExpanded,
   reactionPlacement,
-  onOpenReactionBar,
-  onToggleReactionPickerExpanded,
-  onCloseReactionBar,
+  onToggleActionBar,
+  onOpenExtendedReactionPicker,
+  onCloseActionBar,
   onToggleReaction,
   onReply,
   onJumpToMessage,
@@ -562,13 +562,14 @@ const ChatMessageRow = memo(function ChatMessageRow({
   resolveMediaUrl,
 }: {
   message: ClientChatMessage
+  isGroupStart: boolean
   isHighlighted: boolean
-  isReactionBarOpen: boolean
+  isActionBarOpen: boolean
   isReactionPickerExpanded: boolean
   reactionPlacement: 'top' | 'bottom'
-  onOpenReactionBar: (messageId: string, anchorEl: HTMLElement | null) => void
-  onToggleReactionPickerExpanded: () => void
-  onCloseReactionBar: () => void
+  onToggleActionBar: (messageId: string, anchorEl: HTMLElement | null) => void
+  onOpenExtendedReactionPicker: (messageId: string, anchorEl: HTMLElement | null) => void
+  onCloseActionBar: () => void
   onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: ClientChatMessage) => void
   onJumpToMessage: (messageId: string) => void
@@ -576,7 +577,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   resolveMediaUrl: (uploadId: string) => Promise<string>
 }) {
   const mine = message.senderRole === 'customer'
-  const externalBadge = formatExternalChannelBadge(message.channel)
+  const channelTag = formatChannelHeaderTag(message.channel)
   const isSending = message.localStatus === 'sending'
   const isFailed = message.localStatus === 'failed' || message.deliveryStatus === 'failed'
   const canReply = !message.localStatus
@@ -612,52 +613,30 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const handleSelectReaction = useCallback(
     (emoji: string) => {
       onToggleReaction(message.id, emoji)
-      onCloseReactionBar()
+      onCloseActionBar()
     },
-    [message.id, onCloseReactionBar, onToggleReaction]
+    [message.id, onCloseActionBar, onToggleReaction]
   )
 
-  const actionBarDesktop =
-    canReply || canReact ? (
-      <div
-        data-testid="live-chat-message-actions"
-        data-reaction-popover-root={isReactionBarOpen ? 'true' : undefined}
-        className={`hidden md:inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#E5E2DC] bg-white p-0.5 shadow-[0_2px_8px_rgba(11,11,11,0.06)] transition-opacity ${
-          isReactionBarOpen
-            ? 'opacity-100'
-            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-        }`}
-      >
-        {canReact ? (
-          <button
-            type="button"
-            aria-label="React to message"
-            aria-expanded={isReactionBarOpen}
-            aria-haspopup="menu"
-            data-testid="live-chat-react-btn"
-            onClick={(e) => onOpenReactionBar(message.id, e.currentTarget)}
-            className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
-              isReactionBarOpen
-                ? 'bg-[#0B0B0B] text-white'
-                : 'text-[#6E6A63] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
-            }`}
-          >
-            <SmilePlus className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        ) : null}
-        {canReply ? (
-          <button
-            type="button"
-            aria-label="Reply to message"
-            data-testid="live-chat-reply-btn"
-            onClick={() => onReply(message)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#6E6A63] transition-colors hover:bg-[#F4F2EE] hover:text-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
-          >
-            <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        ) : null}
-      </div>
-    ) : null
+  const handleBubbleTap = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!canReply && !canReact) return
+      const target = event.target as Element | null
+      if (target?.closest('a, button, dialog, input, textarea')) return
+      if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+        const selection = window.getSelection()
+        if (selection && selection.toString().length > 0) return
+      }
+      onToggleActionBar(message.id, event.currentTarget)
+    },
+    [canReact, canReply, message.id, onToggleActionBar]
+  )
+
+  const showFloatingCapsule = canReply || canReact
+  const capsuleVisibleClass =
+    isActionBarOpen || isReactionPickerExpanded
+      ? 'opacity-100 pointer-events-auto'
+      : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
 
   return (
     <div
@@ -665,73 +644,160 @@ const ChatMessageRow = memo(function ChatMessageRow({
       data-message-id={message.id}
       data-side={mine ? 'customer' : 'support'}
       data-channel={message.channel}
+      data-group-start={isGroupStart ? 'true' : 'false'}
       data-highlighted={isHighlighted ? 'true' : undefined}
-      className={`group flex flex-col gap-1 rounded-2xl transition-colors duration-300 ${
+      className={`group flex flex-col rounded-[16px] transition-colors duration-300 ${
         mine ? 'items-end' : 'items-start'
       } ${
         isHighlighted
-          ? 'bg-[#FAF6EE] ring-2 ring-[#C5A059] p-1.5 -m-1.5'
+          ? 'bg-[#faf6ee] ring-1 ring-[#b89b67]/60 p-1.5 -m-1.5'
           : ''
       }`}
     >
-      <div className="flex max-w-full items-center gap-1.5 px-1 text-[11px] text-[#78746C]">
-        <span className={mine ? 'font-medium text-[#59554E]' : 'font-semibold text-[#0B0B0B]'}>
-          {mine ? 'You' : '365D4U Support'}
-        </span>
-        {externalBadge ? (
-          <span
-            data-testid="live-chat-channel-badge"
-            className="rounded-full border border-[#E5E2DC] bg-[#FAF9F7] px-1.5 py-[1px] text-[10px] font-medium text-[#6E6A63]"
-          >
-            {externalBadge}
+      {/* Compact Group Header Metadata (first message in group only) */}
+      {isGroupStart ? (
+        <div
+          data-testid="live-chat-message-meta"
+          className="mb-1 flex max-w-full items-center gap-1.5 px-0.5 text-[11px] leading-none text-[#8f877d]"
+        >
+          <span className={mine ? 'font-medium text-[#5c564e]' : 'font-medium text-[#2c2824]'}>
+            {mine ? 'You' : 'Concierge'}
           </span>
-        ) : null}
-        <time dateTime={message.occurredAt} className="shrink-0 tabular-nums">
-          {formatMessageTime(message.occurredAt)}
-        </time>
-        {canReact ? (
-          <button
-            type="button"
-            aria-label="React to message"
-            aria-expanded={isReactionBarOpen}
-            aria-haspopup="menu"
-            data-testid="live-chat-react-btn-mobile"
-            data-reaction-popover-root={isReactionBarOpen ? 'true' : undefined}
-            onClick={(e) => onOpenReactionBar(message.id, e.currentTarget)}
-            className={`inline-flex md:hidden h-5 w-5 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
-              isReactionBarOpen
-                ? 'bg-[#0B0B0B] text-white'
-                : 'text-[#78746C] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
-            }`}
-          >
-            <SmilePlus className="h-3 w-3" aria-hidden="true" />
-          </button>
-        ) : null}
-        {canReply ? (
-          <button
-            type="button"
-            aria-label="Reply to message"
-            data-testid="live-chat-reply-btn-mobile"
-            onClick={() => onReply(message)}
-            className="inline-flex md:hidden h-5 w-5 items-center justify-center rounded-full text-[#78746C] hover:bg-[#F4F2EE] hover:text-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
-          >
-            <Reply className="h-3 w-3" aria-hidden="true" />
-          </button>
-        ) : null}
-      </div>
+          {channelTag ? (
+            <>
+              <span aria-hidden="true" className="text-[#ccc5ba]">·</span>
+              <span
+                data-testid="live-chat-channel-badge"
+                className="text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#8f877d]"
+              >
+                {channelTag}
+              </span>
+            </>
+          ) : null}
+          <span aria-hidden="true" className="text-[#ccc5ba]">·</span>
+          <time dateTime={message.occurredAt} className="shrink-0 tabular-nums text-[#8f877d]">
+            {formatMessageTime(message.occurredAt)}
+          </time>
+        </div>
+      ) : null}
 
+      {/* Bubble + Floating Quick Action Capsule */}
       <div
-        className={`relative flex w-full max-w-full items-center gap-1.5 ${
-          mine ? 'justify-end' : 'justify-start'
+        className={`relative flex max-w-full flex-col ${
+          mine ? 'items-end' : 'items-start'
         }`}
       >
-        {mine ? actionBarDesktop : null}
+        {showFloatingCapsule ? (
+          <div
+            data-reaction-popover-root="true"
+            className={`absolute z-20 flex max-w-[calc(100vw-32px)] flex-col transition-opacity duration-150 ${
+              mine ? 'right-0 items-end' : 'left-0 items-start'
+            } ${
+              reactionPlacement === 'bottom' && isActionBarOpen
+                ? 'top-full pt-1'
+                : 'bottom-full pb-1'
+            } ${capsuleVisibleClass}`}
+          >
+            {canReact && isReactionPickerExpanded && reactionPlacement !== 'bottom' ? (
+              <div className="mb-1.5">
+                <ChatEmojiPicker
+                  mode="reaction"
+                  selectedEmoji={customerReaction}
+                  onSelect={handleSelectReaction}
+                />
+              </div>
+            ) : null}
 
+            <div
+              role="toolbar"
+              aria-label="Message actions"
+              data-testid="live-chat-message-actions"
+              className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
+            >
+              {canReact ? (
+                <>
+                  {QUICK_REACTION_EMOJIS.map((emoji) => {
+                    const selected = customerReaction === emoji
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        aria-pressed={selected}
+                        aria-label={
+                          selected
+                            ? `Remove ${emoji} reaction`
+                            : `React with ${emoji}`
+                        }
+                        data-testid={`live-chat-quick-reaction-${emoji}`}
+                        data-selected={selected ? 'true' : 'false'}
+                        onClick={() => handleSelectReaction(emoji)}
+                        className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                          selected
+                            ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
+                            : 'hover:bg-[#f4f2ee]'
+                        }`}
+                      >
+                        <span aria-hidden="true">{emoji}</span>
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    aria-label="More reactions"
+                    aria-expanded={isReactionPickerExpanded}
+                    aria-haspopup="dialog"
+                    data-testid="live-chat-react-btn"
+                    onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
+                    className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                      isReactionPickerExpanded
+                        ? 'bg-[#0b0b0b] text-white'
+                        : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                    }`}
+                  >
+                    <PlusIcon className="h-3.5 w-3.5" />
+                  </button>
+                  {canReply ? (
+                    <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                  ) : null}
+                </>
+              ) : null}
+
+              {canReply ? (
+                <button
+                  type="button"
+                  aria-label="Reply to message"
+                  data-testid="live-chat-reply-btn"
+                  onClick={() => {
+                    onCloseActionBar()
+                    onReply(message)
+                  }}
+                  className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
+                >
+                  <ReplyIcon className="h-3.5 w-3.5" />
+                  <span>Reply</span>
+                </button>
+              ) : null}
+            </div>
+
+            {canReact && isReactionPickerExpanded && reactionPlacement === 'bottom' ? (
+              <div className="mt-1.5">
+                <ChatEmojiPicker
+                  mode="reaction"
+                  selectedEmoji={customerReaction}
+                  onSelect={handleSelectReaction}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Architectural Message Bubble */}
         <div
-          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] space-y-2 ${
+          onClick={handleBubbleTap}
+          className={`max-w-[85%] px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
             mine
-              ? 'rounded-tr-[4px] bg-[#0B0B0B] text-white'
-              : 'rounded-tl-[4px] border border-[#EAE6DF] bg-[#F4F2EE] text-[#0B0B0B]'
+              ? 'rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white'
+              : 'rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
           } ${isSending ? 'opacity-80' : ''}`}
         >
           {message.replyTo ? (
@@ -742,7 +808,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             />
           ) : null}
 
-          {(message.context || message.localProductCard) ? (
+          {message.context || message.localProductCard ? (
             <ProductContextMessageCard
               context={message.context}
               localProductCard={message.localProductCard}
@@ -753,21 +819,21 @@ const ChatMessageRow = memo(function ChatMessageRow({
           {message.cards?.map((card, idx) => (
             <div
               key={`${message.id}-card-${idx}`}
-              className={`rounded-xl border px-3 py-2 text-left ${
+              className={`rounded-[10px] border px-3 py-2 text-left ${
                 mine
                   ? 'border-white/15 bg-white/10 text-white'
-                  : 'border-[#E5E2DC] bg-white text-[#0B0B0B]'
+                  : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
               }`}
             >
               {card.title ? (
-                <p className="m-0 text-[12.5px] font-semibold leading-snug">
+                <p className="m-0 text-[12.5px] font-medium leading-snug">
                   {card.title}
                 </p>
               ) : null}
               {card.description ? (
                 <p
                   className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
-                    mine ? 'text-white/80' : 'text-[#59554E]'
+                    mine ? 'text-white/80' : 'text-[#5c564e]'
                   }`}
                 >
                   {card.description}
@@ -795,101 +861,20 @@ const ChatMessageRow = memo(function ChatMessageRow({
             </p>
           ) : null}
         </div>
-
-        {!mine ? actionBarDesktop : null}
-
-        {/* Quick Reaction Popover Bar + Optional Extended Emoji Picker */}
-        {canReact && isReactionBarOpen ? (
-          <div
-            data-reaction-popover-root="true"
-            className={`absolute z-20 flex max-w-full flex-col gap-1.5 ${
-              mine ? 'right-0 items-end' : 'left-0 items-start'
-            } ${
-              reactionPlacement === 'top'
-                ? 'bottom-full mb-1.5'
-                : 'top-full mt-1.5'
-            }`}
-          >
-            {reactionPlacement === 'top' && isReactionPickerExpanded ? (
-              <ChatEmojiPicker
-                mode="reaction"
-                selectedEmoji={customerReaction}
-                onSelect={handleSelectReaction}
-              />
-            ) : null}
-
-            <div
-              role="menu"
-              aria-label="Quick reactions"
-              data-testid="live-chat-reaction-bar"
-              className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-[#E5E2DC] bg-white px-1.5 py-1 shadow-[0_8px_24px_rgba(11,11,11,0.12)]"
-            >
-              {QUICK_REACTION_EMOJIS.map((emoji) => {
-                const selected = customerReaction === emoji
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={selected}
-                    aria-label={
-                      selected
-                        ? `Remove ${emoji} reaction`
-                        : `React with ${emoji}`
-                    }
-                    data-testid={`live-chat-quick-reaction-${emoji}`}
-                    data-selected={selected ? 'true' : 'false'}
-                    onClick={() => handleSelectReaction(emoji)}
-                    className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-[16px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
-                      selected
-                        ? 'bg-[#FAF6EE] ring-1 ring-[#0B0B0B]'
-                        : 'hover:bg-[#F4F2EE]'
-                    }`}
-                  >
-                    <span aria-hidden="true">{emoji}</span>
-                  </button>
-                )
-              })}
-              <span className="mx-0.5 h-4 w-px bg-[#EFECE6]" aria-hidden="true" />
-              <button
-                type="button"
-                aria-label="More reactions"
-                aria-expanded={isReactionPickerExpanded}
-                data-testid="live-chat-reaction-more-btn"
-                onClick={onToggleReactionPickerExpanded}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
-                  isReactionPickerExpanded
-                    ? 'bg-[#0B0B0B] text-white'
-                    : 'text-[#6E6A63] hover:bg-[#F4F2EE] hover:text-[#0B0B0B]'
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {reactionPlacement === 'bottom' && isReactionPickerExpanded ? (
-              <ChatEmojiPicker
-                mode="reaction"
-                selectedEmoji={customerReaction}
-                onSelect={handleSelectReaction}
-              />
-            ) : null}
-          </div>
-        ) : null}
       </div>
 
-      {/* Aggregated Reaction Pills Below Bubble */}
+      {/* Overlapping Reaction Pills Along Bubble Bottom Edge */}
       {reactionPills.length > 0 ? (
         <div
           data-testid="live-chat-reaction-pills"
-          className={`flex max-w-[85%] flex-wrap items-center gap-1 px-0.5 ${
+          className={`relative z-10 -mt-1.5 mb-1 flex max-w-[85%] flex-wrap items-center gap-1 px-1.5 ${
             mine ? 'justify-end' : 'justify-start'
           }`}
         >
           {reactionPills.map((pill) => {
             const pillClasses = pill.reactedByCustomer
-              ? 'border-[#0B0B0B] bg-[#FAF6EE] text-[#0B0B0B]'
-              : 'border-[#E5E2DC] bg-white text-[#4A463F]'
+              ? 'border-[#0b0b0b] bg-white text-[#0b0b0b]'
+              : 'border-[#dfd9cf] bg-white text-[#4e4942]'
             const label =
               pill.count > 1 ? `${pill.emoji} ${pill.count}` : pill.emoji
             if (canReact) {
@@ -907,11 +892,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
                       : `React with ${pill.emoji}`
                   }
                   onClick={() => onToggleReaction(message.id, pill.emoji)}
-                  className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none transition-colors hover:border-[#0B0B0B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${pillClasses}`}
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-1.5 text-[12px] leading-none shadow-[0_2px_6px_rgba(11,11,11,0.06)] transition-colors hover:border-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${pillClasses}`}
                 >
                   <span aria-hidden="true">{pill.emoji}</span>
                   {pill.count > 1 ? (
-                    <span className="text-[11px] font-medium tabular-nums">
+                    <span className="text-[10.5px] font-medium tabular-nums">
                       {pill.count}
                     </span>
                   ) : null}
@@ -926,11 +911,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
                 data-mine={pill.reactedByCustomer ? 'true' : 'false'}
                 data-readonly="true"
                 aria-label={`Reaction ${label}`}
-                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none select-none ${pillClasses}`}
+                className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-1.5 text-[12px] leading-none shadow-[0_2px_6px_rgba(11,11,11,0.06)] select-none ${pillClasses}`}
               >
                 <span aria-hidden="true">{pill.emoji}</span>
                 {pill.count > 1 ? (
-                  <span className="text-[11px] font-medium tabular-nums">
+                  <span className="text-[10.5px] font-medium tabular-nums">
                     {pill.count}
                   </span>
                 ) : null}
@@ -941,20 +926,22 @@ const ChatMessageRow = memo(function ChatMessageRow({
       ) : null}
 
       {isFailed && message.clientMessageId ? (
-        <div className="flex items-center gap-2 px-1 text-[11.5px] text-[#B91C1C]">
+        <div className="mt-1 flex items-center gap-2 px-0.5 text-[11px] text-[#b91c1c]">
           <span>{message.localError || 'Could not send'}</span>
           <button
             type="button"
             data-testid="live-chat-retry-btn"
             onClick={() => onRetry(message.clientMessageId!)}
-            className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:text-[#7F1D1D] cursor-pointer"
+            className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:text-[#7f1d1d] cursor-pointer"
           >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <RetryIcon className="h-3 w-3" />
             Retry
           </button>
         </div>
       ) : statusLabel ? (
-        <span className="px-1 text-[10.5px] text-[#8A867E]">{statusLabel}</span>
+        <span className="mt-0.5 px-0.5 text-[10px] tracking-[0.02em] text-[#9a9389]">
+          {statusLabel}
+        </span>
       ) : null}
     </div>
   )
@@ -986,10 +973,11 @@ export function OmniLiveChat({
   const [replyingTo, setReplyingTo] = useState<ChatReplyTo | null>(null)
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [composerEmojiOpen, setComposerEmojiOpen] = useState(false)
-  const [activeReactionMessageId, setActiveReactionMessageId] = useState<string | null>(null)
+  const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
   const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false)
   const [reactionPlacement, setReactionPlacement] = useState<'top' | 'bottom'>('top')
   const [showExternalChannels, setShowExternalChannels] = useState(false)
+  const [channelMenuOpen, setChannelMenuOpen] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
 
@@ -998,6 +986,8 @@ export function OmniLiveChat({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerEmojiPopoverRef = useRef<HTMLDivElement | null>(null)
   const composerEmojiTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const channelMenuPopoverRef = useRef<HTMLDivElement | null>(null)
+  const channelMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevScrollHeightRef = useRef<number | null>(null)
   const prevMessageCountRef = useRef(0)
@@ -1011,13 +1001,14 @@ export function OmniLiveChat({
     }
   }, [initialProductContext])
 
-  // Clear reply target and open emoji popovers when chat is disabled or session changes.
+  // Clear reply target and open overlays when chat is disabled or session changes.
   useEffect(() => {
     if (!enabled) {
       setReplyingTo(null)
       setComposerEmojiOpen(false)
-      setActiveReactionMessageId(null)
+      setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
+      setChannelMenuOpen(false)
     }
   }, [enabled])
 
@@ -1025,24 +1016,30 @@ export function OmniLiveChat({
     return subscribeSessionChanges(() => {
       setReplyingTo(null)
       setComposerEmojiOpen(false)
-      setActiveReactionMessageId(null)
+      setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
+      setChannelMenuOpen(false)
     })
   }, [])
 
-  // Close open popovers on Escape (before desktop drawer's Escape listener).
+  // Close open overlays on Escape (before desktop drawer's Escape listener).
   useEffect(() => {
     const hasOpenOverlay =
-      composerEmojiOpen || activeReactionMessageId !== null || replyingTo !== null
+      channelMenuOpen ||
+      composerEmojiOpen ||
+      activeActionMessageId !== null ||
+      replyingTo !== null
     if (!hasOpenOverlay || typeof window === 'undefined') return
     const handleEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
       event.stopPropagation()
-      if (composerEmojiOpen) {
+      if (channelMenuOpen) {
+        setChannelMenuOpen(false)
+      } else if (composerEmojiOpen) {
         setComposerEmojiOpen(false)
-      } else if (activeReactionMessageId !== null) {
-        setActiveReactionMessageId(null)
+      } else if (activeActionMessageId !== null) {
+        setActiveActionMessageId(null)
         setReactionPickerExpanded(false)
       } else if (replyingTo) {
         setReplyingTo(null)
@@ -1050,16 +1047,26 @@ export function OmniLiveChat({
     }
     window.addEventListener('keydown', handleEscape, true)
     return () => window.removeEventListener('keydown', handleEscape, true)
-  }, [activeReactionMessageId, composerEmojiOpen, replyingTo])
+  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen, replyingTo])
 
-  // Close composer emoji picker or message reaction popover when clicking outside.
+  // Close popovers when clicking outside.
   useEffect(() => {
-    if ((!composerEmojiOpen && activeReactionMessageId === null) || typeof document === 'undefined') {
+    if (
+      (!channelMenuOpen && !composerEmojiOpen && activeActionMessageId === null) ||
+      typeof document === 'undefined'
+    ) {
       return
     }
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
+      if (channelMenuOpen) {
+        const inMenu = channelMenuPopoverRef.current?.contains(target) ?? false
+        const inTrigger = channelMenuTriggerRef.current?.contains(target) ?? false
+        if (!inMenu && !inTrigger) {
+          setChannelMenuOpen(false)
+        }
+      }
       if (composerEmojiOpen) {
         const inPopover = composerEmojiPopoverRef.current?.contains(target) ?? false
         const inTrigger = composerEmojiTriggerRef.current?.contains(target) ?? false
@@ -1067,50 +1074,66 @@ export function OmniLiveChat({
           setComposerEmojiOpen(false)
         }
       }
-      if (activeReactionMessageId !== null) {
+      if (activeActionMessageId !== null) {
         const el = target instanceof Element ? target : target.parentElement
         if (!el?.closest('[data-reaction-popover-root="true"]')) {
-          setActiveReactionMessageId(null)
+          setActiveActionMessageId(null)
           setReactionPickerExpanded(false)
         }
       }
     }
     document.addEventListener('pointerdown', handlePointerDown)
     return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [activeReactionMessageId, composerEmojiOpen])
+  }, [activeActionMessageId, channelMenuOpen, composerEmojiOpen])
 
-  const handleOpenReactionBar = useCallback(
+  const computePlacementForAnchor = useCallback((anchorEl: HTMLElement | null) => {
+    const scroller = scrollerRef.current
+    if (scroller && anchorEl) {
+      const scrollerRect = scroller.getBoundingClientRect()
+      const anchorRect = anchorEl.getBoundingClientRect()
+      const spaceAbove = anchorRect.top - scrollerRect.top
+      const spaceBelow = scrollerRect.bottom - anchorRect.bottom
+      return spaceAbove >= 230 || spaceAbove >= spaceBelow ? 'top' : 'bottom'
+    }
+    return 'top'
+  }, [])
+
+  const handleToggleActionBar = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
       setComposerEmojiOpen(false)
-      setActiveReactionMessageId((current) => {
+      setChannelMenuOpen(false)
+      setActiveActionMessageId((current) => {
         if (current === messageId) {
           setReactionPickerExpanded(false)
           return null
         }
         setReactionPickerExpanded(false)
-        const scroller = scrollerRef.current
-        if (scroller && anchorEl) {
-          const scrollerRect = scroller.getBoundingClientRect()
-          const anchorRect = anchorEl.getBoundingClientRect()
-          const spaceAbove = anchorRect.top - scrollerRect.top
-          const spaceBelow = scrollerRect.bottom - anchorRect.bottom
-          setReactionPlacement(spaceAbove >= 240 || spaceAbove >= spaceBelow ? 'top' : 'bottom')
-        } else {
-          setReactionPlacement('top')
-        }
+        setReactionPlacement(computePlacementForAnchor(anchorEl))
         return messageId
       })
     },
-    []
+    [computePlacementForAnchor]
   )
 
-  const handleCloseReactionBar = useCallback(() => {
-    setActiveReactionMessageId(null)
-    setReactionPickerExpanded(false)
-  }, [])
+  const handleOpenExtendedReactionPicker = useCallback(
+    (messageId: string, anchorEl: HTMLElement | null) => {
+      setComposerEmojiOpen(false)
+      setChannelMenuOpen(false)
+      setReactionPlacement(computePlacementForAnchor(anchorEl))
+      if (activeActionMessageId === messageId && reactionPickerExpanded) {
+        setReactionPickerExpanded(false)
+        setActiveActionMessageId(null)
+      } else {
+        setActiveActionMessageId(messageId)
+        setReactionPickerExpanded(true)
+      }
+    },
+    [activeActionMessageId, computePlacementForAnchor, reactionPickerExpanded]
+  )
 
-  const handleToggleReactionPickerExpanded = useCallback(() => {
-    setReactionPickerExpanded((v) => !v)
+  const handleCloseActionBar = useCallback(() => {
+    setActiveActionMessageId(null)
+    setReactionPickerExpanded(false)
   }, [])
 
   const handleToggleMessageReaction = useCallback(
@@ -1189,12 +1212,12 @@ export function OmniLiveChat({
     }, 1200)
   }, [])
 
-  // Auto-resize composer textarea cleanly up to 5 rows
+  // Auto-resize composer textarea smoothly up to 5 rows while anchored cleanly to bottom icons.
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = '0px'
-    el.style.height = `${Math.min(120, Math.max(40, el.scrollHeight))}px`
+    el.style.height = `${Math.min(120, Math.max(32, el.scrollHeight))}px`
   }, [draft])
 
   const scrollToBottom = useCallback((smooth = false) => {
@@ -1248,7 +1271,7 @@ export function OmniLiveChat({
     }
   }, [chat.messages, chat.markReadToLatest])
 
-  // Mark read when unreadCount rises while user is actively viewing the bottom
+  // Mark read when unreadCount rises while user is actively viewing the bottom.
   useEffect(() => {
     if (chat.unreadCount > 0 && isAtBottom) {
       void chat.markReadToLatest()
@@ -1283,11 +1306,12 @@ export function OmniLiveChat({
     }
   }, [chat, handleLoadOlder])
 
+  const isUploading = chat.pendingUploads.some(
+    (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
+  )
+
   const handleSend = useCallback(async () => {
-    const hasUploading = chat.pendingUploads.some(
-      (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
-    )
-    if (hasUploading) return
+    if (isUploading) return
 
     const hasReadyUploads = chat.pendingUploads.some((u) => u.status === 'ready')
     if (!draft.trim() && !hasReadyUploads && !attachedProduct) return
@@ -1307,7 +1331,7 @@ export function OmniLiveChat({
       replyTo: replyToSend,
       replyToMessageId: replyToSend?.id,
     })
-  }, [attachedProduct, chat, draft, onProductContextConsumed, replyingTo])
+  }, [attachedProduct, chat, draft, isUploading, onProductContextConsumed, replyingTo])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape' && replyingTo) {
@@ -1349,13 +1373,14 @@ export function OmniLiveChat({
     return ['all', ...ordered.filter((c) => allowed.has(c))]
   }, [chat.availableChannels])
 
+  const activeFilterLabel =
+    chat.channel === 'all' ? 'All Channels' : formatChannelFilterLabel(chat.channel)
+
   const canSend =
     (draft.trim().length > 0 ||
       chat.pendingUploads.some((u) => u.status === 'ready') ||
       Boolean(attachedProduct)) &&
-    !chat.pendingUploads.some(
-      (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
-    )
+    !isUploading
 
   const isDrawer = variant === 'drawer'
 
@@ -1365,15 +1390,15 @@ export function OmniLiveChat({
       data-clarity-mask="true"
       className={
         isDrawer
-          ? 'flex h-full w-full flex-col overflow-hidden bg-white text-[#0B0B0B]'
-          : 'flex h-[max(340px,calc(100dvh-var(--d4u-header-height,57px)-82px-env(safe-area-inset-bottom,0px)))] md:h-[min(74dvh,720px)] w-full flex-col overflow-hidden bg-white text-[#0B0B0B] md:rounded-2xl md:border md:border-[#E5E2DC]'
+          ? 'flex h-full w-full flex-col overflow-hidden bg-white text-[#0b0b0b]'
+          : 'flex h-[max(340px,calc(100dvh-var(--d4u-header-height,57px)-82px-env(safe-area-inset-bottom,0px)))] md:h-[min(74dvh,720px)] w-full flex-col overflow-hidden bg-white text-[#0b0b0b] md:rounded-[18px] md:border md:border-[#dfd9cf]'
       }
     >
-      {/* Top Bar */}
-      <div className="shrink-0 border-b border-[#E5E2DC] bg-white px-4 py-3">
+      {/* Haute Atelier Header */}
+      <div className="shrink-0 border-b border-[#ebe6de] bg-white px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0B0B0B]">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={SITE_BRAND_ASSETS.logoLight}
@@ -1386,43 +1411,46 @@ export function OmniLiveChat({
               />
             </span>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h2 className="m-0 truncate text-[15px] font-bold leading-tight tracking-[-0.015em] text-[#0B0B0B]">
-                  365D4U Support
-                </h2>
+              <h2 className="m-0 truncate font-serif text-[16px] font-normal leading-tight tracking-[0.01em] text-[#0b0b0b]">
+                365D4U Concierge
+              </h2>
+              <div className="mt-0.5 flex items-center gap-1.5">
                 <span
                   aria-label={
                     chat.connectionState === 'live' ? 'Online' : 'Reconnecting'
                   }
-                  className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                  className={`inline-block h-[6px] w-[6px] shrink-0 rounded-full ${
                     chat.connectionState === 'live'
-                      ? 'bg-[#15803D]'
-                      : 'bg-[#C5A059]'
+                      ? 'bg-[#15803d]'
+                      : 'bg-[#b89b67]'
                   }`}
                 />
+                <p className="m-0 truncate text-[11px] leading-tight tracking-[0.01em] text-[#7c756b]">
+                  {chat.connectionState === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : 'Private Client Messaging'}
+                </p>
               </div>
-              <p className="m-0 mt-0.5 truncate text-[11.5px] leading-tight text-[#6E6A63]">
-                {chat.connectionState === 'reconnecting'
-                  ? 'Reconnecting…'
-                  : 'All your conversations in one place'}
-              </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              onClick={() => setShowExternalChannels((v) => !v)}
+              onClick={() => {
+                setChannelMenuOpen(false)
+                setShowExternalChannels((v) => !v)
+              }}
               aria-label="Other contact channels"
               aria-expanded={showExternalChannels}
               data-testid="live-chat-external-toggle"
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors cursor-pointer ${
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
                 showExternalChannels
-                  ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                  : 'border-[#E5E2DC] bg-white text-[#0B0B0B] hover:bg-[#F4F2EE]'
+                  ? 'bg-[#0b0b0b] text-white'
+                  : 'text-[#5c564e] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
               }`}
             >
-              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+              <MoreHorizontalIcon className="h-[17px] w-[17px]" />
             </button>
 
             {isDrawer ? (
@@ -1436,9 +1464,9 @@ export function OmniLiveChat({
                     router.push(href)
                   })
                 }}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] transition-colors hover:bg-[#F4F2EE] cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
               >
-                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <ExpandIcon className="h-[15px] w-[15px]" />
               </button>
             ) : (
               <button
@@ -1446,11 +1474,10 @@ export function OmniLiveChat({
                 aria-label="Refresh messages"
                 disabled={chat.loading}
                 onClick={() => void chat.refresh()}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] transition-colors hover:bg-[#F4F2EE] disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-45 cursor-pointer"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${chat.loading ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
+                <RefreshIcon
+                  className={`h-[15px] w-[15px] ${chat.loading ? 'animate-spin' : ''}`}
                 />
               </button>
             )}
@@ -1461,44 +1488,94 @@ export function OmniLiveChat({
                 aria-label="Close live chat"
                 data-testid="live-chat-drawer-close"
                 onClick={onClose}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors hover:bg-[#EFECE6] cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                <CloseIcon className="h-[16px] w-[16px]" />
               </button>
             ) : null}
           </div>
         </div>
+      </div>
 
-        {/* Channel Filter Pills */}
-        <div
-          role="group"
-          aria-label="Filter messages by channel"
-          data-testid="live-chat-channel-filters"
-          className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
-        >
-          {filterOptions.map((item) => {
-            const active = chat.channel === item
-            return (
-              <button
-                key={item}
-                type="button"
-                aria-pressed={active}
-                data-testid={`live-chat-filter-${item}`}
-                onClick={() => {
-                  setActiveReactionMessageId(null)
-                  setReactionPickerExpanded(false)
-                  chat.setChannel(item)
-                }}
-                className={`shrink-0 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                    : 'border-[#E5E2DC] bg-white text-[#59554E] hover:border-[#0B0B0B] hover:text-[#0B0B0B]'
+      {/* Minimalist Slim Channel Filter Sub-Bar */}
+      <div className="relative shrink-0 border-b border-[#ebe6de] bg-[#fcfbf9] px-4 py-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-[11px] tracking-[0.01em] text-[#8a8278]">
+            Unified history across all channels
+          </span>
+
+          <div
+            data-testid="live-chat-channel-filters"
+            className="relative shrink-0"
+          >
+            <button
+              ref={channelMenuTriggerRef}
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={channelMenuOpen}
+              aria-label="Filter messages by channel"
+              data-testid="live-chat-channel-filter-trigger"
+              onClick={() => {
+                setComposerEmojiOpen(false)
+                setActiveActionMessageId(null)
+                setReactionPickerExpanded(false)
+                setChannelMenuOpen((open) => !open)
+              }}
+              className={`inline-flex h-6 items-center gap-1 rounded-full border bg-white px-2.5 text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+                chat.channel !== 'all'
+                  ? 'border-[#0b0b0b] font-medium text-[#0b0b0b]'
+                  : 'border-[#dfd9cf] text-[#4e4942] hover:border-[#b8b0a4] hover:text-[#0b0b0b]'
+              }`}
+            >
+              <span>{activeFilterLabel}</span>
+              <ChevronDownIcon
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  channelMenuOpen ? 'rotate-180' : ''
                 }`}
+              />
+            </button>
+
+            {channelMenuOpen ? (
+              <div
+                ref={channelMenuPopoverRef}
+                role="listbox"
+                aria-label="Filter messages by channel"
+                data-testid="live-chat-channel-menu"
+                className="absolute right-0 top-full z-30 mt-1.5 min-w-[168px] overflow-hidden rounded-[12px] border border-[#dfd9cf] bg-white py-1 shadow-[0_12px_28px_rgba(11,11,11,0.10)]"
               >
-                {formatChannelFilterLabel(item)}
-              </button>
-            )
-          })}
+                {filterOptions.map((item) => {
+                  const active = chat.channel === item
+                  const label =
+                    item === 'all' ? 'All Channels' : formatChannelFilterLabel(item)
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      data-testid={`live-chat-filter-${item}`}
+                      onClick={() => {
+                        setActiveActionMessageId(null)
+                        setReactionPickerExpanded(false)
+                        setChannelMenuOpen(false)
+                        chat.setChannel(item)
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#faf9f6] font-medium text-[#0b0b0b]'
+                          : 'text-[#4e4942] hover:bg-[#faf9f6] hover:text-[#0b0b0b]'
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      {active ? (
+                        <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#0b0b0b]" />
+                      ) : null}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -1518,25 +1595,25 @@ export function OmniLiveChat({
           aria-label="Conversation messages"
           data-testid="live-chat-transcript"
           style={{ overflowAnchor: 'none' }}
-          className="h-full space-y-3.5 overflow-y-auto overscroll-contain px-4 py-4"
+          className="h-full overflow-y-auto overscroll-contain px-4 py-4"
         >
           {chat.hasMore ? (
-            <div className="flex justify-center pb-1">
+            <div className="flex justify-center pb-3">
               <button
                 type="button"
                 disabled={chat.loadingOlder}
                 data-testid="live-chat-load-older"
                 onClick={() => void handleLoadOlder()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E2DC] bg-[#FAF9F7] px-3.5 py-1.5 text-[11.5px] font-medium text-[#0B0B0B] hover:bg-[#F4F2EE] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#ebe6de] bg-[#faf9f6] px-3.5 py-1 text-[11px] font-medium text-[#4e4942] transition-colors hover:border-[#dfd9cf] hover:text-[#0b0b0b] disabled:opacity-50 cursor-pointer"
               >
                 {chat.loadingOlder ? (
                   <>
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <SpinnerIcon className="h-3 w-3 animate-spin" />
                     Loading earlier…
                   </>
                 ) : (
                   <>
-                    <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                    <ArrowUpIcon className="h-3 w-3" />
                     Earlier messages
                   </>
                 )}
@@ -1547,29 +1624,29 @@ export function OmniLiveChat({
           {chat.error ? (
             <div
               role="alert"
-              className="rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] px-3.5 py-2.5 text-[12.5px] text-[#59554E]"
+              className="mb-3 rounded-[12px] border border-[#ebe6de] bg-[#faf9f6] px-3.5 py-2.5 text-[12px] text-[#5c564e]"
             >
               {chat.error}
             </div>
           ) : null}
 
           {chat.loading && chat.messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-12 text-[13px] text-[#6E6A63]">
-              <Loader2 className="h-5 w-5 animate-spin text-[#0B0B0B]" aria-hidden="true" />
+            <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-[12.5px] text-[#7c756b]">
+              <SpinnerIcon className="h-5 w-5 animate-spin text-[#0b0b0b]" />
               <span>Loading messages…</span>
             </div>
           ) : chat.messages.length === 0 ? (
             <div
               data-testid="live-chat-empty"
-              className="mx-auto my-8 max-w-xs rounded-2xl border border-[#EAE6DF] bg-[#FAF9F7] px-5 py-7 text-center"
+              className="mx-auto my-10 max-w-[272px] rounded-[16px] border border-[#ebe6de] bg-[#faf9f6] px-5 py-7 text-center"
             >
-              <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B]">
-                <MessageCircle className="h-5 w-5" aria-hidden="true" />
+              <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#dfd9cf] bg-white text-[#0b0b0b]">
+                <MessageBubbleIcon className="h-[19px] w-[19px]" />
               </span>
-              <p className="m-0 text-[14px] font-semibold text-[#0B0B0B]">
+              <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
                 How can we help today?
               </p>
-              <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-[#6E6A63]">
+              <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
                 Ask about custom designs, sizing, pricing, or your order updates.
               </p>
             </div>
@@ -1578,27 +1655,43 @@ export function OmniLiveChat({
               const prevMsg = index > 0 ? chat.messages[index - 1] : null
               const showDateDivider =
                 !prevMsg || getDateKey(prevMsg.occurredAt) !== getDateKey(msg.occurredAt)
+              const isGroupStart =
+                showDateDivider || !shouldGroupChatMessages(prevMsg, msg)
+              const rowSpacingClass =
+                index === 0
+                  ? ''
+                  : showDateDivider
+                    ? 'mt-4'
+                    : isGroupStart
+                      ? 'mt-[18px]'
+                      : 'mt-1'
 
               return (
-                <div key={msg.clientMessageId ?? msg.id} className="space-y-3">
+                <div key={msg.clientMessageId ?? msg.id} className={rowSpacingClass}>
                   {showDateDivider ? (
-                    <div className="flex justify-center py-1">
-                      <span className="rounded-full border border-[#ECE8E1] bg-[#FAF9F7] px-3 py-0.5 text-[11px] font-medium text-[#6E6A63]">
+                    <div
+                      data-testid="live-chat-date-divider"
+                      className="mb-3.5 flex items-center gap-3 py-1"
+                    >
+                      <span className="h-px flex-1 bg-[#ece8e1]" aria-hidden="true" />
+                      <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.14em] text-[#8a8278]">
                         {formatDateDivider(msg.occurredAt)}
                       </span>
+                      <span className="h-px flex-1 bg-[#ece8e1]" aria-hidden="true" />
                     </div>
                   ) : null}
                   <ChatMessageRow
                     message={msg}
+                    isGroupStart={isGroupStart}
                     isHighlighted={highlightedMessageId === msg.id}
-                    isReactionBarOpen={activeReactionMessageId === msg.id}
+                    isActionBarOpen={activeActionMessageId === msg.id}
                     isReactionPickerExpanded={
-                      activeReactionMessageId === msg.id && reactionPickerExpanded
+                      activeActionMessageId === msg.id && reactionPickerExpanded
                     }
                     reactionPlacement={reactionPlacement}
-                    onOpenReactionBar={handleOpenReactionBar}
-                    onToggleReactionPickerExpanded={handleToggleReactionPickerExpanded}
-                    onCloseReactionBar={handleCloseReactionBar}
+                    onToggleActionBar={handleToggleActionBar}
+                    onOpenExtendedReactionPicker={handleOpenExtendedReactionPicker}
+                    onCloseActionBar={handleCloseActionBar}
                     onToggleReaction={handleToggleMessageReaction}
                     onReply={handleSelectReply}
                     onJumpToMessage={handleJumpToMessage}
@@ -1620,9 +1713,9 @@ export function OmniLiveChat({
               scrollToBottom(true)
               void chat.markReadToLatest()
             }}
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-[0_6px_18px_rgba(11,11,11,0.20)] hover:bg-[#222222] cursor-pointer"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[#0b0b0b] bg-[#0b0b0b] px-3.5 py-1.5 text-[11.5px] font-medium text-white shadow-[0_6px_18px_rgba(11,11,11,0.18)] hover:bg-[#1f1f1f] cursor-pointer"
           >
-            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowDownIcon className="h-3.5 w-3.5" />
             <span>
               {unseenBelowCount === 1
                 ? '1 new message'
@@ -1632,13 +1725,13 @@ export function OmniLiveChat({
         ) : null}
       </div>
 
-      {/* Bottom Composer */}
-      <div className="relative shrink-0 border-t border-[#E5E2DC] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+      {/* Unified Precision Bottom Composer */}
+      <div className="relative shrink-0 border-t border-[#ebe6de] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
         {/* Solid Upward Composer Emoji Picker */}
         {composerEmojiOpen ? (
           <div
             ref={composerEmojiPopoverRef}
-            className="absolute bottom-full left-3.5 mb-2 z-30 w-[min(324px,calc(100%-28px))]"
+            className="absolute bottom-full left-3.5 z-30 mb-2 w-[min(324px,calc(100%-28px))]"
           >
             <ChatEmojiPicker
               mode="composer"
@@ -1652,37 +1745,38 @@ export function OmniLiveChat({
           <div
             role="status"
             data-testid="live-chat-reaction-error"
-            className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] px-3 py-1.5 text-[11.5px] text-[#59554E]"
+            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#ebe6de] bg-[#faf9f6] px-3 py-1.5 text-[11.5px] text-[#5c564e]"
           >
             <span>{chat.reactionError}</span>
             <button
               type="button"
               aria-label="Dismiss notice"
               onClick={chat.clearReactionError}
-              className="shrink-0 text-[#6E6A63] hover:text-[#0B0B0B] cursor-pointer"
+              className="shrink-0 text-[#7c756b] transition-colors hover:text-[#0b0b0b] cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
-        {/* Replying-To Preview Strip */}
+
+        {/* Replying-To Preview Strip (2px Warm Gold Left Bar) */}
         {replyingTo ? (
           <div
             data-testid="live-chat-reply-preview"
-            className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#E5E2DC] border-l-[3px] border-l-[#0B0B0B] bg-[#FAF9F7] px-3 py-2"
+            className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="font-semibold text-[#0B0B0B]">
+                <span className="font-medium text-[#0b0b0b]">
                   Replying to {formatReplySenderLabel(replyingTo)}
                 </span>
-                {formatReplyChannelBadge(replyingTo.channel) ? (
-                  <span className="rounded-full border border-[#E5E2DC] bg-white px-1.5 py-[0.5px] text-[9.5px] font-medium text-[#6E6A63]">
-                    {formatReplyChannelBadge(replyingTo.channel)}
+                {formatChannelHeaderTag(replyingTo.channel) ? (
+                  <span className="text-[9px] font-medium uppercase tracking-[0.09em] text-[#8a8278]">
+                    {formatChannelHeaderTag(replyingTo.channel)}
                   </span>
                 ) : null}
               </div>
-              <p className="m-0 mt-0.5 truncate text-[12px] text-[#59554E]">
+              <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
                 {formatReplyPreviewText(replyingTo).text}
               </p>
             </div>
@@ -1691,9 +1785,9 @@ export function OmniLiveChat({
               aria-label="Cancel reply"
               data-testid="live-chat-cancel-reply"
               onClick={() => setReplyingTo(null)}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6E6A63] hover:bg-[#EFECE6] hover:text-[#0B0B0B] cursor-pointer"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
@@ -1702,33 +1796,33 @@ export function OmniLiveChat({
         {attachedProduct ? (
           <div
             data-testid="live-chat-attached-product"
-            className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] px-2.5 py-2"
+            className="mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#ebe6de] bg-[#faf9f6] px-2.5 py-2"
           >
             {sanitizeLiveChatUrl(attachedProduct.imageUrl) ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={sanitizeLiveChatUrl(attachedProduct.imageUrl)!}
                 alt={attachedProduct.title || 'Selected product'}
-                width={40}
-                height={40}
+                width={38}
+                height={38}
                 referrerPolicy="no-referrer"
-                className="h-10 w-10 shrink-0 rounded-lg object-cover bg-[#EFECE6]"
+                className="h-[38px] w-[38px] shrink-0 rounded-[8px] object-cover bg-[#efeae1]"
               />
             ) : (
-              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#EFECE6] text-[#0B0B0B]">
-                <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+              <span className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[8px] bg-[#efeae1] text-[#0b0b0b]">
+                <BagIcon className="h-4 w-4" />
               </span>
             )}
             <div className="min-w-0 flex-1">
-              <p className="m-0 truncate text-[12.5px] font-semibold text-[#0B0B0B]">
+              <p className="m-0 truncate text-[12.5px] font-medium text-[#0b0b0b]">
                 {attachedProduct.title || 'Selected piece'}
               </p>
               {attachedProduct.priceLabel ? (
-                <p className="m-0 truncate text-[11px] text-[#6E6A63]">
+                <p className="m-0 truncate text-[11px] text-[#7c756b]">
                   {attachedProduct.priceLabel}
                 </p>
               ) : (
-                <p className="m-0 truncate text-[11px] text-[#6E6A63]">
+                <p className="m-0 truncate text-[11px] text-[#7c756b]">
                   Ready to include with your message
                 </p>
               )}
@@ -1741,9 +1835,9 @@ export function OmniLiveChat({
                 setAttachedProduct(null)
                 onProductContextConsumed?.()
               }}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6E6A63] hover:bg-[#EFECE6] hover:text-[#0B0B0B] cursor-pointer"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
@@ -1752,16 +1846,16 @@ export function OmniLiveChat({
         {chat.uploadError ? (
           <div
             role="alert"
-            className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-[11.5px] text-[#B91C1C]"
+            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3 py-1.5 text-[11.5px] text-[#b91c1c]"
           >
             <span>{chat.uploadError}</span>
             <button
               type="button"
               aria-label="Dismiss upload error"
               onClick={chat.clearUploadError}
-              className="shrink-0 text-[#B91C1C] cursor-pointer"
+              className="shrink-0 text-[#b91c1c] cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
@@ -1770,12 +1864,12 @@ export function OmniLiveChat({
         {chat.pendingUploads.length > 0 ? (
           <div
             data-testid="live-chat-pending-uploads"
-            className="mb-2 flex items-center gap-2 overflow-x-auto pb-1"
+            className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5"
           >
             {chat.pendingUploads.map((item) => (
               <div
                 key={item.localId}
-                className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F4F2EE]"
+                className="relative h-14 w-14 shrink-0 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6]"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -1789,12 +1883,12 @@ export function OmniLiveChat({
                   <div className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/20">
                     <div
                       style={{ width: `${item.progress}%` }}
-                      className="h-full bg-[#0B0B0B] transition-[width] duration-150"
+                      className="h-full bg-[#0b0b0b] transition-[width] duration-150"
                     />
                   </div>
                 ) : null}
                 {item.status === 'error' ? (
-                  <span className="absolute inset-x-0 bottom-0 bg-[#B91C1C] py-0.5 text-center text-[9.5px] font-semibold text-white">
+                  <span className="absolute inset-x-0 bottom-0 bg-[#b91c1c] py-0.5 text-center text-[9.5px] font-medium text-white">
                     Failed
                   </span>
                 ) : null}
@@ -1802,17 +1896,20 @@ export function OmniLiveChat({
                   type="button"
                   aria-label={`Remove ${item.fileName}`}
                   onClick={() => chat.removePendingUpload(item.localId)}
-                  className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0B0B0B] text-white cursor-pointer"
+                  className="absolute right-1 top-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
                 >
-                  <X className="h-3 w-3" aria-hidden="true" />
+                  <CloseIcon className="h-2.5 w-2.5" />
                 </button>
               </div>
             ))}
           </div>
         ) : null}
 
-        {/* Input Row */}
-        <div className="flex items-end gap-2">
+        {/* Precision Single-Box Composer */}
+        <div
+          data-testid="live-chat-composer-box"
+          className="flex items-end gap-1 rounded-[14px] border border-[#dfd9cf] bg-white pl-2 pr-1.5 py-1.5 transition-colors duration-150 focus-within:border-[#0b0b0b]"
+        >
           <input
             ref={fileInputRef}
             type="file"
@@ -1822,37 +1919,46 @@ export function OmniLiveChat({
             className="hidden"
             data-testid="live-chat-file-input"
           />
-          <button
-            type="button"
-            aria-label="Attach photo"
-            data-testid="live-chat-attach-btn"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={chat.pendingUploads.length >= chat.maxAttachments}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] transition-colors hover:bg-[#F4F2EE] disabled:opacity-45 cursor-pointer"
-          >
-            <ImagePlus className="h-[18px] w-[18px]" strokeWidth={1.85} aria-hidden="true" />
-          </button>
 
-          <button
-            ref={composerEmojiTriggerRef}
-            type="button"
-            aria-label="Add emoji"
-            aria-expanded={composerEmojiOpen}
-            aria-haspopup="dialog"
-            data-testid="live-chat-emoji-btn"
-            onClick={() => {
-              setActiveReactionMessageId(null)
-              setReactionPickerExpanded(false)
-              setComposerEmojiOpen((open) => !open)
-            }}
-            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors cursor-pointer ${
-              composerEmojiOpen
-                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                : 'border-[#E5E2DC] bg-white text-[#0B0B0B] hover:bg-[#F4F2EE]'
-            }`}
-          >
-            <Smile className="h-[18px] w-[18px]" strokeWidth={1.85} aria-hidden="true" />
-          </button>
+          {/* Refined Left Icon Cluster (bottom-aligned) */}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              aria-label="Attach photo"
+              data-testid="live-chat-attach-btn"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={chat.pendingUploads.length >= chat.maxAttachments}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+            >
+              {isUploading ? (
+                <SpinnerIcon className="h-[17px] w-[17px] animate-spin text-[#0b0b0b]" />
+              ) : (
+                <PhotoIcon className="h-[18px] w-[18px]" />
+              )}
+            </button>
+
+            <button
+              ref={composerEmojiTriggerRef}
+              type="button"
+              aria-label="Add emoji"
+              aria-expanded={composerEmojiOpen}
+              aria-haspopup="dialog"
+              data-testid="live-chat-emoji-btn"
+              onClick={() => {
+                setChannelMenuOpen(false)
+                setActiveActionMessageId(null)
+                setReactionPickerExpanded(false)
+                setComposerEmojiOpen((open) => !open)
+              }}
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+                composerEmojiOpen
+                  ? 'bg-[#f4f2ee] text-[#0b0b0b]'
+                  : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+              }`}
+            >
+              <EmojiIcon className="h-[18px] w-[18px]" />
+            </button>
+          </div>
 
           <textarea
             ref={textareaRef}
@@ -1863,18 +1969,23 @@ export function OmniLiveChat({
             placeholder="Write a message…"
             aria-label="Message"
             data-testid="live-chat-input"
-            className="max-h-[120px] min-h-[40px] flex-1 resize-none rounded-2xl border border-[#D9D5CD] bg-[#FAF9F7] px-3.5 py-2 text-[14px] leading-[1.45] text-[#0B0B0B] placeholder:text-[#8A867E] focus:border-[#0B0B0B] focus:bg-white focus:outline-none"
+            className="max-h-[120px] min-h-[32px] flex-1 resize-none border-0 bg-transparent px-1.5 py-[5px] text-[13.5px] leading-[1.48] text-[#0b0b0b] placeholder:text-[#9a9389] focus:outline-none"
           />
 
+          {/* Precision Circular Send Button (32x32px, warm stone idle -> obsidian active) */}
           <button
             type="button"
             aria-label="Send message"
             data-testid="live-chat-send-btn"
             disabled={!canSend}
             onClick={() => void handleSend()}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-white transition-colors hover:bg-[#222222] disabled:opacity-35 cursor-pointer"
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+              canSend
+                ? 'bg-[#0b0b0b] text-white hover:bg-[#1f1f1f] active:scale-[0.94] cursor-pointer'
+                : 'bg-[#eae6df] text-[#9a9389] cursor-default'
+            }`}
           >
-            <ArrowUp className="h-[18px] w-[18px]" strokeWidth={2.2} aria-hidden="true" />
+            <SendArrowIcon className="h-[15px] w-[15px]" />
           </button>
         </div>
 

@@ -9,6 +9,13 @@ import {
 
 export { CHAT_EMOJI_CATEGORIES, QUICK_REACTION_EMOJIS }
 
+const CATEGORY_TAB_LABELS: Readonly<Record<ChatEmojiCategory['id'], string>> = {
+  popular: 'POPULAR',
+  jewelry_gifts: 'JEWELRY',
+  hands_ok: 'HANDS',
+  time_shipping: 'STATUS',
+}
+
 export interface ChatEmojiPickerProps {
   mode: 'composer' | 'reaction'
   onSelect: (emoji: string) => void
@@ -38,15 +45,15 @@ export function ChatEmojiPicker({
       data-testid={
         isReaction ? 'live-chat-reaction-emoji-picker' : 'live-chat-composer-emoji-picker'
       }
-      className={`overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white text-[#0B0B0B] shadow-[0_12px_32px_rgba(11,11,11,0.14)] ${
+      className={`overflow-hidden rounded-[14px] border border-[#dfd9cf] bg-white text-[#0b0b0b] shadow-[0_14px_34px_rgba(11,11,11,0.10)] ${
         isReaction ? 'w-[min(284px,calc(100vw-40px))]' : 'w-full'
       } ${className}`}
     >
-      {/* Minimalist Category Tabs */}
+      {/* Haute Atelier Uppercase Wide-Tracked Category Tabs */}
       <div
         role="tablist"
         aria-label="Emoji categories"
-        className="flex items-center gap-1 overflow-x-auto border-b border-[#EFECE6] bg-[#FAF9F7] px-2 py-1.5"
+        className="flex items-center gap-1 overflow-x-auto border-b border-[#ebe6de] bg-[#fcfbf9] px-2.5 pt-1.5"
       >
         {CHAT_EMOJI_CATEGORIES.map((category) => {
           const active = category.id === activeCategory.id
@@ -56,15 +63,16 @@ export function ChatEmojiPicker({
               type="button"
               role="tab"
               aria-selected={active}
+              aria-label={category.label}
               data-testid={`live-chat-emoji-tab-${category.id}`}
               onClick={() => setActiveCategoryId(category.id)}
-              className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+              className={`shrink-0 border-b-[1.5px] px-2 pb-1.5 pt-1 text-[10px] font-medium uppercase tracking-[0.11em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                 active
-                  ? 'bg-[#0B0B0B] text-white'
-                  : 'text-[#6E6A63] hover:bg-[#EFECE6] hover:text-[#0B0B0B]'
+                  ? 'border-[#0b0b0b] text-[#0b0b0b]'
+                  : 'border-transparent text-[#8a8278] hover:text-[#0b0b0b]'
               }`}
             >
-              {category.label}
+              {CATEGORY_TAB_LABELS[category.id]}
             </button>
           )
         })}
@@ -74,7 +82,7 @@ export function ChatEmojiPicker({
       <div
         role="tabpanel"
         aria-label={activeCategory.label}
-        className={`grid grid-cols-7 sm:grid-cols-8 gap-0.5 overflow-y-auto overscroll-contain p-2 ${
+        className={`grid grid-cols-7 sm:grid-cols-8 gap-0.5 overflow-y-auto overscroll-contain bg-white p-2 ${
           isReaction ? 'max-h-[168px]' : 'max-h-[196px]'
         }`}
       >
@@ -88,10 +96,10 @@ export function ChatEmojiPicker({
               aria-pressed={isReaction ? isSelected : undefined}
               data-testid={`live-chat-emoji-item-${emoji}`}
               onClick={() => onSelect(emoji)}
-              className={`inline-flex h-8 w-full items-center justify-center rounded-lg text-[19px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer ${
+              className={`inline-flex h-8 w-full items-center justify-center rounded-[8px] text-[18px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                 isSelected
-                  ? 'border border-[#0B0B0B] bg-[#FAF6EE]'
-                  : 'border border-transparent hover:bg-[#F4F2EE]'
+                  ? 'border border-[#0b0b0b] bg-[#faf9f6]'
+                  : 'border border-transparent hover:bg-[#f4f2ee]'
               }`}
             >
               <span aria-hidden="true">{emoji}</span>
