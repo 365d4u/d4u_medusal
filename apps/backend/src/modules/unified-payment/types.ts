@@ -38,6 +38,7 @@ export interface FulfillmentAdapter {
 }
 export type Observation =
   | {kind:'unpaid'|'unknown'|'declined'|'approved'|'adjustment'}
+  | {kind:'unconfirmed_unpaid'; reason:string}
   | {kind:'pending'; trade:string}
   | {kind:'captured'; capture:VerifiedCapture}
 export interface Psp {

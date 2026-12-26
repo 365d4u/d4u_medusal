@@ -69,7 +69,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       apply(next.current)
       return true
     } catch (e) {
-      if (seq === sequence.current) setError(previous => previous || message(e))
+      if (seq === sequence.current && cartId === null) setError(previous => previous || message(e))
       return false
     }
   }, [lookup, targetKey, apply, cartId])
@@ -92,15 +92,15 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     return () => { ++sequence.current }
   }, [refresh])
 
-  const confirm = useCallback(async () => {
+  const confirm = useCallback(async (cancelled = false) => {
     const ref = active.current?.ref
     if (!ref) return refresh()
     const seq = ++sequence.current
     try {
-      const result = await confirmPayment({ version: 1, intent_id: ref })
+      const result = await confirmPayment({ version: 1, intent_id: ref, ...(cancelled && { cancelled: true }) })
       if (seq === sequence.current) apply(result)
     } catch {
-      if (seq === sequence.current) setError(previous => previous || unavailable)
+      if (seq === sequence.current && !cancelled) setError(previous => previous || unavailable)
     } finally {
       if (seq === sequence.current) {
         submitting.current = false
@@ -115,12 +115,12 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   useEffect(() => {
     const prior = cart ? (current?.ref === restoredRef ? current : null) : quote?.current
     if (prior?.status === 'awaiting_customer' && prior.ref === active.current?.ref && takeDeparture(prior.ref))
-      void confirm()
+      void confirm(true)
   }, [quote, confirm, cart, current, restoredRef])
 
   useEffect(() => {
     const back = (event: PageTransitionEvent) => {
-      if (event.persisted && active.current && takeDeparture(active.current.ref)) void confirm()
+      if (event.persisted && active.current && takeDeparture(active.current.ref)) void confirm(true)
       else if (event.persisted) void refresh()
     }
     window.addEventListener('pageshow', back)
@@ -210,7 +210,15 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       if (sequence.current !== seq) return
       let next = await paymentRequest<PaymentView>('intents', request, key)
       if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
-      if ((next.status === 'expired' || next.status === 'cancelled') &&
+      if (next.status === 'awaiting_customer' && next.safe_to_retry &&
+          (next.next_action.type === 'none' || next.channel !== submission.channel)) {
+        await paymentRequest<PaymentView>('intents/' + next.ref + '/cancel', {}, undefined, cart).catch(() => {})
+        if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
+        key = crypto.randomUUID()
+        retry.current = { body, key }
+        next = await paymentRequest<PaymentView>('intents', request, key)
+        if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
+      } else if ((next.status === 'expired' || next.status === 'cancelled') &&
           next.next_action.type === 'none' && !next.error && next.safe_to_retry) {
         key = crypto.randomUUID()
         retry.current = { body, key }
@@ -224,7 +232,9 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
         setError('Your previous payment attempt expired. Please try again.')
       }
       if (next.status === 'awaiting_customer') {
-        if (next.channel !== submission.channel) throw new Error(unavailable)
+        if (next.channel !== submission.channel || next.next_action.type === 'none') {
+          throw new PaymentRequestError(paymentMessage('PAYMENT_IN_PROGRESS'), { code: 'PAYMENT_IN_PROGRESS' })
+        }
         dispatchPayment(next, inlineCard, oceanSandbox)
       }
     } catch (e) {
@@ -253,7 +263,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   const decline = useCallback((msg?: string) => {
     const trimmed = (msg ?? '').trim()
     setError(trimmed ? sanitizeCardFrameMessage(trimmed) : failedPayment)
-    void confirmRef.current()
+    void confirmRef.current(true)
   }, [])
 
   return { quote, current, ready: resolvedTarget === targetKey, busy, error, inlineCard, setInlineCard, submit, switchMethod,

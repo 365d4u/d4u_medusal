@@ -78,7 +78,7 @@ export function takeDeparture(ref: string) {
 }
 
 const confirmations = new Map<string, Promise<PaymentView>>()
-export function confirmPayment(body: { version: number; intent_id?: string; return_token?: string }) {
+export function confirmPayment(body: { version: number; intent_id?: string; return_token?: string; cancelled?: boolean }) {
   const key = JSON.stringify(body)
   let request = confirmations.get(key)
   if (!request) {

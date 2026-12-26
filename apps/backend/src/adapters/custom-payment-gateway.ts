@@ -48,6 +48,7 @@ export type CaptureOptions = {
   onApprovedOrder?: ()=>void
   inspectTrace?: InspectTrace
   unissuedPlan?: boolean
+  allowSandboxClose?: boolean
   reportMismatchedCapture?: boolean
   observe?: (o: Observation) => void; returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void | number> }
 export function embeddedOcean(i: PaymentIntent) {
@@ -59,7 +60,7 @@ export interface CustomPaymentGatewayAdapter {
   validateConfig(i: PaymentIntent): Promise<void>
   createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4],
     shipping?: Parameters<typeof installmentRequest>[3], ocean?: { mode: CardOceanMode; defaultReturn: boolean; onDispatch?: () => void; trace?: StartTrace }): Promise<GatewaySession>
-  closeTrade(i: PaymentIntent, trade: string): Promise<boolean>
+  closeTrade(i: PaymentIntent, trade: string, allowSandbox?: boolean): Promise<boolean>
   // Without authorizeCapture this operation can only observe the PSP.
   capture(i: PaymentIntent, options?: CaptureOptions): Promise<VerifiedCapture | null>
   refund(i: PaymentIntent, request: RefundRequest): Promise<GatewayRefund>
@@ -375,12 +376,12 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
       return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
     },
-    async closeTrade(i, trade) {
+    async closeTrade(i, trade, allowSandbox = false) {
       const c = await pinnedConnections(i)
       const plan = customPlan(i.payment_provider)
       if (!trade || isPaypal(i.payment_provider) || (plan
         ? i.provider_session_id !== trade || i.gateway_session_json?.id !== trade
-        : c.ocean.environment !== 'production')) invalid()
+        : !allowSandbox && c.ocean.environment !== 'production')) invalid()
       return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport,c.ocean.environment)
     },
     async capture(i, options = {}) {
@@ -463,11 +464,13 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
               declined: rows.every(row => row.payment_results === '0' || row.payment_results === '17'),
             })
           } else {
+            const noAuth = (s: unknown) => !s || s === '0'
             const closable = open.length === 1 && ['-1','14'].includes(open[0].payment_results)
-              && open[0].auth_status === '0' && open[0].payment_id && (c.ocean.environment === 'production' || !!plan)
+              && noAuth(open[0].auth_status) && open[0].payment_id
+              && (c.ocean.environment === 'production' || !!plan || options.allowSandboxClose === true)
             observe({classification:'in_flight_or_authorized',closableTrade:closable ? open[0].payment_id : undefined,
-              authorizedTrades:open.filter(row=>row.auth_status!=='0' || row.payment_results==='1').map(row=>row.payment_id),
-              authorized:open.some(row => row.auth_status !== '0' || row.payment_results === '1')})
+              authorizedTrades:open.filter(row=>!noAuth(row.auth_status) || row.payment_results==='1').map(row=>row.payment_id),
+              authorized:open.some(row => !noAuth(row.auth_status) || row.payment_results === '1')})
           }
           return null
         }

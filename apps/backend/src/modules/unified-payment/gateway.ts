@@ -90,7 +90,7 @@ export class UnifiedPspGateway implements Psp {
     const data=notice?.body
     try {
       const capture=await this.client.capture(req,{
-        notification:notice,inspectTrace,reportMismatchedCapture:true,
+        notification:notice,inspectTrace,reportMismatchedCapture:true,allowSandboxClose:true,
         unissuedPlan:isPlan(i.channel) && i.status==='created' && !i.provider_session_id && !i.action_ciphertext,
         observe:o=>{observed=o},onPendingCapture:id=>{pending=id},onApprovedOrder:()=>{approved=true},
         authorizeCapture:paypal?beforeCapture:undefined,captureRequestId:i.intent_no+':cap:'+i.capture_seq,
@@ -101,20 +101,33 @@ export class UnifiedPspGateway implements Psp {
       if (approved) return {kind:'approved'}
       if (observed?.classification==='confirmed_failed_or_closed') return {kind:'declined'}
       if (['unapproved','paypal_not_found','signed_no_order'].includes(observed?.classification??'')) return {kind:'unpaid'}
+      if (observed?.classification==='incomplete_or_empty' && !observed.authorized) {
+        uncertain('incomplete_or_empty')
+        return {kind:'unconfirmed_unpaid',reason:'incomplete_or_empty'}
+      }
       if (close && observed?.closableTrade && !observed.authorized) {
         inspectTrace.stage='close'
-        if (await this.client.closeTrade(req,observed.closableTrade)) return {kind:'unpaid'}
+        if (await this.client.closeTrade(req,observed.closableTrade,true)) return {kind:'unpaid'}
         // A concurrent natural closure or alternate close code can leave the
         // trade closed on Ocean. Confirm once via read-only check/normal.
         let recheck:LegacyObservation|undefined
         try {
           const followUp=await this.client.capture(req,{
-            inspectTrace:{stage:'configuration'},reportMismatchedCapture:true,observe:o=>{recheck=o},
+            inspectTrace:{stage:'configuration'},reportMismatchedCapture:true,allowSandboxClose:true,observe:o=>{recheck=o},
           })
           if (followUp) return {kind:'captured',capture:followUp}
           if (recheck?.classification==='signed_no_order') return {kind:'unpaid'}
           if (recheck?.classification==='confirmed_failed_or_closed')
             return {kind:recheck.declined?'declined':'unpaid'}
+          if (recheck && !recheck.authorized && (recheck.classification==='incomplete_or_empty' ||
+              (recheck.classification==='in_flight_or_authorized' && !!recheck.closableTrade))) {
+            uncertain(recheck.classification)
+            return {kind:'unconfirmed_unpaid',reason:recheck.classification}
+          }
+          if (recheck?.authorized) {
+            uncertain(recheck.classification)
+            return {kind:'unknown'}
+          }
         } catch {
           // Stay fail-closed on follow-up transport/verification failure.
         }

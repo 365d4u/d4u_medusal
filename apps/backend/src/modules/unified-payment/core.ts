@@ -35,6 +35,16 @@ function invalidTarget(error:unknown) {
   return error instanceof ContractValidationError || (error instanceof CustomizationError &&
     error.httpStatus>=400 && error.httpStatus<500 && error.httpStatus!==429)
 }
+function transientInspectError(error:unknown) {
+  if (error instanceof CustomizationError) return false
+  if (error instanceof PayPalAuthenticationError) return true
+  if (error instanceof PayPalRequestError) return error.status>=500 || error.status===429
+  if (error instanceof Error) {
+    return ['TimeoutError','AbortError','TypeError'].includes(error.name) ||
+      error.message==='Oceanpayment request failed'
+  }
+  return false
+}
 
 export class UnifiedPaymentCore {
   private readonly env=businessEnvironment()
@@ -285,6 +295,25 @@ export class UnifiedPaymentCore {
       return evidence.rows.length ? live : retire(db,live,'expired')
     })
   }
+  // Best-effort cancellation of an unpaid awaiting_customer intent when the
+  // gateway reports no authorization/capture (e.g. Ocean 40016 + -1/auth_status=0
+  // or empty response) or transient outage on customer cancel. Always recheck
+  // local state and gateway evidence under target lock; late debits still post
+  // or isolate via recordEvidence.
+  private async retireUnconfirmed(i:Intent,mode:'cancel'|'expiry',reason:string) {
+    console.warn(JSON.stringify({event:'unified_payment_cancel_unconfirmed_retired',intent_prefix:i.id.slice(0,12),
+      channel:i.channel,target_type:i.target_type,mode,reason}))
+    return transaction(this.ctx.pool,async db=>{
+      if (i.resource_keys?.length) await lockPaymentTargets(db,i.resource_keys)
+      const live=await intent(db,i.id,true)
+      if (live.status!=='awaiting_customer' || live.authorized_trade!==null || live.provider_payment_id!==null ||
+          live.captured_at!==null || live.verified_capture_json!==null ||
+          (mode==='expiry' && live.expires_at.getTime()>Date.now())) return live
+      const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+        WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[live.business_env,live.intent_no])
+      return evidence.rows.length ? live : retire(db,live,mode==='expiry'?'expired':'cancelled')
+    })
+  }
   private async advance(original:Intent,mode:'return'|'cancel'|'webhook'|'recover'|'expiry',notice?:GatewayNotification) {
     const {pool,gateway}=this.ctx
     let i=original
@@ -318,6 +347,13 @@ export class UnifiedPaymentCore {
       if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice') return this.duplicateInvoice(i)
       if (error instanceof LostLease) return intent(pool,i.id)
       if (notice) throw error
+      if (mode==='cancel' && i.status==='awaiting_customer' && transientInspectError(error))
+        return this.retireUnconfirmed(i,'cancel','transient_inspect_error')
+      return uncertain()
+    }
+    if (observation.kind==='unconfirmed_unpaid') {
+      if (!notice && i.status==='awaiting_customer' && (mode==='cancel' || (mode==='expiry' && expired)))
+        return this.retireUnconfirmed(i,mode==='expiry'?'expiry':'cancel',observation.reason)
       return uncertain()
     }
     if (observation.kind==='unknown') return uncertain()
@@ -356,6 +392,13 @@ export class UnifiedPaymentCore {
       const saved=await intent(db,i.id,true)
       if (final(saved)||saved.status==='awaiting_clearing'||saved.status==='failed') return saved
       if (saved.provider_session_id!==i.provider_session_id) throw new LostLease()
+      if (saved.status==='cancelled' || saved.status==='expired') {
+        const conflict=await db.query(`SELECT 1 FROM d4u_payment_intent other
+          WHERE other.business_env=$1 AND other.id<>$2 AND other.resource_keys && $3::text[]
+            AND other.status IN ('awaiting_clearing','captured_pending_fulfillment','settled','manual_review_required')
+          LIMIT 1`,[saved.business_env,saved.id,saved.resource_keys])
+        if (conflict.rows.length) return this.review(db,saved,'CONCURRENT_APPROVAL')
+      }
       const {rows:[updated]}=await db.query<Intent>(`UPDATE d4u_payment_intent SET status='awaiting_clearing',
         authorized_trade=$2,authorized_at=now(),clearing_kind=$3,clearing_until=now()+interval '6 hours',
         capture_lease_until=NULL,capture_lease_token=NULL,action_ciphertext=NULL,
@@ -366,6 +409,10 @@ export class UnifiedPaymentCore {
         [i.id,updated.clearing_until])
       return updated
     })
+    if (row.status==='manual_review_required') {
+      paymentAlert('manual_resolution_required',row.id,details(row))
+      return row
+    }
     if (isPlan(i.channel)) await notifyInstallmentChange(pool,i.intent_no)
     return row
   }
