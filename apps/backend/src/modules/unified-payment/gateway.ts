@@ -1,3 +1,4 @@
+import type { InspectTrace } from '../oceanpayment/order-api'
 import type { StartTrace } from '../payment-shared/start-trace'
 import { createCustomPaymentGateway, type PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { checkoutProviderId, paymentCardPolicy } from '../../lib/custom-payment-policy'
@@ -63,7 +64,24 @@ export class UnifiedPspGateway implements Psp {
       fields:a.fields && {order_number:a.fields.order_number}}}
     return {action,session}
   }
-  async inspect(i:Intent,{notice,beforeCapture,close}:Parameters<Psp['inspect']>[1]):Promise<Observation> {
+  async inspect(i:Intent,options:Parameters<Psp['inspect']>[1]):Promise<Observation> {
+    const trace:InspectTrace={stage:'configuration'}
+    const uncertain=(reason:string,error?:unknown)=>{
+      const name=error instanceof Error && ['TypeError','TimeoutError','AbortError'].includes(error.name)
+        ? error.name : error instanceof CustomizationError ? 'CustomizationError' : error?'Error':null
+      console.warn(JSON.stringify({event:'unified_payment_inspect_uncertain',intent_prefix:i.id.slice(0,12),
+        channel:i.channel,environment:trace.environment??null,stage:trace.stage,http_status:trace.httpStatus??null,
+        error_name:name,upstream_code:trace.upstreamCode??null,has_payment_id:trace.hasPaymentId??null,reason}))
+    }
+    try {
+      return await this.observe(i,options,trace,uncertain)
+    } catch (error) {
+      uncertain('inspect_failed',error)
+      throw error
+    }
+  }
+  private async observe(i:Intent,{notice,beforeCapture,close}:Parameters<Psp['inspect']>[1],
+    inspectTrace:InspectTrace,uncertain:(reason:string)=>void):Promise<Observation> {
     const req=gatewayInput(i)
     const paypal=i.channel==='paypal'
     let observed:LegacyObservation|undefined
@@ -71,7 +89,9 @@ export class UnifiedPspGateway implements Psp {
     const data=notice?.body
     try {
       const capture=await this.client.capture(req,{
-        notification:notice,reportMismatchedCapture:true,observe:o=>{observed=o},onPendingCapture:id=>{pending=id},onApprovedOrder:()=>{approved=true},
+        notification:notice,inspectTrace,reportMismatchedCapture:true,
+        unissuedPlan:isPlan(i.channel) && i.status==='created' && !i.provider_session_id && !i.action_ciphertext,
+        observe:o=>{observed=o},onPendingCapture:id=>{pending=id},onApprovedOrder:()=>{approved=true},
         authorizeCapture:paypal?beforeCapture:undefined,captureRequestId:i.intent_no+':cap:'+i.capture_seq,
       })
       if (capture) return {kind:'captured',capture}
@@ -80,8 +100,10 @@ export class UnifiedPspGateway implements Psp {
       if (approved) return {kind:'approved'}
       if (observed?.classification==='confirmed_failed_or_closed') return {kind:'declined'}
       if (['unapproved','paypal_not_found','signed_no_order'].includes(observed?.classification??'')) return {kind:'unpaid'}
-      if (close && observed?.closableTrade && !observed.authorized &&
-          await this.client.closeTrade(req,observed.closableTrade)) return {kind:'unpaid'}
+      if (close && observed?.closableTrade && !observed.authorized) {
+        inspectTrace.stage='close'
+        if (await this.client.closeTrade(req,observed.closableTrade)) return {kind:'unpaid'}
+      }
     } catch (error) {
       if (!(error instanceof CustomizationError)) throw error
       if (error.code==='PAYMENT_FAILED') return {kind:'declined'}
@@ -93,6 +115,7 @@ export class UnifiedPspGateway implements Psp {
         currency:i.currency_code.toUpperCase(),amount:formatCentsToMajorString(Number(i.amount_cents)),
       },data)) return {kind:'pending',trade:data.payment_id}
     }
+    uncertain(observed?.classification??'no_final_result')
     return {kind:'unknown'}
   }
   refundPayment():never {return denyAutomaticRefund()}

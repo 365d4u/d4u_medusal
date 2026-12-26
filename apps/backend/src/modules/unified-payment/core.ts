@@ -97,6 +97,10 @@ export class UnifiedPaymentCore {
     const replay=async(i:Intent)=>{
       if (!same(i,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
       if (i.idempotency_key===key && i.request_fingerprint!==fingerprint) throw new PaymentError('IDEMPOTENCY_CONFLICT')
+      // Replaying the original key must never issue another external order.
+      // An abandoned create still needs the same proof of absence as a new key.
+      if (i.idempotency_key===key && i.status==='created') i=await this.advance(i,'recover')
+      if (i.status==='created' && i.expires_at.getTime()<=Date.now()) throw new PaymentError('PAYMENT_IN_PROGRESS')
       if (i.idempotency_key===key && i.status==='awaiting_customer') {
         i=await transaction(pool,async db=>{
           await lockTarget(db,i.resource_keys)
@@ -272,7 +276,7 @@ export class UnifiedPaymentCore {
     if (!notice && (final(i) || ['failed','expired','cancelled'].includes(i.status))) return i
     if (!notice && i.status==='capturing' && !retryable(i)) return i
     if (!notice && i.status==='created') {
-      if (Date.now()-i.created_at.getTime()<60000) return i
+      if (Date.now()-i.created_at.getTime()<60000 && i.expires_at.getTime()>Date.now()) return i
       // A PayPal create response was never committed or delivered. No capture
       // can be initiated for it. Hosted/embedded fields also never left the server.
       if (!isPlan(i.channel)) return transaction(pool,db=>retire(db,i,'expired'))
@@ -303,7 +307,7 @@ export class UnifiedPaymentCore {
         const latest=failed?await intent(db,i.id,true):i
         if (failed && latest.authorized_trade && notice?.body.payment_id &&
             notice.body.payment_id!==latest.authorized_trade) return latest
-        return retire(db,latest,failed?'failed':mode==='expiry'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
+        return retire(db,latest,failed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
       })
       if (result.status==='failed' && result.clearing_kind==='ocean_80000') await notifyInstallmentChange(pool,i.intent_no)
       return result
@@ -430,7 +434,7 @@ export class UnifiedPaymentCore {
       (recovery_lease_until IS NULL OR recovery_lease_until<=now()) AND
       ${expiry?"status IN ('created','awaiting_customer') AND expires_at<=now()":
         "status IN ('capturing','created','awaiting_customer','awaiting_clearing','captured_pending_fulfillment') AND next_recovery_at<=now()"}
-      ORDER BY ${expiry?'expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
+      ORDER BY ${expiry?'coalesce(next_recovery_at,expires_at),expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
       UPDATE d4u_payment_intent i SET next_recovery_at=CASE WHEN status='captured_pending_fulfillment' THEN next_recovery_at
         ELSE now()+interval '2 minutes' END FROM batch b WHERE i.id=b.id RETURNING i.*`,[this.env])
     for (const i of due.rows) {
