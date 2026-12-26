@@ -1,6 +1,6 @@
 # d4u-media-processor
 
-由调度端提供短时 PDS 下载链接。Worker 验签后向三个固定实例之一发起请求，容器只在临时目录转码。R2 绑定只交给 Worker。默认 `POC_ONLY=true`，即使两个前缀都在配置中也只写 `c365/order-media-poc/`。启用正式写入需单独评审并显式把该值改为字符串 `false`，同时保留正式前缀白名单。清理接口永远只删 POC 单个规范键。
+由调度端提供短时 PDS 下载链接。Worker 验签后向三个固定实例之一发起请求，容器只在临时目录转码。R2 绑定只交给 Worker。当前 `wrangler.jsonc` 设置 `POC_ONLY="false"`，允许写入白名单中的正式和 POC 前缀。该变量缺失或不为字符串 `false` 时，只允许写入 `c365/order-media-poc/`。清理接口永远只删 POC 单个规范键。
 
 ## 本地验证
 
