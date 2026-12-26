@@ -4,9 +4,8 @@ import { paymentConnections, encryptConnections, decryptConnections, environment
 import { assertMethodEnabled } from '../lib/store-management'
 import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
-import { paypalShipping } from '../modules/paypal/shipping'
 import { cancelOceanOrder, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
-import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
+import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalDuplicateInvoice, PayPalClient, PayPalOrderRequestError, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
@@ -23,6 +22,7 @@ export type VerifiedCapture = { provider_payment_id: string; captured_amount_cen
   payment_method: string; captured_at?: string; installment_metadata?: InstallmentMetadata }
 export type GatewaySession = { id: string; merchant_id?: string; paypal_environment?:string; checkout: Row; recovery?: Recovery }
 export interface PaymentIntent extends Row {
+  paypalInvoiceNumber?: string
   id: string; intent_no: string; target_type: 'custom_order' | 'payment_card'
   custom_order_id: string | null; payment_card_id: string | null; customer_id: string; customer_email: string
   currency_code: string; amount_cents: number; payment_provider: CustomProvider; payment_mode: PaymentMode
@@ -86,6 +86,7 @@ function externalId(value: unknown): string {
 function paypalOrderUnit(i: PaymentIntent, order: Row) {
   const unit = order.purchase_units?.[0]
   if (order.id !== i.provider_session_id || order.purchase_units?.length !== 1 || unit?.custom_id !== i.intent_no ||
+      (i.paypalInvoiceNumber && unit.invoice_id && unit.invoice_id !== i.paypalInvoiceNumber) ||
       !i.gateway_session_json?.merchant_id || unit.payee?.merchant_id !== i.gateway_session_json.merchant_id ||
       !amountMatches(unit.amount?.value, unit.amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
   return unit
@@ -199,7 +200,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         await client.request(options, route + '/capture', 'POST', {}, unified?.captureRequestId ?? sha256(i.intent_no + ':capture:' + (attempt ?? 1)).slice(0, 32))
       } catch (error) {
         // Concurrent captures or a lost response can leave an already completed order.
-        order = await client.request(options, route)
+        order = await client.request(options, route).catch(readError=>{
+          throw error instanceof PayPalDuplicateInvoice ? error : readError
+        })
         const verified = paypalOrderUnit(i,order)
         const captures = verified.payments?.captures ?? []
         if (error instanceof PayPalCaptureDeclined && order.status!=='COMPLETED' && !verified.payments?.authorizations?.length &&
@@ -208,6 +211,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         }
         if (pendingCapture(captures)) return null
         if (captures.some(c=>c.status==='PENDING')) pending()
+        if (error instanceof PayPalDuplicateInvoice && order.status !== 'COMPLETED') throw error
         if (order.status !== 'COMPLETED') throw new CustomizationError(502, 'CAPTURE_UNCONFIRMED', 'Gateway capture unconfirmed')
       }
       if (order.status !== 'COMPLETED') order = await client.request(options, route)
@@ -311,15 +315,17 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const backUrl = returnUrl.href
         const cancelUrl = new URL(backUrl)
         cancelUrl.searchParams.set('cancelled', '1')
-        const delivery = paypalShipping(shipping)
+        const invoice = i.paypalInvoiceNumber
+        if (invoice !== undefined && !/^[1-9]\d{0,12}$/.test(invoice)) throw new Error('Invalid invoice number')
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
-          intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...delivery.unit, amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
-          payment_source: { paypal: { experience_context: { brand_name:'365D4U', shipping_preference:delivery.shipping_preference, user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
+          intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...(invoice && {invoice_id:invoice}), amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
+          payment_source: { paypal: { experience_context: { brand_name:'365D4U', user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
         }, sha256(i.intent_no).slice(0,32))
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(
           { ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders/' + encodeURIComponent(id))
         if (details.id !== id || details.purchase_units?.length !== 1 || details.purchase_units[0].custom_id !== i.intent_no ||
+            (invoice && details.purchase_units[0].invoice_id && details.purchase_units[0].invoice_id !== invoice) ||
             !amountMatches(details.purchase_units[0].amount?.value, details.purchase_units[0].amount?.currency_code, i.amount_cents, i.currency_code)) invalid()
         return { id, merchant_id: externalId(details.purchase_units[0].payee?.merchant_id), paypal_environment:c.paypal.environment, checkout: { order_id: id,
           approval_url: order.links?.find(l => ['approve','payer-action'].includes(l.rel))?.href,

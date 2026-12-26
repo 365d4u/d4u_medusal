@@ -9,7 +9,6 @@ import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { managedInvoice } from '../payment-shared/invoice-reference'
 import { paymentCurrency } from '../payment-shared/money-amount'
 import { recordNativeCapture } from '../payment-shared/native-receipts'
-import { paypalShipping } from './shipping'
 import { beginStorefrontCapture, recordCheckoutReceipt } from '../storefront-checkout/receipts'
 import { PayPalCaptureDeclined, PayPalClient, webhookVerification } from './client'
 import {assertMethodEnabled} from '../../lib/store-management'
@@ -71,9 +70,8 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const amount = decimal(input.amount), currency = paymentCurrency(input.currency_code)
     const invoice = profile ? null : await managedInvoice(this.options.database_url,sessionId,'pp_paypal_paypal',input.data)
     const reference = invoice ? {invoice_id:invoice.number} : {}
-    const shipping = paypalShipping(input.data?.shipping_address)
     if (trace) trace.stage='create_order'
-    const order = await this.request("/v2/checkout/orders", "POST", { intent: "CAPTURE", purchase_units: [{ custom_id: sessionId, ...shipping.unit, ...reference, amount: { currency_code: currency, value: amount } }], payment_source: { paypal: { experience_context: { brand_name: "365D4U", shipping_preference:shipping.shipping_preference, user_action: "PAY_NOW", return_url: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.return_path,"/payment/return/"), cancel_url: profile?.cancel ?? paymentReturnUrl(this.options.storefront_url,input.data?.cancel_path,"/checkout/") } } } }, sessionId, options)
+    const order = await this.request("/v2/checkout/orders", "POST", { intent: "CAPTURE", purchase_units: [{ custom_id: sessionId, ...reference, amount: { currency_code: currency, value: amount } }], payment_source: { paypal: { experience_context: { brand_name: "365D4U", user_action: "PAY_NOW", return_url: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.return_path,"/payment/return/"), cancel_url: profile?.cancel ?? paymentReturnUrl(this.options.storefront_url,input.data?.cancel_path,"/checkout/") } } } }, sessionId, options)
     if (trace) trace.stage='approval_url'
     const binding = { session_id: sessionId, order_id: order.id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount, currency, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     const approval_url = order.links?.find((link: any) => ["payer-action","approve"].includes(link.rel))?.href

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { paypalShipping } from '../src/modules/paypal/shipping'
 import { PayPalClient, webhookVerification } from '../src/modules/paypal/client'
 import { cancelOceanOrder } from '../src/modules/oceanpayment/cancel-checkout'
 import { installmentLines } from '../src/modules/oceanpayment/installments'
@@ -23,20 +22,6 @@ test('PayPal sends the exact incoming webhook event bytes in the verification en
   }
   assert.throws(()=>webhookVerification('fixture',{},event,'{}'))
   assert.deepEqual((webhookVerification('fixture',{},event) as any).webhook_event,event)
-})
-
-test('PayPal physical addresses have bounded fields and optional postcodes',()=>{
-  for (const code of ['hk','ae']) {
-    const s=paypalShipping({country_code:code,first_name:' A\n',last_name:'B',city:'c'.repeat(200),
-      address_1:'x'.repeat(501),postal_code:'  '})
-    assert.equal(s.shipping_preference,'SET_PROVIDED_ADDRESS')
-    const shipping=s.unit.shipping!
-    assert.equal(shipping.name.full_name,'A B')
-    assert.equal(shipping.address.country_code,code.toUpperCase())
-    assert.equal(shipping.address.address_line_1.length,300)
-    assert.ok(!('postal_code' in shipping.address))
-  }
-  assert.deepEqual(paypalShipping(undefined),{shipping_preference:'NO_SHIPPING',unit:{}})
 })
 
 test('long installment descriptions use bounded summary fields and preserve the exact charge',()=>{

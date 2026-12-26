@@ -12,6 +12,8 @@ export class PayPalRequestError extends Error {
   constructor(readonly status: number) { super('PayPal request failed (' + status + ')') }
 }
 
+export class PayPalDuplicateInvoice extends PayPalRequestError {}
+
 export class PayPalAuthenticationError extends Error {
   constructor(readonly status: number) { super('PayPal authentication failed') }
 }
@@ -81,12 +83,17 @@ export class PayPalClient {
       body: body === undefined ? undefined : body instanceof RawVerification ? body.json : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
     if (trace) trace.status=response.status
     if (!response.ok) {
+      const checkout = method === 'POST' && (route === '/v2/checkout/orders' || route.endsWith('/capture'))
+      const error = checkout && (trace || [400,422].includes(response.status))
+        ? await gatewayRead('paypal',response.json()).catch(()=>null) : null
       if (trace && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json')
-        trace.recordError(await gatewayRead('paypal',response.json()).catch(()=>null))
+        trace.recordError(error)
+      if ([400,422].includes(response.status) && (error?.name==='DUPLICATE_INVOICE_ID' ||
+          (Array.isArray(error?.details) && error.details.some(d=>d?.issue==='DUPLICATE_INVOICE_ID'))))
+        throw new PayPalDuplicateInvoice(response.status)
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
-        const error = await gatewayRead('paypal',response.json()).catch(() => null)
         const decline=Array.isArray(error?.details) && error.details.find(detail=>captureDeclines.has(detail?.issue))
         if (decline) throw new PayPalCaptureDeclined(decline.issue)
       }

@@ -187,8 +187,8 @@ test('PayPal refusal requires a readback and advances the request sequence only 
   t.mock.method(pp as any,'request',async(path,method,body,key)=>{
     if (path==='/v2/checkout/orders') {
       unit=body.purchase_units[0]
-      assert.equal(body.payment_source.paypal.experience_context.shipping_preference,'SET_PROVIDED_ADDRESS')
-      assert.equal(unit.shipping.name.full_name,'Test Buyer')
+      assert.ok(!('shipping' in body.purchase_units[0]))
+      assert.ok(!('shipping_preference' in body.payment_source.paypal.experience_context))
       return {id:'ORDER'}
     }
     if (method==='POST') {

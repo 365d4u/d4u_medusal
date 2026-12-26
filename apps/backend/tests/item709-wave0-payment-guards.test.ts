@@ -7,7 +7,8 @@ import { completeCartWorkflow, compensatePaymentIfNeededStepId } from '@medusajs
 import PayPal from '../src/modules/paypal/service'
 import Ocean, { OceanApplePayProvider, OceanKlarnaProvider, OceanAfterpayProvider } from '../src/modules/oceanpayment/service'
 import { oceanOrderRequest } from '../src/modules/oceanpayment/order-api'
-import { PayPalClient, webhookVerification } from '../src/modules/paypal/client'
+import { UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
+import { PayPalClient, PayPalDuplicateInvoice, webhookVerification } from '../src/modules/paypal/client'
 import { environmentConnections } from '../src/lib/payment-connections'
 import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gateway'
 import { guardedPayPalRefund } from '../src/modules/payment-shared/refund-guard'
@@ -176,14 +177,15 @@ test('PayPal checkout sends the frozen Orders v2 request and idempotency key',as
       assert.equal(new Headers(init?.headers).get('PayPal-Request-Id'),'72222b346d94bb3c378f8bb9d94545e2')
       assert.equal(init?.body,'{"intent":"CAPTURE","purchase_units":[{"custom_id":"'+intent_no+
         '","amount":{"value":"12.34","currency_code":"USD"}}],"payment_source":{"paypal":{"experience_context":'+
-        '{"brand_name":"365D4U","shipping_preference":"NO_SHIPPING","user_action":"PAY_NOW",'+
+        '{"brand_name":"365D4U","user_action":"PAY_NOW",'+
         '"return_url":"https://shop.example.test/pay/return?ref=709",'+
         '"cancel_url":"https://shop.example.test/pay/return?ref=709&cancelled=1"}}}}')
       return Response.json({id:'ORDER709',purchase_units:[{custom_id:intent_no,payee:{merchant_id:'MERCHANT'},
         amount:{value:'12.34',currency_code:'USD'}}]})
     }})
   const order=await gateway.createSession({intent_no,payment_config_version:1,payment_provider:'paypal_ppcp',
-    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{})
+    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{},undefined,undefined,
+    {first_name:'Test',last_name:'Buyer',address_1:'123 Main St',country_code:'us'})
   assert.equal(order.id,'ORDER709')
 })
 
@@ -264,4 +266,63 @@ test('manual-refunds posts the finance record once without a PSP call',async t=>
   assert.equal(posted.refunds[0].manual_refund?.external_refund_ref,'RF-709')
   assert.equal((await record()).refunds[0].id,posted.refunds[0].id)
   assert.equal(fetch.mock.callCount(),0)
+})
+
+test('Unified PayPal sends only server-bound invoice numbers, never delivery data',async()=>{
+  const config=environmentConnections({})
+  config.revision=1
+  Object.assign(config.paypal,{environment:'sandbox',client_id:'fixture',client_secret:secret})
+  const requests:any[]=[]
+  const client=createCustomPaymentGateway({storefront:session.storefront,connections:async()=>config,
+    transport:async(url,init)=>{
+      if(String(url).endsWith('/token')) return Response.json({access_token:'fixture',expires_in:300})
+      const body=JSON.parse(String(init?.body))
+      requests.push(body)
+      return Response.json({id:'ORDER709',links:[{rel:'approve',href:'https://www.sandbox.paypal.com/checkoutnow?token=ORDER709'}],
+        purchase_units:[{...body.purchase_units[0],payee:{merchant_id:'MERCHANT'}}]})
+    }})
+  const gateway=new UnifiedPspGateway(undefined,client)
+  const quote={contact:{email:session.email,billing_address:address,shipping_address:address}} as any
+  // Both legacy and token invoices resolve to invoice. Deposits resolve to payment_card.
+  for (const [kind,display] of [['invoice','200001'],['invoice','100001'],['invoice','1234567890123'],
+    ['cart','200001'],['payment_card','100001'],['custom_order','200001'],['payment_card','deposit']]) {
+    const intent_no='d4u_pi_'+String(requests.length).padStart(28,'0')
+    const i={id:'upi_709',intent_no,target_type:kind,target_display_ref:display,channel:'paypal',platform:'web',
+      payment_config_version:1,currency_code:'usd',amount_cents:1234,plan_json:{}} as any
+    await gateway.start(i,quote,'urt_fixture')
+    const body=requests.at(-1)
+    assert.deepEqual(body.purchase_units,[{custom_id:intent_no,...(kind==='invoice' && {invoice_id:display}),
+      amount:{currency_code:'USD',value:'12.34'}}])
+    const ctx=body.payment_source.paypal.experience_context
+    assert.equal(ctx.brand_name,'365D4U')
+    assert.equal(ctx.user_action,'PAY_NOW')
+    assert.ok(!('shipping_preference' in ctx))
+  }
+})
+
+test('PayPal duplicate invoice is distinguishable on create and capture',async()=>{
+  const client=new PayPalClient(async url=>String(url).endsWith('/token') ?
+    Response.json({access_token:'fixture',expires_in:300}):
+    Response.json({name:'UNPROCESSABLE_ENTITY',details:[{issue:'DUPLICATE_INVOICE_ID'}]},{status:422}))
+  for (const path of ['/v2/checkout/orders','/v2/checkout/orders/ORDER709/capture'])
+    await assert.rejects(client.request({environment:'sandbox',client_id:'fixture',client_secret:secret},path,'POST',{}),PayPalDuplicateInvoice)
+})
+
+test('Ocean hosted and embedded checkout use a single bounded shipping address and product summary',()=>{
+  const credentials={account:'acct',terminal:'card',code:secret}
+  for (const method of ['ApplePay','Credit Card']) {
+    const build=method==='ApplePay'?oceanHostedSessionFields:oceanSessionFields
+    const fields:Record<string,string>=build(credentials,{...session,method,shipping:{...address,first_name:'é'.repeat(51),
+      address_1:'Road,\n'+'a'.repeat(550),city:'',province:' '.repeat(3),postal_code:'9'.repeat(51)},
+      items:[{type:'1',title:'A,\n'+'B'.repeat(520),sku:' ,\t'}]})
+    assert.ok(!('ship_address' in fields))
+    assert.equal(fields.ship_addr.length,500)
+    assert.equal(fields.ship_firstName.length,50)
+    assert.equal(fields.ship_zip.length,50)
+    assert.ok(!('ship_city' in fields || 'ship_state' in fields))
+    assert.doesNotMatch(fields.ship_addr+fields.productName,/[,\n]/)
+    assert.equal(fields.productName.length,500)
+    assert.equal(fields.productSku,session.id)
+    assert.equal(fields.signValue,build(credentials,{...session,method}).signValue)
+  }
 })

@@ -9,6 +9,7 @@ import { ContractValidationError, formatCentsToMajorString, unifiedPaymentIntent
   type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve } from '../../shared/contracts'
 import { open, seal } from '../customer-account/cipher'
 import { CustomizationError, type Connection } from '../customization/store'
+import { PayPalDuplicateInvoice } from '../paypal/client'
 import { businessEnvironment } from '../payment-shared/environment'
 import { recordEvidence } from '../payment-shared/evidence'
 import { recordExternalNotice } from '../payment-shared/external-notices'
@@ -169,7 +170,9 @@ export class UnifiedPaymentCore {
           action_ciphertext=$4,status='awaiting_customer',version=version+1,updated_at=now(),next_recovery_at=now()+interval '2 minutes'
           WHERE id=$1 AND status='created' RETURNING *`,[i.id,session.id,session,seal(this.ctx.secret,'unified:'+i.id,action)])
         return issuedView(updated??await intent(pool,i.id))
-      } catch {
+      } catch (error) {
+        if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice')
+          return issuedView(await this.duplicateInvoice(i))
         // A timeout is not proof of non-payment. No action is exposed until the
         // binding has committed. Recovery probes the merchant reference.
         return issuedView(await intent(pool,i.id))
@@ -265,6 +268,7 @@ export class UnifiedPaymentCore {
       observation=await gateway.inspect(i,{notice,close:retiring && i.status==='awaiting_customer',
         beforeCapture:allowCapture?async()=>{i=await this.beginCapture(i)}:undefined})
     } catch (error) {
+      if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice') return this.duplicateInvoice(i)
       if (error instanceof LostLease) return intent(pool,i.id)
       if (notice) throw error
       return intent(pool,i.id)
@@ -347,6 +351,16 @@ export class UnifiedPaymentCore {
     if (row.status!=='captured_pending_fulfillment') return row
     paymentAlert('captured_order_pending',row.id,details(row))
     return this.fulfill(row)
+  }
+  private async duplicateInvoice(i:Intent) {
+    // Keep the resource reserved until finance reconciles the other PayPal order.
+    const row=await transaction(this.ctx.pool,async db=>{
+      const live=await intent(db,i.id,true)
+      if (live.version!==i.version || !['created','capturing'].includes(live.status)) return live
+      return this.review(db,live,'DUPLICATE_INVOICE_ID')
+    })
+    if (row.failure_code==='DUPLICATE_INVOICE_ID') paymentAlert('manual_resolution_required',row.id,details(row))
+    return row
   }
   private async review(db:Connection,i:Intent,code:string) {
     if (code!=='unallocated_extra_capture') await db.query(`UPDATE d4u_payment_gateway_evidence

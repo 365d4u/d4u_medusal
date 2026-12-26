@@ -43,7 +43,8 @@ test('a verified PayPal instrument decline frees the lease and allows immediate 
   const first=await session(issued.access_token,'first',{},holder)
   const order=psp.orders.get(first.session!.order_id)!
   assert.equal(order.payment_source.paypal.experience_context.brand_name,'365D4U')
-  assert.equal(order.payment_source.paypal.experience_context.shipping_preference,'NO_SHIPPING')
+  assert.ok(!('shipping' in order.purchase_units[0]))
+  assert.ok(!('shipping_preference' in order.payment_source.paypal.experience_context))
   psp.calls.declineCapture=true
   const result=await confirmPaymentReturn(rt,{actor:holder,body:{return_ref:first.return_ref,provider_token:order.id}})
   assert.equal(result.safe_to_retry,true)
