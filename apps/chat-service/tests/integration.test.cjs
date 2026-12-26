@@ -38,6 +38,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       if (crm==='237094') {
         const data = Array.from({length:27},(_,i)=>{
           const row = {...instagram,crm_message_id:'ig-'+i}
+          if (i===1) return {...row,kind:'text',text:'quoted',reply_to_crm_message_id:'ig-0'}
           if (i===21 || i===26) return {...row,attachments:[shares[i===21?0:1]]}
           return {...row,kind:'text',text:'hello',attachments:[]}
         })
@@ -387,6 +388,10 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     const auth = token('ig','237094')
     const page = chatPage.parse(await req(auth,'messages'))
     assert.equal(page.messages.length,27)
+    const quote = page.messages.find(m=>m.text==='quoted')
+    assert.equal(quote.replyTo.text,'hello')
+    assert.equal((await sql("SELECT reply_to_message_id FROM chat_messages WHERE crm_message_id='ig-1'"))[0].reply_to_message_id,
+      quote.replyTo.id)
     const media = page.messages.filter(m=>m.kind==='media')
     assert.equal(media.length,2)
     for (const message of media) {
@@ -531,6 +536,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     assert.deepEqual((await req(auth,'messages')).messages,[])
     await req(auth,'read',{last_read_sequence_id:hidden.sequenceId},400)
     await req(auth,'media/'+hidden.attachments[0].uploadId,null,404)
+    await req(auth,'messages',{client_message_id:'forbidden',text:'no',replyToMessageId:hidden.id},404)
     const first = await send(auth,'first','web only')
     await run()
     const input = sent.find(x=>x.external_message_id && x.text==='web only')
@@ -544,13 +550,17 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       const reply = await webhook({account_id:'live_chat_testing',channel:'live_chat',medusa_customer_id:sub,
         external_conversation_id:input.external_conversation_id,canonical_crm_id:'701',crm_message_id:'reply',
         crm_conversation_id:'web',idempotency_key:'web-only',send_command_id:'cmd-web',kind:'text',
-        text:'own reply',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()})
+        text:'own reply',reply_to_crm_message_id:'private',sender:{role:'support',display_name:'Private'},occurred_at:new Date().toISOString()})
       assert.equal(reply.statusCode,200,reply.body)
-      assert.match(await stream.next(),/own reply/)
+      const pushed = await stream.next()
+      assert.match(pushed,/own reply/)
+      assert.match(pushed,/"replyTo":null/)
+      assert.doesNotMatch(pushed,/hidden/)
       assert.match(await stream.next(),/"unreadCount":1/)
     } finally { stream.abort() }
     const page = await req(auth,'messages?after_seq='+first.sequenceId)
     assert.deepEqual(page.messages.map(m=>m.text),['own reply'])
+    assert.equal(page.messages[0].replyTo,null)
     assert.deepEqual((await req(auth,'messages?channel=whatsapp')).messages,[])
     assert.equal((await req(auth,'read',{last_read_sequence_id:page.messages[0].sequenceId})).unreadCount,0)
     assert.equal(historyReads,before)
@@ -564,6 +574,115 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     await run()
     assert.ok(sent.some(m=>m.text==='limited at enqueue'))
     await req(auth,'bootstrap',null,401)
+  })
+  await t.test('operator reply links locally, streams a safe summary and round-trips the customer reply',async()=>{
+    const auth = token('quotes','88801')
+    const question = await send(auth,'question','When will it ship?')
+    await run()
+    const input = sent.find(m=>m.text===question.text)
+    await echo(input)
+    const data = {schema_version:1,event_type:'operator.message.sent',account_id:'live_chat_testing',
+      idempotency_key:'quoted-reply',send_command_id:'cmd-reply',crm_message_id:'reply-op',crm_conversation_id:'100',
+      canonical_crm_id:'88801',medusa_customer_id:'quotes',external_conversation_id:input.external_conversation_id,
+      channel:'live_chat',kind:'text',text:'ok',sender:{role:'operator',display_name:'Private'},occurred_at:new Date().toISOString(),
+      reply_to_external_message_id:input.external_message_id,reply_to_crm_message_id:'crm_'+input.external_message_id}
+    const stream = await open(auth,question.sequenceId)
+    const summary = {id:question.id,channel:'live_chat',kind:'text',senderRole:'customer',senderDisplayName:'Customer',
+      text:question.text,attachmentCount:0,deleted:false}
+    try {
+      const reply = await webhook(data)
+      assert.equal(reply.statusCode,200,reply.body)
+      const pushed = JSON.parse((await stream.next()).split('data: ')[1]).message
+      assert.deepEqual(pushed.replyTo,summary)
+      const [saved] = await sql("SELECT * FROM chat_messages WHERE crm_message_id='reply-op'")
+      assert.equal(saved.reply_to_message_id,question.id)
+      assert.equal(saved.reply_to_external_message_id,input.external_message_id)
+      assert.equal(saved.reply_to_crm_message_id,data.reply_to_crm_message_id)
+      // Simulate a pre-migration delivery. Only the original signed body can repair the link.
+      await sql(`UPDATE chat_messages SET reply_to_message_id=NULL,reply_to_external_message_id=NULL,
+        reply_to_crm_message_id=NULL WHERE id=$1`,[saved.id])
+      assert.equal((await webhook({...data,reply_to_crm_message_id:'other'})).statusCode,409)
+      assert.deepEqual((await webhook(data)).json(),{...reply.json(),deduplicated:true})
+      assert.deepEqual((await req(auth,'messages?limit=1')).messages[0].replyTo,summary)
+      const body = {client_message_id:'response',text:'thank you',replyToMessageId:pushed.id}
+      await req(bob,'messages',body,404)
+      const response = await req(auth,'messages',body,201)
+      assert.match(await stream.next(),/unread.updated/)
+      assert.equal(JSON.parse((await stream.next()).split('data: ')[1]).message.id,response.id)
+      assert.equal(response.replyTo.senderDisplayName,'365D4U Support')
+      assert.equal(response.replyTo.text,'ok')
+      assert.equal((await req(auth,'messages',body,201)).id,response.id)
+      await req(auth,'messages',{...body,replyToMessageId:question.id},409)
+      await run()
+      assert.equal(sent.find(m=>m.text===body.text).reply_to_external_message_id,reply.json().external_message_id)
+      await echo(sent.find(m=>m.text===body.text))
+      assert.equal((await req(auth,'messages?after_seq='+pushed.sequenceId)).messages[0].replyTo.id,pushed.id)
+      // The MQ event may precede the callback and already contain a newer edit.
+      await sync('customer.visible_message.upserted',{...event,channel:'live_chat',canonical_crm_id:'88801',
+        crm_message_id:'mq-first',revision:4,text:'newer edit'})
+      const delayed = await webhook({...data,crm_message_id:'mq-first',idempotency_key:'delayed-op'})
+      assert.equal(delayed.statusCode,200,delayed.body)
+      const newer = (await req(auth,'messages')).messages.find(m=>m.text==='newer edit')
+      assert.deepEqual(newer.replyTo,summary)
+    } finally { stream.abort() }
+  })
+  await t.test('external history replies use CRM IDs and redact deleted media in pages and SSE replay',async()=>{
+    const auth = token('ig','237094')
+    const [original] = await sql("SELECT id FROM chat_messages WHERE crm_message_id='ig-21'")
+    const body = {client_message_id:'history',text:'about that photo',replyToMessageId:original.id}
+    const result = await req(auth,'messages',body,201)
+    assert.equal(result.replyTo.channel,'instagram')
+    assert.equal(result.replyTo.attachmentCount,1)
+    await run()
+    const delivered = sent.find(m=>m.text===body.text)
+    assert.equal(delivered.reply_to_external_message_id,null)
+    assert.equal(delivered.reply_to_crm_message_id,'ig-21')
+    await sync('customer.visible_message.deleted',{canonical_crm_id:'237094',crm_message_id:'ig-21',revision:2})
+    await req(auth,'messages',{...body,client_message_id:'deleted'},404)
+    const expected = {...result.replyTo,deleted:true,text:null,attachmentCount:0}
+    assert.deepEqual((await req(auth,'messages?channel=live_chat')).messages[0].replyTo,expected)
+    const replay = await open(auth,String(BigInt(result.sequenceId)-1n))
+    try { assert.deepEqual(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo,expected) }
+    finally { replay.abort() }
+  })
+  await t.test('MQ resolves late originals without exposing other customers, conflicting IDs or withdrawn text',async()=>{
+    const auth = token('late','88802')
+    await req(auth,'bootstrap')
+    const upsert = d=>sync('customer.visible_message.upserted',{...event,canonical_crm_id:'88802',...d})
+    await upsert({crm_message_id:'late-child',reply_to_crm_message_id:'late-parent'})
+    const page = async()=> (await req(auth,'messages?channel=whatsapp')).messages
+    assert.equal((await page())[0].replyTo,null)
+    await upsert({crm_message_id:'late-parent',channel:'email',text:'original',external_message_id:'late-external'})
+    assert.equal((await page())[0].replyTo.text,'original')
+    const replay = await open(auth,'0')
+    try { assert.equal(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo.text,'original') }
+    finally { replay.abort() }
+    await upsert({crm_message_id:'bad',reply_to_crm_message_id:'reply-op'})
+    await upsert({crm_message_id:'mixed',reply_to_crm_message_id:'reply-op',reply_to_external_message_id:'late-external'})
+    assert.equal((await page()).filter(m=>m.replyTo).length,1)
+    await sync('customer.visible_message.deleted',{canonical_crm_id:'88802',crm_message_id:'late-parent'})
+    const deleted = (await page()).find(m=>m.replyTo).replyTo
+    assert.equal(deleted.deleted,true)
+    assert.equal(deleted.text,null)
+  })
+  await t.test('a web-only session hides a previously linked cross-channel quote in pages and SSE',async()=>{
+    const sub = 'downgrade'
+    const auth = token(sub,'88803')
+    await req(auth,'bootstrap')
+    const push = data=>sync('customer.visible_message.upserted',{...event,canonical_crm_id:'88803',...data})
+    await push({crm_message_id:'before',text:'external history'})
+    await push({crm_message_id:'after',channel:'live_chat',reply_to_crm_message_id:'before'})
+    const [message] = (await req(auth,'messages?channel=live_chat')).messages
+    assert.equal(message.replyTo.text,'external history')
+    const limited = 'Bearer '+jwt.sign({sub,flow_crm_id:null,cus_code:null,display_name:'Customer',
+      allow_crm_history:false,verified_email:null},c.LIVE_CHAT_JWT_SECRET,{expiresIn:600})
+    assert.equal((await req(limited,'messages')).messages[0].replyTo,null)
+    const replay = await open(limited,'0')
+    try {
+      assert.equal(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo,null)
+      await streams.publish(sub,{flow_crm_id:null,allow_crm_history:false},{type:'message.upserted',message})
+      assert.equal(JSON.parse((await replay.next()).split('data: ')[1]).message.replyTo,null)
+    } finally { replay.abort() }
   })
   await t.test('per-customer quotas and stale-session protections',async()=>{
     const auth = token('quota')
@@ -595,6 +714,8 @@ test('channel migration upgrades existing rows and CHECK once without changing e
     JOIN chat_customer_bindings b USING(medusa_customer_id) ORDER BY m.sequence_id`)).rows
   const expected = await snapshot()
   expected[0].channel = channel
+  await pool.query(`ALTER TABLE chat_messages DROP COLUMN reply_to_message_id,
+    DROP COLUMN reply_to_external_message_id,DROP COLUMN reply_to_crm_message_id`)
   await migrate(pool)
   assert.deepEqual(await snapshot(),expected)
   await migrate(pool)

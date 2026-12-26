@@ -4,6 +4,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { type LiveChatClaims, type ChatSend, omniChatMessage, chatAttachment } from '../contracts'
 import { ChatError } from '../config'
 import { transaction } from './migrate'
+import { inScope, replies, type ReplyTarget } from './replies'
 
 export type Database = Pool | PoolClient
 export async function bind(pool:Pool,a:LiveChatClaims) {
@@ -34,16 +35,22 @@ export async function bind(pool:Pool,a:LiveChatClaims) {
 // Locally authored messages stay with the account across CRM relinks.
 export const visible = `FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id)
   WHERE m.medusa_customer_id=$1 AND b.flow_crm_id IS NOT DISTINCT FROM $2 AND NOT m.is_deleted
-  AND b.allow_crm_history=$3 AND CASE WHEN $3 THEN
-    m.is_local OR m.crm_id=coalesce(b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id)
-    ELSE m.channel='live_chat' AND NOT m.is_history END`
+  AND b.allow_crm_history=$3 AND ${inScope('m')}`
 type Scope = Pick<LiveChatClaims,'sub'|'flow_crm_id'|'allow_crm_history'>
 export const scope = (a:Scope)=>[a.sub,a.flow_crm_id,a.allow_crm_history]
 
-export function publicMessage(m:QueryResultRow) {
+export async function publicMessages(db:Database,a:Scope,rows:QueryResultRow[]) {
+  const targets = await replies(db,{...a,medusa_customer_id:a.sub},rows)
+  return rows.map((m,i)=>publicMessage(m,targets.get(i)))
+}
+
+const displayName = (m:QueryResultRow)=>m.sender_role==='support'?'365D4U Support':m.sender_display_name
+export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
   return omniChatMessage.parse({
     id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,
-    senderDisplayName:m.sender_role==='support'?'365D4U Support':m.sender_display_name,
+    senderDisplayName:displayName(m),
+    replyTo:r?{id:r.id,channel:r.channel,senderRole:r.sender_role,senderDisplayName:displayName(r),
+      kind:r.kind,text:r.text,deleted:r.is_deleted,attachmentCount:r.attachment_count}:null,
     kind:m.kind,text:m.text,attachments:m.attachments_json.map(({uploadId,type,mimeType,sizeBytes,mediaState}:QueryResultRow)=>
       chatAttachment.parse({uploadId,type,mimeType,sizeBytes,mediaState})),
     isEdited:m.is_edited,editedAt:m.edited_at?.toISOString() ?? null,cards:m.cards_json,
@@ -65,6 +72,8 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
     const {rows:[owner]} = await tx.query(`SELECT * FROM chat_customer_bindings
       WHERE medusa_customer_id=$1 AND flow_crm_id IS NOT DISTINCT FROM $2 AND allow_crm_history=$3 FOR UPDATE`,scope(a))
     if (!owner) throw new ChatError(401,'REFRESH_SESSION')
+    const target = (await replies(tx,owner,[{reply_to_message_id:input.replyToMessageId}])).get(0)
+    if (input.replyToMessageId && (!target || target.is_deleted)) throw new ChatError(404,'REPLY_UNAVAILABLE')
     const {rows:[previous]} = await tx.query(`SELECT * FROM chat_messages
       WHERE medusa_customer_id=$1 AND external_message_id=$2 AND is_local FOR UPDATE`,[a.sub,external])
     const {rows:media} = await tx.query(`SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1
@@ -74,9 +83,9 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
     let message
     if (previous) {
       if (previous.is_deleted || previous.text!==(input.text ?? null) || !isDeepStrictEqual(previous.context_json,input.context)
-          || !isDeepStrictEqual(previous.attachments_json,attachments))
+          || previous.reply_to_message_id!==(input.replyToMessageId ?? null) || !isDeepStrictEqual(previous.attachments_json,attachments))
         throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
-      if (previous.delivery_status!=='failed') return {message:publicMessage(previous),changed:false}
+      if (previous.delivery_status!=='failed') return {message:publicMessage(previous,target),changed:false}
       message = (await tx.query(`UPDATE chat_messages SET delivery_status='queued',updated_at=now(),
         allow_crm_history=allow_crm_history AND $2,crm_id=CASE WHEN $2 THEN crm_id END
         WHERE id=$1 RETURNING *`,[previous.id,a.allow_crm_history])).rows[0]
@@ -84,13 +93,15 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
       const crm = a.allow_crm_history ? owner.merged_flow_crm_id ?? owner.flow_crm_id ?? owner.live_chat_crm_id : null
       message = (await tx.query(`INSERT INTO chat_messages
         (id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,kind,text,
-          attachments_json,context_json,external_message_id,delivery_status,occurred_at,is_local,allow_crm_history)
-        VALUES($1,$2,$3,'live_chat','inbound','customer',$4,$5,$6,$7,$8,$9,'queued',clock_timestamp(),true,$10)
+          attachments_json,context_json,external_message_id,delivery_status,occurred_at,is_local,allow_crm_history,
+          reply_to_message_id,reply_to_external_message_id,reply_to_crm_message_id)
+        VALUES($1,$2,$3,'live_chat','inbound','customer',$4,$5,$6,$7,$8,$9,'queued',clock_timestamp(),true,$10,$11,$12,$13)
         RETURNING *`,[randomUUID(),a.sub,crm,a.display_name,
-        media.length?'media':'text',input.text,JSON.stringify(attachments),input.context,external,a.allow_crm_history])).rows[0]
+        media.length?'media':'text',input.text,JSON.stringify(attachments),input.context,external,a.allow_crm_history,
+        target?.id,target?.external_message_id,target?.crm_message_id])).rows[0]
     }
     await tx.query(`SELECT graphile_worker.add_job('deliver_message_to_crm',
       json_build_object('external',$1::text),queue_name:=$2,max_attempts:=$3,job_key:=$1)`,[external,a.sub,attempts])
-    return {message:publicMessage(message),changed:true}
+    return {message:publicMessage(message,target),changed:true}
   })
 }
