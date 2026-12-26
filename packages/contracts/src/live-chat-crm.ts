@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { chatAttachment, chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
+import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey, liveChatMime, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
 const numeric = z.int().nonnegative().transform(String)
@@ -11,10 +11,12 @@ export const crmLiveChatAccount = z.enum(['365d4u.com','testmedusa.365d4u.com','
 const kind = z.enum(['text','image','video','audio','file'])
 const mediaState = z.enum(['pending','ready','unavailable'])
 const grant = z.object({url:z.url(),expires_at:instant})
-export const crmInbound = z.strictObject({
-  schema_version:z.literal(1),event_type:z.literal('customer.message.created'),
+const inboundIdentity = {
+  schema_version:z.literal(1),medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
-  external_message_id:crmReference,medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
+}
+const crmMessageCreated = z.strictObject({
+  ...inboundIdentity,event_type:z.literal('customer.message.created'),external_message_id:crmReference,
   customer_profile:z.strictObject({
     display_name:z.string(),verified_email:z.email().nullable(),login_email:z.string().max(320).nullish(),
   }),
@@ -25,6 +27,12 @@ export const crmInbound = z.strictObject({
     width:z.int().positive().optional(),height:z.int().positive().optional(),sha256:z.string().optional(),
   })),
 }).refine(v=>v.external_event_id===v.external_message_id)
+export const crmReactionUpdated = z.strictObject({
+  ...inboundIdentity,event_type:z.literal('customer.reaction.updated'),
+  target_external_message_id:crmReference.nullable(),target_crm_message_id:reference.nullable(),
+  ...chatReactionRequest.shape,occurred_at:instant,
+}).refine(v=>!!(v.target_external_message_id || v.target_crm_message_id))
+export const crmInbound = z.discriminatedUnion('event_type',[crmMessageCreated,crmReactionUpdated])
 export const crmReceipt = z.object({
   accepted:z.literal(true),duplicate:z.boolean(),disposition:z.literal('enqueued'),eventId:reference,traceId:reference,
 })
@@ -53,6 +61,10 @@ const visibleAttachment = z.object({
   type:z.string().trim().min(1).transform(value=>chatAttachment.shape.type.safeParse(value).data ?? 'file'),
   url:optionalMediaUrl,originalUrl:optionalMediaUrl,media_state:mediaState.nullish(),
 })
+// Project only public fields, regardless of provider-specific actor metadata.
+export const crmMessageReaction = z.object({
+  emoji:chatReaction.shape.emoji,actor_role:chatReaction.shape.actorRole,reacted_at:instant,
+})
 export const crmVisibleMessage = z.strictObject({
   ...target,...content,kind:providerKind,attachments:z.array(visibleAttachment).max(30).default([]),
   media_state:mediaState.nullish(),account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
@@ -60,6 +72,7 @@ export const crmVisibleMessage = z.strictObject({
   status:z.enum(['received','sent','delivered','read']).optional(),
   is_edited:z.boolean().default(false),edited_at:instant.nullish(),
   sender_role:z.enum(['customer','support']).optional(),
+  reactions:z.array(crmMessageReaction).optional(),
 }).refine(m=>!m.status || (m.direction==='inbound')===(m.status==='received'))
   .refine(m=>!m.sender_role || (m.direction==='inbound')===(m.sender_role==='customer'))
   .transform(m=>({...m,kind:kind.safeParse(m.kind).data ?? (m.attachments.length?'file':'text')}))
@@ -82,8 +95,9 @@ export const crmMediaRefresh = z.union([
   z.strictObject({upload_id:liveChatKey}),
 ])
 export const crmMediaGrant = grant
+export const crmVisibleMessageUpserted = z.strictObject({type:z.literal('customer.visible_message.upserted'),data:crmVisibleMessage})
 export const crmSyncEvent = z.discriminatedUnion('type',[
-  z.strictObject({type:z.literal('customer.visible_message.upserted'),data:crmVisibleMessage}),
+  crmVisibleMessageUpserted,
   z.strictObject({type:z.literal('customer.visible_message.deleted'),data:z.strictObject({...target,canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional()})}),
   z.strictObject({type:z.literal('customer.merged'),data:z.strictObject({from_crm_id:crmId,to_crm_id:crmId})}),
   z.strictObject({type:z.literal('customer.identity_reassigned'),data:z.strictObject({
@@ -103,6 +117,7 @@ export const crmHistoryPage = z.union([
   z.object({canonical_crm_id:crmId.optional(),messages:historyMessages,next_cursor:historyCursor}),
 ])
 export type CrmVisibleMessage = z.infer<typeof crmVisibleMessage>
+export type CrmMessageReaction = z.infer<typeof crmMessageReaction>
 export type CrmSyncEvent = z.infer<typeof crmSyncEvent>
 export type CrmInbound = z.infer<typeof crmInbound>
 export type CrmReceipt = z.infer<typeof crmReceipt>

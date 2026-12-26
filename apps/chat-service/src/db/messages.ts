@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
-import { type LiveChatClaims, type ChatSend, omniChatMessage, chatAttachment } from '../contracts'
-import { ChatError } from '../config'
+import { type LiveChatClaims, type ChatSend, type ChatReactionRequest, type CrmMessageReaction,
+  crmReactionUpdated, omniChatMessage, chatAttachment } from '../contracts'
+import { ChatError, type Config } from '../config'
 import { transaction } from './migrate'
 import { inScope, replies, type ReplyTarget } from './replies'
 
@@ -50,6 +51,7 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
   return omniChatMessage.parse({
     id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,
     senderDisplayName:displayName(m),
+    reactions:m.reactions_json.map((r:CrmMessageReaction)=>({emoji:r.emoji,actorRole:r.actor_role,reactedAt:r.reacted_at})),
     replyTo:r?{id:r.id,channel:r.channel,senderRole:r.sender_role,senderDisplayName:displayName(r),
       kind:r.kind,text:r.text,deleted:r.is_deleted,attachmentCount:r.attachment_count}:null,
     kind:m.kind,text:m.text,attachments:m.attachments_json.map(({uploadId,type,mimeType,sizeBytes,mediaState}:QueryResultRow)=>
@@ -67,12 +69,51 @@ export async function unread(db:Database,a:Scope):Promise<number> {
   return r.n
 }
 
+async function lockBinding(tx:PoolClient,a:Scope) {
+  const {rows:[owner]} = await tx.query(`SELECT * FROM chat_customer_bindings
+    WHERE medusa_customer_id=$1 AND flow_crm_id IS NOT DISTINCT FROM $2 AND allow_crm_history=$3 FOR UPDATE`,scope(a))
+  if (!owner) throw new ChatError(401,'REFRESH_SESSION')
+  return owner
+}
+
+export async function updateReaction(pool:Pool,a:LiveChatClaims,id:string,input:ChatReactionRequest,config:Config) {
+  return transaction(pool,async tx=>{
+    // Lock in the same order as CRM ingest. Read both sides and the last click under the message lock.
+    const owner = await lockBinding(tx,a)
+    const {rows:[m]} = await tx.query(`SELECT m.* ${visible} AND m.id=$4 FOR UPDATE OF m`,[...scope(a),id])
+    if (!m) throw new ChatError(404,'MESSAGE_UNAVAILABLE')
+    if (m.channel!=='live_chat') throw new ChatError(400,'REACTION_NOT_SUPPORTED')
+    const previous:CrmMessageReaction[] = m.reactions_json
+    const current = previous.find(r=>r.actor_role==='customer')
+    const target = (await replies(tx,owner,[m])).get(0)
+    if (input.action==='remove' && !current) return {message:publicMessage(m,target),changed:false}
+
+    const at = new Date(Math.max(Date.now(),(m.customer_reaction_at?.getTime() ?? 0)+1))
+    const reactions = previous.filter(r=>r.actor_role==='support')
+    if (input.action==='add') reactions.push({emoji:input.emoji,actor_role:'customer',reacted_at:at.toISOString()})
+    const {rows:[updated]} = await tx.query(`UPDATE chat_messages SET reactions_json=$2,customer_reaction_at=$3,
+      updated_at=now() WHERE id=$1 RETURNING *`,[id,JSON.stringify(reactions),at])
+    if (config.CRM_LIVE_CHAT_SEND_REACTIONS) {
+      const event = crmReactionUpdated.parse({
+        schema_version:1,event_type:'customer.reaction.updated',external_event_id:'evt_react_'+randomUUID(),
+        account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:owner.external_conversation_id,
+        medusa_customer_id:a.sub,crm_id:a.allow_crm_history ? owner.merged_flow_crm_id ?? owner.flow_crm_id ?? owner.live_chat_crm_id : null,
+        cus_code:a.allow_crm_history ? owner.cus_code : null,
+        target_external_message_id:m.external_message_id,target_crm_message_id:m.crm_message_id,
+        action:input.action,emoji:input.action==='remove' ? current?.emoji : input.emoji,occurred_at:at.toISOString(),
+      })
+      await tx.query(`SELECT graphile_worker.add_job('deliver_reaction_to_crm',
+        $1::json,queue_name:=$2,max_attempts:=$3,job_key:=$4)`,
+      [event,a.sub,config.LIVE_CHAT_MAX_ATTEMPTS,event.external_event_id])
+    }
+    return {message:publicMessage(updated,target),changed:true}
+  })
+}
+
 export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts:number) {
   const external = 'web_'+createHash('sha256').update(JSON.stringify([a.sub,input.client_message_id])).digest('hex')
   return transaction(pool,async tx=>{
-    const {rows:[owner]} = await tx.query(`SELECT * FROM chat_customer_bindings
-      WHERE medusa_customer_id=$1 AND flow_crm_id IS NOT DISTINCT FROM $2 AND allow_crm_history=$3 FOR UPDATE`,scope(a))
-    if (!owner) throw new ChatError(401,'REFRESH_SESSION')
+    const owner = await lockBinding(tx,a)
     const target = (await replies(tx,owner,[{reply_to_message_id:input.replyToMessageId}])).get(0)
     if (input.replyToMessageId && (!target || target.is_deleted)) throw new ChatError(404,'REPLY_UNAVAILABLE')
     const {rows:[previous]} = await tx.query(`SELECT * FROM chat_messages

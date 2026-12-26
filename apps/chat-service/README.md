@@ -30,6 +30,7 @@ npm start
 | CRM | `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` | 默认 false，上行省略 client_platform、client_origin 和 customer_profile.login_email。确认 CRM 支持这三个字段后，与账号切换同步设为 true。过渡期测试环境继续使用 `live_chat_testing`，生产兼容 `live_chat_official`。下行账号仍须与实例配置完全匹配。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
+| CRM | `CRM_LIVE_CHAT_SEND_REACTIONS` | 默认 `false`，仍保存本地表情、推送 SSE 并接收 CRM 更新。确认 CRM 收件接口接受 `customer.reaction.updated` 后再设为 `true`。关闭期间产生的操作不会补发。 |
 | MQ | `CRM_MQ_SYNC_ENABLED`, `CRM_MQ_URL`, `CRM_MQ_QUEUE`, `CRM_MQ_PASSIVE_QUEUE`, `CRM_MQ_EXCHANGE` | 默认关闭同步。开启时使用 AMQPS，默认被动消费运维预建队列。 |
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
 | CRM 媒体 | `CRM_MEDIA_ORIGINS` | 仅代理经过校验的历史路径或逗号分隔的 HTTPS 可信来源，禁止重定向。 |
@@ -58,6 +59,9 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 3. POST /messages 提交 text、upload_ids、context 及 client_message_id。可在 context 中附带 `client_platform`（web、ios_app、android_app）和 `client_origin`（最多 120 字符）。官网自动取 `window.location.host`，保留 productId 和 orderId。来源仅用于展示，不参与身份或工作区判断。也可只传 Idempotency-Key，同时传入时必须相同。失败后用同一键和内容重发。相同键不同内容返回 409。每客每分钟 30 次。POST /read 提交 last_read_sequence_id。
 4. POST /uploads/prepare 提交 file_name、mime_type、size_bytes。最多 10 MiB，每分钟 15 次，支持 JPEG、PNG、WebP、GIF。按返回 headers 原样 PUT 到 putUrl，浏览器自动填写长度。POST /uploads/complete 提交 upload_id，服务端 HEAD 核对大小及 MIME。GET /media/:uploadId 先校验归属，再返回 300 秒 R2 跳转或受控 CRM 流。
 5. GET /stream 用 fetch ReadableStream 和 Bearer。Last-Event-ID 优先于 since_seq。补拉超过 100 条触发 resync.required。按消息 id 合并、处理 message.deleted 和 unread.updated。断线重连应同时刷新当前页和未读数，以同步断线期间的编辑、状态及撤回。每 25 秒发送注释心跳。
+6. POST `/messages/:messageId/reaction` 提交 `{"action":"add","emoji":"❤️"}` 或 `{"action":"remove","emoji":"❤️"}`，每客每分钟 30 次。仅支持本人可见的 `live_chat` 消息，其他可见渠道返回 400 `REACTION_NOT_SUPPORTED`，不可见或已撤回返回 404。去除首尾空白后，表情必须为 1 至 32 个 Unicode 码点，不含空白或控制字符，`❤` 统一为 `❤️`。添加会替换客户当前表情，取消会移除客户当前表情，客服表情始终保留。
+
+表情接口返回 `{ message: OmniChatMessage }`。发送响应、消息列表及 SSE `message.upserted` 中的消息均带 `reactions`，默认 `[]`。每项仅含 `emoji`、`actorRole`（`customer` 或 `support`）、`reactedAt`。按消息 ID 更新所有终端的显示，消息时间及序号不变。
 
 引用回复时，POST /messages 可传 `replyToMessageId`，值为本人可见且未撤回的消息 `id`。引用无效返回 404，重用同一个幂等键时必须保持引用不变。发送响应、列表和 SSE 的 `message.upserted` 都返回 `replyTo`。摘要仅含 `id`、`channel`、`senderRole`、`senderDisplayName`、`kind`、`text`（最多 240 个字符）、`deleted`、`attachmentCount`。未引用、原消息不可见或尚未同步时为 null。原消息稍后同步可刷新列表解析。收到 `message.deleted` 时同步清空本地关联摘要的正文和附件数，服务端重新读取时返回 `deleted: true`、`text: null` 和 `attachmentCount: 0`。
 
@@ -72,6 +76,8 @@ JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧�
 [线协议](../../packages/contracts/src/live-chat-crm.ts) 使用 X-Chat-Timestamp 十位 Unix 秒和 X-Chat-Signature，值为 sha256= 加 HMAC-SHA256 小写十六进制。签名输入为时间戳、一个点及原始请求字节。GET 使用空正文。允许时差 300 秒。
 
 - 同一事务写入 queued 消息和 Graphile 作业。投递 Idempotency-Key 等于 external_event_id 和 external_message_id。HTTP 202 校验 accepted、duplicate、disposition、eventId、traceId，兼容 200。HTTP 仅确认 sent，MQ 回流关联 CRM 消息并置 delivered。Flow 来源从不由 CRM 回调覆盖。
+- 上线时先使用 `CRM_LIVE_CHAT_SEND_REACTIONS=false`。幂等迁移只在 `d4u_live_chat.chat_messages` 增加 `reactions_json` 和 `customer_reaction_at`。开启后，客户操作与 `deliver_reaction_to_crm` 作业同事务提交。每次操作生成独立的 `evt_react_` 事件 ID，重试沿用同一 Idempotency-Key 及签名规则。同一消息的操作时间至少递增 1 毫秒。目标至少带一个外部或 CRM 消息 ID，原消息排队时延迟重试。受限会话的 `crm_id`、`cus_code` 均为 null。
+- MQ 和历史回补中的 `reactions` 只保留 `emoji`、`actor_role`、`reacted_at`。新消息缺省为空数组。已有消息仅在 MQ 版本更高且显式携带数组时替换，空数组清除，省略保留。下行更新不会触发上行作业。
 - POST /internal/webhooks/crm/outbound 还需 Idempotency-Key 与正文一致。相同命令重复提交返回原 external_message_id，内容冲突返回 409。GET /internal/webhooks/crm/outbound/:idempotencyKey 用于超时对账。
 - CRM 引用可带 `reply_to_external_message_id` 或 `reply_to_crm_message_id`。两者同时存在时须指向同一条消息。旧版未保存引用的回调，可用原幂等键、相同 JSON 内容和新时间戳重新签名投递。服务只补齐缺失的引用，返回原回执且不重复推送，客户端刷新列表后可见。仅靠历史哈希无法恢复引用。
 - POST /internal/webhooks/crm/media-refresh 使用 upload_id 或 external_message_id 与可选零基 attachment_index，仅允许重签已关联有效消息的上传。CRM 归档链接有效 1800 秒，带 expires_at。

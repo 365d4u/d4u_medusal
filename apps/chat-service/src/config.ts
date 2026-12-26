@@ -8,6 +8,7 @@ const settings = z.object({
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,
   CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID:enabled,
+  CRM_LIVE_CHAT_SEND_REACTIONS:enabled,
   CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
   CRM_LIVE_CHAT_ACCOUNT_ID:crmLiveChatAccount,

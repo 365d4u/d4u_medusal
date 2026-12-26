@@ -3,9 +3,9 @@ import { verify } from 'jsonwebtoken'
 import { z } from 'zod'
 import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
-import { chatPageQuery, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
+import { chatPageQuery, chatReactionRequest, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
   liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
-import { bind,enqueue,publicMessages,scope,unread,visible } from '../db/messages'
+import { bind,enqueue,publicMessages,scope,unread,updateReaction,visible } from '../db/messages'
 import { historyClient } from '../crm-bridge/history-client'
 import { backfill } from '../crm-bridge/history'
 import type { Streams } from '../stream'
@@ -63,6 +63,15 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     const {message,changed} = await enqueue(pool,a,data,config.LIVE_CHAT_MAX_ATTEMPTS)
     if (changed) await streams.publish(a.sub,a,{type:'message.upserted',message})
     return reply.code(201).send(message)
+  })
+  app.post('/messages/:messageId/reaction',async req=>{
+    const a = req.customer
+    const {messageId} = z.object({messageId:liveChatKey}).parse(req.params)
+    const input = chatReactionRequest.parse(req.body)
+    await streams.limit(a.sub,'reaction',30)
+    const {message,changed} = await updateReaction(pool,a,messageId,input,config)
+    if (changed) await streams.publish(a.sub,a,{type:'message.upserted',message})
+    return {message}
   })
   app.post('/read',async req=>{
     const a = req.customer
