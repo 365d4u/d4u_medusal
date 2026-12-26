@@ -37,7 +37,7 @@ export interface FulfillmentAdapter {
   fulfill(intent:Intent):Promise<Result>
 }
 export type Observation =
-  | {kind:'unpaid'|'unknown'|'declined'|'approved'|'adjustment'}
+  | {kind:'unpaid'|'cancelled'|'unknown'|'declined'|'approved'|'adjustment'}
   | {kind:'unconfirmed_unpaid'; reason:string}
   | {kind:'pending'; trade:string}
   | {kind:'captured'; capture:VerifiedCapture}

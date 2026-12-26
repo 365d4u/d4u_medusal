@@ -698,7 +698,7 @@ test('F1-F6: silent Back confirm/cart-status, self-healing submit on stale await
   const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
   assert.match(checkoutSrc, /const protectedPayment = payment && !payment\.safe_to_retry \? payment : null/)
   assert.match(checkoutSrc, /const clearUnifiedError = unified\?\.setError/)
-  assert.match(checkoutSrc, /if \(!next\) clearUnifiedError\?\.\(''\)/)
+  assert.match(checkoutSrc, /if \(!next\) \{\s*clearUnifiedError\?\.\(''\)\s*setReturnBanner\(null\)/)
 
   // F6: InvoiceCheckoutClient clears stale payment error on method select and form edits.
   const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
@@ -760,4 +760,72 @@ test('F1-F6: silent Back confirm/cart-status, self-healing submit on stale await
   assert.deepEqual(actions, ['resolve', 'intents', 'intents/upi_stale/cancel', 'intents'])
   assert.deepEqual(dispatched, ['upi_new'])
   assert.equal(runHeal().error, '')
+})
+
+test('FP-4 & FP-5: specific error code priority, silent switch/Back/refresh, clean /pay/return cancel redirect, and URL payment_failed cleanup', async () => {
+  // FP-4a: apply() prioritizes specific error.code (SESSION_LOCAL_FAILED / PAYMENT_START_REJECTED) over generic failedPayment.
+  const runErr = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') return { channels: ['paypal'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      if (path === 'intents') {
+        return { ...view, status: 'failed', safe_to_retry: true, error: { code: 'SESSION_LOCAL_FAILED' }, next_action: { type: 'none' } }
+      }
+      return view
+    },
+    dispatchPayment: () => {},
+  })
+  await runErr().refresh()
+  await runErr().submit({ channel: 'paypal' })
+  assert.equal(runErr().error, paymentMessage('SESSION_LOCAL_FAILED'))
+  assert.notEqual(runErr().error, failedPayment)
+
+  // FP-4b: switchMethod() cancel response returning status=failed MUST stay silent (never pop red banner back up!).
+  const runSwitch = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') {
+        return { channels: ['afterpay', 'paypal'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000,
+          current: { ...view, channel: 'afterpay', status: 'awaiting_customer', safe_to_retry: true } }
+      }
+      if (path === 'intents/' + ref + '/cancel') {
+        return { ...view, channel: 'afterpay', status: 'failed', safe_to_retry: true, error: { code: 'PAYMENT_FAILED' } }
+      }
+      return view
+    },
+  })
+  await runSwitch().refresh()
+  assert.equal(runSwitch().error, '')
+  runSwitch().switchMethod()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(runSwitch().error, '', 'switchMethod cancel returning failed must never flash Payment Notice')
+
+  // FP-4c: Back confirm(true) returning status=failed and cart-status refresh returning status=failed MUST stay silent!
+  const runBackFail = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'cart-status') return { current: { ...view, channel: 'afterpay', status: 'failed', safe_to_retry: true, error: { code: 'PAYMENT_FAILED' } } }
+      if (path === 'resolve') return { channels: ['afterpay'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: { ...view, channel: 'afterpay', status: 'awaiting_customer', safe_to_retry: true } }
+      return view
+    },
+    confirmPayment: async () => ({ ...view, channel: 'afterpay', status: 'failed', safe_to_retry: true, error: { code: 'PAYMENT_FAILED' } }),
+  })
+  await runBackFail({ version: 1, target: { kind: 'cart', cart_id: 'cart_1' } }).refresh()
+  assert.equal(runBackFail({ version: 1, target: { kind: 'cart', cart_id: 'cart_1' } }).error, '', 'cart-status refresh must not resurrect old failure banner')
+  await runBackFail().refresh()
+  await (runBackFail().confirm as (cancelled?: boolean) => Promise<void>)(true)
+  assert.equal(runBackFail().error, '', 'cancelled Back confirm must not flash Payment Notice even if old intent failed')
+
+  // FP-5: /pay/return only appends ?payment_failed=1 for explicit PAYMENT_FAILED on non-cancelled returns;
+  // CheckoutPageClient & InvoiceCheckoutClient strip payment_failed from URL via history.replaceState.
+  const returnSrc = readFileSync(new URL('../src/components/checkout/unified/UnifiedPaymentReturnClient.tsx', import.meta.url), 'utf8')
+  assert.match(returnSrc, /const explicitFailure = result\.status === 'failed' && result\.error\?\.code === 'PAYMENT_FAILED' && !body\.cancelled/)
+  assert.match(returnSrc, /explicitFailure \? '\/checkout\?payment_failed=1' : '\/checkout'/)
+
+  const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
+  assert.match(checkoutSrc, /params\.delete\('payment_failed'\)/)
+  assert.match(checkoutSrc, /window\.history\.replaceState\(/)
+
+  const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
+  assert.match(invoiceSrc, /params\.delete\('payment_failed'\)/)
+  assert.match(invoiceSrc, /window\.history\.replaceState\(/)
+  assert.match(invoiceSrc, /!legacyFailedDismissed/)
 })

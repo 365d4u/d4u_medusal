@@ -568,17 +568,31 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     },
   })
 
+  const [returnBanner, setReturnBanner] = useState<string | null>(null)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const changed = params.get('payment_changed') === '1'
+    const failed = params.get('payment_failed') === '1'
+    if (!changed && !failed) return
+    setReturnBanner(changed
+      ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
+      : failedPayment)
+    params.delete('payment_changed')
+    params.delete('payment_failed')
+    const query = params.toString()
+    window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : '') + window.location.hash)
+  }, [])
   const paymentSubmitting = flow.isSubmitting || !!unified?.busy
   const setPaymentSubmitting = flow.setIsSubmitting
-  const paymentError = unified?.error || flow.errorMessage || (returnNoticeDismissed ? null
-    : searchParams.get('payment_changed') === '1'
-      ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
-      : searchParams.get('payment_failed') === '1' ? failedPayment : null)
+  const paymentError = unified?.error || flow.errorMessage || (returnNoticeDismissed ? null : returnBanner)
   const clearUnifiedError = unified?.setError
   const setPaymentError = useCallback(
     (next: string | null) => {
       flow.setErrorMessage(next)
-      if (!next) clearUnifiedError?.('')
+      if (!next) {
+        clearUnifiedError?.('')
+        setReturnBanner(null)
+      }
     },
     [flow.setErrorMessage, clearUnifiedError]
   )
@@ -2447,6 +2461,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
               emailEditedRef.current = true
               userInteractedRef.current = true
               flow.draft.markEdited()
+              setPaymentError(null)
               setEmail(next)
               validation.markChanged(
                 'checkout-email',
@@ -2472,6 +2487,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             onShippingChange={(next) => {
               userInteractedRef.current = true
               flow.draft.markEdited()
+              setPaymentError(null)
               const nextErrors = checkoutAddressErrors(next, countryList, {
                 ocean: isOceanSelected,
                 kind: 'shipping',
@@ -2500,6 +2516,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             onSameAddressChange={(checked) => {
               userInteractedRef.current = true
               flow.draft.markEdited()
+              setPaymentError(null)
               setSameAsShipping(checked)
               if (checked) {
                 validation.clearFields(buildOrderedAddressIds('', 'billing'))
@@ -2524,6 +2541,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             onBillingChange={(next) => {
               userInteractedRef.current = true
               flow.draft.markEdited()
+              setPaymentError(null)
               const nextErrors = checkoutAddressErrors(next, countryList, {
                 ocean: isOceanSelected,
                 kind: 'billing',

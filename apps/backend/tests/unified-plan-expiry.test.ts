@@ -137,7 +137,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   for (scenario of ['flat','17']) {
     const ref=await age(scenario)
     await core.sweep(true)
-    await released(ref,scenario==='17'?'failed':'expired')
+    await released(ref,'expired')
   }
   // Even BEFORE expires_at (unexpired, 65s old), inconclusive checks release unissued plan intents safely.
   scenario='timeout'
@@ -258,16 +258,16 @@ test('signed Ocean payment_results=17 with payment_id releases inspect, cancel a
     assert.equal(logs.length,0)
     await core.sweep(true)
     assert.deepEqual((await db.query('SELECT i.status,i.failure_code,h.status AS hold FROM d4u_payment_intent i JOIN d4u_catalog_sale_hold h ON h.attempt_id=i.id WHERE i.id=$1',[row.id])).rows,
-      [{status:'failed',failure_code:'PAYMENT_FAILED',hold:'released'}])
+      [{status:'expired',failure_code:null,hold:'expired'}])
   }
 
-  // 2. Issued awaiting_customer Klarna with payment_id='261226999991' releases immediately on cancel
+  // 2. Issued awaiting_customer Klarna with payment_id='261226999991' releases immediately on cancel without PAYMENT_FAILED
   mode={auth:'0',valid:true,currency:'USD',amount:'399.00',paymentId:'261226999991'}
   const issued=await makeIntent('k-cancel',true)
   assert.equal(issued.view.status,'awaiting_customer')
   const cancelled=await core.cancel(issued.view.ref,issued.view.capability_token!)
-  assert.equal(cancelled.status,'failed')
-  assert.equal(cancelled.error?.code,'PAYMENT_FAILED')
+  assert.equal(cancelled.status,'cancelled')
+  assert.equal(cancelled.error,null)
   assert.equal(cancelled.safe_to_retry,true)
 
   // 3. Fail-closed checks: authorized auth_status ('1'/'2'/'3'), forged signature, wrong amount, and existing evidence
@@ -298,7 +298,8 @@ test('signed Ocean payment_results=17 with payment_id releases inspect, cancel a
   assert.equal(fenced.status,'awaiting_customer')
   await db.exec('DELETE FROM d4u_payment_gateway_evidence')
   const releasedAfter=await core.cancel(locked.view.ref,locked.view.capability_token!)
-  assert.equal(releasedAfter.status,'failed')
+  assert.equal(releasedAfter.status,'cancelled')
+  assert.equal(releasedAfter.error,null)
   assert.equal(releasedAfter.safe_to_retry,true)
 })
 
@@ -496,4 +497,145 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
   const extraCapture=await core.handleOceanWebhook(signNotice(k2Row.intent_no,k2Row.provider_session_id,'1','0000:Approved'))
   assert.equal(extraCapture.status,'manual_review_required')
   assert.equal(fulfilledOrderCount,1)
+})
+
+test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, and cancel/expiry/return 0 never emit PAYMENT_FAILED',async t=>{
+  const db=new PGlite()
+  const old=process.env
+  t.after(async()=>{process.env=old;await db.close()})
+  const aAcc='a-acc',aTerm='a-term',aCode='a-secret'
+  process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'cookie-secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
+    OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:'o-acc',OCEAN_TERMINAL:'o-term',OCEAN_SECURE_CODE:'o-sec',OCEAN_PUBLIC_KEY:'pub',
+    OCEAN_AFTERPAY_ENABLED:'true',OCEAN_AFTERPAY_ACCOUNT:aAcc,OCEAN_AFTERPAY_TERMINAL:aTerm,OCEAN_AFTERPAY_SECURE_CODE:aCode,
+    PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'pp-id',PAYPAL_CLIENT_SECRET:'pp-sec',PAYPAL_WEBHOOK_ID:'pp-hook'}
+  const migration=new Migration20261225070901(null!,null!)
+  await migration.up()
+  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz,expires_at timestamptz)')
+  await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
+  const query=async(sql:string,args?:any[])=>{
+    if (sql.startsWith('WITH linked AS')) return {rows:[]}
+    if (sql.startsWith('INSERT INTO d4u_payment_contact')) return {rows:[{}]}
+    const result=await db.query(sql,args)
+    return {...result,command:sql}
+  }
+  const pool={query,connect:async()=>({query,release(){}})} as any
+  const logs:string[]=[]
+  t.mock.method(console,'warn',(...args)=>logs.push(args.join(' ')))
+  const xml=(row:Record<string,string>)=>Object.entries(row).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')
+  let seq=1
+  let queryResult:'15'|'0'='15'
+  const transport:typeof fetch=async(url,init)=>{
+    const s=String(url)
+    if (s.includes('/v1/oauth2/token')) return Response.json({access_token:'tok',expires_in:3600})
+    if (s.endsWith('/v2/checkout/orders') && init?.method==='POST') {
+      const body=JSON.parse(String(init.body))
+      const id='PPVOID'+String(seq++).padStart(4,'0')
+      return Response.json({id,status:'PAYER_ACTION_REQUIRED',
+        purchase_units:[{custom_id:body.purchase_units[0].custom_id,amount:body.purchase_units[0].amount,payee:{merchant_id:'MERCH1'}}],
+        links:[{rel:'payer-action',href:'https://www.sandbox.paypal.com/checkoutnow?token='+id}]})
+    }
+    if (s.includes('/v2/checkout/orders/')) {
+      const id=s.split('/v2/checkout/orders/')[1]
+      const saved=(await db.query('SELECT intent_no FROM d4u_payment_intent WHERE provider_session_id=$1',[id])).rows[0] as any
+      return Response.json({id,status:'VOIDED',purchase_units:[{custom_id:saved.intent_no,amount:{value:'399.00',currency_code:'USD'},payee:{merchant_id:'MERCH1'}}]})
+    }
+    const f=Object.fromEntries(init?.body as URLSearchParams)
+    if (s.endsWith('/sendTrade')) {
+      const pid='AP'+String(seq++).padStart(6,'0')
+      const reply={account:aAcc,terminal:aTerm,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
+        order_notes:'',payment_id:pid,pay_url:'https://test-secure.oceanpayment.com/redirect',pay_results:'1',pay_details:'0000:Success'}
+      return new Response('<respon>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+aCode)})+'</respon>')
+    }
+    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE intent_no=$1',[f.order_number])).rows[0] as any
+    const row={account:aAcc,terminal:aTerm,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
+      order_sourceUrl:'',payment_id:saved.provider_session_id,payment_results:queryResult,payment_dateTime:'',auth_status:'0'}
+    return new Response('<response><paymentInfo>'+xml({...row,signValue:sha256(Object.values(row).join('')+aCode)})+'</paymentInfo></response>')
+  }
+  const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
+    connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
+  gateway.channels=async()=>['afterpay','paypal']
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',province:'NY',address_1:'Road',phone:'5551234567'}
+  const q:Quote={type:'cart',id:'cart_fp',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_fp'],
+    contact:{email:'buyer@example.test',billing_address:address,shipping_address:address,same_address:true}}
+  const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},
+    adapter:()=>({resolve:async()=>q,validate:async()=>{}} as any)})
+  const create=(channel:'afterpay'|'paypal',key:string)=>core.create({version:1,platform:'web',channel,
+    target:{kind:'cart',cart_id:q.id},target_revision:q.revision,currency_code:q.currency,amount_cents:q.cents} as any,key)
+  const signAfterpayWebhook=(intentNo:string,pid:string,details:string)=>{
+    const body:Record<string,string>={account:aAcc,terminal:aTerm,order_number:intentNo,order_currency:'USD',order_amount:'399.00',
+      order_notes:'',card_number:'',payment_id:pid,payment_authType:'1',payment_status:'0',payment_details:details,
+      payment_risk:'',methods:'Afterpay',response_type:'1',notice_type:'transaction'}
+    const fields=['account','terminal','order_number','order_currency','order_amount','order_notes','card_number',
+      'payment_id','payment_authType','payment_status','payment_details','payment_risk']
+    body.signValue=sha256(fields.map(k=>body[k]).join('')+aCode)
+    return {body,headers:{}}
+  }
+
+  // FP-1a: Customer cancellation webhooks on Afterpay (80101, 50008, 80005, abandoned) -> cancelled (NO PAYMENT_FAILED!) + redacted log
+  for (const [key,details,expectedCode] of [
+    ['ap-80101','80101:Customer canceled transaction buyer@example.test','80101'],
+    ['ap-50008','50008:Transaction canceled by customer','50008'],
+    ['ap-80005','80005:Cancelled','80005'],
+    ['ap-abandoned','90002:Consumer abandoned checkout','90002'],
+  ] as const) {
+    const intentView=await create('afterpay',key)
+    const row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[intentView.ref])).rows[0] as any
+    logs.length=0
+    const res=await core.handleOceanWebhook(signAfterpayWebhook(row.intent_no,row.provider_session_id,details))
+    assert.equal(res.status,'cancelled')
+    assert.equal(res.error,null)
+    assert.equal(res.safe_to_retry,true)
+    // Subsequent browser return sees cancelled (NOT failed -> zero Payment Notice!)
+    const ret=await core.confirm({version:1,platform:'web',return_token:intentView.return_token!,cancelled:false})
+    assert.equal(ret.status,'cancelled')
+    assert.equal(ret.error,null)
+    // Verify zero-PII diagnostic log emitted
+    const diagLine=logs.find(l=>l.includes('unified_payment_ocean_non_success_webhook'))
+    assert.ok(diagLine,'must emit redacted non-success webhook diagnostic')
+    assert.doesNotMatch(diagLine!,/buyer@example\.test|Customer canceled|a-secret/)
+    const diag=JSON.parse(diagLine!)
+    assert.equal(diag.ocean_code,expectedCode)
+    assert.equal(diag.is_customer_cancel,true)
+    assert.equal(diag.classified,'cancelled')
+  }
+
+  // FP-1b: Genuine bank decline webhook (80010 Do Not Honour) -> still failed/PAYMENT_FAILED!
+  const dec=await create('afterpay','ap-decline')
+  const decRow=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[dec.ref])).rows[0] as any
+  logs.length=0
+  const decRes=await core.handleOceanWebhook(signAfterpayWebhook(decRow.intent_no,decRow.provider_session_id,'80010:Transaction Do Not Honour'))
+  assert.equal(decRes.status,'failed')
+  assert.equal(decRes.error?.code,'PAYMENT_FAILED')
+  const decDiag=JSON.parse(logs.find(l=>l.includes('unified_payment_ocean_non_success_webhook'))!)
+  assert.equal(decDiag.ocean_code,'80010')
+  assert.equal(decDiag.is_customer_cancel,false)
+  assert.equal(decDiag.classified,'declined')
+
+  // FP-2: Ocean check/normal 15 (closed) and PayPal VOIDED -> cancelled (NO PAYMENT_FAILED!)
+  queryResult='15'
+  const closedAp=await create('afterpay','ap-15')
+  const closedRet=await core.confirm({version:1,platform:'web',return_token:closedAp.return_token!,cancelled:false})
+  assert.equal(closedRet.status,'cancelled')
+  assert.equal(closedRet.error,null)
+  const voidPp=await create('paypal','pp-void')
+  const voidRet=await core.confirm({version:1,platform:'web',return_token:voidPp.return_token!,cancelled:false})
+  assert.equal(voidRet.status,'cancelled')
+  assert.equal(voidRet.error,null)
+
+  // FP-3: Ocean check/normal 0 on cancel, expiry, and Afterpay return -> cancelled/expired (NO PAYMENT_FAILED!)
+  queryResult='0'
+  const retAp=await create('afterpay','ap-ret-0')
+  const retRes=await core.confirm({version:1,platform:'web',return_token:retAp.return_token!,cancelled:false})
+  assert.equal(retRes.status,'cancelled')
+  assert.equal(retRes.error,null)
+  const cancelAp=await create('afterpay','ap-cancel-0')
+  const cancelRes=await core.cancel(cancelAp.ref,cancelAp.capability_token!)
+  assert.equal(cancelRes.status,'cancelled')
+  assert.equal(cancelRes.error,null)
+  const expAp=await create('afterpay','ap-exp-0')
+  await db.query("UPDATE d4u_payment_intent SET expires_at=now()-interval '1 minute' WHERE id=$1",[expAp.ref])
+  await core.sweep(true)
+  assert.deepEqual((await db.query('SELECT status,failure_code FROM d4u_payment_intent WHERE id=$1',[expAp.ref])).rows,
+    [{status:'expired',failure_code:null}])
 })
