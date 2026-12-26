@@ -1,3 +1,4 @@
+import { CUSTOM_TASK, ORDER_TASK, customId, deliveryId, deliveryRuntime, graphileCustom, graphileOrders } from '../modules/customization/outbox-queue'
 import { graphileInvoice, INVOICE_TASK } from '../lib/invoice-email-queue'
 import { graphilePaid, paidId, PAID_TASK } from '../lib/paid-notifications-queue'
 import { pdsTasks } from '../lib/pds-media/tasks'
@@ -45,6 +46,32 @@ export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDisp
         await consumePaidNotification(db,id)
       } catch {
         throw new Error('Paid notification delivery failed')
+      }
+    }
+  }
+  if (graphileCustom()) {
+    tasks[CUSTOM_TASK] = async (payload:unknown)=>{
+      const id=(payload as {event_id?:unknown}|null)?.event_id
+      if (typeof id!=='string' || !customId.test(id) || Object.keys(payload as object).length!==1)
+        throw new Error('Invalid custom outbox job')
+      try {
+        const {consumeCustomEvent}:typeof import('../modules/customization/outbox')=require('../modules/customization/outbox')
+        await consumeCustomEvent(deliveryRuntime(db),id)
+      } catch {
+        throw new Error('Custom outbox delivery failed')
+      }
+    }
+  }
+  if (graphileOrders()) {
+    tasks[ORDER_TASK] = async (payload:unknown)=>{
+      const id=(payload as {delivery_id?:unknown}|null)?.delivery_id
+      if (typeof id!=='string' || !deliveryId.test(id) || Object.keys(payload as object).length!==1)
+        throw new Error('Invalid order delivery job')
+      try {
+        const {consumeOrderDelivery}:typeof import('../modules/customization/order-delivery')=require('../modules/customization/order-delivery')
+        await consumeOrderDelivery(deliveryRuntime(db),id)
+      } catch {
+        throw new Error('Order delivery failed')
       }
     }
   }

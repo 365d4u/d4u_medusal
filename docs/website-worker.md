@@ -5,6 +5,8 @@
 | 后端和 Worker 配置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `TRACKING_DELIVERY_ENGINE` | `legacy` | 仅精确值 `graphile_worker` 启用新链路。默认后端不访问任务 Schema。没有启用的任务时独立进程正常退出。 |
+| `CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE` | `legacy` | 定制单出站。仅精确值 `graphile_worker` 切换。 |
+| `ORDER_CENTER_EVENTS_DELIVERY_ENGINE` | `legacy` | 订单中心事件出站。仅精确值 `graphile_worker` 切换。 |
 | `WEBSITE_WORKER_CONCURRENCY` | `5` | 单进程并发数，1 到 100。共享 PG 池上限为并发数加 3。 |
 | `WEBSITE_WORKER_POLL_INTERVAL_MS` | `2000` | 通知之外的兜底轮询间隔，正整数毫秒。 |
 | `WEBSITE_WORKER_AUTO_MIGRATE` | `false` | 仅 `true` 允许启动时自动建表或升级。默认要求迁移版本与依赖匹配。 |
@@ -72,3 +74,20 @@ Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80�
 分钟任务补建缺失账本，每轮最多补入 25 条到期且缺少有效任务的记录，另可将 25 条过期 SMTP 租约转入复核。消费者按 ID 用 `SKIP LOCKED` 领取两分钟租约。SMTP 明确失败时至少间隔一小时，最多尝试两次。结果不明或租约过期时标记 `uncertain`，同时写入 `d4u_notification_review`（`job=paid-delivery`），人工核查前切勿重发。relay 必须同时确认 `routed=true` 和原 `message_id`，失败按账本指数退避，总计最多六次。Graphile 仅对基础设施错误最多尝试三次。关注积压、锁龄、复核和失败数量，禁止打印账本内容。
 
 回滚时将两端引擎切回 `legacy` 并重启相应进程，保留其他任务开关、旧任务和账本。切换依赖进程重新加载环境配置。在途投递仍受同一租约保护，恢复新引擎时终态任务会直接结束。构建后在后端目录执行 `node --test tests/paid-notifications-worker.pg.cjs`，使用自动清理的 PG17 私有套接字、模拟 SMTP 和模拟 relay。
+
+## 定制单与订单中心出站（P10、P20）
+
+两个开关独立。默认由原后端投递，两个模块均不写 Graphile，Worker 也不注册相应任务。启用前确认业务库已有 Graphile Schema，版本与当前 Worker 匹配。本阶段没有新迁移。核对两端的数据库、业务环境、启用时间、渠道开关、目标地址、队列和凭据一致。先切换并启动 Worker，确认 `started` 后再切换后端。入队失败会回滚所属业务事务。
+
+| 模块 | 任务与唯一键 | 载荷 | 优先级 |
+| --- | --- | --- | --- |
+| 定制单 | `custom_outbox.deliver_event`，`custom_outbox:<id>` | `{event_id}` 对应 `d4u_custom_outbox_event.id` | 定金及其余客户收款回执邮件 P10。飞书、AMQP、签名 Webhook 全部 P20 |
+| 订单中心 | `order_center.deliver_event`，`order_center:<id>` | `{delivery_id}` 对应 `d4u_order_delivery.id` | 每个目标独立 P20，含全款和退款结算 |
+
+队列模式下，定制渠道记录与任务同事务写入，定金不再注册提交后快发。订单中心订阅器和原投影事务为每个待发目标入队。分钟任务继续扫描缺失事件，补齐缺失目标，保留已存事件的发生时间。仅待发目标入队。两项巡检均不直发，每分钟每个已启用渠道或目标最多补入 20 条到期且缺少有效任务的记录。不会覆盖已锁定或仍在退避的任务。Worker 按 ID 回读业务表，以 `SKIP LOCKED` 领取两分钟租约，仅持有对应租约的进程能写回结果。业务失败沿用原账本退避，Graphile 仅对基础设施异常尝试至多三次。
+
+- 定制单保留 `CUSTOM_ORDER_NOTIFY_SINCE` 对客户邮件和定金飞书的双时间核验，以及发信前的归属、账本与退款核验。SMTP 结果不明或租约过期转 `suppressed`，错误码 `SMTP_UNCONFIRMED`，需人工核查。其他渠道沿用 `max_attempts` 和死信规则。
+- 订单中心保留 `ORDER_CENTER_EVENTS_START_AT`、目标指纹、签名 Webhook、AMQP confirm 和发货资格复核。最多投递八次。回执未知或发送租约过期转 `held`，错误码 `DELIVERY_OUTCOME_UNKNOWN`。核对远端回执后才可通过原有审计入口按单一目标 replay。普通巡检不会释放该状态。
+- 回滚任一模块时，将该开关在两端改回 `legacy`，优雅重启 Worker 和后端，保留其他开关、业务记录与队列。进程重新加载配置后恢复原投递方式，旧任务再次运行时跳过终态。监测到期积压、任务锁龄、死信和待人工核查数量，勿打印载荷或凭据。
+
+构建后在后端目录执行 `node --test tests/outbox-worker.pg.cjs`。测试使用自动清理的 PG17 私有套接字和模拟传输。可将 `OUTBOX_WORKER_ROOT` 指向含独立 `npm ci --omit=dev` 依赖及同版 `.medusa/server/src` 的目录，用该目录的生产入口消费终态任务并验证 SIGTERM。
