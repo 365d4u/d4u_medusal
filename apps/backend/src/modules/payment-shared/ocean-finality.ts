@@ -47,6 +47,8 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
   }
   if (source==='notification' && (auth==='1' || auth===1)) return 'pending'
   if (result === '0' || result === 0) return 'declined'
+  if (source === 'query' && (result === '17' || result === 17) &&
+      (auth === undefined || auth === null || auth === '' || auth === '0' || auth === 0)) return 'declined'
   return (result === '1' || result === 1) && (typeof auth === 'string' || typeof auth === 'number') &&
     saleCodes[source].includes(String(auth)) ? 'captured' : 'pending'
 }

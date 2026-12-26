@@ -47,6 +47,20 @@ export function signedOceanAbsence(rows:Fields[], currency:string, amount:string
     (!row.order_amount || decimal(row.order_amount)===amount)
 }
 
+// 17 means Oceanpayment blocked the request at the payment interface (including
+// 2xxxx validation/risk rejections). Oceanpayment may still assign a payment_id
+// and may omit order_currency/order_amount. Only treat as terminal declined
+// after signature and order_number verification when no authorization exists.
+export function signedOceanInterfaceBlocked(row:Fields, currency?:string, amount?:string) {
+  if (row.payment_results!=='17' || (row.auth_status && row.auth_status!=='0')) return false
+  if (currency && row.order_currency && row.order_currency!==currency) return false
+  if (amount && row.order_amount) {
+    try { if (decimal(row.order_amount)!==amount) return false }
+    catch { return false }
+  }
+  return true
+}
+
 function queryCode(value:unknown) {
   return typeof value==='string' && /^(?:-1|[0-9]|1[0-7]|999)$/.test(value) ? value : undefined
 }
@@ -107,8 +121,8 @@ export async function oceanOrderRequest(operation: keyof typeof operations | 'ap
   if (Object.keys(document).length!==1 || Array.isArray(parsed)) throw new Error('Invalid Oceanpayment envelope')
   // Some error responses have no paymentInfo wrapper. Only consider an
   // explicit absence or API rejection, subject to full signature and order checks.
-  const flat=distinguishDecline==='card-recovery' && parsed?.paymentInfo===undefined &&
-    ['2','17'].includes(parsed?.payment_results)
+  const flat=(distinguishDecline==='card-recovery' || distinguishDecline==='cancellation') &&
+    parsed?.paymentInfo===undefined && ['2','17'].includes(parsed?.payment_results)
   const info=flat ? parsed : parsed?.paymentInfo
   if (trace && !info) trace.upstreamCode=queryCode(parsed?.payment_results??parsed?.error_code)
   if (distinguishDecline === 'card-recovery' && (parsed === '' || (parsed && typeof parsed === 'object' && !info))) return []
@@ -131,6 +145,7 @@ export async function oceanOrderRequest(operation: keyof typeof operations | 'ap
       // A decline retires the embedded attempt. Bind every transaction before
       // deciding finality. A signed "no such order" carries no funds or amount.
       if (expected && !(row.payment_results === '2' && !row.payment_id) &&
+          !signedOceanInterfaceBlocked(row, expected.currency, expected.amount) &&
           (row.order_currency !== expected.currency || decimal(row.order_amount) !== expected.amount))
         throw new Error('Payment mismatch')
     } catch (error) {

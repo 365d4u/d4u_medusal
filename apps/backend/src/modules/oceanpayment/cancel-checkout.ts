@@ -4,7 +4,7 @@ import { oceanFinality } from '../payment-shared/ocean-finality'
 import { recordOceanNotice } from '../payment-shared/native-receipts'
 import { closePendingTrade, planCredentials, plans } from './installments'
 import { verifyStoredNotification } from './protocol'
-import { oceanOrderRequest, signedOceanAbsence } from './order-api'
+import { oceanOrderRequest, signedOceanAbsence, signedOceanInterfaceBlocked } from './order-api'
 
 type Fields = Record<string,string>
 type Credentials = { account: string; terminal: string; code: string }
@@ -24,14 +24,17 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
       if (rows[0].payment_results==='14' && (options.trade || options.pendingTrade)) return 'uncertain'
       return 'not_found'
     }
-    if (rows.some(row=>!row.payment_id || row.order_currency!==currency || decimal(row.order_amount)!==amount ||
-      (options.trade && options.trade!==row.payment_id))) return 'uncertain'
+    if (rows.some(row=>signedOceanInterfaceBlocked(row,currency,amount)
+      ? Boolean(options.trade && row.payment_id && options.trade!==row.payment_id)
+      : (!row.payment_id || row.order_currency!==currency || decimal(row.order_amount)!==amount ||
+          (options.trade && options.trade!==row.payment_id)))) return 'uncertain'
   } catch { return 'uncertain' }
   // Cutover cannot discard a preauthorization or paid/approved trade. Only a
   // signed, unapproved 14 or non-80000 pending -1 with auth_status=0 can be
-  // closed via closePendingTrade in this path.
-  if (options.retirement && rows.some(row=>row.auth_status!=='0' ||
-      !['0','15','14','-1'].includes(row.payment_results))) return 'uncertain'
+  // closed via closePendingTrade in this path; signed interface-blocked 17 with
+  // empty/0 auth_status is already terminal declined.
+  if (options.retirement && rows.some(row=>!signedOceanInterfaceBlocked(row,currency,amount) &&
+      (row.auth_status!=='0' || !['0','15','14','-1'].includes(row.payment_results)))) return 'uncertain'
   const sales=rows.filter(row=>oceanFinality('query',row)==='captured')
   if (sales.length) {
     for (const row of sales) await options.onPaid?.(row)
@@ -39,7 +42,8 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   }
   // A failed sibling trade cannot retire a known open authorization.
   if (options.pendingTrade && !rows.some(row=>row.payment_id===options.pendingTrade)) return 'uncertain'
-  const open=rows.filter(row=>!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status))
+  const open=rows.filter(row=>!signedOceanInterfaceBlocked(row,currency,amount) &&
+    (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
   if (!open.length) return 'closed'
   if (open.length!==1 || (!production && !options.trade) || options.closePending===false || open[0].auth_status!=='0' ||
       !['-1','14'].includes(open[0].payment_results)) return 'pending_or_authorized'

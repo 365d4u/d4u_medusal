@@ -331,11 +331,17 @@ export class UnifiedPaymentCore {
         ['created','awaiting_customer'].includes(i.status))) {
       const failed=observation.kind==='declined'
       const result=await transaction(pool,async db=>{
+        if (i.resource_keys?.length) await lockPaymentTargets(db,i.resource_keys)
         // An approval may commit while we verify a decline for the same
         // provider trade. A stale browser cancellation must never clear it.
         const latest=failed?await intent(db,i.id,true):i
         if (failed && latest.authorized_trade && notice?.body.payment_id &&
             notice.body.payment_id!==latest.authorized_trade) return latest
+        if (failed) {
+          const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+            WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[latest.business_env,latest.intent_no])
+          if (evidence.rows.length) return latest
+        }
         return retire(db,latest,failed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
       })
       if (result.status==='failed' && result.clearing_kind==='ocean_80000') await notifyInstallmentChange(pool,i.intent_no)

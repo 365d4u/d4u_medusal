@@ -82,6 +82,10 @@ test('Ocean notification and lookup terminal codes cannot substitute for each ot
   for(const auth of ['','1','2','unknown']) assert.equal(oceanFinality('query',{payment_results:'1',auth_status:auth,payment_authType:'2'}),'pending')
   assert.equal(oceanFinality('notification',{payment_status:'1',payment_authType:'2'}),'captured')
   assert.equal(oceanFinality('query',{payment_results:'1',auth_status:'3'}),'captured')
+  assert.equal(oceanFinality('query',{payment_results:'17',auth_status:''}),'declined')
+  assert.equal(oceanFinality('query',{payment_results:'17',auth_status:'0'}),'declined')
+  for(const auth of ['1','2','3','unknown']) assert.equal(oceanFinality('query',{payment_results:'17',auth_status:auth}),'pending')
+  assert.equal(oceanFinality('notification',{payment_status:'17',payment_authType:'0'}),'pending')
 })
 
 test('signed Ocean receipts fence pre-authorization, retain first success and reconcile extra and switched invoice debits',async t=>{

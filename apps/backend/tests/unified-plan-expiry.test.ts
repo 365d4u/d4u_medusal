@@ -76,9 +76,9 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     requests.length=logs.length=0
     return view.ref
   }
-  const released=async(ref:string)=>{
+  const released=async(ref:string,expectedStatus:'expired'|'failed'='expired')=>{
     assert.deepEqual((await db.query('SELECT i.status,h.status AS hold FROM d4u_payment_intent i JOIN d4u_catalog_sale_hold h ON h.attempt_id=i.id WHERE i.id=$1',[ref])).rows,
-      [{status:'expired',hold:'expired'}])
+      [{status:expectedStatus,hold:expectedStatus==='expired'?'expired':'released'}])
     const {url,fields}=requests[0]
     assert.equal(url,'https://test-query.oceanpayment.com/service/check/normal')
     assert.equal(fields.account,account)
@@ -137,7 +137,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   for (scenario of ['flat','17']) {
     const ref=await age(scenario)
     await core.sweep(true)
-    await released(ref)
+    await released(ref,scenario==='17'?'failed':'expired')
   }
   // Even BEFORE expires_at (unexpired, 65s old), inconclusive checks release unissued plan intents safely.
   scenario='timeout'
@@ -185,4 +185,119 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   assert.notEqual(next.ref,oldRef)
   await released(oldRef)
   assert.equal(requests[1].url,'https://test-secure.oceanpayment.com/gateway/service/sendTrade')
+})
+
+test('signed Ocean payment_results=17 with payment_id releases inspect, cancel and expiry while failing closed on auth/sig/evidence',async t=>{
+  const db=new PGlite()
+  const old=process.env
+  t.after(async()=>{process.env=old;await db.close()})
+  const account='plan-account',terminal='plan-klarna',code='secret-klarna'
+  process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'cookie-secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
+    OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:'main',OCEAN_TERMINAL:'main',OCEAN_SECURE_CODE:'main',
+    OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:account,OCEAN_KLARNA_TERMINAL:terminal,OCEAN_KLARNA_SECURE_CODE:code}
+  const migration=new Migration20261225070901(null!,null!)
+  await migration.up()
+  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz)')
+  await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
+  const query=async(sql:string,args?:any[])=>{
+    if (sql.startsWith('WITH linked AS')) return {rows:[]}
+    if (sql.startsWith('INSERT INTO d4u_payment_contact')) return {rows:[{}]}
+    const result=await db.query(sql,args)
+    return {...result,command:sql}
+  }
+  const pool={query,connect:async()=>({query,release(){}})} as any
+  const logs:string[]=[]
+  t.mock.method(console,'warn',(...args)=>logs.push(args.join(' ')))
+  let mode:{auth:string;valid:boolean;currency:string;amount:string;flat?:boolean;paymentId?:string}=
+    {auth:'',valid:true,currency:'USD',amount:'399.00',paymentId:'261226999999'}
+  let startIssue=false
+  const xml=(row:Record<string,string>)=>Object.entries(row).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')
+  const transport:typeof fetch=async(url,init)=>{
+    const f=Object.fromEntries(init?.body as URLSearchParams)
+    if (String(url).endsWith('/sendTrade')) {
+      if (!startIssue) throw new DOMException('timeout','TimeoutError')
+      const reply={account,terminal,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',order_notes:'',
+        payment_id:mode.paymentId??'261226999999',pay_url:'https://test-secure.oceanpayment.com/redirect',pay_results:'1',pay_details:'0000:Success'}
+      return new Response('<respon>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+code)})+'</respon>')
+    }
+    const row={account,terminal,order_number:f.order_number,order_currency:mode.currency,order_amount:mode.amount,
+      order_sourceUrl:'',payment_id:mode.paymentId??'261226999999',payment_results:'17',payment_dateTime:'',auth_status:mode.auth}
+    const signValue=mode.valid?sha256(Object.values(row).join('')+code):'0'.repeat(64)
+    const body=xml({...row,signValue})
+    return new Response('<response>'+(mode.flat?body:'<paymentInfo>'+body+'</paymentInfo>')+'</response>')
+  }
+  const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
+    connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
+  gateway.channels=async()=>['klarna']
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',province:'NY',address_1:'Road',phone:'5551234567'}
+  const q:Quote={type:'cart',id:'cart_17',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_17'],
+    contact:{email:'customer@example.test',billing_address:address,shipping_address:address,same_address:true}}
+  const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},
+    adapter:()=>({resolve:async()=>q,validate:async()=>{}} as any)})
+  const makeIntent=async(key:string,issued:boolean)=>{
+    startIssue=issued
+    const view=await core.create({version:1,platform:'web',channel:'klarna',target:{kind:'cart',cart_id:q.id},
+      target_revision:q.revision,currency_code:q.currency,amount_cents:q.cents} as any,key)
+    await db.query("INSERT INTO d4u_catalog_sale_hold VALUES ($1,'held',NULL,NULL)",[view.ref])
+    if (!issued) await db.query("UPDATE d4u_payment_intent SET created_at=now()-interval '35 seconds' WHERE id=$1",[view.ref])
+    const row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[view.ref])).rows[0] as any
+    return {view,row}
+  }
+
+  // 1. Unissued created Klarna with payment_id='261226999999' and auth_status='' or '0' (and flat/empty amount)
+  for (const variant of [
+    {key:'k-empty-auth',auth:'',currency:'USD',amount:'399.00',flat:false},
+    {key:'k-zero-auth',auth:'0',currency:'',amount:'',flat:false},
+    {key:'k-flat',auth:'',currency:'',amount:'',flat:true},
+  ]) {
+    mode={auth:variant.auth,valid:true,currency:variant.currency,amount:variant.amount,flat:variant.flat,paymentId:'261226999999'}
+    const {row}=await makeIntent(variant.key,false)
+    logs.length=0
+    assert.deepEqual(await gateway.inspect(row,{}),{kind:'declined'})
+    assert.equal(logs.length,0)
+    await core.sweep(true)
+    assert.deepEqual((await db.query('SELECT i.status,i.failure_code,h.status AS hold FROM d4u_payment_intent i JOIN d4u_catalog_sale_hold h ON h.attempt_id=i.id WHERE i.id=$1',[row.id])).rows,
+      [{status:'failed',failure_code:'PAYMENT_FAILED',hold:'released'}])
+  }
+
+  // 2. Issued awaiting_customer Klarna with payment_id='261226999991' releases immediately on cancel
+  mode={auth:'0',valid:true,currency:'USD',amount:'399.00',paymentId:'261226999991'}
+  const issued=await makeIntent('k-cancel',true)
+  assert.equal(issued.view.status,'awaiting_customer')
+  const cancelled=await core.cancel(issued.view.ref,issued.view.capability_token!)
+  assert.equal(cancelled.status,'failed')
+  assert.equal(cancelled.error?.code,'PAYMENT_FAILED')
+  assert.equal(cancelled.safe_to_retry,true)
+
+  // 3. Fail-closed checks: authorized auth_status ('1'/'2'/'3'), forged signature, wrong amount, and existing evidence
+  mode={auth:'0',valid:true,currency:'USD',amount:'399.00',paymentId:'261226999992'}
+  const locked=await makeIntent('k-fail-closed',true)
+  assert.equal(locked.view.status,'awaiting_customer')
+  for (const failMode of [
+    {auth:'1',valid:true,currency:'USD',amount:'399.00'},
+    {auth:'2',valid:true,currency:'USD',amount:'399.00'},
+    {auth:'3',valid:true,currency:'USD',amount:'399.00'},
+    {auth:'0',valid:true,currency:'USD',amount:'999.00'},
+    {auth:'0',valid:false,currency:'USD',amount:'399.00'},
+  ]) {
+    mode={...failMode,paymentId:'261226999992'}
+    if (failMode.valid && failMode.amount==='399.00') {
+      assert.deepEqual(await gateway.inspect(locked.row,{}),{kind:'unknown'})
+    } else {
+      await assert.rejects(gateway.inspect(locked.row,{}))
+    }
+    const stillOpen=await core.cancel(locked.view.ref,locked.view.capability_token!)
+    assert.equal(stillOpen.status,'awaiting_customer')
+  }
+
+  // 4. Existing captured evidence blocks retiring even on signed payment_results=17
+  mode={auth:'0',valid:true,currency:'USD',amount:'399.00',paymentId:'261226999992'}
+  await db.query('INSERT INTO d4u_payment_gateway_evidence VALUES ($1,$2)',[locked.row.business_env,locked.row.intent_no])
+  const fenced=await core.cancel(locked.view.ref,locked.view.capability_token!)
+  assert.equal(fenced.status,'awaiting_customer')
+  await db.exec('DELETE FROM d4u_payment_gateway_evidence')
+  const releasedAfter=await core.cancel(locked.view.ref,locked.view.capability_token!)
+  assert.equal(releasedAfter.status,'failed')
+  assert.equal(releasedAfter.safe_to_retry,true)
 })

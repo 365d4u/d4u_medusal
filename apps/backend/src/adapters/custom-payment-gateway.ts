@@ -10,7 +10,7 @@ import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalDuplicateInvoice, PayPa
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
-import { oceanOrderRequest, signedOceanAbsence, type InspectTrace } from '../modules/oceanpayment/order-api'
+import { oceanOrderRequest, signedOceanAbsence, signedOceanInterfaceBlocked, type InspectTrace } from '../modules/oceanpayment/order-api'
 import type { Observation, Recovery } from '../modules/customization/card-recovery'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
 import { CustomizationError, type Row } from '../modules/customization/store'
@@ -436,17 +436,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const rows = await oceanOrderRequest('check/normal',{order_number:i.intent_no},credentials,
           c.ocean.environment === 'production',transport,timeout,'card-recovery',undefined,inspectTrace)
         if (!rows.length) { observe({classification:'incomplete_or_empty'}); return null }
-        // 17 means the payment interface rejected the submission (2xxxx).
-        // Only a single signed, bound, unissued plan without a trade can retire.
-        const [row]=rows
-        if (plan && options.unissuedPlan && !i.provider_session_id && !i.gateway_session_json && rows.length===1 &&
-            row.payment_results==='17' && !row.payment_id && (!row.auth_status || row.auth_status==='0') &&
-            (!row.order_currency || row.order_currency===i.currency_code.toUpperCase()) &&
-            (!row.order_amount || decimal(row.order_amount)===formatCentsToMajorString(i.amount_cents))) {
-          observe({classification:'signed_no_order'})
-          return null
-        }
-        if (signedOceanAbsence(rows,i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents)) &&
+        const currency = i.currency_code.toUpperCase()
+        const amount = formatCentsToMajorString(i.amount_cents)
+        if (signedOceanAbsence(rows, currency, amount) &&
             !(plan && i.provider_session_id && rows[0].payment_results==='14')) {
           observe({classification:'signed_no_order'})
           return null
@@ -455,14 +447,21 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
             rows[0].order_number===i.intent_no && (!plan || rows[0].payment_id===i.provider_session_id) &&
             !amountMatches(rows[0].order_amount,rows[0].order_currency,i.amount_cents,i.currency_code))
           return mismatchedCapture(rows[0].payment_id,rows[0].order_amount,rows[0].order_currency,i.payment_provider)
-        if (rows.some(row => !amountMatches(row.order_amount,row.order_currency,i.amount_cents,i.currency_code) ||
-            (plan && i.provider_session_id && row.payment_id !== i.provider_session_id))) invalid()
+        if (rows.some(row => signedOceanInterfaceBlocked(row, currency, amount)
+            ? Boolean(plan && i.provider_session_id && row.payment_id && row.payment_id !== i.provider_session_id)
+            : (!amountMatches(row.order_amount, row.order_currency, i.amount_cents, i.currency_code) ||
+               (plan && i.provider_session_id && row.payment_id !== i.provider_session_id)))) invalid()
         const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
         if (new Set(sales.map(row => row.payment_id)).size > 1) invalid()
         if (!sales.length) {
-          const open = rows.filter(row => !['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status))
+          const open = rows.filter(row => !signedOceanInterfaceBlocked(row, currency, amount) &&
+            (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
           if (!open.length) {
-            observe({classification:'confirmed_failed_or_closed', closedTrades:rows.map(row=>row.payment_id), declined:rows.every(row => row.payment_results === '0')})
+            observe({
+              classification: 'confirmed_failed_or_closed',
+              closedTrades: rows.map(row => row.payment_id).filter(Boolean),
+              declined: rows.every(row => row.payment_results === '0' || row.payment_results === '17'),
+            })
           } else {
             const closable = open.length === 1 && ['-1','14'].includes(open[0].payment_results)
               && open[0].auth_status === '0' && open[0].payment_id && (c.ocean.environment === 'production' || !!plan)
