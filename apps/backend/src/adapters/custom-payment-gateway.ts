@@ -10,7 +10,7 @@ import { unpaidPayPalOrder, PayPalCaptureDeclined, PayPalDuplicateInvoice, PayPa
 import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, closePendingTrade, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
-import { oceanOrderRequest, signedOceanAbsence } from '../modules/oceanpayment/order-api'
+import { oceanOrderRequest, signedOceanAbsence, type InspectTrace } from '../modules/oceanpayment/order-api'
 import type { Observation, Recovery } from '../modules/customization/card-recovery'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
 import { CustomizationError, type Row } from '../modules/customization/store'
@@ -46,6 +46,8 @@ export type CaptureOptions = {
   captureRequestId?: string
   onPendingCapture?: (transaction:string)=>void
   onApprovedOrder?: ()=>void
+  inspectTrace?: InspectTrace
+  unissuedPlan?: boolean
   reportMismatchedCapture?: boolean
   observe?: (o: Observation) => void; returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void | number> }
 export function embeddedOcean(i: PaymentIntent) {
@@ -323,11 +325,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         cancelUrl.searchParams.set('cancelled', '1')
         const invoice = i.paypalInvoiceNumber
         if (invoice !== undefined && !/^[1-9]\d{0,12}$/.test(invoice)) throw new Error('Invalid invoice number')
-        if (trace) trace.stage='paypal_create'
         const order = await client.request({ ...c.paypal, config_revision: String(c.revision) }, '/v2/checkout/orders', 'POST', {
           intent: 'CAPTURE', purchase_units: [{ custom_id: i.intent_no, ...(invoice && {invoice_id:invoice}), amount: { value: amount, currency_code: i.currency_code.toUpperCase() } }],
           payment_source: { paypal: { experience_context: { brand_name:'365D4U', user_action: 'PAY_NOW', return_url: backUrl, cancel_url: cancelUrl.href } } },
-        }, sha256(i.intent_no).slice(0,32))
+        }, sha256(i.intent_no).slice(0,32), undefined, trace)
         if (trace) trace.stage='paypal_verify'
         const id = externalId(order.id)
         const details = order.purchase_units?.[0]?.payee?.merchant_id ? order : await client.request(
@@ -383,8 +384,12 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport,c.ocean.environment)
     },
     async capture(i, options = {}) {
-      const { notification, authorizeCapture, returning, observe } = options
+      const { notification, authorizeCapture, returning, observe, inspectTrace } = options
       const c = await pinnedConnections(i)
+      if (inspectTrace) {
+        inspectTrace.environment=isPaypal(i.payment_provider)?c.paypal.environment:c.ocean.environment
+        inspectTrace.stage=notification?'notification':isPaypal(i.payment_provider)?'paypal':'binding'
+      }
       if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning, observe, options)
       const credentials = oceanCredentials(c, i.payment_provider)
       const plan = customPlan(i.payment_provider)
@@ -429,8 +434,18 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
               i.payment_method !== i.payment_provider
               : session.checkout?.mode === 'installment' || i.provider_session_id !== i.intent_no))) invalid()
         const rows = await oceanOrderRequest('check/normal',{order_number:i.intent_no},credentials,
-          c.ocean.environment === 'production',transport,timeout,'card-recovery')
+          c.ocean.environment === 'production',transport,timeout,'card-recovery',undefined,inspectTrace)
         if (!rows.length) { observe({classification:'incomplete_or_empty'}); return null }
+        // 17 means the payment interface rejected the submission (2xxxx).
+        // Only a single signed, bound, unissued plan without a trade can retire.
+        const [row]=rows
+        if (plan && options.unissuedPlan && !i.provider_session_id && !i.gateway_session_json && rows.length===1 &&
+            row.payment_results==='17' && !row.payment_id && (!row.auth_status || row.auth_status==='0') &&
+            (!row.order_currency || row.order_currency===i.currency_code.toUpperCase()) &&
+            (!row.order_amount || decimal(row.order_amount)===formatCentsToMajorString(i.amount_cents))) {
+          observe({classification:'signed_no_order'})
+          return null
+        }
         if (signedOceanAbsence(rows,i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents)) &&
             !(plan && i.provider_session_id && rows[0].payment_results==='14')) {
           observe({classification:'signed_no_order'})

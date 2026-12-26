@@ -44,7 +44,7 @@ export interface Psp {
   channels(q:Quote):Promise<UnifiedPaymentChannel[]>
   config(channel:UnifiedPaymentChannel):Promise<{version:number;environmentSnapshot?:unknown}>
   start(i:Intent,q:Quote,token:string,trace?:StartTrace):Promise<{session:GatewaySession;action:UnifiedPaymentNextAction}>
-  inspect(i:Intent,opts:{notice?:GatewayNotification;beforeCapture?:()=>Promise<void>;close?:boolean}):Promise<Observation>
+  inspect(i:Intent,opts:{notice?:GatewayNotification;onTradeObserved?:()=>void;beforeCapture?:()=>Promise<void>;close?:boolean}):Promise<Observation>
 }
 export class PaymentError extends Error {
   constructor(readonly code:string,readonly status=409) {super(code)}

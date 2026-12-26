@@ -109,7 +109,8 @@ export function installmentRequest(credentials:Credentials, input:Parameters<typ
   // Signed fields must be normalized before the hosted signature is calculated.
   const clean=(value:unknown)=>String(value??'').replace(/["'<>]/g,'').trim()
   const email=String(input.email??'').trim()
-  if (clean(email)!==email || Array.from(email).length>50) throw new Error('Invalid installment email')
+  if (!email || /[\u0000-\u001f\u007f"<>]/.test(email) || Array.from(email).length>100)
+    throw new Error('Invalid installment email')
   const address={...input.address,first_name:clean(input.address.first_name),last_name:clean(input.address.last_name)}
   const base = oceanHostedSessionFields(credentials, {...input,address,email,method,shipping:undefined})
   if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')

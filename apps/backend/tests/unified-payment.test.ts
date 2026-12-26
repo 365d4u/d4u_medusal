@@ -11,14 +11,17 @@ import type { Connection } from '../src/modules/customization/store'
 import { localPosting, localRetirement, postLocally, retireCartSessions } from '../src/modules/unified-payment/posting'
 import { paypalReference, unifiedReference } from '../src/modules/unified-payment/webhooks'
 
-test('entry flags fail closed and installments require two US addresses and USD',()=>{
+test('entry flags fail closed and installments require US billing and USD (shipping anywhere)',()=>{
   for (const kind of ['invoice','legacy_invoice','cart','payment_card','custom_order','self_serve_deposit'] as const)
     assert.equal(enabled(kind,{}),false)
   for (const channel of ['klarna','afterpay'] as const) for (const shipping of ['us','ca'])
     for (const billing of ['us','gb']) for (const currency of ['usd','eur']) {
       const q={currency,contact:{billing_address:{country_code:billing},shipping_address:{country_code:shipping}}} as unknown as Quote
-      assert.equal(eligible(q,channel),shipping==='us' && billing==='us' && currency==='usd')
+      assert.equal(eligible(q,channel),billing==='us' && currency==='usd')
     }
+  const internationalGift={currency:'usd',market:{shipping_country:'ca',billing_country:'us'}} as Quote
+  assert.equal(eligible(internationalGift,'klarna'),true)
+  assert.equal(eligible(internationalGift,'afterpay'),true)
 })
 test('retry policy, webhook ownership and offline posting guards',async()=>{
   for (const status of unifiedIntentStatusSchema.options) assert.equal(retryable({status,capture_lease_until:new Date(Date.now()+60000)}),
@@ -205,4 +208,101 @@ test('a duplicate PayPal invoice stops capture recovery and exposes a non-retrya
     assert.equal(view.next_action.type,'none')
   }
   assert.equal(attempts,1)
+})
+
+test('PayPal OAuth 5xx/timeout retires immediately as SESSION_LOCAL_FAILED without waiting in created',async t=>{
+  const {UnifiedPaymentCore}=require('../src/modules/unified-payment/core')
+  const {createCustomPaymentGateway}=require('../src/adapters/custom-payment-gateway')
+  const {environmentConnections}=require('../src/lib/payment-connections')
+  t.mock.method(console,'warn',()=>{})
+  const old=process.env
+  t.after(()=>{process.env=old})
+  process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
+    PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'id',PAYPAL_CLIENT_SECRET:'sec',PAYPAL_WEBHOOK_ID:'hook'}
+  for (const mode of ['503','timeout'] as const) {
+    let row:any
+    const query=async(sql:string,p:any[]=[])=>{
+      if (sql.startsWith('INSERT INTO d4u_payment_intent')) {
+        row={id:p[0],intent_no:p[2],target_type:p[3],target_id:p[4],channel:p[12],provider_id:p[13],
+          amount_cents:p[14],currency_code:p[15],payment_config_version:p[18],environment_config_json:JSON.parse(p[19]),
+          plan_json:{},version:1,platform:'web',status:'created',expires_at:p[24],created_at:new Date(),
+          clearing_kind:null,settlement_receipt_json:null}
+        return {rows:[row]}
+      }
+      if (sql.startsWith('INSERT INTO d4u_payment_contact')) return {rows:[{}]}
+      if (sql.startsWith('UPDATE d4u_payment_intent SET status=')) {
+        row={...row,status:p[2],failure_code:p[3]}
+        return {rows:[row]}
+      }
+      if (sql.startsWith('SELECT * FROM d4u_payment_intent') && row) return {rows:[row]}
+      return {rows:[],command:sql}
+    }
+    const client=createCustomPaymentGateway({
+      storefront:'https://shop.example.test',backend:'https://api.example.test',assertEnabled:async()=>{},
+      connections:async()=>environmentConnections(),transport:async(url)=>{
+        assert.ok(String(url).endsWith('/v1/oauth2/token'))
+        if (mode==='timeout') throw new DOMException('oauth timeout','TimeoutError')
+        return new Response('unavailable',{status:503})
+      },
+    })
+    const gateway=new UnifiedPspGateway('8.8.8.8',client)
+    gateway.channels=async()=>['paypal']
+    const addr={first_name:'A',last_name:'B',address_1:'1 St',city:'NY',province:'NY',postal_code:'10001',country_code:'us',phone:'1234567890'}
+    const q:Quote={type:'cart',id:'cart_oauth',display:'Cart',revision:'r1',cents:1000,currency:'usd',plan:{},resources:['cart:cart_oauth'],
+      contact:{email:'a@example.test',billing_address:addr,shipping_address:addr,same_address:true}}
+    const core=new UnifiedPaymentCore({pool:{query,connect:async()=>({query,release(){}})},secret:'secret',gateway,
+      publish:async()=>{},adapter:()=>({resolve:async()=>q,validate:async()=>{}})})
+    const view=await core.create({version:1,platform:'web',channel:'paypal',target:{kind:'cart',cart_id:q.id},
+      target_revision:q.revision,currency_code:q.currency,amount_cents:q.cents},'k-'+mode)
+    assert.equal(view.status,'failed')
+    assert.equal(view.safe_to_retry,true)
+    assert.equal(view.error?.code,'SESSION_LOCAL_FAILED')
+  }
+})
+
+test('closeTrade failure triggers one read-only check/normal follow-up before returning unknown',async t=>{
+  t.mock.method(console,'warn',()=>{})
+  for (const [followUpResult,expectedKind] of [
+    [{classification:'confirmed_failed_or_closed',declined:false},'unpaid'],
+    [{classification:'confirmed_failed_or_closed',declined:true},'declined'],
+    [{classification:'signed_no_order'},'unpaid'],
+    [{classification:'in_flight_or_authorized'},'unknown'],
+  ] as const) {
+    let calls=0
+    const mockClient={
+      capture:async(_req:any,opts:any)=>{
+        calls++
+        if (calls===1) opts.observe({classification:'in_flight_or_authorized',closableTrade:'TRADE1',authorized:false})
+        else opts.observe(followUpResult)
+        return null
+      },
+      closeTrade:async()=>false,
+    } as any
+    const gateway=new UnifiedPspGateway('8.8.8.8',mockClient)
+    const intentRow={id:'upi_1',intent_no:'d4u_pi_1',target_type:'cart',target_id:'cart_1',channel:'klarna',
+      provider_id:'pp_oceanpayment-klarna_oceanpayment',amount_cents:'15000',currency_code:'usd',status:'awaiting_customer',
+      provider_session_id:'TRADE1',plan_json:{},payer_email:'a@example.test',capture_seq:1} as any
+    const obs=await gateway.inspect(intentRow,{close:true})
+    assert.equal(calls,2)
+    assert.equal(obs.kind,expectedKind)
+  }
+})
+
+test('customPaymentBlocked and protectedCardSQL exclude unpaid created/awaiting_customer by default',async()=>{
+  const queries:string[]=[]
+  const db={query:async(sql:string)=>{
+    queries.push(sql)
+    if (sql.includes('pg_advisory_xact_lock')) return {rows:[]}
+    if (sql.includes('to_regclass')) return {rows:[{installed:true}]}
+    if (sql.includes('SELECT 1 FROM d4u_payment_intent')) return {rows:[]}
+    return {rows:[{held:false}]}
+  }} as Connection
+  assert.equal(await customPaymentBlocked(db,'card_1',['co_1']),false)
+  assert.equal(await protectedCard(db,'card_1'),false)
+  const unifiedChecks=queries.filter(q=>q.includes('FROM d4u_payment_intent'))
+  assert.equal(unifiedChecks.length,2)
+  for (const sql of unifiedChecks) {
+    assert.doesNotMatch(sql,/'created'|'awaiting_customer'/)
+    assert.match(sql,/'awaiting_clearing','captured_pending_fulfillment','manual_review_required'/)
+  }
 })

@@ -74,8 +74,9 @@ export function hasOceanAddressText(value: unknown): boolean {
 /** PayPal fields max 200. Ocean limits above apply to each address and joined street max 500. */
 export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix = 'shipping_address'): CardPaymentAddress {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(k => !Object.prototype.hasOwnProperty.call(limits,k))) invalid(prefix)
+      Object.keys(value).some(k => k !== 'company' && !Object.prototype.hasOwnProperty.call(limits,k))) invalid(prefix)
   const input = value as Record<string, unknown>
+  if (input.company !== undefined) text(input.company, prefix + '.company', 200, true)
   const field = (key: keyof CardPaymentAddress, optional = false) => {
     const value = text(input[key], prefix + '.' + key, ocean ? limits[key] : 200, optional)
     if (ocean && ['first_name', 'last_name', 'address_1', 'phone'].includes(key) && !hasOceanAddressText(value)) {
@@ -89,7 +90,7 @@ export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix 
   if (ocean && Array.from([address_1,address_2].filter(Boolean).join(' ')).length > 500) invalid(prefix + '.address_1')
   const usOrCanada = country_code === 'us' || country_code === 'ca'
   const postal_code = field('postal_code', !usOrCanada)
-  if (postal_code && (!/^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(postal_code) ||
+  if (postal_code && (
       (country_code === 'us' && !/^\d{5}(?:-?\d{4})?$/.test(postal_code)) ||
       (country_code === 'ca' && !/^[a-z]\d[a-z][ -]?\d[a-z]\d$/i.test(postal_code)))) invalid(prefix + '.postal_code')
   return {

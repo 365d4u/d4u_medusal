@@ -97,6 +97,10 @@ export class UnifiedPaymentCore {
     const replay=async(i:Intent)=>{
       if (!same(i,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
       if (i.idempotency_key===key && i.request_fingerprint!==fingerprint) throw new PaymentError('IDEMPOTENCY_CONFLICT')
+      // Replaying the original key must never issue another external order.
+      // An abandoned create still needs the same proof of absence as a new key.
+      if (i.idempotency_key===key && i.status==='created') i=await this.advance(i,'recover')
+      if (i.status==='created' && i.expires_at.getTime()<=Date.now()) throw new PaymentError('PAYMENT_IN_PROGRESS')
       if (i.idempotency_key===key && i.status==='awaiting_customer') {
         i=await transaction(pool,async db=>{
           await lockTarget(db,i.resource_keys)
@@ -130,7 +134,7 @@ export class UnifiedPaymentCore {
            payment_config_version,environment_config_json,return_token_hash,return_until,capability_hash,platform,cancel_path,
            expires_at,next_recovery_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now()+interval '2 hours',
-            $22,$23,$24,$25,now()+interval '60 seconds') RETURNING *`,
+            $22,$23,$24,$25,now()+interval '30 seconds') RETURNING *`,
           [id,this.env,no,q.type,q.id,q.display,q.revision,q.resources,q.plan,q.customer,q.owner,q.contact!.email,r.channel,
            checkoutProviderId(provider(r.channel)),q.cents,q.currency,key,fingerprint,config.version,
            config.environmentSnapshot==null?null:JSON.stringify(config.environmentSnapshot),sha256(this.token(id,'urt')),
@@ -176,7 +180,7 @@ export class UnifiedPaymentCore {
       } catch (error) {
         const paypal=error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError
         const duplicate=error instanceof PayPalDuplicateInvoice && i.target_type==='invoice'
-        const local=trace.stage==='configuration' || trace.stage==='prepare'
+        const local=trace.stage==='configuration' || trace.stage==='prepare' || trace.stage==='paypal_oauth'
         const rejected=error instanceof StartRejected || (trace.stage==='paypal_create' && paypal &&
           [400,401,403,404,405,415,422].includes(error.status))
         const failure=duplicate?'DUPLICATE_INVOICE_ID':local?'SESSION_LOCAL_FAILED':rejected?'PAYMENT_START_REJECTED':null
@@ -265,30 +269,59 @@ export class UnifiedPaymentCore {
     if (!valid.rowCount) throw new LostLease()
     return leased
   }
+  // All five starts require customer action. Only a committed awaiting_customer
+  // update can expose that action. Serialize with capture/evidence and recheck
+  // the row after the network call, including a concurrently completed start.
+  private async expireUnissued(i:Intent,requireExpiry=true) {
+    return transaction(this.ctx.pool,async db=>{
+      await lockPaymentTargets(db,i.resource_keys)
+      const live=await intent(db,i.id,true)
+      if (live.status!=='created' || live.provider_session_id!==null || live.action_ciphertext!==null ||
+          live.gateway_session_json!==null || live.provider_payment_id!==null || live.authorized_trade!==null ||
+          live.verified_capture_json!==null || live.captured_at!==null ||
+          (requireExpiry && live.expires_at.getTime()>Date.now())) return live
+      const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+        WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[live.business_env,live.intent_no])
+      return evidence.rows.length ? live : retire(db,live,'expired')
+    })
+  }
   private async advance(original:Intent,mode:'return'|'cancel'|'webhook'|'recover'|'expiry',notice?:GatewayNotification) {
     const {pool,gateway}=this.ctx
     let i=original
     const retiring=['return','cancel','expiry'].includes(mode)
     if (!notice && (final(i) || ['failed','expired','cancelled'].includes(i.status))) return i
     if (!notice && i.status==='capturing' && !retryable(i)) return i
+    const createdAge=i.created_at?Date.now()-i.created_at.getTime():0
+    const expired=i.expires_at.getTime()<=Date.now()
     if (!notice && i.status==='created') {
-      if (Date.now()-i.created_at.getTime()<60000) return i
-      // A PayPal create response was never committed or delivered. No capture
-      // can be initiated for it. Hosted/embedded fields also never left the server.
-      if (!isPlan(i.channel)) return transaction(pool,db=>retire(db,i,'expired'))
+      if (isPlan(i.channel)) {
+        if (createdAge<15000 && !expired) return i
+      } else {
+        // PayPal has no check/normal equivalent without an order ID. Ocean
+        // hosted/embedded fields are generated locally. Allow release after a
+        // short grace window once the row is verified unissued under lock.
+        if (createdAge<30000 && !expired) return i
+        if (i.channel==='paypal') return this.expireUnissued(i,false)
+      }
     }
+    let tradeObserved=false
+    const uncertain=()=>!notice && !tradeObserved && i.status==='created' &&
+      (expired || createdAge>=(isPlan(i.channel)?60000:30000))
+      ? this.expireUnissued(i,false) : intent(pool,i.id)
     let observation:Observation
     try {
       const allowCapture=i.channel==='paypal' && (mode==='return'||mode==='recover'||
         notice?.body.event_type==='CHECKOUT.ORDER.APPROVED') && ['awaiting_customer','capturing'].includes(i.status)
-      observation=await gateway.inspect(i,{notice,close:retiring && i.status==='awaiting_customer',
+      observation=await gateway.inspect(i,{notice,onTradeObserved:()=>{tradeObserved=true},close:retiring && i.status==='awaiting_customer',
         beforeCapture:allowCapture?async()=>{i=await this.beginCapture(i)}:undefined})
     } catch (error) {
       if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice') return this.duplicateInvoice(i)
       if (error instanceof LostLease) return intent(pool,i.id)
       if (notice) throw error
-      return intent(pool,i.id)
+      return uncertain()
     }
+    if (observation.kind==='unknown') return uncertain()
+    if (!notice && i.status==='created' && observation.kind==='unpaid') return this.expireUnissued(i,false)
     if (observation.kind==='adjustment' && notice)
       await recordExternalNotice(pool,i.channel==='paypal'?'paypal':'ocean',notice.body,i.intent_no)
     if (observation.kind==='captured') return this.captured(i,observation.capture)
@@ -303,7 +336,7 @@ export class UnifiedPaymentCore {
         const latest=failed?await intent(db,i.id,true):i
         if (failed && latest.authorized_trade && notice?.body.payment_id &&
             notice.body.payment_id!==latest.authorized_trade) return latest
-        return retire(db,latest,failed?'failed':mode==='expiry'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
+        return retire(db,latest,failed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled',failed?'PAYMENT_FAILED':undefined)
       })
       if (result.status==='failed' && result.clearing_kind==='ocean_80000') await notifyInstallmentChange(pool,i.intent_no)
       return result
@@ -428,9 +461,9 @@ export class UnifiedPaymentCore {
     const due=await pool.query<Intent>(`WITH batch AS (
       SELECT id FROM d4u_payment_intent WHERE business_env=$1 AND
       (recovery_lease_until IS NULL OR recovery_lease_until<=now()) AND
-      ${expiry?"status IN ('created','awaiting_customer') AND expires_at<=now()":
+      ${expiry?"((status='awaiting_customer' AND expires_at<=now()) OR (status='created' AND (expires_at<=now() OR (provider_session_id IS NULL AND action_ciphertext IS NULL AND created_at<=now()-interval '30 seconds'))))":
         "status IN ('capturing','created','awaiting_customer','awaiting_clearing','captured_pending_fulfillment') AND next_recovery_at<=now()"}
-      ORDER BY ${expiry?'expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
+      ORDER BY ${expiry?'coalesce(next_recovery_at,expires_at),expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
       UPDATE d4u_payment_intent i SET next_recovery_at=CASE WHEN status='captured_pending_fulfillment' THEN next_recovery_at
         ELSE now()+interval '2 minutes' END FROM batch b WHERE i.id=b.id RETURNING i.*`,[this.env])
     for (const i of due.rows) {

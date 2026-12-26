@@ -6,7 +6,20 @@ import { accountDatabase } from '../customer-account/database'
 import { cartKey, invoiceKey, legacyClaimKey } from '../payment-shared/target'
 import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
+import { oceanDeclinedSql } from '../payment-shared/ocean-finality'
 import { freezePaymentContact } from '../payment-shared/payment-contact'
+
+// Declined or query-closed Ocean receipts and explicitly retryable PayPal
+// failure receipts never hold funds and must not lock cutover or posting.
+// Use IS NOT TRUE so empty/malformed JSON payloads (NULL comparisons) fail closed.
+export function blockingLegacyReceiptSql(sessionCol:string,r='r') {
+  return `((${r}.key='ocean-receipt:'||${sessionCol} AND (${oceanDeclinedSql(`${r}.payload`,sessionCol)}
+      OR (${r}.payload->>'query_closed'='true' AND ${r}.payload->>'payment_status' IS DISTINCT FROM '1'
+        AND coalesce(${r}.payload->>'payment_details','') NOT LIKE '80000%')) IS NOT TRUE)
+    OR (${r}.key='paypal-receipt:'||${sessionCol} AND (${r}.payload->>'status'='failed'
+      AND ${r}.payload->>'safe_to_retry'='true') IS NOT TRUE)
+    OR ${r}.key IN ('paypal-capture-started:'||${sessionCol},'klarna-approval:'||${sessionCol},'afterpay-approval:'||${sessionCol}))`
+}
 import { formatCentsToMajorString } from '../../shared/contracts'
 import { absent, isCustom, provider, type Intent, type Quote } from './types'
 
@@ -60,6 +73,17 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
           gateway_session_json#>>'{recovery,authorized}'='true' OR
           gateway_session_json#>>'{recovery,manual_review}'='true' OR
           (status='expired' AND provider_session_id IS NOT NULL AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))))
+        AND NOT (
+          i.payment_card_id IS NOT NULL AND i.payment_card_id IS DISTINCT FROM $1
+          AND i.status IN ('expired','failed','cancelled')
+          AND i.provider_payment_id IS NULL AND i.capture_lease_until IS NULL AND i.captured_at IS NULL
+          AND i.verified_capture_json IS NULL AND i.settlement_receipt_json IS NULL
+          AND i.gateway_session_json#>>'{recovery,authorized}' IS DISTINCT FROM 'true'
+          AND i.gateway_session_json#>>'{recovery,manual_review}' IS DISTINCT FROM 'true'
+          AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=i.intent_no)
+          AND NOT EXISTS (SELECT 1 FROM d4u_custom_refund r WHERE r.payment_intent_id=i.id)
+          AND EXISTS (SELECT 1 FROM d4u_custom_payment_card paid_card WHERE paid_card.id=i.payment_card_id AND paid_card.status='paid')
+        )
       ORDER BY i.id FOR UPDATE OF i`,[card,q.plan.selected,q.plan.versions,minimumAge])
     if (rows.some(i=>!eligibleLegacyIntent(i))) blocked()
     const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence e WHERE business_env=$3 AND target_type='custom_order'
@@ -96,7 +120,7 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
     SELECT 1 FROM d4u_storefront_checkout_attempt a WHERE $1 AND a.cart_id=$2 AND a.deleted_at IS NULL
       AND (a.state IN ('initiating','captured_order_pending','completed','verifying')
         OR (a.state='awaiting_provider' AND (NOT (a.id=ANY($7::text[])) OR a.order_id IS NOT NULL
-          OR a.recovery_status<>'pending' OR a.recovery_lease_until IS NOT NULL))
+          OR a.recovery_status<>'pending' OR (a.recovery_lease_until IS NOT NULL AND a.recovery_lease_until>now())))
         OR a.gateway_binding->>'clearing'='true' OR a.recovery_status='manual_resolution_required'
         OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
           r.key IN ('klarna-approval:'||a.payment_session_id,'afterpay-approval:'||a.payment_session_id)))
@@ -119,8 +143,7 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
           OR (s.data#>>'{binding,attempt_ref}' IS NOT NULL AND s.data#>>'{binding,attempt_ref}' IS DISTINCT FROM a.attempt_ref)
           OR NOT (s.status IN ('canceled','error') OR (s.status='pending' AND s.id=ANY($6::text[])))
           OR EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=s.id AND e.business_env=$3)
-          OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND
-            r.key IN ('ocean-receipt:'||s.id,'paypal-receipt:'||s.id,'paypal-capture-started:'||s.id,'klarna-approval:'||s.id,'afterpay-approval:'||s.id))))
+          OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL AND ${blockingLegacyReceiptSql('s.id','r')})))
     LIMIT 1`,[cart,q.id,businessEnvironment(),cart?'storefront_checkout':'invoice',legacyClaimKey(cart?cartKey(q.id):invoiceKey(q.id)),sessions.map(s=>s.id),
       sessions.filter(s=>s.probe && s.attempt_id).map(s=>s.attempt_id)])
   if (rows.length) blocked()

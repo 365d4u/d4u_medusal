@@ -26,16 +26,19 @@ export function needsProbe(batch:LegacyBatch,cutover?:Cutover) {
   return true
 }
 
+const nonSuccessWebhook = (i:PaymentIntent,r:ReturnType<typeof recovery>) =>
+  i.status==='failed' || ['confirmed_failed_or_closed','signed_no_order','unapproved','paypal_not_found'].includes(r.classification??'')
+
 export function eligibleLegacyIntent(i:PaymentIntent) {
   const r=recovery(i)
   if (i.publishing || paid(i) || i.capture_lease_until || i.protected || r.authorized || r.manual_review ||
-      r.authorized_trades?.length || r.clearing_until || r.webhook_seen || r.close_requested ||
+      r.authorized_trades?.length || r.clearing_until || (r.webhook_seen && !nonSuccessWebhook(i,r)) ||
       r.classification==='captured' || i.failure_code==='TARGET_NOT_PAYABLE') return false
   if (!i.provider_session_id) {
     // Newly inserted and timed-out but dispatched rows are not orphans.
-    return i.status==='created' && i.stale && !i.gateway_session_json
+    return (i.status==='created' || i.status==='failed') && i.stale && !i.gateway_session_json
   }
-  return ['created','pending_gateway','pending','awaiting_customer','expired'].includes(i.status)
+  return ['created','pending_gateway','pending','awaiting_customer','expired','failed'].includes(i.status)
 }
 
 async function nativeUnpaid(client:PayPalClient,s:Row) {

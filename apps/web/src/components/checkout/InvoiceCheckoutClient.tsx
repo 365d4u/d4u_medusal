@@ -80,6 +80,21 @@ export function InvoiceCheckoutClient(props: { token: string; receiptMode?: bool
   return <UnifiedCheckout {...props} />
 }
 
+const COUNTRY_CODE_RE = /^[a-z]{2}$/i
+
+export function buildUnifiedResolveMarket(
+  hydrated: boolean,
+  shippingCountry: string,
+  billingCountry: string,
+  sameAddress: boolean
+) {
+  if (!hydrated) return undefined
+  const ship = shippingCountry.trim()
+  const bill = (sameAddress ? shippingCountry : billingCountry).trim()
+  if (!COUNTRY_CODE_RE.test(ship) || !COUNTRY_CODE_RE.test(bill)) return undefined
+  return { shipping_country: ship, billing_country: bill }
+}
+
 type CardTarget = Extract<UnifiedTargetLocator, {kind:'payment_card' | 'self_serve_deposit'}>
 export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   token: string; receiptMode?: boolean; cardTarget?: CardTarget
@@ -101,11 +116,11 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const [hydrated, setHydrated] = useState(false)
   const emailEditedRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
+  const resolveMarket = buildUnifiedResolveMarket(hydrated, shipping.country_code, billing.country_code, sameAddress)
   const payment = useUnifiedPaymentFlow({
     version: 1, target: cardTarget?.kind === 'payment_card' && selectedIds?.length
       ? { ...cardTarget, selected_order_ids: selectedIds } : cardTarget ?? { kind: 'invoice', token },
-    ...(hydrated && { market: { shipping_country: shipping.country_code,
-      billing_country: sameAddress ? shipping.country_code : billing.country_code } }),
+    ...(resolveMarket && { market: resolveMarket }),
   })
   const { current, quote, refresh, setError } = payment
   const invoice = useMemo(() => invoiceView(quote, token), [quote, token])
@@ -119,6 +134,10 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const redirectCard = useCallback(() => {
     if (activeRef.current) rememberDeparture(activeRef.current.ref)
   }, [])
+  const handleCardDecline = useCallback((msg?: string) => {
+    payment.decline(msg)
+    revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
+  }, [payment.decline])
   const flow = useUnifiedCheckoutFlow<InvoiceProviderId>({
     disabled: !payable || receiptMode,
     resolveDraftTarget: () => ({ kind: draftKind, target: token }),
@@ -300,7 +319,13 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     payment.switchMethod()
   }
   async function handleSubmitPayment() {
-    if (!selected || actionBusy || !payment.ready || selectedIds?.length === 0 || !validation.validateOnSubmit().ok) return
+    if (!selected || actionBusy || selectedIds?.length === 0) return
+    if (!payment.ready) {
+      setError('')
+      await payment.refresh()
+      return
+    }
+    if (!validation.validateOnSubmit().ok) return
     const notes = deposit && quote?.card?.unissued ? validateSelfServeDepositBrief(brief) : undefined
     if (notes && !notes.valid) {
       setBriefErrors(notes.errors)
@@ -308,12 +333,21 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       return
     }
     if (selected.channel === 'ocean_card' && !payment.inlineCard) {
-      revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
+      const panel = document.getElementById('invoice-ocean-panel')
+      const reloadBtn = panel?.querySelector<HTMLButtonElement>('[data-ocean-reload="true"]')
+      reloadBtn?.click()
+      setError(
+        reloadBtn
+          ? 'Reloading the secure card form. Please try again in a moment or choose another payment method.'
+          : 'The secure card form is still loading. Please wait a moment or choose another payment method.'
+      )
+      revealCheckoutControl(panel)
       return
     }
     trackAddPaymentInfo({ kind: cardTarget ? 'custom' : 'invoice', amountCents: quote!.amount_cents, currency: quote!.currency_code })
     await payment.submit({
       ...(notes && { brief: notes.sanitized }),
+      sandbox: cardSandbox,
       channel: selected.channel, contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
         ...(!sameAddress && { billing_address: normalizeInvoiceAddressForSubmit(billing) }) },
     }, () => flow.draft.persistNow({ ...draft, provider: selected.id }))
@@ -368,7 +402,30 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   }
 
   const primaryButtonLabel = selected ? options[selected.channel][1] : 'Payment Unavailable'
-  const submitAlert = payment.error ? <Alert variant="danger" title="Payment Update">{payment.error}</Alert> : null
+  const submitAlert = payment.error ? (
+    <Alert
+      variant="danger"
+      title="Payment Update"
+      action={
+        !payment.ready ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={actionBusy}
+            onClick={() => {
+              setError('')
+              void refresh()
+            }}
+          >
+            Try Again
+          </Button>
+        ) : undefined
+      }
+    >
+      {payment.error}
+    </Alert>
+  ) : null
   if (invoice?.status === 'refunded') {
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
@@ -543,7 +600,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
               sandbox: cardSandbox,
               fields: emptyFields,
               onInlineCardChange: payment.setInlineCard,
-              onDeclinedOrError: payment.decline,
+              onDeclinedOrError: handleCardDecline,
               onProcessingChange: setProcessing,
               onGatewayRedirect: redirectCard,
               onPaymentComplete: () => void payment.confirm(),
@@ -565,7 +622,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
               size="lg"
               fullWidth
               loading={actionBusy}
-              disabled={actionBusy || !selected || !payment.ready || selectedIds?.length === 0}
+              disabled={actionBusy || !selected || selectedIds?.length === 0}
               className={checkoutUI.action}
               data-checkout-submit="true"
               data-testid={card ? 'card-pay-button' : 'invoice-pay-button'}

@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UnifiedCreate, UnifiedResolve, UnifiedResolveResponse } from '@d4u/contracts/unified-payment'
 import {
-  confirmPayment, dispatchPayment, failedPayment, paymentMessage, paymentRequest, PaymentRequestError, takeDeparture, unavailable, type PaymentView,
+  confirmPayment, dispatchPayment, failedPayment, paymentMessage, paymentRequest, PaymentRequestError, sanitizeCardFrameMessage, takeDeparture, unavailable, type PaymentView,
 } from '@/lib/unified-payment'
 import type { InlineCardControl } from '../OceanEmbeddedPanel'
 
 type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path'> & {
   brief?: Extract<UnifiedCreate['target'], {kind:'self_serve_deposit'}>['brief']
+  sandbox?: boolean
 }
 type CartSnapshot = { id: string; cart_revision: string; currency_code: string; amount_cents: number; valid: () => boolean; refresh: () => Promise<unknown> }
 const message = (error: unknown) => error instanceof PaymentRequestError ? error.message : unavailable
@@ -49,25 +50,27 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   }, [])
 
   const refresh = useCallback(async () => {
-    if (submitting.current) return
+    if (submitting.current) return false
     const seq = ++sequence.current
     try {
       if (cartId !== null) {
-        if (!cartId) return
+        if (!cartId) return false
         const { current: state } = await paymentRequest<{ current: PaymentView | null }>('cart-status', undefined, undefined, true)
-        if (seq !== sequence.current) return
+        if (seq !== sequence.current) return false
         setResolvedTarget(targetKey)
         apply(state)
         setRestoredRef(state?.ref ?? null)
-        return
+        return true
       }
       const next = await paymentRequest<UnifiedResolveResponse>('resolve', JSON.parse(lookup))
-      if (seq !== sequence.current) return
+      if (seq !== sequence.current) return false
       setQuote(next)
       setResolvedTarget(targetKey)
       apply(next.current)
+      return true
     } catch (e) {
       if (seq === sequence.current) setError(previous => previous || message(e))
+      return false
     }
   }, [lookup, targetKey, apply, cartId])
 
@@ -162,6 +165,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
   }, [apply, current, refresh, quote, cart])
 
   const switchMethod = useCallback(() => {
+    setError('')
     const prior = active.current
     if (submitting.current || pendingCancel.current || !prior?.safe_to_retry || prior.status !== 'awaiting_customer') return
     const seq = ++sequence.current
@@ -176,55 +180,79 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
     const started = generation.current
     submitting.current = true
     setBusy(true)
+    setError('')
+    let shouldRefreshTarget = false
     try {
       await pendingCancel.current
       if (started !== generation.current || (active.current && !active.current.safe_to_retry)) return
       const seq = ++sequence.current
-      const { brief, ...fields } = submission
+      const { brief, sandbox, ...fields } = submission
       const target = input.target.kind === 'self_serve_deposit' && brief ? { ...input.target, brief } : input.target
       let pricing = quote
       if (cart) {
-        if (!snapshot || snapshot.id !== cartId || !snapshot.valid()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'))
+        if (!snapshot || snapshot.id !== cartId || !snapshot.valid()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'), { code: 'CART_CHANGED' })
         pricing = await paymentRequest<UnifiedResolveResponse>('resolve', input)
         if (sequence.current !== seq || started !== generation.current || !snapshot.valid()) return
         if (pricing.current && !pricing.current.safe_to_retry) { apply(pricing.current); return }
         if (pricing.target_revision !== snapshot.cart_revision || pricing.amount_cents !== snapshot.amount_cents ||
-            pricing.currency_code !== snapshot.currency_code.toLowerCase()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'))
+            pricing.currency_code !== snapshot.currency_code.toLowerCase()) throw new PaymentRequestError(paymentMessage('CART_CHANGED'), { code: 'CART_CHANGED' })
       }
       if (!pricing) return
+      const oceanSandbox = sandbox ?? pricing.card?.ocean_sandbox ?? pricing.invoice?.ocean_sandbox ?? false
       const request: UnifiedCreate = {
         version: 1, platform: 'web', target, target_revision: pricing.target_revision,
         currency_code: pricing.currency_code, amount_cents: pricing.amount_cents, ...fields,
       }
       const body = JSON.stringify(request)
       if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() }
-      const key = retry.current.key
+      let key = retry.current.key
       await beforeDispatch?.()
       if (sequence.current !== seq) return
-      const next = await paymentRequest<PaymentView>('intents', request, key)
+      let next = await paymentRequest<PaymentView>('intents', request, key)
       if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
+      if ((next.status === 'expired' || next.status === 'cancelled') &&
+          next.next_action.type === 'none' && !next.error && next.safe_to_retry) {
+        key = crypto.randomUUID()
+        retry.current = { body, key }
+        next = await paymentRequest<PaymentView>('intents', request, key)
+        if (sequence.current !== seq || (snapshot && !snapshot.valid())) return
+      }
       retry.current = null
       apply(next)
       if (next.status === 'created') setError('We’re preparing your payment. Please try again in a moment.')
+      if ((next.status === 'expired' || next.status === 'cancelled') && next.next_action.type === 'none' && !next.error) {
+        setError('Your previous payment attempt expired. Please try again.')
+      }
       if (next.status === 'awaiting_customer') {
         if (next.channel !== submission.channel) throw new Error(unavailable)
-        dispatchPayment(next, inlineCard)
+        dispatchPayment(next, inlineCard, oceanSandbox)
       }
     } catch (e) {
       if (started === generation.current) {
-        setError(message(e))
-        if (snapshot && message(e) === paymentMessage('CART_CHANGED')) await snapshot.refresh().catch(() => {})
+        const msg = message(e)
+        setError(msg)
+        const amountChanged =
+          (e instanceof PaymentRequestError && (e.code === 'TARGET_AMOUNT_CHANGED' || e.code === 'CART_CHANGED')) ||
+          msg === paymentMessage('TARGET_AMOUNT_CHANGED')
+        if (amountChanged) {
+          if (snapshot) await snapshot.refresh().catch(() => {})
+          else if (!cart) shouldRefreshTarget = true
+        }
       }
     } finally {
       if (!cart || started === generation.current) {
         submitting.current = false
         setBusy(false)
       }
+      if (shouldRefreshTarget && started === generation.current) {
+        void refresh()
+      }
     }
   }
 
-  const decline = useCallback(() => {
-    setError(failedPayment)
+  const decline = useCallback((msg?: string) => {
+    const trimmed = (msg ?? '').trim()
+    setError(trimmed ? sanitizeCardFrameMessage(trimmed) : failedPayment)
     void confirmRef.current()
   }, [])
 

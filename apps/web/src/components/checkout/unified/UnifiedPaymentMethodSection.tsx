@@ -33,6 +33,7 @@ export interface UnifiedOceanEmbeddedConfig {
     inlineErrorMessage?: string | null
     fallbackCopy?: string
     onInlineCardChange: (control: InlineCardControl | null) => void
+    onSdkErrorChange?: (hasError: boolean) => void
     onBeforeDispatchError?: () => void
     onGatewayRedirect?: () => void
     onProcessingChange: (processing: boolean) => void
@@ -126,6 +127,7 @@ export function UnifiedPaymentMethodSection({
                 sandbox={cardCfg.sandbox}
                 fields={cardCfg.fields}
                 onInlineCardChange={cardCfg.onInlineCardChange}
+                onSdkErrorChange={cardCfg.onSdkErrorChange}
                 onBeforeDispatchError={cardCfg.onBeforeDispatchError}
                 onGatewayRedirect={cardCfg.onGatewayRedirect}
                 onProcessingChange={cardCfg.onProcessingChange}

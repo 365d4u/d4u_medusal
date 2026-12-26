@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { ExecArgs } from '@medusajs/framework/types'
 import { retireBeforeCartEdit } from '../src/modules/unified-payment/cart-edit'
-import { withCartLock } from '../src/modules/storefront-checkout/database'
+import { withCartLock, withMemberCartLock } from '../src/modules/storefront-checkout/database'
+import { memberCarts } from '../src/modules/storefront-checkout/member-cart'
 import { createAttempt } from '../src/modules/storefront-checkout/attempts'
 import { beginStorefrontCapture } from '../src/modules/storefront-checkout/receipts'
 import { checkoutNative,cartRevision } from '../src/modules/storefront-checkout/cart'
@@ -531,7 +532,14 @@ export default async function run(args:ExecArgs) {
       assert.equal(pristine.invoice.email,edit.email)
       const plan=await create(await invoice(),'klarna')
       const bill=await billFor(plan.ref)
-      await rollbackInvoice(bill,'unpaid')
+      await rollbackInvoice(bill,'unpaid',false)
+      // Unpaid awaiting_customer invoice permits staff email/note edits; subsequent PayPal capture still checks target_revision.
+      const editableBill=await create(await invoice(),'ocean_card')
+      const editableRecord=await billFor(editableBill.ref)
+      const editedStaff=await updateInvoiceContact(container,editableRecord,edit,'staff')
+      assert.equal(editedStaff.invoice.contact_version,1)
+      assert.equal(editedStaff.invoice.invoice_email,edit.email)
+      await core.cancel(editableBill.ref,editableBill.capability_token!)
       assert.equal((await notice(plan.ref,'-1')).status,'awaiting_clearing')
       await rollbackInvoice(bill,'approved')
       await db.query("UPDATE d4u_payment_intent SET recovery_lease_until=now()+interval '1 minute' WHERE id=$1",[plan.ref])
@@ -1094,7 +1102,17 @@ export default async function run(args:ExecArgs) {
       const blockedRow=await intent(db,depositHold.ref)
       const command={actor:staff,id:blockedRow.target_id,body:{}}
       process.env.UNIFIED_PAYMENT_CARD_ENABLED='false'
-      for (const status of ['created','awaiting_customer','capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
+      for (const status of ['created','awaiting_customer']) {
+        await db.query("UPDATE d4u_payment_intent SET status=$1,captured_at=NULL,provider_payment_id=NULL,verified_capture_json=NULL WHERE id=$2",[status,depositHold.ref])
+        const detail=await cardDetail(rt,command) as Row
+        assert.equal(detail.status,'open')
+        assert.ok(detail.access_token && detail.share_path)
+        const anonymous=await cardDetail(rt,{id:depositHold.deposit_card_token,actor:{type:'card',id:'holder'},body:{}})
+        assert.equal(anonymous.effective_status,'open')
+        const list=await listPaymentCards(rt,{actor:staff,body:{status:'open'}})
+        assert.ok(list.payment_cards.some(c=>c.id===blockedRow.target_id && c.status==='open' && !!c.share_path))
+      }
+      for (const status of ['capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
         await db.query(`UPDATE d4u_payment_intent SET status=$1,captured_at=now(),provider_payment_id='mock-'||id,
           verified_capture_json='{}' WHERE id=$2`,[status,depositHold.ref])
         await assert.rejects(cancelPaymentCard(rt,command),{code:'PAYMENT_PENDING'})
@@ -1176,8 +1194,9 @@ export default async function run(args:ExecArgs) {
         const postage=await issue([{shipping_fee_bill_id:fee.id}])
         if (!idx) {
           const pending=await create(postage,'klarna')
+          assert.equal((await notice(pending.ref,'-1')).status,'awaiting_clearing')
           await assert.rejects(cancelShippingFeeBill(rt,{actor:staff,id:fee.id,body:{reason:'Customer cancelled'}}),{code:'PAYMENT_PENDING'})
-          assert.equal((await confirm(pending.return_token!)).safe_to_retry,true)
+          assert.equal((await notice(pending.ref,'0')).safe_to_retry,true)
         }
         await payCard(postage,mode)
         const user=await container.resolve(Modules.CUSTOMER).createCustomers({email:'progress'+idx+'@example.test',has_account:true})
@@ -1194,8 +1213,9 @@ export default async function run(args:ExecArgs) {
         const milestone={kind:'payment_card' as const,token:progress.payment_url!.slice(5)}
         if (!idx) {
           const pending=await create(milestone,'klarna')
+          assert.equal((await notice(pending.ref,'-1')).status,'awaiting_clearing')
           await assert.rejects(revokeProgressLink(rt,link.id),{code:'PAYMENT_PENDING'})
-          assert.equal((await confirm(pending.return_token!)).safe_to_retry,true)
+          assert.equal((await notice(pending.ref,'0')).safe_to_retry,true)
         }
         await payCard(milestone,mode)
         await payCard(deposit(),mode)
@@ -1442,6 +1462,94 @@ export default async function run(args:ExecArgs) {
     assert.equal(await hold(locked.ref),'converted')
     assert.equal(psp.captures.length,calls+1)
     console.info('PASS price drift, legacy expiry isolation, flag-independent expiry, locked sale price')
+
+    // OD-02: legacy failed/cancelled Ocean and retryable failed PayPal receipts never block unified cutover or posting.
+    {
+      const declinedInv=await invoice()
+      const declQ=await core.resolve({version:1,target:declinedInv})
+      const declRec=await invoiceRecord(declQ.display_ref)
+      const oceanBegun=await beginInvoicePayment(container,declRec,{provider_id:'pp_oceanpayment_oceanpayment',
+        email:contact.email,shipping_address:address,same_address:true},'8.8.8.8')
+      const oceanSess=await payment.retrievePaymentSession(oceanBegun.session.id)
+      await payment.updatePaymentSession({id:oceanSess.id,currency_code:'usd',amount:150,data:oceanSess.data,status:PaymentSessionStatus.CANCELED})
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)`,
+        ['od02-ocean','ocean-receipt:'+oceanSess.id,JSON.stringify({payment_status:'0',payment_authType:'0',payment_details:'50008:Customer cancelled'})])
+      const ppBegun=await beginInvoicePayment(container,await invoiceRecord(declQ.display_ref),{provider_id:'pp_paypal_paypal',
+        email:contact.email,shipping_address:address,same_address:true},'8.8.8.8')
+      const ppSess=await payment.retrievePaymentSession(ppBegun.session.id)
+      await payment.updatePaymentSession({id:ppSess.id,currency_code:'usd',amount:150,data:ppSess.data,status:PaymentSessionStatus.ERROR})
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)`,
+        ['od02-pp','paypal-receipt:'+ppSess.id,JSON.stringify({status:'failed',safe_to_retry:true})])
+      const paidAfterDecline=await create(declinedInv,'ocean_card')
+      assert.equal((await notice(paidAfterDecline.ref)).status,'settled')
+      console.info('PASS OD-02 legacy declined Ocean and retryable PayPal receipts permit unified cutover and posting')
+    }
+
+    // OD-03: an unpaid expired v1 intent on a previously paid deposit card never locks a subsequent balance card for the same custom order.
+    {
+      const staff={type:'staff' as const,id:'staff_admin',role:'admin' as const,is_superadmin:true}
+      const od03Order=await createCustomDraft(rt,{actor:staff,body:{customer_email:'od03@example.test',title:'OD03 Ring',
+        product_total_cents:30000,shipping_fee_cents:0}})
+      const depositCard=await createCombinedPaymentCard(rt,{actor:staff,body:{customer_email:'od03@example.test',
+        items:[{custom_order_id:od03Order.id,amount_cents:15000}]}})
+      const depTarget={kind:'payment_card' as const,token:depositCard.access_token}
+      const depPaid=await create(depTarget,'ocean_card')
+      assert.equal((await notice(depPaid.ref)).status,'settled')
+      // Insert a historical unpaid expired v1 intent on the already-paid deposit card (without recovery.retired=true).
+      await db.query(`INSERT INTO d4u_custom_payment_intent(id,intent_no,target_type,payment_card_id,customer_id,customer_email,
+        currency_code,amount_cents,payment_provider,payment_mode,payment_method,selected_order_ids_json,amount_overrides_json,
+        order_versions_json,return_path,request_fingerprint,idempotency_key,payment_config_version,expires_at,raw_amount_cents,
+        provider_session_id,gateway_session_json,status)
+        VALUES ('od03_old','d4u_ci_od03','payment_card',$1,$2,'od03@example.test','usd',15000,'paypal_ppcp','partial','paypal_ppcp',
+          $3::jsonb,'{}','{}','/','fp','od03_k',0,now()-interval '2 hours','{"value":"15000","precision":20}','PP_OLD_EXP','{"id":"PP_OLD_EXP"}','expired')`,
+        [depositCard.id,depositCard.customer_id,JSON.stringify([od03Order.id])])
+      const balanceCard=await createCombinedPaymentCard(rt,{actor:staff,body:{customer_email:'od03@example.test',
+        items:[{custom_order_id:od03Order.id,amount_cents:15000}]}})
+      const balTarget={kind:'payment_card' as const,token:balanceCard.access_token}
+      const balPaid=await create(balTarget,'ocean_card')
+      assert.equal((await notice(balPaid.ref)).status,'settled')
+      console.info('PASS OD-03 paid deposit card expired v1 intent does not lock subsequent balance card')
+    }
+
+    // OD-04 & OD-08: US billing + international shipping Klarna/Afterpay allowed; PayPal invoice accepts 200-char name, company, and international postal punctuation.
+    {
+      const intlInv=await invoice()
+      const intlMarket=await core.resolve({version:1,target:intlInv,market:{shipping_country:'ca',billing_country:'us'}})
+      assert.ok(intlMarket.channels.includes('klarna'))
+      assert.ok(intlMarket.channels.includes('afterpay'))
+      const intlContact={email:"o'brien@example.test",
+        shipping_address:{...address,first_name:'A'.repeat(40),last_name:'B'.repeat(40),country_code:'ca',province:'ON',postal_code:'M5V 3L9'},
+        billing_address:{...address,country_code:'us',province:'WA',postal_code:'98101'}}
+      const intlKlarna=await core.create({version:1,target:intlInv,contact:intlContact,target_revision:intlMarket.target_revision,
+        amount_cents:intlMarket.amount_cents,currency_code:intlMarket.currency_code,channel:'klarna',platform:'web'},randomUUID())
+      assert.equal(intlKlarna.status,'awaiting_customer')
+      await core.cancel(intlKlarna.ref,intlKlarna.capability_token!)
+
+      const ppInv=await invoice()
+      const ppQ=await core.resolve({version:1,target:ppInv})
+      const longContact={email:'long@example.test',shipping_address:{first_name:'A'.repeat(120),last_name:'B'.repeat(120),
+        company:'Luxury Atelier',address_1:'10 High St',city:'Zurich',postal_code:'S-111.22/3',country_code:'ch',phone:'1'.repeat(80)}}
+      const longPp=await core.create({version:1,target:ppInv,contact:longContact as any,target_revision:ppQ.target_revision,
+        amount_cents:ppQ.amount_cents,currency_code:ppQ.currency_code,channel:'paypal',platform:'web'},randomUUID())
+      assert.equal(longPp.status,'awaiting_customer')
+      await core.cancel(longPp.ref,longPp.capability_token!)
+      console.info('PASS OD-04 US-billing intl-shipping Klarna and OD-08 PayPal invoice 200-char/company/intl-postal')
+    }
+
+    // OD-10: member cart merge retires leftover canceled/error native sessions on destination cart instead of skipping merge.
+    {
+      const memberCart=await cart(member)
+      const memberColl=await native.collection(await native.cart(memberCart.cart_id))
+      const staleSess=await payment.createPaymentSession(memberColl,{provider_id:'pp_system_default',amount:150,currency_code:'usd',data:{}})
+      await payment.updatePaymentSession({id:staleSess.id,currency_code:'usd',amount:150,data:{},status:PaymentSessionStatus.CANCELED})
+      const guestCart=await cart()
+      const bound=await withMemberCartLock(member.id,async work=>(await memberCarts(work,container,member.id,[channel.id])).bind(guestCart.cart_id,[]))
+      assert.equal(bound.merged,true)
+      assert.equal(bound.cart_id,memberCart.cart_id)
+      assert.equal((await payment.listPaymentSessions({payment_collection_id:memberColl})).length,0)
+      console.info('PASS OD-10 member cart merge retires leftover terminal native sessions offline')
+    }
+
     assert.deepEqual(held,[])
     console.info('PASS PSP HTTP target locks free, zero refund requests')
     const total=await one('SELECT count(*) n FROM d4u_payment_intent')
