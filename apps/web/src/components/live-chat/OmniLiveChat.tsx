@@ -868,7 +868,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           }`}
         >
           <span className={mine ? 'font-medium text-[#5c564e]' : 'font-medium text-[#2c2824]'}>
-            {mine ? 'You' : 'Concierge'}
+            {mine ? 'You' : '365D4U Support'}
           </span>
           {channelTag ? (
             <>
@@ -1649,7 +1649,7 @@ export function OmniLiveChat({
             </span>
             <div className="min-w-0">
               <h2 className="m-0 truncate font-serif text-[16px] font-normal leading-tight tracking-[0.01em] text-[#0b0b0b]">
-                365D4U Concierge
+                365D4U Support
               </h2>
               <div className="mt-0.5 flex items-center gap-1.5">
                 <span

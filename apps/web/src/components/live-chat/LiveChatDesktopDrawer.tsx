@@ -57,7 +57,7 @@ export function LiveChatDesktopDrawer() {
     <aside
       role="dialog"
       aria-modal={isMobileViewport ? 'true' : 'false'}
-      aria-label="365D4U Concierge Live Chat"
+      aria-label="365D4U Support Live Chat"
       data-testid="live-chat-desktop-drawer"
       className="fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white md:inset-auto md:right-6 md:bottom-6 md:z-[45] md:h-[min(680px,calc(100dvh-100px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
     >

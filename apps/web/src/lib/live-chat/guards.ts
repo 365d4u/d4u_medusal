@@ -853,7 +853,7 @@ export function formatChannelHeaderTag(channel: LiveChatChannel): string | null 
 export function formatReplySenderLabel(
   replyTo: Pick<ChatReplyTo, 'senderRole'>
 ): string {
-  return replyTo.senderRole === 'customer' ? 'You' : 'Concierge'
+  return replyTo.senderRole === 'customer' ? 'You' : '365D4U Support'
 }
 
 export function buildReplyToPreview(
@@ -871,7 +871,7 @@ export function buildReplyToPreview(
     senderRole: message.senderRole,
     senderDisplayName:
       message.senderRole === 'support'
-        ? '365D4U Concierge'
+        ? '365D4U Support'
         : message.senderDisplayName || 'You',
     kind: message.kind,
     text: trimmedText,
