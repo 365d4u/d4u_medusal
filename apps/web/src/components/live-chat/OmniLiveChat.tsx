@@ -1395,7 +1395,11 @@ export function OmniLiveChat({
       }
     >
       {/* Haute Atelier Header */}
-      <div className="shrink-0 border-b border-[#ebe6de] bg-white px-4 py-3">
+      <div
+        className={`shrink-0 border-b border-[#ebe6de] bg-white px-4 pb-3 ${
+          isDrawer ? 'pt-[max(0.75rem,env(safe-area-inset-top,0px))]' : 'pt-3'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b]">
@@ -1464,7 +1468,7 @@ export function OmniLiveChat({
                     router.push(href)
                   })
                 }}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+                className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
               >
                 <ExpandIcon className="h-[15px] w-[15px]" />
               </button>
@@ -1488,7 +1492,7 @@ export function OmniLiveChat({
                 aria-label="Close live chat"
                 data-testid="live-chat-drawer-close"
                 onClick={onClose}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+                className="inline-flex h-9 w-9 md:h-8 md:w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
               >
                 <CloseIcon className="h-[16px] w-[16px]" />
               </button>

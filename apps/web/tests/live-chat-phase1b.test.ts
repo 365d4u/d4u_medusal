@@ -1457,4 +1457,51 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       assert.ok(pickerSrc.includes(`'${label}'`), `ChatEmojiPicker must include tab ${label}`)
     }
   })
+
+  it('supports mobile full-viewport in-place Live Chat drawer with body scroll lock, active TabBar state, and strict payment/full-screen guards', () => {
+    // Active tab highlights Message when the Live Chat drawer is open on any storefront/PDP route
+    assert.equal(getActiveMobileTabId('/', { liveChatOpen: true }), 'message')
+    assert.equal(getActiveMobileTabId('/product/cuban-chain', { liveChatOpen: true }), 'message')
+    assert.equal(getActiveMobileTabId('/shop', { liveChatOpen: false }), null)
+
+    // LiveChatDesktopDrawer renders on mobile (< md) as full-viewport opaque drawer + desktop floating drawer
+    const drawerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatDesktopDrawer.tsx'),
+      'utf8'
+    )
+    assert.equal(drawerSrc.includes('hidden md:flex'), false, 'Drawer must not hide on mobile')
+    assert.ok(drawerSrc.includes('fixed inset-0'))
+    assert.ok(drawerSrc.includes('h-[100dvh]'))
+    assert.ok(drawerSrc.includes('bg-white'))
+    assert.ok(drawerSrc.includes("document.body.style.overflow = 'hidden'"))
+    assert.ok(drawerSrc.includes('document.body.style.overflow = prevOverflow'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(drawerSrc), false)
+
+    // LiveChatProvider opens drawer in-place on both desktop & mobile without redirecting mobile away,
+    // while strictly blocking payment routes and preventing duplicate drawers on /account/messages
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      providerSrc.includes('isMobile || onFullScreenMessagesRoute'),
+      false,
+      'LiveChatProvider.openLiveChat must open drawer in-place on mobile instead of redirecting'
+    )
+    assert.ok(providerSrc.includes('isLiveChatPaymentRoute(pathname, liveBrowserPath)'))
+    assert.ok(providerSrc.includes('availabilityRef.current !== \'enabled\''))
+    assert.ok(providerSrc.includes('!onPaymentRoute && !onFullScreenMessagesRoute'))
+
+    // MobileBottomTabBar opens drawer in-place when logged-in & enabled, falls back to /account/chat-history when disabled,
+    // preserves guest contact/sign-in sheet, and does not stack drawer on /account/messages
+    const tabBarSrc = readFileSync(
+      path.join(WEB_SRC, 'components/layout/MobileBottomTabBar.tsx'),
+      'utf8'
+    )
+    assert.ok(tabBarSrc.includes('liveChat.openLiveChat(null)'))
+    assert.ok(tabBarSrc.includes('liveChatOpen: liveChatDrawerOpen'))
+    assert.ok(tabBarSrc.includes("liveChat.availability === 'disabled'"))
+    assert.ok(tabBarSrc.includes('MOBILE_TABBAR_MESSAGE_HREF'))
+    assert.ok(tabBarSrc.includes('MobileMessageGuestSheet'))
+  })
 })
