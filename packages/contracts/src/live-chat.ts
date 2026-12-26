@@ -7,7 +7,11 @@ export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/).refine(v => BigInt(v) <= 9223372036854775807n)
 const crmId = chatSequence.refine(v => v !== '0')
 const instant = z.iso.datetime({offset:true})
-const context = z.strictObject({ orderId:liveChatKey.optional(), productId:liveChatKey.optional() }).nullable()
+const context = z.strictObject({
+  orderId:liveChatKey.optional(),productId:liveChatKey.optional(),
+  client_platform:z.enum(['web','ios_app','android_app']).optional(),
+  client_origin:z.string().trim().min(1).max(120).optional(),
+}).nullable()
 const direction = z.enum(['inbound','outbound'])
 const kind = z.enum(['text','media'])
 const deliveryStatus = z.enum(['queued','sent','delivered','failed'])

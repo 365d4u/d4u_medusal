@@ -343,13 +343,21 @@ export async function sendChatMessage(
   payload: ChatSend,
   signal?: AbortSignal
 ): Promise<OmniChatMessage> {
+  const host = typeof window === 'undefined' ? '' : window.location.host.slice(0, 120)
   const response = await manager.fetchAuthorized('/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Idempotency-Key': payload.client_message_id,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      context: {
+        ...payload.context,
+        client_platform: 'web',
+        ...(host ? { client_origin: host } : {}),
+      },
+    }),
     signal,
   })
   if (!response.ok) throw await parseErrorResponse(response)

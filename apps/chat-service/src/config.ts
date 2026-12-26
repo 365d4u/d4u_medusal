@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { crmLiveChatAccount } from './contracts'
 
 const enabled = z.enum(['true','false']).default('false').transform(v=>v==='true')
 const settings = z.object({
@@ -7,8 +8,9 @@ const settings = z.object({
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,
   CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID:enabled,
+  CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
-  CRM_LIVE_CHAT_ACCOUNT_ID:z.enum(['live_chat_testing','live_chat_official']),
+  CRM_LIVE_CHAT_ACCOUNT_ID:crmLiveChatAccount,
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_OPEN_API_BEARER_TOKEN:z.string().min(1).optional(),
   CRM_OPEN_API_TOKEN_URL:z.url({protocol:/^https?$/}).optional(),
@@ -35,7 +37,8 @@ export type Config = z.infer<typeof settings>
 export function config(env:NodeJS.ProcessEnv=process.env):Config {
   const c = settings.parse(env)
   if (c.CRM_LIVE_CHAT_WEBHOOK_SECRET===c.LIVE_CHAT_JWT_SECRET) throw Error('Provide independent secrets')
-  if ((c.CRM_WORKSPACE_ID==='1')!==(c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official')) throw Error('Workspace/account mismatch')
+  const official = c.CRM_LIVE_CHAT_ACCOUNT_ID==='365d4u.com' || c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official'
+  if ((c.CRM_WORKSPACE_ID==='1')!==official) throw Error('Workspace/account mismatch')
   if (!!c.CRM_OPEN_API_CLIENT_ID!==!!c.CRM_OPEN_API_CLIENT_SECRET)
     throw Error('Open API requires both client ID and client secret')
   if (c.CRM_OPEN_API_BASE_URL) c.CRM_OPEN_API_RESOURCE ??= c.CRM_OPEN_API_BASE_URL.replace(/\/+$/,'')+'/open-api'

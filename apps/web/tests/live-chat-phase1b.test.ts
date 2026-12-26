@@ -64,6 +64,32 @@ function makeMessage(overrides: Partial<OmniChatMessage> = {}): OmniChatMessage 
 }
 
 describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream Events', () => {
+  it('merges the web host into message context without replacing product and order IDs', async (t) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const location = new URL('https://testmedusa.365d4u.com:8443/account/messages?private=1')
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { location } })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, 'window', previous)
+      else Reflect.deleteProperty(globalThis, 'window')
+    })
+    const manager = new LiveChatTokenManager()
+    const bodies: Array<Record<string, unknown>> = []
+    t.mock.method(manager, 'fetchAuthorized', async (_path: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return Response.json(makeMessage())
+    })
+    const context = { orderId: 'ord_1', productId: 'prod_1' }
+    const source = { client_platform: 'web', client_origin: 'testmedusa.365d4u.com:8443' }
+    const payload = { client_message_id: 'source', text: 'Hello', upload_ids: [], context }
+    await sendChatMessage(manager, payload)
+    await sendChatMessage(manager, payload)
+    await sendChatMessage(manager, { ...payload, client_message_id: 'plain', context: null })
+    assert.deepEqual(context, { orderId: 'ord_1', productId: 'prod_1' })
+    assert.deepEqual(bodies[0].context, { ...context, ...source })
+    assert.deepEqual(bodies[1], bodies[0])
+    assert.deepEqual(bodies[2].context, source)
+  })
+
   it('reconciles optimistic sends, retries failed sends with same clientMessageId, and deduplicates chronologically', () => {
     const existing: ClientChatMessage[] = [
       makeMessage({

@@ -40,6 +40,12 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       const allowed = m.queued_history && m.allow_crm_history
       const crm = allowed ? m.merged_flow_crm_id ?? m.flow_crm_id ?? m.live_chat_crm_id : null
       if (m.crm_id && m.crm_id!==crm) throw Error('Binding changed')
+      // Keep the stored context intact while older CRM inboxes reject source keys.
+      const context = {...m.context_json}
+      if (!config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE) {
+        delete context.client_platform
+        delete context.client_origin
+      }
       const input = crmInbound.parse({
         schema_version:1,event_type:'customer.message.created',external_event_id:external,
         account_id:config.CRM_LIVE_CHAT_ACCOUNT_ID,external_conversation_id:m.external_conversation_id,
@@ -49,7 +55,7 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
         // The current strict CRM inbox rejects even a null reply_to_crm_message_id.
         ...(config.CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID && m.reply_crm && (m.reply_channel!=='live_chat' || !m.reply_external)
           ? {reply_to_crm_message_id:m.reply_crm} : {}),
-        context:m.context_json,occurred_at:m.occurred_at.toISOString(),
+        context:Object.keys(context).length ? context : null,occurred_at:m.occurred_at.toISOString(),
         attachments:await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId))),
       })
       await post(config,input)
