@@ -31,6 +31,7 @@ import {
   consumeChatEventStream,
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
+  extractCustomerMonogram,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
   formatExternalChannelBadge,
@@ -45,6 +46,7 @@ import {
   mergeMessages,
   normalizeChatReactionEmoji,
   parseProductContextFromSearchParams,
+  readCustomerIdentityFromChatToken,
   readLiveChatAuthHint,
   requestChatSession,
   resolveOptimisticMessage,
@@ -848,6 +850,7 @@ describe('Phase 1B Live Chat: Payment Route Avoidance, XSS URL Defense & Mobile 
       'components/live-chat/OmniLiveChat.tsx',
       'components/live-chat/ChatEmojiPicker.tsx',
       'components/live-chat/ChatIcons.tsx',
+      'components/live-chat/LiveChatMessageSkeleton.tsx',
       'components/account/AccountMessagesClient.tsx',
       'components/storefront/ContactChannelMenuPanel.tsx',
       'components/storefront/FloatingContactWidget.tsx',
@@ -1289,6 +1292,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
       '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
       '@/components/live-chat/ChatIcons': new Proxy({}, { get: () => () => null }),
+      '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -1298,6 +1302,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         canReactToMessage,
         clearChatMediaUrlCache,
         computeChatImageBox,
+        extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
         formatDateDivider: () => 'Today',
@@ -1310,6 +1315,7 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
         lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
         sanitizeLiveChatUrl,
         sanitizeProductContext,
         shouldGroupChatMessages,
@@ -1444,6 +1450,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       'StatusSentIcon',
       'StatusDeliveredIcon',
       'StatusFailedIcon',
+      'UserAvatarIcon',
     ]) {
       assert.ok(
         iconsSrc.includes(`export function ${exportName}`),
@@ -1669,6 +1676,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
       '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
       '@/components/live-chat/ChatIcons': chatIconsExports,
+      '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
@@ -1678,6 +1686,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         canReactToMessage,
         clearChatMediaUrlCache,
         computeChatImageBox,
+        extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
         formatDateDivider: () => 'Today',
@@ -1690,6 +1699,7 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
         lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
         sanitizeLiveChatUrl,
         sanitizeProductContext,
         shouldGroupChatMessages: () => false,
@@ -1788,5 +1798,224 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     const supportHtml = sliceFor('msg_optb_support')
     assert.doesNotMatch(supportHtml, /data-testid="live-chat-delivery-status"/)
     assert.doesNotMatch(supportHtml, /data-testid="live-chat-retry-btn"/)
+  })
+
+  it('Haute Atelier loading skeleton & 28px bubble avatars: renders aligned skeleton with circular avatars, brand logo on support bubbles, monogram on customer bubbles, and spacers on grouped follow-ups', () => {
+    // Monogram extraction & JWT claim decoding (zero network requests)
+    assert.equal(extractCustomerMonogram({ displayName: 'Demo Phase4' }), 'DP')
+    assert.equal(extractCustomerMonogram({ displayName: 'Wilson' }), 'W')
+    assert.equal(extractCustomerMonogram({ displayName: 'You', email: 'alex@example.com' }), 'A')
+    assert.equal(extractCustomerMonogram({ displayName: 'vip@365d4u.com' }), 'V')
+    assert.equal(extractCustomerMonogram({ displayName: 'You', email: null }), null)
+
+    const fakePayload = Buffer.from(
+      JSON.stringify({
+        display_name: 'Demo Phase4',
+        verified_email: 'demo@365d4u.com',
+      })
+    ).toString('base64url')
+    assert.deepEqual(readCustomerIdentityFromChatToken(`hdr.${fakePayload}.sig`), {
+      displayName: 'Demo Phase4',
+      email: 'demo@365d4u.com',
+    })
+    assert.deepEqual(readCustomerIdentityFromChatToken('not-a-jwt'), {})
+
+    const compileModule = (relPath: string, reqMocks: Record<string, unknown>) => {
+      const src = readFileSync(path.join(WEB_SRC, relPath), 'utf8')
+      const { outputText } = ts.transpileModule(src, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp: Record<string, unknown> = {}
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => reqMocks[name] ?? {},
+        exp,
+        React
+      )
+      return exp
+    }
+
+    const chatIconsMod = compileModule('components/live-chat/ChatIcons.tsx', { react: React })
+    const skeletonMod = compileModule('components/live-chat/LiveChatMessageSkeleton.tsx', {
+      react: React,
+    })
+
+    let mockChatState = {
+      availableChannels: ['live_chat', 'instagram'] as const,
+      channel: 'all' as const,
+      setChannel: () => {},
+      messages: [] as ClientChatMessage[],
+      pendingUploads: [],
+      maxAttachments: 5,
+      loading: true,
+      loadingOlder: false,
+      hasMore: false,
+      unreadCount: 0,
+      error: null,
+      uploadError: null,
+      reactionError: null,
+      connectionState: 'live' as const,
+      toggleReaction: async () => true,
+      clearReactionError: () => {},
+      resolveMediaUrl: async () => '',
+      markReadToLatest: async () => {},
+      retryMessage: async () => true,
+    }
+
+    const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}) },
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': chatIconsMod,
+      '@/components/live-chat/LiveChatMessageSkeleton': skeletonMod,
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/brand-logo-light.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildReplyToPreview,
+        canReactToMessage,
+        clearChatMediaUrlCache,
+        computeChatImageBox,
+        extractCustomerMonogram,
+        formatChannelFilterLabel,
+        formatChannelHeaderTag,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCachedChatMediaUrl,
+        getCustomerReactionEmoji,
+        getDateKey: () => '2026-12-26',
+        lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+        shouldGroupChatMessages,
+      },
+      '@/hooks/useOmniChat': { useOmniChat: () => mockChatState },
+    }) as {
+      OmniLiveChat: React.FC<{
+        variant: string
+        enabled: boolean
+        tokenManager?: { current?: { token?: string } | null }
+      }>
+    }
+
+    // 1. Initial loading renders Haute Atelier dialogue skeleton with 28px circular avatar placeholders & sr-only status (zero visible spinner/text)
+    const loadingHtml = renderToStaticMarkup(
+      React.createElement(omniMod.OmniLiveChat, {
+        variant: 'drawer',
+        enabled: true,
+        tokenManager: { current: { token: `hdr.${fakePayload}.sig` } },
+      })
+    )
+    assert.match(loadingHtml, /data-testid="live-chat-loading-skeleton"/)
+    assert.match(loadingHtml, /role="status"/)
+    assert.match(loadingHtml, /aria-busy="true"/)
+    assert.match(loadingHtml, /aria-label="Loading messages"/)
+    assert.match(loadingHtml, /<span class="sr-only">Loading messages<\/span>/)
+    assert.doesNotMatch(loadingHtml, /Loading messages…/)
+    assert.match(loadingHtml, /data-testid="live-chat-skeleton-avatar"/)
+    assert.match(loadingHtml, /data-testid="live-chat-skeleton-avatar-spacer"/)
+
+    // 2. Loaded state swaps to real messages with grouped 28px avatars + spacers + older pagination skeleton
+    mockChatState = {
+      ...mockChatState,
+      loading: false,
+      hasMore: true,
+      loadingOlder: true,
+      messages: [
+        makeMessage({
+          id: 'av_sup_1',
+          channel: 'instagram',
+          direction: 'outbound',
+          senderRole: 'support',
+          senderDisplayName: 'Alice Staff PII',
+          text: 'First concierge message',
+          occurredAt: '2026-12-26T15:15:00.000Z',
+          sequenceId: '70',
+        }),
+        makeMessage({
+          id: 'av_sup_2',
+          channel: 'instagram',
+          direction: 'outbound',
+          senderRole: 'support',
+          senderDisplayName: 'Alice Staff PII',
+          text: 'Second grouped concierge message',
+          occurredAt: '2026-12-26T15:16:00.000Z',
+          sequenceId: '71',
+        }),
+        makeMessage({
+          id: 'av_cus_1',
+          channel: 'live_chat',
+          direction: 'inbound',
+          senderRole: 'customer',
+          senderDisplayName: 'Demo Phase4',
+          text: 'First customer message',
+          deliveryStatus: 'delivered',
+          occurredAt: '2026-12-26T15:17:00.000Z',
+          sequenceId: '72',
+        }),
+        makeMessage({
+          id: 'av_cus_2',
+          channel: 'live_chat',
+          direction: 'inbound',
+          senderRole: 'customer',
+          senderDisplayName: 'Demo Phase4',
+          text: 'Second grouped customer message',
+          deliveryStatus: 'sent',
+          occurredAt: '2026-12-26T15:18:00.000Z',
+          sequenceId: '73',
+        }),
+      ],
+    }
+
+    const loadedHtml = renderToStaticMarkup(
+      React.createElement(omniMod.OmniLiveChat, {
+        variant: 'drawer',
+        enabled: true,
+        tokenManager: { current: { token: `hdr.${fakePayload}.sig` } },
+      })
+    )
+    assert.doesNotMatch(loadedHtml, /data-testid="live-chat-loading-skeleton"/)
+    assert.match(loadedHtml, /data-testid="live-chat-loading-older-skeleton"/)
+    // Zero employee PII leaked
+    assert.equal(loadedHtml.includes('Alice Staff PII'), false)
+
+    const slice = (id: string, nextId?: string) => {
+      const s = loadedHtml.indexOf(`data-message-id="${id}"`)
+      const e = nextId ? loadedHtml.indexOf(`data-message-id="${nextId}"`) : loadedHtml.length
+      assert.ok(s > 0 && e > s)
+      return loadedHtml.slice(s, e)
+    }
+
+    // Support group: 1st shows 365D4U brand medallion, 2nd shows spacer only
+    const sup1 = slice('av_sup_1', 'av_sup_2')
+    assert.match(sup1, /data-testid="live-chat-support-avatar"/)
+    assert.match(sup1, /src="\/brand-logo-light\.png"/)
+    const sup2 = slice('av_sup_2', 'av_cus_1')
+    assert.doesNotMatch(sup2, /data-testid="live-chat-support-avatar"/)
+    assert.match(sup2, /data-testid="live-chat-avatar-spacer"/)
+
+    // Customer group: 1st shows DP monogram medallion + champagne gold delivered check, 2nd shows spacer + sent check
+    const cus1 = slice('av_cus_1', 'av_cus_2')
+    assert.match(cus1, /data-testid="live-chat-customer-avatar"/)
+    assert.match(cus1, />DP<\/span>/)
+    assert.match(cus1, /data-status="delivered"/)
+    const cus2 = slice('av_cus_2')
+    assert.doesNotMatch(cus2, /data-testid="live-chat-customer-avatar"/)
+    assert.match(cus2, /data-testid="live-chat-avatar-spacer"/)
+    assert.match(cus2, /data-status="sent"/)
   })
 })
