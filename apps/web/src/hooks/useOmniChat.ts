@@ -18,14 +18,17 @@ import {
   computeMaxSequenceId,
   consumeChatEventStream,
   createClientMessageId,
+  createPresenceReporter,
   fetchChatBootstrap,
   fetchChatMessages,
   fetchPrivateMediaObjectUrl,
   getCachedChatMediaUrl,
+  isIncomingSupportMessage,
   markChatRead,
   markOptimisticFailed,
   mergeMessages,
   prepareChatUpload,
+  readDocumentPresenceVisibility,
   rememberProductContextMeta,
   resolveOptimisticMessage,
   runOptimisticReactionToggle,
@@ -43,6 +46,7 @@ import {
   type LiveChatMimeType,
   type LiveChatPendingUpload,
   type LiveChatProductContext,
+  type OmniChatMessage,
 } from '@/lib/live-chat'
 
 const PAGE_LIMIT = 30
@@ -57,6 +61,8 @@ export interface UseOmniChatOptions {
   initialChannel?: LiveChatChannelFilter
   onUnreadCountChange?: (count: number) => void
   onSessionInvalid?: () => void
+  onIncomingSupportMessage?: (message: OmniChatMessage) => void
+  onKnownMessagesLoaded?: (messageIds: readonly string[]) => void
 }
 
 export interface UseOmniChatResult {
@@ -123,6 +129,8 @@ export function useOmniChat({
   initialChannel = 'all',
   onUnreadCountChange,
   onSessionInvalid,
+  onIncomingSupportMessage,
+  onKnownMessagesLoaded,
 }: UseOmniChatOptions): UseOmniChatResult {
   const [channel, setChannelState] = useState<LiveChatChannelFilter>(initialChannel)
   const [messages, setMessages] = useState<ClientChatMessage[]>([])
@@ -167,6 +175,10 @@ export function useOmniChat({
   onUnreadChangeRef.current = onUnreadCountChange
   const onSessionInvalidRef = useRef(onSessionInvalid)
   onSessionInvalidRef.current = onSessionInvalid
+  const onIncomingSupportMessageRef = useRef(onIncomingSupportMessage)
+  onIncomingSupportMessageRef.current = onIncomingSupportMessage
+  const onKnownMessagesLoadedRef = useRef(onKnownMessagesLoaded)
+  onKnownMessagesLoadedRef.current = onKnownMessagesLoaded
 
   const updateUnread = useCallback((next: number) => {
     const normalized = Math.max(0, next)
@@ -234,6 +246,9 @@ export function useOmniChat({
         setUploadLimits(boot.uploads)
         updateUnread(boot.unreadCount)
         setHasMore(page.hasMore)
+        if (page.messages.length > 0) {
+          onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
+        }
         setMessages((prev) => {
           const localPending = prev.filter((m) => Boolean(m.localStatus))
           const merged = mergeMessages(localPending, page.messages)
@@ -279,6 +294,7 @@ export function useOmniChat({
       if (!mountedRef.current) return
       updateUnread(boot.unreadCount)
       if (page.messages.length > 0) {
+        onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         setMessages((prev) => {
           const merged = mergeMessages(prev, page.messages)
           syncMaxSeq(merged)
@@ -309,7 +325,10 @@ export function useOmniChat({
     void loadInitial(channel, false)
   }, [enabled, channel, loadInitial])
 
-  // Real-time stream with exponential backoff reconnect + 5s polling fallback when disconnected
+  // Real-time `chat` SSE stream + 3-state Presence (`online` / `away` / `offline`)
+  // with exponential backoff reconnect + 5s polling fallback when disconnected.
+  // Stays connected when tab goes to background (`visibility: 'hidden'`) and immediately
+  // sends `leaving: true` on drawer close / unmount / `pagehide` so no zombie `chat` session lingers.
   useEffect(() => {
     if (!enabled) return
 
@@ -319,6 +338,9 @@ export function useOmniChat({
     let pollTimer: ReturnType<typeof setInterval> | null = null
     let attempt = 0
     let hadConnectedOnce = false
+    let connected = false
+
+    const presence = createPresenceReporter(tokenManager)
 
     const stopPolling = () => {
       if (pollTimer !== null) {
@@ -359,16 +381,21 @@ export function useOmniChat({
       if (!hadConnectedOnce) {
         setConnectionState('connecting')
       }
+      const initialVisibility = readDocumentPresenceVisibility()
 
       try {
         await consumeChatEventStream(tokenManager, {
           lastEventId: lastEventIdRef.current,
           sinceSeq: maxSeqRef.current !== '0' ? maxSeqRef.current : undefined,
+          surface: 'chat',
+          visibility: initialVisibility,
+          clientPlatform: 'web',
           signal: controller.signal,
           onOpen: () => {
             if (disposed) return
             const wasReconnect = hadConnectedOnce
             hadConnectedOnce = true
+            connected = true
             attempt = 0
             stopPolling()
             setConnectionState('live')
@@ -379,6 +406,17 @@ export function useOmniChat({
           },
           onEvent: (event, eventId) => {
             if (disposed) return
+            if (event.type === 'ready') {
+              const liveVisibility = readDocumentPresenceVisibility()
+              presence.setConnectionId(event.connection_id, {
+                surface: 'chat',
+                visibility: initialVisibility,
+              })
+              if (liveVisibility !== initialVisibility) {
+                presence.reportState('chat', liveVisibility, { immediate: true })
+              }
+              return
+            }
             if (eventId) {
               lastEventIdRef.current = eventId
             }
@@ -386,6 +424,9 @@ export function useOmniChat({
               const seq = event.message.sequenceId
               if (BigInt(seq) > BigInt(maxSeqRef.current)) {
                 maxSeqRef.current = seq
+              }
+              if (isIncomingSupportMessage(event.message)) {
+                onIncomingSupportMessageRef.current?.(event.message)
               }
             }
             if (event.type === 'unread.updated') {
@@ -412,30 +453,66 @@ export function useOmniChat({
       } catch (err) {
         if (disposed || controller.signal.aborted) return
         if (err instanceof LiveChatApiError && err.status === 401) {
+          presence.reportLeaving('chat')
           onSessionInvalidRef.current?.()
           return
         }
         scheduleReconnect()
+      } finally {
+        connected = false
+        presence.setConnectionId(null)
       }
     }
 
     void connect()
 
     const handleVisibilityChange = () => {
-      if (disposed || document.visibilityState !== 'visible') return
+      if (disposed) return
+      const nextVis = readDocumentPresenceVisibility()
+      presence.reportState('chat', nextVis)
+      if (nextVis === 'visible') {
+        void syncIncremental()
+      }
+    }
+
+    const handlePageHide = () => {
+      presence.reportLeaving('chat')
+    }
+
+    const handlePageShow = (evt: PageTransitionEvent) => {
+      if (disposed) return
+      if (evt.persisted && !connected) {
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = null
+        }
+        attempt = 0
+        void connect()
+      }
       void syncIncremental()
     }
+
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide)
+      window.addEventListener('pageshow', handlePageShow)
     }
 
     return () => {
       disposed = true
+      presence.reportLeaving('chat')
+      presence.dispose()
       streamController?.abort()
       if (reconnectTimer !== null) clearTimeout(reconnectTimer)
       stopPolling()
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide)
+        window.removeEventListener('pageshow', handlePageShow)
       }
     }
   }, [enabled, loadInitial, syncIncremental, tokenManager, updateUnread])
@@ -457,6 +534,7 @@ export function useOmniChat({
       if (!mountedRef.current) return 0
       setHasMore(page.hasMore)
       if (page.messages.length > 0) {
+        onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         setMessages((prev) => mergeMessages(prev, page.messages))
       }
       return page.messages.length
