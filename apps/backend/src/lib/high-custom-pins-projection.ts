@@ -2,16 +2,11 @@ import { createHash } from 'node:crypto'
 import { catalogVideoDimensions, highCustomPinMediaUrl, highCustomPinProductMedia } from '../shared/contracts'
 import type { PinItem, CatalogProductCard, HighCustomPinnedDailyStoryEntry } from '../shared/contracts'
 
+import { publicText, sensitivePinText } from '../shared/contracts/high-custom-pins'
+export { publicText } from '../shared/contracts/high-custom-pins'
+
 type ProductRef = { pin_id:string; position:number; kind:'product'; product_id?:string; product_handle?:string }
 export type Pin = ProductRef | HighCustomPinnedDailyStoryEntry
-
-const sensitive = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Cc}\p{Cf}]|c[dt]\d{2}|(?:^|[^a-z0-9])c[dt][ _-]+\d{2}|(?:^|[^a-z0-9])(?:ai(?:generated|prompt|tags?|labels?|score|title|caption)?|daily[_ -]?record[_ -]?id|internal|prompt|adme)(?![a-z0-9])/iu
-
-export function publicText(value: unknown) {
-  if (typeof value !== 'string' || value.length > 240 || sensitive.test(value.normalize('NFKC')) ||
-      /[<>]|%[\da-f]{2}|&#/i.test(value)) return ''
-  return value.trim()
-}
 
 // The Web card adapter rejects empty titles. Never exclude an unrenderable
 // product from the normal catalog, even if it was pinned.
@@ -26,7 +21,7 @@ export function publicCard(product: CatalogProductCard, hosts: ReadonlySet<strin
   for (const field of [card.id,card.sales_channel_id,card.region_id,...card.category_handles]) {
     if (!field) continue
     try {
-      if (sensitive.test(decodeURIComponent(field).normalize('NFKC'))) return null
+      if (sensitivePinText.test(decodeURIComponent(field).normalize('NFKC'))) return null
     } catch { return null }
   }
   return card

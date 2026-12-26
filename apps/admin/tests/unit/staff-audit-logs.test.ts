@@ -276,7 +276,7 @@ test('Step 1 contract parity, query builder, formatters, empty/error states, and
     path.join(REPO_ROOT, 'packages/contracts/src/staff-audit.ts'),
     'utf8'
   )
-  assert.deepEqual([...auditChannels], ['cli', 'admin_web', 'crm', 'unknown'])
+  assert.deepEqual([...auditChannels], ['cli', 'admin_web', 'crm', 'marketing_hub', 'unknown'])
   assert.deepEqual([...auditOutcomes], ['success', 'denied', 'error'])
   assert.deepEqual([...STAFF_AUDIT_SOURCE_FILTERS], ['cli', 'admin_web', 'crm'])
   assert.deepEqual([...STAFF_AUDIT_OUTCOME_FILTERS], ['success', 'denied', 'error'])
@@ -314,6 +314,8 @@ test('Step 1 contract parity, query builder, formatters, empty/error states, and
   assert.equal(formatAuditSourceLabel('cli', null, 'zh-CN'), '发布工具')
   assert.equal(formatAuditSourceLabel('admin_web', null, 'zh-CN'), '后台')
   assert.equal(formatAuditSourceLabel('admin_web', null, 'en'), 'Admin')
+  assert.equal(formatAuditSourceLabel('marketing_hub', null, 'zh-CN'), '营销中台')
+  assert.equal(formatAuditSourceLabel('marketing_hub', null, 'en'), 'Marketing Hub')
   assert.equal(formatAuditSourceLabel('crm', null, 'zh-CN'), 'CRM')
   assert.equal(formatAuditSourceLabel('unknown', null, 'zh-CN'), '未知')
   assert.equal(formatAuditSourceLabel('unknown', null, 'en'), 'Unknown')

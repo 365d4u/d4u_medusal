@@ -225,6 +225,7 @@ export function formatAuditSourceLabel(
   if (sourceChannel === 'admin_web') {
     return isEn ? 'Admin' : '后台'
   }
+  if (sourceChannel === 'marketing_hub') return isEn ? 'Marketing Hub' : '营销中台'
   if (sourceChannel === 'crm') {
     return 'CRM'
   }

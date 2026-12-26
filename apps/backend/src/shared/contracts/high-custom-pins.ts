@@ -161,3 +161,11 @@ export interface StoreHighCustomPinsResponse {
   pinned_product_handles: string[]
   items: Array<HighCustomPinnedProductEntry | HighCustomPinnedDailyStoryEntry>
 }
+
+export const sensitivePinText = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Cc}\p{Cf}]|c[dt]\d{2}|(?:^|[^a-z0-9])c[dt][ _-]+\d{2}|(?:^|[^a-z0-9])(?:ai(?:generated|prompt|tags?|labels?|score|title|caption)?|daily[_ -]?record[_ -]?id|internal|prompt|adme)(?![a-z0-9])/iu
+
+export function publicText(value: unknown) {
+  if (typeof value !== 'string' || value.length > 240 || sensitivePinText.test(value.normalize('NFKC')) ||
+      /[<>]|%[\da-f]{2}|&#/i.test(value)) return ''
+  return value.trim()
+}

@@ -1049,10 +1049,13 @@ test('pin API validates, returns current locks, audits and signs only committed 
   offline = true
   assert.equal((await send('reset')).data.revalidation,'degraded')
   assert.equal((await send('history')).data.versions.length,5)
-  const {rows} = await pg.query<any>("SELECT * FROM d4u_staff_audit_log WHERE resource_type='high-custom-pins' ORDER BY occurred_at")
+  const {rows} = await pg.query<any>("SELECT * FROM d4u_staff_audit_log WHERE resource_type='high_custom_pins' ORDER BY occurred_at")
   assert.equal(rows.length,6)
   assert.ok(rows.every(r=>r.actor_id === 'alice' && r.resource_id === 'ring' && r.source_channel === 'cli'))
   const details = rows.find(r=>r.cli_command === 'pins publish').safe_summary_json
   assert.deepEqual([details.previous_version,details.version,details.previous_revision,details.revision,details.count],[null,1,1,2,1])
-  assert.doesNotMatch(JSON.stringify(rows),/private-retry-key|CD26ABC987|Studio|local-hmac/)
+  assert.equal(details.action_kind,'publish')
+  assert.equal(details.changes.added[0].title,'Studio')
+  assert.deepEqual(Object.keys(details.changes.added[0]).sort(),['kind','pin_id','title','to_position'])
+  assert.doesNotMatch(JSON.stringify(rows),/private-retry-key|CD26ABC987|https:|local-hmac/)
 })

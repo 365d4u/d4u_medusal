@@ -6,7 +6,7 @@ import { database, sha256 } from '../payment-shared/security'
 import { normalize, refreshDaily, requests, PinsError, type Reader } from './validation'
 
 export type Change = Exclude<keyof typeof requests,'validate'>
-export type Audit = (db:Reader, result:PinsMutationResponse, previous:PinsDetailResponse)=>Promise<void>
+export type Audit = (db:Reader, result:PinsMutationResponse, previous:PinsDetailResponse,before:PinItem[],after:PinItem[])=>Promise<void>
 
 export default class HighCustomPinsService {
   get db() { return database(process.env.DATABASE_URL!) }
@@ -17,17 +17,17 @@ export default class HighCustomPinsService {
     return refreshDaily(this.db,live?.live_items_json ?? [],hosts)
   }
 
-  async validate(scope:PinScope,body:unknown):Promise<PinsValidateResponse> {
-    const items = await normalize(this.db,scope,requests.validate.parse(body).items)
+  async validate(scope:PinScope,body:unknown,hub=false):Promise<PinsValidateResponse> {
+    const items = await normalize(this.db,scope,requests.validate.parse(body).items,hub)
     return {valid:true,items,count:items.length}
   }
 
-  async detail(scope:PinScope, db:Reader=this.db):Promise<PinsDetailResponse> {
-    const { rows:[row] } = await db.query(`SELECT p.live_version,p.live_items_json,p.updated_at,
+  async detail(scope:PinScope, db:Reader=this.db,hub=false):Promise<PinsDetailResponse & {updated_by?:string|null}> {
+    const { rows:[row] } = await db.query(`SELECT p.live_version,p.live_items_json,p.updated_at,p.updated_by AS live_by,
       d.revision,d.items_json,d.updated_at AS draft_at,d.updated_by
       FROM (SELECT $1::text AS scope) k LEFT JOIN d4u_high_custom_pin_placement p USING (scope)
       LEFT JOIN d4u_high_custom_pin_draft d USING (scope)`,[scope])
-    return { scope,version:row.live_version,items:row.live_items_json ?? [],revision:row.revision ?? 0,
+    return { scope,...(hub && {updated_by:row.live_by}),version:row.live_version,items:row.live_items_json ?? [],revision:row.revision ?? 0,
       updated_at:row.updated_at && new Date(row.updated_at).toISOString(),
       draft:row.items_json === null ? null : { items:row.items_json,
         updated_at:new Date(row.draft_at).toISOString(),updated_by:row.updated_by } }
@@ -73,12 +73,12 @@ export default class HighCustomPinsService {
     } finally { db.release() }
   }
 
-  async change(scope:PinScope,action:Change,body:unknown,actor:string,audit:Audit):Promise<PinsMutationResponse> {
+  async change(scope:PinScope,action:Change,body:unknown,actor:string,audit:Audit,hub?:{summary?:string}):Promise<PinsMutationResponse> {
     const prepend = action === 'prepend' ? requests.prepend.parse(body) : undefined
     const input = prepend ?? requests[action].parse(body)
     const key = prepend?.idempotency_key
     // Clients re-read locks before a retry. Fingerprint only actor and mutation intent.
-    const fingerprint = key && sha256(JSON.stringify([actor,prepend.items,!!prepend.publish]))
+    const fingerprint = key && sha256(JSON.stringify([actor,prepend.items,!!prepend.publish,...(hub?.summary ? [hub.summary] : [])]))
     return this.locked(scope,async db=>{
       const state = await this.detail(scope,db)
       const current = {current_revision:state.revision,current_live_version:state.version}
@@ -104,9 +104,9 @@ export default class HighCustomPinsService {
         if (!snapshot) throw new PinsError(404,'VERSION_NOT_FOUND')
         raw = snapshot.items_json
       }
-      const items = action === 'reset' ? [] : action === 'revoke' ? state.items : await normalize(db,scope,raw)
-      const summary = prepend ? 'Prepend '+prepend.items.length+(publish ? ' and publish' : ' to draft')
-        : 'version' in input ? 'Rollback to version '+input.version : action+' '+items.length+' pins'
+      const items = action === 'reset' ? [] : action === 'revoke' ? state.items : await normalize(db,scope,raw,!!hub)
+      const summary = hub?.summary ?? (prepend ? 'Prepend '+prepend.items.length+(publish ? ' and publish' : ' to draft')
+        : 'version' in input ? 'Rollback to version '+input.version : action+' '+items.length+' pins')
       const result:PinsMutationResponse = {scope,version:state.version,revision:state.revision,
         count:items.length,summary,publish,dry_run:!!prepend?.dry_run,replayed:false}
       if (result.dry_run) return result
@@ -129,7 +129,7 @@ export default class HighCustomPinsService {
       }
       if (key) await db.query(`INSERT INTO d4u_high_custom_pin_receipt (scope,idempotency_key,fingerprint,response_json,created_by)
         VALUES ($1,$2,$3,$4,$5)`,[scope,key,fingerprint,JSON.stringify(result),actor])
-      await audit(db,result,state)
+      await audit(db,result,state,publish ? state.items : base,items)
       return result
     })
   }
