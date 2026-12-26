@@ -4,7 +4,8 @@ import { z } from 'zod'
 import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
 import { chatPageQuery, chatPresenceRequest, chatStreamQuery, chatReactionRequest, chatRead, chatSend, chatSequence, chatUploadComplete, chatUploadPrepare,
-  liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMime,type LiveChatClaims } from '../contracts'
+  liveChatChannel,liveChatClaims,liveChatKey,liveChatMaxBytes,liveChatMaxVideoBytes,
+  liveChatImageMime,liveChatMime,type LiveChatClaims } from '../contracts'
 import { bind,enqueue,publicMessages,scope,unread,updateReaction,visible } from '../db/messages'
 import { historyClient } from '../crm-bridge/history-client'
 import { backfill } from '../crm-bridge/history'
@@ -34,9 +35,12 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     req.customer = authenticate(req,config)
     await bind(pool,req.customer)
   })
-  app.get('/bootstrap',async req=>({
+  // Older clients use a strict image-only bootstrap schema.
+  app.get<{Querystring:{video?:string}}>('/bootstrap',async req=>({
     unreadCount:await unread(pool,req.customer),channels:req.customer.allow_crm_history ? liveChatChannel.options : ['live_chat'],realtime:true,
-    uploads:{mimeTypes:liveChatMime.options,maxBytes:liveChatMaxBytes,maxAttachments:5},
+    uploads:{maxBytes:liveChatMaxBytes,maxAttachments:5,...(req.query.video==='1'
+      ? {mimeTypes:liveChatMime.options,maxVideoBytes:liveChatMaxVideoBytes,maxVideos:1}
+      : {mimeTypes:liveChatImageMime.options})},
   }))
   app.get('/messages',async req=>{
     const q = chatPageQuery.parse(req.query)
@@ -87,14 +91,26 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     await streams.publish(a.sub,a,{type:'unread.updated',unreadCount})
     return {lastReadSequenceId:cursor.last_read_sequence_id,unreadCount}
   })
-  app.post('/uploads/prepare',async req=>{
+  const prepare = async (req:FastifyRequest)=>{
     const input = chatUploadPrepare.parse(req.body)
     await streams.limit(req.customer.sub,'upload',15)
     return media.prepare(req.customer.sub,input)
-  })
+  }
+  app.post('/uploads/prepare',prepare)
+  app.post('/media/presign',prepare)
   app.post('/uploads/complete',async req=>{
     await streams.limit(req.customer.sub,'complete',30)
     return media.complete(req.customer.sub,chatUploadComplete.parse(req.body).upload_id)
+  })
+  app.post('/media/:uploadId/complete',async req=>{
+    const {uploadId} = z.object({uploadId:liveChatKey}).parse(req.params)
+    await streams.limit(req.customer.sub,'complete',30)
+    return media.complete(req.customer.sub,uploadId)
+  })
+  app.get('/media/:uploadId/url',async req=>{
+    const {uploadId} = z.object({uploadId:liveChatKey}).parse(req.params)
+    await streams.limit(req.customer.sub,'media-url',120)
+    return media.url(req.customer,uploadId)
   })
   app.get('/media/:uploadId',async(req,reply)=>{
     const {uploadId} = z.object({uploadId:liveChatKey}).parse(req.params)

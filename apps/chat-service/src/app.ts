@@ -5,6 +5,7 @@ import { ChatError, type Config } from './config'
 import { webhooks } from './crm-bridge/webhooks'
 import { Streams } from './stream'
 import { Media } from './media'
+import { play } from './playback'
 import { client } from './routes/client'
 import { liveChatKey } from './contracts'
 import { authenticate } from './crm-bridge/signature'
@@ -27,6 +28,11 @@ export async function createApp(pool:Pool,config:Config,clock?:()=>number) {
     return reply.code(ok?200:503).send({pg:pg.status==='fulfilled',redis:redis.status==='fulfilled'})
   })
   app.register(client,{prefix:'/v1/chat',pool,config,streams,media})
+  // Native video elements cannot set a Bearer header. Only this route accepts a scoped ticket.
+  app.get<{Params:{uploadId:string};Querystring:{ticket?:string}}>('/v1/chat/media/:uploadId/play',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store')
+    return play(pool,config,liveChatKey.parse(req.params.uploadId),req.query.ticket,req.headers.range,reply)
+  })
   app.get<{Params:{medusaCustomerId:string}}>('/internal/presence/:medusaCustomerId',async(req,reply)=>{
     reply.header('Cache-Control','private, no-store')
     // Bind this read to one customer. Existing empty-body signatures must not authorize arbitrary lookups.

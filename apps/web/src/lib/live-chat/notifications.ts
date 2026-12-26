@@ -41,6 +41,9 @@ export function formatNotificationPreviewText(
   if (trimmed) {
     return trimmed.length > 120 ? `${trimmed.slice(0, 119)}…` : trimmed
   }
+  if (message.attachments?.some((att) => att.type === 'video')) {
+    return 'Sent a video'
+  }
   if (message.attachments?.some((att) => att.type === 'image')) {
     return 'Sent a photo'
   }

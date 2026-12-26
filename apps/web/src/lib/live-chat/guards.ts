@@ -1,4 +1,11 @@
-import { liveChatChannel, liveChatKey } from '@d4u/contracts/live-chat'
+import {
+  liveChatChannel,
+  liveChatImageMime,
+  liveChatKey,
+  liveChatMaxBytes,
+  liveChatMaxVideoBytes,
+  liveChatVideoMime,
+} from '@d4u/contracts/live-chat'
 import type {
   AggregatedReactionPill,
   ChatReaction,
@@ -8,6 +15,8 @@ import type {
   ChatStreamEvent,
   ClientChatMessage,
   LiveChatChannel,
+  LiveChatMimeType,
+  LiveChatPendingUpload,
   LiveChatProductContext,
   OmniChatMessage,
 } from './types'
@@ -898,7 +907,8 @@ export function shouldGroupChatMessages(
 }
 
 export function formatReplyPreviewText(
-  replyTo: ChatReplyTo
+  replyTo: ChatReplyTo,
+  referencedMessage?: Pick<OmniChatMessage, 'attachments'> | null
 ): { text: string; isDeleted: boolean } {
   if (replyTo.deleted) {
     return { text: 'Original message unavailable', isDeleted: true }
@@ -908,6 +918,12 @@ export function formatReplyPreviewText(
     return { text: trimmed, isDeleted: false }
   }
   if (replyTo.attachmentCount > 0) {
+    if (referencedMessage?.attachments?.some((att) => att.type === 'video')) {
+      return { text: 'Video', isDeleted: false }
+    }
+    if (referencedMessage?.attachments?.some((att) => att.type === 'image')) {
+      return { text: 'Photo', isDeleted: false }
+    }
     return {
       text: replyTo.kind === 'media' ? 'Photo' : 'Attachment',
       isDeleted: false,
@@ -968,6 +984,199 @@ export const CHAT_IMAGE_MIN_WIDTH = 120
 export const CHAT_IMAGE_MIN_HEIGHT = 96
 export const CHAT_IMAGE_DEFAULT_WIDTH = 216
 export const CHAT_IMAGE_DEFAULT_HEIGHT = 162
+
+export const CHAT_VIDEO_BOX_WIDTH = 232
+export const CHAT_VIDEO_BOX_HEIGHT = 152
+
+export const LIVE_CHAT_ALLOWED_IMAGE_MIMES: readonly string[] = liveChatImageMime.options
+export const LIVE_CHAT_ALLOWED_VIDEO_MIMES: readonly string[] = liveChatVideoMime.options
+export const LIVE_CHAT_FILE_INPUT_ACCEPT = [
+  ...liveChatImageMime.options,
+  ...liveChatVideoMime.options,
+].join(',')
+
+const EXTENSION_TO_LIVE_CHAT_MIME: Readonly<Record<string, LiveChatMimeType>> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+}
+
+export function isVideoMimeType(mime: string | null | undefined): boolean {
+  if (typeof mime !== 'string') return false
+  return LIVE_CHAT_ALLOWED_VIDEO_MIMES.includes(mime.trim().toLowerCase())
+}
+
+/**
+ * Resolves a validated Live Chat upload MIME type from browser `file.type`, falling back
+ * to filename extension when mobile/desktop browsers emit an empty type or `application/octet-stream`.
+ */
+export function resolveChatUploadMime(file: {
+  type?: string | null
+  name?: string | null
+}): LiveChatMimeType | null {
+  const rawType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : ''
+  const normalizedType = rawType === 'image/jpg' ? 'image/jpeg' : rawType
+  if (
+    LIVE_CHAT_ALLOWED_IMAGE_MIMES.includes(normalizedType) ||
+    LIVE_CHAT_ALLOWED_VIDEO_MIMES.includes(normalizedType)
+  ) {
+    return normalizedType as LiveChatMimeType
+  }
+
+  if (!normalizedType || normalizedType === 'application/octet-stream') {
+    const rawName = typeof file.name === 'string' ? file.name.trim().toLowerCase() : ''
+    const dotIdx = rawName.lastIndexOf('.')
+    if (dotIdx >= 0) {
+      const ext = rawName.slice(dotIdx)
+      return EXTENSION_TO_LIVE_CHAT_MIME[ext] ?? null
+    }
+  }
+
+  return null
+}
+
+export function formatChatFileSize(bytes?: number | null): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+    return ''
+  }
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024)
+    return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(1)} MB`
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  }
+  return `${Math.round(bytes)} B`
+}
+
+export interface ValidatedChatUploadItem<TFile extends { name: string; type: string; size: number }> {
+  file: TFile
+  mimeType: LiveChatMimeType
+  mediaType: 'image' | 'video'
+}
+
+/**
+ * Validates incoming composer file selections against Live Chat photo & video rules:
+ * - Photos: JPG/PNG/WebP/GIF, up to `maxImages` (default 5)
+ * - Videos: MP4/MOV/WebM, <= `maxVideoBytes` (default 50 MiB), strictly 1 video per message
+ * - Mixing photos and videos in the same message is disallowed.
+ */
+export function validateChatUploadBatch<
+  TFile extends { name: string; type: string; size: number },
+>(options: {
+  incomingFiles: readonly TFile[]
+  existingUploads: readonly Pick<LiveChatPendingUpload, 'status' | 'mediaType'>[]
+  maxImages?: number
+  maxVideoBytes?: number
+  maxVideos?: number
+}): {
+  accepted: ValidatedChatUploadItem<TFile>[]
+  error: string | null
+} {
+  const maxImages = options.maxImages ?? 5
+  const maxVideoBytes = options.maxVideoBytes ?? liveChatMaxVideoBytes
+  const maxVideos = options.maxVideos ?? 1
+  const activeExisting = options.existingUploads.filter((u) => u.status !== 'error')
+  const existingHasVideo = activeExisting.some((u) => u.mediaType === 'video')
+  const existingImageCount = activeExisting.filter((u) => u.mediaType === 'image').length
+
+  if (options.incomingFiles.length === 0) {
+    return { accepted: [], error: null }
+  }
+
+  const resolved: ValidatedChatUploadItem<TFile>[] = []
+  let unsupportedSeen = false
+  for (const file of options.incomingFiles) {
+    const mimeType = resolveChatUploadMime(file)
+    if (!mimeType) {
+      unsupportedSeen = true
+      continue
+    }
+    resolved.push({
+      file,
+      mimeType,
+      mediaType: isVideoMimeType(mimeType) ? 'video' : 'image',
+    })
+  }
+
+  if (resolved.length === 0) {
+    return {
+      accepted: [],
+      error: unsupportedSeen
+        ? 'Please choose a JPG, PNG, WebP, or GIF photo, or an MP4, MOV, or WebM video.'
+        : null,
+    }
+  }
+
+  const incomingVideos = resolved.filter((r) => r.mediaType === 'video')
+  const incomingImages = resolved.filter((r) => r.mediaType === 'image')
+
+  if (
+    (incomingVideos.length > 0 && incomingImages.length > 0) ||
+    (existingHasVideo && incomingImages.length > 0) ||
+    (existingImageCount > 0 && incomingVideos.length > 0)
+  ) {
+    return {
+      accepted: [],
+      error: 'Videos and photos must be sent in separate messages.',
+    }
+  }
+
+  if (incomingVideos.length > 0) {
+    if (existingHasVideo || incomingVideos.length > maxVideos) {
+      return {
+        accepted: [],
+        error: 'You can send one video per message.',
+      }
+    }
+    const video = incomingVideos[0]!
+    if (video.file.size <= 0) {
+      return {
+        accepted: [],
+        error: 'This video file appears to be empty.',
+      }
+    }
+    if (video.file.size > maxVideoBytes) {
+      const limitMb = Math.round(maxVideoBytes / (1024 * 1024))
+      return {
+        accepted: [],
+        error: `Videos must be ${limitMb} MB or smaller.`,
+      }
+    }
+    return {
+      accepted: [video],
+      error: unsupportedSeen
+        ? 'Only MP4, MOV, or WebM videos are supported.'
+        : null,
+    }
+  }
+
+  const remainingImageSlots = Math.max(0, maxImages - existingImageCount)
+  if (remainingImageSlots <= 0) {
+    return {
+      accepted: [],
+      error: `You can attach up to ${maxImages} photos per message.`,
+    }
+  }
+
+  const acceptedImages = incomingImages.slice(0, remainingImageSlots)
+  let error: string | null = null
+  if (incomingImages.length > remainingImageSlots) {
+    error = `Only the first ${remainingImageSlots} photo${remainingImageSlots === 1 ? '' : 's'} were added (limit ${maxImages}).`
+  } else if (unsupportedSeen) {
+    error = 'Some unsupported files were skipped. Please choose JPG, PNG, WebP, GIF, MP4, MOV, or WebM.'
+  }
+
+  return { accepted: acceptedImages, error }
+}
+
+export const LIVE_CHAT_DEFAULT_MAX_IMAGE_BYTES = liveChatMaxBytes
+export const LIVE_CHAT_DEFAULT_MAX_VIDEO_BYTES = liveChatMaxVideoBytes
 
 export interface ChatImageBox {
   width: number
@@ -1082,6 +1291,57 @@ export function clearChatMediaUrlCache(): void {
     }
   }
   chatMediaBlobCache.clear()
+}
+
+export interface CachedChatPlaybackUrl {
+  url: string
+  mimeType: string
+  expiresAtMs: number
+}
+
+const MAX_CACHED_PLAYBACK_URLS = 80
+const PLAYBACK_URL_REFRESH_LEAD_MS = 30_000
+const chatPlaybackUrlCache = new Map<string, CachedChatPlaybackUrl>()
+
+/**
+ * Lightweight session-scoped memory cache for short-lived streaming media URLs
+ * (`/v1/chat/media/:id/url`, valid 300s). Automatically invalidates entries within
+ * 30 seconds of expiry so `<video>` never mounts a stale signed link.
+ */
+export function getCachedChatPlaybackUrl(
+  uploadId: string,
+  nowMs: number = Date.now()
+): CachedChatPlaybackUrl | null {
+  const cached = chatPlaybackUrlCache.get(uploadId)
+  if (!cached) return null
+  if (cached.expiresAtMs - nowMs <= PLAYBACK_URL_REFRESH_LEAD_MS) {
+    chatPlaybackUrlCache.delete(uploadId)
+    return null
+  }
+  chatPlaybackUrlCache.delete(uploadId)
+  chatPlaybackUrlCache.set(uploadId, cached)
+  return cached
+}
+
+export function setCachedChatPlaybackUrl(
+  uploadId: string,
+  entry: CachedChatPlaybackUrl
+): void {
+  chatPlaybackUrlCache.delete(uploadId)
+  chatPlaybackUrlCache.set(uploadId, entry)
+  while (chatPlaybackUrlCache.size > MAX_CACHED_PLAYBACK_URLS) {
+    const oldest = chatPlaybackUrlCache.keys().next().value as string | undefined
+    if (!oldest) break
+    chatPlaybackUrlCache.delete(oldest)
+  }
+}
+
+export function invalidateCachedChatPlaybackUrl(uploadId: string): void {
+  chatPlaybackUrlCache.delete(uploadId)
+}
+
+export function clearChatPlaybackUrlCache(): void {
+  chatPlaybackUrlCache.clear()
 }
 
 const GENERIC_CUSTOMER_NAMES = new Set(['you', 'customer', 'guest', 'client', 'user'])

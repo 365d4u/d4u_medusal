@@ -15,6 +15,9 @@ import {
   CHAT_IMAGE_MAX_WIDTH,
   CHAT_IMAGE_MIN_HEIGHT,
   CHAT_IMAGE_MIN_WIDTH,
+  CHAT_VIDEO_BOX_HEIGHT,
+  CHAT_VIDEO_BOX_WIDTH,
+  LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
@@ -25,6 +28,8 @@ import {
   buildReplyToPreview,
   canReactToMessage,
   clearChatMediaUrlCache,
+  clearChatPlaybackUrlCache,
+  completeChatUpload,
   computeChatImageBox,
   computeMaxSequenceId,
   computeReactionToggle,
@@ -34,8 +39,11 @@ import {
   createSseFrameParser,
   evaluateLiveChatAutoProbe,
   extractCustomerMonogram,
+  fetchChatBootstrap,
+  fetchChatMediaPlaybackUrl,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
+  formatChatFileSize,
   formatExternalChannelBadge,
   formatNotificationPreviewText,
   formatReplyChannelBadge,
@@ -43,8 +51,10 @@ import {
   formatReplySenderLabel,
   formatUnreadDocumentTitle,
   getCachedChatMediaUrl,
+  getCachedChatPlaybackUrl,
   getCustomerReactionEmoji,
   getDesktopNotificationUiState,
+  invalidateCachedChatPlaybackUrl,
   isCopyFreeOfTechnicalJargon,
   isIncomingSupportMessage,
   isLiveChatPaymentRoute,
@@ -53,11 +63,13 @@ import {
   mergeMessages,
   normalizeChatReactionEmoji,
   parseProductContextFromSearchParams,
+  prepareChatUpload,
   readCustomerIdentityFromChatToken,
   readDesktopNotificationsEnabled,
   readLiveChatAuthHint,
   readMessageSoundEnabled,
   requestChatSession,
+  resolveChatUploadMime,
   resolveOptimisticMessage,
   runOptimisticReactionToggle,
   sanitizeLiveChatUrl,
@@ -65,11 +77,13 @@ import {
   sendChatMessage,
   sendChatPresence,
   setCachedChatMediaUrl,
+  setCachedChatPlaybackUrl,
   setLiveChatAuthHint,
   shouldGroupChatMessages,
   stripUnreadTitlePrefix,
   updateChatMessageReaction,
   upsertOptimisticMessage,
+  validateChatUploadBatch,
   writeDesktopNotificationsEnabled,
   writeMessageSoundEnabled,
   type ChatReplyTo,
@@ -1311,15 +1325,20 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
         canReactToMessage,
         clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
         computeChatImageBox,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
+        formatChatFileSize,
         formatDateDivider: () => 'Today',
         formatExternalChannelBadge,
         formatMessageTime: () => '10:00 AM',
@@ -1327,8 +1346,10 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         formatReplyPreviewText,
         formatReplySenderLabel,
         getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
+        invalidateCachedChatPlaybackUrl,
         lookupCachedProductContext: () => null,
         readCustomerIdentityFromChatToken,
         sanitizeLiveChatUrl,
@@ -1354,6 +1375,8 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
           toggleReaction: async () => true,
           clearReactionError: () => {},
           resolveMediaUrl: async () => '',
+          resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+          retryPendingUpload: async () => {},
           markReadToLatest: async () => {},
         }),
       },
@@ -1698,15 +1721,20 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
         canReactToMessage,
         clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
         computeChatImageBox,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
+        formatChatFileSize,
         formatDateDivider: () => 'Today',
         formatExternalChannelBadge,
         formatMessageTime: () => '10:00 AM',
@@ -1714,8 +1742,10 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         formatReplyPreviewText,
         formatReplySenderLabel,
         getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
+        invalidateCachedChatPlaybackUrl,
         lookupCachedProductContext: () => null,
         readCustomerIdentityFromChatToken,
         sanitizeLiveChatUrl,
@@ -1741,6 +1771,8 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
           toggleReaction: async () => true,
           clearReactionError: () => {},
           resolveMediaUrl: async () => '',
+          resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+          retryPendingUpload: async () => {},
           markReadToLatest: async () => {},
           retryMessage: async () => true,
         }),
@@ -1898,15 +1930,20 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/brand-logo-light.png' } },
       '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
       '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
         buildReplyToPreview,
         canReactToMessage,
         clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
         computeChatImageBox,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
+        formatChatFileSize,
         formatDateDivider: () => 'Today',
         formatExternalChannelBadge,
         formatMessageTime: () => '10:00 AM',
@@ -1914,15 +1951,23 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         formatReplyPreviewText,
         formatReplySenderLabel,
         getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
         getCustomerReactionEmoji,
         getDateKey: () => '2026-12-26',
+        invalidateCachedChatPlaybackUrl,
         lookupCachedProductContext: () => null,
         readCustomerIdentityFromChatToken,
         sanitizeLiveChatUrl,
         sanitizeProductContext,
         shouldGroupChatMessages,
       },
-      '@/hooks/useOmniChat': { useOmniChat: () => mockChatState },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          ...mockChatState,
+          resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+          retryPendingUpload: async () => {},
+        }),
+      },
     }) as {
       OmniLiveChat: React.FC<{
         variant: string
@@ -2566,5 +2611,453 @@ describe('Item 816 Live Chat: Three-State Presence, Unread Title, Toast & Option
     assert.ok(omniSrc.includes('data-testid="live-chat-toggle-sound"'))
     assert.ok(omniSrc.includes('Desktop notifications'))
     assert.ok(omniSrc.includes('Message sound'))
+  })
+})
+
+describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upload', () => {
+  it('requests bootstrap?video=1, presigns/completes via /media/*, fetches short-lived /media/:id/url without JWT in URL, and respects 30s cache lead', async () => {
+    const requests: Array<{ url: string; method: string; auth: string | null; body?: unknown }> = []
+    const expiresAt = new Date(Date.now() + 300_000).toISOString()
+
+    const manager = new LiveChatTokenManager({
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === '/account/api/chat-session') {
+          return Response.json({
+            enabled: true,
+            token: 'tok_video_826',
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            chat_api_base_url: 'https://chat.365d4u.com',
+          })
+        }
+        const headers = new Headers(init?.headers)
+        requests.push({
+          url,
+          method: init?.method ?? 'GET',
+          auth: headers.get('authorization'),
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        if (url.includes('/v1/chat/bootstrap')) {
+          return Response.json({
+            unreadCount: 0,
+            channels: ['live_chat', 'instagram'],
+            realtime: true,
+            uploads: {
+              mimeTypes: [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+                'image/gif',
+                'video/mp4',
+                'video/quicktime',
+                'video/webm',
+              ],
+              maxBytes: 10 * 1024 * 1024,
+              maxAttachments: 5,
+              maxVideoBytes: 50 * 1024 * 1024,
+              maxVideos: 1,
+            },
+          })
+        }
+        if (url.endsWith('/v1/chat/media/presign')) {
+          return Response.json({
+            uploadId: 'up_vid_1',
+            putUrl: 'https://r2.example.com/signed-put?X-Amz-Signature=abc',
+            headers: {
+              'Content-Type': 'video/mp4',
+              'If-None-Match': '*',
+            },
+          })
+        }
+        if (url.endsWith('/v1/chat/media/up_vid_1/complete')) {
+          return Response.json({
+            uploadId: 'up_vid_1',
+            type: 'video',
+            mimeType: 'video/mp4',
+            sizeBytes: 12_500_000,
+          })
+        }
+        if (url.endsWith('/v1/chat/media/up_vid_1/url')) {
+          return Response.json({
+            url: 'https://r2.example.com/private/up_vid_1.mp4?X-Amz-Signature=xyz',
+            expires_at: expiresAt,
+            mime_type: 'video/mp4',
+            type: 'video',
+          })
+        }
+        if (url.endsWith('/v1/chat/media/up_ext_vid_2/url')) {
+          return Response.json({
+            url: '/chat-api/v1/chat/media/up_ext_vid_2/play?ticket=hdr123.sig456',
+            expires_at: expiresAt,
+            mime_type: 'video/mp4',
+            type: 'video',
+          })
+        }
+        return Response.json({ ok: true })
+      },
+    })
+
+    const boot = await fetchChatBootstrap(manager)
+    assert.equal(requests[0]?.url, 'https://chat.365d4u.com/v1/chat/bootstrap?video=1')
+    assert.equal(boot.uploads.maxVideoBytes, 50 * 1024 * 1024)
+    assert.equal(boot.uploads.maxVideos, 1)
+    assert.ok(boot.uploads.mimeTypes.includes('video/mp4'))
+    assert.ok(boot.uploads.mimeTypes.includes('video/quicktime'))
+    assert.ok(boot.uploads.mimeTypes.includes('video/webm'))
+
+    const prepared = await prepareChatUpload(manager, {
+      file_name: 'ring-video.mp4',
+      mime_type: 'video/mp4',
+      size_bytes: 12_500_000,
+    })
+    assert.equal(requests[1]?.url, 'https://chat.365d4u.com/v1/chat/media/presign')
+    assert.equal(prepared.uploadId, 'up_vid_1')
+
+    const completed = await completeChatUpload(manager, 'up_vid_1')
+    assert.equal(requests[2]?.url, 'https://chat.365d4u.com/v1/chat/media/up_vid_1/complete')
+    assert.deepEqual(requests[2]?.body, {})
+    assert.equal(completed.type, 'video')
+
+    // Customer R2 presigned playback URL
+    const directRes = await fetchChatMediaPlaybackUrl(manager, 'up_vid_1')
+    assert.equal(requests[3]?.url, 'https://chat.365d4u.com/v1/chat/media/up_vid_1/url')
+    assert.equal(requests[3]?.auth, 'Bearer tok_video_826')
+    assert.ok(directRes.url.startsWith('https://r2.example.com/private/up_vid_1.mp4'))
+    assert.equal(directRes.url.includes('tok_video_826'), false)
+
+    // Support / external channel signed ticket playback URL
+    const externalRes = await fetchChatMediaPlaybackUrl(manager, 'up_ext_vid_2')
+    assert.equal(
+      externalRes.url,
+      '/chat-api/v1/chat/media/up_ext_vid_2/play?ticket=hdr123.sig456'
+    )
+    assert.equal(externalRes.url.includes('tok_video_826'), false)
+
+    // Short-lived playback URL memory cache reuses until 30s before expiry, then refreshes
+    clearChatPlaybackUrlCache()
+    const baseNow = 1_700_000_000_000
+    setCachedChatPlaybackUrl('up_vid_1', {
+      url: directRes.url,
+      mimeType: 'video/mp4',
+      expiresAtMs: baseNow + 300_000,
+    })
+    assert.equal(getCachedChatPlaybackUrl('up_vid_1', baseNow + 269_000)?.url, directRes.url)
+    assert.equal(getCachedChatPlaybackUrl('up_vid_1', baseNow + 271_000), null)
+
+    setCachedChatPlaybackUrl('up_vid_1', {
+      url: directRes.url,
+      mimeType: 'video/mp4',
+      expiresAtMs: baseNow + 300_000,
+    })
+    invalidateCachedChatPlaybackUrl('up_vid_1')
+    assert.equal(getCachedChatPlaybackUrl('up_vid_1', baseNow), null)
+    clearChatPlaybackUrlCache()
+  })
+
+  it('validates video uploads (MP4/MOV/WebM, empty browser MIME fallback, 50 MiB limit, single video, no photo+video mixing) and keeps video summaries human-friendly', () => {
+    assert.equal(
+      LIVE_CHAT_FILE_INPUT_ACCEPT,
+      'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm'
+    )
+    assert.equal(resolveChatUploadMime({ type: 'video/mp4', name: 'clip.mp4' }), 'video/mp4')
+    assert.equal(resolveChatUploadMime({ type: '', name: 'IMG_001.MOV' }), 'video/quicktime')
+    assert.equal(
+      resolveChatUploadMime({ type: 'application/octet-stream', name: 'preview.webm' }),
+      'video/webm'
+    )
+    assert.equal(resolveChatUploadMime({ type: 'video/x-msvideo', name: 'bad.avi' }), null)
+    assert.equal(formatChatFileSize(12.4 * 1024 * 1024), '12.4 MB')
+    assert.equal(formatChatFileSize(820 * 1024), '820 KB')
+
+    const makeFile = (name: string, type: string, size: number) => ({ name, type, size })
+
+    // Single valid video <= 50 MiB accepted
+    const okVideo = validateChatUploadBatch({
+      incomingFiles: [makeFile('custom-ring.mov', '', 18 * 1024 * 1024)],
+      existingUploads: [],
+    })
+    assert.equal(okVideo.error, null)
+    assert.equal(okVideo.accepted.length, 1)
+    assert.equal(okVideo.accepted[0]?.mimeType, 'video/quicktime')
+    assert.equal(okVideo.accepted[0]?.mediaType, 'video')
+
+    // Over 50 MiB rejected cleanly
+    const tooLarge = validateChatUploadBatch({
+      incomingFiles: [makeFile('huge.mp4', 'video/mp4', 50 * 1024 * 1024 + 1)],
+      existingUploads: [],
+    })
+    assert.equal(tooLarge.accepted.length, 0)
+    assert.match(tooLarge.error ?? '', /50 MB/i)
+    assert.equal(isCopyFreeOfTechnicalJargon(tooLarge.error ?? ''), true)
+
+    // Multiple videos rejected cleanly
+    const twoVideos = validateChatUploadBatch({
+      incomingFiles: [
+        makeFile('a.mp4', 'video/mp4', 1024),
+        makeFile('b.mp4', 'video/mp4', 1024),
+      ],
+      existingUploads: [],
+    })
+    assert.equal(twoVideos.accepted.length, 0)
+    assert.match(twoVideos.error ?? '', /one video/i)
+
+    // Photo + video mixed in same batch or against existing upload rejected cleanly
+    const mixedBatch = validateChatUploadBatch({
+      incomingFiles: [
+        makeFile('a.jpg', 'image/jpeg', 1024),
+        makeFile('b.mp4', 'video/mp4', 1024),
+      ],
+      existingUploads: [],
+    })
+    assert.equal(mixedBatch.accepted.length, 0)
+    assert.match(mixedBatch.error ?? '', /separate messages/i)
+
+    const videoAfterPhoto = validateChatUploadBatch({
+      incomingFiles: [makeFile('b.mp4', 'video/mp4', 1024)],
+      existingUploads: [{ status: 'ready', mediaType: 'image' }],
+    })
+    assert.equal(videoAfterPhoto.accepted.length, 0)
+    assert.match(videoAfterPhoto.error ?? '', /separate messages/i)
+
+    // Notification Toast & Reply preview summaries for videos
+    const videoMsg = makeMessage({
+      id: 'srv_vid_1',
+      direction: 'outbound',
+      senderRole: 'support',
+      kind: 'media',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_vid_summary',
+          type: 'video',
+          mediaState: 'ready',
+          mimeType: 'video/mp4',
+          sizeBytes: 4_200_000,
+        },
+      ],
+    })
+    assert.equal(formatNotificationPreviewText(videoMsg), 'Sent a video')
+    const replyPreview = buildReplyToPreview(videoMsg)!
+    assert.deepEqual(formatReplyPreviewText(replyPreview, videoMsg), {
+      text: 'Video',
+      isDeleted: false,
+    })
+
+    // Source checks: useOmniChat strictly bypasses Canvas compression for videos and extends timeout to 240s
+    const hookSrc = readFileSync(path.join(WEB_SRC, 'hooks/useOmniChat.ts'), 'utf8')
+    assert.ok(hookSrc.includes("if (mediaType === 'image') {\n          const processed = await preprocessImageForDirectUpload(file)"))
+    assert.ok(hookSrc.includes('VIDEO_UPLOAD_TIMEOUT_MS = 240_000'))
+    assert.ok(hookSrc.includes("timeoutMs: mediaType === 'video' ? VIDEO_UPLOAD_TIMEOUT_MS : 60_000"))
+  })
+
+  it('renders native streaming <video> player, pending/unavailable states, decode fallback card, and composer video tray without dead Video attachment text', () => {
+    const compileModule = (relPath: string, reqMocks: Record<string, unknown>) => {
+      const src = readFileSync(path.join(WEB_SRC, relPath), 'utf8')
+      const { outputText } = ts.transpileModule(src, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp: Record<string, unknown> = {}
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => reqMocks[name] ?? {},
+        exp,
+        React
+      )
+      return exp
+    }
+
+    const iconsMod = compileModule('components/live-chat/ChatIcons.tsx', { react: React })
+    clearChatPlaybackUrlCache()
+    setCachedChatPlaybackUrl('up_vid_ready', {
+      url: '/chat-api/v1/chat/media/up_vid_ready/play?ticket=abc.def',
+      mimeType: 'video/mp4',
+      expiresAtMs: Date.now() + 300_000,
+    })
+
+    const readyVideoMsg = makeMessage({
+      id: 'msg_vid_ready',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Support',
+      kind: 'media',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_vid_ready',
+          type: 'video',
+          mediaState: 'ready',
+          mimeType: 'video/mp4',
+          sizeBytes: 9_800_000,
+        },
+      ],
+      sequenceId: '81',
+    })
+    const pendingVideoMsg = makeMessage({
+      id: 'msg_vid_pending',
+      direction: 'outbound',
+      senderRole: 'support',
+      kind: 'media',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_vid_pending',
+          type: 'video',
+          mediaState: 'pending',
+          mimeType: 'video/mp4',
+        },
+      ],
+      sequenceId: '82',
+    })
+    const unavailableVideoMsg = makeMessage({
+      id: 'msg_vid_unavail',
+      direction: 'outbound',
+      senderRole: 'support',
+      kind: 'media',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_vid_unavail',
+          type: 'video',
+          mediaState: 'unavailable',
+          mimeType: 'video/mp4',
+        },
+      ],
+      sequenceId: '83',
+    })
+
+    const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}) },
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': iconsMod,
+      '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildReplyToPreview,
+        canReactToMessage,
+        clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
+        computeChatImageBox,
+        extractCustomerMonogram,
+        formatChannelFilterLabel,
+        formatChannelHeaderTag,
+        formatChatFileSize,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
+        getCustomerReactionEmoji,
+        getDateKey: () => '2026-12-26',
+        invalidateCachedChatPlaybackUrl,
+        lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+        shouldGroupChatMessages: () => false,
+      },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          availableChannels: ['live_chat'],
+          channel: 'all',
+          setChannel: () => {},
+          messages: [readyVideoMsg, pendingVideoMsg, unavailableVideoMsg],
+          pendingUploads: [
+            {
+              localId: 'pending_vid_1',
+              fileName: 'emerald-ring-360.mov',
+              mimeType: 'video/quicktime',
+              mediaType: 'video',
+              sizeBytes: Math.round(12.4 * 1024 * 1024),
+              previewUrl: 'blob:https://www.365d4u.com/vid-preview-1',
+              status: 'uploading',
+              progress: 48,
+            },
+          ],
+          maxAttachments: 5,
+          loading: false,
+          loadingOlder: false,
+          hasMore: false,
+          unreadCount: 0,
+          error: null,
+          uploadError: null,
+          reactionError: null,
+          connectionState: 'live',
+          toggleReaction: async () => true,
+          clearReactionError: () => {},
+          resolveMediaUrl: async () => '',
+          resolveVideoPlaybackUrl: async () => ({
+            url: '/chat-api/v1/chat/media/up_vid_ready/play?ticket=abc.def',
+            mimeType: 'video/mp4',
+          }),
+          retryPendingUpload: async () => {},
+          removePendingUpload: () => {},
+          markReadToLatest: async () => {},
+        }),
+      },
+    }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+
+    const html = renderToStaticMarkup(
+      React.createElement(omniMod.OmniLiveChat, { variant: 'drawer', enabled: true })
+    )
+
+    // Dead text "Video attachment" is completely eliminated
+    assert.equal(html.includes('Video attachment'), false)
+
+    // Ready video renders native <video controls playsInline preload="metadata"> with signed URL
+    assert.match(html, /data-testid="live-chat-media-video"/)
+    assert.match(
+      html,
+      /<video[^>]*src="\/chat-api\/v1\/chat\/media\/up_vid_ready\/play\?ticket=abc\.def"[^>]*controls=""[^>]*playsInline=""[^>]*preload="metadata"/
+    )
+
+    // Pending & unavailable video frames render cleanly with zero jargon
+    assert.match(html, /data-testid="live-chat-video-pending"/)
+    assert.match(html, /Preparing video…/)
+    assert.match(html, /data-testid="live-chat-video-unavailable"/)
+    assert.match(html, /Video unavailable/)
+
+    // Composer supports photo + video selection & renders pending video card
+    assert.match(html, /aria-label="Attach photo or video"/)
+    assert.match(
+      html,
+      /accept="image\/jpeg,image\/png,image\/webp,image\/gif,video\/mp4,video\/quicktime,video\/webm"/
+    )
+    assert.match(html, /data-testid="live-chat-pending-video"/)
+    assert.match(html, /emerald-ring-360\.mov/)
+    assert.match(html, /12\.4 MB/)
+    assert.match(html, /Uploading 48%/)
+
+    // Source verification: video onError refreshes /url once before switching to Open video fallback card
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    assert.ok(omniSrc.includes('invalidateCachedChatPlaybackUrl(attachment.uploadId)'))
+    assert.ok(omniSrc.includes('void loadVideoUrl(true)'))
+    assert.ok(omniSrc.includes('data-testid="live-chat-video-fallback"'))
+    assert.ok(omniSrc.includes('data-testid="live-chat-video-download-link"'))
+    assert.ok(omniSrc.includes('Open video'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
+
+    clearChatPlaybackUrlCache()
   })
 })

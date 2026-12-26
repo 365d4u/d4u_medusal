@@ -60,10 +60,18 @@ test('an empty conversation has a writable composer on the account page and in t
     '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
     '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
     '@/lib/live-chat': {
+      CHAT_VIDEO_BOX_HEIGHT: 152,
+      CHAT_VIDEO_BOX_WIDTH: 232,
+      LIVE_CHAT_FILE_INPUT_ACCEPT:
+        'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm',
       clearChatMediaUrlCache: () => {},
+      clearChatPlaybackUrlCache: () => {},
       computeChatImageBox: () => ({ width: 216, height: 162 }),
       extractCustomerMonogram: () => 'A',
+      formatChatFileSize: () => '',
       getCachedChatMediaUrl: () => null,
+      getCachedChatPlaybackUrl: () => null,
+      invalidateCachedChatPlaybackUrl: () => {},
       readCustomerIdentityFromChatToken: () => ({}),
       sanitizeProductContext: () => null,
       formatChannelFilterLabel: String,
@@ -72,6 +80,8 @@ test('an empty conversation has a writable composer on the account page and in t
     },
     '@/hooks/useOmniChat': { useOmniChat: () => ({
       availableChannels: ['live_chat'], channel: 'all', messages: [], pendingUploads: [], maxAttachments: 5, loading: false,
+      resolveMediaUrl: async () => '', resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+      retryPendingUpload: async () => {},
     }) },
   }
   const exports = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }

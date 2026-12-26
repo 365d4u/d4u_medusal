@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { type LiveChatClaims, type ChatSend, type ChatReactionRequest, type CrmMessageReaction,
-  crmReactionUpdated, omniChatMessage, chatAttachment } from '../contracts'
+  crmReactionUpdated, omniChatMessage, chatAttachment, liveChatUploadType } from '../contracts'
 import { ChatError, type Config } from '../config'
 import { transaction } from './migrate'
 import { inScope, replies, type ReplyTarget } from './replies'
@@ -121,7 +121,8 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
     const {rows:media} = await tx.query(`SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1
       AND status='completed' AND id=ANY($2::text[]) ORDER BY array_position($2,id)`,[a.sub,input.upload_ids])
     if (media.length!==input.upload_ids.length) throw new ChatError(404,'MEDIA_UNAVAILABLE')
-    const attachments = media.map(m=>({uploadId:m.id,type:'image',mimeType:m.mime_type,sizeBytes:m.size_bytes}))
+    const attachments = media.map(m=>({uploadId:m.id,type:liveChatUploadType(m.mime_type),mimeType:m.mime_type,sizeBytes:m.size_bytes}))
+    if (attachments.length>1 && attachments.some(f=>f.type==='video')) throw new ChatError(400,'INVALID_ATTACHMENTS')
     let message
     if (previous) {
       if (previous.is_deleted || previous.text!==(input.text ?? null) || !isDeepStrictEqual(previous.context_json,input.context)

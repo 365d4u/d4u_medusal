@@ -63,23 +63,30 @@ import {
   type ContactChannelId,
 } from '@/lib/contact-channels'
 import {
+  CHAT_VIDEO_BOX_HEIGHT,
+  CHAT_VIDEO_BOX_WIDTH,
+  LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
   buildReplyToPreview,
   canReactToMessage,
   clearChatMediaUrlCache,
+  clearChatPlaybackUrlCache,
   computeChatImageBox,
   extractCustomerMonogram,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
+  formatChatFileSize,
   formatDateDivider,
   formatMessageTime,
   formatReplyPreviewText,
   formatReplySenderLabel,
   getCachedChatMediaUrl,
+  getCachedChatPlaybackUrl,
   getCustomerReactionEmoji,
   getDateKey,
+  invalidateCachedChatPlaybackUrl,
   lookupCachedProductContext,
   readCustomerIdentityFromChatToken,
   sanitizeLiveChatUrl,
@@ -290,14 +297,259 @@ type AttachmentWithOptionalDimensions = LiveChatAttachment & {
   height?: number | null
 }
 
+function PrivateChatVideoItem({
+  attachment,
+  localPreviewUrl,
+  resolveVideoPlaybackUrl,
+}: {
+  attachment: LiveChatAttachment
+  localPreviewUrl?: string
+  resolveVideoPlaybackUrl: (
+    uploadId: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<{ url: string; mimeType: string }>
+}) {
+  const initialVideoUrl = useMemo(() => {
+    if (attachment.mediaState === 'pending' || attachment.mediaState === 'unavailable') {
+      return null
+    }
+    if (localPreviewUrl) {
+      return sanitizeLiveChatUrl(localPreviewUrl, { allowBlob: true })
+    }
+    const cached = getCachedChatPlaybackUrl(attachment.uploadId)
+    if (cached) {
+      return sanitizeLiveChatUrl(cached.url, { allowLoopbackHttp: true })
+    }
+    return null
+  }, [attachment.mediaState, attachment.uploadId, localPreviewUrl])
+
+  const [videoUrl, setVideoUrl] = useState<string | null>(initialVideoUrl)
+  const [loading, setLoading] = useState(false)
+  const [fetchFailed, setFetchFailed] = useState(false)
+  const [decodeFailed, setDecodeFailed] = useState(false)
+  const [nearView, setNearView] = useState(Boolean(initialVideoUrl))
+  const refreshedOnErrorRef = useRef(false)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  const fixedBoxStyle = {
+    width: `${CHAT_VIDEO_BOX_WIDTH}px`,
+    height: `${CHAT_VIDEO_BOX_HEIGHT}px`,
+    maxWidth: '100%',
+  } as const
+
+  const sizeLabel = formatChatFileSize(attachment.sizeBytes)
+
+  useEffect(() => {
+    if (initialVideoUrl && initialVideoUrl !== videoUrl && !decodeFailed) {
+      setVideoUrl(initialVideoUrl)
+      setFetchFailed(false)
+      setNearView(true)
+    }
+  }, [decodeFailed, initialVideoUrl, videoUrl])
+
+  useEffect(() => {
+    const node = containerRef.current
+    if (
+      !node ||
+      nearView ||
+      attachment.mediaState === 'pending' ||
+      attachment.mediaState === 'unavailable'
+    ) {
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      setNearView(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNearView(true)
+          observer.disconnect()
+        }
+      },
+      { root: node.closest('[role="log"]'), rootMargin: '160px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [attachment.mediaState, nearView])
+
+  const loadVideoUrl = useCallback(
+    async (forceRefresh = false) => {
+      if (
+        attachment.mediaState === 'pending' ||
+        attachment.mediaState === 'unavailable'
+      ) {
+        return
+      }
+      setLoading(true)
+      setFetchFailed(false)
+      if (!forceRefresh) {
+        setDecodeFailed(false)
+      }
+      try {
+        const res = await resolveVideoPlaybackUrl(attachment.uploadId, {
+          forceRefresh,
+        })
+        const safe = sanitizeLiveChatUrl(res.url, { allowLoopbackHttp: true })
+        if (safe) {
+          setVideoUrl(safe)
+        } else {
+          setFetchFailed(true)
+        }
+      } catch {
+        setFetchFailed(true)
+      } finally {
+        setLoading(false)
+      }
+    },
+    [attachment.mediaState, attachment.uploadId, resolveVideoPlaybackUrl]
+  )
+
+  useEffect(() => {
+    if (
+      nearView &&
+      !videoUrl &&
+      !loading &&
+      !fetchFailed &&
+      attachment.mediaState !== 'pending' &&
+      attachment.mediaState !== 'unavailable'
+    ) {
+      void loadVideoUrl(false)
+    }
+  }, [attachment.mediaState, fetchFailed, loadVideoUrl, loading, nearView, videoUrl])
+
+  const handleVideoError = useCallback(() => {
+    if (!refreshedOnErrorRef.current) {
+      refreshedOnErrorRef.current = true
+      invalidateCachedChatPlaybackUrl(attachment.uploadId)
+      void loadVideoUrl(true)
+      return
+    }
+    setDecodeFailed(true)
+  }, [attachment.uploadId, loadVideoUrl])
+
+  if (attachment.mediaState === 'pending') {
+    return (
+      <div
+        data-testid="live-chat-video-pending"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-2 overflow-hidden rounded-[10px] border border-[#e5dfd6] bg-[#f4f2ee] px-3 text-center text-xs font-medium text-[#6f685e]"
+      >
+        <SpinnerIcon className="h-4 w-4 animate-spin text-[#9c7b43] motion-reduce:animate-none" />
+        <span>Preparing video…</span>
+      </div>
+    )
+  }
+
+  if (attachment.mediaState === 'unavailable') {
+    return (
+      <div
+        data-testid="live-chat-video-unavailable"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-[10px] border border-[#e5dfd6] bg-[#f4f2ee] px-3 text-center text-xs font-medium text-[#7c756b]"
+      >
+        <VideoIcon className="h-4 w-4 shrink-0" />
+        <span>Video unavailable</span>
+      </div>
+    )
+  }
+
+  if (decodeFailed && videoUrl) {
+    return (
+      <div
+        data-testid="live-chat-video-fallback"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-2 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6] px-3.5 text-center text-[#0b0b0b]"
+      >
+        <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#dfd9cf] bg-white text-[#4e4942]">
+          <VideoIcon className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 max-w-full">
+          <p className="m-0 truncate text-[12px] font-medium text-[#0b0b0b]">
+            {sizeLabel ? `Video · ${sizeLabel}` : 'Video'}
+          </p>
+          <p className="m-0 mt-0.5 text-[10.5px] text-[#7c756b]">
+            Open to play on this device
+          </p>
+        </div>
+        <a
+          href={videoUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          download
+          data-testid="live-chat-video-download-link"
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#0b0b0b] px-3 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#1f1f1f]"
+        >
+          <span>Open video</span>
+          <ExternalLinkIcon className="h-3 w-3" />
+        </a>
+      </div>
+    )
+  }
+
+  if (fetchFailed) {
+    return (
+      <div
+        data-testid="live-chat-video-frame"
+        style={fixedBoxStyle}
+        className="flex flex-col items-center justify-center gap-1.5 overflow-hidden rounded-[10px] border border-[#e5dfd6] bg-[#f4f2ee] px-3 text-center text-[#5c564e]"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            refreshedOnErrorRef.current = false
+            void loadVideoUrl(true)
+          }}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#dfd9cf] bg-white px-3 py-1 text-xs font-medium text-[#0b0b0b] transition-colors hover:bg-[#faf9f6] cursor-pointer"
+        >
+          <RetryIcon className="h-3.5 w-3.5" />
+          Retry video
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="live-chat-video-frame"
+      style={fixedBoxStyle}
+      className="relative overflow-hidden rounded-[10px] border border-[#2a2826] bg-[#141312]"
+    >
+      {videoUrl ? (
+        <video
+          src={videoUrl}
+          controls
+          playsInline
+          preload="metadata"
+          data-testid="live-chat-media-video"
+          onError={handleVideoError}
+          className="block h-full w-full bg-[#141312] object-contain"
+        />
+      ) : (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[#cfc9bf]">
+          <SpinnerIcon className="h-4 w-4 animate-spin text-[#c5ab7a] motion-reduce:animate-none" />
+          <span className="text-[11px] text-[#b4ada2]">Loading video…</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function PrivateChatMediaItem({
   attachment,
   localPreviewUrl,
   resolveMediaUrl,
+  resolveVideoPlaybackUrl,
 }: {
   attachment: LiveChatAttachment
   localPreviewUrl?: string
   resolveMediaUrl: (uploadId: string) => Promise<string>
+  resolveVideoPlaybackUrl: (
+    uploadId: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<{ url: string; mimeType: string }>
 }) {
   const initialSrc = useMemo(() => {
     if (localPreviewUrl) {
@@ -388,19 +640,19 @@ function PrivateChatMediaItem({
     }
   }, [nearView, src, loading, failed, attachment.type, loadPhoto])
 
+  if (attachment.type === 'video') {
+    return (
+      <PrivateChatVideoItem
+        attachment={attachment}
+        localPreviewUrl={localPreviewUrl}
+        resolveVideoPlaybackUrl={resolveVideoPlaybackUrl}
+      />
+    )
+  }
+
   if (attachment.type !== 'image') {
-    const Icon =
-      attachment.type === 'video'
-        ? VideoIcon
-        : attachment.type === 'audio'
-          ? AudioIcon
-          : FileIcon
-    const label =
-      attachment.type === 'video'
-        ? 'Video attachment'
-        : attachment.type === 'audio'
-          ? 'Audio message'
-          : 'File attachment'
+    const Icon = attachment.type === 'audio' ? AudioIcon : FileIcon
+    const label = attachment.type === 'audio' ? 'Audio message' : 'File attachment'
     return (
       <div className="flex items-center gap-2 text-xs font-medium opacity-85">
         <Icon className="h-4 w-4 shrink-0" />
@@ -626,16 +878,18 @@ function ProductContextMessageCard({
 
 function QuotedReplyBlock({
   replyTo,
+  referencedMessage,
   mine,
   onJumpToMessage,
 }: {
   replyTo: ChatReplyTo
+  referencedMessage?: Pick<ClientChatMessage, 'attachments'> | null
   mine: boolean
   onJumpToMessage: (messageId: string) => void
 }) {
   const senderLabel = formatReplySenderLabel(replyTo)
   const channelTag = formatChannelHeaderTag(replyTo.channel)
-  const preview = formatReplyPreviewText(replyTo)
+  const preview = formatReplyPreviewText(replyTo, referencedMessage)
   const canJump = !replyTo.deleted
 
   const containerClasses = mine
@@ -716,6 +970,7 @@ function QuotedReplyBlock({
 
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
+  referencedReplyMessage,
   isGroupStart,
   customerMonogram,
   isHighlighted,
@@ -730,8 +985,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onJumpToMessage,
   onRetry,
   resolveMediaUrl,
+  resolveVideoPlaybackUrl,
 }: {
   message: ClientChatMessage
+  referencedReplyMessage?: ClientChatMessage | null
   isGroupStart: boolean
   customerMonogram: string | null
   isHighlighted: boolean
@@ -746,6 +1003,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onJumpToMessage: (messageId: string) => void
   onRetry: (clientMessageId: string) => void
   resolveMediaUrl: (uploadId: string) => Promise<string>
+  resolveVideoPlaybackUrl: (
+    uploadId: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<{ url: string; mimeType: string }>
 }) {
   const mine = message.senderRole === 'customer'
   const channelTag = formatChannelHeaderTag(message.channel)
@@ -1118,6 +1379,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             {message.replyTo ? (
               <QuotedReplyBlock
                 replyTo={message.replyTo}
+                referencedMessage={referencedReplyMessage}
                 mine={mine}
                 onJumpToMessage={onJumpToMessage}
               />
@@ -1165,6 +1427,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     attachment={att}
                     localPreviewUrl={previewMap.get(att.uploadId)}
                     resolveMediaUrl={resolveMediaUrl}
+                    resolveVideoPlaybackUrl={resolveVideoPlaybackUrl}
                   />
                 ))}
               </div>
@@ -1331,6 +1594,7 @@ export function OmniLiveChat({
   useEffect(() => {
     return subscribeSessionChanges(() => {
       clearChatMediaUrlCache()
+      clearChatPlaybackUrlCache()
       setReplyingTo(null)
       setComposerEmojiOpen(false)
       setActiveActionMessageId(null)
@@ -1659,6 +1923,18 @@ export function OmniLiveChat({
       void handleLoadOlder()
     }
   }, [chat, handleLoadOlder])
+
+  const messageById = useMemo(() => {
+    const map = new Map<string, ClientChatMessage>()
+    for (const msg of chat.messages) {
+      map.set(msg.id, msg)
+    }
+    return map
+  }, [chat.messages])
+
+  const hasPendingVideo = chat.pendingUploads.some(
+    (u) => u.mediaType === 'video' && u.status !== 'error'
+  )
 
   const isUploading = chat.pendingUploads.some(
     (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
@@ -2049,6 +2325,9 @@ export function OmniLiveChat({
                   ) : null}
                   <ChatMessageRow
                     message={msg}
+                    referencedReplyMessage={
+                      msg.replyTo ? messageById.get(msg.replyTo.id) ?? null : null
+                    }
                     isGroupStart={isGroupStart}
                     customerMonogram={customerMonogram}
                     isHighlighted={highlightedMessageId === msg.id}
@@ -2065,6 +2344,7 @@ export function OmniLiveChat({
                     onJumpToMessage={handleJumpToMessage}
                     onRetry={(clientId) => void chat.retryMessage(clientId)}
                     resolveMediaUrl={chat.resolveMediaUrl}
+                    resolveVideoPlaybackUrl={chat.resolveVideoPlaybackUrl}
                   />
                 </div>
               )
@@ -2145,7 +2425,10 @@ export function OmniLiveChat({
                 ) : null}
               </div>
               <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
-                {formatReplyPreviewText(replyingTo).text}
+                {formatReplyPreviewText(
+                  replyingTo,
+                  messageById.get(replyingTo.id) ?? null
+                ).text}
               </p>
             </div>
             <button
@@ -2228,48 +2511,129 @@ export function OmniLiveChat({
           </div>
         ) : null}
 
-        {/* Pending Image Upload Previews */}
+        {/* Pending Photo & Video Upload Previews */}
         {chat.pendingUploads.length > 0 ? (
           <div
             data-testid="live-chat-pending-uploads"
             className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5"
           >
-            {chat.pendingUploads.map((item) => (
-              <div
-                key={item.localId}
-                className="relative h-14 w-14 shrink-0 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6]"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={item.previewUrl}
-                  alt={item.fileName}
-                  className={`h-full w-full object-cover ${
-                    item.status === 'ready' ? '' : 'opacity-60'
-                  }`}
-                />
-                {item.status !== 'ready' && item.status !== 'error' ? (
-                  <div className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/20">
-                    <div
-                      style={{ width: `${item.progress}%` }}
-                      className="h-full bg-[#0b0b0b] transition-[width] duration-150"
-                    />
-                  </div>
-                ) : null}
-                {item.status === 'error' ? (
-                  <span className="absolute inset-x-0 bottom-0 bg-[#b91c1c] py-0.5 text-center text-[9.5px] font-medium text-white">
-                    Failed
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  aria-label={`Remove ${item.fileName}`}
-                  onClick={() => chat.removePendingUpload(item.localId)}
-                  className="absolute right-1 top-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
+            {chat.pendingUploads.map((item) =>
+              item.mediaType === 'video' ? (
+                <div
+                  key={item.localId}
+                  data-testid="live-chat-pending-video"
+                  className="flex min-w-[220px] max-w-full flex-1 items-center gap-2.5 rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6] px-2.5 py-2"
                 >
-                  <CloseIcon className="h-2.5 w-2.5" />
-                </button>
-              </div>
-            ))}
+                  <div className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-[7px] bg-[#141312] text-white">
+                    {item.previewUrl ? (
+                      <video
+                        src={item.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className={`h-full w-full object-cover ${
+                          item.status === 'ready' ? 'opacity-90' : 'opacity-50'
+                        }`}
+                      />
+                    ) : null}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center text-white"
+                    >
+                      <VideoIcon className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="m-0 truncate text-[12px] font-medium text-[#0b0b0b]">
+                      {item.fileName}
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[#7c756b]">
+                      {formatChatFileSize(item.sizeBytes) ? (
+                        <span>{formatChatFileSize(item.sizeBytes)}</span>
+                      ) : null}
+                      {item.status === 'preparing' ? (
+                        <span>· Preparing…</span>
+                      ) : item.status === 'uploading' ? (
+                        <span>· Uploading {item.progress}%</span>
+                      ) : item.status === 'completing' ? (
+                        <span>· Finalizing…</span>
+                      ) : item.status === 'ready' ? (
+                        <span className="text-[#4e4942]">· Ready</span>
+                      ) : (
+                        <span className="text-[#b42318]">· Failed</span>
+                      )}
+                    </div>
+                    {item.status !== 'ready' && item.status !== 'error' ? (
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#e6e0d6]">
+                        <div
+                          style={{ width: `${item.progress}%` }}
+                          className="h-full bg-[#0b0b0b] transition-[width] duration-150"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                  {item.status === 'error' ? (
+                    <button
+                      type="button"
+                      data-testid="live-chat-retry-upload-btn"
+                      onClick={() => void chat.retryPendingUpload(item.localId)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#efc8c4] bg-[#fff5f4] px-2 py-0.5 text-[10.5px] font-medium text-[#b42318] transition-colors hover:bg-[#feeceb] cursor-pointer"
+                    >
+                      <RetryIcon className="h-3 w-3" />
+                      <span>Retry</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.fileName}`}
+                    onClick={() => chat.removePendingUpload(item.localId)}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#ebe6de] hover:text-[#0b0b0b] cursor-pointer"
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  key={item.localId}
+                  className="relative h-14 w-14 shrink-0 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6]"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={item.previewUrl}
+                    alt={item.fileName}
+                    className={`h-full w-full object-cover ${
+                      item.status === 'ready' ? '' : 'opacity-60'
+                    }`}
+                  />
+                  {item.status !== 'ready' && item.status !== 'error' ? (
+                    <div className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/20">
+                      <div
+                        style={{ width: `${item.progress}%` }}
+                        className="h-full bg-[#0b0b0b] transition-[width] duration-150"
+                      />
+                    </div>
+                  ) : null}
+                  {item.status === 'error' ? (
+                    <button
+                      type="button"
+                      data-testid="live-chat-retry-upload-btn"
+                      onClick={() => void chat.retryPendingUpload(item.localId)}
+                      className="absolute inset-x-0 bottom-0 bg-[#b91c1c] py-0.5 text-center text-[9.5px] font-medium text-white cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.fileName}`}
+                    onClick={() => chat.removePendingUpload(item.localId)}
+                    className="absolute right-1 top-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
+                  >
+                    <CloseIcon className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              )
+            )}
           </div>
         ) : null}
 
@@ -2281,7 +2645,7 @@ export function OmniLiveChat({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif"
+            accept={LIVE_CHAT_FILE_INPUT_ACCEPT}
             multiple
             onChange={handleFileChange}
             className="hidden"
@@ -2292,10 +2656,11 @@ export function OmniLiveChat({
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              aria-label="Attach photo"
+              aria-label="Attach photo or video"
+              title="Attach photo or video"
               data-testid="live-chat-attach-btn"
               onClick={() => fileInputRef.current?.click()}
-              disabled={chat.pendingUploads.length >= chat.maxAttachments}
+              disabled={hasPendingVideo || chat.pendingUploads.length >= chat.maxAttachments}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
             >
               {isUploading ? (

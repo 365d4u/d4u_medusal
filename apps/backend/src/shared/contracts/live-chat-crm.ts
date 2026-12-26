@@ -1,6 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
-import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey, liveChatMime,
+import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey,
+  liveChatImageMime, liveChatVideoMime, liveChatMaxBytes, liveChatMaxVideoBytes,
   liveChatClientPlatform, liveChatPresenceStatus, liveChatPresenceSurface, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
@@ -13,6 +14,14 @@ export const crmLiveChatAccount = z.enum(['365d4u.com','testmedusa.365d4u.com','
 const kind = z.enum(['text','image','video','audio','file'])
 const mediaState = z.enum(['pending','ready','unavailable'])
 const grant = z.object({url:z.url(),expires_at:instant})
+const namedGrant = grant.extend({file_name:z.string().trim().min(1).max(255)}).strict()
+const uploadedFile = z.discriminatedUnion('type',[
+  namedGrant.extend({
+    type:z.literal('image'),mime_type:liveChatImageMime,size_bytes:z.int().positive().max(liveChatMaxBytes),
+    width:z.int().positive().optional(),height:z.int().positive().optional(),sha256:z.string().optional(),
+  }),
+  namedGrant.extend({type:z.literal('video'),mime_type:liveChatVideoMime,size_bytes:z.int().positive().max(liveChatMaxVideoBytes)}),
+])
 const inboundIdentity = {
   schema_version:z.literal(1),medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
@@ -24,11 +33,10 @@ const crmMessageCreated = z.strictObject({
   }),
   kind,text:z.string().nullable(),reply_to_external_message_id:crmReference.nullable(),
   reply_to_crm_message_id:reference.nullish(),context:omniChatMessage.shape.context,
-  occurred_at:instant,attachments:z.array(grant.extend({
-    type:z.literal('image'),mime_type:liveChatMime,size_bytes:z.int().positive(),file_name:z.string(),
-    width:z.int().positive().optional(),height:z.int().positive().optional(),sha256:z.string().optional(),
-  })),
+  occurred_at:instant,attachments:z.array(uploadedFile).max(5),
 }).refine(v=>v.external_event_id===v.external_message_id)
+  .refine(v=>v.kind==='video' ? v.attachments.length===1 && v.attachments[0].type==='video' :
+    v.kind==='image' ? v.attachments.length>0 && v.attachments.every(f=>f.type==='image') : !v.attachments.length)
 export const crmReactionUpdated = z.strictObject({
   ...inboundIdentity,event_type:z.literal('customer.reaction.updated'),
   target_external_message_id:crmReference.nullable(),target_crm_message_id:reference.nullable(),
